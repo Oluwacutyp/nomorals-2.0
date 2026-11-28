@@ -47,6 +47,7 @@ __all__ = [
     "CipherError",
     "aes_encrypt", "aes_decrypt",
     "aes_encrypt_cbc", "aes_decrypt_cbc",
+    "aes_cbc_encrypt_raw",
     "derive_key",
     "caesar", "vigenere", "atbash", "xor_cipher",
     "FORMAT", "DEFAULT_ITERATIONS",
@@ -385,6 +386,36 @@ def aes_encrypt_cbc(data: bytes | str, *, passphrase: str = "",
 def aes_decrypt_cbc(blob: str, *, passphrase: str = "",
                     key: bytes = b"") -> bytes:
     return aes_decrypt(blob, passphrase=passphrase, key=key)
+
+
+def aes_cbc_encrypt_raw(data: bytes, key: bytes, iv: bytes) -> bytes:
+    """Raw AES-128/192/256-CBC encrypt with an explicit key and IV.
+
+    Unlike :func:`aes_encrypt_cbc` (which wraps the ``nmc1`` blob
+    envelope with a random IV and salt), this is the bare block
+    mode: PKCS#7 padding (always applied, even to aligned input —
+    the Node ``createCipheriv`` shape), raw bytes out, no envelope.
+    It exists for protocols that pin the key and IV themselves —
+    the deepfakemaker signing scheme, where key == IV == the
+    per-request AES key.  Raises :class:`ValueError` on a key or IV
+    of the wrong length.
+    """
+    if len(key) not in (16, 24, 32):
+        raise ValueError("aes_cbc_encrypt_raw needs a 16/24/32-byte key")
+    if len(iv) != 16:
+        raise ValueError("aes_cbc_encrypt_raw needs a 16-byte IV")
+    rkeys = _expand_key(key)
+    pad = 16 - (len(data) % 16)
+    padded = bytes(data) + bytes([pad]) * pad
+    out = bytearray()
+    prev = bytes(iv)
+    for i in range(0, len(padded), 16):
+        block = bytes(a ^ b for a, b in zip(padded[i:i + 16], prev,
+                                           strict=True))
+        enc = _encrypt_block(block, rkeys)
+        out.extend(enc)
+        prev = enc
+    return bytes(out)
 
 
 # ─────────────────────────── classic ciphers ────────────────────────────────

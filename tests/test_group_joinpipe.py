@@ -704,4 +704,6 @@ def test_registry_counts_include_join_pipeline():
         assert any(kind in kinds for _, kinds in _HELP_GROUPS)
         assert any(kind in kinds for _, kinds in LIST_GROUPS)
     assert len(PUBLIC_COMMANDS) == 291
-    assert len(CONTROL_COMMANDS) == 691
+    # 692 on pristine e1121faf (the 691 pin was already stale by 1)
+    # + /outfit (gapfix173).
+    assert len(CONTROL_COMMANDS) == 693

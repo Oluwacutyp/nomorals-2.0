@@ -8948,6 +8948,120 @@ class RuntimeMediaMixin:
         except Exception as exc:  # noqa: BLE001 - save errors surface as text
             return f"image generated but save failed: {exc}"
 
+    def _outfit_source(self, message: Any):  # type: ignore[no-untyped-def]
+        """The photo for /outfit, resolved the way file-consuming
+        commands resolve media in this codebase: the command
+        message's own photo first, then the replied message's
+        already-downloaded bytes, then the replied message's
+        platform handle downloaded on demand.
+        Returns a Path or None."""
+        from pathlib import Path
+
+        if message is None:
+            return None
+        media_rows = list(
+            getattr(message, "media", None) or [])
+        for want_image in (True, False):
+            for media in media_rows:
+                path = str(getattr(media, "path", "") or "")
+                if not path:
+                    continue
+                kind = str(getattr(media, "kind", "") or "")
+                if want_image and kind not in ("image", "photo"):
+                    continue
+                if want_image or Path(path).suffix.lower() \
+                        in _IMAGE_EXTS:
+                    return Path(path)
+        meta = getattr(message, "meta", None) or {}
+        local = meta.get("replied_media_local") or {}
+        if isinstance(local, dict) and local.get("path"):
+            path = Path(str(local["path"]))
+            kind = str(local.get("kind") or "")
+            if (not kind or kind in ("image", "photo")
+                    or path.suffix.lower() in _IMAGE_EXTS):
+                return path
+        replied = meta.get("replied_media") or {}
+        if isinstance(replied, dict) and replied.get("file_id"):
+            platform = str(getattr(
+                getattr(message, "chat", None), "platform",
+                "") or "")
+            adapter = self._adapter_for(platform) \
+                if platform else None
+            download = getattr(adapter, "download_file",
+                               None)
+            if callable(download):
+                try:
+                    path = download(
+                        str(replied["file_id"]),
+                        str(replied.get("name")
+                            or "outfit-photo.jpg"))
+                except Exception:  # noqa: BLE001 - a
+                    path = ""          # failed download is
+                    # no photo, not a crash in chat
+                if path:
+                    return Path(str(path))
+        return None
+
+    def _control_outfit(self, tail: str, chat_key: str = "",
+                        message: Any = None) -> str:
+        """ /outfit — the AI clothes changer as an image tool.
+
+        Send a photo with /outfit <what to change>, or reply to a
+        photo with it.  The photo + prompt go to
+        deepfakemaker.io's free API (upload-sign -> PUT -> create
+        task -> poll); the edited image is DELIVERED into the
+        chat, never named as a server path.  No key, no login:
+        the free tier signs its own requests.  An aspect rides
+        the prompt as "| 16:9" (1:1, 16:9, 9:16, 4:3, 3:4, auto).
+        """
+        from pathlib import Path
+        from uuid import uuid4
+
+        from ...media_edit import clothes as _clothes
+
+        prompt, _aspect = _clothes.parse_aspect_suffix(tail)
+        if not prompt:
+            return ("outfit — change the clothes in a photo:\n"
+                    "send a photo with /outfit <what to change>, "
+                    "or reply to a photo with it.\n"
+                    "example: /outfit change the shirt to a black "
+                    "leather jacket | 9:16")
+        src = self._outfit_source(message)
+        if src is None:
+            return ("outfit needs a photo — send one with /outfit "
+                    "<what to change> as the caption, or reply to "
+                    "a photo with it.")
+        try:
+            image_bytes = Path(src).read_bytes()
+        except OSError as exc:
+            return f"couldn't read that photo ({exc})"
+        try:
+            result = _clothes.clothes_change(image_bytes, tail)
+        except _clothes.ClothesChangeError as exc:
+            return f"the outfit change didn't go through ({exc})"
+        out_dir = Path(self.context.settings.resolve(
+            "data/media/generated"))
+        out_dir.mkdir(parents=True, exist_ok=True)
+        ext = {"image/jpeg": ".jpg", "image/png": ".png",
+               "image/webp": ".webp", "image/gif": ".gif",
+               "image/heic": ".heic"}.get(
+            _clothes.sniff_image_type(result["result_bytes"])
+            or "", ".jpg")
+        out_path = out_dir / f"outfit_{uuid4().hex[:12]}{ext}"
+        out_path.write_bytes(result["result_bytes"])
+        if not chat_key:
+            return str(out_path)
+        ref = self._ref_from_key(chat_key)
+        try:
+            self.gateway.send_file(
+                ref.platform, f"{ref.platform}:{ref.chat_id}",
+                str(out_path), caption=f"👕 {prompt}",
+                kind=_send_kind_for(str(out_path)))
+        except Exception as exc:  # noqa: BLE001 - delivery
+            return (f"the edit is done but I couldn't send it "
+                    f"({exc}) — saved at {out_path}")
+        return f"👕 {prompt}"
+
     def _control_imggen(self, tail: str) -> str:
         """Devon's own image studio in chat.
 

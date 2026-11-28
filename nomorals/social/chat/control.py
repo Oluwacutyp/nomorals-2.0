@@ -972,6 +972,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
                              #   /mission new <research|build|fix> <args>
     "image": (1, None),      # /image <path-or-url> — lookup; <prompt> — generate
     "imggen": (0, None),     # /imggen <prompt> — Devon's own diffusion studio
+    "outfit": (0, None),     # /outfit <what to change> — AI clothes changer on a photo (free deepfakemaker API)
     "poster": (0, None),     # /poster <art prompt> :: <title> [:: <line> ...] — generated art + exact typography
     "trellis": (0, None),    # /trellis <image path-or-url> [out] [--seed N] [--resolution ...] — one photo -> textured GLB via TRELLIS.2 (GPU-gated, owner-only)
     "unirig": (0, None),     # /unirig <mesh path-or-url> [out] [--seed N] — mesh -> rigged character via UniRig (GPU-gated, owner-only)
@@ -4663,6 +4664,10 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
               "usage": "/imggen <prompt> [--seed N] [--ar 16:9] | /imggen upscale <path> | /imggen checkpoints | /imggen dashboard <run>",
               "example": "/imggen a danfo bus at sunset --ar 16:9",
               "related": "/image"},
+    "outfit": {"what": "Change the clothes in a photo: send a photo with /outfit <what to change>, or reply to one with it. Free deepfakemaker API — no key, no login; the edited photo is delivered into the chat.",
+              "usage": "/outfit <what to change> [| 16:9] — on a photo, or replying to one",
+              "example": "/outfit change the shirt to a black leather jacket | 9:16",
+              "related": "/imggen /image"},
     "poster": {"what": "A finished poster in one call: generated art as the background with EXACT typography composited on top (the text is real PIL type, never model-generated lettering).",
               "usage": "/poster <art prompt> :: <title> [:: <line> ...] [--ar 9:16] [--seed N] [--steps N]",
               "example": "/poster a Lagos owambe at night :: OWAMBE :: Saturday 8 PM",
@@ -5251,7 +5256,7 @@ _HELP_GROUPS: list[tuple[str, list[str]]] = [
     ("decoding & crypto", ["decode", "cookies", "cookielab", "structure", "cipher",
                            "monitor", "investigate", "breach"]),
     ("media system", ["music", "distribute", "play", "video", "videocall", "map-route", "headline", "teardown", "explore", "director", "hub", "podcast", "dj", "mix", "produce", "like", "dislike", "cookies",
-                      "download", "tiktok", "ttdl", "instagram", "spotify", "aio", "shorts", "animato", "clip", "trend", "trendops", "caption", "imggen", "poster", "trellis", "unirig", "blender", "mocap", "cloudcam", "live", "project", "facemcap", "facemesh", "g2p", "vtuber", "sham", "songrecon", "musicnote", "smarthome", "camwall", "robot",
+                      "download", "tiktok", "ttdl", "instagram", "spotify", "aio", "shorts", "animato", "clip", "trend", "trendops", "caption", "imggen", "outfit", "poster", "trellis", "unirig", "blender", "mocap", "cloudcam", "live", "project", "facemcap", "facemesh", "g2p", "vtuber", "sham", "songrecon", "musicnote", "smarthome", "camwall", "robot",
                       "steal", "sticker", "convert", "gif", "emoji", "customemoji", "emojiart", "react"]),
     ("execution · archives · builders", ["exec", "zip", "apps", "fix", "deliver"]),
     ("tools & automation", ["schedule", "db", "artifact", "api", "connectors", "provision", "models", "mcp", "control", "a2a", "llmguard", "prompt", "pair", "owner", "sudo", "massreact", "pollvote", "chfollow", "obroadcast", "relay", "notion",
@@ -5522,7 +5527,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
     ("media system — music · playback · video · podcast",
      ["music", "play", "video", "videocall", "map-route", "headline", "teardown", "explore", "director", "hub", "podcast", "zip", "audio", "overview", "character", "audiobook",
       "distribute", "dj", "mix", "download", "tiktok", "ttdl", "instagram", "spotify", "aio", "produce", "like", "dislike",
-      "shorts", "animato", "clip", "trend", "trendops", "caption", "imggen", "poster", "trellis", "unirig", "blender", "mocap", "cloudcam", "live", "project", "facemcap", "facemesh", "g2p", "vtuber", "sham", "songrecon", "musicnote", "smarthome", "camwall", "robot",
+      "shorts", "animato", "clip", "trend", "trendops", "caption", "imggen", "outfit", "poster", "trellis", "unirig", "blender", "mocap", "cloudcam", "live", "project", "facemcap", "facemesh", "g2p", "vtuber", "sham", "songrecon", "musicnote", "smarthome", "camwall", "robot",
       "steal", "sticker", "convert", "gif", "emoji", "customemoji",
       "emojiart", "react", "create",
       "awoo", "baka", "bite", "blush", "bonk", "bored",
@@ -5985,6 +5990,7 @@ LIST_ONELINERS: dict[str, str] = {
     "stt": "transcribe an audio file",
     "look": "screen-reader analysis of a screenshot (sees pixels)",
     "imggen": "Devon's own image studio: native diffusion, upscale, training",
+    "outfit": "change the clothes in a photo — /outfit <what to change> on a photo",
     "poster": "finished poster in one call: generated art + exact typography — /poster <art prompt> :: <title> [:: <line>]",
     "trellis": "one photo -> a textured GLB (TRELLIS.2) — /trellis <image path-or-url> [out]",
     "unirig": "any mesh -> a rigged character (UniRig) — /unirig <mesh path-or-url> [out]",
