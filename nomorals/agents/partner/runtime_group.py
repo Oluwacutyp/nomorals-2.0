@@ -1442,6 +1442,42 @@ class RuntimeGroupMixin:
         surface.reputation_note_warned(
             key, rid, user_id=user_id, mode=mode)
 
+    def _tempban_sweep_beat(self, surface, key, adapter,
+                            message) -> None:  # type: ignore[no-untyped-def]
+        """One temp-ban sweep per group per minute (Rose build
+        3): expired temp-bans lift on the platform here.  A
+        platform refusal is audited, never silent — the record
+        is already lifted, so a refused unban is named in
+        /glog and retried on the next beat."""
+        now = time.time()
+        last = getattr(self, "_tempban_sweep_at", None)
+        if last is None:
+            last = {}
+            self._tempban_sweep_at = last
+        if now - float(last.get(key) or 0) < 60:
+            return
+        last[key] = now
+        actor = str(message.sender_id or message.sender or "")
+        for ban in surface.sweep_expired_bans(key, now=now):
+            if adapter is None:
+                continue
+            try:
+                fn = getattr(adapter, "admin_unban", None)
+                if fn is None:
+                    raise RuntimeError(
+                        "this platform path cannot unban")
+                out = fn(message.chat, str(ban.user_id))
+                if isinstance(out, dict) \
+                        and out.get("ok") is False:
+                    raise RuntimeError(str(out.get("error")
+                                           or "platform refused"))
+            except Exception as exc:  # noqa: BLE001 - audited
+                surface._audit(
+                    key, "admin_action_failed", action="tempban_lift",
+                    user_id=str(ban.user_id), by=actor,
+                    reason=f"{type(exc).__name__}: {exc}")
+                surface.store.save()
+
     def _group_surface_turn(self, message) -> bool:  # type: ignore[no-untyped-def]
         """Run one group message through the surface.  Returns
         True when the message is fully consumed (service event,
@@ -1457,6 +1493,11 @@ class RuntimeGroupMixin:
             self._joinq_execute(
                 surface, key, adapter, message, decided,
                 approve=True)
+        # Temp-ban auto-lift rides the same beat (Rose build 3):
+        # expired temp-bans lift on the platform here, at most
+        # once a minute per group — the sweep itself is the
+        # surface's, the throttle is the turn's.
+        self._tempban_sweep_beat(surface, key, adapter, message)
         meta = message.meta or {}
         service = str(meta.get("service") or "")
 
@@ -5905,7 +5946,8 @@ class RuntimeGroupMixin:
                 f"service cleanup: {'on' if s['clean_service'] else 'off'}",
                 f"rules: {len(s.get('rules') or [])} · "
                 f"flood: {mod['flood_max']} per "
-                f"{int(mod['flood_window_s'])}s · repeats ×"
+                f"{int(mod['flood_window_s'])}s · "
+                f"mode {mod.get('flood_action') or 'mute'} · repeats ×"
                 f"{mod['repeat_threshold']} · links: "
                 f"{', '.join(mod.get('link_allowlist') or []) or 'open'}"
                 f" · filters: {len(mod.get('word_filters') or [])} "
@@ -6640,6 +6682,28 @@ class RuntimeGroupMixin:
             mod["flood_max"] = max(2, int(rest))
             surface.update_settings(key, moderation=mod)
             return f"flood limit {mod['flood_max']} per window."
+        if head == "flood" and rest.lower() == "mode" \
+                and rest2.lower() in ("mute", "ban", "kick",
+                                      "tban", "tmute"):
+            current = surface.store.settings(key)
+            mod = dict(current["moderation"])
+            mod["flood_action"] = rest2.lower()
+            surface.update_settings(key, moderation=mod)
+            return f"flood action: {rest2.lower()}."
+        if head == "flood" and rest.lower() == "mode":
+            return ("flood mode: mute | ban | kick | tban | tmute "
+                    "— /gsettings flood mode <one>.")
+        if head == "flood" and rest.lower() == "duration":
+            parsed, _why = _parse_duration(rest2)
+            if parsed is None or parsed <= 0:
+                return ("usage: /gsettings flood duration 30m|2h|1d "
+                        "— the length a flood tban/tmute lasts.")
+            current = surface.store.settings(key)
+            mod = dict(current["moderation"])
+            mod["flood_action_seconds"] = parsed
+            surface.update_settings(key, moderation=mod)
+            return (f"flood action length: "
+                    f"{_duration_text(parsed)}.")
         if head == "slowmode":
             if key.partition(":")[0].strip().lower() \
                     in ("whatsapp", "wa"):
@@ -11903,6 +11967,29 @@ class RuntimeGroupMixin:
                 mod["flood_max"] = max(2, int(rest))
                 surface.update_settings(key, moderation=mod)
                 return f"flood limit {mod['flood_max']} per window."
+            if head == "flood" and rest == "mode" \
+                    and len(words) > 2 \
+                    and words[2].lower() in ("mute", "ban", "kick",
+                                             "tban", "tmute"):
+                current = surface.store.settings(key)
+                mod = dict(current["moderation"])
+                mod["flood_action"] = words[2].lower()
+                surface.update_settings(key, moderation=mod)
+                return f"flood action: {words[2].lower()}."
+            if head == "flood" and rest == "mode":
+                return ("flood mode: mute | ban | kick | tban | "
+                        "tmute.")
+            if head == "flood" and rest == "duration" \
+                    and len(words) > 2:
+                parsed, _why = _parse_duration(words[2])
+                if parsed is None or parsed <= 0:
+                    return ("usage: flood duration 30m|2h|1d.")
+                current = surface.store.settings(key)
+                mod = dict(current["moderation"])
+                mod["flood_action_seconds"] = parsed
+                surface.update_settings(key, moderation=mod)
+                return (f"flood action length: "
+                        f"{_duration_text(parsed)}.")
             if head == "slowmode":
                 from ...social.chat.base import ChatKind, ChatRef
 
@@ -14552,6 +14639,9 @@ class RuntimeGroupMixin:
         "gsettings", "glog", "member", "rules", "strikes",
         "recheck", "joinq", "console", "undonotice", "flag",
         "rep", "mute", "unmute", "ban", "unban", "kick", "warn",
+        "tban", "resetwarns",
+        "newfed", "delfed", "fban", "funban", "myfeds", "fedinfo",
+        "fedjoin", "fedleave", "fedadmin",
         "pin", "unpin", "purge", "report", "appeal", "massreport",
         "cleanup",
         "rmdeleted", "rminactive", "tag", "bansender",
@@ -16981,6 +17071,425 @@ class RuntimeGroupMixin:
         return self._admin_reply(
             message, step_moment,
             f"⚠️ {label}: warning {count}/{denom}{tail_note}")
+
+    # ---- temp-ban + resetwarns (Rose build 3, Phase 3) --------
+
+    def _control_tban(self, tail, message) -> str:  # type: ignore[no-untyped-def]
+        """ /tban <duration> @member [reason] — a ban that lifts
+        itself.  The length is REQUIRED (a permanent ban is
+        /ban): the platform ban lands now, the BanList record
+        carries the expiry, and the turn's sweep lifts both
+        when the time is up (audited as tempban_lifted)."""
+        key, err = self._mod_gate(message)
+        if err:
+            return err
+        surface = self._group_surface()
+        res = self._mod_target(surface, key, tail, message)
+        if not res.found:
+            note = self._mod_no_target(res, "tban")
+            if note:
+                return note
+            return ("who should I temp-ban? Reply to their message "
+                    "or /tban 1d @member [reason].")
+        user_id, label = res.member.user_id, res.member.label
+        seconds, reason = _parse_duration(res.rest)
+        if seconds is None:
+            return ("a temp-ban needs a length — /tban 1d @member "
+                    "[reason]. A permanent ban is /ban.")
+        if seconds == 0:
+            return ("'inf' is a permanent ban — that's /ban. "
+                    "/tban takes a real length: 10m, 2h, 1d.")
+        actor = str(message.sender_id or message.sender or "")
+
+        def call(adapter):  # type: ignore[no-untyped-def]
+            fn = getattr(adapter, "admin_ban", None)
+            if fn is None:
+                raise RuntimeError("this platform path cannot ban")
+            return fn(message.chat, user_id)
+
+        if not self._mod_run(surface, key, message, "tban",
+                             user_id, call):
+            return ("the temp-ban didn't go through — the platform "
+                    "refused it (it's in /glog).")
+        surface.bans.ban(user_id, reason=reason.strip(),
+                         group_id=key,
+                         expires_at=time.time() + seconds,
+                         banned_by=actor)
+        return self._admin_reply(
+            message, "ban",
+            f"🔨 {label} is banned for {_duration_text(seconds)}"
+            + (f" — {reason}" if reason.strip() else "")
+            + " (lifts itself when the time is up).")
+
+    def _control_resetwarns(self, tail, message) -> str:  # type: ignore[no-untyped-def]
+        """ /resetwarns @member — clear a member's warns AND
+        their strike-spine history (the /warns read is
+        /strikes; the clear is clear_warns, which zeroes
+        both)."""
+        key, err = self._mod_gate(message)
+        if err:
+            return err
+        surface = self._group_surface()
+        res = self._mod_target(surface, key, tail, message)
+        if not res.found:
+            note = self._mod_no_target(res, "resetwarns")
+            if note:
+                return note
+            return "whose warns should I clear? /resetwarns @member."
+        user_id, label = res.member.user_id, res.member.label
+        surface.clear_warns(key, user_id)
+        surface._audit(key, "warns_reset", user_id=user_id,
+                       by=str(message.sender_id
+                              or message.sender or ""))
+        surface.store.save()
+        return (f"✅ {label}'s warns are cleared — clean slate, "
+                "strikes gone.")
+
+    # ---- federations (Rose build 3, Phase 3) ------------------
+    # One ban across many groups: a fed admin's /fban writes a
+    # global-scope BanList ban tagged with the fed id, and every
+    # group subscribed to that fed enforces it (join hook +
+    # Moderator + the platform ban in each group, best-effort
+    # per group through the console's ChatRef path).  Fed bans
+    # are BanList bans, so /appeal files and reviews them like
+    # any other ban — an approved appeal lifts the record.
+
+    def _fed_resolve(self, surface, key, message, fed_id):
+        """(fed, None) or (None, refusal): the fed exists, and
+        the caller is one of its admins (the owner counts)."""
+        try:
+            fed = surface.feds.require(fed_id)
+        except ValueError as exc:
+            return None, str(exc)
+        sender = str(message.sender_id or message.sender or "")
+        if not fed.is_admin(sender):
+            return None, ("that's a fed admin call — you're not "
+                          "an admin of this federation.")
+        return fed, None
+
+    def _fed_platform(self, surface, fed, user_id, by, *,
+                      unban=False, exclude=frozenset()):
+        """Ban (or unban) one member on the platform in every
+        group subscribed to the fed, except the excluded ones
+        (the caller already handled those through the mod
+        path).  Best-effort per group — each attempt is audited
+        in that group, and the refused groups come back named,
+        never hidden.  Returns (acted, refused) group keys."""
+        acted, refused = [], []
+        action = "unban" if unban else "ban"
+        for group_key in list(fed.groups):
+            if group_key in exclude:
+                continue
+
+            def call(adapter, chat, _unban=unban):  # type: ignore[no-untyped-def]
+                fn = getattr(adapter, "admin_unban" if _unban
+                             else "admin_ban", None)
+                if fn is None:
+                    raise RuntimeError(
+                        "this platform path cannot "
+                        + ("unban" if _unban else "ban"))
+                return fn(chat, user_id)
+
+            if self._console_mod_call(surface, group_key, action,
+                                      user_id, by, call):
+                acted.append(group_key)
+            else:
+                refused.append(group_key)
+        return acted, refused
+
+    def _control_newfed(self, tail, message) -> str:  # type: ignore[no-untyped-def]
+        """ /newfed <name> — create a federation.  The caller
+        (a group admin) becomes its owner."""
+        key, err = self._mod_gate(message)
+        if err:
+            return err
+        surface = self._group_surface()
+        name = str(tail or "").strip()
+        if not name:
+            return "usage: /newfed <name> — the federation's name."
+        actor = str(message.sender_id or message.sender or "")
+        try:
+            fed = surface.feds.create(name, owner=actor)
+        except ValueError as exc:
+            return str(exc)
+        surface._audit(key, "fed_created", fed=fed.id, by=actor,
+                       name=name)
+        surface.store.save()
+        return (f"federation {fed.name} created — {fed.id}. "
+                f"Subscribe groups with /fedjoin {fed.id}, add "
+                f"admins with /fedadmin {fed.id} add @member.")
+
+    def _control_delfed(self, tail, message) -> str:  # type: ignore[no-untyped-def]
+        """ /delfed <fed-id> — delete a federation (owner
+        only).  Its bans lift with it, so no orphaned fed ban
+        outlives the fed that wrote it."""
+        key, err = self._mod_gate(message)
+        if err:
+            return err
+        surface = self._group_surface()
+        fed_id = str(tail or "").strip().split(None, 1)[0] \
+            if str(tail or "").strip() else ""
+        if not fed_id:
+            return "usage: /delfed <fed-id> — see /myfeds."
+        actor = str(message.sender_id or message.sender or "")
+        try:
+            fed = surface.feds.require_owner(fed_id, actor)
+        except ValueError as exc:
+            return str(exc)
+        lifted = 0
+        for ban in surface.bans.bans_for_fed(fed.id):
+            if ban.active:
+                surface.bans.lift(ban.id, by=actor)
+                lifted += 1
+        surface.feds.delete(fed.id, by=actor)
+        surface._audit(key, "fed_deleted", fed=fed.id, by=actor,
+                       name=fed.name, bans_lifted=lifted)
+        surface.store.save()
+        return (f"federation {fed.name} ({fed.id}) deleted — "
+                f"its {lifted} ban{'s' if lifted != 1 else ''} "
+                "lifted with it.")
+
+    def _control_fedjoin(self, tail, message) -> str:  # type: ignore[no-untyped-def]
+        """ /fedjoin <fed-id> — subscribe THIS group to a fed
+        (group admins).  Fed bans reach this group from now on."""
+        key, err = self._mod_gate(message)
+        if err:
+            return err
+        surface = self._group_surface()
+        fed_id = str(tail or "").strip().split(None, 1)[0] \
+            if str(tail or "").strip() else ""
+        if not fed_id:
+            return "usage: /fedjoin <fed-id> — see /myfeds."
+        actor = str(message.sender_id or message.sender or "")
+        try:
+            fed = surface.feds.subscribe(fed_id, key, by=actor)
+        except ValueError as exc:
+            return str(exc)
+        surface._audit(key, "fed_subscribed", fed=fed.id, by=actor)
+        surface.store.save()
+        return (f"subscribed this group to {fed.name} ({fed.id}) "
+                "— fed bans reach this group now.")
+
+    def _control_fedleave(self, tail, message) -> str:  # type: ignore[no-untyped-def]
+        """ /fedleave <fed-id> — unsubscribe this group from a
+        fed (group admins).  Its bans stop reaching this group;
+        bans already on members here stay until lifted."""
+        key, err = self._mod_gate(message)
+        if err:
+            return err
+        surface = self._group_surface()
+        fed_id = str(tail or "").strip().split(None, 1)[0] \
+            if str(tail or "").strip() else ""
+        if not fed_id:
+            return "usage: /fedleave <fed-id> — see /myfeds."
+        actor = str(message.sender_id or message.sender or "")
+        try:
+            fed = surface.feds.unsubscribe(fed_id, key, by=actor)
+        except ValueError as exc:
+            return str(exc)
+        surface._audit(key, "fed_unsubscribed", fed=fed.id,
+                       by=actor)
+        surface.store.save()
+        return (f"unsubscribed this group from {fed.name} "
+                f"({fed.id}) — its bans stop reaching this group.")
+
+    def _control_fban(self, tail, message) -> str:  # type: ignore[no-untyped-def]
+        """ /fban <fed-id> @member [reason] — ban a member
+        across every group subscribed to the fed (fed admins).
+        The record is a global-scope BanList ban tagged with
+        the fed id, so it is appealable with /appeal and
+        enforced at the join hook in every subscribed group;
+        the platform ban lands in each group now, best-effort
+        per group."""
+        key, err = self._mod_gate(message)
+        if err:
+            return err
+        surface = self._group_surface()
+        parts = str(tail or "").strip().split(None, 1)
+        if not parts:
+            return "usage: /fban <fed-id> @member [reason]."
+        fed_id, rest = parts[0], parts[1] if len(parts) > 1 else ""
+        fed, ferr = self._fed_resolve(surface, key, message, fed_id)
+        if ferr:
+            return ferr
+        res = self._mod_target(surface, key, rest, message)
+        if not res.found:
+            note = self._mod_no_target(res, "fban")
+            if note:
+                return note
+            return ("who should I fed-ban? /fban "
+                    f"{fed.id} @member [reason].")
+        user_id, label, reason = (res.member.user_id,
+                                  res.member.label, res.rest)
+        actor = str(message.sender_id or message.sender or "")
+
+        def call(adapter):  # type: ignore[no-untyped-def]
+            fn = getattr(adapter, "admin_ban", None)
+            if fn is None:
+                raise RuntimeError("this platform path cannot ban")
+            return fn(message.chat, user_id)
+
+        if not self._mod_run(surface, key, message, "fban",
+                             user_id, call):
+            return ("the fed-ban didn't go through here — the "
+                    "platform refused it (it's in /glog). The "
+                    "record is not written.")
+        surface.bans.ban(user_id, reason=reason.strip(),
+                         scope="global", fed_id=fed.id,
+                         banned_by=actor)
+        surface.feds.log_event(fed.id, "fban", by=actor,
+                               user_id=user_id,
+                               reason=reason.strip(), group=key)
+        surface.feds.save()
+        acted, refused = self._fed_platform(
+            surface, fed, user_id, actor, exclude={key})
+        total = 1 + len(acted)
+        text = (f"🔨 {label} fed-banned from {fed.name} — "
+                f"banned in {total} group{'s' if total != 1 else ''}")
+        if refused:
+            text += (f" ({len(refused)} refused: "
+                     + ", ".join(refused) + ")")
+        text += " — appeal with /appeal, the record carries it."
+        return self._admin_reply(message, "ban", text)
+
+    def _control_funban(self, tail, message) -> str:  # type: ignore[no-untyped-def]
+        """ /funban <fed-id> @member — lift a fed ban (fed
+        admins): the record lifts, and the platform unban
+        runs in every subscribed group, best-effort."""
+        key, err = self._mod_gate(message)
+        if err:
+            return err
+        surface = self._group_surface()
+        parts = str(tail or "").strip().split(None, 1)
+        if not parts:
+            return "usage: /funban <fed-id> @member."
+        fed_id, rest = parts[0], parts[1] if len(parts) > 1 else ""
+        fed, ferr = self._fed_resolve(surface, key, message, fed_id)
+        if ferr:
+            return ferr
+        res = self._mod_target(surface, key, rest, message)
+        if not res.found:
+            note = self._mod_no_target(res, "funban")
+            if note:
+                return note
+            return ("who should I fed-unban? /funban "
+                    f"{fed.id} @member.")
+        user_id, label = res.member.user_id, res.member.label
+        actor = str(message.sender_id or message.sender or "")
+        lifted = [b for b in surface.bans.bans_for(user_id)
+                  if b.active and b.fed_id == fed.id]
+        if not lifted:
+            return f"{label} has no live ban from {fed.name}."
+        for ban in lifted:
+            surface.bans.lift(ban.id, by=actor)
+        surface.feds.log_event(fed.id, "funban", by=actor,
+                               user_id=user_id, group=key)
+        surface.feds.save()
+        acted, refused = self._fed_platform(
+            surface, fed, user_id, actor, unban=True)
+        total = len(acted)
+        text = (f"{label} unbanned from {fed.name} — unbanned "
+                f"in {total} group{'s' if total != 1 else ''}")
+        if refused:
+            text += (f" ({len(refused)} refused: "
+                     + ", ".join(refused) + ")")
+        return self._admin_reply(message, "unban", text)
+
+    def _control_myfeds(self, tail, message) -> str:  # type: ignore[no-untyped-def]
+        """ /myfeds — the federations you run, and the ones
+        this group subscribes to.  Read-only; works in DM too."""
+        surface = self._group_surface()
+        sender = str(message.sender_id or message.sender or "")
+        mine = surface.feds.feds_for_admin(sender)
+        lines = ["your federations:"]
+        if not mine:
+            lines.append("none — /newfed <name> starts one.")
+        for fed in mine:
+            role = "owner" if str(fed.owner) == sender else "admin"
+            lines.append(
+                f"{fed.id} · {fed.name} · {role} · "
+                f"{len(fed.groups)} group{'s' if len(fed.groups) != 1 else ''} · "
+                f"{len(fed.admins)} admin{'s' if len(fed.admins) != 1 else ''}")
+        key = self._group_key_or_none(message)
+        if key is not None:
+            subs = surface.feds.feds_for_group(key)
+            lines.append("this group subscribes to:")
+            if not subs:
+                lines.append("none — /fedjoin <fed-id> subscribes.")
+            for fed in subs:
+                lines.append(f"{fed.id} · {fed.name}")
+        return "\n".join(lines)
+
+    def _control_fedinfo(self, tail, message) -> str:  # type: ignore[no-untyped-def]
+        """ /fedinfo <fed-id> — a federation's record: owner,
+        admins, subscribed groups, live bans, recent events."""
+        surface = self._group_surface()
+        fed_id = str(tail or "").strip().split(None, 1)[0] \
+            if str(tail or "").strip() else ""
+        if not fed_id:
+            return "usage: /fedinfo <fed-id> — see /myfeds."
+        try:
+            fed = surface.feds.require(fed_id)
+        except ValueError as exc:
+            return str(exc)
+        bans = [b for b in surface.bans.bans_for_fed(fed.id)
+                if b.active]
+        lines = [f"federation {fed.name} ({fed.id})",
+                 f"owner: {fed.owner}",
+                 "admins: " + (", ".join(fed.admins)
+                               if fed.admins else "none"),
+                 f"groups ({len(fed.groups)}): " + (
+                     ", ".join(fed.groups) if fed.groups
+                     else "none subscribed"),
+                 f"live bans: {len(bans)}"
+                 + ("" if not bans else
+                    " — " + ", ".join(b.user_id for b in bans))]
+        if fed.events:
+            lines.append("recent:")
+            for ev in fed.events[-10:]:
+                lines.append(
+                    f"  {ev.get('kind')} · {ev.get('by', '')}"
+                    + (f" · {ev.get('user_id', '')}"
+                       if ev.get('user_id') else ""))
+        return "\n".join(lines)
+
+    def _control_fedadmin(self, tail, message) -> str:  # type: ignore[no-untyped-def]
+        """ /fedadmin <fed-id> add|remove @member — fed admins
+        (owner only)."""
+        key, err = self._mod_gate(message)
+        if err:
+            return err
+        surface = self._group_surface()
+        parts = str(tail or "").strip().split(None, 2)
+        if len(parts) < 3 or parts[1].lower() not in ("add",
+                                                     "remove"):
+            return ("usage: /fedadmin <fed-id> add|remove @member.")
+        fed_id, verb, rest = parts[0], parts[1].lower(), parts[2]
+        actor = str(message.sender_id or message.sender or "")
+        try:
+            fed = surface.feds.require_owner(fed_id, actor)
+        except ValueError as exc:
+            return str(exc)
+        res = self._mod_target(surface, key, rest, message)
+        if not res.found:
+            note = self._mod_no_target(res, "fedadmin")
+            if note:
+                return note
+            return "who should I add or remove? /fedadmin " \
+                   f"{fed.id} add|remove @member."
+        user_id, label = res.member.user_id, res.member.label
+        try:
+            if verb == "add":
+                surface.feds.add_admin(fed.id, user_id, by=actor)
+            else:
+                surface.feds.remove_admin(fed.id, user_id, by=actor)
+        except ValueError as exc:
+            return str(exc)
+        surface._audit(key, "fed_admin_" + verb, fed=fed.id,
+                       user_id=user_id, by=actor)
+        surface.store.save()
+        word = "now" if verb == "add" else "no longer"
+        return f"{label} is {word} a fed admin of {fed.name}."
 
     def _fire_warn_step(self, surface, key, message, user_id,  # type: ignore[no-untyped-def]
                         step) -> tuple:
@@ -22441,6 +22950,82 @@ class RuntimeGroupMixin:
                 "adapter restrict surface refused or missing")
             surface.store.save()
             return ok
+        if kind == "tban":
+            # Rose build 3: a temp-ban from the flood mode — the
+            # platform ban now, the BanList record with its own
+            # expiry, and the sweep lifts both when the time is
+            # up.  A flood ban (kind "ban", rule "flood") gets
+            # the same record so it sticks at the join hook.
+            seconds = max(1, int(action.get("seconds") or 3600))
+            fn = getattr(adapter, "admin_ban", None) \
+                if adapter else None
+            if fn is None:
+                surface._audit(
+                    key, "moderation_unexecuted", action=kind,
+                    rule=action.get("rule"), user_id=user_id,
+                    reason="adapter has no admin_ban")
+                surface.store.save()
+                return False
+            try:
+                out = fn(message.chat, user_id)
+                if isinstance(out, dict) \
+                        and out.get("ok") is False:
+                    raise RuntimeError(str(out.get("error")
+                                           or "platform refused"))
+            except Exception as exc:  # noqa: BLE001 - audited
+                surface._audit(
+                    key, "moderation_unexecuted", action=kind,
+                    rule=action.get("rule"), user_id=user_id,
+                    reason=f"{type(exc).__name__}: {exc}")
+                surface.store.save()
+                return False
+            surface.bans.ban(
+                user_id, reason=str(action.get("reason") or ""),
+                group_id=key,
+                expires_at=time.time() + seconds,
+                banned_by=str(action.get("rule") or "flood"))
+            surface._audit(key, "moderation_executed", action=kind,
+                           rule=action.get("rule"), user_id=user_id,
+                           seconds=seconds)
+            surface.store.save()
+            return True
+        if kind == "tmute":
+            # Rose build 3: a timed mute from the flood mode —
+            # the flood's own seconds, not the standing hour.
+            seconds = max(1, int(action.get("seconds") or 3600))
+            minutes = max(1, seconds // 60)
+            fn = getattr(adapter, "admin_restrict", None) \
+                if adapter else None
+            if fn is None:
+                surface._audit(
+                    key, "moderation_unexecuted", action=kind,
+                    rule=action.get("rule"), user_id=user_id,
+                    reason="adapter has no admin_restrict")
+                surface.store.save()
+                return False
+            try:
+                try:
+                    out = fn(message.chat, user_id,
+                             minutes=minutes)
+                except TypeError:
+                    out = fn(message.chat, user_id,
+                             until=int(time.time()) + seconds)
+                if isinstance(out, dict) \
+                        and out.get("ok") is False:
+                    raise RuntimeError(str(out.get("error")
+                                           or "platform refused"))
+            except Exception as exc:  # noqa: BLE001 - audited
+                surface._audit(
+                    key, "moderation_unexecuted", action=kind,
+                    rule=action.get("rule"), user_id=user_id,
+                    reason=f"{type(exc).__name__}: {exc}")
+                surface.store.save()
+                return False
+            surface._audit(key, "moderation_executed", action=kind,
+                           rule=action.get("rule"), user_id=user_id,
+                           seconds=seconds)
+            surface.store.save()
+            return True
         method = {"delete": "admin_delete", "ban": "admin_ban",
                   "mute": "admin_restrict"}.get(kind)
         if method is None:
@@ -22483,6 +23068,15 @@ class RuntimeGroupMixin:
                 reason=f"{type(exc).__name__}: {exc}")
             surface.store.save()
             return False
+        if kind == "ban" and action.get("rule") == "flood":
+            # A flood-mode ban sticks at the join hook too: the
+            # BanList record is what keeps a banned flooder out
+            # after they rejoin (Rose build 3).  Ladder bans keep
+            # their shipped shape — the audit trail is their
+            # record.
+            surface.bans.ban(
+                user_id, reason=str(action.get("reason") or ""),
+                group_id=key, banned_by="flood")
         surface._audit(key, "moderation_executed", action=kind,
                        rule=action.get("rule"), user_id=user_id)
         surface.store.save()

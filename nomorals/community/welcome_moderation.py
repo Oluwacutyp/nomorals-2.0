@@ -308,6 +308,12 @@ class CaptchaGate:
 class ModerationConfig:
     flood_window_s: float = 30.0
     flood_max: int = 8  # > N messages inside the window → flood
+    # Flood mode (Rose build 3): what a flood earns — mute (the
+    # shipped default), ban, kick, tban or tmute.  tban/tmute use
+    # flood_action_seconds.  Unknown values degrade to mute, never
+    # to a crash and never to a stronger action than asked.
+    flood_action: str = "mute"
+    flood_action_seconds: int = 3600
     link_allowlist: list[str] = field(default_factory=list)  # domains
     repeat_threshold: int = 3  # same text this many times → repeated
     repeat_window_s: float = 300.0
@@ -326,6 +332,9 @@ class ModerationAction:
     rule: str = ""
     user_id: str = ""
     group_id: str = ""
+    # Temp actions (Rose build 3): the length in seconds for a
+    # "tban" / "tmute" action; 0 for every other kind.
+    seconds: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -343,13 +352,30 @@ class Ban:
     lifted_at: float | None = None
     lifted_by: str = ""
     appeal_id: str = ""
+    # Temp-ban (Rose build 3): unix time the ban lifts itself, or
+    # None for a permanent ban.  Fed bans (Rose build 3): the fed
+    # id that owns this ban, or "" for the owner's own global ban.
+    expires_at: float | None = None
+    fed_id: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
     @property
     def active(self) -> bool:
-        return self.lifted_at is None
+        # An expired temp-ban reads as inactive everywhere — the
+        # record stays for the audit trail until the sweep lifts
+        # it (lifted_at/lifted_by = "expiry").
+        if self.lifted_at is not None:
+            return False
+        return self.expires_at is None \
+            or self.expires_at > time.time()
+
+    @property
+    def expired(self) -> bool:
+        return self.lifted_at is None \
+            and self.expires_at is not None \
+            and self.expires_at <= time.time()
 
 
 @dataclass
@@ -482,6 +508,7 @@ class BanList:
     def ban(
         self, user_id: str, *, reason: str, group_id: str = "",
         scope: str = "group", banned_by: str = "",
+        expires_at: float | None = None, fed_id: str = "",
     ) -> Ban:
         if scope not in ("group", "global"):
             raise ValueError(f"scope must be group|global, got {scope!r}")
@@ -489,21 +516,49 @@ class BanList:
             id=self._next_id("ban"), user_id=user_id,
             group_id="" if scope == "global" else group_id,
             scope=scope, reason=reason, banned_by=banned_by,
-            created_at=time.time(),
+            created_at=time.time(), expires_at=expires_at,
+            fed_id=str(fed_id or ""),
         )
         self._bans[ban.id] = ban
         self._persist()
         return ban
 
-    def is_banned(self, user_id: str, group_id: str = "") -> Ban | None:
+    def is_banned(self, user_id: str, group_id: str = "",
+                  fed_ids: Any = ()) -> Ban | None:
+        """The active ban on this user that reaches this group:
+        a group ban for this group; a global ban with no fed
+        (the owner's own scope — everywhere); a fed ban only
+        when this group subscribes to that fed.  ``fed_ids`` is
+        the set of fed ids the group subscribes to."""
+        wanted = {str(f) for f in (fed_ids or ())}
         for ban in self._bans.values():
             if not ban.active or ban.user_id != user_id:
                 continue
             if ban.scope == "global":
-                return ban
+                if not ban.fed_id or ban.fed_id in wanted:
+                    return ban
+                continue
             if group_id and ban.group_id == group_id:
                 return ban
         return None
+
+    def sweep_expired(self, now: float | None = None
+                      ) -> list[Ban]:
+        """Lift every temp-ban whose time is up.  The lift is
+        recorded (lifted_by "expiry") so the audit trail shows
+        the ban ended on its own clock, never by an admin's
+        hand.  Returns the bans lifted, oldest first."""
+        when = now if now is not None else time.time()
+        lifted = [b for b in sorted(
+            self._bans.values(), key=lambda b: b.created_at)
+            if b.lifted_at is None and b.expires_at is not None
+            and b.expires_at <= when]
+        for ban in lifted:
+            ban.lifted_at = when
+            ban.lifted_by = "expiry"
+        if lifted:
+            self._persist()
+        return lifted
 
     def lift(self, ban_id: str, *, by: str = "") -> Ban | None:
         ban = self._bans.get(ban_id)
@@ -516,12 +571,20 @@ class BanList:
     def bans_for(self, user_id: str) -> list[Ban]:
         return [b for b in self._bans.values() if b.user_id == user_id]
 
+    def bans_for_fed(self, fed_id: str) -> list[Ban]:
+        """Every ban this federation wrote (active or lifted) —
+        the record a fed's delete or /fedinfo reads."""
+        return [b for b in self._bans.values()
+                if b.fed_id == str(fed_id or "")]
+
     # ── appeals ────────────────────────────────────────────────────
 
     def file_appeal(self, user_id: str, ban_id: str, reason: str) -> Appeal:
         ban = self._bans.get(ban_id)
         if ban is None or ban.user_id != user_id:
             raise ValueError("no such ban for this user — cannot appeal")
+        if ban.expired:
+            raise ValueError("that ban already expired — nothing to appeal")
         if not ban.active:
             raise ValueError("ban already lifted — nothing to appeal")
         for other in self._appeals.values():
@@ -586,6 +649,7 @@ class Moderator:
     def check_message(
         self, group_id: str, user_id: str, text: str, ts: float | None = None,
         *, exempt: bool = False, uncounted: bool = False,
+        fed_ids: Any = (),
     ) -> list[ModerationAction]:
         """Evaluate one message. Returns actions (empty = allow).
 
@@ -611,7 +675,8 @@ class Moderator:
         now = ts if ts is not None else time.time()
         cfg = self.config
         actions: list[ModerationAction] = []
-        banned = self.bans.is_banned(user_id, group_id)
+        banned = self.bans.is_banned(user_id, group_id,
+                                     fed_ids=fed_ids)
         if banned:
             act = ModerationAction(
                 kind="ban", reason=f"already banned: {banned.reason}",
@@ -622,7 +687,10 @@ class Moderator:
             return actions
         if exempt:
             return actions
-        # Flood: sliding window per (group, user).
+        # Flood: sliding window per (group, user).  The action is
+        # the group's flood MODE (Rose build 3) — mute by default,
+        # ban / kick / tban / tmute when the admins chose one; an
+        # unknown mode degrades to mute, never to a stronger act.
         key = (group_id, user_id)
         if not uncounted:
             window = self._recent[key]
@@ -630,9 +698,21 @@ class Moderator:
             while window and window[0] < now - cfg.flood_window_s:
                 window.popleft()
             if len(window) > cfg.flood_max:
+                mode = str(getattr(cfg, "flood_action", "mute")
+                           or "mute").lower()
+                if mode not in ("mute", "ban", "kick", "tban",
+                                "tmute"):
+                    mode = "mute"
+                seconds = 0
+                if mode in ("tban", "tmute"):
+                    seconds = max(
+                        1, int(getattr(cfg, "flood_action_seconds",
+                                       3600) or 3600))
                 act = ModerationAction(
-                    kind="mute", reason=f"flood: {len(window)} msgs in {cfg.flood_window_s:.0f}s",
+                    kind=mode,
+                    reason=f"flood: {len(window)} msgs in {cfg.flood_window_s:.0f}s",
                     rule="flood", user_id=user_id, group_id=group_id,
+                    seconds=seconds,
                 )
                 actions.append(act)
                 self._log(act)

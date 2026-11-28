@@ -11132,6 +11132,39 @@ class PartnerRuntime(
         if kind == "warn":
             return self._control_warn(command.tail, message)
 
+        if kind == "tban":
+            return self._control_tban(command.tail, message)
+
+        if kind == "resetwarns":
+            return self._control_resetwarns(command.tail, message)
+
+        if kind == "newfed":
+            return self._control_newfed(command.tail, message)
+
+        if kind == "delfed":
+            return self._control_delfed(command.tail, message)
+
+        if kind == "fban":
+            return self._control_fban(command.tail, message)
+
+        if kind == "funban":
+            return self._control_funban(command.tail, message)
+
+        if kind == "myfeds":
+            return self._control_myfeds(command.tail, message)
+
+        if kind == "fedinfo":
+            return self._control_fedinfo(command.tail, message)
+
+        if kind == "fedjoin":
+            return self._control_fedjoin(command.tail, message)
+
+        if kind == "fedleave":
+            return self._control_fedleave(command.tail, message)
+
+        if kind == "fedadmin":
+            return self._control_fedadmin(command.tail, message)
+
         if kind == "pin":
             return self._control_pin(command.tail, message)
 

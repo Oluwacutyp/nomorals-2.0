@@ -703,7 +703,9 @@ def test_registry_counts_include_join_pipeline():
         assert kind in COMMAND_DETAILS
         assert any(kind in kinds for _, kinds in _HELP_GROUPS)
         assert any(kind in kinds for _, kinds in LIST_GROUPS)
-    assert len(PUBLIC_COMMANDS) == 291
-    # 692 on pristine e1121faf (the 691 pin was already stale by 1)
-    # + /outfit (gapfix173).
-    assert len(CONTROL_COMMANDS) == 693
+    assert len(PUBLIC_COMMANDS) == 302
+    # 291 on pristine 2deb8285 + 11 Rose build-3 kinds (gapfix174):
+    # tban, resetwarns, newfed, delfed, fban, funban, myfeds,
+    # fedinfo, fedjoin, fedleave, fedadmin.
+    assert len(CONTROL_COMMANDS) == 704
+    # 693 on pristine 2deb8285 + the same 11 (gapfix174).

@@ -256,6 +256,9 @@ PUBLIC_COMMANDS: frozenset[str] = frozenset([
     "drop", "claim",
     "mute", "unmute", "ban", "unban", "kick", "warn", "pin",
     "unpin", "purge", "slowmode", "report", "appeal", "massreport",
+    "tban", "resetwarns",
+    "newfed", "delfed", "fban", "funban", "myfeds", "fedinfo",
+    "fedjoin", "fedleave", "fedadmin",
     "cleanup", "rmdeleted", "rminactive",
     "tag", "bansender", "unbansender", "reactwipe", "boosters",
     "party", "ajo", "cgroup", "room", "challenge", "match",
@@ -881,6 +884,17 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "unban": (0, 1),          # /unban [@member] — admin: lift a ban
     "kick": (0, None),        # /kick [@member] [reason] — admin: out now, may rejoin
     "warn": (0, None),        # /warn [@member] [reason] — admin: warns escalate to an auto-mute at the limit
+    "tban": (0, None),        # /tban <10m|2h|1d> [@member] [reason] — admin: a ban that lifts itself when the time is up (Rose build 3)
+    "resetwarns": (0, 1),     # /resetwarns [@member] — admin: clear a member's warns + strike history (Rose build 3)
+    "newfed": (0, None),      # /newfed <name> — admin: create a federation (Rose build 3)
+    "delfed": (0, 1),         # /delfed <fed-id> — admin: delete a federation you own; its bans lift with it (Rose build 3)
+    "fban": (0, None),        # /fban <fed-id> [@member] [reason] — fed admin: ban across every subscribed group; appealable (Rose build 3)
+    "funban": (0, None),      # /funban <fed-id> [@member] — fed admin: lift a fed ban everywhere (Rose build 3)
+    "myfeds": (0, None),      # /myfeds — the federations you run + the ones this group subscribes to (Rose build 3)
+    "fedinfo": (0, 1),        # /fedinfo <fed-id> — a federation's record: owner, admins, groups, live bans, recent events (Rose build 3)
+    "fedjoin": (0, 1),        # /fedjoin <fed-id> — admin: subscribe this group to a fed (Rose build 3)
+    "fedleave": (0, 1),       # /fedleave <fed-id> — admin: unsubscribe this group from a fed (Rose build 3)
+    "fedadmin": (0, None),    # /fedadmin <fed-id> add|remove @member — fed owner: manage a fed's admins (Rose build 3)
     "pin": (0, 0),            # /pin — admin: pin the message you reply to
     "unpin": (0, 0),          # /unpin — admin: unpin the current pin
     "purge": (0, 0),          # /purge — admin: delete the message you reply to
@@ -4317,6 +4331,50 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
             "usage": "/warn as a reply, or /warn @member [reason]",
             "example": "/warn @ada caps",
             "related": "/mute /member"},
+    "tban": {"what": "temp-ban a member (admins): out of the group until the length runs out, then the ban lifts itself — the record and the platform lift ride the same clock, audited as tempban_lifted. A permanent ban is /ban.",
+            "usage": "/tban 1d as a reply, or /tban 1d @member [reason]",
+            "example": "/tban 1d @spammer flooding",
+            "related": "/ban /unban /mute"},
+    "resetwarns": {"what": "clear a member's warns (admins) — their warn count and their strike-spine history both reset to a clean slate.",
+            "usage": "/resetwarns @member",
+            "example": "/resetwarns @ada",
+            "related": "/warn /strikes"},
+    "newfed": {"what": "create a federation (admins): a named set of groups sharing one ban list. You become its owner; groups subscribe with /fedjoin, and a fed admin's /fban bans across every subscribed group.",
+            "usage": "/newfed <name>",
+            "example": "/newfed Spam Hunters",
+            "related": "/myfeds /fedjoin /fban"},
+    "delfed": {"what": "delete a federation you own (admins): its bans lift with it, so no orphaned fed ban outlives the fed that wrote it.",
+            "usage": "/delfed <fed-id>",
+            "example": "/delfed fed-000001",
+            "related": "/newfed /myfeds"},
+    "fban": {"what": "fed-ban a member (fed admins): banned across every group subscribed to the federation. The record is a global-scope ban tagged with the fed id, so it is appealable with /appeal and enforced at the join hook in every subscribed group.",
+            "usage": "/fban <fed-id> as a reply, or /fban <fed-id> @member [reason]",
+            "example": "/fban fed-000001 @spammer flooding",
+            "related": "/funban /fedinfo /appeal"},
+    "funban": {"what": "lift a fed ban (fed admins): the record lifts and the platform unban runs in every subscribed group.",
+            "usage": "/funban <fed-id> @member",
+            "example": "/funban fed-000001 @ada",
+            "related": "/fban /fedinfo"},
+    "myfeds": {"what": "the federations you run, and the ones this group subscribes to. Works in DM too.",
+            "usage": "/myfeds",
+            "example": "/myfeds",
+            "related": "/newfed /fedinfo /fedjoin"},
+    "fedinfo": {"what": "a federation's record: owner, admins, subscribed groups, live bans, recent events.",
+            "usage": "/fedinfo <fed-id>",
+            "example": "/fedinfo fed-000001",
+            "related": "/myfeds /fban"},
+    "fedjoin": {"what": "subscribe this group to a federation (admins): fed bans reach this group from now on.",
+            "usage": "/fedjoin <fed-id>",
+            "example": "/fedjoin fed-000001",
+            "related": "/fedleave /myfeds"},
+    "fedleave": {"what": "unsubscribe this group from a federation (admins): its bans stop reaching this group. Bans already on members here stay until lifted.",
+            "usage": "/fedleave <fed-id>",
+            "example": "/fedleave fed-000001",
+            "related": "/fedjoin /myfeds"},
+    "fedadmin": {"what": "manage a federation's admins (fed owner only): add or remove an admin by name.",
+            "usage": "/fedadmin <fed-id> add|remove @member",
+            "example": "/fedadmin fed-000001 add @mod",
+            "related": "/myfeds /fedinfo"},
     "pin": {"what": "pin a message (admins): reply to the message with /pin.",
             "usage": "/pin as a reply",
             "example": "/pin",
@@ -5290,7 +5348,11 @@ _HELP_GROUPS: list[tuple[str, list[str]]] = [
                             "contributions", "boards", "webshot",
                             "webrec",
                             "mute", "unmute", "ban", "unban", "kick",
-                            "warn", "pin", "unpin", "purge", "slowmode",
+                            "warn", "tban", "resetwarns",
+                            "newfed", "delfed", "fban", "funban",
+                            "myfeds", "fedinfo", "fedjoin", "fedleave",
+                            "fedadmin",
+                            "pin", "unpin", "purge", "slowmode",
                             "report", "appeal", "massreport",
                             "cleanup", "rmdeleted", "rminactive",
                             "tag", "bansender", "unbansender",
@@ -5620,6 +5682,9 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "webshot", "webrec",
       "mute", "unmute", "ban", "unban", "kick", "warn", "pin",
       "unpin", "purge", "slowmode", "report", "appeal", "massreport",
+      "tban", "resetwarns",
+      "newfed", "delfed", "fban", "funban", "myfeds", "fedinfo",
+      "fedjoin", "fedleave", "fedadmin",
       "cleanup", "rmdeleted", "rminactive",
       "tag", "bansender", "unbansender", "reactwipe", "boosters",
       "party", "ajo"]),

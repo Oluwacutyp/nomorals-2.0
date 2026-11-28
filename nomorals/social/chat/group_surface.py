@@ -40,6 +40,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ...community.federations import FederationStore
 from ...community.group_conflict import (
     CONFLICT_DEFAULTS,
     GroupConflict,
@@ -149,7 +150,8 @@ MSG_CACHE_RING = 200
 #: gated) but carry no bot-system standing on their own.
 BOT_PLATFORMS = ("telegram-bot", "telegram-personal")
 _ACTION_RANK = {"allow": 0, "warn": 1, "delete": 2, "mute": 3,
-                "acceptance_restrict": 3, "kick": 4, "ban": 5}
+                "acceptance_restrict": 3, "kick": 4, "ban": 5,
+                "tban": 5, "tmute": 3}
 
 #: Log channels (pull-only, Rose §4): the categories a
 #: group's pull view filters by.  Every designation shows the
@@ -284,6 +286,14 @@ def _default_settings() -> dict[str, Any]:
         "moderation": {
             "flood_max": 6,
             "flood_window_s": 10.0,
+            # Flood mode (Rose build 3): what a flood earns —
+            # mute | ban | kick | tban | tmute; tban/tmute use
+            # flood_action_seconds (default 1h).  The action
+            # lands on the shared strike spine like every other
+            # sensor hit, so a flood ban still counts toward the
+            # ladder.
+            "flood_action": "mute",
+            "flood_action_seconds": 3600,
             "repeat_threshold": 3,
             "link_allowlist": [],
             "word_filters": [],
@@ -714,9 +724,13 @@ class GroupSurface:
 
     def __init__(self, store: GroupStore,
                  ban_list: BanList | None = None,
-                 owner_registry: Any = None) -> None:
+                 owner_registry: Any = None,
+                 federations: FederationStore | None = None) -> None:
         self.store = store
         self.bans = ban_list or BanList()
+        # Federations (Rose build 3): the fed records beside the
+        # ban list — None = a fresh in-memory store (bare rigs).
+        self.feds = federations or FederationStore()
         # The §19 owner record (identities / sudo / deputies):
         # the pipeline reads roles from it; None = no record
         # wired (bare rigs), roles simply never resolve.
@@ -1055,6 +1069,10 @@ class GroupSurface:
                     flood_max=int(cfg.get("flood_max") or 6),
                     flood_window_s=float(
                         cfg.get("flood_window_s") or 10.0),
+                    flood_action=str(
+                        cfg.get("flood_action") or "mute"),
+                    flood_action_seconds=int(
+                        cfg.get("flood_action_seconds") or 3600),
                     repeat_threshold=int(
                         cfg.get("repeat_threshold") or 3),
                     link_allowlist=list(
@@ -1499,7 +1517,9 @@ class GroupSurface:
         admin_action, the defense ladder writes
         moderation_executed; an unban of either kind clears)."""
         try:
-            ban = self.bans.is_banned(user_id, group_key)
+            wanted = self.fed_ids_for(group_key)
+            ban = self.bans.is_banned(user_id, group_key,
+                                      fed_ids=wanted)
             if ban is not None:
                 return {"source": "ban_list",
                         "reason": str(getattr(ban, "reason", "")
@@ -1507,6 +1527,13 @@ class GroupSurface:
             for record in self.bans.bans_for(user_id):
                 if getattr(record, "active", False) and \
                         getattr(record, "scope", "") == "global":
+                    # A fed ban counts only where the group
+                    # subscribes to that fed (Rose build 3:
+                    # per-federation scope) — an unsubscribed
+                    # group must not refuse the join.
+                    fed = str(getattr(record, "fed_id", "") or "")
+                    if fed and fed not in wanted:
+                        continue
                     return {"source": "ban_list_global",
                             "reason": str(
                                 getattr(record, "reason", "") or "")}
@@ -3019,7 +3046,8 @@ class GroupSurface:
         if text:
             for action in self._moderator(group_key).check_message(
                     group_key, user_id, text, ts=now,
-                    exempt=privileged, uncounted=game_input):
+                    exempt=privileged, uncounted=game_input,
+                    fed_ids=self.fed_ids_for(group_key)):
                 self._audit(group_key, "moderation",
                             action=action.kind, rule=action.rule,
                             reason=action.reason, user_id=user_id,
@@ -3033,7 +3061,8 @@ class GroupSurface:
                     # message is a record, not an action.
                     continue
                 actions.append(action.to_dict())
-                if action.kind in ("warn", "delete", "mute", "ban"):
+                if action.kind in ("warn", "delete", "mute", "ban",
+                                   "kick", "tban", "tmute"):
                     strike("moderator", action.rule, action.kind)
 
         # ── stage 3: envelope sensors ──────────────────────────
@@ -4939,6 +4968,47 @@ class GroupSurface:
                     count=count, reason=reason[:200])
         self.store.save()
         return count
+
+    def fed_ids_for(self, group_key: str) -> frozenset[str]:
+        """The fed ids this group subscribes to — the set a fed
+        ban must belong to before it reaches this group (Rose
+        build 3: per-federation scope)."""
+        try:
+            return frozenset(self.feds.fed_ids_for_group(group_key))
+        except Exception:  # noqa: BLE001 - a store that cannot
+            return frozenset()  # answer simply denies fed bans
+
+    def fed_ids_for_group(self, group_key: str) -> frozenset[str]:
+        """Alias of fed_ids_for — same answer, the name the
+        command layer reads when it needs a group's feds."""
+        return self.fed_ids_for(group_key)
+
+    def sweep_expired_bans(self, group_key: str,
+                           now: float | None = None) -> list[Any]:
+        """Lift this group's expired temp-bans: the BanList
+        sweep lifts them all (expiry is one global fact), and
+        the ones visible HERE are audited into this group's
+        held log as ``tempban_lifted`` and returned, so the
+        caller can lift them on the platform too.  Throttled
+        by the caller (the turn rides it at most once a
+        minute per group)."""
+        when = now if now is not None else time.time()
+        wanted = self.fed_ids_for(group_key)
+        lifted = self.bans.sweep_expired(now=when)
+        visible = []
+        for ban in lifted:
+            if ban.scope == "global" and ban.fed_id \
+                    and ban.fed_id not in wanted:
+                continue
+            if ban.scope == "group" and ban.group_id != group_key:
+                continue
+            visible.append(ban)
+            self._audit(group_key, "tempban_lifted",
+                        user_id=ban.user_id, ban=ban.id,
+                        reason=ban.reason, fed=ban.fed_id or "")
+        if visible:
+            self.store.save()
+        return visible
 
     def clear_warns(self, group_key: str, user_id: str) -> None:
         member = self.store.group(group_key)["members"].get(user_id)
@@ -10750,4 +10820,5 @@ def default_surface(workspace_dir: str | Path) -> GroupSurface:
     return GroupSurface(
         GroupStore(root / "groups.json").load(),
         ban_list=BanList(root / "bans.json"),
+        federations=FederationStore(root / "federations.json"),
         owner_registry=default_registry(workspace_dir))
