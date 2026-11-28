@@ -31,9 +31,12 @@ does:
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 import re
 import shutil
+import signal
 import subprocess
 import time
 from collections.abc import Callable
@@ -105,6 +108,64 @@ _TEST_TAIL_CHARS = 2000
 
 #: Test-command wall budget (seconds) when the run has more left.
 _TEST_TIMEOUT_S = 120.0
+
+#: Env vars a worker test command may inherit. The verifier runs
+#: LLM-generated test code, so the child gets ONLY this allowlist —
+#: never the host env, which carries tokens and keys. Each entry is
+#: here because a rung's toolchain reads it:
+#:   PATH — locate python3 / cargo / go / pytest.
+#:   HOME — pytest cache, cargo/go default homes, temp resolution.
+#:   TMPDIR / TEMP / TMP — temp dirs (POSIX / Windows).
+#:   SystemRoot / SystemDrive — Windows DLL loading.
+#:   USERPROFILE — Windows cargo/go home fallback.
+#:   APPDATA / LOCALAPPDATA — Windows go env file, cargo fallback.
+#:   CARGO_HOME / RUSTUP_HOME — Rust toolchain location when the
+#:     box customizes it.
+#:   GOCACHE / GOPATH / GOMODCACHE / GOENV — Go cache and module
+#:     locations when the box customizes them.
+#:   LANG / LC_ALL / LC_CTYPE — output decoding for text capture.
+#: Deliberately NOT inherited: PYTHONPATH (would let worker tests
+#: import host repo code), PYTHONHOME (would re-point the
+#: interpreter's stdlib), PYTHONNOUSERSITE (a harness knob — the
+#: rung's test commands resolve their toolchain, e.g. pytest, from
+#: user site-packages, and inheriting it breaks verification),
+#: PYTEST_ADDOPTS (would alter the verifier's fixed test command),
+#: and anything credential-bearing (NM_*, *_TOKEN, *_KEY, AWS_*, GH_*).
+_WORKER_ENV_ALLOWLIST = frozenset({
+    "PATH", "HOME", "TMPDIR", "TEMP", "TMP",
+    "SystemRoot", "SystemDrive", "USERPROFILE",
+    "APPDATA", "LOCALAPPDATA",
+    "CARGO_HOME", "RUSTUP_HOME",
+    "GOCACHE", "GOPATH", "GOMODCACHE", "GOENV",
+    "LANG", "LC_ALL", "LC_CTYPE",
+})
+
+
+def _worker_env() -> dict[str, str]:
+    """The child env for a worker test command: only the allowlisted
+    vars that are actually set on the host."""
+    return {key: os.environ[key] for key in _WORKER_ENV_ALLOWLIST
+            if key in os.environ}
+
+
+def _kill_tree(proc: subprocess.Popen, sig_name: str = "SIGKILL") -> None:
+    """Signal ``proc``'s whole process group, or the process alone.
+
+    Same shape as the house helper in ``nomorals/builders/run.py``:
+    on Windows ``os.killpg``/``os.getpgid`` and ``SIGKILL`` do not
+    exist, so the group kill raises ``AttributeError`` and we fall
+    back to signalling the single process (with ``SIGTERM`` when
+    ``SIGKILL`` is missing). Never raises.
+    """
+    sig = getattr(signal, sig_name, None)
+    if sig is None:
+        sig = signal.SIGTERM
+    try:
+        os.killpg(os.getpgid(proc.pid), sig)
+    except (OSError, ProcessLookupError, AttributeError):
+        with contextlib.suppress(OSError, ProcessLookupError,
+                                 AttributeError):
+            os.kill(proc.pid, sig)
 
 
 def _is_test_file(rel: str, language: str) -> bool:
@@ -459,26 +520,39 @@ class BuildSwarm:
     @staticmethod
     def _run_command(cmd: list[str], *, cwd: Path,
                      timeout: float) -> tuple[int, str]:
-        """Run one command, capturing combined output. Never raises:
-        a timeout is rc 124 with the reason attached."""
+        """Run one command in its own process group with only the
+        allowlisted env, capturing combined output. Never raises:
+        a timeout is rc 124 with the reason attached, and the whole
+        process group is killed — a timed-out test cannot leave
+        grandchildren running."""
         try:
-            proc = subprocess.run(
-                [str(c) for c in cmd], cwd=str(cwd), timeout=timeout,
-                capture_output=True, text=True)
-            out = (proc.stdout or "") + (proc.stderr or "")
-            return proc.returncode, out[-_TEST_TAIL_CHARS:]
-        except subprocess.TimeoutExpired as exc:
-            out = b""
-            if exc.stdout:
-                out += exc.stdout if isinstance(exc.stdout, bytes) \
-                    else exc.stdout.encode()
-            if exc.stderr:
-                out += exc.stderr if isinstance(exc.stderr, bytes) \
-                    else exc.stderr.encode()
-            text = out.decode("utf-8", "replace")[-_TEST_TAIL_CHARS:]
-            return 124, f"command timed out after {timeout:.0f}s\n{text}"
+            proc = subprocess.Popen(
+                [str(c) for c in cmd], cwd=str(cwd),
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, errors="replace",
+                start_new_session=True, env=_worker_env())
         except OSError as exc:
             return 127, f"could not run {' '.join(map(str, cmd))}: {exc}"
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _kill_tree(proc)
+            try:
+                out, err = proc.communicate(timeout=10)
+            except subprocess.TimeoutExpired as exc:
+                # A survivor still holds the pipes open (only
+                # possible where the group kill degraded to a single
+                # process kill). Reap the direct child and report
+                # with whatever partial output the exception kept.
+                _kill_tree(proc)
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    proc.wait(timeout=5)
+                out = exc.stdout or ""
+                err = exc.stderr or ""
+            text = ((out or "") + (err or ""))[-_TEST_TAIL_CHARS:]
+            return 124, f"command timed out after {timeout:.0f}s\n{text}"
+        out = (out or "") + (err or "")
+        return proc.returncode, out[-_TEST_TAIL_CHARS:]
 
     def _verify_leg(self, leg: BuildLeg,
                     *, timeout: float = _TEST_TIMEOUT_S) -> BuildLeg:
@@ -603,11 +677,19 @@ class BuildSwarm:
                     _TEST_TIMEOUT_S, max(10.0, deadline - time.time())))
             if leg.accepted:
                 continue
-            # exactly one retry, with the verifier's reasons attached
+            # Exactly one retry, with the verifier's reasons attached —
+            # in a FRESH dir, never attempt 0's. Attempt 0 may still
+            # be running when its future times out (the pool thread
+            # cannot be killed), so reusing its dir would race the
+            # retry against a live writer and reuse its dirty
+            # mid-write files. Nothing pre-populates a work dir in
+            # this module — there are no seed files to copy — so the
+            # retry starts empty and rebuilds from the brief plus the
+            # verifier's reasons.
             retry = self._run_worker(
-                tasks[i], run_dir / tasks[i].name, deadline, attempt=1,
-                notes=list(leg.reasons), on_progress=on_progress,
-                index=i, total=len(tasks))
+                tasks[i], run_dir / f"{tasks[i].name}-retry1", deadline,
+                attempt=1, notes=list(leg.reasons),
+                on_progress=on_progress, index=i, total=len(tasks))
             if retry.ok:
                 self._verify_leg(retry, timeout=min(
                     _TEST_TIMEOUT_S, max(10.0, deadline - time.time())))
