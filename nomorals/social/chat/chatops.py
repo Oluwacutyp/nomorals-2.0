@@ -74,6 +74,7 @@ CHATOPS_COMMANDS = frozenset({
     "readchat", "unreadchat", "star", "unstar",
     "forward",
     "unsend", "edit", "editmsg", "antiedit", "poststatus",
+    "gstatus",
     "sendonce", "sendnote",
     "chanstory", "channeltexts",
     "block", "unblock", "anticall", "disappear",

@@ -1515,22 +1515,28 @@ class PersonalSurfaces:
                            account_id: str = "", text: str = "",
                            media_kind: str = "",
                            source_id: str = "",
+                           via: str = "/poststatus",
+                           group_id: str = "",
                            ts: float = 0.0) -> dict[str, Any]:
         """Journal one status the OWNER posted through Devon
         (/poststatus): his own acts on his account are part of
         the personal record like everything the surface does —
-        an unjournaled act would be a silent one.  Returns the
+        an unjournaled act would be a silent one.  ``via``
+        names the command that posted it (``/gstatus`` posts a
+        GROUP status — ``group_id`` then carries the group it
+        went to, in the entry's counterpart slot).  Returns the
         journal entry written."""
         rec = self.resolve_event_account(platform, account_id)
         entry = {
             "ts": float(ts or self._clock()),
             "kind": "status_posted", "account": rec.id,
-            "platform": platform, "counterpart_id": "",
+            "platform": platform,
+            "counterpart_id": str(group_id or ""),
             "poster_name": "", "media_kind": media_kind,
             "source_id": str(source_id or ""), "path": "",
             "bytes": 0,
             "text": str(text or "")[:200],
-            "note": "posted as the owner via /poststatus"}
+            "note": f"posted as the owner via {via}"}
         _append_jsonl(self.vault.journal_path, entry)
         return entry
 

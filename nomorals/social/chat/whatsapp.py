@@ -203,6 +203,7 @@ UNCONFIRMED_SEND_ERROR = (
 _GUARD_SEND_CMDS = frozenset({
     "send", "send_media", "send_poll", "send_location", "send_contact",
     "forward", "react", "status_react", "status_send",
+    "group_status_send",
 })
 
 #: Body of the follow-up text message that carries a media send's
@@ -3069,6 +3070,62 @@ class WhatsAppAdapter(ChatAdapter):
         if audience:
             payload["audience"] = [str(a) for a in audience if a]
         return self._admin_cmd("status_send", payload,
+                               timeout=30)
+
+    def send_group_status(self, group: ChatRef | str,
+                          text: str = "", *,
+                          media_path: str = "",
+                          caption: str = "") -> dict[str, Any]:
+        """Post a GROUP status (groupStatusMessageV2 — the
+        purple-ring status a group shows): the bridges'
+        ``group_status_send`` verb. Text, or an image/video
+        already on disk with an optional caption — the same
+        content shape as :meth:`send_status`, wrapped in the
+        V2 envelope instead of sent to status@broadcast.
+
+        The audience IS the group: both engines relay to the
+        @g.us JID and encrypt with the group's sender key, so
+        every member is reached and NO per-person audience
+        list rides the wire — there is no audience parameter
+        here, and no participant JID in either form (phone or
+        LID) is ever substituted for the destination: the
+        group JID is the destination, whatever alternate form
+        the poster or any member carries (the statusview fix's
+        poster_alt_id lesson — the alt rides view/react, never
+        the send's destination). A non-group JID is refused
+        rather than misrouted as an ordinary message. Per
+        engine, both probed live against the pinned
+        libraries: the Go engine sends TEXT — whatsmeow's
+        stanza typing does not descend into the V2 envelope,
+        so a media group status there would go out as a
+        text-typed stanza with no mediatype and is refused
+        by the bridge. Baileys refuses everything on the
+        pinned 6.7.24 — its protocol definitions carry no
+        groupStatusMessageV2 field (a probe envelope encodes
+        to zero bytes), so the bridge refuses and names the
+        Go engine and the Baileys upgrade that would carry
+        the field; on a Baileys that carries it, text sends,
+        and media sends only when its message typing unwraps
+        the envelope. Media group statuses are refused on
+        both engines today, each naming its reason — never a
+        faked post. The bridge's verdict dict comes back — ok
+        carries the new status message id, ok:false the
+        honest reason."""
+        group_jid = self._group_jid(group)
+        if not group_jid.endswith("@g.us"):
+            return {"ok": False,
+                    "error": "a group status needs a group "
+                             "(@g.us) — that chat is not one"}
+        text = str(text or "").strip()
+        media_path = str(media_path or "").strip()
+        if not text and not media_path:
+            return {"ok": False,
+                    "error": "group_status_send needs text or a "
+                             "media path"}
+        payload: dict[str, Any] = {
+            "group": group_jid, "text": text,
+            "path": media_path, "caption": str(caption or "")}
+        return self._admin_cmd("group_status_send", payload,
                                timeout=30)
 
     # ── status depth (parity bundle #13) ─────────────────

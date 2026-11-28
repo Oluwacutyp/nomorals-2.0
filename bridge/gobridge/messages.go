@@ -151,6 +151,8 @@ func (b *bridge) handleCommand(cc *clientConn, req request) {
 		b.cmdStatusView(ctx, cc, id, req)
 	case "status_send":
 		b.cmdStatusSend(ctx, cc, id, req)
+	case "group_status_send":
+		b.cmdGroupStatusSend(ctx, cc, id, req)
 	case "status_audience":
 		b.cmdStatusAudience(ctx, cc, id, req)
 	case "status_audience_set":
@@ -2273,6 +2275,70 @@ func (b *bridge) cmdStatusSend(ctx context.Context, cc *clientConn, id string, r
 		return
 	}
 	b.noteStatusSent(string(resp.ID))
+	b.reply(cc, id, map[string]any{"ok": true,
+		"message_id": string(resp.ID)})
+}
+
+// cmdGroupStatusSend posts a GROUP status (groupStatusMessageV2
+// — the purple-ring status a group shows; the follow-up the
+// status-view ship left out): the V2 envelope around the inner
+// content, as a FutureProofMessage{ message } (WAProto field
+// 103 — the same wrapper viewOnceMessageV2 uses), sent to the
+// group JID. The audience IS the group: SendMessage to a group
+// encrypts with the group's sender key to every member, so no
+// per-person list rides the wire.
+//
+// TEXT ONLY on this engine, and that limit is load-bearing:
+// whatsmeow's stanza typing (getTypeFromMessage /
+// getMediaTypeFromMessage) does NOT descend into
+// GroupStatusMessageV2, so a media group status here would go
+// out as a text-typed stanza with no mediatype — a pairing no
+// real client sends, silently dropped by the server. It is
+// refused honestly instead, naming the Baileys surface as the
+// working route. A text status types as text, which IS the
+// shape a text group status goes out as.
+func (b *bridge) cmdGroupStatusSend(ctx context.Context, cc *clientConn, id string, req request) {
+	groupJid := strings.TrimSpace(req.str("group"))
+	if groupJid == "" || !strings.HasSuffix(groupJid, "@g.us") {
+		b.reply(cc, id, map[string]any{"ok": false,
+			"error": "group_status_send needs a group JID (@g.us)"})
+		return
+	}
+	text := strings.TrimSpace(req.str("text"))
+	path := strings.TrimSpace(req.str("path"))
+	if text == "" && path == "" {
+		b.reply(cc, id, map[string]any{"ok": false,
+			"error": "group_status_send needs text or a media path"})
+		return
+	}
+	if path != "" {
+		b.reply(cc, id, map[string]any{"ok": false,
+			"error": "a media group status can't be sent on " +
+				"this engine — whatsmeow types the stanza from " +
+				"the message content and does not descend into " +
+				"the group-status envelope, so an image/video " +
+				"group status would go out mistyped and be " +
+				"dropped; the Baileys surface posts media group " +
+				"statuses only once it is upgraded to a version " +
+				"carrying the group-status field — on the " +
+				"pinned Baileys it refuses group statuses too"})
+		return
+	}
+	to, err := types.ParseJID(groupJid)
+	if err != nil {
+		b.reply(cc, id, map[string]any{"ok": false,
+			"error": "bad group JID: " + groupJid})
+		return
+	}
+	msg := &waE2E.Message{GroupStatusMessageV2: &waE2E.FutureProofMessage{Message: &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+		Text:           proto.String(text),
+		BackgroundArgb: proto.Uint32(0xFF000000),
+	}}}}
+	resp, err := b.cli.SendMessage(ctx, to, msg)
+	if err != nil {
+		b.fail(cc, id, err)
+		return
+	}
 	b.reply(cc, id, map[string]any{"ok": true,
 		"message_id": string(resp.ID)})
 }

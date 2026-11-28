@@ -321,6 +321,8 @@ class RuntimeChatOpsMixin:
                 return self._chatops_viewonce(kind, tail, message)
             if kind == "poststatus":
                 return self._chatops_poststatus(tail, message)
+            if kind == "gstatus":
+                return self._chatops_gstatus(tail, message)
             if kind in ("sendonce", "sendnote"):
                 return self._chatops_sendform(kind, tail, message)
             if kind == "chanstory":
@@ -1520,6 +1522,170 @@ class RuntimeChatOpsMixin:
             return self._chatops_verdict(landed, "")
         return ("couldn't do it — the story post did not land "
                 "(not connected, or Telegram refused it).")
+
+    def _chatops_gstatus(self, tail: str, message: Any) -> str:
+        """/gstatus — post a GROUP status (groupStatusMessageV2,
+        the purple-ring status a group shows) as the owner on
+        his personal WhatsApp surface. The group the command
+        runs in, or a named one (``/gstatus to <group> [text]``).
+        Text, or an image/video from the command message itself
+        (a photo or video sent with /gstatus as its caption) or
+        from the message it replies to — the same media
+        extraction as /poststatus. Both engines refuse media
+        group statuses today, each naming its reason (the Go
+        engine cannot type the stanza; the pinned Baileys has
+        no V2 field in its protocol definitions), so a media
+        ask is refused honestly, never faked. Owner-only by the control
+        gate; a standing owner stop halts it like every other
+        personal-surface act; a landed post is journaled in
+        the personal vault, never a silent act as him. Group
+        statuses are a WhatsApp shape — any other surface gets
+        that platform truth, not a fake. Not /gcstatus: that
+        command READS this group's stats; this one POSTS a
+        status to a group."""
+        platform = str(getattr(message.chat, "platform", "")
+                       or "")
+        if platform != "whatsapp":
+            return ("/gstatus posts a WhatsApp group status — "
+                    "group statuses are a WhatsApp shape; run "
+                    "it from your WhatsApp surface.")
+        svc, rec = self._chatops_personal_account(platform)
+        if rec is None:
+            return ("no paired whatsapp account — /pair one "
+                    "first; /gstatus posts from the personal "
+                    "account.")
+        if svc["registry"].owner_stopped(platform):
+            return ("whatsapp is under your standing stop — "
+                    "it stays halted until you start it again; "
+                    "nothing was posted.")
+        adapter = self._adapter_for(platform)
+        if adapter is None:
+            return "no live whatsapp surface here to post from."
+        fn = getattr(adapter, "send_group_status", None)
+        if not callable(fn):
+            return ("this WhatsApp surface has no group-status "
+                    "verb wired.")
+        media_path = ""
+        media_kind = ""
+        for m in (getattr(message, "media", None) or []):
+            p = str(getattr(m, "path", "") or "")
+            if p:
+                media_path = p
+                media_kind = str(getattr(m, "kind", "") or "")
+                break
+        if not media_path:
+            meta = getattr(message, "meta", None) or {}
+            quoted = meta.get("replied_media_local") or {}
+            if isinstance(quoted, dict) and quoted.get("path"):
+                media_path = str(quoted["path"])
+                media_kind = str(quoted.get("kind") or "")
+        group_jid, group_name, text, error = \
+            self._gstatus_target(adapter, tail, message)
+        if error:
+            return error
+        if not text and not media_path:
+            return ("usage: /gstatus [text] — or send a "
+                    "photo/video with /gstatus as the caption, "
+                    "or reply to one with it. In a DM, name the "
+                    "group: /gstatus to <group> [text].")
+        verdict = self._chatops_call(
+            fn, group_jid, text, media_path=media_path,
+            caption=text if media_path else "")
+        if isinstance(verdict, dict) and verdict.get("ok"):
+            personal = svc["personal"]
+            personal.note_status_posted(
+                platform, account_id=rec.id, text=text,
+                media_kind=media_kind,
+                source_id=str(verdict.get("message_id") or ""),
+                via="/gstatus", group_id=group_jid)
+            display = self._gstatus_display(adapter, group_jid,
+                                            group_name)
+            return ("posted to the " + display + " group status"
+                    + (f" — “{text}”" if text and not media_path
+                       else "."))
+        return self._chatops_verdict(verdict, "")
+
+    def _gstatus_target(self, adapter: Any, tail: str,
+                        message: Any
+                        ) -> tuple[str, str, str, str]:
+        """Which group's status /gstatus posts to.
+
+        Returns ``(group_jid, display_name, text, error)`` —
+        ``error`` is "" on success. The group the command runs
+        in wins, unless the tail opens with ``to <group>``: a
+        full @g.us JID, or a group subject matched as the
+        LONGEST prefix of the rest (subjects are multi-word,
+        so the match is against the account's known groups and
+        the longest wins when one subject prefixes another —
+        "Devon Fans" beats "Devon"). A name no known group
+        matches is an honest refusal, never a post to a
+        guessed group."""
+        chat = getattr(message, "chat", None)
+        chat_id = str(getattr(chat, "chat_id", "") or "").strip()
+        title = str(getattr(chat, "title", "") or "").strip()
+        text = str(tail or "").strip()
+        if text.lower().startswith("to "):
+            rest = text[3:].strip()
+            if not rest:
+                return ("", "", "",
+                        "usage: /gstatus to <group> [text] — "
+                        "name the group.")
+            first = rest.split(None, 1)[0]
+            if first.endswith("@g.us"):
+                return (first, "",
+                        rest[len(first):].strip(), "")
+            try:
+                groups = adapter.groups(limit=500) or []
+            except Exception:  # noqa: BLE001 - honest refusal
+                return ("", "", "",
+                        "couldn't list your groups to find that "
+                        "one — nothing was posted.")
+            lowered = rest.lower()
+            best = None
+            for g in groups:
+                if not isinstance(g, dict):
+                    continue
+                subject = str(g.get("subject") or "").strip()
+                if not subject:
+                    continue
+                if (lowered == subject.lower() or
+                        lowered.startswith(subject.lower() + " ")) \
+                        and (best is None or len(subject) > len(
+                            str(best.get("subject") or ""))):
+                    best = g
+            if best is None:
+                return ("", "", "",
+                        "no group matches that name — check the "
+                        "spelling, or run /gstatus in the group "
+                        "itself.")
+            subject = str(best.get("subject") or "").strip()
+            return (str(best.get("id") or ""), subject,
+                    rest[len(subject):].strip(), "")
+        if chat_id.endswith("@g.us"):
+            return chat_id, title, text, ""
+        return ("", "", "",
+                "/gstatus posts to a group's status — run it in "
+                "a group, or name one: /gstatus to <group> "
+                "[text].")
+
+    def _gstatus_display(self, adapter: Any, group_jid: str,
+                         group_name: str) -> str:
+        """The name a posted group status is reported under:
+        the resolved subject when known, else the subject from
+        the account's group list, else the JID itself — never
+        a blank, never a guessed name."""
+        if group_name:
+            return group_name
+        try:
+            for g in adapter.groups(limit=500) or []:
+                if isinstance(g, dict) and \
+                        str(g.get("id") or "") == group_jid:
+                    subject = str(g.get("subject") or "").strip()
+                    if subject:
+                        return subject
+        except Exception:  # noqa: BLE001 - display only
+            pass
+        return group_jid
 
     def _chatops_sendform(self, kind: str, tail: str,
                           message: Any) -> str:

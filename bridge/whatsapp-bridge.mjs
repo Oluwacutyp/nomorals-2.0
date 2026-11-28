@@ -91,6 +91,7 @@ import makeWASocket, {
   fetchLatestBaileysVersion,
   generateWAMessageContent,
   generateWAMessageFromContent,
+  normalizeMessageContent,
   prepareWAMessageMedia,
   proto,
   jidNormalizedUser,
@@ -2012,6 +2013,106 @@ async function handleCommand(sock, req) {
         const sent = await wa.sendMessage('status@broadcast', content, opts);
         if (sent?.key?.id) noteStatusSent(String(sent.key.id));
         return reply(sock, id, { ok: true, message_id: sent?.key?.id || '' });
+      }
+      case 'group_status_send': {
+        // Post a GROUP status (groupStatusMessageV2 — the
+        // purple-ring status a group shows; the follow-up the
+        // status-view ship left out). The shape is the one
+        // the owner shared (generateWAMessageFromContent +
+        // the V2 envelope, relayed to the group JID):
+        // canonical Baileys has NO group-status verb —
+        // sendMessage with a groupStatusMessage content falls
+        // through to media preparation and throws (verified
+        // live against the pinned 6.7.24) — so the envelope
+        // is built by hand here. The V2 field is a
+        // FutureProofMessage{ message } (WAProto field 103,
+        // the same wrapper viewOnceMessageV2 uses), and the
+        // audience IS the group: relayMessage fetches the
+        // group metadata and encrypts with the group's
+        // sender key, so every member is reached — no
+        // statusJidList, no per-person list.
+        //
+        // Two runtime probes gate the send — probed, never
+        // version-stringed, because a future Baileys that
+        // carries the field must just work:
+        // (1) the FIELD probe: pinned 6.7.24's WAProto has
+        // groupStatusMessage (V1, field 96) and
+        // groupStatusMentionMessage (92) but NO
+        // groupStatusMessageV2 (103) — an envelope built
+        // against it encodes to ZERO bytes, a silent fake
+        // send (verified live: a V2 probe encodes 0 bytes,
+        // a V1 probe 8). No field, no post — the refusal
+        // names the Go engine (which posts text group
+        // statuses today) and the Baileys upgrade that
+        // would carry the field.
+        // (2) the UNWRAP probe, media only: 6.7.24's
+        // message typing does not look inside the envelope,
+        // so a media group status would go out as a
+        // text-typed stanza with no mediatype and be
+        // silently dropped. Media is refused unless the
+        // build's normalize unwraps the V2 envelope (a
+        // later Baileys does). Text types as text either
+        // way, so it is never blocked on this probe.
+        const groupJid = String(req.group || '').trim();
+        if (!groupJid.endsWith('@g.us')) {
+          return reply(sock, id, { ok: false, error: 'group_status_send needs a group JID (@g.us)' });
+        }
+        const text = String(req.text || '').trim();
+        const mediaPath = String(req.path || '').trim();
+        if (!text && !mediaPath) {
+          return reply(sock, id, { ok: false, error: 'group_status_send needs text or a media path' });
+        }
+        let v2live = false;
+        try {
+          const probe = generateWAMessageFromContent(
+            groupJid,
+            { groupStatusMessageV2: { message: { conversation: 'probe' } } },
+            {});
+          v2live = proto.Message.encode(probe.message).finish().length > 0;
+        } catch {
+          v2live = false;
+        }
+        if (!v2live) {
+          return reply(sock, id, { ok: false, error: 'this Baileys version has no group-status shape in its protocol definitions (no groupStatusMessageV2 field) — a group status cannot be sent from this engine; the Go engine posts text group statuses, or upgrade Baileys to a version that carries the field' });
+        }
+        let inner;
+        if (mediaPath) {
+          let unwraps = false;
+          try {
+            const probe = normalizeMessageContent(
+              { groupStatusMessageV2: { message: { conversation: 'probe' } } });
+            unwraps = !!probe && probe.conversation === 'probe';
+          } catch {
+            unwraps = false;
+          }
+          if (!unwraps) {
+            return reply(sock, id, { ok: false, error: 'this Baileys version cannot type a media group status — its message typing does not look inside the group-status envelope, so an image/video would go out mistyped and be dropped; text group statuses work' });
+          }
+          let buf;
+          try {
+            buf = fs.readFileSync(mediaPath);
+          } catch {
+            return reply(sock, id, { ok: false, error: 'media file not found: ' + mediaPath });
+          }
+          const caption = String(req.caption || '') || text;
+          let content;
+          if (['.mp4', '.mov', '.gif'].includes(extOf(mediaPath))) {
+            content = { video: buf, caption };
+          } else if (['.jpg', '.jpeg', '.png', '.webp'].includes(extOf(mediaPath))) {
+            content = { image: buf, caption };
+          } else {
+            return reply(sock, id, { ok: false, error: 'status media must be an image or a video: ' + mediaPath });
+          }
+          inner = await generateWAMessageContent(content, { upload: wa.waUploadToServer });
+        } else {
+          inner = { extendedTextMessage: { text, backgroundArgb: 0xFF000000, font: 2 } };
+        }
+        const waMsg = generateWAMessageFromContent(
+          groupJid, { groupStatusMessageV2: { message: inner } }, {});
+        await wa.relayMessage(groupJid, waMsg.message, {
+          messageId: waMsg.key.id,
+        });
+        return reply(sock, id, { ok: true, message_id: waMsg.key.id || '' });
       }
       case 'status_audience': {
         // Read the account's status privacy list (parity

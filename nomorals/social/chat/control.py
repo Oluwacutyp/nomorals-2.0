@@ -651,6 +651,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "viewonce": (0, None),     # /viewonce [n] — reveal a captured view-once
     "vv": (0, None),           # /vv — short form of /viewonce
     "poststatus": (0, None),   # /poststatus [text] — post a status as the owner
+    "gstatus": (0, None),      # /gstatus [text] — post a GROUP status as the owner
     "statusaud": (0, None),    # /statusaud [contacts|except …|only …] — the WhatsApp status audience: read or set
     "statusviewers": (0, 1),   # /statusviewers [status id] — who viewed your WhatsApp status
     "sendonce": (0, None),     # /sendonce [caption] — send a photo/video view-once into this chat (rides/replies to media)
@@ -3300,6 +3301,10 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
               "usage": "/poststatus [text] · send a photo/video with /poststatus [caption] as its caption · reply to a photo/video with /poststatus [caption]",
               "example": "/poststatus building while others flex",
               "related": "/statusreact · /pair saved · /pair"},
+    "gstatus": {"what": "post a GROUP status as you, from your personal WhatsApp surface — the purple-ring status a group shows (groupStatusMessageV2). TEXT posts today, on the Go engine (the default): an image/video rides the same command but both engines refuse media group statuses for now — the Go engine cannot type the stanza, and the pinned Baileys (6.7.24) has no V2 field in its protocol definitions — and each refusal names its reason, so nothing is ever faked as posted. The group the command runs in, or a named one with /gstatus to <group> [text] (a full group JID, or a group subject — the longest matching subject wins when one prefixes another). The audience is the group's members: the post relays to the group itself, never to a per-person list. It is a WhatsApp shape — from any other surface the command says exactly that and posts nothing. Not /gcstatus: that command reads this group's stats; this one posts a status to a group. The post lands in the personal journal like every act taken as you. Owner only; your standing stop halts it.",
+              "usage": "/gstatus [text] · /gstatus to <group> [text] · send a photo/video with /gstatus [caption] as its caption · reply to a photo/video with /gstatus [caption]",
+              "example": "/gstatus building while others flex",
+              "related": "/poststatus · /gcstatus · /pair saved · /pair"},
     "statusaud": {"what": "read or set who your WhatsApp status goes to — the account's status audience (status privacy list): everyone (contacts), everyone except named people, or only named people. Bare, it reads the current audience back from the account; a set is proven by reading the list back after the write, and the reply carries the values the account confirmed, by name where your chats know the name. People are named as they appear in your chats or by number; an ambiguous name answers with its candidates and changes nothing. It is a WhatsApp shape: Telegram stories publish no audience list a program can read or set, and from a Telegram surface the command says exactly that. Owner only; reading is free, your standing stop halts the set, and a landed change journals.",
               "usage": "/statusaud · /statusaud contacts · /statusaud except Name, +234… · /statusaud only Name, +234…",
               "example": "/statusaud only Ada Lovelace, Bola Ahmed",
@@ -5555,7 +5560,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "forward",
       "unsend", "edit", "editmsg", "antiedit",
       "block", "unblock", "anticall", "disappear",
-      "statusreact", "poststatus", "statusaud", "statusviewers", "sendonce", "sendnote", "chanstory", "channeltexts", "banchecker", "gcstatus", "statusinfo",
+      "statusreact", "poststatus", "gstatus", "statusaud", "statusviewers", "sendonce", "sendnote", "chanstory", "channeltexts", "banchecker", "gcstatus", "statusinfo",
       "pollres", "tagall", "hidetag", "antitag", "viewonce", "vv",
       "joinlink", "newgroup", "newchannel", "leave",
       "myprofile", "privacy", "makepoll", "vcf", "addcontact",
@@ -5846,6 +5851,7 @@ LIST_ONELINERS: dict[str, str] = {
     "viewonce": "see a view-once sent to you — it was kept in your vault; /viewonce [n]",
     "vv": "short form of /viewonce — /vv [n]",
     "poststatus": "post a status/story as you — /poststatus [text]",
+    "gstatus": "post a GROUP status as you — /gstatus [text] · /gstatus to <group> [text]",
     "statusaud": "who your WhatsApp status goes to — read it or set it — /statusaud [contacts|except Name, +234…|only Name, +234…]",
     "statusviewers": "who has viewed your WhatsApp status — /statusviewers [status id]",
     "chanstory": "post to a channel you admin, as you — /chanstory channel [text]",
