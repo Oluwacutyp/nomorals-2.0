@@ -1988,6 +1988,16 @@ class PartnerRuntime(
             if self._is_own_surface_group_post(message):
                 self._peer_post_observed(message)
                 return
+            # gapfix170: an EDIT of a peer answer inherits its
+            # proof — the edit carries the ack's message id but
+            # no quote, so the journal links it back to the
+            # command the ack quoted. Without this the edit is
+            # another unrecognised post and the deferral stands
+            # until the sweep fails over (the 11:57 echo).
+            if (message.meta or {}).get("edited") \
+                    and self._room_peer_edit_reply_to(message):
+                self._peer_post_observed(message)
+                return
             # WhatsApp group peer posts (groupdup): the bot's answer
             # in a group — and the userbot's answer, which the bot
             # runtime sees as its owner's account posting — arrive
@@ -6280,13 +6290,15 @@ class PartnerRuntime(
     def _bot_account_ids(self) -> set[str]:
         """The numeric account ids of Devon's own bots (dupfix3).
 
-        Three sources, merged: each attached bot adapter's own id,
-        the userbot's companion-bot registry, and the shared bot
+        Four sources, merged: each attached bot adapter's own id
+        (plus the WhatsApp adapter's provably-bot JID, gapfix170),
+        the userbot's companion-bot registry, the shared bot
         registry the bot runtimes write at startup (see
-        :meth:`_sync_bot_registry`). The shared registry is what
-        makes this set true on a runtime whose own settings carry
-        no bot tokens — the live shape that looped the DM. The
-        sync is TTL-gated, so this stays cheap on the hot path."""
+        :meth:`_sync_bot_registry`), and the settings tokens. The
+        shared registry is what makes this set true on a runtime
+        whose own settings carry no bot tokens — the live shape
+        that looped the DM. The sync is TTL-gated, so this stays
+        cheap on the hot path."""
         try:
             return set(self._sync_bot_registry())
         except Exception:  # noqa: BLE001 - a guard never eats intake
@@ -6332,12 +6344,31 @@ class PartnerRuntime(
         try:
             gateway = getattr(self, "gateway", None)
             adapters = getattr(gateway, "adapters", {}) or {}
-            bot_platforms: list[str] = []
+            to_register: list[tuple[str, str]] = []
             for name, adapter in adapters.items():
                 bot_id = getattr(adapter, "_bot_id", None)
                 if bot_id:
                     ids.add(str(bot_id))
-                    bot_platforms.append(str(name))
+                    to_register.append((str(name), str(bot_id)))
+                # gapfix170: the WhatsApp adapter carries no
+                # _bot_id at all, so the bot's WhatsApp JID never
+                # reached the registry on any runtime — and
+                # _sender_is_bot_account could never fire for a
+                # WhatsApp group post. The provably-bot JID
+                # (this runtime's own account, when the owner
+                # registry proves it is NOT the owner's) registers
+                # the same way. Fails closed when the owner
+                # registry is unseeded: an unprovable JID is
+                # never registered.
+                if str(name) == "whatsapp":
+                    try:
+                        wa_bot = self._whatsapp_bot_account_id(
+                            adapter)
+                    except Exception:  # noqa: BLE001 - unproven
+                        wa_bot = None
+                    if wa_bot:
+                        ids.add(str(wa_bot))
+                        to_register.append(("whatsapp", str(wa_bot)))
                 companions = getattr(adapter, "companion_bot_ids", None)
                 if companions:
                     for cand in companions:
@@ -6353,11 +6384,8 @@ class PartnerRuntime(
 
                 db = self._shared_claims_db()
                 if db is not None:
-                    for name in bot_platforms:
-                        adapter = adapters.get(name)
-                        bot_id = getattr(adapter, "_bot_id", None)
-                        if bot_id:
-                            register_bot_id(db, str(name), bot_id)
+                    for name, bot_id in to_register:
+                        register_bot_id(db, str(name), bot_id)
                     ids |= load_bot_ids(db)
             except Exception as exc:  # noqa: BLE001 - registry is best-effort
                 record_failure(
@@ -7288,6 +7316,12 @@ class PartnerRuntime(
         try:
             reply_to = str((message.meta or {}).get("reply_to") or "")
             if not reply_to:
+                # gapfix170: an edit carries no quote — recover
+                # the command it answers from the journal, so the
+                # memory fills even when the first observation
+                # was the edit, not the ack.
+                reply_to = self._room_peer_edit_reply_to(message)
+            if not reply_to:
                 return
             chat_key = str(getattr(message.chat, "key", "") or "")
             if not chat_key:
@@ -7326,15 +7360,18 @@ class PartnerRuntime(
 
     # ── room journal (helpdup2 Q1-4) ───────────────────────────────
     # A bounded, in-memory record of every incoming GROUP post —
-    # (chat_key, sender_id, reply_to, ts) — kept 300s. The sweep's
-    # second proof source: when peer-post recognition missed a
-    # bot's answer entirely (no companion set, no entity, no
-    # claim), the room's own history still proves it answered
-    # the command it quotes. Deliberately separate from
-    # _recent_peer_answers (which only fills when a post is
-    # RECOGNISED as a peer post): the journal fills for every
-    # group post, recognised or not, so it is the proof that
-    # survives a total recognition miss.
+    # (chat_key, sender_id, reply_to, message_id, is_command, ts)
+    # — kept 300s. The sweep's second proof source: when peer-post
+    # recognition missed a bot's answer entirely (no companion
+    # set, no entity, no claim), the room's own history still
+    # proves it answered the command it quotes. Deliberately
+    # separate from _recent_peer_answers (which only fills when a
+    # post is RECOGNISED as a peer post): the journal fills for
+    # every group post, recognised or not, so it is the proof that
+    # survives a total recognition miss. gapfix170: the quote is
+    # the proof, not the sender — the journal carries the post's
+    # own message id so an EDIT of it inherits the proof, and a
+    # slash flag so a slash-led quote never reads as an answer.
     _ROOM_JOURNAL_TTL_S = 300.0
     _ROOM_JOURNAL_MAXLEN = 500
 
@@ -7350,41 +7387,110 @@ class PartnerRuntime(
                 return
             sender_id = str(getattr(message, "sender_id", "") or "")
             reply_to = str((message.meta or {}).get("reply_to") or "")
+            post_id = str(getattr(message, "message_id", "") or "")
+            # gapfix170: an edit reuses the edited message's id
+            # and carries no quote — journaling it would shadow
+            # the original post's entry under the same id, and
+            # the edit adds no proof of its own (the journal
+            # stores no text). The original's entry is the proof;
+            # the edit inherits it through _room_journal_entry.
+            if (message.meta or {}).get("edited"):
+                return
+            text = str(getattr(message, "text", "") or "")
             journal = getattr(self, "_room_posts", None)
             if journal is None:
                 journal = self._room_posts = deque(
                     maxlen=self._ROOM_JOURNAL_MAXLEN)
             now = time.time()
-            journal.append((chat_key, sender_id, reply_to, now))
-            while journal and now - journal[0][3] > self._ROOM_JOURNAL_TTL_S:
+            journal.append((chat_key, sender_id, reply_to, post_id,
+                            text.strip().startswith("/"), now))
+            while journal and now - journal[0][5] > self._ROOM_JOURNAL_TTL_S:
                 journal.popleft()
         except Exception:  # noqa: BLE001 - the journal never dies
             pass
 
+    def _room_journal_entry(self, chat_key: str,
+                            message_id: str) -> tuple | None:
+        """The newest journal entry for one posted message id in
+        ``chat_key`` that QUOTES a command (gapfix170): the ack an
+        edit inherits from. None when no such entry exists — an
+        edit of a post that quoted nothing proves nothing. Never
+        raises."""
+        try:
+            journal = getattr(self, "_room_posts", None)
+            if not journal:
+                return None
+            chat_key = str(chat_key or "")
+            message_id = str(message_id or "")
+            if not chat_key or not message_id:
+                return None
+            for entry in reversed(journal):
+                if len(entry) < 6:
+                    continue
+                if entry[0] == chat_key and entry[3] == message_id \
+                        and entry[2]:
+                    return entry
+            return None
+        except Exception:  # noqa: BLE001 - unproven: no entry
+            return None
+
+    def _room_peer_edit_reply_to(self, message) -> str:  # type: ignore[no-untyped-def]
+        """The command id an EDIT answers, recovered from the room
+        journal (gapfix170): the edit carries the edited message's
+        id but no quote, so the journal entry for that id names
+        the command the original post quoted. "" when the edited
+        message was never observed quoting a command, or the quote
+        was slash-led. Never raises."""
+        try:
+            chat = getattr(message, "chat", None)
+            chat_key = str(getattr(chat, "key", "") or "") if chat else ""
+            post_id = str(getattr(message, "message_id", "") or "")
+            entry = self._room_journal_entry(chat_key, post_id)
+            if entry is None or len(entry) < 6:
+                return ""
+            if entry[4]:
+                return ""
+            return str(entry[2] or "")
+        except Exception:  # noqa: BLE001 - unproven: no link
+            return ""
+
     def _room_has_peer_answer(self, chat_key: str,
                               message_id: str) -> bool:
         """True when the room journal holds a post in ``chat_key``
-        from one of Devon's own bot accounts quoting
-        ``message_id`` inside the window (helpdup2 Q1-4): the
-        primary answered this command in the room, whatever the
-        peer-post recognition above concluded. Never raises."""
+        quoting ``message_id`` inside the window (helpdup2 Q1-4,
+        gapfix170): the primary answered this command in the room,
+        whatever the peer-post recognition above concluded. The
+        QUOTE is the proof, not the sender — the sender registry
+        is empty for WhatsApp (the adapter carries no bot id), so
+        demanding the sender be in it made this channel dead for
+        exactly the surface that needs it. A slash-led quote is
+        still a new command, never an answer. Documented trade,
+        same class as the owner-quote ground: any member quoting
+        the command to comment on it resolves the deferral and the
+        command goes unanswered until retyped — the cost of one
+        missed answer in a 3–8s window, against the live double.
+        Never raises."""
         try:
             journal = getattr(self, "_room_posts", None)
             if not journal:
                 return False
             now = time.time()
-            bot_ids = self._bot_account_ids()
             chat_key = str(chat_key or "")
             message_id = str(message_id or "")
-            for entry_chat, entry_sender, entry_reply, entry_ts in journal:
+            for entry in journal:
+                if len(entry) < 6:
+                    continue
+                (entry_chat, _entry_sender, entry_reply,
+                 _entry_id, entry_slash, entry_ts) = entry
                 if now - float(entry_ts) > self._ROOM_JOURNAL_TTL_S:
                     continue
                 if entry_chat != chat_key:
                     continue
                 if entry_reply != message_id:
                     continue
-                if entry_sender and entry_sender in bot_ids:
-                    return True
+                if entry_slash:
+                    continue
+                return True
             return False
         except Exception:  # noqa: BLE001 - unproven: not answered
             return False
@@ -7670,6 +7776,11 @@ class PartnerRuntime(
             self._note_peer_answer_observed(message)
             chat_key = message.chat.key
             reply_to = str((message.meta or {}).get("reply_to") or "")
+            if not reply_to:
+                # gapfix170: resolve the exact command the edited
+                # post quoted, not the chat's newest pending one
+                # (an edit carries no quote of its own).
+                reply_to = self._room_peer_edit_reply_to(message)
             resolved = self._peer_deferral().resolve_for_chat(
                 chat_key, reply_to=reply_to)
             for record in resolved:
@@ -9620,8 +9731,11 @@ class PartnerRuntime(
                                 str(getattr(
                                     message.chat, "platform", "")
                                     or "")) or ""),
-                            reply_to, now))
-                        while (journal and now - journal[0][3]
+                            reply_to,
+                            str(getattr(result, "message_id", "")
+                                or ""),
+                            False, now))
+                        while (journal and now - journal[0][5]
                                > self._ROOM_JOURNAL_TTL_S):
                             journal.popleft()
             except Exception:  # noqa: BLE001 - self-observe is best-effort

@@ -2585,9 +2585,25 @@ class RuntimeMediaMixin:
         # state of this exchange edits.  When even the ack can't post
         # (surface down), the job still runs: completion then falls
         # back to posting the outcome as one message.
+        # gapfix170: the ack is a control reply in substance — it
+        # answers the command — so it quotes the command like one.
+        # The command's message id rides the claim key
+        # (family:chat_id:message_id); without a key the ack stays
+        # unquoted (CLI / no-command paths). A floating ack is
+        # unprovable from the room alone, and the sibling's
+        # deferral then fails over into the echo the owner
+        # screenshotted (11:56/11:57).
+        reply_to = ""
+        try:
+            _key_parts = str(claim_key or "").split(":")
+            if len(_key_parts) >= 3 and _key_parts[-1]:
+                reply_to = _key_parts[-1]
+        except Exception:  # noqa: BLE001 - unquoted ack, as before
+            reply_to = ""
         ack_id = ""
         try:
-            sent_ack = self.gateway.send(chat.platform, chat, ack)
+            sent_ack = self.gateway.send(chat.platform, chat, ack,
+                                         reply_to=reply_to)
             if sent_ack is not None and getattr(sent_ack, "ok", False):
                 ack_id = str(getattr(sent_ack, "message_id", "") or "")
         except Exception as e:  # noqa: BLE001 - the ack is best-effort
