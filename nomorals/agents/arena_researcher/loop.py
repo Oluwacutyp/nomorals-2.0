@@ -251,6 +251,7 @@ class ArenaResearcher:
             "notified": False,
             "partial": False,
             "survey_partial": False,
+            "dead_module_suppressed": 0,
             "surveyed_files": 0,
             "total_files": 0,
             "error": "",
@@ -288,6 +289,19 @@ class ArenaResearcher:
             findings = [f for f in findings
                         if verify_anchor(root, f["path"], f["line"])]
             ranked = rank_findings(findings)
+            # Defense in depth for the emission gate in survey.py: a
+            # dead_module finding is a whole-graph verdict, so it must
+            # never be filed from a partial survey — even if one
+            # arrives here from a stale cache, a hand-built list, or
+            # a survey run before the gate existed. Local findings
+            # (stub, silent_swallow, unwired_tool) are unaffected.
+            if record["survey_partial"]:
+                suppressed = [f for f in ranked
+                              if f.get("kind") == "dead_module"]
+                if suppressed:
+                    ranked = [f for f in ranked
+                              if f.get("kind") != "dead_module"]
+                record["dead_module_suppressed"] = len(suppressed)
             record["findings_count"] = len(ranked)
             record["organs_surveyed"] = len({f.get("organ", "")
                                              for f in ranked})

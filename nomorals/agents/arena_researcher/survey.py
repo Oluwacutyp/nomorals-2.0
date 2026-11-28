@@ -14,6 +14,9 @@ Finding kinds:
   ``nomorals/``. Entry points (L7 / ``cmdline`` / ``builders`` / top-level
   layer modules from :data:`nomorals.top_level_layer.TOP_LEVEL_LAYER`)
   are never candidates: they are reached from outside the tree.
+  Emitted ONLY when the survey covered the whole tree — on a partial
+  survey the importer graph is incomplete, so a module whose only
+  importers sit in the uncovered tail would read as dead.
 * ``stub`` — a function whose whole body is one ``raise
   NotImplementedError`` or only ``pass`` / ``...`` / a docstring.
   ``@abstractmethod`` contracts are excluded: they are the interface,
@@ -269,7 +272,16 @@ class SurveyFindings(list):
     whole tree (``surveyed_files`` of ``total_files``); a partial
     survey's findings are real, just incomplete — the tick files
     them and says so in its run record instead of pretending the
-    tree was fully covered.
+    tree was fully covered.  One exception: ``dead_module`` findings
+    are WITHHELD on a partial run. They are read off the importer
+    graph, and an incomplete graph cannot prove a module dead — a
+    module whose only importers sit in the uncovered tail would
+    read as dead and file first as a delete ticket. Local findings
+    (``stub``, ``silent_swallow``, ``unwired_tool``) are measured
+    per file, not from the graph, and keep flowing on partial runs.
+    A warm cache counts toward ``surveyed`` (cached files are
+    covered), so a warm survey that completes the graph still emits
+    ``dead_module`` findings.
     """
 
     def __init__(self, items: list[dict] | None = None, *,
@@ -352,13 +364,18 @@ def survey_repo(root: str | Path, *,
                 text = path.read_text(encoding="utf-8")
             except (OSError, UnicodeDecodeError):
                 continue
-            surveyed += 1
-            refs = _DOTTED_REF_RE.findall(text)
-            dotted_refs.update(refs)
             try:
                 tree = ast.parse(text, filename=str(path))
             except SyntaxError:
                 continue
+            # Counted as surveyed ONLY once the file parsed: a file
+            # that reads but does not parse contributes nothing to
+            # the importer graph, so counting it would report a
+            # complete survey over an incomplete graph — and the
+            # dead_module gate below keys on surveyed == total.
+            surveyed += 1
+            refs = _DOTTED_REF_RE.findall(text)
+            dotted_refs.update(refs)
             imported = _collect_imports(tree, dotted)
             stubs: list[dict] = []
             swallows = 0
@@ -412,7 +429,13 @@ def survey_repo(root: str | Path, *,
         rel = str(path.relative_to(root))
         organ = path.relative_to(pkg_root).parts[0]
         dotted = info["dotted"]
-        if path.name != "__init__.py" \
+        # dead_module is a graph verdict, not a per-file one: it is
+        # emitted only when the survey covered the whole tree. On a
+        # partial run the importer graph is incomplete, so a module
+        # whose only importers sit in the uncovered tail would read
+        # as dead. Local findings below are unaffected.
+        if not findings.partial \
+                and path.name != "__init__.py" \
                 and not info.get("entry") \
                 and dotted not in entries \
                 and not any(dotted == e or dotted.startswith(e + ".")
