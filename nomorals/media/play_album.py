@@ -34,8 +34,16 @@ from .sources import BROWSER_UA
 _log = get_logger(__name__)
 
 _FETCH_TIMEOUT = 15.0
-_ALBUM_SEARCH_LIMIT = 25
+_ALBUM_SEARCH_LIMIT = 50
 _TRACK_LOOKUP_LIMIT = 200
+
+# Last album picked per artist (normalised artist -> (title, artist)
+# key). /play L never repeats the album it just played for the same
+# artist: the pick excludes the last one, so a small pool (3 albums
+# at the old 25-result cap) stops feeling stuck on one album. The
+# store is in-memory, like PickCache — a restart forgets it, which
+# is fine: the exclusion only guards back-to-back repeats.
+_LAST_PICKED_BY_ARTIST: dict[str, tuple[str, str]] = {}
 
 
 @dataclass
@@ -257,17 +265,30 @@ def album_tracks(album: Album, *,
     return _album_tracks_itunes(album, fetch)
 
 
+def _album_key(album: Album) -> tuple[str, str]:
+    return (_norm(album.title), _norm(album.artist))
+
+
 def pick_random_album(albums: list[Album], *,
-                      rng: random.Random | None = None) -> Album | None:
+                      rng: random.Random | None = None,
+                      exclude: tuple[str, str] | None = None
+                      ) -> Album | None:
     """A random album from *albums* — full albums preferred, singles
     only when the artist has no full album in the list. The draw uses
     a runtime-seeded ``random.Random()`` unless the caller injects one
     (tests inject a seeded rng for determinism). Never a fixed seed in
     production: the same artist twice must be able to land on two
-    different albums. None when the list is empty."""
+    different albums. *exclude* is one album key the draw must not
+    return (the last-picked album for the artist) — when every album
+    in the pool is excluded the pool is used whole, so a one-album
+    artist still plays. None when the list is empty."""
     pool = [a for a in (albums or []) if a.kind == "album"] or list(albums or [])
     if not pool:
         return None
+    if exclude is not None:
+        rest = [a for a in pool if _album_key(a) != exclude]
+        if rest:
+            pool = rest
     return (rng or random.Random()).choice(pool)
 
 
@@ -275,7 +296,9 @@ def find_album_for_artist(artist: str, *,
                           fetcher: Callable[[str], str] | None = None,
                           rng: random.Random | None = None) -> AlbumResult:
     """Search → random pick → track list. Never raises; ``error`` is
-    plain words naming what is missing."""
+    plain words naming what is missing. The pick excludes the album
+    last picked for this artist, so two /play L calls in a row never
+    land on the same album; a one-album artist still plays it."""
     artist = (artist or "").strip()
     if not artist:
         return AlbumResult(
@@ -286,11 +309,13 @@ def find_album_for_artist(artist: str, *,
         return AlbumResult(
             error=f"no albums found for {artist!r} — nothing to pick "
                   "from. Check the spelling, or try another artist.")
-    album = pick_random_album(albums, rng=rng)
+    last = _LAST_PICKED_BY_ARTIST.get(_norm(artist))
+    album = pick_random_album(albums, rng=rng, exclude=last)
     if album is None:
         return AlbumResult(
             error=f"no albums found for {artist!r} — nothing to pick "
                   "from. Check the spelling, or try another artist.")
+    _LAST_PICKED_BY_ARTIST[_norm(artist)] = _album_key(album)
     tracks = album_tracks(album, fetcher=fetcher)
     if not tracks:
         return AlbumResult(
@@ -308,7 +333,7 @@ def format_album_summary(album: Album, delivered: list[str],
     total = len(delivered) + len(missing)
     lines = [f"🎵 {album.title} — {album.artist}",
              f"{len(delivered)} of {total} track"
-             f"{'s' if total != 1 else ''} sent, in album order."]
+             f"{'s' if total != 1 else ''} sent, shuffled."]
     if missing:
         lines.append(f"missing ({len(missing)}):")
         for title, why in missing:

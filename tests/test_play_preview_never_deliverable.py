@@ -37,6 +37,11 @@ ITUNES_PAGE = "https://music.apple.com/us/song/fear/1440857781"
 DEEZER_PREVIEW_URL = "https://cdns-preview-9.dzcdn.net/stream/fear.mp3"
 YT_URL = "https://www.youtube.com/watch?v=abcdefghijk"
 
+# The delivered line since the version-buttons pass: the song line plus
+# the typed-fallback hint (tap below, or type).
+_FEAR_LINE = ("🎵 FEAR — NF\n🎛 Versions: Reverb · Nightcore · Slowed "
+              "· Sped up — tap below, or type /play FEAR reverb")
+
 ITUNES_PAYLOAD = (
     '{"results": [{"trackName": "FEAR", "artistName": "NF",'
     f' "previewUrl": "{PREVIEW_URL}",'
@@ -339,7 +344,7 @@ def test_incident_preview_plus_full_delivers_full_only():
     assert attempted["path"] == YT_URL
     rt.gateway.send_file.assert_called_once()
     assert "/tmp/fear-full.mp3" in rt.gateway.send_file.call_args[0]
-    assert rt.gateway.send_file.call_args[1]["caption"] == "🎵 FEAR — NF"
+    assert rt.gateway.send_file.call_args[1]["caption"] == _FEAR_LINE
     adapter = rt.gateway._adapter_for.return_value
     edits = [str(c.args[2])
              for c in adapter.edit_message.call_args_list
@@ -448,7 +453,7 @@ def test_fallthrough_clip_download_falls_through_to_real_track():
     rt.gateway.send_file.assert_called_once()
     assert "/tmp/full.mp3" in rt.gateway.send_file.call_args[0]
     assert sent is True
-    assert out == "🎵 FEAR — NF"
+    assert out == _FEAR_LINE
 
 
 def test_fallthrough_clip_only_candidate_is_failure_not_sent():

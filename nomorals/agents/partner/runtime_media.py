@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import os
+import random
 import re
 from pathlib import Path
 from typing import Any
@@ -815,7 +816,7 @@ class RuntimeMediaMixin:
             return _registry_play.registry_play_text(_result)
         actions = {"add", "pause", "resume", "stop", "seek", "volume",
                    "next", "prev", "queue", "remove", "clear", "status",
-                   "pick"}
+                   "pick", "ver"}
         parts = tail.split(None, 1)
         first = parts[0].lower() if parts else ""
         if first in ("l", "album"):
@@ -828,7 +829,22 @@ class RuntimeMediaMixin:
                     claim_key=claim_key)
             except Exception as exc:  # noqa: BLE001
                 return f"play error: {exc}"
-        if first in actions:
+        # /play R <song> — the original plus its versions (reverb,
+        # nightcore, slowed), all sent to the chat. The R is the
+        # trigger, not part of the song's name; a version word typed
+        # after the song is stripped (R sends the set anyway). A
+        # normal /play sends ONLY the song — no versions unasked.
+        versions_after: tuple[str, ...] | None = None
+        if first == "r":
+            _ver, r_rest = self._play_parse_version(
+                parts[1].strip() if len(parts) > 1 else "")
+            if not r_rest:
+                return ("usage: /play R <song> — the original plus "
+                        "its reverb, nightcore and slowed versions, "
+                        "all sent to the chat.")
+            action, rest = "play", r_rest
+            versions_after = self._PLAY_AUTO_VERSIONS
+        elif first in actions:
             action, rest = first, (parts[1] if len(parts) > 1 else "")
         else:
             action, rest = "play", tail
@@ -844,6 +860,10 @@ class RuntimeMediaMixin:
             engine = PlaybackEngine(self.context)
             if action == "pick":
                 return self._play_pick(rest, chat_key)
+            if action == "ver":
+                # A version-button tap — the token carries the song.
+                return self._play_version_button(
+                    rest, chat_key, claim_key=claim_key)
             if action in ("play", "add"):
                 if not rest:
                     st = engine.status()
@@ -971,7 +991,8 @@ class RuntimeMediaMixin:
                             engine, search_q, rest, title_q, artist_q,
                             chat,
                             sweep=(not _is_urlish and not _is_pathish),
-                            version=version),
+                            version=version,
+                            versions_after=versions_after),
                         title=rest, tracker=_play_tracker,
                         claim_key=claim_key)
                 resolution = SourceResolver(self.context).resolve(search_q)
@@ -1023,6 +1044,15 @@ class RuntimeMediaMixin:
                 # every strategy in order (failed + the winner), and
                 # the durable copy is the log, never a chat receipt.
                 self._play_log_tried(resolution.attempts)
+                if versions_after and chat is None:
+                    # CLI /play R: render each version onto the
+                    # winner and queue the render, like a typed
+                    # version request — never silently play the
+                    # original in place of a version.
+                    for _v in versions_after:
+                        out += "\n" + self._play_cli_version(
+                            engine, _v, resolution, rest,
+                            title_q, artist_q)
                 if action == "play":
                     st = engine.play()
                     if st.get("status") == "playing":
@@ -1093,7 +1123,7 @@ class RuntimeMediaMixin:
     def _control_play_album(self, artist: str, chat_key: str = "", *,
                             owner_key: str = "", claim_key: str = "") -> str:
         """``/play L <artist>`` — pick a RANDOM album from the artist,
-        download every track in it, send them in album order.
+        download every track in it, send them SHUFFLED.
 
         Chat: one background job behind one ack (the same
         :meth:`_play_download_bg` seam a single /play uses) — the
@@ -1127,7 +1157,11 @@ class RuntimeMediaMixin:
                 return result.error or f"no albums found for {artist!r}."
             delivered: list[str] = []
             missing: list[tuple[str, str]] = []
-            for track in result.tracks:
+            # The tracks go out SHUFFLED, never in fixed album order
+            # — a shuffled album is a listen, not a track listing.
+            tracks = list(result.tracks)
+            random.shuffle(tracks)
+            for track in tracks:
                 _t, sent = self._play_album_track_cli(
                     engine, result.album.artist, track.title)
                 if sent:
@@ -1160,7 +1194,7 @@ class RuntimeMediaMixin:
     def _play_album_send(self, engine: Any, artist: str,
                          chat: Any) -> tuple[str, bool]:
         """Background body for /play L: find the album, send every
-        track in album order through the same fall-through a single
+        track SHUFFLED through the same fall-through a single
         /play uses per track. Returns (summary, any_sent) — the ack
         is edited to the summary. Never raises."""
         from ...media.play_album import (
@@ -1179,7 +1213,10 @@ class RuntimeMediaMixin:
         album = result.album
         delivered: list[str] = []
         missing: list[tuple[str, str]] = []
-        for track in result.tracks:
+        # Shuffled, never album order — the same fix as the CLI path.
+        tracks = list(result.tracks)
+        random.shuffle(tracks)
+        for track in tracks:
             text, sent = self._play_album_track(
                 engine, album.artist, track.title, chat)
             if sent:
@@ -1519,13 +1556,29 @@ class RuntimeMediaMixin:
             try:
                 from ...core.progress_events import UPLOADING, emit_stage
                 emit_stage(UPLOADING, note="sending the file")
+                # A delivered SONG carries the version buttons, like a
+                # /play delivery — same record, same keyboard, same
+                # typed fallback. Video/image/gif carry none.
+                send_kw: dict[str, Any] = {}
+                line = f"{emoji} {title}"
+                if kind == "audio":
+                    # The query is the TITLE, not the pasted URL — a
+                    # URL as a search query finds no version upload,
+                    # and the render fallback needs the title too.
+                    token = self._play_store_version_record(
+                        title, "", title, "file", path,
+                        float(result.duration_s or 0.0))
+                    if token:
+                        send_kw["buttons"] = (
+                            self._play_version_keyboard(token))
+                    line += self._play_version_hint(title)
                 self.gateway.send_file(
                     chat.platform, f"{chat.platform}:{chat.chat_id}",
-                    path, caption=f"{emoji} {title}"[:1024],
-                    kind=kind)
+                    path, caption=line[:1024],
+                    kind=kind, **send_kw)
                 # The item's own line is the final state — no size
                 # receipt, no "sent to this chat" (presentation law).
-                return f"{emoji} {title}", True
+                return line, True
             except Exception as exc:  # noqa: BLE001
                 return (f"downloaded “{title}” but couldn't send it: "
                         f"{exc} (it's saved on the server at {path})"), False
@@ -1928,12 +1981,16 @@ class RuntimeMediaMixin:
         return m.group(0).rstrip(").,") if m else ""
 
     def _send_platform_file(self, chat: Any, path: str, caption: str,
-                            size_bytes: int) -> tuple[str, bool]:
+                            size_bytes: int, *,
+                            buttons: list[list[tuple[str, str]]] | None
+                            = None) -> tuple[str, bool]:
         """Send a downloaded platform file to a chat.  (text, sent).
 
         Over the platform's inline-media cap the gateway sends as a
         document instead — the reply says so, so a big video never
-        looks like it vanished.  Never raises.
+        looks like it vanished.  ``buttons`` rides the send when
+        given (a TikTok audio delivery carries the version buttons).
+        Never raises.
         """
         if chat is None:
             return f"downloaded: {path}", False
@@ -1959,9 +2016,13 @@ class RuntimeMediaMixin:
         except Exception as e:  # noqa: BLE001 — the cap note is garnish
             record_failure("runtime_media._send_platform_file.cap", e)
         try:
+            send_kw: dict[str, Any] = {}
+            if buttons is not None:
+                send_kw["buttons"] = buttons
             self.gateway.send_file(
                 chat.platform, f"{chat.platform}:{chat.chat_id}",
-                path, caption=caption[:1024], kind=_send_kind_for(path))
+                path, caption=caption[:1024],
+                kind=_send_kind_for(path), **send_kw)
             return note.strip(), True
         except Exception as exc:  # noqa: BLE001
             return (f"downloaded to {path} but couldn't send it: {exc}",
@@ -1991,8 +2052,18 @@ class RuntimeMediaMixin:
             label = f"🎬 {title} — via {res.route}"
         if chat is None:
             return f"{label}\ndownloaded: {res.path}", False
+        # A TikTok AUDIO delivery is a song — it carries the version
+        # buttons, like a /play or /download delivery. A video does
+        # not.
+        buttons = None
+        if audio_only:
+            token = self._play_store_version_record(
+                title, "", title, "file", res.path, 0.0)
+            if token:
+                buttons = self._play_version_keyboard(token)
+            label += self._play_version_hint(title)
         note, sent = self._send_platform_file(
-            chat, res.path, label, res.size_bytes)
+            chat, res.path, label, res.size_bytes, buttons=buttons)
         if not sent:
             return note, False
         return (label + (f"\n{note}" if note else "")), True
@@ -3200,13 +3271,23 @@ class RuntimeMediaMixin:
                      f"{payload.get('verify_why') or 'not probed'})")
         send_path = self._delivery_path(path, title, artist)
         send_path = self._tag_delivery_copy(send_path, title, artist)
+        # Version buttons ride the delivered song, like every other
+        # /play delivery — the record is the fetched file itself.
+        token = self._play_store_version_record(
+            title, artist, str(result.query or title), "file",
+            send_path, float(payload.get("duration_s") or 0.0))
+        keyboard = (self._play_version_keyboard(token) if token else None)
+        line += self._play_version_hint(title)
         try:
             from ...core.progress_events import UPLOADING, emit_stage
             emit_stage(UPLOADING, note="sending the file")
+            send_kw: dict[str, Any] = {}
+            if keyboard is not None:
+                send_kw["buttons"] = keyboard
             res = self.gateway.send_file(
                 chat.platform, f"{chat.platform}:{chat.chat_id}",
                 send_path, caption=line[:1024],
-                kind=_send_kind_for(send_path))
+                kind=_send_kind_for(send_path), **send_kw)
             if res is not None and getattr(res, "ok", True) is False:
                 err = str(getattr(res, "error", "") or "send failed")
                 return (f"had the file but couldn't send it: {err} "
@@ -3240,7 +3321,8 @@ class RuntimeMediaMixin:
     def _play_resolve_and_send(self, engine: Any, search_q: str,
                                rest: str, title_q: str, artist_q: str,
                                chat: Any, *, sweep: bool = True,
-                               version: str | None = None
+                               version: str | None = None,
+                               versions_after: tuple[str, ...] | None = None
                                ) -> tuple[str, bool]:
         """Background body for a chat /play — resolve + sweep + send.
 
@@ -3251,7 +3333,10 @@ class RuntimeMediaMixin:
         sequential full-chain sweeps — so /play took minutes to even
         get processed (2026-11-21).  Returns ``(text, sent)`` for the
         ack edit: the delivered item's line, or the honest failure.
-        Never raises.
+        ``versions_after`` (``/play R``) sends those versions after
+        the original lands — the original goes out first, each
+        version is its own message, a failed version is skipped
+        silently. Never raises.
         """
         from ...media.resolver import SourceResolver
 
@@ -3291,8 +3376,15 @@ class RuntimeMediaMixin:
         # download that hard-refuses it (DRM).
         if (resolution.ok and str(resolution.kind) == "spotify"
                 and not resolution.downloadable):
-            return self._play_spotify_link_in_chat(
+            text, sent = self._play_spotify_link_in_chat(
                 rest, chat, version=version)
+            if sent and versions_after:
+                # The Spotify match has no resolution object in scope
+                # — the versions render from the sweep's originals.
+                self._play_send_versions(
+                    engine, search_q, rest, title_q, artist_q, chat,
+                    versions=versions_after)
+            return text, sent
         # A requested version is the answer, never a fallback.
         if version:
             return self._play_version_send(
@@ -3308,7 +3400,13 @@ class RuntimeMediaMixin:
             # goes out the same way the URL/path path sends it — no
             # candidate sweep (a URL is already the answer).
             self._play_log_tried(resolution.attempts)
-            return self._play_send_in_chat_result(engine, added[0], chat)
+            text, sent = self._play_send_in_chat_result(
+                engine, added[0], chat)
+            if sent and versions_after:
+                self._play_send_versions(
+                    engine, search_q, rest, title_q, artist_q, chat,
+                    resolution=resolution, versions=versions_after)
+            return text, sent
         # Text query, single track: download fall-through across ALL
         # candidates.  A search-ok source whose download fails is a
         # download failure, not success — keep trying until one both
@@ -3378,20 +3476,32 @@ class RuntimeMediaMixin:
             self._play_log_tried(merged)
             self._drop_matching_queued(engine, first_item)
             return self._play_preview_line(first_item), False
-        return self._play_send_with_fallthrough(
+        text, sent = self._play_send_with_fallthrough(
             engine, first_item, fallbacks, merged,
             chat, match=(title_q, artist_q), query=rest)
+        if sent and versions_after:
+            self._play_send_versions(
+                engine, search_q, rest, title_q, artist_q, chat,
+                resolution=resolution, versions=versions_after)
+        return text, sent
 
     def _play_send_in_chat_result(self, engine: Any, item: dict[str, Any],
                                   chat: Any, *,
-                                  note: str = "") -> tuple[str, bool]:
+                                  note: str = "",
+                                  version_buttons: bool = True
+                                  ) -> tuple[str, bool]:
         """Same as :meth:`_play_send_in_chat`, plus whether the file
         was actually sent — callers that consume state on success
         (e.g. the pick-list) need the signal, not a string search.
         ``sent`` is True only when send_file succeeded.  ``note`` is
         an optional provenance line appended under the delivered
         item's line (e.g. where a Spotify match actually came from).
-        Never raises.
+        A delivered SONG also carries the four version buttons
+        (Reverb / Nightcore / Slowed / Sped up) plus the typed
+        fallback line naming ``/play <song> reverb`` — unless the
+        caller passes ``version_buttons=False`` (a version send
+        itself: a version carries no buttons of its own, so a tap
+        can never recurse). Never raises.
         """
         from ...core.jobs import report_progress
         from ...media.cookies import BOT_COOKIE_SHORT_HELP, is_bot_detection_error
@@ -3465,12 +3575,31 @@ class RuntimeMediaMixin:
             line += f" — {artist}"
         if note:
             line += f"\n{note}"
+        # Version buttons ride the delivered song: store the record
+        # the tap resolves to, build the keyboard, name the typed
+        # grammar for surfaces without buttons. The buttons kwarg is
+        # passed ONLY when a keyboard exists — gateway fakes that
+        # predate it must not break (the real gateway accepts it).
+        keyboard: list[list[tuple[str, str]]] | None = None
+        if version_buttons:
+            token = self._play_store_version_record(
+                title, artist,
+                str(item.get("title") or title),
+                str(item.get("kind") or ""), send_path,
+                float(item.get("duration") or 0.0))
+            if token:
+                keyboard = self._play_version_keyboard(token)
+            line += self._play_version_hint(title)
         try:
             from ...core.progress_events import UPLOADING, emit_stage
             emit_stage(UPLOADING, note="sending the file")
+            send_kw: dict[str, Any] = {}
+            if keyboard is not None:
+                send_kw["buttons"] = keyboard
             res = self.gateway.send_file(
                 chat.platform, f"{chat.platform}:{chat.chat_id}",
-                send_path, caption=line[:1024], kind=_send_kind_for(send_path))
+                send_path, caption=line[:1024],
+                kind=_send_kind_for(send_path), **send_kw)
             # The gateway reports a failed media send as a RESULT,
             # not a raise — an unchecked ok=False here would edit
             # the ack to the delivery line for a file that never
@@ -3533,7 +3662,8 @@ class RuntimeMediaMixin:
         return self._play_send_in_chat_result(
             engine, rendered_item, chat,
             note=(f"{spec['label']} version — rendered with Devon's "
-                  f"{spec['label']} chain"))
+                  f"{spec['label']} chain"),
+            version_buttons=False)
 
     def _play_cli_version(self, engine: Any, version: str,
                           resolution: Any, rest: str,
@@ -3574,6 +3704,73 @@ class RuntimeMediaMixin:
                + f"\nrendered with Devon's {spec['label']} chain")
         self._play_log_tried(resolution.attempts)
         return out
+
+    def _play_store_version_record(self, title: str, artist: str,
+                                   query: str, kind: str, path: str,
+                                   duration: float) -> str:
+        """Store what a version button needs — the song identity plus
+        where to fetch or render it from — in PickCache and return
+        the token. The record is never consumed (several version taps
+        must all work), carries a ``version_record`` marker so the
+        lookup never mistakes a pick-list entry for a song, and is
+        stored with an empty chat key so it never clobbers a live
+        pick-list's bare-number slot. Never raises."""
+        from ...media.picklist import PickCache
+
+        record = {"version_record": True, "title": title,
+                  "artist": artist, "query": query, "kind": kind,
+                  "path": path, "duration": float(duration or 0.0)}
+        try:
+            return PickCache.store(
+                [record], chat_key="",
+                ttl=self._PLAY_VERSION_RECORD_TTL)
+        except Exception:  # noqa: BLE001 - a failed store means the
+            # buttons carry a token that resolves to nothing; the
+            # tap then says so honestly instead of crashing the send
+            return ""
+
+    def _play_version_record(self, token: str) -> dict[str, Any] | None:
+        """The version record for a button token, or None when the
+        token is unknown, expired, or not a version record. Never
+        raises."""
+        from ...media.picklist import PickCache
+
+        try:
+            entry = PickCache.get(token or "")
+        except Exception:  # noqa: BLE001
+            return None
+        if entry is None or not entry.candidates:
+            return None
+        record = entry.candidates[0]
+        if not isinstance(record, dict) or not record.get("version_record"):
+            return None
+        return record
+
+    def _play_version_keyboard(self, token: str
+                               ) -> list[list[tuple[str, str]]]:
+        """The four version buttons for a delivered song, in the
+        house 2x2 grid. The callback data is the command the tap
+        re-enters as — ``play ver <token> <version>`` — so the song
+        identity travels with the button and is never re-derived
+        from chat history. Payloads stay under the 47-byte Telegram
+        callback budget (token 8 + command ~19)."""
+        rows = [("Reverb", "reverb"), ("Nightcore", "nightcore"),
+                ("Slowed", "slowed"), ("Sped up", "sped up")]
+        return [[(label, f"play ver {token} {version}")
+                 for label, version in rows[:2]],
+                [(label, f"play ver {token} {version}")
+                 for label, version in rows[2:]]]
+
+    def _play_version_hint(self, title: str) -> str:
+        """The typed fallback for surfaces without buttons — it rides
+        the caption and the ack-edit text, so the choice is reachable
+        everywhere the song is. The title is truncated so the line
+        stays short."""
+        short = (title or "").strip()
+        if len(short) > 40:
+            short = short[:39] + "…"
+        return (f"\n🎛 Versions: Reverb · Nightcore · Slowed · Sped up"
+                f" — tap below, or type /play {short} reverb")
 
     def _play_version_send(self, engine: Any, version: str,
                            search_q: str, rest: str, title_q: str,
@@ -3618,14 +3815,20 @@ class RuntimeMediaMixin:
             return self._play_send_in_chat_result(
                 engine, added, chat,
                 note=(f"{spec['label']} version — pulled from "
-                      f"{source}"))
+                      f"{source}"),
+                version_buttons=False)
         # ── 2. DSP fallback: render onto the fetched original ────
-        originals: list[dict[str, Any]] = [{
-            "kind": str(resolution.kind),
-            "path": str(resolution.path_or_url),
-            "title": str(resolution.title or rest),
-            "artist": str(resolution.artist or ""),
-            "duration": float(resolution.duration or 0.0)}]
+        # resolution is None when the original came from a path with
+        # no resolution object in scope (the /play R Spotify match) —
+        # then the sweep below is the only source of originals.
+        originals: list[dict[str, Any]] = []
+        if resolution is not None:
+            originals.append({
+                "kind": str(resolution.kind),
+                "path": str(resolution.path_or_url),
+                "title": str(resolution.title or rest),
+                "artist": str(resolution.artist or ""),
+                "duration": float(resolution.duration or 0.0)})
         try:
             sweep, _det = SourceResolver(
                 self.context).search_candidates_detailed(search_q)
@@ -3634,7 +3837,7 @@ class RuntimeMediaMixin:
                 "runtime_media.RuntimeMediaMixin._play_version_send.sweep",
                 e)
             sweep = []
-        seen_paths = {originals[0]["path"]}
+        seen_paths = {o["path"] for o in originals}
         for cand in (sweep or []):
             if not cand.downloadable or bool(
                     getattr(cand, "preview_only", False)):
@@ -3647,6 +3850,9 @@ class RuntimeMediaMixin:
                 "title": str(cand.title or cand.path_or_url),
                 "artist": str(cand.artist or ""),
                 "duration": float(cand.duration or 0.0)})
+        if not originals:
+            return (f"couldn't fetch the original to render the "
+                    f"{spec['label']} version from"), False
         req_title = title_q or originals[0]["title"]
         req_artist = artist_q or originals[0]["artist"]
         last_why = ""
@@ -3661,6 +3867,98 @@ class RuntimeMediaMixin:
         return (f"couldn't fetch the original to render the "
                 f"{spec['label']} version from"
                 + (f" — {last_why}" if last_why else "")), False
+
+    def _play_send_versions(self, engine: Any, search_q: str, rest: str,
+                            title_q: str, artist_q: str, chat: Any, *,
+                            resolution: Any = None,
+                            versions: tuple[str, ...] | None = None
+                            ) -> int:
+        """Send each version in *versions* after the original went
+        out — the ``/play R`` after-original half. Source-first, DSP
+        render fallback, labelled either way — the same honesty rule
+        as the typed path. A version that fails entirely is skipped
+        with a journal note, never a chat error, never blocking the
+        original (which is already out). Returns how many versions
+        landed. Never raises."""
+        sent = 0
+        for version in (versions if versions is not None
+                        else self._PLAY_AUTO_VERSIONS):
+            spec = self._PLAY_VERSIONS.get(version)
+            if spec is None:
+                continue
+            # Progress is best-effort — a failed milestone edit never
+            # costs a version.
+            with contextlib.suppress(Exception):
+                self._job_ack_progress(
+                    f"⏳ {rest} — fetching the {spec['label']} version…")
+            try:
+                _text, ok = self._play_version_send(
+                    engine, version, search_q, rest, title_q, artist_q,
+                    chat, resolution)
+            except Exception as exc:  # noqa: BLE001 - one bad version
+                # never costs the rest
+                record_failure(
+                    "runtime_media.RuntimeMediaMixin"
+                    "._play_send_versions", exc)
+                ok = False
+            if ok:
+                sent += 1
+            else:
+                _log.info("play: %s version skipped for %r — no source "
+                          "and no render", spec["label"], rest[:60])
+        return sent
+
+    def _play_version_button(self, rest: str, chat_key: str = "",
+                             *, claim_key: str = "") -> str:
+        """A version-button tap — ``/play ver <token> <version>``.
+        The token resolves to the song the button rode on (never
+        re-derived from chat history); the version is fetched
+        source-first or rendered, exactly like the typed path, in a
+        background job behind one ack. An unknown or expired token
+        says so plainly and names the typed grammar. Never raises."""
+        parts = (rest or "").strip().split(None, 1)
+        if len(parts) < 2 or parts[1].strip().lower() not in (
+                self._PLAY_VERSIONS):
+            return ("usage: tap a version button on a delivered song, "
+                    "or type /play <song> reverb | nightcore | slowed "
+                    "| sped up.")
+        token, version = parts[0], parts[1].strip().lower()
+        record = self._play_version_record(token)
+        chat = self._ref_from_key(chat_key) if chat_key else None
+        if record is None:
+            return (f"those version buttons ran out — the song was "
+                    f"sent more than a day ago or Devon restarted "
+                    f"since. Type /play <song> {version} to fetch the "
+                    f"{version} version.")
+        title = str(record.get("title") or "")
+        artist = str(record.get("artist") or "")
+        if chat is None:
+            return (f"type /play {title or 'the song'} {version} to "
+                    f"fetch the {version} version.")
+        label = self._PLAY_VERSIONS[version]["label"]
+        search_q = str(record.get("query") or title)
+        from types import SimpleNamespace
+
+        from ...media.playback import PlaybackEngine
+
+        try:
+            engine = PlaybackEngine(self.context)
+        except Exception as exc:  # noqa: BLE001
+            return f"play error: {exc}"
+        resolution = SimpleNamespace(
+            kind=str(record.get("kind") or ""),
+            path_or_url=str(record.get("path") or ""),
+            title=title, artist=artist,
+            duration=float(record.get("duration") or 0.0),
+            attempts=[])
+        return self._play_download_bg(
+            chat, chat_key,
+            f"⏳ {title or search_q} ({label} version)",
+            lambda: self._play_version_send(
+                engine, version, search_q, title, title, artist, chat,
+                resolution),
+            title=f"{title} ({label} version)",
+            claim_key=claim_key)
 
     def _play_spotify_track_in_chat(self, track: Any, meta: Any,
                                     chat: Any, *,
@@ -3834,6 +4132,17 @@ class RuntimeMediaMixin:
     #: uploads the source search looks for. ``chain`` is an
     #: :func:`nomorals.audio.edit.apply_fx` spec; ``search`` is
     #: what the source-first search appends to the song query.
+    #:
+    #: Versions a ``/play R <song>`` sends after the original (the
+    #: three the owner named most). Sped up is the same ×1.25
+    #: varispeed as nightcore, so it is a BUTTON only — it is not
+    #: auto-sent.
+    _PLAY_AUTO_VERSIONS = ("reverb", "nightcore", "slowed")
+    #: How long a version-button token stays good (24h — the buttons
+    #: ride a message the owner may tap much later; the record is
+    #: in-memory, like PickCache, so a restart forgets it and the
+    #: tap says so).
+    _PLAY_VERSION_RECORD_TTL = 86400.0
     _PLAY_VERSIONS = {
         "reverb": {"label": "reverb", "slug": "reverb",
                    "chain": "reverb wet=0.35, normalize",
@@ -4473,7 +4782,8 @@ class RuntimeMediaMixin:
             self, engine: Any, first_item: dict[str, Any],
             fallbacks: Any, search_attempts: Any,
             chat: Any, *, match: Any = None,
-            query: str = "") -> tuple[str, bool]:
+            query: str = "", version_buttons: bool = True
+            ) -> tuple[str, bool]:
         """Chat path: try candidates in order until one DOWNLOADS.
 
         A source whose search succeeded but whose download failed is a
@@ -4791,12 +5101,36 @@ class RuntimeMediaMixin:
                         line += f" — {win_artist}"
                 if note:
                     line += f"\n({note})"
+                # Version buttons ride the delivered song, as in
+                # _play_send_in_chat_result: the record is the
+                # DELIVERED identity (for an edit-marked winner, the
+                # requested track it is an edit of), so the tap
+                # fetches that song's version. The buttons kwarg is
+                # passed ONLY when a keyboard exists.
+                keyboard: list[list[tuple[str, str]]] | None = None
+                if version_buttons:
+                    rec_title = (req_title if marker else str(dl_title))
+                    rec_artist = (req_artist if marker
+                                  else str(dl.get("artist")
+                                           or item.get("artist", "") or ""))
+                    token = self._play_store_version_record(
+                        rec_title, rec_artist,
+                        str(query or rec_title),
+                        str(item.get("kind") or ""), send_path,
+                        float(item.get("duration") or 0.0))
+                    if token:
+                        keyboard = self._play_version_keyboard(token)
+                    line += self._play_version_hint(rec_title)
                 try:
                     from ...core.progress_events import UPLOADING, emit_stage
                     emit_stage(UPLOADING, note="sending the file")
+                    send_kw: dict[str, Any] = {}
+                    if keyboard is not None:
+                        send_kw["buttons"] = keyboard
                     self.gateway.send_file(
                         chat.platform, f"{chat.platform}:{chat.chat_id}",
-                        send_path, caption=line[:1024], kind=_send_kind_for(send_path))
+                        send_path, caption=line[:1024],
+                        kind=_send_kind_for(send_path), **send_kw)
                     # The queue must hold what was actually sent: if
                     # the winner differs from the first pick, swap
                     # the queued row so a later /play next doesn't

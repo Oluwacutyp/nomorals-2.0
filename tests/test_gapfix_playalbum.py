@@ -387,7 +387,7 @@ def test_play_L_usage_without_artist():
     assert rt.gateway.sent == []
 
 
-def test_play_L_album_sends_every_track_in_order(monkeypatch):
+def test_play_L_album_sends_tracks_shuffled(monkeypatch):
     rt = _handler()
     rt._ref_from_key = lambda key: _chat()
     engine = _FakeEngine()
@@ -396,6 +396,9 @@ def test_play_L_album_sends_every_track_in_order(monkeypatch):
     monkeypatch.setattr(
         "nomorals.media.play_album.find_album_for_artist",
         lambda artist, **kw: _album_result())
+    # Pin the shuffle to a known permutation so the order is
+    # deterministic: the tracks go out shuffled, never album order.
+    monkeypatch.setattr(random, "shuffle", lambda xs: xs.reverse())
     calls: list[str] = []
 
     def _send_track(_engine, artist, title, chat):
@@ -410,7 +413,7 @@ def test_play_L_album_sends_every_track_in_order(monkeypatch):
     assert len(rt.gateway.sent) == 1
     assert "Test Artist" in rt.gateway.sent[0][2]
     _collect_album_job("telegram:12345", "album: Test Artist")
-    assert calls == ["First Song", "Second Song", "Third Song"]
+    assert calls == ["Third Song", "Second Song", "First Song"]
     assert rt.gateway.edits, "ack was never edited to the summary"
     final = rt.gateway.edits[-1][1]
     assert "Alpha — Test Artist" in final
@@ -540,10 +543,13 @@ def test_play_L_cli_queues_and_plays(monkeypatch):
         lambda self, query: ResolvedAudio(
             ok=True, path_or_url="https://mp3.pm/track/1",
             title=query, artist="Test Artist", kind="url"))
+    # Pin the shuffle to a known permutation: the CLI queue carries
+    # the tracks shuffled, never in album order.
+    monkeypatch.setattr(random, "shuffle", lambda xs: xs.reverse())
     out = rt._control_play("L Test Artist")
     assert "Alpha — Test Artist" in out
     assert "3 of 3 tracks sent" in out
     assert "playing" in out
     assert [q["title"] for q in engine.queued] == [
-        "Test Artist First Song", "Test Artist Second Song",
-        "Test Artist Third Song"]
+        "Test Artist Third Song", "Test Artist Second Song",
+        "Test Artist First Song"]

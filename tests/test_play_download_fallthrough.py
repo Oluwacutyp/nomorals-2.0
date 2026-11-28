@@ -53,6 +53,9 @@ def _isolated_download_failure_home(tmp_path, monkeypatch):
     yield
     _df.clear_failures()
 
+# The delivered line for the Lifestyle track since the version-buttons pass: the song line plus the typed-fallback hint.
+_LIFESTYLE_LINE = ("🎵 Lifestyle (YA MAN) — Ayo Maff\n🎛 Versions: Reverb · Nightcore · Slowed · Sped up — tap below, or type /play Lifestyle (YA MAN) reverb")
+
 
 class _FakeGateway:
     """Records sends/files/edits; plays the adapter for edit verbs."""
@@ -73,7 +76,8 @@ class _FakeGateway:
     # the delivery-shape pass added kind=, and a fake that drops it
     # turns every successful send into "had the file but couldn't
     # send it" via the caller's except.
-    def send_file(self, platform, target, path, caption="", kind=None):
+    def send_file(self, platform, target, path, caption="", kind=None,
+                  buttons=None):
         self.files.append((platform, target, path, caption))
         return SimpleNamespace(ok=True, platform=platform,
                                message_id="f1")
@@ -180,7 +184,7 @@ def test_fallthrough_soundcloud_fail_tries_youtube_and_sends():
     assert len(rt.gateway.files) == 1
     assert "/tmp/yt-song.mp3" in rt.gateway.files[0]
     # The delivered item's own line — no receipt around it.
-    assert out == "🎵 Lifestyle (YA MAN) — Ayo Maff"
+    assert out == _LIFESTYLE_LINE
     assert "to this chat" not in out
     assert "sources tried" not in out
     assert "couldn't download" not in out
@@ -523,4 +527,4 @@ def test_control_play_chat_falls_through_to_youtube():
         assert "to this chat" not in text
         assert "[job " not in text
     # The final state is the delivered item's line, edited in.
-    assert rt.gateway.edits[-1][1] == "🎵 Lifestyle (YA MAN) — Ayo Maff"
+    assert rt.gateway.edits[-1][1] == _LIFESTYLE_LINE

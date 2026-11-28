@@ -28,6 +28,11 @@ from unittest import mock
 
 import pytest
 
+# The delivered line for "Song — A" since the version-buttons pass:
+# the song line plus the typed-fallback hint (tap below, or type).
+_SONG_LINE = ("🎵 Song — A\n🎛 Versions: Reverb · Nightcore · Slowed "
+              "· Sped up — tap below, or type /play Song reverb")
+
 
 class _FakeGateway:
     """Records sends/files/edits; plays the adapter for edit verbs."""
@@ -44,11 +49,14 @@ class _FakeGateway:
         return SimpleNamespace(ok=True, platform=platform,
                                message_id=f"m{self._n}")
 
-    def send_file(self, platform, target, path, caption="", kind=None):
+    def send_file(self, platform, target, path, caption="", kind=None,
+                  buttons=None):
         # Must track the real gateway's send_file signature (gateway.py):
         # the delivery-shape pass added kind=, and a fake that drops it
         # turns every successful send into "had the file but couldn't
-        # send it" via the caller's except.
+        # send it" via the caller's except. The version-buttons pass
+        # added buttons= the same way. The recorded tuple stays four
+        # wide — tests unpack and equality-compare it.
         self.files.append((platform, target, path, caption))
         return SimpleNamespace(ok=True, platform=platform,
                                message_id="f1")
@@ -142,7 +150,7 @@ def test_handler_returns_immediately_while_download_blocks():
     assert res["delivered"] is True and res["sent"] is True
     assert res["ack_id"] == "m1"
     assert rt.gateway.files == [
-        ("telegram", "telegram:bg-1", "/tmp/song.mp3", "🎵 Song — A")]
+        ("telegram", "telegram:bg-1", "/tmp/song.mp3", _SONG_LINE)]
     # The ack was edited to the final state — the delivered line.
     # Play & Downloads P1 (b8f4ef64): the measured progress stream
     # renders its stages onto the ack (Verifying, Uploading) and the
@@ -155,7 +163,7 @@ def test_handler_returns_immediately_while_download_blocks():
         ("m1", "⬆️ Uploading — Song\n"
                "sending the file — no live count on this route\n"
                "source 1 · attempt 1 — Song"),
-        ("m1", "🎵 Song — A")]
+        ("m1", _SONG_LINE)]
 
 
 # ── 2: completion: file + ack edit to the right chat, no follow-up ────
@@ -176,7 +184,7 @@ def test_completed_job_sends_file_and_edits_ack():
     job = _collect(chat.key)
     assert job.result["delivered"] is True
     assert rt.gateway.files == [
-        ("telegram", "telegram:bg-2", "/tmp/song.mp3", "🎵 Song — A")]
+        ("telegram", "telegram:bg-2", "/tmp/song.mp3", _SONG_LINE)]
     # No meta-narration: after the ack, NO further text is SENT —
     # the completion is the ack's edit plus the file landing.  The
     # ack carries the P1 progress stages (Verifying, Uploading)
@@ -188,7 +196,7 @@ def test_completed_job_sends_file_and_edits_ack():
         ("m1", "⬆️ Uploading — Song\n"
                "sending the file — no live count on this route\n"
                "source 1 · attempt 1 — Song"),
-        ("m1", "🎵 Song — A")]
+        ("m1", _SONG_LINE)]
 
 
 # ── 3: honest failure — wording + queue hygiene preserved in the job ──
@@ -436,7 +444,8 @@ def test_control_download_returns_ack_and_sends_when_done(tmp_path):
                "checking the landed file"),
         ("m1", "⬆️ Uploading — https://example.com/clip.mp3\n"
                "sending the file — no live count on this route"),
-        ("m1", "🎵 Clip")]
+        ("m1", "🎵 Clip\n🎛 Versions: Reverb · Nightcore · Slowed "
+               "· Sped up — tap below, or type /play Clip reverb")]
     surface = _sent_texts(rt) + [t for _m, t in rt.gateway.edits]
     assert all("sent to this chat" not in t for t in surface)
 
@@ -460,5 +469,5 @@ def test_submit_failure_falls_back_to_synchronous_send():
             title="Song")
     # Sync fallback returns the body's own outcome line — the file
     # send itself is the delivery, no narration around it.
-    assert text == "🎵 Song — A"
+    assert text == _SONG_LINE
     assert len(rt.gateway.files) == 1

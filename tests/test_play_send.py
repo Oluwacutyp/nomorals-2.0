@@ -166,8 +166,11 @@ class ChatSendTests(unittest.TestCase):
 
         result = inst._play_send_in_chat(engine, {"title": "Test Track"},
                                          chat)
-        # The delivered item's own line — no "sent …" receipt.
-        self.assertEqual(result, "🎵 Test Track")
+        # The delivered item's own line — no "sent …" receipt — plus
+        # the version-buttons hint line naming the typed grammar.
+        self.assertTrue(result.startswith("🎵 Test Track"))
+        self.assertIn("Versions:", result)
+        self.assertIn("reverb", result.lower())
         self.assertNotIn("sent", result)
         inst.gateway.send_file.assert_called_once()
         args = inst.gateway.send_file.call_args

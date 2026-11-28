@@ -54,7 +54,8 @@ class _FakeGateway:
         return SimpleNamespace(ok=True, platform=platform,
                                message_id=f"m{self._n}")
 
-    def send_file(self, platform, target, path, caption="", kind=None):
+    def send_file(self, platform, target, path, caption="", kind=None,
+                  buttons=None):
         self.files.append((platform, target, path, caption))
         return SimpleNamespace(ok=True, platform=platform,
                                message_id="f1")

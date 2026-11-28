@@ -32,6 +32,12 @@ from nomorals.media.picklist import (
     PickCache, is_confident_match, match_confidence)
 from nomorals.media.resolver import ResolvedAudio
 
+# The delivered line since the version-buttons pass: the song line plus
+# the typed-fallback hint (tap below, or type).
+_LIFESTYLE_LINE = ("🎵 Lifestyle (YA MAN) — Ayo Maff\n🎛 Versions: Reverb "
+                   "· Nightcore · Slowed · Sped up — tap below, or type "
+                   "/play Lifestyle (YA MAN) reverb")
+
 
 # ── fixtures / helpers ────────────────────────────────────────────────
 
@@ -268,7 +274,7 @@ def test_namesake_skipped_real_match_sent():
     rt.gateway.send_file.assert_called_once()
     assert "/tmp/real.mp3" in rt.gateway.send_file.call_args[0]
     assert sent is True
-    assert out == "🎵 Lifestyle (YA MAN) — Ayo Maff"
+    assert out == _LIFESTYLE_LINE
 
 
 # ── (c) blocked on A, downloaded from C — report names A's block ─────
@@ -295,7 +301,7 @@ def test_blocked_on_a_sent_from_c_report_names_block(caplog):
     assert "/tmp/yt-real.mp3" in rt.gateway.send_file.call_args[0]
     assert sent is True
     # Success reports the delivery, nothing else…
-    assert out == "🎵 Lifestyle (YA MAN) — Ayo Maff"
+    assert out == _LIFESTYLE_LINE
     # …and the found-but-blocked fact lives in the journal trail.
     journal = "\n".join(r.getMessage() for r in caplog.records)
     assert "soundcloud-search" in journal and "DRM" in journal
@@ -410,7 +416,7 @@ def test_template_filename_replaced_by_real_identity(tmp_path):
     assert "playlist" not in sent_path
     # The caption/final line carries the full identity — the
     # artist the source knew rides along, never dropped.
-    assert caption == "🎵 Lifestyle (YA MAN) — Ayo Maff"
+    assert caption == _LIFESTYLE_LINE
     assert out == caption
 
 
@@ -544,4 +550,4 @@ def test_e2e_namesake_chain_pick_real_match_sent():
     assert attempted == [YT_REAL["path"]]
     rt.gateway.send_file.assert_called_once()
     assert "/tmp/yt-real.mp3" in rt.gateway.send_file.call_args[0]
-    assert job.result.get("text") == "🎵 Lifestyle (YA MAN) — Ayo Maff"
+    assert job.result.get("text") == _LIFESTYLE_LINE

@@ -4801,8 +4801,13 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                      "tap a number (Telegram) or reply with it (WhatsApp). "
                      "Ask for a version — /play <song> reverb | nightcore | "
                      "slowed | sped up — and she pulls that version from "
-                     "the source, or renders it onto the track herself.",
-              "usage": "/play <song title> | /play <title> by <artist> | /play <url> | /play <song> reverb | nightcore | slowed | sped up | /play pick <token> <n> | status | queue | pause | resume | stop | next | prev | seek <s> | volume <n> | remove <n> | clear",
+                     "the source, or renders it onto the track herself. "
+                     "Every delivered song carries version buttons — "
+                     "Reverb, Nightcore, Slowed, Sped up — tap one and "
+                     "she fetches or renders that version. /play R "
+                     "<song> sends the original plus its reverb, "
+                     "nightcore and slowed versions, all to the chat.",
+              "usage": "/play <song title> | /play <title> by <artist> | /play <url> | /play <song> reverb | nightcore | slowed | sped up | /play R <song> | /play pick <token> <n> | status | queue | pause | resume | stop | next | prev | seek <s> | volume <n> | remove <n> | clear",
               "example": "/play lifestyle (YA MAN) by ayo maff",
               "related": "/music (make the thing to play) · nm play on the console"},
     "anime": {"what": "anime lookup: the record for a title — format, status, score (AniList, cross-checked against MyAnimeList), episodes, studio, genres, cover art — from the AniList record with Jikan/MyAnimeList as the second seed. Nothing is invented: a title that isn't found says so, naming the sources tried.",

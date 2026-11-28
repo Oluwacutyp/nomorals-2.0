@@ -40,6 +40,13 @@ from nomorals.media.cookies import BOT_COOKIE_HELP
 from nomorals.media.picklist import PickCache, format_picklist
 from nomorals.media.resolver import ResolvedAudio, SourceResolver
 
+# The delivered line since the version-buttons pass: the song line plus
+# the typed-fallback hint (tap below, or type).
+_SONG_LINE = ("🎵 Song — A\n🎛 Versions: Reverb · Nightcore · Slowed "
+              "· Sped up — tap below, or type /play Song reverb")
+_SONG_ONLY_LINE = ("🎵 Song\n🎛 Versions: Reverb · Nightcore · Slowed "
+                   "· Sped up — tap below, or type /play Song reverb")
+
 
 def _ctx():
     return SimpleNamespace()
@@ -203,7 +210,7 @@ def test_fallthrough_swaps_queue_to_delivered():
         engine, sc, [yt], ["soundcloud-search — ok (1)",
                            "youtube-search — ok (1)"], chat)
     assert sent is True
-    assert out == "🎵 Song — A"
+    assert out == _SONG_LINE
     rows = engine.queue()
     assert len(rows) == 1
     assert rows[0]["kind"] == "youtube"
@@ -221,7 +228,7 @@ def test_fallthrough_first_success_leaves_queue():
     out, sent = rt._play_send_with_fallthrough(
         engine, sc, [], ["soundcloud-search — ok (1)"], chat)
     assert sent is True
-    assert out == "🎵 Song — A"
+    assert out == _SONG_LINE
     rows = engine.queue()
     assert len(rows) == 1
     assert rows[0]["kind"] == "soundcloud"
@@ -251,7 +258,7 @@ def test_send_success_keeps_item_in_queue():
     engine = _FakeQueueEngine(
         [dict(item)], [{"ok": True, "path": "/tmp/s.mp3", "title": "Song"}])
     out = rt._play_send_in_chat(engine, item, chat)
-    assert out == "🎵 Song"
+    assert out == _SONG_ONLY_LINE
     assert len(engine.queue()) == 1
 
 
