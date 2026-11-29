@@ -11,14 +11,18 @@ from __future__ import annotations
 from .typed_encoding import _decode_typed, _encode_typed
 from .registry_failures import record_failure
 
+import ast
 import contextvars
 import fnmatch
+import functools
 import hashlib
 import inspect
 import json
 import re
+import textwrap
 import threading
 import time
+import types
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable
@@ -208,6 +212,16 @@ class ToolSpec:
     # does. A declared mask is the tool's promise; the engine refuses a
     # call that exceeds it. Distinct from 0 = declared no effects.
     effects: int | None = None
+    # Brain seam (gapfix159, §5.4.1): whether this tool NEEDS the brain
+    # to give the desired result — True = needs the brain, False =
+    # standalone, None = NEVER DECLARED. Same tri-state precedent as
+    # lease_needs/effects: None is never guessed. Declared per tool at
+    # registration where the author knows; derived otherwise by
+    # derive_tool_needs_brain() from the LIVE implementation (depth-1
+    # check against the §4 rule — direct model call / model-backed
+    # organ / directly-invoked needs-brain tool). Undeclared tools are
+    # derived, never defaulted to standalone.
+    needs_brain: bool | None = None
 
     def __post_init__(self) -> None:
         # Accept a full JSON-Schema object as `parameters` (social.py /
@@ -247,6 +261,13 @@ class ToolSpec:
             raise ValidationError(
                 f"tool {self.name!r}: effects must be None or a "
                 f"non-negative effects bitmask; got {self.effects!r}")
+        # Brain seam: needs_brain is tri-state — None (never declared)
+        # or a real bool. A non-bool is refused, never coerced.
+        if self.needs_brain is not None and not isinstance(
+                self.needs_brain, bool):
+            raise ValidationError(
+                f"tool {self.name!r}: needs_brain must be None, True or "
+                f"False; got {self.needs_brain!r}")
 
     def resolved_annotations(self) -> dict[str, bool]:
         """Explicit annotations merged over kind-derived defaults."""
@@ -289,6 +310,9 @@ class ToolSpec:
             # Craft-Anything: the declared effects bitmask (None when
             # the tool never declared one — callers derive it instead).
             "effects": self.effects,
+            # Brain seam: the derived/declared needs-brain flag (None
+            # while undeclared — the brain's listing never guesses it).
+            "needs_brain": self.needs_brain,
             "annotations": self.resolved_annotations(),
             "parameters": {
                 "type": "object",
@@ -302,6 +326,548 @@ class ToolSpec:
         if self.examples:
             out["examples"] = list(self.examples)
         return out
+
+
+# ── needs-brain derivation (brain seam, gapfix159, §5.4.2) ────────────────
+# The derivation runs over the LIVE registry — the implementation function
+# objects themselves — never over grep and never over a pasted table.
+# It is the §4 rule, mechanized:
+#   1. DIRECT MODEL CALL: the function calls brain_for / _phase_chat /
+#      chat_json / generate_with_tools, a ToolCallingLoop, or
+#      router/brain/llm .chat(...).
+#   2. MODEL-BACKED ORGAN: the function constructs or calls an organ
+#      (function/class) whose own code contains a direct model call —
+#      resolved by the ACTUAL object (fn.__globals__ / import), never by
+#      name alone. Name-only transitive reachability does not
+#      discriminate in this codebase (survey §4: generic callee names
+#      like ``run``/``get`` resolve to dozens of unrelated definitions);
+#      object resolution does. Bounded to two hops with a cycle guard.
+#   3. MODEL-BACKED TOOL: the function invokes a registry tool by literal
+#      name (tools.call("name") / registry.call / context.tools.call,
+#      including through a local forwarder closure) whose derived flag is
+#      True.
+# Rule 4 (undigested serving) is a command-level check — it lives in
+# nomorals/agents/partner/brain_dispatch.py, which sees the reply being
+# built. Undeclared tools are derived, never defaulted: a function whose
+# source cannot be read reports "source-unavailable" as its evidence
+# (the probe lists those, so the gap is visible, not silent).
+
+#: Direct model-call markers (§4 rule 1): callables whose very name is a
+#: model consult. Distinctive names only — a bare ``chat`` is any
+#: object's chat attribute, so it is matched by attribute shape, not name.
+#: NOTE: ``brain_for`` is deliberately NOT a bare-name marker:
+#: ``brain_for(ctx)`` only CONSTRUCTS a Brain (no model call) — the
+#: consult is ``brain_for(ctx).chat(...)`` or ``brain.chat(...)`` after
+#: binding it. A factory that builds a Brain and returns it (seer.py)
+#: makes no model call.
+_MODEL_CALL_NAMES = frozenset({
+    "_phase_chat", "chat_json", "generate_with_tools",
+})
+
+#: Attribute shapes that are a model call: ``router.chat(...)``,
+#: ``brain.chat(...)``, ``llm.chat(...)``, ``self.router.chat(...)`` —
+#: and the sibling generative calls ``describe_image`` (vision model)
+#: and ``complete`` (text generation). ``embed`` is deliberately NOT
+#: here: embeddings produce vectors, not a judgment the tool's result
+#: depends on.
+_MODEL_CHAT_ATTRS = frozenset({"chat", "describe_image", "complete"})
+_MODEL_CHAT_BASES = frozenset({"router", "brain", "llm"})
+
+#: Attribute names that are a model call on ANY base: ``self._phase_chat``
+#: (the coding agent's phases), ``brain.chat_json``,
+#: ``self.generate_with_tools``. These names are distinctive — no
+#: non-model method in the codebase carries them.
+_MODEL_METHOD_ATTRS = frozenset({
+    "_phase_chat", "chat_json", "generate_with_tools",
+})
+
+
+def _direct_model_call_in_tree(tree: ast.AST) -> str | None:
+    """The first direct model-call marker in *tree*, or None.
+
+    A nested function counts only when the outer body CALLS it: a
+    factory that defines a closure and returns it without calling it
+    (``brain_llm_fn`` — the closure calls the model, the factory
+    doesn't) is not a model call on this path. A local helper that
+    IS called counts.
+    """
+    called: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            called.add(node.func.id)
+
+    def _walk(node: ast.AST, is_root: bool = False) -> str | None:
+        if isinstance(node, ast.FunctionDef) and not is_root \
+                and node.name not in called:
+            return None
+        if isinstance(node, ast.Call):
+            func = node.func
+            if isinstance(func, ast.Name):
+                if func.id in _MODEL_CALL_NAMES:
+                    return f"{func.id}(...)"
+                if func.id == "ToolCallingLoop":
+                    return "ToolCallingLoop(...)"
+            elif isinstance(func, ast.Attribute) \
+                    and func.attr in _MODEL_METHOD_ATTRS:
+                return f".{func.attr}(...)"
+            elif isinstance(func, ast.Attribute) \
+                    and func.attr in _MODEL_CHAT_ATTRS:
+                base = func.value
+                if isinstance(base, ast.Name) \
+                        and base.id in _MODEL_CHAT_BASES:
+                    return f"{base.id}.{func.attr}(...)"
+                if isinstance(base, ast.Attribute) \
+                        and base.attr in _MODEL_CHAT_BASES:
+                    return f".{base.attr}.{func.attr}(...)"
+                if isinstance(base, ast.Call) \
+                        and isinstance(base.func, ast.Name) \
+                        and base.func.id == "brain_for":
+                    # brain_for(ctx).chat(...) — the consult.
+                    return f"brain_for(...).{func.attr}(...)"
+        for child in ast.iter_child_nodes(node):
+            hit = _walk(child)
+            if hit is not None:
+                return hit
+        return None
+
+    if isinstance(tree, ast.Module):
+        for stmt in tree.body:
+            hit = _walk(stmt, is_root=True)
+            if hit is not None:
+                return hit
+        return None
+    return _walk(tree, is_root=True)
+
+
+def _local_import_map(fn: Any, tree: ast.AST) -> dict[str, Any]:
+    """Names a function imports LOCALLY, resolved to live objects.
+
+    This codebase lazy-imports organs inside handlers
+    (``from ..coding import CodingAgent`` inside ``_control_code``) —
+    those names never appear in ``fn.__globals__``, so a globals-only
+    resolver misses the whole organ. The map is built from the
+    function's own import statements and resolved through
+    ``sys.modules`` first (the modules are already loaded in practice)
+    and ``importlib`` second — the same import the function itself
+    would execute when called. Unresolvable names are skipped, never
+    guessed.
+    """
+    import importlib
+    import sys
+
+    package = (fn.__module__ or "").rpartition(".")[0]
+    out: dict[str, Any] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            if node.level:
+                dotted = "." * node.level + (node.module or "")
+                try:
+                    mod_name = importlib.util.resolve_name(dotted, package)
+                except (ImportError, ValueError):
+                    continue
+            else:
+                mod_name = node.module or ""
+            if not mod_name:
+                continue
+            mod = sys.modules.get(mod_name)
+            if mod is None:
+                try:
+                    mod = importlib.import_module(mod_name)
+                except Exception:  # noqa: BLE001 - an unimportable module is unresolvable, never fatal
+                    continue
+            for alias in node.names:
+                if alias.name == "*":
+                    continue
+                obj = getattr(mod, alias.name, None)
+                if obj is not None:
+                    out[alias.asname or alias.name] = obj
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                mod = sys.modules.get(alias.name)
+                if mod is None:
+                    try:
+                        mod = importlib.import_module(alias.name)
+                    except Exception:  # noqa: BLE001 - unimportable is unresolvable, never fatal
+                        continue
+                out[alias.asname or alias.name.split(".")[0]] = mod
+    return out
+
+
+#: Process-wide cache for _fn_model_backed: derivation results are
+#: stable within a process, and a fresh cache per tool re-parsed the
+#: same callees hundreds of times over. Keyed by (module, qualname,
+#: bound-self-class, depth-remaining) — a verdict is only true
+#: "within N hops", so a low-depth verdict must never poison a
+#: high-depth query (or the other way round); see _fn_model_backed.
+_MODEL_BACKED_CACHE: dict[tuple[str, str, str, int], tuple[bool, str]] = {}
+
+
+def _resolve_value(fn: Any, node: ast.AST,
+                   local_imports: dict[str, Any] | None = None,
+                   self_cls: type | None = None) -> Any | None:
+    """Resolve an AST node to the live object it names, or None.
+
+    Names resolve through the function's own local imports first, then
+    its globals; attributes resolve only through modules
+    (``mod.func``) or through a class (``self.method`` when the
+    function is that class's method — ``self_cls``). Anything else —
+    instances, call results — is unresolvable by construction, never
+    guessed.
+    """
+    globs = getattr(fn, "__globals__", None) or {}
+    if isinstance(node, ast.Name):
+        if node.id in ("self", "cls") and self_cls is not None:
+            return self_cls
+        if local_imports and node.id in local_imports:
+            return local_imports[node.id]
+        return globs.get(node.id)
+    if isinstance(node, ast.Attribute):
+        base = _resolve_value(fn, node.value, local_imports, self_cls)
+        if isinstance(base, types.ModuleType):
+            return getattr(base, node.attr, None)
+        if inspect.isclass(base):
+            return getattr(base, node.attr, None)
+        return None
+    return None
+
+
+def _resolve_call_target(fn: Any, func_node: ast.AST,
+                         local_imports: dict[str, Any] | None = None,
+                         self_cls: type | None = None,
+                         ) -> Any | None:
+    """The callable a Call node invokes, resolved to its live object."""
+    target = _resolve_value(fn, func_node, local_imports, self_cls)
+    if target is None:
+        return None
+    if isinstance(target, functools.partial):
+        return target.func
+    if callable(target):
+        return target
+    return None
+
+
+def _fn_model_backed(fn: Any, *, depth: int = 4,
+                     cache: dict[tuple[str, str, str, int], tuple[bool, str]] | None = None,
+                     active: set[tuple[str, str, str, int]] | None = None,
+                     self_cls: type | None = None,
+                     ) -> tuple[bool, str]:
+    """True when *fn*'s code needs the brain, with the evidence.
+
+    Checks the function's own body for a direct model call, then (while
+    depth remains) resolves each call it makes to the live callable and
+    checks that callable's code the same way. Only ``nomorals`` code is
+    descended into — a model call must pass through this codebase's own
+    LLM seam, so stdlib/third-party callees cannot be model-backed by
+    this rule. Results are cached per (module, qualname) in the shared
+    process cache; cycles return False for the cyclic edge. ``self_cls``
+    binds ``self``/``cls`` when *fn* is a method of that class, so
+    ``self._phase_chat(...)`` inside an organ resolves.
+    """
+    cache = _MODEL_BACKED_CACHE if cache is None else cache
+    active = set() if active is None else active
+    if self_cls is None:
+        # A method's own class binds ``self``: the first qualname
+        # component names the class it was defined in. Tool functions
+        # are nested defs (``register.<locals>.x``) — their first
+        # component is a function, never a class, so no inference.
+        qual = getattr(fn, "__qualname__", "") or ""
+        parts = qual.split(".")
+        if len(parts) >= 2:
+            maybe_cls = (getattr(fn, "__globals__", None) or {}).get(parts[0])
+            if inspect.isclass(maybe_cls):
+                self_cls = maybe_cls
+    # The cache key includes the bound self class AND the depth
+    # remaining: the same method analyzes differently with self
+    # unbound (``self._x`` unresolvable) than bound (``self._x``
+    # resolves to the class's method), and a verdict is only true
+    # "within N hops" — a low-depth False must never poison a
+    # high-depth query. A self-less verdict must never poison a
+    # bound one.
+    key = (getattr(fn, "__module__", "") or "",
+           getattr(fn, "__qualname__", "") or "",
+           getattr(self_cls, "__qualname__", "") or "",
+           depth)
+    if key in cache:
+        return cache[key]
+    if key in active:
+        return False, "cycle"
+    try:
+        src = inspect.getsource(fn)
+    except (OSError, TypeError):
+        return False, "source-unavailable"
+    try:
+        # Tool functions are usually nested inside register() — their
+        # source carries the enclosing indent, which ast.parse rejects.
+        tree = ast.parse(textwrap.dedent(src))
+    except SyntaxError:
+        return False, "source-unparseable"
+    hit = _direct_model_call_in_tree(tree)
+    if hit is not None:
+        result = (True, f"direct model call: {hit}")
+        cache[key] = result
+        return result
+    if depth <= 0:
+        result = (False, "no model call in body")
+        cache[key] = result
+        return result
+    local_imports = _local_import_map(fn, tree)
+    active.add(key)
+    # Local instances: ``forge = ApkForge(...)`` then ``forge.build()``.
+    # Constructing a class implicates ONLY the methods the handler
+    # actually calls — never the whole class: an organ's
+    # model-calling method (``teach_lesson``) must not flag a handler
+    # that only calls its build method.
+    local_classes: dict[str, type] = {}
+    for assign in ast.walk(tree):
+        if isinstance(assign, ast.Assign):
+            targets, value = assign.targets, assign.value
+        elif isinstance(assign, ast.AnnAssign):
+            targets, value = [assign.target], assign.value
+        else:
+            continue
+        if not isinstance(value, ast.Call):
+            continue
+        cls = _resolve_call_target(fn, value.func, local_imports, self_cls)
+        if inspect.isclass(cls):
+            for target_node in targets:
+                if isinstance(target_node, ast.Name):
+                    local_classes[target_node.id] = cls
+    try:
+        # Callback references: ``llm_fn=self._ekiti_llm`` — a method
+        # passed, never called, to an organ that calls it; and
+        # ``llm_fn=_llm_from_context`` — a module function passed the
+        # same way. The organ's brain use is this handler's brain
+        # use. Call funcs are skipped here (the call loop below owns
+        # them); classes are skipped (a class passed as a value is a
+        # factory — its __init__ runs on the receiver's path, not
+        # this handler's). Names bound locally (assignments, loop
+        # targets, arguments) are skipped — a local shadowing a
+        # global function name is not a reference to that function.
+        if self_cls is not None or local_imports:
+            call_funcs = {id(node.func) for node in ast.walk(tree)
+                          if isinstance(node, ast.Call)}
+            bound_names: set[str] = set()
+            for bind in ast.walk(tree):
+                if isinstance(bind, ast.arg):
+                    bound_names.add(bind.arg)
+                elif isinstance(bind, (ast.Assign, ast.AnnAssign,
+                                       ast.For, ast.AsyncFor)):
+                    targets = bind.targets if isinstance(
+                        bind, ast.Assign) else [bind.target]
+                    for target in targets:
+                        for sub in ast.walk(target):
+                            if isinstance(sub, ast.Name) \
+                                    and isinstance(sub.ctx, ast.Store):
+                                bound_names.add(sub.id)
+                elif isinstance(bind, ast.NamedExpr) \
+                        and isinstance(bind.target, ast.Name):
+                    bound_names.add(bind.target.id)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Attribute) \
+                        and id(node) not in call_funcs \
+                        and isinstance(node.value, ast.Name) \
+                        and node.value.id in ("self", "cls") \
+                        and self_cls is not None:
+                    method = getattr(self_cls, node.attr, None)
+                    if callable(method) and inspect.isfunction(method):
+                        backed, ev = _fn_model_backed(
+                            method, depth=depth - 1, cache=cache,
+                            active=active, self_cls=self_cls)
+                        if backed:
+                            result = (True,
+                                      f"passes model-backed "
+                                      f"{self_cls.__qualname__}.{node.attr} "
+                                      f"({ev})")
+                            cache[key] = result
+                            return result
+                elif isinstance(node, ast.Name) \
+                        and id(node) not in call_funcs \
+                        and node.id not in bound_names:
+                    target = _resolve_value(
+                        fn, node, local_imports, self_cls)
+                    if callable(target) and inspect.isfunction(target) \
+                            and str(getattr(target, "__module__", "") or "") \
+                            .startswith("nomorals"):
+                        backed, ev = _fn_model_backed(
+                            target, depth=depth - 1, cache=cache,
+                            active=active)
+                        if backed:
+                            result = (True,
+                                      f"passes model-backed "
+                                      f"{getattr(target, '__qualname__', target)} "
+                                      f"({ev})")
+                            cache[key] = result
+                            return result
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            method_target = None
+            method_desc = ""
+            method_cls: type | None = None
+            if isinstance(func, ast.Attribute):
+                if isinstance(func.value, ast.Call):
+                    # Chained construction: ``CodingAgent(ctx).run(...)``
+                    # implicates ``CodingAgent.run`` only.
+                    cls = _resolve_call_target(
+                        fn, func.value.func, local_imports, self_cls)
+                    if inspect.isclass(cls):
+                        method_target = getattr(cls, func.attr, None)
+                        method_desc = f"{cls.__qualname__}.{func.attr}"
+                        method_cls = cls
+                elif isinstance(func.value, ast.Name) \
+                        and func.value.id in local_classes:
+                    # Assigned instance: ``forge.build()`` implicates
+                    # ``ApkForge.build`` only.
+                    cls = local_classes[func.value.id]
+                    method_target = getattr(cls, func.attr, None)
+                    method_desc = f"{cls.__qualname__}.{func.attr}"
+                    method_cls = cls
+                elif isinstance(func.value, ast.Name) \
+                        and func.value.id in ("self", "cls") \
+                        and self_cls is not None:
+                    # Organ-internal call: ``self._phase_chat(...)``.
+                    method_target = getattr(self_cls, func.attr, None)
+                    method_desc = f"{self_cls.__qualname__}.{func.attr}"
+                    method_cls = self_cls
+            if callable(method_target):
+                backed, ev = _fn_model_backed(
+                    method_target, depth=depth - 1, cache=cache,
+                    active=active, self_cls=method_cls)
+                if backed:
+                    result = (True,
+                              f"calls model-backed {method_desc} ({ev})")
+                    cache[key] = result
+                    return result
+                continue
+            target = _resolve_call_target(fn, func, local_imports, self_cls)
+            if target is None:
+                continue
+            if not str(getattr(target, "__module__", "") or "") \
+                    .startswith("nomorals"):
+                continue
+            if inspect.isclass(target):
+                # Bare construction: only __init__ runs. A class's
+                # other methods are not on this path until called.
+                init = getattr(target, "__init__", None)
+                if callable(init) and init is not object.__init__:
+                    backed, ev = _fn_model_backed(
+                        init, depth=depth - 1, cache=cache, active=active,
+                        self_cls=target)
+                    if backed:
+                        result = (True,
+                                  f"constructs model-backed "
+                                  f"{target.__qualname__} ({ev})")
+                        cache[key] = result
+                        return result
+            elif callable(target):
+                backed, ev = _fn_model_backed(
+                    target, depth=depth - 1, cache=cache, active=active)
+                if backed:
+                    result = (True,
+                              f"calls model-backed "
+                              f"{getattr(target, '__qualname__', target)} "
+                              f"({ev})")
+                    cache[key] = result
+                    return result
+    finally:
+        active.discard(key)
+    result = (False, "no model call in body")
+    cache[key] = result
+    return result
+
+
+def _is_tool_call(func_node: ast.AST) -> bool:
+    """True for ``tools.call(...)`` / ``registry.call(...)`` shapes."""
+    if not isinstance(func_node, ast.Attribute) \
+            or func_node.attr != "call":
+        return False
+    node: ast.AST = func_node.value
+    while isinstance(node, ast.Attribute):
+        if node.attr in ("tools", "registry"):
+            return True
+        node = node.value
+    return isinstance(node, ast.Name) and node.id in ("tools", "registry")
+
+
+def _tool_call_names_in_tree(tree: ast.AST) -> set[str]:
+    """Literal tool names invoked by ``tools.call("name", ...)`` in *tree*.
+
+    Includes calls through a local forwarder closure (a nested def whose
+    body forwards its own parameter to ``tools.call(...)``) — the
+    ``_call("vision_describe")`` shape in the vision/look handlers.
+    Variable names cannot be resolved statically and are not guessed.
+    """
+    forwarders: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.FunctionDef):
+            continue
+        params = {a.arg for a in node.args.args}
+        params |= {a.arg for a in node.args.kwonlyargs}
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Call) and _is_tool_call(sub.func) \
+                    and sub.args and isinstance(sub.args[0], ast.Name) \
+                    and sub.args[0].id in params:
+                forwarders[node.name] = sub.args[0].id
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        if _is_tool_call(node.func):
+            if node.args and isinstance(node.args[0], ast.Constant) \
+                    and isinstance(node.args[0].value, str):
+                names.add(node.args[0].value)
+        elif isinstance(node.func, ast.Name) \
+                and node.func.id in forwarders \
+                and node.args and isinstance(node.args[0], ast.Constant) \
+                and isinstance(node.args[0].value, str):
+            names.add(node.args[0].value)
+    return names
+
+
+def derive_tool_needs_brain(
+        spec: ToolSpec, registry: ToolRegistry | None = None
+) -> tuple[bool, str, bool]:
+    """Derive the needs-brain flag for one tool spec.
+
+    Returns ``(flag, evidence, deferred)``. A declared flag wins
+    (evidence "declared"). Otherwise the §4 rule runs against the live
+    implementation. ``deferred`` is True only when the verdict depends
+    on a tool name the registry does not hold yet — registration order
+    must never decide the flag, so a deferred verdict is NOT stored;
+    :meth:`ToolRegistry.derive_all_needs_brain` re-runs it once the
+    registry is fully built.
+    """
+    if spec.needs_brain is not None:
+        return spec.needs_brain, "declared", False
+    fn = getattr(spec, "fn", None)
+    if fn is None or not callable(fn):
+        return False, "no implementation", False
+    backed, ev = _fn_model_backed(fn)
+    if backed:
+        return True, ev, False
+    try:
+        tree = ast.parse(textwrap.dedent(inspect.getsource(fn)))
+    except (OSError, TypeError):
+        return False, "source-unavailable", False
+    except SyntaxError:
+        return False, "source-unparseable", False
+    names = _tool_call_names_in_tree(tree)
+    deferred = False
+    for name in sorted(names):
+        target = None
+        if registry is not None:
+            target = registry._tools.get(name)
+        if target is None:
+            deferred = True
+            continue
+        if registry.derived_needs_brain(name):
+            return True, f"invokes needs-brain tool {name!r}", False
+    if deferred:
+        return False, "unregistered tool reference (deferred)", True
+    return (False,
+            "no model call, no model-backed organ, "
+            "no needs-brain tool invoked", False)
 
 
 def annotations_for_kind(kind: str) -> dict[str, bool]:
@@ -513,6 +1079,9 @@ class ToolRegistry:
         # Craft-Anything: the declared effects bitmask (None = never
         # declared; the engine derives the effects instead).
         effects: int | None = None,
+        # Brain seam: declared needs-brain flag (None = never declared;
+        # derived at registration by derive_tool_needs_brain).
+        needs_brain: bool | None = None,
     ) -> Callable[..., Any]:
         """Register a tool, usable directly or as a decorator."""
 
@@ -543,6 +1112,7 @@ class ToolRegistry:
                 cancellation=cancellation,
                 lease_needs=lease_needs,
                 effects=effects,
+                needs_brain=needs_brain,
             )
             self._tools[name] = spec
             return func
@@ -550,6 +1120,49 @@ class ToolRegistry:
         if fn is not None:
             return do_register(fn)
         return do_register
+
+    def derived_needs_brain(self, name: str) -> bool:
+        """The needs-brain flag for *name*, derived when undeclared.
+
+        A declared flag is returned as-is. Otherwise
+        :func:`derive_tool_needs_brain` runs against the live
+        implementation and the result is stored on the spec — so a
+        second read is free and the flag is never re-derived. A
+        deferred verdict (a rule-3 reference to a tool not registered
+        yet) is NOT stored; it re-derives on the next read, once the
+        registry holds the reference. Cycles through rule-3 references
+        read as False for the cyclic edge, never hang.
+        """
+        spec = self._tools.get(name)
+        if spec is None:
+            return False
+        if spec.needs_brain is not None:
+            return spec.needs_brain
+        deriving = getattr(self, "_needs_brain_deriving", None)
+        if deriving is None:
+            deriving = self._needs_brain_deriving = set()
+        if name in deriving:
+            return False
+        deriving.add(name)
+        try:
+            flag, _evidence, deferred = derive_tool_needs_brain(spec, self)
+        finally:
+            deriving.discard(name)
+        if not deferred:
+            spec.needs_brain = flag
+        return flag
+
+    def derive_all_needs_brain(self) -> dict[str, bool]:
+        """Derive the needs-brain flag for every tool in the registry.
+
+        Runs at the end of :meth:`register_builtins` — once the
+        registry is fully built, so rule-3 references resolve against
+        registered tools regardless of registration order — and lazily
+        for tools registered later (federated sites). Idempotent:
+        declared or already-derived flags are returned untouched.
+        """
+        return {name: self.derived_needs_brain(name)
+                for name in sorted(self._tools)}
 
     def alias(self, new_name: str, target: str) -> bool:
         """Register ``new_name`` as an alias of the existing tool ``target``.
@@ -879,6 +1492,18 @@ class ToolRegistry:
                 "module": "custom",
                 "error": f"{type(exc).__name__}: {exc}",
             })
+
+        # Brain seam: derive the needs-brain flag for every tool from the
+        # live implementations (see derive_tool_needs_brain). Runs here,
+        # once the registry is fully built, so rule-3 references resolve
+        # against registered tools regardless of registration order.
+        # Never raises: a derivation failure leaves the flag undeclared
+        # for lazy derivation on first read.
+        try:
+            self.derive_all_needs_brain()
+        except Exception as exc:  # noqa: BLE001 - registry must never sink on derivation
+            _log.warning("needs-brain derivation failed: %s: %s",
+                         type(exc).__name__, exc)
 
         self._builtin_registered = True
         return self

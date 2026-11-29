@@ -10677,6 +10677,21 @@ class PartnerRuntime(
             if not sms_allows(kind):
                 return SMS_BLOCKED_REPLY
 
+        # Brain gate (braindispatch, gapfix159): the brain in front of
+        # dispatch. Classifies this kind from the live chain + live
+        # registry and records the decision on context.extras for the
+        # handler to read. Standalone kinds run exactly as before —
+        # the gate itself makes zero model calls and never changes a
+        # reply. Needs-brain kinds with no model follow the owner's
+        # no-model ruling (NO_MODEL_BEHAVIOUR in brain_dispatch.py:
+        # "answer" — deterministic part + honest note). The HOLD
+        # branch below is the one-line flip: it only fires when the
+        # switch is set to "hold".
+        from .brain_dispatch import consult_brain
+        _brain_decision = consult_brain(kind, self, self.context)
+        if _brain_decision.hold:
+            return ""
+
         # Default chat ref for every dispatch branch.  Several branches
         # (miniapp/gtrip/upgrade/...) rebind `chat` from the message for a
         # richer ref; branches that don't (watch/aeo/passport/...) previously

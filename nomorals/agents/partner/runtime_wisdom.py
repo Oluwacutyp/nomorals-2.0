@@ -82,7 +82,10 @@ class RuntimeWisdomMixin:
         if verb == "seed":
             return self._control_wisdom_seed(keeper, chat)
         if verb == "ask":
-            return self._control_wisdom_ask(keeper, rest, chat)
+            is_owner = True if message is None \
+                else self._is_operator(message)
+            return self._control_wisdom_ask(keeper, rest, chat,
+                                            is_owner=is_owner)
         if verb == "read":
             return self._control_wisdom_read(keeper, rest, chat)
         if verb == "traditions":
@@ -263,7 +266,8 @@ class RuntimeWisdomMixin:
             f"the library in the background — ask away as it fills.",
             [[("📊 Ingest status", "wisdom status")]])
 
-    def _control_wisdom_ask(self, keeper, query: str, chat) -> str:
+    def _control_wisdom_ask(self, keeper, query: str, chat, *,
+                            is_owner: bool = False) -> str:
         if not query:
             return "ask me anything — e.g. /wisdom when was the earth created?"
         try:
@@ -275,7 +279,40 @@ class RuntimeWisdomMixin:
             ans = keeper.ask(query, top=5)
         except Exception as exc:  # noqa: BLE001
             return f"⚠️ ask failed: {type(exc).__name__}: {exc}"
-        lines = [ans.synthesis, ""]
+        # Brain seam (braindispatch, gapfix159): /wisdom ask is
+        # needs-brain by §4 rule 4 — keeper.ask returns a thin stub
+        # synthesis plus the raw passages, so the brain must digest
+        # them into the answer; the raw line is never the output.
+        # With a model up the digested answer replaces the stub (the
+        # passages stay below as provenance). With no model the
+        # deterministic part stands plus the honest note — owner
+        # ruling 2026-11-25 06:53, option A (NO_MODEL_BEHAVIOUR).
+        # No passages → nothing to digest, nothing to note.
+        synthesis = ans.synthesis
+        note = None
+        if ans.passages:
+            from .brain_dispatch import (
+                brain_available,
+                digest_failed_note,
+                digest_passages,
+                gate_decision,
+                no_model_note,
+            )
+            _ctx = getattr(self, "context", None)
+            _decision = gate_decision(_ctx)
+            _needs_brain = _decision is None \
+                or _decision.mode == "needs_brain"
+            if _needs_brain and brain_available(_ctx):
+                _digested = digest_passages(
+                    getattr(self, "brain", None), chat, question=query,
+                    passages=ans.passages[:5], is_owner=is_owner)
+                if _digested is not None:
+                    synthesis = _digested
+                else:
+                    note = digest_failed_note()
+            elif _needs_brain:
+                note = no_model_note("wisdom")
+        lines = ([note, ""] if note else []) + [synthesis, ""]
         for p in ans.passages[:5]:
             lines.append(f"[{p.work} — {p.section}]")
             lines.append(f"  {p.snippet.strip()}")
