@@ -5021,7 +5021,8 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                          "with proxy and browser fallback stages. Spotify links "
                          "identify-and-match (full track from a real source); "
                          "TikTok/Instagram links take their dedicated routes. "
-                         "The file is sent to this chat.",
+                         "The file is sent to this chat. Saying “download <link>” "
+                         "or pasting a video link on its own does the same.",
                  "usage": "/download <url> [video|audio|image|gif] [best|1080p|720p|480p|360p]",
                  "example": "/download https://youtube.com/watch?v=... gif 720p",
                  "related": "/play (play/queue audio) · /video download (video search download) · /tiktok · /instagram · /spotify · /aio"},

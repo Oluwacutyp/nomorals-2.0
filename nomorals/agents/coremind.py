@@ -3005,11 +3005,84 @@ class CoreMind:
                     "got the page but no readable text")
         return f"🌐 from {session.url or url}:\n\n{md[:3500]}"
 
+    def _maybe_video_delivery(self, url: str, chat_key: str,
+                              message: Any, *,
+                              info: dict | None = None) -> str | None:
+        """A URL that is really a video → download it and send it to
+        this chat (the video-download organ).  Returns the receipt
+        string, or None when this is NOT a video — the caller falls
+        through to its own path unchanged.  Never raises: a probe
+        failure, a missing tool, or a broken sender all read as
+        "not a video delivery", never a crash into the intent path.
+
+        The send rides the adapter seam (:meth:`adapter.send_media`
+        with ``kind="video"`` — the same seam the video-generation
+        dispatch uses), so Telegram gets ``sendVideo`` and WhatsApp
+        gets the bridge's video send.  With no live runtime
+        (console/tests) the video is saved and the receipt names
+        the path instead.
+        """
+        try:
+            from pathlib import Path
+
+            from ..media.video_download import (
+                classify_url,
+                deliver_video,
+                throttled_report_progress,
+            )
+
+            kind, probed = classify_url(url)
+            if kind != "video":
+                return None
+            if info is None:
+                info = probed
+            sender_id = str(getattr(message, "sender_id", "") or "")
+            base = self.context.settings.resolve("data/downloads")
+            send = None
+            if self.runtime is not None:
+                def send(path: str, title: str, _ck: str = chat_key,
+                         _rt: Any = self.runtime) -> tuple[bool, str]:
+                    try:
+                        from ..social.chat.base import MediaRef
+
+                        ref = _rt._ref_from_key(_ck)
+                        adapter = _rt.gateway._adapter_for(ref.platform)
+                        if adapter is None:
+                            return (False,
+                                    f"no adapter for {ref.platform}")
+                        res = adapter.send_media(
+                            ref, MediaRef(
+                                path=path, kind="video",
+                                mime="video/mp4", name=Path(path).name),
+                            caption=f"🎬 {title[:100]}")
+                        return (bool(res.ok), str(res.error or ""))
+                    except Exception as exc:  # noqa: BLE001 - a broken
+                        # sender is a failed delivery, never a raise
+                        return (False, str(exc))
+
+            delivery = deliver_video(
+                url, base_dir=str(base),
+                user_id=sender_id or chat_key, send=send, info=info,
+                progress_event=throttled_report_progress())
+            return delivery.receipt
+        except Exception as exc:  # noqa: BLE001 - never break dispatch
+            record_failure("coremind.maybe_video_delivery", exc)
+            return None
+
     def _dispatch_browse(self, intent: Intent, job_id: str, chat_key: str,
                          message: Any) -> str:
         url = self._browse_url(intent.target)
 
         def job() -> str:
+            # A bare link is an assumption, not a browse order: when
+            # the link is really a video, fetch the video instead of
+            # opening the page.  An explicit browse verb ("open /
+            # check / look at this link") keeps its browse — only the
+            # bare-URL guess takes the video-first check.
+            if (intent.why or "").startswith("bare URL"):
+                video = self._maybe_video_delivery(url, chat_key, message)
+                if video is not None:
+                    return video
             return self._browse_job(url, chat_key, job_id)
 
         return self._send_async(
@@ -3023,12 +3096,21 @@ class CoreMind:
         max_mb = getattr(tune, "max_download_mb", 0) or 0
 
         def job() -> str:
+            target = (intent.target or "").strip()
+            if target.startswith(("http://", "https://")):
+                # A URL ask: a video link takes the video organ
+                # (download + send to this chat); anything else
+                # keeps the save-to-disk path below.
+                video = self._maybe_video_delivery(target, chat_key,
+                                                   message)
+                if video is not None:
+                    return video
             from ..tools import media
 
             dest = self.context.settings.resolve("data/downloads")
-            result = media.download(intent.target, dest, max_mb=max_mb)
+            result = media.download(target, dest, max_mb=max_mb)
             size = int(result.get("bytes", 0))
-            return (f"💾 saved {result.get('title') or intent.target[:60]} — "
+            return (f"💾 saved {result.get('title') or target[:60]} — "
                     f"{size / 1048576:.1f} MB at {result.get('path')}")
 
         return self._send_async(
