@@ -25,7 +25,7 @@ import time
 import types
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from ..core.errors import (
     CapabilityDenied, ConstraintViolation, NotFound, ToolError, ToolNotFound,
@@ -496,10 +496,16 @@ def _local_import_map(fn: Any, tree: ast.AST) -> dict[str, Any]:
 #: Process-wide cache for _fn_model_backed: derivation results are
 #: stable within a process, and a fresh cache per tool re-parsed the
 #: same callees hundreds of times over. Keyed by (module, qualname,
-#: bound-self-class, depth-remaining) — a verdict is only true
-#: "within N hops", so a low-depth verdict must never poison a
-#: high-depth query (or the other way round); see _fn_model_backed.
-_MODEL_BACKED_CACHE: dict[tuple[str, str, str, int], tuple[bool, str]] = {}
+#: bound-self-class, depth-remaining, constructor-injected bindings,
+#: call-site literal bindings) — a verdict is only true "within N
+#: hops", so a low-depth verdict must never poison a high-depth query
+#: (or the other way round); a ``self.<attr>`` call is only a model
+#: consult when that attribute holds a model-backed callback on this
+#: path (slice 2, gap 4); and a dispatch test on a known literal
+#: takes only the taken branch (slice 2, gap 5). See _fn_model_backed.
+_MODEL_BACKED_CACHE: dict[
+    tuple[str, str, str, int, frozenset, frozenset],
+    tuple[bool, str]] = {}
 
 
 def _resolve_value(fn: Any, node: ast.AST,
@@ -546,47 +552,1122 @@ def _resolve_call_target(fn: Any, func_node: ast.AST,
     return None
 
 
-def _fn_model_backed(fn: Any, *, depth: int = 4,
-                     cache: dict[tuple[str, str, str, int], tuple[bool, str]] | None = None,
-                     active: set[tuple[str, str, str, int]] | None = None,
+def _ordered_nodes(tree: ast.AST) -> Iterator[ast.AST]:
+    """Nodes of *tree* in document order (pre-order DFS).
+
+    ``ast.walk`` is breadth-first, which is not source order — a local
+    binding collected after the call that uses it would bind the wrong
+    value. The local-binding passes need document order.
+    """
+    stack = [tree]
+    while stack:
+        node = stack.pop()
+        yield node
+        stack.extend(reversed(list(ast.iter_child_nodes(node))))
+
+
+#: __init__ attribute maps, cached per class: (module, qualname) ->
+#: (attr -> class for ``self.attr = Class(...)``,
+#:  attr -> parameter name for ``self.attr = param``).
+_INIT_ATTR_CACHE: dict[
+    tuple[str, str],
+    tuple[dict[str, type], dict[str, str]],
+] = {}
+
+
+def _init_attr_map(cls: type) -> tuple[dict[str, type], dict[str, str]]:
+    """Attribute types from ``cls.__init__`` (slice 2, gap 4).
+
+    ``self.attr = ClassName(...)`` in ``__init__`` binds the attribute
+    to that class; ``self.attr = param`` binds it to the constructor
+    parameter (resolved at the construction site, never guessed).
+    Only ``__init__`` assignments are read — an attribute first set
+    elsewhere (lazy init in a helper) is not resolved. Cached: the
+    ``__init__`` source is parsed once per class.
+    """
+    key = (getattr(cls, "__module__", "") or "",
+           getattr(cls, "__qualname__", "") or "")
+    if key in _INIT_ATTR_CACHE:
+        return _INIT_ATTR_CACHE[key]
+    classes: dict[str, type] = {}
+    params: dict[str, str] = {}
+    init = getattr(cls, "__init__", None)
+    if callable(init) and init is not object.__init__:
+        try:
+            src = inspect.getsource(init)
+            tree = ast.parse(textwrap.dedent(src))
+        except (OSError, TypeError, SyntaxError):
+            tree = None
+        if tree is not None:
+            local_imports = _local_import_map(init, tree)
+            root = next(
+                (n for n in tree.body if isinstance(n, ast.FunctionDef)),
+                None,
+            )
+            arg_names: set[str] = set()
+            if root is not None:
+                arg_names = {a.arg for a in root.args.args}
+                arg_names |= {a.arg for a in root.args.posonlyargs}
+                arg_names |= {a.arg for a in root.args.kwonlyargs}
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Assign):
+                    continue
+                if len(node.targets) != 1:
+                    continue
+                target = node.targets[0]
+                if not isinstance(target, ast.Attribute) \
+                        or not isinstance(target.value, ast.Name) \
+                        or target.value.id != "self":
+                    continue
+                value = node.value
+                if isinstance(value, ast.Call):
+                    target_cls = _resolve_call_target(
+                        init, value.func, local_imports, cls)
+                    if inspect.isclass(target_cls):
+                        classes[target.attr] = target_cls
+                elif isinstance(value, ast.Name) \
+                        and value.id in arg_names:
+                    params[target.attr] = value.id
+    result = (classes, params)
+    _INIT_ATTR_CACHE[key] = result
+    return result
+
+
+def _nested_def_backed(fn: Any, nested: ast.FunctionDef, *,
+                       depth: int,
+                       cache: dict,
+                       active: set,
+                       self_cls: type | None,
+                       local_imports: dict[str, Any],
+                       ) -> tuple[bool, str]:
+    """(bool, evidence) for a nested FunctionDef, in *fn*'s context.
+
+    The nested def closes over *fn*'s names, so calls inside it resolve
+    through *fn*'s globals/local imports (and *fn*'s ``self`` when the
+    nested def sits inside a method). Names bound inside the nested def
+    itself — its parameters, its own assignments — shadow the outer ones
+    and are unresolvable here, never guessed.
+    """
+    hit = _direct_model_call_in_tree(nested)
+    if hit is not None:
+        return True, f"closure calls the model directly: {hit}"
+    if depth <= 0:
+        return False, "no model call in closure"
+    shadowed: set[str] = {a.arg for a in nested.args.args}
+    shadowed |= {a.arg for a in nested.args.kwonlyargs}
+    shadowed |= {a.arg for a in nested.args.posonlyargs}
+    for bind in ast.walk(nested):
+        if isinstance(bind, ast.arg):
+            shadowed.add(bind.arg)
+        elif isinstance(bind, (ast.Assign, ast.AnnAssign,
+                               ast.For, ast.AsyncFor)):
+            targets = bind.targets if isinstance(bind, ast.Assign) \
+                else [bind.target]
+            for target in targets:
+                for sub in ast.walk(target):
+                    if isinstance(sub, ast.Name) \
+                            and isinstance(sub.ctx, ast.Store):
+                        shadowed.add(sub.id)
+        elif isinstance(bind, ast.NamedExpr) \
+                and isinstance(bind.target, ast.Name):
+            shadowed.add(bind.target.id)
+    for node in ast.walk(nested):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if isinstance(func, ast.Name) and func.id in shadowed:
+            continue
+        target = _resolve_call_target(fn, func, local_imports, self_cls)
+        if target is None or not callable(target):
+            continue
+        if not str(getattr(target, "__module__", "") or "") \
+                .startswith("nomorals"):
+            continue
+        if inspect.isclass(target):
+            continue
+        backed, ev = _fn_model_backed(
+            target, depth=depth - 1, cache=cache, active=active,
+            known=_call_known(node, target))
+        if backed:
+            return True, (f"closure calls model-backed "
+                          f"{getattr(target, '__qualname__', target)} "
+                          f"({ev})")
+    return False, "no model call in closure"
+
+
+#: Factory-return analysis cache: (module, qualname, depth) -> result.
+_FACTORY_CACHE: dict[tuple[str, str, int], tuple[bool, str]] = {}
+
+
+def _factory_returns_model_backed(fn: Any, *, depth: int,
+                                  cache: dict,
+                                  active: set,
+                                  self_cls: type | None = None,
+                                  ) -> tuple[bool, str]:
+    """(bool, evidence) — does *fn* return a model-backed closure?
+
+    A factory that returns a model-calling closure is correctly NOT a
+    model call itself (slice 1), but the closure it returns IS a model
+    consult when the caller passes it onward as a callback. True when
+    ANY return path yields a model-backed callable: a nested def whose
+    body calls the model, a model-backed function reference, or another
+    factory call that does. ``return None`` paths don't count — but one
+    model-backed path is enough (fail-closed: the caller can't know
+    statically which path ran).
+    """
+    # Floor, same disease as _function_returns: each factory hop
+    # decrements depth, the cache key carries it, and a cyclic
+    # factory (A returns B(), B returns A()) recurses forever
+    # without one. Found by the probe after the depth-0 fix.
+    if depth < 0:
+        return False, "factory returns no model-backed closure"
+    key = (getattr(fn, "__module__", "") or "",
+           getattr(fn, "__qualname__", "") or "", depth)
+    if key in _FACTORY_CACHE:
+        return _FACTORY_CACHE[key]
+    result: tuple[bool, str] = (False, "factory returns no model-backed closure")
+    try:
+        src = inspect.getsource(fn)
+        tree = ast.parse(textwrap.dedent(src))
+    except (OSError, TypeError, SyntaxError):
+        _FACTORY_CACHE[key] = result
+        return result
+    local_imports = _local_import_map(fn, tree)
+    root = next(
+        (n for n in tree.body if isinstance(n, ast.FunctionDef)), None)
+    nested = {
+        node.name: node
+        for node in _ordered_nodes(tree)
+        if isinstance(node, ast.FunctionDef) and node is not root
+    }
+    for node in _ordered_nodes(tree):
+        if not isinstance(node, ast.Return) or node.value is None:
+            continue
+        if isinstance(node.value, ast.Constant) \
+                and node.value.value is None:
+            continue
+        backed, evidence = _return_value_backed(
+            fn, node.value, nested, local_imports, depth, cache, active,
+            self_cls)
+        if backed:
+            result = (True, evidence)
+            break
+    _FACTORY_CACHE[key] = result
+    return result
+
+
+def _return_value_backed(fn: Any, value: ast.AST,
+                         nested: dict[str, ast.FunctionDef],
+                         local_imports: dict[str, Any],
+                         depth: int, cache: dict, active: set,
+                         self_cls: type | None) -> tuple[bool, str]:
+    """(bool, evidence) for one return value of a factory (gap 2)."""
+    if isinstance(value, ast.Name):
+        if value.id in nested:
+            backed, evidence = _nested_def_backed(
+                fn, nested[value.id], depth=depth, cache=cache,
+                active=active, self_cls=self_cls,
+                local_imports=local_imports)
+            if backed:
+                return True, f"factory returns closure {value.id} ({evidence})"
+            return False, ""
+        target = _resolve_value(fn, value, local_imports)
+        if callable(target) and not inspect.isclass(target):
+            backed, evidence = _fn_model_backed(
+                target, depth=depth - 1, cache=cache, active=active)
+            if backed:
+                return True, (f"factory returns model-backed "
+                              f"{getattr(target, '__qualname__', target)} "
+                              f"({evidence})")
+        return False, ""
+    if isinstance(value, ast.Call):
+        target = _resolve_call_target(fn, value.func, local_imports,
+                                      self_cls)
+        if callable(target) and not inspect.isclass(target):
+            backed, evidence = _factory_returns_model_backed(
+                target, depth=depth - 1, cache=cache, active=active)
+            if backed:
+                return True, (f"factory returns closure via "
+                              f"{getattr(target, '__qualname__', target)} "
+                              f"({evidence})")
+        return False, ""
+    if isinstance(value, ast.Attribute):
+        target = _resolve_value(fn, value, local_imports)
+        if callable(target) and not inspect.isclass(target):
+            backed, evidence = _fn_model_backed(
+                target, depth=depth - 1, cache=cache, active=active)
+            if backed:
+                return True, (f"factory returns model-backed attribute "
+                              f"({evidence})")
+        return False, ""
+    if isinstance(value, ast.BoolOp) and isinstance(value.op, ast.Or):
+        for part in value.values:
+            backed, evidence = _return_value_backed(
+                fn, part, nested, local_imports, depth, cache, active,
+                self_cls)
+            if backed:
+                return True, evidence
+        return False, ""
+    if isinstance(value, ast.IfExp):
+        for part in (value.body, value.orelse):
+            backed, evidence = _return_value_backed(
+                fn, part, nested, local_imports, depth, cache, active,
+                self_cls)
+            if backed:
+                return True, evidence
+        return False, ""
+    return False, ""
+
+
+def _expr_is_model_callback(fn: Any, node: ast.AST, ctx: _FunctionContext,
+                            *, depth: int, cache: dict, active: set,
+                            ) -> tuple[bool, str]:
+    """(bool, evidence) — is *node* a model-backed callback (gap 2)?
+
+    Forms: a call to a factory returning a model-backed closure; a name
+    bound locally to such a call or to a model-backed nested def; a
+    nested def defined in *fn* that is model-backed; a Name/Attribute
+    resolving to a model-backed function or method; ``self.<attr>``
+    holding a constructor-injected callback (gap 4 bindings). A
+    parameter name is genuinely not determinable here — never guessed.
+    """
+    if isinstance(node, ast.Call):
+        target = _resolve_call_target(fn, node.func, ctx.local_imports,
+                                      ctx.self_cls)
+        if callable(target) and not inspect.isclass(target):
+            backed, evidence = _factory_returns_model_backed(
+                target, depth=depth - 1, cache=cache, active=active)
+            if backed:
+                return True, evidence
+        return False, ""
+    if isinstance(node, ast.Name):
+        if node.id in ctx.nested_callbacks:
+            return True, ctx.nested_callbacks[node.id]
+        evidence = ctx.local_callback(node.id, cache=cache,
+                                      active=active)
+        if evidence is not None:
+            return True, evidence
+        target = _resolve_value(fn, node, ctx.local_imports)
+        if callable(target) and not inspect.isclass(target):
+            backed, ev = _fn_model_backed(
+                target, depth=depth - 1, cache=cache, active=active)
+            if backed:
+                return True, (f"passes model-backed "
+                              f"{getattr(target, '__qualname__', target)} "
+                              f"({ev})")
+        return False, ""
+    if isinstance(node, ast.Attribute):
+        if isinstance(node.value, ast.Name) \
+                and node.value.id == "self" and ctx.self_cls is not None:
+            key = (_qualname(ctx.self_cls), node.attr)
+            if key in ctx.effective_bindings:
+                return True, (f"constructor-injected model-backed "
+                              f"callback self.{node.attr} "
+                              f"({ctx.effective_bindings[key]})")
+        target = _resolve_value(fn, node, ctx.local_imports)
+        if callable(target) and not inspect.isclass(target):
+            backed, ev = _fn_model_backed(
+                target, depth=depth - 1, cache=cache, active=active)
+            if backed:
+                return True, (f"passes model-backed attribute ({ev})")
+        return False, ""
+    if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or):
+        for part in node.values:
+            backed, evidence = _expr_is_model_callback(
+                fn, part, ctx, depth=depth, cache=cache, active=active)
+            if backed:
+                return True, evidence
+        return False, ""
+    if isinstance(node, ast.IfExp):
+        for part in (node.body, node.orelse):
+            backed, evidence = _expr_is_model_callback(
+                fn, part, ctx, depth=depth, cache=cache, active=active)
+            if backed:
+                return True, evidence
+        return False, ""
+    return False, ""
+
+
+def _qualname(cls: type) -> str:
+    """Stable cache key for a class: module + qualname."""
+    return (f"{getattr(cls, '__module__', '') or ''}."
+            f"{getattr(cls, '__qualname__', '') or ''}")
+
+
+def _property_return_type(cls: type, name: str, ctx: _FunctionContext,
+                          *, depth: int, cache: dict, active: set,
+                          ) -> tuple[type | None, dict]:
+    """(class, bindings) a ``@property`` getter on *cls* returns.
+
+    A property such as ``GameEngine.dm`` constructs the organ it
+    returns; the getter's return type is the organ's type and its
+    construction bindings are the organ's callback bindings. The
+    getter's ``self`` is an instance of *cls* — not the caller's
+    class — so the getter is analyzed with ``self_cls=cls``: a
+    callback the getter reads off ``self`` (``self._dm_suggest``)
+    resolves against *cls*'s construction bindings, which the
+    caller threaded in.
+    """
+    prop = getattr(cls, name, None)
+    getter = getattr(prop, "fget", None)
+    if getter is None or not callable(getter):
+        return None, {}
+    return _function_returns(
+        getter, depth=depth - 1, cache=cache, active=active,
+        self_cls=cls, bindings_in=ctx.effective_bindings)
+
+
+def _type_of_expr(fn: Any, node: ast.AST, ctx: _FunctionContext,
+                  *, depth: int, cache: dict, active: set,
+                  ) -> tuple[type | None, dict[tuple[str, str], str]]:
+    """(class, bindings) the type of *node* in *fn* (gap 1, gap 4).
+
+    Bindings are the constructor-injected callback bindings of the
+    instance the expression yields, keyed (class qualname, attr).
+    Only statically known types are returned — an unresolvable
+    expression yields (None, {}) and is never guessed.
+    """
+    if isinstance(node, ast.Call):
+        return _call_return_type(fn, node, ctx, depth=depth, cache=cache,
+                                 active=active)
+    if isinstance(node, ast.Name):
+        return ctx.local_type(node.id, cache=cache, active=active)
+    if isinstance(node, ast.Attribute):
+        base_cls, base_bindings = _type_of_expr(
+            fn, node.value, ctx, depth=depth, cache=cache, active=active)
+        if base_cls is not None:
+            classes, params = _init_attr_map(base_cls)
+            if node.attr in classes:
+                return classes[node.attr], base_bindings
+            if node.attr in params:
+                return None, {}
+            prop_cls, prop_bindings = _property_return_type(
+                base_cls, node.attr, ctx, depth=depth, cache=cache,
+                active=active)
+            if prop_cls is not None:
+                return prop_cls, prop_bindings
+        if isinstance(node.value, ast.Name) \
+                and node.value.id == "self" and ctx.self_cls is not None:
+            classes, _params = _init_attr_map(ctx.self_cls)
+            if node.attr in classes:
+                return classes[node.attr], ctx.effective_bindings
+            # A @property that builds the organ (``GameEngine.dm``
+            # constructs GameMaster with the narration callback):
+            # the getter's return type is the organ's type and its
+            # construction bindings are the organ's callback bindings.
+            prop_cls, prop_bindings = _property_return_type(
+                ctx.self_cls, node.attr, ctx, depth=depth, cache=cache,
+                active=active)
+            if prop_cls is not None:
+                return prop_cls, prop_bindings
+        return None, {}
+    if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or):
+        for part in node.values:
+            cls, bindings = _type_of_expr(
+                fn, part, ctx, depth=depth, cache=cache, active=active)
+            if cls is not None:
+                return cls, bindings
+        return None, {}
+    if isinstance(node, ast.IfExp):
+        for part in (node.body, node.orelse):
+            cls, bindings = _type_of_expr(
+                fn, part, ctx, depth=depth, cache=cache, active=active)
+            if cls is not None:
+                return cls, bindings
+        return None, {}
+    return None, {}
+
+
+def _call_return_type(fn: Any, call_node: ast.Call,
+                      ctx: _FunctionContext,
+                      *, depth: int, cache: dict, active: set,
+                      ) -> tuple[type | None, dict[tuple[str, str], str]]:
+    """(class, bindings) a call returns (gap 1)."""
+    target = _resolve_call_target(fn, call_node.func,
+                                  ctx.local_imports, ctx.self_cls)
+    if target is None:
+        return None, {}
+    if inspect.isclass(target):
+        bindings = _construction_bindings(
+            fn, call_node, target, ctx, depth=depth, cache=cache,
+            active=active)
+        return target, bindings
+    if not callable(target):
+        return None, {}
+    callee = target
+    callee_self = None
+    if isinstance(call_node.func, ast.Attribute) \
+            and isinstance(call_node.func.value, ast.Name) \
+            and call_node.func.value.id == "self":
+        callee_self = ctx.self_cls
+    return _function_returns(
+        callee, depth=depth - 1, cache=cache, active=active,
+        self_cls=callee_self, bindings_in=ctx.effective_bindings)
+
+
+def _function_returns(fn: Any, *, depth: int, cache: dict, active: set,
+                      self_cls: type | None,
+                      bindings_in: dict[tuple[str, str], str],
+                      ) -> tuple[type | None, dict[tuple[str, str], str]]:
+    """(class, bindings) *fn*'s return statements resolve to."""
+    # Floor: the type analysis shares the walk's depth budget — each
+    # hop through a call decrements it, and without a floor a cyclic
+    # return type (A returns B(), B returns A()) recurses forever:
+    # the cycle guard above cannot catch it because the key carries
+    # the (decrementing) depth, so every round has a fresh key.
+    if depth < 0:
+        return None, {}
+    key = (getattr(fn, "__module__", "") or "",
+           getattr(fn, "__qualname__", "") or "",
+           _qualname(self_cls) if self_cls is not None else "", depth)
+    if key in active:
+        return None, {}
+    try:
+        src = inspect.getsource(fn)
+        tree = ast.parse(textwrap.dedent(src))
+    except (OSError, TypeError, SyntaxError):
+        return None, {}
+    # The guard MUST be added before the context build: the build
+    # itself re-enters _function_returns for this same function
+    # (nested defs, construction bindings), and adding the key after
+    # the build leaves the cycle unguarded — unbounded recursion
+    # (the type analysis has no depth bound of its own). Found when
+    # the depth-0 pre-pass first let the walk run at depth 0.
+    active = active | {key}
+    sub = _build_function_context(fn, tree, self_cls, depth, cache,
+                                  active, bindings_in)
+    for node in _ordered_nodes(tree):
+        if not isinstance(node, ast.Return) or node.value is None:
+            continue
+        cls, bindings = _type_of_expr(fn, node.value, sub, depth=depth,
+                                      cache=cache, active=active)
+        if cls is not None:
+            return cls, bindings
+    return None, {}
+
+
+def _construction_bindings(fn: Any, call_node: ast.Call, cls: type,
+                           ctx: _FunctionContext,
+                           *, depth: int, cache: dict, active: set,
+                           ) -> dict[tuple[str, str], str]:
+    """Callback bindings of ``cls(...)`` at *call_node* (gap 4).
+
+    For each keyword argument that is a model-backed callback, map the
+    parameter name to the ``__init__`` attribute it lands in and record
+    (class qualname, attr) -> evidence. Positional arguments map by
+    ``__init__`` parameter order (best effort; ``__init__`` must have
+    an inspectable signature).
+    """
+    _classes, params = _init_attr_map(cls)
+    param_to_attr = {param: attr for attr, param in params.items()}
+    bindings: dict[tuple[str, str], str] = {}
+    init = getattr(cls, "__init__", None)
+    param_order: list[str] = []
+    if callable(init):
+        try:
+            param_order = [p for p in inspect.signature(init).parameters
+                           if p not in ("self", "cls")]
+        except (TypeError, ValueError):
+            param_order = []
+    for index, arg in enumerate(call_node.args):
+        if index >= len(param_order):
+            break
+        param = param_order[index]
+        if param in param_to_attr:
+            backed, evidence = _expr_is_model_callback(
+                fn, arg, ctx, depth=depth, cache=cache, active=active)
+            if backed:
+                bindings[(_qualname(cls), param_to_attr[param])] = evidence
+    for keyword in call_node.keywords:
+        if keyword.arg is None or keyword.arg not in param_to_attr:
+            continue
+        backed, evidence = _expr_is_model_callback(
+            fn, keyword.value, ctx, depth=depth, cache=cache,
+            active=active)
+        if backed:
+            bindings[(_qualname(cls), param_to_attr[keyword.arg])] = evidence
+    return bindings
+
+
+def _parent_map(tree: ast.AST) -> dict[int, ast.AST]:
+    """Child-id -> parent node, for scope checks."""
+    parents: dict[int, ast.AST] = {}
+    for node in ast.walk(tree):
+        for child in ast.iter_child_nodes(node):
+            parents[id(child)] = node
+    return parents
+
+
+def _enclosing_def(node: ast.AST, parents: dict[int, ast.AST],
+                   root: ast.AST | None) -> ast.AST | None:
+    """The FunctionDef enclosing *node* (None when in the root def)."""
+    current = parents.get(id(node))
+    while current is not None:
+        if isinstance(current, ast.FunctionDef) and current is not root:
+            return current
+        if isinstance(current, ast.Module):
+            return None
+        current = parents.get(id(current))
+    return None
+
+
+@dataclass
+class _FunctionContext:
+    """Local bindings of one analyzed function (slice 2).
+
+    Built once per descent step, from the function's own source.
+    Types and callbacks resolve LAZILY (``local_type`` /
+    ``local_callback``) — evaluating every assignment up front would
+    descend into every callee on every function. ``depth`` is the
+    depth remaining for this analysis; memos are scoped to it.
+    """
+    fn: Any
+    tree: ast.AST
+    self_cls: type | None
+    depth: int
+    local_imports: dict[str, Any]
+    assignments: dict[str, ast.AST]
+    nested_defs: list[ast.FunctionDef]
+    nested_callbacks: dict[str, str]
+    bindings: dict[tuple[str, str], str]
+    bound_names: set[str]
+    call_funcs: set[int]
+    effective_bindings: dict[tuple[str, str], str]
+    _types_memo: dict[str, tuple[type | None, dict]] = field(
+        default_factory=dict)
+    _callbacks_memo: dict[str, str | None] = field(default_factory=dict)
+    _methods_memo: dict[str, Any | None] = field(default_factory=dict)
+    _resolving_types: set[str] = field(default_factory=set)
+    _resolving_callbacks: set[str] = field(default_factory=set)
+
+    def local_type(self, name: str, *, cache: dict, active: set,
+                   ) -> tuple[type | None, dict]:
+        """(class, bindings) local *name* holds, or (None, {})."""
+        if name in self._types_memo:
+            return self._types_memo[name]
+        if name in self._resolving_types or name not in self.assignments:
+            return None, {}
+        self._resolving_types.add(name)
+        try:
+            result = _type_of_expr(
+                self.fn, self.assignments[name], self, depth=self.depth,
+                cache=cache, active=active)
+        finally:
+            self._resolving_types.discard(name)
+        self._types_memo[name] = result
+        return result
+
+    def local_method(self, name: str, *, cache: dict, active: set,
+                     ) -> Any | None:
+        """A callable local *name* holds, or None (gap 4).
+
+        ``drain = getattr(self, "_drain_dm_feed", None)`` binds the
+        named method of the current class; ``fn = self._helper``
+        binds the method reference itself. A local bound to anything
+        else (a value, an instance, a factory call) is not a method
+        — the factory-closure case is ``local_callback``'s, not this.
+        """
+        if name in self._methods_memo:
+            return self._methods_memo[name]
+        result: Any | None = None
+        if name in self.assignments:
+            value = self.assignments[name]
+            if isinstance(value, ast.Call) \
+                    and isinstance(value.func, ast.Name) \
+                    and value.func.id == "getattr" \
+                    and len(value.args) >= 2 \
+                    and isinstance(value.args[1], ast.Constant) \
+                    and isinstance(value.args[1].value, str):
+                obj = value.args[0]
+                if isinstance(obj, ast.Name) and obj.id == "self" \
+                        and self.self_cls is not None:
+                    obj_cls = self.self_cls
+                else:
+                    obj_cls, _b = _type_of_expr(
+                        self.fn, obj, self, depth=self.depth,
+                        cache=cache, active=active)
+                if inspect.isclass(obj_cls):
+                    result = getattr(
+                        obj_cls, value.args[1].value, None)
+            elif isinstance(value, (ast.Attribute, ast.Name)):
+                resolved = _resolve_value(
+                    self.fn, value, self.local_imports, self.self_cls)
+                if callable(resolved):
+                    result = resolved
+        self._methods_memo[name] = result
+        return result
+
+    def local_callback(self, name: str, *, cache: dict, active: set,
+                       ) -> str | None:
+        """Evidence when local *name* holds a model-backed callback."""
+        if name in self._callbacks_memo:
+            return self._callbacks_memo[name]
+        if name in self._resolving_callbacks \
+                or name not in self.assignments:
+            return None
+        self._resolving_callbacks.add(name)
+        try:
+            backed, evidence = _expr_is_model_callback(
+                self.fn, self.assignments[name], self, depth=self.depth,
+                cache=cache, active=active)
+            result = evidence if backed else None
+        finally:
+            self._resolving_callbacks.discard(name)
+        self._callbacks_memo[name] = result
+        return result
+
+
+def _build_function_context(fn: Any, tree: ast.AST,
+                            self_cls: type | None, depth: int,
+                            cache: dict, active: set,
+                            bindings_in: dict[tuple[str, str], str],
+                            ) -> _FunctionContext:
+    """Local bindings of *fn*: assignments, nested defs, constructions.
+
+    Assignments are collected in document order from the root def's
+    own scope only — an assignment inside a nested def belongs to
+    that def, not to *fn*. Nested defs that are model-backed closures
+    are recorded (gap 2). Constructions with a model-backed callback
+    in a keyword/positional argument record (class, attr) bindings
+    (gap 4) — the instance built here carries that callback.
+    """
+    local_imports = _local_import_map(fn, tree)
+    root = next(
+        (n for n in tree.body if isinstance(n, ast.FunctionDef)), None)
+    parents = _parent_map(tree)
+    assignments: dict[str, ast.AST] = {}
+    nested_defs: list[ast.FunctionDef] = []
+    for node in _ordered_nodes(tree):
+        if isinstance(node, ast.FunctionDef) and node is not root:
+            nested_defs.append(node)
+        if _enclosing_def(node, parents, root) is not None:
+            continue
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 \
+                and isinstance(node.targets[0], ast.Name):
+            assignments[node.targets[0].id] = node.value
+        elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)) \
+                and isinstance(node.target, ast.Name) \
+                and node.value is not None:
+            assignments[node.target.id] = node.value
+    bound_names: set[str] = set()
+    for bind in ast.walk(tree):
+        if isinstance(bind, ast.arg):
+            bound_names.add(bind.arg)
+        elif isinstance(bind, (ast.Assign, ast.AnnAssign,
+                               ast.For, ast.AsyncFor)):
+            targets = bind.targets if isinstance(bind, ast.Assign) \
+                else [bind.target]
+            for target in targets:
+                for sub in ast.walk(target):
+                    if isinstance(sub, ast.Name) \
+                            and isinstance(sub.ctx, ast.Store):
+                        bound_names.add(sub.id)
+        elif isinstance(bind, ast.NamedExpr) \
+                and isinstance(bind.target, ast.Name):
+            bound_names.add(bind.target.id)
+    call_funcs = {id(node.func) for node in ast.walk(tree)
+                  if isinstance(node, ast.Call)}
+    ctx = _FunctionContext(
+        fn=fn, tree=tree, self_cls=self_cls, depth=depth,
+        local_imports=local_imports, assignments=assignments,
+        nested_defs=nested_defs, nested_callbacks={},
+        bindings={}, bound_names=bound_names, call_funcs=call_funcs,
+        effective_bindings=dict(bindings_in))
+    for nested in nested_defs:
+        backed, evidence = _nested_def_backed(
+            fn, nested, depth=depth, cache=cache, active=active,
+            self_cls=self_cls, local_imports=local_imports)
+        if backed:
+            ctx.nested_callbacks[nested.name] = evidence
+    bindings: dict[tuple[str, str], str] = {}
+    for node in _ordered_nodes(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        if _enclosing_def(node, parents, root) is not None:
+            continue
+        cls = _resolve_call_target(fn, node.func, local_imports, self_cls)
+        if inspect.isclass(cls):
+            bindings.update(_construction_bindings(
+                fn, node, cls, ctx, depth=depth, cache=cache,
+                active=active))
+    ctx.bindings = bindings
+    ctx.effective_bindings = {**bindings_in, **bindings}
+    return ctx
+
+
+#: Parsed-AST cache for the depth-0 lookahead scan, keyed
+#: (module, qualname): the scan re-reads a method's body many times
+#: across binding sets, and re-parsing per call is what made the
+#: lookahead (via the full walker) blow register_builtins up.
+_AST_CACHE: dict[tuple[str, str], ast.Module | None] = {}
+
+
+def _cached_ast(fn: Any) -> ast.Module | None:
+    """The parsed AST of *fn*'s source, cached per process."""
+    key = (getattr(fn, "__module__", "") or "",
+           getattr(fn, "__qualname__", "") or "")
+    if key not in _AST_CACHE:
+        try:
+            src = inspect.getsource(fn)
+            _AST_CACHE[key] = ast.parse(textwrap.dedent(src))
+        except (OSError, TypeError, SyntaxError):
+            _AST_CACHE[key] = None
+    return _AST_CACHE[key]
+
+
+def _self_callback_reachable(fn: Any, self_cls: type,
+                             bindings: dict[tuple[str, str], str],
+                             budget: int,
+                             _seen: frozenset | None = None,
+                             ) -> tuple[bool, str]:
+    """(bool, evidence) — does *fn* (a method of *self_cls*) reach a
+    constructor-injected model-backed callback through its own
+    self-method calls, within *budget* hops?
+
+    The depth-0 lookahead's narrow question, answered by a scan —
+    NOT by re-running the full walker (which re-parses, rebuilds a
+    context and re-keys the cache per binding set, and is what blew
+    register_builtins from ~39s to ~170s). Only ``self.<attr>`` calls
+    whose (class, attr) is in *bindings* count; only methods of
+    *self_cls* are followed; *budget* bounds the depth and *seen*
+    bounds the width.
+    """
+    seen = frozenset() if _seen is None else _seen
+    key = (getattr(fn, "__module__", "") or "",
+           getattr(fn, "__qualname__", "") or "")
+    if key in seen:
+        return False, ""
+    seen = seen | {key}
+    tree = _cached_ast(fn)
+    if tree is None:
+        return False, ""
+    # A self-method that calls the model directly counts — the full
+    # walker's direct check caught this; the scan must not drop it
+    # (one tool flipped True -> False without it).
+    hit = _direct_model_call_in_tree(tree)
+    if hit is not None:
+        return True, f"direct model call: {hit}"
+    cls_key = _qualname(self_cls)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) \
+                and isinstance(node.func, ast.Attribute) \
+                and isinstance(node.func.value, ast.Name) \
+                and node.func.value.id in ("self", "cls") \
+                and (cls_key, node.func.attr) in bindings:
+            return True, (f"calls constructor-injected model-backed "
+                          f"callback self.{node.func.attr} "
+                          f"({bindings[(cls_key, node.func.attr)]})")
+    if budget <= 0:
+        return False, ""
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if not isinstance(func, ast.Attribute) \
+                or not isinstance(func.value, ast.Name) \
+                or func.value.id not in ("self", "cls"):
+            continue
+        method = getattr(self_cls, func.attr, None)
+        if callable(method) and inspect.isfunction(method):
+            backed, ev = _self_callback_reachable(
+                method, self_cls, bindings, budget - 1, seen)
+            if backed:
+                return True, (f"calls model-backed "
+                              f"{self_cls.__qualname__}.{func.attr} ({ev})")
+    return False, ""
+
+
+def _walk_nodes(fn: Any, nodes: list[ast.stmt], ctx: _FunctionContext,
+                *, depth: int, cache: dict, active: set,
+                bindings: dict[tuple[str, str], str],
+                known: dict[str, str] | None = None,
+                lookahead: int = 2,
+                ) -> tuple[bool, str]:
+    """(bool, evidence) — do *nodes* of *fn* need the brain?
+
+    The slice-1 walk, extended: the direct check and the callback
+    walk run over the given statements, and the call loop resolves
+    calls through return values (gap 1), factory closures (gap 2)
+    and attribute-held organs (gap 4). ``bindings`` are the
+    constructor-injected callback bindings visible here. ``known``
+    are call-site literal bindings (gap 5): dispatch tests on those
+    variables are pruned from the walked statements before the walk.
+    The context stays whole-function — a branch's bindings live
+    before the dispatch (``hub = MediaHub(...)`` is bound before the
+    ``if action == ...`` chain), and rebuilding the context from
+    branch nodes alone loses them. (A name assigned only inside a
+    pruned-away branch still resolves from the whole-function
+    context: a narrow over-approximation, fail-closed, documented
+    in the slice-2 survey.)
+    """
+    known = {} if known is None else known
+    if known:
+        # The full-function node list is [FunctionDef] — prune the
+        # def's BODY (a nested def's own body is never pruned: its
+        # parameters shadow the caller's bindings, and _prune_known
+        # leaves def nodes alone). Branch node lists have no def.
+        kept: list[ast.stmt] = []
+        rest: list[ast.stmt] = []
+        for node in nodes:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                node.body = _prune_known(list(node.body), known)
+                kept.append(node)
+            else:
+                rest.append(node)
+        nodes = kept + _prune_known(rest, known) if rest else kept
+    module = ast.Module(
+        body=list(nodes) + [d for d in ctx.nested_defs
+                            if id(d) not in {id(n) for n in nodes}],
+        type_ignores=[])
+    hit = _direct_model_call_in_tree(module)
+    if hit is not None:
+        return True, f"direct model call: {hit}"
+    # Terminal evidence, depth-independent: calling a
+    # constructor-injected model-backed callback (``self._x(...)``)
+    # IS the model consult — no further descent is needed, so the
+    # depth bound must not cut the chain exactly here (the game
+    # move chain dies at ``GameMaster._ask_narration`` otherwise).
+    if bindings and ctx.self_cls is not None:
+        for node in ast.walk(module):
+            if isinstance(node, ast.Call) \
+                    and isinstance(node.func, ast.Attribute) \
+                    and isinstance(node.func.value, ast.Name) \
+                    and node.func.value.id in ("self", "cls"):
+                bkey = (_qualname(ctx.self_cls), node.func.attr)
+                if bkey in bindings:
+                    return True, (f"calls constructor-injected "
+                                  f"model-backed callback "
+                                  f"self.{node.func.attr} ({bindings[bkey]})")
+    if depth <= 0:
+        # Depth-0 lookahead: the call loop does not run below, but a
+        # self-method call is the organ's own internal wiring, not a
+        # hop across the system — follow it at depth 0 so the
+        # terminal callback check composes through it (``announce``
+        # -> ``narrate`` -> ``_ask_narration`` -> the callback).
+        # Budget 2: the game move chain needs two levels (announce
+        # is at depth 0 on the drain path); deeper same-organ chains
+        # stay cut by the bound. The bindings are filtered to this
+        # class before descending — the callee's pre-pass only reads
+        # self.<attr> bindings for its own class, and threading the
+        # whole accumulated set made every path a fresh cache key
+        # (register_builtins ~30s -> ~5min).
+        # Gated on bindings: both the pre-pass above and this scan
+        # only match self.<attr> calls whose (class, attr) is bound,
+        # so with no bindings they are vacuous — skipping them keeps
+        # the depth-0 walk cheap for the (majority) binding-less
+        # leaves. The direct check already ran above.
+        if bindings and lookahead > 0 and ctx.self_cls is not None:
+            # Narrow scan, not the full walker: the callee's own
+            # self-calls are followed by _self_callback_reachable
+            # (cached ASTs, class-filtered bindings, budget-bound).
+            cls_key = _qualname(ctx.self_cls)
+            relevant = {k: v for k, v in bindings.items()
+                        if k[0] == cls_key}
+            for node in ast.walk(module):
+                if not isinstance(node, ast.Call):
+                    continue
+                func = node.func
+                if not isinstance(func, ast.Attribute) \
+                        or not isinstance(func.value, ast.Name) \
+                        or func.value.id not in ("self", "cls"):
+                    continue
+                method = getattr(ctx.self_cls, func.attr, None)
+                if callable(method) and inspect.isfunction(method):
+                    backed, ev = _self_callback_reachable(
+                        method, ctx.self_cls, relevant, lookahead - 1)
+                    if backed:
+                        return True, (f"calls model-backed "
+                                      f"{ctx.self_cls.__qualname__}.{func.attr} "
+                                      f"({ev})")
+        return False, "no model call in body"
+    self_cls = ctx.self_cls
+    if self_cls is not None or ctx.local_imports:
+        for node in ast.walk(module):
+            if isinstance(node, ast.Attribute) \
+                    and id(node) not in ctx.call_funcs \
+                    and isinstance(node.value, ast.Name) \
+                    and node.value.id in ("self", "cls") \
+                    and self_cls is not None:
+                method = getattr(self_cls, node.attr, None)
+                if callable(method) and inspect.isfunction(method):
+                    backed, ev = _fn_model_backed(
+                        method, depth=depth - 1, cache=cache,
+                        active=active, self_cls=self_cls,
+                        bindings=bindings)
+                    if backed:
+                        return True, (f"passes model-backed "
+                                      f"{self_cls.__qualname__}.{node.attr} "
+                                      f"({ev})")
+            elif isinstance(node, ast.Name) \
+                    and id(node) not in ctx.call_funcs:
+                if node.id in ctx.assignments:
+                    evidence = ctx.local_callback(
+                        node.id, cache=cache, active=active)
+                    if evidence is not None:
+                        return True, (f"passes model-backed callback "
+                                      f"{node.id} ({evidence})")
+                    continue
+                if node.id in ctx.bound_names:
+                    continue
+                target = _resolve_value(
+                    fn, node, ctx.local_imports, self_cls)
+                if callable(target) and inspect.isfunction(target) \
+                        and str(getattr(target, "__module__", "") or "") \
+                        .startswith("nomorals"):
+                    backed, ev = _fn_model_backed(
+                        target, depth=depth - 1, cache=cache,
+                        active=active, bindings=bindings)
+                    if backed:
+                        return True, (f"passes model-backed "
+                                      f"{getattr(target, '__qualname__', target)} "
+                                      f"({ev})")
+    for node in _ordered_nodes(module):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        method_target = None
+        method_desc = ""
+        method_cls: type | None = None
+        method_bindings = dict(bindings)
+        if isinstance(func, ast.Attribute):
+            if isinstance(func.value, ast.Name) \
+                    and func.value.id in ("self", "cls") \
+                    and self_cls is not None:
+                bkey = (_qualname(self_cls), func.attr)
+                if bkey in bindings:
+                    return True, (f"calls constructor-injected "
+                                  f"model-backed callback "
+                                  f"self.{func.attr} ({bindings[bkey]})")
+                method_target = getattr(self_cls, func.attr, None)
+                if callable(method_target):
+                    method_desc = f"{self_cls.__qualname__}.{func.attr}"
+                    method_cls = self_cls
+            if method_target is None:
+                cls, inst_bindings = _type_of_expr(
+                    fn, func.value, ctx, depth=depth, cache=cache,
+                    active=active)
+                if cls is not None:
+                    method_target = getattr(cls, func.attr, None)
+                    if callable(method_target):
+                        method_desc = f"{cls.__qualname__}.{func.attr}"
+                        method_cls = cls
+                        method_bindings = {**bindings, **inst_bindings}
+        if callable(method_target):
+            for arg in list(node.args) + [kw.value for kw in node.keywords]:
+                backed, evidence = _expr_is_model_callback(
+                    fn, arg, ctx, depth=depth, cache=cache, active=active)
+                if backed:
+                    return True, (f"passes model-backed callback to "
+                                  f"{method_desc} ({evidence})")
+            backed, ev = _fn_model_backed(
+                method_target, depth=depth - 1, cache=cache,
+                active=active, self_cls=method_cls,
+                bindings=method_bindings,
+                known=_call_known(node, method_target))
+            if backed:
+                return True, f"calls model-backed {method_desc} ({ev})"
+            continue
+        target = None
+        if isinstance(func, ast.Name) and func.id in ctx.assignments:
+            target = ctx.local_method(func.id, cache=cache, active=active)
+        if target is None:
+            target = _resolve_call_target(
+                fn, func, ctx.local_imports, self_cls)
+        if target is None:
+            continue
+        if not str(getattr(target, "__module__", "") or "") \
+                .startswith("nomorals"):
+            continue
+        if inspect.isclass(target):
+            init = getattr(target, "__init__", None)
+            if callable(init) and init is not object.__init__:
+                backed, ev = _fn_model_backed(
+                    init, depth=depth - 1, cache=cache, active=active,
+                    self_cls=target, bindings=bindings,
+                    known=_call_known(node, init))
+                if backed:
+                    return True, (f"constructs model-backed "
+                                  f"{target.__qualname__} ({ev})")
+        elif callable(target):
+            for arg in list(node.args) + [kw.value for kw in node.keywords]:
+                backed, evidence = _expr_is_model_callback(
+                    fn, arg, ctx, depth=depth, cache=cache, active=active)
+                if backed:
+                    return True, (f"passes model-backed callback to "
+                                  f"{getattr(target, '__qualname__', target)} "
+                                  f"({evidence})")
+            backed, ev = _fn_model_backed(
+                target, depth=depth - 1, cache=cache, active=active,
+                bindings=bindings, known=_call_known(node, target))
+            if backed:
+                return True, (f"calls model-backed "
+                              f"{getattr(target, '__qualname__', target)} "
+                              f"({ev})")
+    return False, "no model call in body"
+
+
+def _fn_model_backed(fn: Any, *, depth: int = 6,
+                     cache: dict | None = None,
+                     active: set | None = None,
                      self_cls: type | None = None,
+                     bindings: dict[tuple[str, str], str] | None = None,
+                     known: dict[str, str] | None = None,
+                     lookahead: int = 2,
                      ) -> tuple[bool, str]:
     """True when *fn*'s code needs the brain, with the evidence.
+
+    Depth 6 (slice 2, measured — see ~/workspace/braindispatch2-verify/
+    SURVEY.md §6): depth 4 missed real 5–6 hop chains (the
+    ``arena_researcher`` tool's tick → ResearchSwarm path is 6 hops;
+    the ``dj`` handler's build_show → model-lyrics path is 5). Depth 6
+    fixes ``arena-research`` at flat boot cost (register_builtins
+    ~39s vs ~41s at depth 4 — imports dominate) and flips ``dj`` to
+    needs-brain, which is a true positive (the DJ show composes
+    model-written lyrics; the census's STANDALONE for ``dj`` is a
+    human depth-1 miss, the 13th S→N). Depth 7 flips one more chain
+    (``arena`` via the conditional FailureAnalyzer path) and one more
+    tool (``dj``) at 2x boot cost (~85s) — not taken; ``arena`` flips
+    at depth 6 via the run-cycle path once return-value tracking
+    follows it (slice 2 gap 1).
 
     Checks the function's own body for a direct model call, then (while
     depth remains) resolves each call it makes to the live callable and
     checks that callable's code the same way. Only ``nomorals`` code is
     descended into — a model call must pass through this codebase's own
     LLM seam, so stdlib/third-party callees cannot be model-backed by
-    this rule. Results are cached per (module, qualname) in the shared
-    process cache; cycles return False for the cyclic edge. ``self_cls``
-    binds ``self``/``cls`` when *fn* is a method of that class, so
-    ``self._phase_chat(...)`` inside an organ resolves.
+    this rule. Results are cached per (module, qualname, bound self,
+    depth, constructor-injected bindings) in the shared process cache;
+    cycles return False for the cyclic edge. ``self_cls`` binds
+    ``self``/``cls`` when *fn* is a method of that class, so
+    ``self._phase_chat(...)`` inside an organ resolves. ``bindings``
+    are the (class, attr) -> evidence bindings for instances built
+    along this path (slice 2, gap 4): a call of ``self.<attr>`` that
+    holds a model-backed callback is a model consult.
+
+    Slice 2 refactored the walk into :func:`_walk_nodes` over a
+    :class:`_FunctionContext` so branch analysis (gap 5) reuses it:
+    the local bindings are built once per function, and types /
+    callbacks resolve lazily from the function's own assignments.
     """
     cache = _MODEL_BACKED_CACHE if cache is None else cache
     active = set() if active is None else active
+    bindings = {} if bindings is None else bindings
+    known = {} if known is None else known
     if self_cls is None:
-        # A method's own class binds ``self``: the first qualname
-        # component names the class it was defined in. Tool functions
-        # are nested defs (``register.<locals>.x``) — their first
-        # component is a function, never a class, so no inference.
-        qual = getattr(fn, "__qualname__", "") or ""
-        parts = qual.split(".")
-        if len(parts) >= 2:
-            maybe_cls = (getattr(fn, "__globals__", None) or {}).get(parts[0])
-            if inspect.isclass(maybe_cls):
-                self_cls = maybe_cls
-    # The cache key includes the bound self class AND the depth
-    # remaining: the same method analyzes differently with self
-    # unbound (``self._x`` unresolvable) than bound (``self._x``
-    # resolves to the class's method), and a verdict is only true
-    # "within N hops" — a low-depth False must never poison a
-    # high-depth query. A self-less verdict must never poison a
-    # bound one.
+        self_cls = _infer_self_cls(fn)
+    # The cache key includes the bound self class, the depth remaining,
+    # the constructor-injected bindings visible here AND the call-site
+    # literal bindings: the same method analyzes differently with self
+    # unbound (``self._x`` unresolvable) than bound, a verdict is only
+    # true "within N hops", a ``self.<attr>`` call is only a model
+    # consult when that attribute holds a model-backed callback on
+    # this path, and a dispatch test on a known literal takes only
+    # the taken branch.
     key = (getattr(fn, "__module__", "") or "",
            getattr(fn, "__qualname__", "") or "",
            getattr(self_cls, "__qualname__", "") or "",
-           depth)
+           depth, frozenset(bindings.keys()),
+           frozenset(known.items()), lookahead)
     if key in cache:
         return cache[key]
     if key in active:
@@ -606,175 +1687,650 @@ def _fn_model_backed(fn: Any, *, depth: int = 4,
         result = (True, f"direct model call: {hit}")
         cache[key] = result
         return result
-    if depth <= 0:
-        result = (False, "no model call in body")
-        cache[key] = result
-        return result
-    local_imports = _local_import_map(fn, tree)
+    # No early return at depth <= 0: _walk_nodes runs the
+    # depth-independent pre-pass (constructor-injected callback
+    # call + the depth-0 self-method lookahead) at depth 0 and
+    # returns False itself when nothing is found — the call loop
+    # below it never runs at depth 0, so the bound still holds.
+    # (Returning False here first silently killed the pre-pass:
+    # the game move chain died at GameMaster._ask_narration.)
     active.add(key)
-    # Local instances: ``forge = ApkForge(...)`` then ``forge.build()``.
-    # Constructing a class implicates ONLY the methods the handler
-    # actually calls — never the whole class: an organ's
-    # model-calling method (``teach_lesson``) must not flag a handler
-    # that only calls its build method.
-    local_classes: dict[str, type] = {}
-    for assign in ast.walk(tree):
-        if isinstance(assign, ast.Assign):
-            targets, value = assign.targets, assign.value
-        elif isinstance(assign, ast.AnnAssign):
-            targets, value = [assign.target], assign.value
-        else:
-            continue
-        if not isinstance(value, ast.Call):
-            continue
-        cls = _resolve_call_target(fn, value.func, local_imports, self_cls)
-        if inspect.isclass(cls):
-            for target_node in targets:
-                if isinstance(target_node, ast.Name):
-                    local_classes[target_node.id] = cls
     try:
-        # Callback references: ``llm_fn=self._ekiti_llm`` — a method
-        # passed, never called, to an organ that calls it; and
-        # ``llm_fn=_llm_from_context`` — a module function passed the
-        # same way. The organ's brain use is this handler's brain
-        # use. Call funcs are skipped here (the call loop below owns
-        # them); classes are skipped (a class passed as a value is a
-        # factory — its __init__ runs on the receiver's path, not
-        # this handler's). Names bound locally (assignments, loop
-        # targets, arguments) are skipped — a local shadowing a
-        # global function name is not a reference to that function.
-        if self_cls is not None or local_imports:
-            call_funcs = {id(node.func) for node in ast.walk(tree)
-                          if isinstance(node, ast.Call)}
-            bound_names: set[str] = set()
-            for bind in ast.walk(tree):
-                if isinstance(bind, ast.arg):
-                    bound_names.add(bind.arg)
-                elif isinstance(bind, (ast.Assign, ast.AnnAssign,
-                                       ast.For, ast.AsyncFor)):
-                    targets = bind.targets if isinstance(
-                        bind, ast.Assign) else [bind.target]
-                    for target in targets:
-                        for sub in ast.walk(target):
-                            if isinstance(sub, ast.Name) \
-                                    and isinstance(sub.ctx, ast.Store):
-                                bound_names.add(sub.id)
-                elif isinstance(bind, ast.NamedExpr) \
-                        and isinstance(bind.target, ast.Name):
-                    bound_names.add(bind.target.id)
-            for node in ast.walk(tree):
-                if isinstance(node, ast.Attribute) \
-                        and id(node) not in call_funcs \
-                        and isinstance(node.value, ast.Name) \
-                        and node.value.id in ("self", "cls") \
-                        and self_cls is not None:
-                    method = getattr(self_cls, node.attr, None)
-                    if callable(method) and inspect.isfunction(method):
-                        backed, ev = _fn_model_backed(
-                            method, depth=depth - 1, cache=cache,
-                            active=active, self_cls=self_cls)
-                        if backed:
-                            result = (True,
-                                      f"passes model-backed "
-                                      f"{self_cls.__qualname__}.{node.attr} "
-                                      f"({ev})")
-                            cache[key] = result
-                            return result
-                elif isinstance(node, ast.Name) \
-                        and id(node) not in call_funcs \
-                        and node.id not in bound_names:
-                    target = _resolve_value(
-                        fn, node, local_imports, self_cls)
-                    if callable(target) and inspect.isfunction(target) \
-                            and str(getattr(target, "__module__", "") or "") \
-                            .startswith("nomorals"):
-                        backed, ev = _fn_model_backed(
-                            target, depth=depth - 1, cache=cache,
-                            active=active)
-                        if backed:
-                            result = (True,
-                                      f"passes model-backed "
-                                      f"{getattr(target, '__qualname__', target)} "
-                                      f"({ev})")
-                            cache[key] = result
-                            return result
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            func = node.func
-            method_target = None
-            method_desc = ""
-            method_cls: type | None = None
-            if isinstance(func, ast.Attribute):
-                if isinstance(func.value, ast.Call):
-                    # Chained construction: ``CodingAgent(ctx).run(...)``
-                    # implicates ``CodingAgent.run`` only.
-                    cls = _resolve_call_target(
-                        fn, func.value.func, local_imports, self_cls)
-                    if inspect.isclass(cls):
-                        method_target = getattr(cls, func.attr, None)
-                        method_desc = f"{cls.__qualname__}.{func.attr}"
-                        method_cls = cls
-                elif isinstance(func.value, ast.Name) \
-                        and func.value.id in local_classes:
-                    # Assigned instance: ``forge.build()`` implicates
-                    # ``ApkForge.build`` only.
-                    cls = local_classes[func.value.id]
-                    method_target = getattr(cls, func.attr, None)
-                    method_desc = f"{cls.__qualname__}.{func.attr}"
-                    method_cls = cls
-                elif isinstance(func.value, ast.Name) \
-                        and func.value.id in ("self", "cls") \
-                        and self_cls is not None:
-                    # Organ-internal call: ``self._phase_chat(...)``.
-                    method_target = getattr(self_cls, func.attr, None)
-                    method_desc = f"{self_cls.__qualname__}.{func.attr}"
-                    method_cls = self_cls
-            if callable(method_target):
-                backed, ev = _fn_model_backed(
-                    method_target, depth=depth - 1, cache=cache,
-                    active=active, self_cls=method_cls)
-                if backed:
-                    result = (True,
-                              f"calls model-backed {method_desc} ({ev})")
-                    cache[key] = result
-                    return result
-                continue
-            target = _resolve_call_target(fn, func, local_imports, self_cls)
-            if target is None:
-                continue
-            if not str(getattr(target, "__module__", "") or "") \
-                    .startswith("nomorals"):
-                continue
-            if inspect.isclass(target):
-                # Bare construction: only __init__ runs. A class's
-                # other methods are not on this path until called.
-                init = getattr(target, "__init__", None)
-                if callable(init) and init is not object.__init__:
-                    backed, ev = _fn_model_backed(
-                        init, depth=depth - 1, cache=cache, active=active,
-                        self_cls=target)
-                    if backed:
-                        result = (True,
-                                  f"constructs model-backed "
-                                  f"{target.__qualname__} ({ev})")
-                        cache[key] = result
-                        return result
-            elif callable(target):
-                backed, ev = _fn_model_backed(
-                    target, depth=depth - 1, cache=cache, active=active)
-                if backed:
-                    result = (True,
-                              f"calls model-backed "
-                              f"{getattr(target, '__qualname__', target)} "
-                              f"({ev})")
-                    cache[key] = result
-                    return result
+        if depth <= 0:
+            # Light path: the call loop never runs at depth 0, so a
+            # full context build (nested-def analysis + construction
+            # bindings, each descending further) is wasted work — it
+            # made register_builtins ~10x slower (27s -> 273s). The
+            # depth-0 walk (pre-pass + self-method lookahead) needs
+            # only self_cls and the threaded bindings.
+            ctx = _FunctionContext(
+                fn=fn, tree=tree, self_cls=self_cls, depth=depth,
+                local_imports={}, assignments={}, nested_defs=[],
+                nested_callbacks={}, bindings={}, bound_names=set(),
+                call_funcs=set(), effective_bindings=dict(bindings))
+        else:
+            ctx = _build_function_context(fn, tree, self_cls, depth,
+                                          cache, active, bindings)
+        backed, evidence = _walk_nodes(
+            fn, list(tree.body), ctx, depth=depth, cache=cache,
+            active=active, bindings=ctx.effective_bindings,
+            known=known, lookahead=lookahead)
+        result = (True, evidence) if backed \
+            else (False, "no model call in body")
     finally:
         active.discard(key)
-    result = (False, "no model call in body")
     cache[key] = result
     return result
+
+
+#: Sentinel branch key: the verb names a member of a runtime set
+#: (``if verb in engine.games:``) — the start path for a game-name
+#: verb. Which verbs those are is only knowable at runtime, so an
+#: unlisted verb takes this branch (fail-closed: the start path needs
+#: the brain; the usage tail does not).
+_RUNTIME_SET_BRANCH = "*"
+
+
+def _dispatch_values(test: ast.AST, literal_map: dict[str, set[str]],
+                     ) -> tuple[set[str] | None, str | None]:
+    """(values, var) a test dispatches on, or (None, None).
+
+    ``values`` are literal strings, or ``{"*"}`` when the test is
+    ``var in <runtime collection>``. Conjuncts of an ``and`` that
+    don't dispatch are guards and are ignored; every ``or`` branch
+    must dispatch on the same variable. A ``var in <name>`` test
+    resolves the name through the function's literal map where it
+    can; otherwise it is the runtime-set branch.
+    """
+    if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.Or):
+        values: set[str] = set()
+        name: str | None = None
+        for part in test.values:
+            part_values, part_name = _dispatch_values(part, literal_map)
+            if part_values is None:
+                return None, None
+            if name is None:
+                name = part_name
+            elif part_name != name:
+                return None, None
+            values |= part_values
+        return values, name
+    if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And):
+        values = set()
+        name = None
+        for part in test.values:
+            part_values, part_name = _dispatch_values(part, literal_map)
+            if part_values is None:
+                continue
+            if name is None:
+                name = part_name
+            elif part_name != name:
+                return None, None
+            values |= part_values
+        return (values, name) if values else (None, None)
+    if not isinstance(test, ast.Compare) or len(test.ops) != 1:
+        return None, None
+    op = test.ops[0]
+    left = test.left
+    if not isinstance(left, ast.Name):
+        return None, None
+    if isinstance(op, ast.Eq):
+        if len(test.comparators) != 1:
+            return None, None
+        comparator = test.comparators[0]
+        if isinstance(comparator, ast.Constant) \
+                and isinstance(comparator.value, str):
+            return {comparator.value}, left.id
+        return None, None
+    if isinstance(op, ast.In):
+        if len(test.comparators) != 1:
+            return None, None
+        comparator = test.comparators[0]
+        if isinstance(comparator, (ast.Tuple, ast.List, ast.Set)):
+            values = set()
+            for element in comparator.elts:
+                if not isinstance(element, ast.Constant) \
+                        or not isinstance(element.value, str):
+                    return None, None
+                values.add(element.value)
+            return values, left.id
+        if isinstance(comparator, ast.Name):
+            resolved = literal_map.get(comparator.id)
+            if resolved:
+                return set(resolved), left.id
+        return {_RUNTIME_SET_BRANCH}, left.id
+    return None, None
+
+
+def _if_chain(node: ast.If, literal_map: dict[str, set[str]],
+              ) -> tuple[str, dict[str, list[ast.stmt]],
+                         list[ast.stmt] | None] | None:
+    """(var, {value: body}, else-body) for an if/elif chain.
+
+    Returns None when any link does not dispatch on the same
+    variable as the rest.
+    """
+    branches: dict[str, list[ast.stmt]] = {}
+    var: str | None = None
+    else_body: list[ast.stmt] | None = None
+    current: ast.If | None = node
+    while current is not None:
+        values, name = _dispatch_values(current.test, literal_map)
+        if values is None:
+            return None
+        if var is None:
+            var = name
+        elif name != var:
+            return None
+        for value in values:
+            branches.setdefault(value, []).extend(current.body)
+        if len(current.orelse) == 1 \
+                and isinstance(current.orelse[0], ast.If):
+            current = current.orelse[0]
+        else:
+            else_body = current.orelse or None
+            current = None
+    assert var is not None
+    return var, branches, else_body
+
+
+def _match_values(node: ast.Match) -> tuple[dict[str, list[ast.stmt]],
+                                            list[ast.stmt] | None] | None:
+    """({value: body}, else-body) for a ``match var:`` statement."""
+    if not isinstance(node.subject, ast.Name):
+        return None, None
+    branches: dict[str, list[ast.stmt]] = {}
+    else_body: list[ast.stmt] | None = None
+    for case in node.cases:
+        values = _match_case_values(case.pattern)
+        if values is None:
+            else_body = case.body
+        else:
+            for value in values:
+                branches.setdefault(value, []).extend(case.body)
+    return branches, else_body
+
+
+def _match_case_values(pattern: ast.AST) -> set[str] | None:
+    """Literal values a match case matches, or None for a catch-all."""
+    if isinstance(pattern, ast.MatchValue) \
+            and isinstance(pattern.value, ast.Constant) \
+            and isinstance(pattern.value.value, str):
+        return {pattern.value.value}
+    if isinstance(pattern, ast.MatchOr):
+        values: set[str] = set()
+        for part in pattern.patterns:
+            part_values = _match_case_values(part)
+            if part_values is None:
+                return None
+            values |= part_values
+        return values
+    return None
+
+
+def _verb_branches(fn: Any) -> tuple[dict[str, list[ast.stmt]],
+                                     list[ast.stmt] | None]:
+    """({verb: statements}, else-statements) for a GENERIC handler.
+
+    Reads the handler's dispatch: sequential top-level ``if``s (and
+    ``if``/``elif`` chains) on one variable — each early-returning —
+    plus the ``if``s inside a top-level ``try`` body (the hub shape:
+    the dispatch sits inside ``try:``). A test against a runtime
+    collection (``if verb in engine.games:``) is the ``"*"`` branch:
+    the start path for a verb naming a runtime-set member. The else
+    is the statements after the last dispatch ``if`` in the same
+    block — the fall-through path (the podcast tail in hub, the
+    "unknown game" return in game). The variable with the most
+    distinct literal values wins; a handler with no dispatch returns
+    (None, {}, None).
+    """
+    try:
+        tree = ast.parse(textwrap.dedent(inspect.getsource(fn)))
+    except (OSError, TypeError, SyntaxError):
+        return None, {}, None
+    root = next(
+        (n for n in tree.body if isinstance(n, ast.FunctionDef)), None)
+    if root is None:
+        return None, {}, None
+    literal_map = _def_literal_map(root)
+    blocks = [root.body]
+    for stmt in root.body:
+        if isinstance(stmt, (ast.Try, ast.TryStar)):
+            blocks.append(stmt.body)
+    per_var: dict[str, dict[str, list[ast.stmt]]] = {}
+    per_var_else: dict[str, list[ast.stmt] | None] = {}
+    order: list[str] = []
+    for block in blocks:
+        block_last: tuple[str, int] | None = None
+        for index, stmt in enumerate(block):
+            if isinstance(stmt, ast.If):
+                found = _if_chain(stmt, literal_map)
+                if found is None:
+                    continue
+                var, chain_branches, chain_else = found
+            elif isinstance(stmt, ast.Match):
+                found_match = _match_values(stmt)
+                if found_match is None:
+                    continue
+                assert isinstance(stmt.subject, ast.Name)
+                var = stmt.subject.id
+                chain_branches, chain_else = found_match
+            else:
+                continue
+            if var not in per_var:
+                per_var[var] = {}
+                per_var_else[var] = None
+                order.append(var)
+            for value, stmts in chain_branches.items():
+                per_var[var].setdefault(value, []).extend(stmts)
+            if chain_else is not None:
+                per_var_else[var] = chain_else
+            block_last = (var, index)
+        if block_last is not None:
+            var, index = block_last
+            tail = block[index + 1:]
+            if tail and per_var_else[var] is None:
+                per_var_else[var] = tail
+    if not order:
+        return None, {}, None
+    best = max(order, key=lambda v: len(per_var[v]))
+    return best, per_var[best], per_var_else[best]
+
+
+def _fn_model_backed_branch(fn: Any, verb: str, *, depth: int = 6,
+                            cache: dict | None = None,
+                            self_cls: type | None = None,
+                            ) -> tuple[bool, str] | None:
+    """(bool, evidence) for one sub-verb of a GENERIC handler, or None.
+
+    None means the handler has no branch for *verb* (and no ``else``
+    to fall back on) — the caller fail-closes. A verb with no branch
+    but an ``else`` takes the else path, which is what the handler
+    would actually run. The branch is analyzed with the handler's
+    full local bindings (assignments anywhere in the function bind
+    names the branch uses); the walk is the same :func:`_walk_nodes`
+    the whole-handler analysis uses.
+    """
+    cache = _MODEL_BACKED_CACHE if cache is None else cache
+    if self_cls is None:
+        self_cls = _infer_self_cls(fn)
+    var, branches, else_body = _verb_branches(fn)
+    runtime_set = False
+    if verb in branches:
+        nodes = branches[verb]
+        # Inside this branch the dispatch variable IS the verb, so
+        # inner tests on it prune to the taken side.
+        known = {var: verb} if var else {}
+    elif _RUNTIME_SET_BRANCH in branches:
+        # The verb names a runtime-set member (a game name): the
+        # start path, fail-closed — the usage tail is the other
+        # outcome and it does not need the brain.
+        nodes = branches[_RUNTIME_SET_BRANCH]
+        known = {}
+        runtime_set = True
+    elif else_body is not None:
+        nodes = else_body
+        known = {}
+    else:
+        return None
+    try:
+        src = inspect.getsource(fn)
+        tree = ast.parse(textwrap.dedent(src))
+    except (OSError, TypeError, SyntaxError):
+        return None
+    active: set = set()
+    ctx = _build_function_context(fn, tree, self_cls, depth, cache,
+                                  active, {})
+    backed, evidence = _walk_nodes(
+        fn, list(nodes), ctx, depth=depth, cache=cache, active=active,
+        bindings=ctx.effective_bindings, known=known)
+    if not backed and runtime_set:
+        # Fail-closed by the sentinel's own semantics: the verb
+        # names a member of a runtime collection the static walk
+        # cannot enumerate, and the branch reaches model-backed
+        # organs through runtime registries it cannot resolve
+        # (for game: self.games.get(name) -> game.ai_turn with
+        # GameMind, and self.seat_deciders -> the character
+        # deciders registered with the model-backed suggest
+        # callback). A walk that cannot clear the branch must not
+        # call it standalone.
+        return True, ("runtime-set branch (fail-closed): the verb "
+                      "names a member of a runtime collection the "
+                      "static walk cannot enumerate, and the branch "
+                      "reaches model-backed organs through runtime "
+                      "registries it cannot resolve")
+    return backed, evidence
+
+
+def _infer_self_cls(fn: Any) -> type | None:
+    """The class a method was defined in, or None.
+
+    The first qualname component names the class it was defined in.
+    Tool functions are nested defs (``register.<locals>.x``) — their
+    first component is a function, never a class, so no inference.
+    """
+    qual = getattr(fn, "__qualname__", "") or ""
+    parts = qual.split(".")
+    if len(parts) >= 2:
+        maybe_cls = (getattr(fn, "__globals__", None) or {}).get(parts[0])
+        if inspect.isclass(maybe_cls):
+            return maybe_cls
+    return None
+
+
+#: inspect.signature results, cached: the call-site known-binding
+#: computation runs on every descent, cached or not.
+_SIGNATURE_CACHE: dict[str, inspect.Signature | None] = {}
+
+
+def _call_known(node: ast.Call, target: Any) -> dict[str, str]:
+    """{parameter: literal} the call site binds on *target* (gap 5).
+
+    Positional arguments map by parameter order, keywords by name;
+    omitted parameters take their string defaults. Only string
+    constants are kept — anything else is not a known binding.
+    The first parameter is skipped for a method call (``self``).
+    A signature that cannot be read yields no bindings, never a guess.
+    """
+    qual = getattr(target, "__qualname__", "") or ""
+    key = f"{getattr(target, '__module__', '') or ''}.{qual}" \
+        if qual else None
+    if key is not None and key in _SIGNATURE_CACHE:
+        sig = _SIGNATURE_CACHE[key]
+    else:
+        try:
+            sig = inspect.signature(target)
+        except (TypeError, ValueError):
+            sig = None
+        if key is not None:
+            _SIGNATURE_CACHE[key] = sig
+    if sig is None:
+        return {}
+    params = list(sig.parameters.values())
+    if isinstance(node.func, ast.Attribute) \
+            or getattr(target, "__name__", "") == "__init__":
+        # A method call (``self.m(...)``) and a construction
+        # (``Cls(...)`` -> ``__init__``) both carry a leading
+        # ``self`` the call site does not pass.
+        params = params[1:]
+    known: dict[str, str] = {}
+    bound: set[str] = set()
+    for index, arg in enumerate(node.args):
+        if index >= len(params):
+            break
+        bound.add(params[index].name)
+        if isinstance(arg, ast.Constant) \
+                and isinstance(arg.value, str):
+            known[params[index].name] = arg.value
+    for keyword in node.keywords:
+        if keyword.arg is None:
+            continue
+        bound.add(keyword.arg)
+        if isinstance(keyword.value, ast.Constant) \
+                and isinstance(keyword.value.value, str):
+            known[keyword.arg] = keyword.value.value
+    for param in params:
+        # A default applies only when the parameter was NOT passed
+        # at all — a call passing a variable for it does not take
+        # the default, and the variable's value is unknown.
+        if param.name not in bound \
+                and param.default is not inspect.Parameter.empty \
+                and isinstance(param.default, str):
+            known[param.name] = param.default
+    return known
+
+
+def _known_test_outcome(test: ast.AST,
+                        known: dict[str, str]) -> bool | None:
+    """True/False when *test* is decided by *known*, else None.
+
+    Only single comparisons on a known variable with literal
+    comparators (``==`` / ``!=`` / ``in`` / ``not in``), composed
+    with ``and`` / ``or`` / ``not``. Anything else is undecided —
+    the branch is kept whole, never pruned on a guess.
+    """
+    if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And):
+        outcomes = [_known_test_outcome(part, known)
+                    for part in test.values]
+        if any(outcome is False for outcome in outcomes):
+            return False
+        if all(outcome is True for outcome in outcomes):
+            return True
+        return None
+    if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.Or):
+        outcomes = [_known_test_outcome(part, known)
+                    for part in test.values]
+        if any(outcome is True for outcome in outcomes):
+            return True
+        if all(outcome is False for outcome in outcomes):
+            return False
+        return None
+    if isinstance(test, ast.UnaryOp) \
+            and isinstance(test.op, ast.Not):
+        outcome = _known_test_outcome(test.operand, known)
+        return None if outcome is None else not outcome
+    if not isinstance(test, ast.Compare) or len(test.ops) != 1:
+        return None
+    if not isinstance(test.left, ast.Name):
+        return None
+    value = known.get(test.left.id)
+    if value is None:
+        return None
+    op = test.ops[0]
+    if len(test.comparators) != 1:
+        return None
+    comparator = test.comparators[0]
+    if isinstance(op, ast.Eq):
+        if isinstance(comparator, ast.Constant) \
+                and isinstance(comparator.value, str):
+            return value == comparator.value
+        return None
+    if isinstance(op, ast.NotEq):
+        if isinstance(comparator, ast.Constant) \
+                and isinstance(comparator.value, str):
+            return value != comparator.value
+        return None
+    if isinstance(op, (ast.In, ast.NotIn)):
+        if not isinstance(comparator, (ast.Tuple, ast.List, ast.Set)):
+            return None
+        members = set()
+        for element in comparator.elts:
+            if not isinstance(element, ast.Constant) \
+                    or not isinstance(element.value, str):
+                return None
+            members.add(element.value)
+        return (value in members) if isinstance(op, ast.In) \
+            else (value not in members)
+    return None
+
+
+def _known_value_of_expr(expr: ast.AST,
+                         known: dict[str, str]) -> str | None:
+    """Literal string value of *expr* under *known*, or None.
+
+    A name is its known binding; a constant is itself; ``a or b``
+    is the first truthy part; ``.strip()`` / ``.lower()`` / ``.upper()``
+    / ``.title()`` / ``.capitalize()`` transform a known string; an
+    ``if`` takes the decided side. Anything else is unknown — the
+    normalizing assignment ``mode = (mode or "song").strip().lower()``
+    keeps the known value; an assignment from anything else drops it.
+    """
+    if isinstance(expr, ast.Constant) \
+            and isinstance(expr.value, str):
+        return expr.value
+    if isinstance(expr, ast.Name):
+        return known.get(expr.id)
+    if isinstance(expr, ast.BoolOp) and isinstance(expr.op, ast.Or):
+        for part in expr.values[:-1]:
+            value = _known_value_of_expr(part, known)
+            if value is None:
+                return None
+            if value:
+                return value
+        return _known_value_of_expr(expr.values[-1], known)
+    if isinstance(expr, ast.Call) \
+            and isinstance(expr.func, ast.Attribute) \
+            and not expr.args and not expr.keywords:
+        base = _known_value_of_expr(expr.func.value, known)
+        if base is None:
+            return None
+        if expr.func.attr == "strip":
+            return base.strip()
+        if expr.func.attr == "lower":
+            return base.lower()
+        if expr.func.attr == "upper":
+            return base.upper()
+        if expr.func.attr == "title":
+            return base.title()
+        if expr.func.attr == "capitalize":
+            return base.capitalize()
+        return None
+    if isinstance(expr, ast.IfExp):
+        outcome = _known_test_outcome(expr.test, known)
+        if outcome is True:
+            return _known_value_of_expr(expr.body, known)
+        if outcome is False:
+            return _known_value_of_expr(expr.orelse, known)
+        return None
+    return None
+
+
+def _assigned_value(stmt: ast.stmt, target: str,
+                    known: dict[str, str]) -> str | None:
+    """Literal string *stmt* assigns to *target*, or None."""
+    value: ast.AST | None = None
+    if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 \
+            and isinstance(stmt.targets[0], ast.Name) \
+            and stmt.targets[0].id == target:
+        value = stmt.value
+    elif isinstance(stmt, (ast.AnnAssign, ast.NamedExpr)) \
+            and isinstance(stmt.target, ast.Name) \
+            and stmt.target.id == target and stmt.value is not None:
+        value = stmt.value
+        value = stmt.value
+    if value is None:
+        return None
+    return _known_value_of_expr(value, known)
+
+
+def _all_assigned_names(nodes: list[ast.stmt]) -> set[str]:
+    """Every name bound anywhere in *nodes* (own scope only).
+
+    Nested defs/classes/lambdas are their own scopes and are not
+    descended into.
+    """
+    names: set[str] = set()
+    for stmt in nodes:
+        for node in _scope_nodes(stmt):
+            if isinstance(node, ast.Name) \
+                    and isinstance(node.ctx, ast.Store):
+                names.add(node.id)
+    return names
+
+
+def _prune_known(nodes: list[ast.stmt],
+                 known: dict[str, str]) -> list[ast.stmt]:
+    """Statements with dispatch tests on *known* variables resolved.
+
+    An ``if`` whose test is decided by a known binding is replaced
+    by the taken side's statements (pruned in turn); an ``if`` whose
+    test is undecided is kept whole, its bodies pruned in turn. A
+    top-level assignment to a known name re-evaluates the binding
+    from its value (a normalizing assignment keeps it; anything else
+    drops it). A name assigned inside a compound statement is
+    dropped afterwards — the assignment may or may not have run, so
+    the value is unknown. Bodies of nested defs/classes/lambdas are
+    never pruned (their own parameters shadow the caller's bindings).
+    Other compound statements (``try``/``with``/``for``/``while``)
+    are pruned in place with a copy of the bindings.
+    """
+    out: list[ast.stmt] = []
+    live = dict(known)
+    for stmt in nodes:
+        if isinstance(stmt, ast.If):
+            outcome = _known_test_outcome(stmt.test, live)
+            if outcome is True:
+                out.extend(_prune_known(stmt.body, live))
+            elif outcome is False:
+                out.extend(_prune_known(stmt.orelse, live))
+            else:
+                out.append(_prune_if(stmt, live))
+            for name in _all_assigned_names([stmt]):
+                live.pop(name, None)
+            continue
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef,
+                             ast.ClassDef, ast.Lambda)):
+            out.append(stmt)
+            continue
+        out.append(_prune_compound(stmt, live))
+        assigned = _assigned_names(stmt)
+        if isinstance(stmt, (ast.Try, ast.TryStar, ast.With,
+                             ast.AsyncWith, ast.For, ast.AsyncFor,
+                             ast.While)):
+            for name in _all_assigned_names([stmt]):
+                live.pop(name, None)
+        else:
+            for target in assigned:
+                if target not in live:
+                    continue
+                new_value = _assigned_value(stmt, target, live)
+                if new_value is None:
+                    live.pop(target, None)
+                else:
+                    live[target] = new_value
+    return out
+
+
+def _assigned_names(stmt: ast.stmt) -> set[str]:
+    """Top-level names *stmt* binds (assignments, loop targets)."""
+    names: set[str] = set()
+    if isinstance(stmt, ast.Assign):
+        targets = stmt.targets
+    elif isinstance(stmt, (ast.AnnAssign, ast.For, ast.AsyncFor,
+                           ast.NamedExpr)):
+        targets = [stmt.target]
+    else:
+        return names
+    for target in targets:
+        for sub in ast.walk(target):
+            if isinstance(sub, ast.Name) \
+                    and isinstance(sub.ctx, ast.Store):
+                names.add(sub.id)
+    return names
+
+
+def _prune_if(stmt: ast.If, known: dict[str, str]) -> ast.If:
+    """An undecided ``if`` with its bodies pruned in turn."""
+    body = _prune_known(stmt.body, dict(known))
+    if len(stmt.orelse) == 1 and isinstance(stmt.orelse[0], ast.If):
+        orelse = [_prune_if(stmt.orelse[0], dict(known))]
+    else:
+        orelse = _prune_known(stmt.orelse, dict(known))
+    return ast.If(test=stmt.test, body=body, orelse=orelse)
+
+
+def _prune_compound(stmt: ast.stmt, known: dict[str, str]) -> ast.stmt:
+    """A non-``if`` compound statement with its bodies pruned."""
+    if isinstance(stmt, (ast.Try, ast.TryStar)):
+        stmt.body = _prune_known(stmt.body, dict(known))
+        stmt.orelse = _prune_known(stmt.orelse, dict(known))
+        stmt.finalbody = _prune_known(stmt.finalbody, dict(known))
+        for handler in stmt.handlers:
+            handler.body = _prune_known(handler.body, dict(known))
+        return stmt
+    if isinstance(stmt, (ast.With, ast.AsyncWith)):
+        stmt.body = _prune_known(stmt.body, dict(known))
+        return stmt
+    if isinstance(stmt, (ast.For, ast.AsyncFor)):
+        stmt.body = _prune_known(stmt.body, dict(known))
+        stmt.orelse = _prune_known(stmt.orelse, dict(known))
+        return stmt
+    if isinstance(stmt, ast.While):
+        stmt.body = _prune_known(stmt.body, dict(known))
+        stmt.orelse = _prune_known(stmt.orelse, dict(known))
+        return stmt
+    return stmt
+
 
 
 def _is_tool_call(func_node: ast.AST) -> bool:
@@ -790,13 +2346,101 @@ def _is_tool_call(func_node: ast.AST) -> bool:
     return isinstance(node, ast.Name) and node.id in ("tools", "registry")
 
 
+def _scope_nodes(node: ast.AST) -> Iterator[ast.AST]:
+    """Nodes in *node*'s own scope, in document order.
+
+    Descends into statements and expressions, but never into a nested
+    def/class/lambda — those are their own scopes with their own
+    bindings.
+    """
+    stack = [node]
+    while stack:
+        current = stack.pop()
+        yield current
+        children = [child for child in ast.iter_child_nodes(current)
+                    if not isinstance(
+                        child, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                ast.ClassDef, ast.Lambda))]
+        stack.extend(reversed(children))
+
+
+def _resolve_literal_names(value: ast.AST,
+                           mapping: dict[str, set[str]]) -> set[str]:
+    """Possible literal string values of *value* under *mapping*.
+
+    A constant is itself; a name is whatever the map holds for it (an
+    earlier literal assignment); an ``if``/``or`` of literals is the
+    union of its branches. Anything else (a call, a lookup, an
+    unbound name) resolves to nothing — never guessed.
+    """
+    if isinstance(value, ast.Constant) \
+            and isinstance(value.value, str):
+        return {value.value}
+    if isinstance(value, ast.Name):
+        return set(mapping.get(value.id, set()))
+    if isinstance(value, ast.IfExp):
+        return _resolve_literal_names(value.body, mapping) | \
+            _resolve_literal_names(value.orelse, mapping)
+    if isinstance(value, ast.BoolOp) and isinstance(value.op, ast.Or):
+        out: set[str] = set()
+        for part in value.values:
+            out |= _resolve_literal_names(part, mapping)
+        return out
+    return set()
+
+
+def _def_literal_map(def_node: ast.FunctionDef) -> dict[str, set[str]]:
+    """Name -> possible literal strings, for one def's own scope.
+
+    Built in document order, so a reassignment wins. Parameter
+    defaults seed the map (a parameter with a string default is that
+    string unless reassigned); a parameter with no default is
+    genuinely not determinable and stays out.
+    """
+    mapping: dict[str, set[str]] = {}
+    args = def_node.args
+    positional = list(args.posonlyargs) + list(args.args)
+    defaults = list(args.defaults)
+    for arg, default in zip(
+            positional[len(positional) - len(defaults):], defaults,
+            strict=False):
+        if isinstance(default, ast.Constant) \
+                and isinstance(default.value, str):
+            mapping[arg.arg] = {default.value}
+    for arg, default in zip(args.kwonlyargs, args.kw_defaults,
+                              strict=False):
+        if default is not None and isinstance(default, ast.Constant) \
+                and isinstance(default.value, str):
+            mapping[arg.arg] = {default.value}
+    for node in _scope_nodes(def_node):
+        if node is def_node:
+            continue
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 \
+                and isinstance(node.targets[0], ast.Name):
+            mapping[node.targets[0].id] = _resolve_literal_names(
+                node.value, mapping)
+        elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)) \
+                and isinstance(node.target, ast.Name) \
+                and node.value is not None:
+            mapping[node.target.id] = _resolve_literal_names(
+                node.value, mapping)
+            mapping[node.target.id] = _resolve_literal_names(
+                node.value, mapping)
+    return mapping
+
+
 def _tool_call_names_in_tree(tree: ast.AST) -> set[str]:
     """Literal tool names invoked by ``tools.call("name", ...)`` in *tree*.
 
     Includes calls through a local forwarder closure (a nested def whose
     body forwards its own parameter to ``tools.call(...)``) — the
     ``_call("vision_describe")`` shape in the vision/look handlers.
-    Variable names cannot be resolved statically and are not guessed.
+    Variable names resolve where statically determinable (slice 2,
+    gap 3): a literal assignment, an ``if``/``or`` of literals, or a
+    parameter default — resolved per enclosing function scope, in
+    document order, so a reassignment wins. A name that is genuinely
+    not determinable (a parameter with no default, a value from a
+    call or a lookup) resolves to nothing — never guessed.
     """
     forwarders: dict[str, str] = {}
     for node in ast.walk(tree):
@@ -809,20 +2453,30 @@ def _tool_call_names_in_tree(tree: ast.AST) -> set[str]:
                     and sub.args and isinstance(sub.args[0], ast.Name) \
                     and sub.args[0].id in params:
                 forwarders[node.name] = sub.args[0].id
+    parents = _parent_map(tree)
+    maps = {id(def_node): _def_literal_map(def_node)
+            for def_node in ast.walk(tree)
+            if isinstance(def_node, ast.FunctionDef)}
+
+    def enclosing_map(node: ast.AST) -> dict[str, set[str]]:
+        current = parents.get(id(node))
+        while current is not None:
+            if isinstance(current, ast.FunctionDef):
+                return maps.get(id(current), {})
+            current = parents.get(id(current))
+        return {}
+
     names: set[str] = set()
     for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
+        if not isinstance(node, ast.Call) or not node.args:
             continue
-        if _is_tool_call(node.func):
-            if node.args and isinstance(node.args[0], ast.Constant) \
-                    and isinstance(node.args[0].value, str):
-                names.add(node.args[0].value)
-        elif isinstance(node.func, ast.Name) \
-                and node.func.id in forwarders \
-                and node.args and isinstance(node.args[0], ast.Constant) \
-                and isinstance(node.args[0].value, str):
-            names.add(node.args[0].value)
+        if _is_tool_call(node.func) or (
+                isinstance(node.func, ast.Name)
+                and node.func.id in forwarders):
+            names |= _resolve_literal_names(
+                node.args[0], enclosing_map(node))
     return names
+
 
 
 def derive_tool_needs_brain(

@@ -19,7 +19,10 @@ Classification is DERIVED, never a pasted table:
   (see the survey, ``~/workspace/braindispatch-verify/SURVEY.md`` §4–§5);
 * rule 4 (undigested serving) is a command-level check: a handler that
   serves retrieved/source lines as its answer needs the brain to digest
-  them, even when its own code never calls a model.
+  them, even when its own code never calls a model. The same shape
+  covers a live session (``LIVE_SESSION_KINDS``): a handler that opens
+  Devon's live video session needs the brain because the session IS
+  the brain's work, even though the session tools are not model-backed.
 
 Modes:
 
@@ -89,6 +92,21 @@ BRAIN_ADJACENT_KINDS = frozenset({
 #: answer; the passages stay below as provenance, never as the answer.
 UNDIGESTED_SERVING_KINDS = frozenset({
     "wisdom",
+})
+
+#: Live-session kinds (slice 2, gap 7): the handler opens/controls
+#: Devon's live video session, and the session IS the brain's work —
+#: the brain in the room with the user. The handler forwards to
+#: ``video_live_*`` / ``voice_live_*`` tools, which are session
+#: infrastructure, not model-backed, so the §4 rule alone would call
+#: the handler standalone — but a live session exists to put the
+#: brain there, so the kind needs the brain by construction. This
+#: was explicitly NOT silently added in slice 1; it is a deliberate
+#: rule-4-style set with a named reason, like
+#: UNDIGESTED_SERVING_KINDS above. ``videocall`` is the only handler
+#: that dispatches to the video_live_* / voice_live_* tools.
+LIVE_SESSION_KINDS = frozenset({
+    "videocall",
 })
 
 #: A mock-only router is no brain. Provider names that are stand-ins,
@@ -314,14 +332,12 @@ def classify_handler(handler: Any | None, *,
         reason=f"handler needs no brain ({evidence})")
 
 
-def classify_command(kind: str, handler: Any | None = None, *,
-                     registry: Any | None = None) -> BrainGateDecision:
-    """Classify one command kind, from the live code.
+def _kind_set_decision(kind: str,
+                       handler_name: str) -> BrainGateDecision | None:
+    """The kind-set verdicts (admin / adjacent / rule 4), or None.
 
-    ``handler`` is the callable the chain would run (resolved by the
-    caller via :func:`dispatch_kind_handlers` +
-    :func:`resolve_handler`); when it is None only the kind sets
-    apply. ``registry`` is the live ToolRegistry (for rule 3).
+    Shared by :func:`classify_command` and :func:`classify_subverb`
+    so the sets apply identically at both levels.
     """
     if kind in BRAIN_ADMIN_KINDS:
         return BrainGateDecision(
@@ -332,12 +348,106 @@ def classify_command(kind: str, handler: Any | None = None, *,
         return BrainGateDecision(
             kind=kind, mode="brain_adjacent",
             reason="handler already routes through the brain")
-    handler_name = getattr(handler, "__qualname__", "") or ""
     if kind in UNDIGESTED_SERVING_KINDS:
         return BrainGateDecision(
             kind=kind, mode="needs_brain", handler=handler_name,
             reason="rule 4: handler serves retrieved/source lines as "
                    "its answer — the brain must digest them first")
+    if kind in LIVE_SESSION_KINDS:
+        return BrainGateDecision(
+            kind=kind, mode="needs_brain", handler=handler_name,
+            reason="rule 4: handler opens Devon's live video session — "
+                   "the session is the brain's work")
+    return None
+
+
+def classify_subverb(kind: str, verb: str, handler: Any | None = None, *,
+                     registry: Any | None = None) -> BrainGateDecision:
+    """Classify one sub-verb of a GENERIC handler (slice 2, gap 5).
+
+    GENERIC handlers (``game``, ``hub``) fan out to sub-verbs with
+    different brain needs; the top-level handler class is not enough.
+    The branch for *verb* is analyzed alone (rules 1–3 on that branch
+    only). An unknown verb with no branch is FAIL-CLOSED to
+    needs_brain — an unrecognized sub-verb must not silently run
+    standalone; a verb with no branch but an ``else`` takes the else
+    path, which is what the handler would actually run. The gate
+    itself still takes kind only (``consult_brain`` is unchanged);
+    this is exposed for the probe and for a future gate that carries
+    the verb.
+    """
+    handler_name = getattr(handler, "__qualname__", "") or ""
+    set_decision = _kind_set_decision(kind, handler_name)
+    if set_decision is not None:
+        return set_decision
+    if handler is None:
+        return BrainGateDecision(
+            kind=kind, mode="standalone",
+            reason="no handler resolved for this kind — nothing to consult")
+    from ...tools.registry import (
+        _fn_model_backed_branch,
+        _tool_call_names_in_tree,
+        _verb_branches,
+    )
+    result = _fn_model_backed_branch(handler, verb)
+    if result is None:
+        return BrainGateDecision(
+            kind=kind, mode="needs_brain", handler=handler_name,
+            reason=f"unknown sub-verb {verb!r} for {kind!r} — "
+                   "fail-closed to needs_brain")
+    backed, evidence = result
+    if backed:
+        return BrainGateDecision(
+            kind=kind, mode="needs_brain", handler=handler_name,
+            reason=f"sub-verb {verb!r} needs the brain: {evidence}")
+    # Rule 3 on the branch only: the tool names the branch invokes.
+    _var, branches, else_body = _verb_branches(handler)
+    if verb in branches:
+        nodes = branches[verb]
+    elif "*" in branches:
+        nodes = branches["*"]
+    else:
+        nodes = else_body or []
+    if registry is not None:
+        tree = ast.Module(body=list(nodes), type_ignores=[])
+        names = _tool_call_names_in_tree(tree)
+        for name in sorted(names):
+            try:
+                if registry.derived_needs_brain(name):
+                    return BrainGateDecision(
+                        kind=kind, mode="needs_brain",
+                        handler=handler_name,
+                        reason=f"sub-verb {verb!r} invokes needs-brain "
+                               f"tool {name!r}")
+            except Exception:  # noqa: BLE001 - one bad tool never sinks the gate
+                continue
+    return BrainGateDecision(
+        kind=kind, mode="standalone", handler=handler_name,
+        reason=f"sub-verb {verb!r} needs no brain ({evidence})")
+
+
+def classify_command(kind: str, handler: Any | None = None, *,
+                     registry: Any | None = None,
+                     verb: str | None = None) -> BrainGateDecision:
+    """Classify one command kind, from the live code.
+
+    ``handler`` is the callable the chain would run (resolved by the
+    caller via :func:`dispatch_kind_handlers` +
+    :func:`resolve_handler`); when it is None only the kind sets
+    apply. ``registry`` is the live ToolRegistry (for rule 3).
+    ``verb`` classifies one sub-verb of a GENERIC handler instead of
+    the whole handler (see :func:`classify_subverb`); the gate itself
+    still takes kind only.
+    """
+    handler_name = getattr(handler, "__qualname__", "") or ""
+    set_decision = _kind_set_decision(kind, handler_name)
+    if set_decision is not None:
+        return set_decision
+    if verb is not None:
+        decision = classify_subverb(kind, verb, handler,
+                                    registry=registry)
+        decision.kind = kind
+        return decision
     decision = classify_handler(handler, registry=registry)
     decision.kind = kind
     return decision
