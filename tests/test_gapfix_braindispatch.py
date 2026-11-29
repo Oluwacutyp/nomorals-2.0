@@ -101,12 +101,14 @@ class DerivationTests(unittest.TestCase):
     def test_registry_stays_812(self):
         # Pin tracks the ship base (18383381, 2026-11-29): the registry
         # grew 786 -> 812 from intervening ships between the slice-1
-        # base (bab23991, Nov 25) and this ship. The flag is a field,
-        # not a tool — the count moves when tools are added, never
-        # because of the derivation itself.
+        # base (bab23991, Nov 25) and this ship — and 812 -> 813 in
+        # slice 3 (F3, gapfix174), which adds the run_command bridge
+        # tool (one tool; the flag is a field, not a tool — the count
+        # moves when tools are added, never because of the derivation
+        # itself).
         registry = ToolRegistry()
         registry.register_builtins()
-        self.assertEqual(len(registry._tools), 812)
+        self.assertEqual(len(registry._tools), 813)
 
     def test_vision_describe_needs_brain(self):
         # describe -> _vision_call -> router.describe_image(...)

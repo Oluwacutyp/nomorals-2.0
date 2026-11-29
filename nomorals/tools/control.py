@@ -132,6 +132,83 @@ def register(registry: Any) -> None:
         except ControlError as exc:
             return {"ok": False, "error": str(exc)}
 
+    @registry.register(
+        "run_command",
+        description=(
+            "Run one slash command through the live chat dispatch and "
+            "return its reply text — the command-as-tool bridge: every "
+            "handler the chat path can run, the tool loop can call. The "
+            "command runs through the same gate as a typed command "
+            "(owner/admin checks, per-chat feature gates, confirm "
+            "flow), so a bare destructive command returns its confirm "
+            "prompt, not an execution. Only runs inside a live chat "
+            "turn; outside one it says so honestly."
+        ),
+        capability=Capability.AGENT_SPAWN,
+        parameters={
+            "command": "str — the slash command, e.g. '/game list' or "
+                       "'wisdom ask ...' (the '/' is optional)",
+        },
+    )
+    def _run_command(command: str = "") -> str:
+        """One command, through the real dispatch, as a tool.
+
+        The runtime is read duck-typed from
+        ``context.extras["partner_runtime"]`` (published by
+        ``PartnerRuntime.__init__``) — this module never imports the
+        runtime, so the tools layer stays below it. The inbound
+        message is rebuilt from the loop context (chat key, sender,
+        message id) so the dispatch sees a real turn: the operator
+        check, the per-chat feature gates and the group decisions
+        all apply exactly as they would for a typed command. The
+        brain gate inside the dispatch consults the brain for
+        needs-brain commands — the loop's brain is up, so the pass
+        runs; this tool itself makes no model call.
+        """
+        text = (command or "").strip()
+        if not text:
+            return "run_command needs a command — e.g. '/game list'."
+        if not text.startswith("/"):
+            text = "/" + text
+        context = getattr(registry, "context", None)
+        extras = getattr(context, "extras", None) or {}
+        runtime = extras.get("partner_runtime") \
+            if isinstance(extras, dict) else None
+        if runtime is None:
+            return ("no chat runtime is bound — run_command only runs "
+                    "inside the live bot, not in a bare registry.")
+        loop_ctx = getattr(context, "loop_ctx", None) or {}
+        chat_key = str(loop_ctx.get("chat_key") or "")
+        if not chat_key:
+            return ("no chat context on this turn — run_command only "
+                    "runs inside a live chat turn.")
+        from ..social.chat.base import ChatKind, ChatMessage, ChatRef
+
+        chat_kind = str(loop_ctx.get("chat_kind") or "")
+        kind = ChatKind.GROUP if "group" in chat_kind.lower() \
+            else ChatKind.DM
+        try:
+            chat = ChatRef.parse(chat_key, kind=kind)
+        except ValueError:
+            chat = ChatRef(platform="local", chat_id=chat_key, kind=kind)
+        message = ChatMessage(
+            chat=chat, incoming=True, text=text,
+            sender_id=str(loop_ctx.get("sender_id") or ""),
+            message_id=str(loop_ctx.get("message_id") or ""),
+            meta={"via": "run_command"},
+        )
+        try:
+            reply = runtime.handle_control(text, chat_key, message=message)
+        except Exception as exc:  # noqa: BLE001 - a failed command is text
+            return (f"run_command {text!r} failed: "
+                    f"{type(exc).__name__}: {exc}")
+        if reply is None or not str(reply).strip():
+            # The handler answered by SENDING (or by media) — the
+            # reply text is empty by design, not by failure.
+            return (f"{text!r} ran — its answer was sent directly, "
+                    "not returned as text.")
+        return reply if isinstance(reply, str) else str(reply)
+
 
 def control_chat(tail: str, context: Any) -> str:
     """The /control command. Owner-only (CONTROL_COMMANDS, never public).

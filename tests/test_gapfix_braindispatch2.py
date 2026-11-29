@@ -133,8 +133,10 @@ class _PureFactoryHolder:
 class _Chain:
     """A 7-method chain ending in a model call, as methods so the
     method-precise descent (which is not module-gated) follows it.
-    hop1 -> ... -> hop7 -> _model: _model lands at depth -1 from
-    hop1 (cut) and at depth 0 from hop2 (found by the direct check).
+    hop1 -> ... -> hop7 -> _model: _model lands at depth 0 from hop1
+    (found by the direct check) at the depth-7 default (slice 3 /
+    F3, gapfix174); at the old depth-6 default it landed at depth -1
+    from hop1 (cut) and at depth 0 from hop2 (found).
     """
 
     def hop1(self):
@@ -388,8 +390,13 @@ class SubVerbTests(unittest.TestCase):
 class DepthTests(unittest.TestCase):
     """Gap 6: the depth bound is 6, measured — and it binds."""
 
-    def test_default_depth_is_six(self):
-        self.assertEqual(_fn_model_backed.__kwdefaults__["depth"], 6)
+    def test_default_depth_is_seven(self):
+        # Slice 3 (F3, gapfix174) moves the default 6 -> 7: the
+        # depth-7 diag (braindispatch3-verify/diag_depth78.py) derives
+        # the whole registry at 6, 7 and 8 — depth 7 flips exactly one
+        # tool (dj, whose TOOL chain is 7 hops) and depth 8 flips
+        # nothing more, so 7 is the exact bound.
+        self.assertEqual(_fn_model_backed.__kwdefaults__["depth"], 7)
 
     def test_six_hop_chain_is_found(self):
         # hop2 -> hop3 -> hop4 -> hop5 -> hop6 -> hop7 -> _model:
@@ -398,13 +405,16 @@ class DepthTests(unittest.TestCase):
         backed, _ = _fn_model_backed(_Chain.hop2, self_cls=_Chain)
         self.assertTrue(backed)
 
-    def test_seven_hop_chain_is_cut(self):
-        # One hop more and the model call is past the bound: hop7
-        # lands at depth 0 and its walk never runs the call loop,
-        # so _model is not followed. The bound is real, not a knob
-        # turned until everything flips.
+    def test_seven_hop_chain_is_found(self):
+        # Slice 3 (F3, gapfix174): the default is 7 now, so the
+        # 7-hop chain is found — _model lands at depth 0 from hop1.
+        # The bound is still real, not a knob turned until everything
+        # flips: at the old depth 6 the same chain is still cut.
         backed, _ = _fn_model_backed(_Chain.hop1, self_cls=_Chain)
-        self.assertFalse(backed)
+        self.assertTrue(backed)
+        backed6, _ = _fn_model_backed(_Chain.hop1, self_cls=_Chain,
+                                      depth=6)
+        self.assertFalse(backed6)
 
     def test_dj_needs_brain_thirteenth_true_positive(self):
         # _control_dj -> DJ.build_show -> MusicCreator.compose ->
@@ -502,8 +512,9 @@ class CensusSampleTests(unittest.TestCase):
     def test_registry_stays_812(self):
         # Pin tracks the slice-1 ship base (b46dc7de, 2026-11-29).
         # The count moves when tools are added, never because of
-        # the derivation itself.
-        self.assertEqual(len(_shared_registry()._tools), 812)
+        # the derivation itself — 812 -> 813 in slice 3 (F3,
+        # gapfix174), which adds the run_command bridge tool.
+        self.assertEqual(len(_shared_registry()._tools), 813)
 
     def test_branch_function_returns_none_without_branch_or_else(self):
         # A verb with no branch and no else has no path to analyze

@@ -12,19 +12,23 @@ from .typed_encoding import _decode_typed, _encode_typed
 from .registry_failures import record_failure
 
 import ast
+import contextlib
 import contextvars
 import fnmatch
 import functools
 import hashlib
 import inspect
 import json
+import os
 import re
+import sys
 import textwrap
 import threading
 import time
 import types
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from ..core.errors import (
@@ -1606,7 +1610,7 @@ def _walk_nodes(fn: Any, nodes: list[ast.stmt], ctx: _FunctionContext,
     return False, "no model call in body"
 
 
-def _fn_model_backed(fn: Any, *, depth: int = 6,
+def _fn_model_backed(fn: Any, *, depth: int = 7,
                      cache: dict | None = None,
                      active: set | None = None,
                      self_cls: type | None = None,
@@ -1616,19 +1620,21 @@ def _fn_model_backed(fn: Any, *, depth: int = 6,
                      ) -> tuple[bool, str]:
     """True when *fn*'s code needs the brain, with the evidence.
 
-    Depth 6 (slice 2, measured — see ~/workspace/braindispatch2-verify/
-    SURVEY.md §6): depth 4 missed real 5–6 hop chains (the
-    ``arena_researcher`` tool's tick → ResearchSwarm path is 6 hops;
-    the ``dj`` handler's build_show → model-lyrics path is 5). Depth 6
-    fixes ``arena-research`` at flat boot cost (register_builtins
-    ~39s vs ~41s at depth 4 — imports dominate) and flips ``dj`` to
-    needs-brain, which is a true positive (the DJ show composes
-    model-written lyrics; the census's STANDALONE for ``dj`` is a
-    human depth-1 miss, the 13th S→N). Depth 7 flips one more chain
-    (``arena`` via the conditional FailureAnalyzer path) and one more
-    tool (``dj``) at 2x boot cost (~85s) — not taken; ``arena`` flips
-    at depth 6 via the run-cycle path once return-value tracking
-    follows it (slice 2 gap 1).
+    Depth 7 (slice 3 / F3, gapfix174, measured — the depth-7 diag in
+    ~/workspace/braindispatch3-verify/diag_depth78.py derives the
+    whole registry at 6, 7 and 8): depth 6 missed exactly one real
+    chain — the ``dj`` TOOL's 7-hop path (dj -> start_live_set ->
+    LiveSet.start -> _run -> _dig_crate -> MusicCreator.compose ->
+    model call). Depth 7 flips ONLY ``dj`` (71 -> 72 needs-brain,
+    nothing lost) and depth 8 flips nothing more, so 7 is the exact
+    bound: the tool now agrees with the ``dj`` KIND, which already
+    flipped at depth 6 via the shorter handler path. Slice 2's note
+    that depth 7 would also flip ``arena`` was stale — return-value
+    tracking already flips ``arena`` at depth 6. The extra cold-boot
+    cost of one more hop is paid once per source change (the disk
+    cache in slice 3 makes warm boots import-bound only); see
+    ~/workspace/braindispatch3-verify/SURVEY.md for the measured
+    cold/warm numbers.
 
     Checks the function's own body for a direct model call, then (while
     depth remains) resolves each call it makes to the live callable and
@@ -1937,7 +1943,7 @@ def _verb_branches(fn: Any) -> tuple[dict[str, list[ast.stmt]],
     return best, per_var[best], per_var_else[best]
 
 
-def _fn_model_backed_branch(fn: Any, verb: str, *, depth: int = 6,
+def _fn_model_backed_branch(fn: Any, verb: str, *, depth: int = 7,
                             cache: dict | None = None,
                             self_cls: type | None = None,
                             ) -> tuple[bool, str] | None:
@@ -2199,14 +2205,13 @@ def _assigned_value(stmt: ast.stmt, target: str,
                     known: dict[str, str]) -> str | None:
     """Literal string *stmt* assigns to *target*, or None."""
     value: ast.AST | None = None
-    if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 \
-            and isinstance(stmt.targets[0], ast.Name) \
-            and stmt.targets[0].id == target:
-        value = stmt.value
-    elif isinstance(stmt, (ast.AnnAssign, ast.NamedExpr)) \
-            and isinstance(stmt.target, ast.Name) \
-            and stmt.target.id == target and stmt.value is not None:
-        value = stmt.value
+    if ((isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
+         and isinstance(stmt.targets[0], ast.Name)
+         and stmt.targets[0].id == target)
+            or (isinstance(stmt, (ast.AnnAssign, ast.NamedExpr))
+                and isinstance(stmt.target, ast.Name)
+                and stmt.target.id == target
+                and stmt.value is not None)):
         value = stmt.value
     if value is None:
         return None
@@ -2424,8 +2429,6 @@ def _def_literal_map(def_node: ast.FunctionDef) -> dict[str, set[str]]:
                 and node.value is not None:
             mapping[node.target.id] = _resolve_literal_names(
                 node.value, mapping)
-            mapping[node.target.id] = _resolve_literal_names(
-                node.value, mapping)
     return mapping
 
 
@@ -2477,6 +2480,124 @@ def _tool_call_names_in_tree(tree: ast.AST) -> set[str]:
                 node.args[0], enclosing_map(node))
     return names
 
+
+
+#: Disk cache for the derived needs-brain flags (braindispatch F3).
+#: The slice-2 walker costs ~60-100s per boot (~20k walker calls,
+#: ~11k full context builds); the flags only change when the source
+#: changes, so a warm boot reuses them. Correct before fast: the cache
+#: is keyed by a fingerprint of every ``.py`` file under ``nomorals/``
+#: (per-file content hashes, stored in the cache manifest and re-hashed
+#: whenever size/mtime moved), so ANY source change — including a
+#: change to the walker itself — invalidates. A stale flag is
+#: impossible short of forging the cache file itself (the same trust
+#: as the file's own integrity: a content change that keeps size AND
+#: mtime_ns identical needs a deliberately forged mtime). Cache I/O
+#: never raises: a missing/corrupt/unwritable cache just means a cold
+#: derivation, never a failed boot.
+_CACHE_FORMAT = 1
+
+
+def _needs_brain_cache_default_path() -> Path | None:
+    """Default cache file, or None when caching is disabled by env.
+
+    ``NM_NEEDS_BRAIN_CACHE`` names an explicit path (tests use this);
+    ``off`` / ``0`` / ``disabled`` / ``no`` disables the cache. The
+    default lives under the app home (``$NM_HOME`` or ``~/.nomorals``),
+    next to the rest of Devon's on-disk state.
+    """
+    raw = os.environ.get("NM_NEEDS_BRAIN_CACHE", "")
+    if raw.strip().lower() in {"off", "0", "disabled", "no"}:
+        return None
+    if raw.strip():
+        return Path(raw.strip()).expanduser()
+    home = os.environ.get("NM_HOME") or "~/.nomorals"
+    return Path(home).expanduser() / "cache" / (
+        f"needs_brain_v{_CACHE_FORMAT}.json")
+
+
+def _derivation_manifest(
+        root: Path,
+        stored: dict[str, Any] | None = None,
+) -> dict[str, list[Any]]:
+    """``{relpath: [size, mtime_ns, sha256]}`` for every ``.py`` under root.
+
+    Files whose size+mtime match the stored manifest keep their stored
+    hash (no re-read — the warm-boot fast path); everything else is
+    hashed from content. A deleted file drops out of the manifest, so
+    a deletion invalidates exactly like an edit.
+    """
+    manifest: dict[str, list[Any]] = {}
+    stored = stored or {}
+    for path in sorted(root.rglob("*.py")):
+        try:
+            st = path.stat()
+        except OSError:
+            continue
+        rel = str(path.relative_to(root))
+        old = stored.get(rel)
+        if (isinstance(old, list) and len(old) == 3
+                and old[0] == st.st_size and old[1] == st.st_mtime_ns):
+            manifest[rel] = old
+            continue
+        try:
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        except OSError:
+            continue
+        manifest[rel] = [st.st_size, st.st_mtime_ns, digest]
+    return manifest
+
+
+def _derivation_fingerprint(manifest: dict[str, list[Any]]) -> str:
+    """One hash over the manifest: any source change changes it."""
+    h = hashlib.sha256()
+    h.update(f"needs-brain-cache-v{_CACHE_FORMAT}\n".encode())
+    h.update(f"{sys.version_info[0]}.{sys.version_info[1]}\n".encode())
+    for rel in sorted(manifest):
+        h.update(rel.encode())
+        h.update(b"\0")
+        h.update(str(manifest[rel][2]).encode())
+        h.update(b"\n")
+    return h.hexdigest()
+
+
+def _load_needs_brain_cache(path: Path | None) -> dict[str, Any] | None:
+    """The stored cache dict, or None when absent/corrupt/disabled.
+
+    Never raises — a bad cache is a cold boot, never a failed boot.
+    """
+    if path is None:
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, dict) or raw.get("format") != _CACHE_FORMAT:
+        return None
+    if not isinstance(raw.get("fingerprint"), str) \
+            or not isinstance(raw.get("flags"), dict) \
+            or not isinstance(raw.get("manifest"), dict):
+        return None
+    return raw
+
+
+def _save_needs_brain_cache(path: Path | None, fingerprint: str,
+                            flags: dict[str, Any],
+                            manifest: dict[str, list[Any]]) -> None:
+    """Atomic best-effort write (tmp + replace). Never raises."""
+    if path is None:
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        payload = {"format": _CACHE_FORMAT, "fingerprint": fingerprint,
+                   "flags": flags, "manifest": manifest}
+        tmp.write_text(json.dumps(payload, sort_keys=True),
+                       encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
 
 
 def derive_tool_needs_brain(
@@ -2670,9 +2791,24 @@ class OpResult:
 class ToolRegistry:
     """Registers, gates, dispatches, and audits tool calls."""
 
-    def __init__(self, context: Any = None, *, enforce: bool = True) -> None:
+    def __init__(self, context: Any = None, *, enforce: bool = True,
+                 needs_brain_cache: str | Path | bool | None = None,
+                 ) -> None:
         self.context = context
         self.enforce = enforce
+        # Disk cache for the derived needs-brain flags (braindispatch
+        # F3): None = the default path ($NM_NEEDS_BRAIN_CACHE or
+        # $NM_HOME/cache/needs_brain_v1.json), False = disabled, a
+        # path = that file. Tests pass an explicit tmp path.
+        if needs_brain_cache is False:
+            self._needs_brain_cache_path: Path | None = None
+            self._needs_brain_cache_disabled = True
+        elif needs_brain_cache is None:
+            self._needs_brain_cache_path = None
+            self._needs_brain_cache_disabled = False
+        else:
+            self._needs_brain_cache_path = Path(needs_brain_cache)
+            self._needs_brain_cache_disabled = False
         self._tools: dict[str, ToolSpec] = {}
         self.calls: list[dict[str, Any]] = []
         self._call_limit = 2000
@@ -2814,9 +2950,78 @@ class ToolRegistry:
         registered tools regardless of registration order — and lazily
         for tools registered later (federated sites). Idempotent:
         declared or already-derived flags are returned untouched.
+
+        Disk cache (braindispatch F3): when the cache file's
+        fingerprint matches the live source tree, the stored flags are
+        applied to the specs whose handler (module + qualname) still
+        matches — the walker never runs, so a warm boot costs the
+        import time only. Anything the cache does not cover (a
+        synthetic or freshly registered tool, a handler whose module
+        is not ``nomorals.*``) still derives fresh below. On a miss
+        the flags are derived as before and the cache is saved for
+        the next boot. Cache I/O never raises.
         """
-        return {name: self.derived_needs_brain(name)
-                for name in sorted(self._tools)}
+        cache_path: Path | None = None
+        if not getattr(self, "_needs_brain_cache_disabled", False):
+            cache_path = getattr(self, "_needs_brain_cache_path", None)
+            if cache_path is None:
+                cache_path = _needs_brain_cache_default_path()
+                self._needs_brain_cache_path = cache_path
+        stored = _load_needs_brain_cache(cache_path)
+        if stored is not None:
+            root = Path(__file__).resolve().parent.parent
+            manifest = _derivation_manifest(
+                root, stored.get("manifest"))
+            if _derivation_fingerprint(manifest) == stored.get(
+                    "fingerprint"):
+                flags = stored["flags"]
+                for name, spec in self._tools.items():
+                    if spec.needs_brain is not None:
+                        continue
+                    entry = flags.get(name)
+                    if not isinstance(entry, dict):
+                        continue
+                    fn = getattr(spec, "fn", None)
+                    if fn is None:
+                        continue
+                    if getattr(fn, "__module__", "") != entry.get("module"):
+                        continue
+                    if getattr(fn, "__qualname__", "") != entry.get(
+                            "qualname"):
+                        continue
+                    spec.needs_brain = bool(entry.get("flag"))
+                # Covered tools return the stored flag for free now;
+                # anything uncovered still derives fresh.
+                return {name: self.derived_needs_brain(name)
+                        for name in sorted(self._tools)}
+        result = {name: self.derived_needs_brain(name)
+                  for name in sorted(self._tools)}
+        if cache_path is not None:
+            try:
+                root = Path(__file__).resolve().parent.parent
+                manifest = _derivation_manifest(
+                    root, stored.get("manifest") if stored else None)
+                fingerprint = _derivation_fingerprint(manifest)
+                flags: dict[str, Any] = {}
+                for name, spec in self._tools.items():
+                    if spec.needs_brain is None:
+                        continue
+                    fn = getattr(spec, "fn", None)
+                    if fn is None:
+                        continue
+                    module = getattr(fn, "__module__", "") or ""
+                    if not module.startswith("nomorals"):
+                        continue
+                    flags[name] = {
+                        "flag": bool(spec.needs_brain),
+                        "module": module,
+                        "qualname": getattr(fn, "__qualname__", "") or "",
+                    }
+                _save_needs_brain_cache(cache_path, fingerprint, flags,
+                                        manifest)
+            except Exception:  # noqa: BLE001 - cache save never breaks boot
+                pass
+        return result
 
     def alias(self, new_name: str, target: str) -> bool:
         """Register ``new_name`` as an alias of the existing tool ``target``.

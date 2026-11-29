@@ -545,6 +545,15 @@ class PartnerRuntime(
         self.mind = CoreMind(context, runtime=self)
         self.gateway = gateway
         self.dry_run = dry_run
+        #: Published on context.extras so the tool loop can reach the
+        #: runtime (the run_command bridge, braindispatch F3) — the
+        #: same pattern as session_bridge below. The bridge tool reads
+        #: it duck-typed (``handle_control``) and never imports this
+        #: module, so the tools layer stays below the runtime.
+        try:
+            context.extras["partner_runtime"] = self
+        except Exception as exc:  # noqa: BLE001 - publication never breaks boot
+            record_failure("runtime.PartnerRuntime.__init__", exc)
         #: Optional resource-advisor factory (os.resources, L6), injected
         #: to keep layering clean. None means the scheduler runs ungated.
         self._resource_advisor = resource_advisor

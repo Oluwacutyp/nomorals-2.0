@@ -403,6 +403,72 @@ def verify_dispatch(intent_kind: str, reply: str | None) -> tuple[bool, str | No
 
 # ── the integrated loop ───────────────────────────────────────────────────
 
+def _gated_dispatch(mind: Any, intent: Any, *, message: Any,
+                    chat_key: str, runtime: Any = None) -> str | None:
+    """Dispatch one Intent through the brain gate (braindispatch F3).
+
+    CoreMind's Intent is folded into the same gate slash commands pass
+    through: the intent maps to its slash-command twin (see
+    ``brain_dispatch.intent_command_kind``) and :func:`consult_brain`
+    classifies it from the live chain + live registry.
+
+    * No slash twin → the gate has nothing to front; the hands run.
+    * Standalone / adjacent / admin → the hands run, unchanged.
+    * Needs-brain with no model → the owner's no-model ruling
+      (``NO_MODEL_BEHAVIOUR``): ``"answer"`` runs the hands and
+      appends the honest note; ``"hold"`` stays silent (``""``).
+    * Needs-brain with a model up → the Intent becomes loop input:
+      the brain's tool loop receives the user's text plus the routed
+      intent (kind/action/target/route/confidence/why) and carries it
+      out with the full tool set — including the ``run_command``
+      bridge, which can invoke the matching slash handler. The
+      deterministic hands do NOT run on this path; an empty loop
+      answer returns None so the turn falls through to conversation.
+    """
+    from .partner.brain_dispatch import (
+        NO_MODEL_BEHAVIOUR,
+        consult_brain,
+        intent_command_kind,
+        no_model_note,
+    )
+
+    context = getattr(mind, "context", None)
+    kind = intent_command_kind(intent)
+    if kind is None:
+        return mind._dispatch(intent, chat_key, message)
+    rt = runtime if runtime is not None else getattr(mind, "runtime", None)
+    try:
+        decision = consult_brain(kind, rt, context)
+    except Exception:  # noqa: BLE001 - the gate never eats the turn
+        return mind._dispatch(intent, chat_key, message)
+    if decision.mode != "needs_brain":
+        return mind._dispatch(intent, chat_key, message)
+    if not decision.brain_available:
+        if NO_MODEL_BEHAVIOUR == "hold":
+            return ""
+        reply = mind._dispatch(intent, chat_key, message)
+        if reply is None:
+            return None
+        return f"{reply}\n\n{no_model_note(kind)}"
+    brain = getattr(rt, "brain", None) if rt is not None else None
+    if brain is None or not hasattr(brain, "generate_with_tools"):
+        return mind._dispatch(intent, chat_key, message)
+    intent_line = (
+        f"CoreMind routed this turn as intent kind={intent.kind!r} "
+        f"action={getattr(intent, 'action', '')!r} "
+        f"target={getattr(intent, 'target', '')!r} "
+        f"route={getattr(intent, 'route', '')!r} "
+        f"confidence={getattr(intent, 'confidence', '')} — "
+        f"{getattr(intent, 'why', '') or ''}")
+    try:
+        result = brain.generate_with_tools(
+            message, context_lines=[intent_line], is_owner=True)
+    except Exception:  # noqa: BLE001 - a failed loop falls through
+        return None
+    answer = (getattr(result, "answer", "") or "").strip()
+    return answer or None
+
+
 def run_loop(
     mind: Any,
     text: str,
@@ -436,7 +502,9 @@ def run_loop(
         resolved = mind._pending_resolves(pending, text)
         if resolved is not None:
             mind._clear_pending(chat_key)
-            reply = mind._dispatch(resolved, chat_key, message) or None
+            reply = _gated_dispatch(mind, resolved, message=message,
+                                    chat_key=chat_key,
+                                    runtime=runtime) or None
             ok, reply = verify_dispatch(resolved.kind, reply)
             return reply, ctx
         # not an answer — clear the stale question and fall through
@@ -492,7 +560,8 @@ def run_loop(
         question = mind._question_for(intent)
         mind._set_pending(chat_key, intent, question)
         return question, ctx
-    reply = mind._dispatch(intent, chat_key, message) or None
+    reply = _gated_dispatch(mind, intent, message=message,
+                            chat_key=chat_key, runtime=runtime) or None
 
     # 5 — verify: fake success becomes honest failure, never green
     _ok, reply = verify_dispatch(intent.kind, reply)

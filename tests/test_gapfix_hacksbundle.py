@@ -708,6 +708,6 @@ def test_tool_registry_count_is_804():
 
     registry = ToolRegistry(SimpleNamespace())
     registry.register_builtins()
-    assert len(registry._tools) == 812
+    assert len(registry._tools) == 813  # 813: braindispatch F3 added run_command
     assert "group_cleanup" in registry._tools
     assert registry.failed_modules() == []
