@@ -330,6 +330,13 @@ MODULE_PINS: dict[str, int] = {
     # churn; the pin states the true dependency level.
     "nomorals.agents.power": 2,         # power-mode lookup (tools/sandbox_code reads it)
     "nomorals.agents.osint_graph": 2,   # identity graph (tools/decoder reads it)
+    # Keyless OSINT fetch leaves: stdlib + core only, no account,
+    # no session — the public t.me page rung and the wa.me /
+    # fragment / t.me/s pivot organ.  tools/osint_people reads
+    # them for its live phone pivots and agents/partner reads
+    # them for /lookup, so their true layer is L2, not L5.
+    "nomorals.agents.osint_tme": 2,     # public t.me page (tools/osint_people reads it)
+    "nomorals.agents.osint_pivots": 2,  # wa.me/fragment/preview pivots (tools + agents read it)
     # Short-form publishers are connector subclasses/adapters (MetaPublisher
     # subclasses InstagramConnector, YouTubePublisher subclasses
     # YouTubeConnector) — genuinely L5 application services on connectors,

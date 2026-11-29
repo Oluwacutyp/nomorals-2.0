@@ -357,6 +357,12 @@ class RebuildRuntimeTests(unittest.TestCase):
         self.rt._group_adapter = lambda platform: None
         self.rt._lookup_bot_session = lambda: None
         self.rt._lookup_tme = lambda username: None
+        # the keyless pivots are live-web rungs, stubbed like
+        # _lookup_tme above: the rebuild tests assert the
+        # spine, never the network.
+        self.rt._lookup_wa_me = lambda number: {}
+        self.rt._lookup_fragment = lambda username: {}
+        self.rt._lookup_tme_preview = lambda slug: {}
 
     def tearDown(self):
         self._tmp.cleanup()

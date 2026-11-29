@@ -236,6 +236,13 @@ class _LookupRuntimeTests(unittest.TestCase):
         surface.store.save()
         self.surface = surface
         self.rt._group_surface_obj = surface
+        # the live-web rungs are stubbed: these tests assert
+        # the dossier, never the network (the pivots answer {}
+        # here, the same miss the real fetchers return offline).
+        self.rt._lookup_tme = lambda username: {}
+        self.rt._lookup_wa_me = lambda number: {}
+        self.rt._lookup_fragment = lambda username: {}
+        self.rt._lookup_tme_preview = lambda slug: {}
 
     def tearDown(self):
         self._tmp.cleanup()
@@ -433,6 +440,13 @@ class _TelegramDbPhoneTests(unittest.TestCase):
         self.rt._lookup_user_full = lambda uid: {
             "username": "ada_ng", "name": "Ada N."}
         self.rt._group_adapter = lambda platform: None
+        # the live-web rungs are stubbed (see _LookupRuntimeTests
+        # above): the database tests assert the phone route,
+        # never the network.
+        self.rt._lookup_tme = lambda username: {}
+        self.rt._lookup_wa_me = lambda number: {}
+        self.rt._lookup_fragment = lambda username: {}
+        self.rt._lookup_tme_preview = lambda slug: {}
 
     def tearDown(self):
         self._tmp.cleanup()

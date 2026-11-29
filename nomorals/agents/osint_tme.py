@@ -33,6 +33,8 @@ _OG_IMAGE = re.compile(
     re.IGNORECASE)
 _SUBSCRIBERS = re.compile(r"([\d\s,\.]+)\s+subscribers",
                           re.IGNORECASE)
+_TEL = re.compile(r'href="tel:(\+?[0-9]+)"', re.IGNORECASE)
+_EXTRA = re.compile(r'tgme_page_extra">([^<]+)<', re.IGNORECASE)
 
 
 def _meta(pattern: re.Pattern[str], page: str) -> str:
@@ -45,16 +47,29 @@ def _meta(pattern: re.Pattern[str], page: str) -> str:
 def fetch_tme(username: str, *,
               opener: Callable[..., Any] | None = None,
               timeout: float = 10.0) -> dict[str, Any] | None:
-    """Read t.me/<username> for a public handle.
+    """Read t.me/<username> — or t.me/+<number> — for a public
+    handle.  A +number slug resolves the profile the number
+    is public on, the same page shape as a username.
 
     Returns {"name", "verified", "bio", "photo_url",
-    "subscribers"} or None when the page does not answer, is
-    not a public profile, or cannot be parsed. Never raises.
+    "subscribers", "phone", "members", "kind"} or None when
+    the page does not answer, is not a public profile, or
+    cannot be parsed.  "phone" is the tel: link the page
+    carries ("" when the number is not public); "members" is
+    the tgme_page_extra line ("" for a personal account);
+    "kind" is "channel/group" when members are shown, else
+    "user".  Never raises.
     ``opener`` injects the fetch (tests); otherwise a plain
     urllib request with a browser user agent.
     """
     handle = str(username or "").strip().lstrip("@")
-    if not handle or not handle.replace("_", "").isalnum():
+    if not handle:
+        return None
+    if handle.startswith("+"):
+        # t.me/+number: digits only, 7-15 long.
+        if not handle[1:].isdigit() or not 7 <= len(handle) - 1 <= 15:
+            return None
+    elif not handle.replace("_", "").isalnum():
         return None
     url = f"https://t.me/{handle}"
     try:
@@ -79,10 +94,21 @@ def fetch_tme(username: str, *,
     if match:
         subscribers = match.group(1).strip()
         bio = description[:match.start()].strip()
+    phone = ""
+    tel = _TEL.search(page)
+    if tel:
+        phone = tel.group(1)
+    members = ""
+    extra = _EXTRA.search(page)
+    if extra:
+        members = _html.unescape(extra.group(1)).strip()
     return {
         "name": name,
         "verified": "verified-icon" in page,
         "bio": bio,
         "photo_url": _meta(_OG_IMAGE, page),
         "subscribers": subscribers,
+        "phone": phone,
+        "members": members,
+        "kind": "channel/group" if members else "user",
     }

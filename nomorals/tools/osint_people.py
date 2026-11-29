@@ -491,7 +491,7 @@ def osint_people(context: Any, seeds: str) -> dict[str, Any]:
         except ToolError as exc:
             sections.setdefault("ips", {})[ip] = f"error: {exc}"
 
-    # phones (offline intelligence)
+    # phones (offline intelligence + live pivots)
     for phone in phones[:6]:
         node = add_node("phone", phone)
         try:
@@ -503,6 +503,59 @@ def osint_people(context: Any, seeds: str) -> dict[str, Any]:
             }
         except ToolError as exc:
             sections.setdefault("phones", {})[phone] = f"error: {exc}"
+        # live pivots (wa.me + t.me/+number): the offline table
+        # knows the country; only the live read knows whether
+        # the number is registered anywhere or resolves to a
+        # Telegram profile.  A dead rung leaves the section
+        # without live fields, never an error.
+        try:
+            from ..agents.osint_pivots import (
+                fetch_wa,
+                normalize_number,
+                pivot_edges,
+                score_pivots,
+            )
+            from ..agents.osint_tme import fetch_tme
+
+            section = sections.setdefault("phones", {}).get(phone)
+            e164 = ""
+            if isinstance(section, dict):
+                e164 = str(section.get("e164") or "")
+            if not e164:
+                e164 = normalize_number(phone)
+            wa = fetch_wa(e164)
+            tg = fetch_tme(e164)
+            if wa is None and tg is None:
+                continue
+            sub_nodes, sub_edges = pivot_edges(
+                query=phone, number=e164, wa=wa or {},
+                tg=tg or {})
+            for sub in sub_nodes:
+                add_node(sub["kind"], sub["value"])
+            edges.extend(sub_edges)
+            if isinstance(section, dict):
+                if wa is not None:
+                    section["wa_registered"] = wa.get("registered")
+                    section["wa_name"] = wa.get("name") or ""
+                if tg is not None:
+                    section["tg_exists"] = True
+                    section["tg_name"] = tg.get("name") or ""
+                section["rating"] = score_pivots({
+                    "tg_exists": bool(tg),
+                    "phone": True,
+                    "verified": bool((tg or {}).get("verified")),
+                    "photo": bool((tg or {}).get("photo_url")),
+                    "bio": bool((tg or {}).get("bio")),
+                    "wa_registered": bool(
+                        (wa or {}).get("registered")),
+                    "wa_business": bool(
+                        (wa or {}).get("business")),
+                    "fragment_for_sale": False,
+                    "common_chats": 0,
+                    "preview_posts": False,
+                })["score"]
+        except Exception:  # noqa: BLE001 - no live fields, no error
+            pass
 
     return {
         "nodes": nodes,

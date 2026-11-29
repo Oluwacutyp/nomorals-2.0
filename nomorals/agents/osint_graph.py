@@ -401,6 +401,43 @@ class IdentityGraph:
             "sources": {source: ts}, "ts": ts, "note": note[:160],
         })
 
+    def record_links(self, nodes: list[dict[str, Any]],
+                     edges: list[dict[str, Any]],
+                     *, source: str = "lookup") -> None:
+        """Record an explicit node/edge fragment — the
+        osint_people shape (nodes {"id"/"kind"/"value"}, edges
+        {"from"/"to"/"relation"}) — into the persistent graph.
+        Nodes are upserted, edges associated with the source
+        as provenance, so a later ``node()`` read shows what
+        the lookup's pivots found.  Best-effort: a bad
+        fragment records nothing and never raises."""
+        import time as _time
+
+        try:
+            ts = _time.time()
+            for node in nodes or []:
+                if not isinstance(node, dict):
+                    continue
+                kind = str(node.get("kind") or "")
+                value = str(node.get("value") or "")
+                if kind and value:
+                    self._upsert_node(kind, value, source, ts)
+            for edge in edges or []:
+                if not isinstance(edge, dict):
+                    continue
+                a = str(edge.get("from") or "")
+                b = str(edge.get("to") or "")
+                if a and b and a != b:
+                    self._associate(
+                        a, b, source, 0.8,
+                        str(edge.get("relation") or ""), ts)
+            self._event(ts, f"links:{source}",
+                        f"{len(nodes or [])} nodes, "
+                        f"{len(edges or [])} edges")
+            self.save()
+        except Exception:  # noqa: BLE001 - graph is best-effort
+            pass
+
     def merge(self, a: str, b: str, source: str = "manual",
               ts: float | None = None) -> dict[str, Any]:
         """Deterministic alias merge: b becomes an alias of a (the more

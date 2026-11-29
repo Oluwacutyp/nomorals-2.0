@@ -3667,7 +3667,12 @@ class RuntimeGroupMixin:
         public t.me page); the userbot is a bonus source only,
         never a dependency — a lookup answers everything it
         can with the userbot down, and the dossier's Sources
-        row names every rung that was tried.
+        row names every rung that was tried.  The keyless
+        pivots (wa.me, fragment.com, t.me/s preview) run last,
+        after the spine: they answer what no account-bound
+        rung can — whether a number is a WhatsApp account at
+        all, whether a handle is for sale, what a channel
+        posted lately.
 
         Every field is a verified fact with its source, an
         honestly-labelled estimate, or "not visible" — the
@@ -3730,7 +3735,12 @@ class RuntimeGroupMixin:
                         message, surface)
                 if kind == "tme":
                     return self._lookup_tme_dossier(
-                        resolved.get("tme") or {}, wanted, tried)
+                        resolved.get("tme") or {}, wanted, tried,
+                        pivots=resolved.get("pivots") or {})
+                if kind == "pivot":
+                    return self._lookup_pivot_dossier(
+                        resolved.get("pivots") or {}, wanted,
+                        tried)
                 if kind == "id":
                     target_id = str(resolved.get("target_id") or "")
                     live = resolved.get("live") or {}
@@ -3962,6 +3972,25 @@ class RuntimeGroupMixin:
         if not full:
             return _member_card(surface, primary_key or group_key
                                 or "", member)
+        # The keyless pivots, for the full dossier only: wa.me on
+        # the number when one is on file, fragment on the
+        # @username when one is known, and the composite
+        # confidence from what the dossier actually observed.
+        # A personal account gets no t.me/s preview — the
+        # tried line says so.  The shared-chats read is hoisted
+        # here so the score can count it and the board below
+        # reuses the one call.
+        pivots: dict = {}
+        common_chats: list = []
+        if not is_whatsapp:
+            pivots = self._lookup_full_pivots(phone, username)
+            tried.extend(pivots.pop("tried", []))
+            common_chats = self._lookup_common_chats(target_id)
+            self._lookup_record_pivots(
+                wanted or username or target_id, number=phone,
+                username=username, wa=pivots.get("wa"),
+                fragment=pivots.get("fragment"),
+                common_chats=common_chats)
         if is_whatsapp:
             phone = (str(live.get("phone") or "")
                      or "".join(c for c in str(target_id)
@@ -4204,6 +4233,35 @@ class RuntimeGroupMixin:
                     ("Messages", total_messages),
                     ("Last seen", _fmt_ts(member.get("last_seen"))),
                     ("Account age", render_account_age(target_id)),
+                    ("WhatsApp registration",
+                     self._lookup_wa_text(pivots.get("wa") or {},
+                                          number=phone)
+                     if phone else "no number on file — nothing "
+                     "to check on wa.me"),
+                    ("Fragment",
+                     self._lookup_fragment_text(
+                         pivots.get("fragment") or {})
+                     if username else "no username — nothing to "
+                     "check on fragment.com"),
+                    ("Pivot confidence",
+                     self._lookup_pivot_score_text({
+                         "tg_exists": True,
+                         "phone": bool(phone),
+                         "verified": bool(live.get("verified")),
+                         "photo": bool(live.get("has_photo")),
+                         "bio": bool(live.get("about")),
+                         "wa_registered": bool(
+                             (pivots.get("wa") or {}).get(
+                                 "registered")),
+                         "wa_business": bool(
+                             (pivots.get("wa") or {}).get(
+                                 "business")),
+                         "fragment_for_sale": bool(
+                             (pivots.get("fragment") or {}).get(
+                                 "for_sale")),
+                         "common_chats": len(common_chats),
+                         "preview_posts": False,
+                     })),
                     ("Sources", " · ".join(tried) if tried
                      else "ledger")]
             if extra_names:
@@ -4222,8 +4280,10 @@ class RuntimeGroupMixin:
                        title="Groups")
         if not is_whatsapp:
             # The userbot's shared chats are a Telegram read;
-            # a WhatsApp dossier never names them.
-            common = self._lookup_common_chats(target_id)
+            # a WhatsApp dossier never names them.  The read
+            # already ran above (the score counts it); the
+            # board reuses the one call.
+            common = common_chats
             if common:
                 card.board("\n".join(
                     f"{chat.get('title') or chat.get('id')}"
@@ -4833,7 +4893,10 @@ class RuntimeGroupMixin:
         page = self._lookup_tme(bare)
         if page:
             tried.append("t.me: hit")
-            return {"kind": "tme", "tme": page, "tried": tried}
+            pivots = self._lookup_tme_pivots(bare, page)
+            tried.extend(pivots.pop("tried", []))
+            return {"kind": "tme", "tme": page, "pivots": pivots,
+                    "tried": tried}
         tried.append("t.me: no match")
         if had_at:
             # An @-handle whose live rungs all missed: one
@@ -4907,6 +4970,21 @@ class RuntimeGroupMixin:
                              "name": chat.get("name") or ""},
                     "tried": tried}
         tried.append("getChat: no match")
+        # The keyless pivots, last: wa.me says whether the
+        # number is a WhatsApp account at all, and t.me/+number
+        # shows the Telegram profile when the number is public
+        # there.  Neither yields a Telegram ID, so a hit renders
+        # the pivot dossier, not the full one.
+        wa = self._lookup_wa_me("+" + digits)
+        tried.append(self._lookup_wa_tried(wa))
+        tme = self._lookup_tme("+" + digits)
+        tried.append("t.me/+number: hit" if tme
+                     else "t.me/+number: no match")
+        if wa or tme:
+            return {"kind": "pivot",
+                    "pivots": {"wa": wa, "tme": tme,
+                               "number": "+" + digits},
+                    "tried": tried}
         return {"kind": "miss", "tried": tried}
 
     def _lookup_spine_member(self, token):
@@ -4968,6 +5046,213 @@ class RuntimeGroupMixin:
             return fetch_tme(username) or {}
         except Exception:  # noqa: BLE001 - a dead page is {}
             return {}
+
+    def _lookup_wa_me(self, number):
+        """The wa.me pivot rung: registered? + display name +
+        business flag + photo URL for one +number, off the
+        public wa.me pages.  {} when the pages do not answer.
+        Never raises."""
+        try:
+            from ...agents.osint_pivots import fetch_wa
+
+            return fetch_wa(number) or {}
+        except Exception:  # noqa: BLE001 - a dead page is {}
+            return {}
+
+    def _lookup_fragment(self, username):
+        """The fragment.com rung: listed / for sale (+ price
+        in TON) / sold for one @username.  {} when the page
+        does not answer.  Never raises."""
+        try:
+            from ...agents.osint_pivots import fetch_fragment
+
+            return fetch_fragment(username) or {}
+        except Exception:  # noqa: BLE001 - a dead page is {}
+            return {}
+
+    def _lookup_tme_preview(self, slug):
+        """The t.me/s preview rung: recent posts + counters
+        for a channel/group @handle.  {} when the page does
+        not answer or carries no preview.  Never raises — and
+        never called for a personal account (the caller says
+        so instead)."""
+        try:
+            from ...agents.osint_pivots import fetch_tme_preview
+
+            return fetch_tme_preview(slug) or {}
+        except Exception:  # noqa: BLE001 - a dead page is {}
+            return {}
+
+    @staticmethod
+    def _lookup_wa_tried(wa) -> str:
+        if (wa or {}).get("registered") is True:
+            return "wa.me: registered"
+        if (wa or {}).get("registered") is False:
+            return "wa.me: not registered"
+        return "wa.me: no answer"
+
+    @staticmethod
+    def _lookup_fragment_tried(fragment) -> str:
+        if not fragment:
+            return "fragment: no answer"
+        if fragment.get("for_sale"):
+            price = str(fragment.get("price_ton") or "")
+            status = str(fragment.get("status") or "for sale").lower()
+            label = ("on auction" if "auction" in status
+                     else "for sale")
+            return (f"fragment: {label}"
+                    + (f" ({price} TON)" if price else ""))
+        if fragment.get("sold"):
+            return "fragment: sold"
+        if fragment.get("listed"):
+            return "fragment: listed"
+        return "fragment: not listed"
+
+    @staticmethod
+    def _lookup_wa_text(wa, number="") -> str:
+        wa = wa or {}
+        if wa.get("registered") is True:
+            text = "registered"
+            if wa.get("name"):
+                text += f" — {wa['name']}"
+            if wa.get("business"):
+                text += " · business account"
+            if wa.get("photo_url"):
+                text += f" · photo: {wa['photo_url']}"
+            return text + " (wa.me)"
+        if wa.get("registered") is False:
+            return "not registered on WhatsApp (wa.me)"
+        return "no answer from wa.me"
+
+    @staticmethod
+    def _lookup_fragment_text(fragment) -> str:
+        fragment = fragment or {}
+        if not fragment:
+            return "no answer from fragment.com"
+        if fragment.get("for_sale"):
+            price = str(fragment.get("price_ton") or "")
+            status = str(fragment.get("status") or "for sale").lower()
+            if "auction" in status:
+                return ("on auction"
+                        + (f" — minimum bid {price} TON"
+                           if price else "")
+                        + " (fragment.com)")
+            return ("for sale"
+                    + (f" — {price} TON" if price else "")
+                    + " (fragment.com)")
+        if fragment.get("sold"):
+            return "sold (fragment.com)"
+        if fragment.get("listed"):
+            return "listed, not for sale (fragment.com)"
+        return "not listed on fragment.com"
+
+    @staticmethod
+    def _lookup_preview_text(preview, kind="") -> str:
+        if kind and kind != "channel/group":
+            return ("not shown — t.me/s previews only channels "
+                    "and groups, never personal accounts")
+        preview = preview or {}
+        posts = preview.get("posts") or []
+        if not posts:
+            return "no recent posts visible (t.me/s)"
+        first = posts[0]
+        text = str(first.get("text") or "")[:120]
+        views = first.get("views")
+        when = str(first.get("at") or "")
+        detail = f" — \"{text}\"" if text else ""
+        if views is not None:
+            detail += f" ({views} views"
+            detail += f", {when}" if when else ""
+            detail += ")"
+        elif when:
+            detail += f" ({when})"
+        return (f"{len(posts)} recent post(s) (t.me/s)"
+                f"{detail}")
+
+    @staticmethod
+    def _lookup_pivot_score_text(signals) -> str:
+        from ...agents.osint_pivots import score_pivots
+
+        scored = score_pivots(signals or {})
+        text = f"{scored['score']}/100 ({scored['band']})"
+        missing = scored.get("missing") or []
+        if missing:
+            text += " — missing: " + ", ".join(missing)
+        else:
+            text += " — all signals observed"
+        return text
+
+    def _lookup_tme_pivots(self, username, tme):
+        """The pivots that hang off a public t.me hit: fragment
+        for the @username, the t.me/s preview when the page is
+        a channel/group (a personal account gets no preview
+        and the tried line says so), and wa.me when the page
+        carries a public phone.  Returns {"fragment",
+        "preview", "wa", "tried"} — every rung names itself
+        hit-or-miss.  Never raises."""
+        pivots: dict = {"fragment": {}, "preview": {},
+                        "wa": {}}
+        tried: list[str] = []
+        fragment = self._lookup_fragment(username)
+        pivots["fragment"] = fragment
+        tried.append(self._lookup_fragment_tried(fragment))
+        if (tme or {}).get("kind") == "channel/group":
+            preview = self._lookup_tme_preview(username)
+            pivots["preview"] = preview
+            tried.append("t.me/s preview: hit"
+                         if preview.get("posts")
+                         else "t.me/s preview: no match")
+        else:
+            tried.append("t.me/s preview: not applicable — "
+                         "personal account")
+        phone = str((tme or {}).get("phone") or "")
+        if phone:
+            wa = self._lookup_wa_me(phone)
+            pivots["wa"] = wa
+            tried.append(self._lookup_wa_tried(wa))
+        pivots["tried"] = tried
+        return pivots
+
+    def _lookup_full_pivots(self, phone, username):
+        """The pivots for a full dossier: wa.me on the number
+        when one is on file, fragment on the @username when
+        one is known.  A personal account gets no t.me/s
+        preview.  Returns {"wa", "fragment", "tried"}."""
+        pivots: dict = {"wa": {}, "fragment": {}}
+        tried: list[str] = []
+        if phone:
+            wa = self._lookup_wa_me(phone)
+            pivots["wa"] = wa
+            tried.append(self._lookup_wa_tried(wa))
+        if username:
+            fragment = self._lookup_fragment(username)
+            pivots["fragment"] = fragment
+            tried.append(self._lookup_fragment_tried(fragment))
+        tried.append("t.me/s preview: not applicable — "
+                     "personal account")
+        pivots["tried"] = tried
+        return pivots
+
+    def _lookup_record_pivots(self, query, *, number="",
+                              username="", wa=None, tg=None,
+                              fragment=None, common_chats=None):
+        """Record one lookup's pivots in the persistent OSINT
+        identity graph (nodes/edges in osint_people's shape).
+        Best-effort: the graph never breaks a dossier."""
+        try:
+            from ...agents.osint_graph import IdentityGraph
+            from ...agents.osint_pivots import pivot_edges
+
+            nodes, edges = pivot_edges(
+                query=query, number=number, username=username,
+                wa=wa or {}, tg=tg or {},
+                fragment=fragment or {},
+                common_chats=common_chats or [])
+            if nodes and edges:
+                IdentityGraph(self.context).record_links(
+                    nodes, edges, source="lookup")
+        except Exception:  # noqa: BLE001 - graph is best-effort
+            pass
 
     def _lookup_name_candidates(self, surface, token, message,
                                 group_key):
@@ -5154,15 +5439,19 @@ class RuntimeGroupMixin:
             buttons.append([(str(i), f"lookup {cand['id']}")])
         return actionable("\n".join(lines), buttons)
 
-    def _lookup_tme_dossier(self, tme, wanted, tried):
+    def _lookup_tme_dossier(self, tme, wanted, tried, pivots=None):
         """The dossier when only the public t.me page answered:
         a name, a verified badge, a bio and a photo link — but
         no Telegram ID, so the account-age estimate, the groups
         and the economy record cannot be read for this account.
         The card says exactly that instead of ending at "not
-        visible"."""
+        visible".  The keyless pivots hang off it when they
+        ran: fragment, the t.me/s preview (channels/groups
+        only), wa.me on a public phone, and the composite
+        confidence."""
         from ...social.chat.typography import Card, render_card
 
+        pivots = pivots or {}
         card = Card(f"Telegram — {tme.get('name') or wanted}")
         rows = [
             ("Display name", str(tme.get("name") or "")),
@@ -5170,13 +5459,114 @@ class RuntimeGroupMixin:
             ("Bio", str(tme.get("bio") or "no bio")),
             ("Photo", str(tme.get("photo_url") or "no photo link")),
             ("Subscribers", str(tme.get("subscribers") or "—")),
+        ]
+        if pivots:
+            rows.append(
+                ("Fragment",
+                 self._lookup_fragment_text(
+                     pivots.get("fragment") or {})))
+            rows.append(
+                ("Recent posts",
+                 self._lookup_preview_text(
+                     pivots.get("preview") or {},
+                     kind=str(tme.get("kind") or ""))))
+            if str(tme.get("phone") or ""):
+                rows.append(
+                    ("WhatsApp",
+                     self._lookup_wa_text(
+                         pivots.get("wa") or {},
+                         number=str(tme.get("phone") or ""))))
+            rows.append(
+                ("Pivot confidence",
+                 self._lookup_pivot_score_text({
+                     "tg_exists": True,
+                     "phone": bool(tme.get("phone")),
+                     "verified": bool(tme.get("verified")),
+                     "photo": bool(tme.get("photo_url")),
+                     "bio": bool(tme.get("bio")),
+                     "wa_registered": bool(
+                         (pivots.get("wa") or {}).get("registered")),
+                     "wa_business": bool(
+                         (pivots.get("wa") or {}).get("business")),
+                     "fragment_for_sale": bool(
+                         (pivots.get("fragment") or {}).get(
+                             "for_sale")),
+                     "common_chats": 0,
+                     "preview_posts": bool(
+                         (pivots.get("preview") or {}).get(
+                             "posts")),
+                 })))
+        rows.append(
             ("Telegram ID", "not published — t.me carries no ID, "
              "so the account-age estimate, groups and economy "
              "record cannot be read for this account; the bot "
-             "session or userbot would need to have met it first"),
-            ("Sources", " · ".join(tried) if tried else "t.me"),
+             "session or userbot would need to have met it first"))
+        rows.append(
+            ("Sources", " · ".join(tried) if tried else "t.me"))
+        card.stats(rows)
+        if pivots:
+            # A +number query has no handle — the number is
+            # the identity, never a "handle" node.
+            token = str(wanted or "").lstrip("@")
+            self._lookup_record_pivots(
+                wanted,
+                username=None if token.startswith("+") else token
+                or None, wa=pivots.get("wa"), tg=tme,
+                fragment=pivots.get("fragment"))
+        return render_card(card)
+
+    def _lookup_pivot_dossier(self, pivots, wanted, tried):
+        """The dossier when no Telegram route could see the
+        number, but a keyless pivot could: wa.me says whether
+        it is a WhatsApp account, t.me/+number shows the
+        Telegram profile when the number is public there.  No
+        Telegram ID exists to dossier, so the account-age
+        estimate, the groups and the economy record cannot be
+        read — the card says exactly that instead of ending
+        at "not visible"."""
+        from ...social.chat.typography import Card, render_card
+
+        wa = pivots.get("wa") or {}
+        tme = pivots.get("tme") or {}
+        number = str(pivots.get("number") or wanted)
+        if tme:
+            tg_text = str(tme.get("name") or "")
+            if tme.get("verified"):
+                tg_text += " (verified)"
+            if tme.get("bio"):
+                tg_text += f" — {tme['bio']}"
+            if tme.get("photo_url"):
+                tg_text += f" · photo: {tme['photo_url']}"
+        else:
+            tg_text = ("not visible on Telegram for this number "
+                       "(the number is not public there)")
+        card = Card(f"Pivot — {number}")
+        rows = [
+            ("Number", number),
+            ("WhatsApp", self._lookup_wa_text(wa, number=number)),
+            ("Telegram", tg_text),
+            ("Telegram ID", "not published — no Telegram route "
+             "could see this number, so the account-age "
+             "estimate, groups and economy record cannot be "
+             "read for it"),
+            ("Pivot confidence",
+             self._lookup_pivot_score_text({
+                 "tg_exists": bool(tme),
+                 "phone": True,
+                 "verified": bool(tme.get("verified")),
+                 "photo": bool(tme.get("photo_url")),
+                 "bio": bool(tme.get("bio")),
+                 "wa_registered": bool(wa.get("registered")),
+                 "wa_business": bool(wa.get("business")),
+                 "fragment_for_sale": False,
+                 "common_chats": 0,
+                 "preview_posts": False,
+             })),
+            ("Sources", " · ".join(tried) if tried else "wa.me"),
         ]
         card.stats(rows)
+        self._lookup_record_pivots(
+            number, number=number, wa=wa, tg=tme)
         return render_card(card)
 
     def _lookup_verify_db_phone(self, db_phone, target_id):
