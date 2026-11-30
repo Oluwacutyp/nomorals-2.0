@@ -2803,6 +2803,17 @@ class WhatsAppAdapter(ChatAdapter):
         wire_buttons = (
             [[[str(label), str(data)] for label, data in row]
              for row in buttons if row] if buttons else None)
+        # Music-engine v2 — a dressed audio (it carries a card thumb)
+        # goes out as a DOCUMENT, not an audio message: both bridges
+        # drop the caption on an audio message (the AudioMessage proto
+        # has no caption field), while a document carries the caption
+        # and can head the interactive message. The file is the same
+        # audio, playable inline. `dressed` is the one-message-card
+        # signal; every other audio send is untouched. Computed here,
+        # before the offline enqueue, so a queued-then-flushed card
+        # replays as a document too.
+        dressed = bool(str(getattr(media, "thumb", "") or "").strip())
+        send_kind = "document" if (kind == "audio" and dressed) else kind
         # Keyboard placement (the form policy decides, see the
         # docstring): ON the media only when the media can head an
         # interactive message and the policy keeps the native form;
@@ -2811,8 +2822,8 @@ class WhatsAppAdapter(ChatAdapter):
         # the caption is the follow-up's body there. View-once and
         # video-note sends never take the interactive head (the
         # wrap would replace the very form the caller asked for).
-        headable = (kind in ("image", "photo", "video", "document",
-                             "file")
+        headable = (send_kind in ("image", "photo", "video", "document",
+                                  "file")
                     and not view_once and not video_note)
         on_media = bool(wire_buttons) and headable and not \
             self._buttons_list_form(buttons)
@@ -2824,7 +2835,7 @@ class WhatsAppAdapter(ChatAdapter):
                 "chat_kind": chat.kind,
                 "thread_id": chat.thread_id,
                 "path": path,
-                "media_kind": kind,
+                "media_kind": send_kind,
                 "name": media.name or "",
                 "caption": caption,
                 "buttons": wire_buttons,
@@ -2853,13 +2864,17 @@ class WhatsAppAdapter(ChatAdapter):
             # In the ride-along form the media goes out bare: the
             # caption is the follow-up text's body (the send-once
             # guard key above still keys on the original caption).
-            "caption": "" if ride_along else caption,
+            # A dressed card is the exception: its caption rides the
+            # document itself — the card is complete in message 1 —
+            # and the follow-up below is just the keyboard under the
+            # bare pointer, never the caption twice.
+            "caption": caption if (dressed or not ride_along) else "",
             # The kind rides along (the offline enqueue payload has
             # always carried it): a sticker WebP or an animation
             # should reach the bridge AS what it is (§21). Whether
             # the bridge renders kinds beyond voice is the bridge's
             # side of the contract — reported, not assumed.
-            "media_kind": kind,
+            "media_kind": send_kind,
         }
         if audio_path:
             cmd["audio_path"] = audio_path
@@ -2898,8 +2913,11 @@ class WhatsAppAdapter(ChatAdapter):
                 # The media is confirmed out; only now does the
                 # keyboard follow (an unconfirmed dispatch must
                 # not sprout a follow-up the guard cannot hold).
+                # A dressed card already carries its caption on the
+                # document — the follow-up is the keyboard under the
+                # bare pointer, never the caption twice.
                 self._send_media_buttons_followup(
-                    chat, caption, buttons)
+                    chat, "" if dressed else caption, buttons)
             return SendResult(ok=True, platform=self.name,
                               message_id=str(response.get("message_id") or ""),
                               seconds=time.perf_counter() - started)

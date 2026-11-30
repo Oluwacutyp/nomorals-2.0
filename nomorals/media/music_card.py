@@ -1,18 +1,19 @@
 """The peacethefirst music engine card.
 
-A /play download lands WITH the audio — and with a rendered
-cover card first: the song's title in the flashy cover face
-(Anton), the artist in Montserrat, and the "peacethefirst music
-engine" brand line, over a gradient backdrop (or the track's own
-cover art when one is handed in).  Every face comes through the
-typography policy door — never a hardcoded font file, never the
-old DejaVu default — and the record says which families actually
-drew, so a miss is visible instead of silent.
+A /play download lands WITH the audio in one message — the rendered
+cover card travels as the audio's thumbnail/cover inside that same
+message (title in the flashy cover face, artist in Montserrat, the
+"peacethefirst music engine" brand line, over a gradient backdrop or
+the track's own cover art when one is handed in). Every face comes
+through the typography policy door — never a hardcoded font file,
+never the old DejaVu default — and the record says which families
+actually drew, so a miss is visible instead of silent.
 
-``render_music_card`` never raises: a stocked-font miss falls
-back to Pillow's bitmap default and is named in the record's
-note, because a card in the wrong font still beats a download
-that never arrives.
+``render_music_card`` never raises: a stocked-font miss falls back
+to Pillow's bitmap default and is named in the record's note,
+because a card in the wrong font still beats a download that never
+arrives. ``render_music_thumb`` carries the same contract for the
+small JPEG cover that rides the audio message.
 """
 
 from __future__ import annotations
@@ -23,6 +24,9 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 BRAND_LINE = "peacethefirst music engine"
 CARD_SIZE = (1000, 1000)
+# The cover that rides the audio message: the Bot API's sendAudio
+# thumbnail cap (and Telethon's thumb) is 320x320 JPEG, ≤ 200 KB.
+THUMB_SIZE = (320, 320)
 
 _TOP = (43, 17, 85)          # deep purple
 _BOTTOM = (13, 6, 24)        # near-black
@@ -31,7 +35,8 @@ _TITLE_FG = (255, 255, 255)
 _ARTIST_FG = (255, 209, 102)  # warm gold
 _BRAND_FG = (184, 166, 217)   # muted lavender
 
-__all__ = ["BRAND_LINE", "CARD_SIZE", "render_music_card"]
+__all__ = ["BRAND_LINE", "CARD_SIZE", "THUMB_SIZE",
+           "render_music_card", "render_music_thumb"]
 
 
 def _gradient(size: tuple[int, int]) -> Image.Image:
@@ -193,3 +198,39 @@ def render_music_card(title: str, artist: str, *,
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     return buf.getvalue(), record
+
+
+def render_music_thumb(title: str, artist: str, *,
+                       cover_path: str | None = None
+                       ) -> tuple[bytes, dict]:
+    """Render the card and downscale it to the small JPEG cover that
+    rides WITH the audio in the same message — the card art, not a
+    second renderer: the bytes come from :func:`render_music_card`
+    itself, shrunk to :data:`THUMB_SIZE`. The record is the card's
+    own, plus the thumb facts. Never raises: on any failure returns
+    empty bytes with the reason named in the record, and the caller
+    sends the audio without a cover rather than losing the song.
+    """
+    try:
+        png, record = render_music_card(title, artist,
+                                        cover_path=cover_path)
+    except Exception as exc:  # noqa: BLE001 - thumb never blocks audio
+        return b"", {"title": title or "", "artist": artist or "",
+                     "brand": BRAND_LINE, "thumb": False,
+                     "note": f"card render failed ({exc}) — no thumb"}
+    record = dict(record)
+    try:
+        with Image.open(io.BytesIO(png)) as img:
+            thumb = ImageOps.fit(img.convert("RGB"), THUMB_SIZE)
+            buf = io.BytesIO()
+            thumb.save(buf, format="JPEG", quality=85)
+        record["thumb"] = True
+        record["thumb_size"] = list(THUMB_SIZE)
+        record["thumb_format"] = "JPEG"
+        return buf.getvalue(), record
+    except Exception as exc:  # noqa: BLE001 - thumb never blocks audio
+        record["thumb"] = False
+        note = f"thumb downscale failed ({exc}) — no thumb"
+        record["note"] = (f"{record.get('note')}; {note}"
+                          if record.get("note") else note)
+        return b"", record

@@ -3249,43 +3249,35 @@ class RuntimeMediaMixin:
         text, _sent = self._play_send_in_chat_result(engine, item, chat)
         return text
 
-    def _play_send_music_card(self, chat: Any, title: str,
-                              artist: str) -> bool:
-        """Send the peacethefirst music engine card ahead of the
-        audio: the rendered cover (title in the flashy cover face,
-        artist in Montserrat, the brand line) as an image, so a
-        /play download lands flashy instead of bare.  Best-effort —
-        a card that cannot render or send never blocks the audio.
-        Never raises.
+    def _play_music_thumb(self, title: str, artist: str) -> str:
+        """Render the music-card thumb for a /play delivery: the card
+        art (title in the flashy cover face, artist in Montserrat,
+        the brand line) as a small JPEG that rides WITH the audio in
+        the same message — the cover of the one-message card (owner
+        correction 2026-11-30: the audio goes INSIDE the first
+        message, dressed — never a card image first and the audio as
+        a second message). Best-effort — a thumb that cannot render
+        never blocks the audio; "" means send without a cover. The
+        caller unlinks the temp file after the send. Never raises.
         """
         try:
-            from ...media.music_card import render_music_card
+            from ...media.music_card import render_music_thumb
 
-            png, _record = render_music_card(title, artist)
-        except Exception as exc:  # noqa: BLE001 - card never blocks audio
-            _log.debug("music card render failed: %s", exc)
-            return False
+            jpeg, _record = render_music_thumb(title, artist)
+        except Exception as exc:  # noqa: BLE001 - thumb never blocks audio
+            _log.debug("music thumb render failed: %s", exc)
+            return ""
+        if not jpeg:
+            return ""
         try:
-            with tempfile.NamedTemporaryFile(prefix="music-card-",
-                                             suffix=".png",
+            with tempfile.NamedTemporaryFile(prefix="music-thumb-",
+                                             suffix=".jpg",
                                              delete=False) as fh:
-                fh.write(png)
-                card_path = fh.name
-        except Exception as exc:  # noqa: BLE001 - card never blocks audio
-            _log.debug("music card temp file failed: %s", exc)
-            return False
-        try:
-            res = self.gateway.send_file(
-                chat.platform, f"{chat.platform}:{chat.chat_id}",
-                card_path, caption="", kind="image")
-            return not (res is not None
-                        and getattr(res, "ok", True) is False)
-        except Exception as exc:  # noqa: BLE001 - card never blocks audio
-            _log.debug("music card send failed: %s", exc)
-            return False
-        finally:
-            with contextlib.suppress(OSError):
-                os.unlink(card_path)
+                fh.write(jpeg)
+                return fh.name
+        except Exception as exc:  # noqa: BLE001 - thumb never blocks audio
+            _log.debug("music thumb temp file failed: %s", exc)
+            return ""
 
     def _play_deliver_fetched(self, chat: Any, result: Any,
                               payload: dict[str, Any]) -> str:
@@ -3296,12 +3288,18 @@ class RuntimeMediaMixin:
         UNVERIFIED verdict is labelled on the delivered line, never
         passed off as proof.  Never raises.
         """
+        from ...media.music_card import BRAND_LINE
+
         path = str(payload.get("path") or "")
         title = str(payload.get("title") or result.query or "audio")
         artist = str(payload.get("artist") or "")
         line = f"🎵 {title}"
         if artist and artist.lower() not in title.lower():
             line += f" — {artist}"
+        # The dressed text rides the same message as the audio: the
+        # brand line under the title (the card's own words, for
+        # surfaces where the cover art cannot ride).
+        line += f"\n{BRAND_LINE}"
         line += (f"\nvia {result.source_name} · licence: {result.licence}"
                  f" · fetched via "
                  f"{payload.get('served_via') or 'a wired source'}")
@@ -3320,19 +3318,29 @@ class RuntimeMediaMixin:
         try:
             from ...core.progress_events import UPLOADING, emit_stage
             emit_stage(UPLOADING, note="sending the file")
-            self._play_send_music_card(chat, title, artist)
-            send_kw: dict[str, Any] = {}
-            if keyboard is not None:
-                send_kw["buttons"] = keyboard
-            res = self.gateway.send_file(
-                chat.platform, f"{chat.platform}:{chat.chat_id}",
-                send_path, caption=line[:1024],
-                kind=_send_kind_for(send_path), **send_kw)
-            if res is not None and getattr(res, "ok", True) is False:
-                err = str(getattr(res, "error", "") or "send failed")
-                return (f"had the file but couldn't send it: {err} "
-                        f"(it's saved on the server at {path})")
-            return line
+            # One message: the audio carries its cover (the rendered
+            # card as a thumbnail) and the dressed caption — never a
+            # card image first and the audio second.
+            thumb_path = self._play_music_thumb(title, artist)
+            try:
+                send_kw: dict[str, Any] = {}
+                if keyboard is not None:
+                    send_kw["buttons"] = keyboard
+                if thumb_path:
+                    send_kw["thumb"] = thumb_path
+                res = self.gateway.send_file(
+                    chat.platform, f"{chat.platform}:{chat.chat_id}",
+                    send_path, caption=line[:1024],
+                    kind=_send_kind_for(send_path), **send_kw)
+                if res is not None and getattr(res, "ok", True) is False:
+                    err = str(getattr(res, "error", "") or "send failed")
+                    return (f"had the file but couldn't send it: {err} "
+                            f"(it's saved on the server at {path})")
+                return line
+            finally:
+                if thumb_path:
+                    with contextlib.suppress(OSError):
+                        os.unlink(thumb_path)
         except Exception as exc:  # noqa: BLE001
             return (f"had the file but couldn't send it: {exc} "
                     f"(it's saved on the server at {path})")
@@ -3610,9 +3618,15 @@ class RuntimeMediaMixin:
         artist = str(dl.get("artist") or item.get("artist", "") or "")
         send_path = self._delivery_path(path, title, artist)
         send_path = self._tag_delivery_copy(send_path, title, artist)
+        from ...media.music_card import BRAND_LINE
+
         line = f"🎵 {title}"
         if artist and artist.lower() not in title.lower():
             line += f" — {artist}"
+        # The dressed text rides the same message as the audio: the
+        # brand line under the title (the card's own words, for
+        # surfaces where the cover art cannot ride).
+        line += f"\n{BRAND_LINE}"
         if note:
             line += f"\n{note}"
         # Version buttons ride the delivered song: store the record
@@ -3633,23 +3647,34 @@ class RuntimeMediaMixin:
         try:
             from ...core.progress_events import UPLOADING, emit_stage
             emit_stage(UPLOADING, note="sending the file")
-            self._play_send_music_card(chat, title, artist)
-            send_kw: dict[str, Any] = {}
-            if keyboard is not None:
-                send_kw["buttons"] = keyboard
-            res = self.gateway.send_file(
-                chat.platform, f"{chat.platform}:{chat.chat_id}",
-                send_path, caption=line[:1024],
-                kind=_send_kind_for(send_path), **send_kw)
-            # The gateway reports a failed media send as a RESULT,
-            # not a raise — an unchecked ok=False here would edit
-            # the ack to the delivery line for a file that never
-            # arrived (a false success on the owner's own surface).
-            if res is not None and getattr(res, "ok", True) is False:
-                err = str(getattr(res, "error", "") or "send failed")
-                return (f"had the file but couldn't send it: {err} "
-                        f"(it's saved on the server at {path})"), False
-            return line, True
+            # One message: the audio carries its cover (the rendered
+            # card as a thumbnail) and the dressed caption — never a
+            # card image first and the audio second. Version sends
+            # funnel through here too, so every stage is one card.
+            thumb_path = self._play_music_thumb(title, artist)
+            try:
+                send_kw: dict[str, Any] = {}
+                if keyboard is not None:
+                    send_kw["buttons"] = keyboard
+                if thumb_path:
+                    send_kw["thumb"] = thumb_path
+                res = self.gateway.send_file(
+                    chat.platform, f"{chat.platform}:{chat.chat_id}",
+                    send_path, caption=line[:1024],
+                    kind=_send_kind_for(send_path), **send_kw)
+                # The gateway reports a failed media send as a RESULT,
+                # not a raise — an unchecked ok=False here would edit
+                # the ack to the delivery line for a file that never
+                # arrived (a false success on the owner's own surface).
+                if res is not None and getattr(res, "ok", True) is False:
+                    err = str(getattr(res, "error", "") or "send failed")
+                    return (f"had the file but couldn't send it: {err} "
+                            f"(it's saved on the server at {path})"), False
+                return line, True
+            finally:
+                if thumb_path:
+                    with contextlib.suppress(OSError):
+                        os.unlink(thumb_path)
         except Exception as exc:  # noqa: BLE001
             return (f"had the file but couldn't send it: {exc} "
                     f"(it's saved on the server at {path})"), False

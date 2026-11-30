@@ -191,25 +191,36 @@ class TestMusicCard:
         png2, _ = render_music_card("", "")
         assert Image.open(io.BytesIO(png2)).size == (1000, 1000)
 
-    def test_card_send_goes_first(self, tmp_path):
+    def test_thumb_renders_for_delivery(self, tmp_path):
+        # Owner correction 2026-11-30: the card no longer sends
+        # first as its own image — its art rides WITH the audio as
+        # the message's cover, so the delivery helper renders a
+        # thumb file instead of sending anything.
         rt = _handler()
-        chat = _chat()
-        assert rt._play_send_music_card(chat, "Midnight City", "M83") \
-            is True
-        assert rt.gateway.send_file.call_count == 1
-        args, kwargs = rt.gateway.send_file.call_args
-        assert kwargs.get("kind") == "image"
-        assert str(args[2]).endswith(".png")
-        # The temp card file is gone after the send.
-        assert not Path(str(args[2])).exists()
+        thumb = rt._play_music_thumb("Midnight City", "M83")
+        assert thumb.endswith(".jpg")
+        assert Path(thumb).is_file()
+        from PIL import Image
 
-    def test_card_send_failure_never_blocks_audio(self, tmp_path):
+        assert Image.open(thumb).format == "JPEG"
+        Path(thumb).unlink()
+
+    def test_thumb_failure_never_blocks_audio(self, tmp_path, monkeypatch):
+        # Owner correction 2026-11-30: same fail-open contract, new
+        # shape — a thumb that cannot render yields "" (no cover),
+        # never an exception, so the audio still goes.
+        from nomorals.media import music_card
+
+        monkeypatch.setattr(
+            music_card, "render_music_card",
+            mock.Mock(side_effect=RuntimeError("no fonts")))
         rt = _handler()
-        rt.gateway.send_file.return_value = mock.Mock(
-            ok=False, error="bridge down")
-        assert rt._play_send_music_card(_chat(), "T", "A") is False
+        assert rt._play_music_thumb("T", "A") == ""
 
-    def test_play_delivery_sends_card_before_audio(self, tmp_path):
+    def test_play_delivery_is_one_message_with_thumb(self, tmp_path):
+        # Owner correction 2026-11-30: one message carries the /play
+        # delivery — the audio INSIDE it, dressed (cover thumb +
+        # brand line), never a card image first and the audio second.
         rt = _handler()
         chat = _chat()
         engine = mock.Mock()
@@ -220,13 +231,18 @@ class TestMusicCard:
             engine, {"title": "Midnight City", "artist": "M83"}, chat)
         assert sent is True
         calls = rt.gateway.send_file.call_args_list
-        assert len(calls) == 2, calls
-        assert calls[0].kwargs.get("kind") == "image"
-        assert str(calls[0].args[2]).endswith(".png")
-        assert calls[1].kwargs.get("kind") == "audio"
+        assert len(calls) == 1, calls
+        assert calls[0].kwargs.get("kind") == "audio"
+        thumb = calls[0].kwargs.get("thumb") or ""
+        assert thumb.endswith(".jpg")
+        # The temp thumb file is gone after the send.
+        assert not Path(thumb).exists()
         assert "Midnight City" in line
+        assert "peacethefirst music engine" in line
 
-    def test_registry_delivery_sends_card_before_audio(self):
+    def test_registry_delivery_is_one_message_with_thumb(self):
+        # Owner correction 2026-11-30: the registry path is one
+        # message too — audio + cover thumb + dressed caption.
         rt = _handler()
         chat = _chat()
         result = SimpleNamespace(
@@ -236,10 +252,13 @@ class TestMusicCard:
                    "artist": "M83", "duration_s": 0.0}
         line = rt._play_deliver_fetched(chat, result, payload)
         calls = rt.gateway.send_file.call_args_list
-        assert len(calls) == 2, calls
-        assert calls[0].kwargs.get("kind") == "image"
-        assert calls[1].kwargs.get("kind") == "audio"
+        assert len(calls) == 1, calls
+        assert calls[0].kwargs.get("kind") == "audio"
+        thumb = calls[0].kwargs.get("thumb") or ""
+        assert thumb.endswith(".jpg")
+        assert not Path(thumb).exists()
         assert "Midnight City" in line
+        assert "peacethefirst music engine" in line
 
 
 # ── M2: one shared progress mechanism ──────────────────────────────
