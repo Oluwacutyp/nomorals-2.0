@@ -890,6 +890,7 @@ class ChatGateway:
         fresh: bool = False,
         output_kind: str | None = None,
         output_meta: dict[str, Any] | None = None,
+        mentions: list[str] | None = None,
     ) -> tuple[SendResult, int]:
         """Send one already-sized chunk. Returns ``(result, attempts)``.
 
@@ -908,6 +909,11 @@ class ChatGateway:
         rule: they reach the adapter only when its ``send`` declares
         both, so an adapter that cannot use the producer's output
         classification never sees it.
+
+        ``mentions`` follows the same declared-only rule: the ping
+        list reaches the adapter only when its ``send`` declares
+        it (WhatsApp does; the Telegram adapters do not — their
+        @username text is the native tag).
         """
         limits = for_platform(chat.platform)
         kwargs: dict[str, Any] = {"reply_to": reply_to}
@@ -936,6 +942,16 @@ class ChatGateway:
                     "output_kind" in _params and "output_meta" in _params)
             except (TypeError, ValueError):
                 adapter_accepts_kind = False
+        adapter_accepts_mentions = False
+        if mentions:
+            try:
+                import inspect
+
+                adapter_accepts_mentions = (
+                    "mentions" in inspect.signature(
+                        adapter.send).parameters)
+            except (TypeError, ValueError):
+                adapter_accepts_mentions = False
         attempts = 0
 
         def _call() -> SendResult:
@@ -949,6 +965,9 @@ class ChatGateway:
                 call_kwargs = {**call_kwargs,
                                "output_kind": output_kind,
                                "output_meta": output_meta}
+            if adapter_accepts_mentions:
+                call_kwargs = {**call_kwargs,
+                               "mentions": mentions}
             result = adapter.send(chat, chunk, **call_kwargs)
             if result.ok:
                 self.touch(chat)
@@ -1067,6 +1086,7 @@ class ChatGateway:
             parse_mode=str(payload.get("parse_mode") or ""),
             output_kind=payload.get("output_kind"),
             output_meta=payload.get("output_meta"),
+            mentions=payload.get("mentions"),
             # The row's fresh mark counts only on its first delivery
             # attempt (deliver_chat stamps _attempts from the job;
             # the queue's lease increments it before the send, so a
@@ -1156,6 +1176,7 @@ class ChatGateway:
         fresh: bool = False,
         output_kind: str | None = None,
         output_meta: dict[str, Any] | None = None,
+        mentions: list[str] | None = None,
     ) -> SendResult:
         """Synchronous path: chunk, then send chunk-by-chunk in order.
         Stops at the first failed chunk — later chunks must never overtake
@@ -1187,6 +1208,9 @@ class ChatGateway:
                     # the keyboard would strand it mid-message.
                     output_kind=output_kind if is_last else None,
                     output_meta=output_meta if is_last else None,
+                    # The ping list rides the FIRST chunk only: the
+                    # @-text it pings lives there, like reply_to.
+                    mentions=mentions if i == 0 else None,
                 )
                 if not result.ok:
                     return SendResult(
@@ -1215,6 +1239,7 @@ class ChatGateway:
         fresh: bool = False,
         output_kind: str | None = None,
         output_meta: dict[str, Any] | None = None,
+        mentions: list[str] | None = None,
     ) -> SendResult:
         """Durable path: every chunk becomes a row, then the chat's queue
         drains in order. Returns the delivery verdict when
@@ -1227,7 +1252,11 @@ class ChatGateway:
 
         ``output_kind`` / ``output_meta`` ride the LAST chunk's row
         the same way, so a durable send derives the same keyboard
-        the direct path would."""
+        the direct path would.
+
+        ``mentions`` rides the FIRST chunk's row the same way, so
+        a durable send pings the same members the direct path
+        would."""
         assert self.outbox is not None  # noqa: S101 - caller checked
         chunks = self._chunked(chat, text, formatted=bool(parse_mode))
         total = len(chunks)
@@ -1249,6 +1278,7 @@ class ChatGateway:
                     fresh=fresh,
                     output_kind=output_kind if is_last else None,
                     output_meta=output_meta if is_last else None,
+                    mentions=mentions if i == 0 else None,
                 ))
             return job_ids
 
@@ -1335,6 +1365,7 @@ class ChatGateway:
         fresh: bool = False,
         output_kind: str | None = None,
         output_meta: dict[str, Any] | None = None,
+        mentions: list[str] | None = None,
     ) -> SendResult:
         """Send one message on one platform. Ordered per chat by default.
 
@@ -1348,6 +1379,14 @@ class ChatGateway:
         ``[[text, ...], ...]`` — a persistent bottom keyboard, rendered
         by the Telegram adapters, stripped elsewhere. When both are
         passed, ``reply_keyboard`` wins.
+
+        ``mentions`` is the reply's ping list (platform ids —
+        WhatsApp JIDs; the text must carry the matching
+        ``@<local>`` form). It rides the FIRST chunk only (the
+        @-text lives there, like ``reply_to``) and reaches only
+        adapters whose ``send`` declares it — every other
+        adapter never sees the kwarg, exactly like
+        ``output_kind`` / ``output_meta``.
 
         ``fresh`` marks the first dispatch attempt of a reply composed
         for a live inbound turn. It is forwarded to adapters that
@@ -1414,7 +1453,7 @@ class ChatGateway:
                 buttons=buttons, reply_keyboard=reply_keyboard,
                 parse_mode=parse_mode, durable_kind=durable_kind,
                 fresh=fresh, output_kind=output_kind,
-                output_meta=output_meta)
+                output_meta=output_meta, mentions=mentions)
         if use_durable and self.outbox is None:
             _log.warning(
                 "gateway.send: durable requested for %s but no outbox "
@@ -1423,14 +1462,16 @@ class ChatGateway:
                 platform, chat, text, ordered=ordered, reply_to=reply_to,
                 buttons=buttons, reply_keyboard=reply_keyboard,
                 parse_mode=parse_mode, fresh=fresh,
-                output_kind=output_kind, output_meta=output_meta)
+                output_kind=output_kind, output_meta=output_meta,
+                mentions=mentions)
             degraded.delivery_degraded = True
             return degraded
         return self._send_direct(
             platform, chat, text, ordered=ordered, reply_to=reply_to,
             buttons=buttons, reply_keyboard=reply_keyboard,
             parse_mode=parse_mode, fresh=fresh,
-            output_kind=output_kind, output_meta=output_meta)
+            output_kind=output_kind, output_meta=output_meta,
+            mentions=mentions)
 
     def send_file(
         self,

@@ -15,7 +15,7 @@ and gives a gang an identity ABOVE groups:
   about its local life changes.  Registration binds a
   pre-existing local gang WITHOUT rewriting its history — the
   roster is read off the chapter, not re-founded.
-- **the flagship**: PEACETHEFIRST, the owner's gang, seeded
+- **the flagship**: peacethefirst gang, the owner's gang, seeded
   lazily into every claimed group (§33) with the owner as
   leader.  Its name and leadership are system constants:
   nobody else can register the name, hold its leadership, or
@@ -95,7 +95,7 @@ GANGS36_DEFAULTS: dict[str, Any] = {
     # tier name → chapter slots; None = uncapped (the max
     # tier's honest representation, never a huge number).
     "chapter_slots": {"crew": 1, "gang": 3, "syndicate": None},
-    "flagship_name": "Peacethefirst",
+    "flagship_name": "peacethefirst gang",
     "flagship_lifestyle": "syndicate",
     "hq_costs": {"hideout": 500, "compound": 1500,
                  "fortress": 4000},
@@ -402,7 +402,41 @@ class GangRegistry:
             group_key, str(gang.get("id") or ""), now=now)
         return out.get("gang") if out.get("ok") else None
 
-    # ── the flagship (Peacethefirst) ─────────────────────
+    # ── the flagship (peacethefirst gang) ─────────────────
+
+    def _rename_flagship_record(self, data: dict[str, Any],
+                                record: dict[str, Any],
+                                name: str, now: float) -> bool:
+        """Rename the flagship record to ``name`` and re-key
+        it — the old name frees, exactly as a restyle frees
+        one.  The chapter gang dicts in every chapter group
+        carry the same name; they are renamed too (bindings
+        are by gang id, never the name, so the rename is
+        safe).  Returns False when the record already carries
+        the name.  The registry save itself stays the caller's
+        job — this only mutates ``data`` and the chapter
+        states."""
+        old = str(record.get("name") or "")
+        if old == name:
+            return False
+        data["by_name"].pop(record.get("name_key") or "", None)
+        record["name"] = name
+        record["name_key"] = _name_key(name)
+        data["by_name"][record["name_key"]] = record["id"]
+        for group_key in list(record.get("chapters") or {}):
+            chapter = (record.get("chapters") or {}).get(
+                group_key) or {}
+            state = self.conflict._load_state(group_key)
+            live = (state.get("gangs") or {}).get(
+                str(chapter.get("gang") or ""))
+            if live is None or live.get("global") != record["id"]:
+                continue
+            if str(live.get("name") or "") == old:
+                live["name"] = name
+                self.conflict._save_state(group_key, state)
+        self._journal(data, "flagship_renamed", now,
+                      gang=record["id"], name=name, old_name=old)
+        return True
 
     def ensure_flagship(self, group_key: str, *,
                         owner_person: str | None,
@@ -421,7 +455,8 @@ class GangRegistry:
         conf = self._cfg(cfg)
         if not owner_person or not owner_local_id:
             return {"ok": False, "reason": "owner_unknown"}
-        name = str(conf.get("flagship_name") or "Peacethefirst")
+        name = str(conf.get("flagship_name")
+                   or "peacethefirst gang")
         lifestyle = str(conf.get("flagship_lifestyle")
                         or "syndicate")
         if lifestyle not in LIFESTYLES:
@@ -458,6 +493,14 @@ class GangRegistry:
             data["flagship_id"] = gid
             self._journal(data, "flagship_founded", now,
                           gang=gid, name=name)
+        # the flagship's name is a system constant too: a
+        # record seeded under the old name heals to the
+        # configured one here (record + by_name + every
+        # chapter gang dict), so no group keeps calling it
+        # "Peacethefirst" after the rename (owner order
+        # 2026-11-29).
+        if str(record.get("name") or "") != name:
+            self._rename_flagship_record(data, record, name, now)
         # the owner's leadership is the constant: heal any
         # drift (a restyle may change the name, never this).
         entry = (record.get("roster") or {}).get(owner_person)
@@ -538,10 +581,11 @@ class GangRegistry:
                 _name_key(new_name))
             if held and held != record["id"]:
                 return {"ok": False, "reason": "name_taken"}
-            data["by_name"].pop(record["name_key"], None)
-            record["name"] = new_name
-            record["name_key"] = _name_key(new_name)
-            data["by_name"][record["name_key"]] = record["id"]
+            # The shared rename: record + by_name + every
+            # chapter gang dict, so a restyle leaves no group
+            # calling the flagship by its old name.
+            self._rename_flagship_record(data, record, new_name,
+                                         now)
         if lifestyle and lifestyle in LIFESTYLES:
             record["lifestyle"] = lifestyle
         self._journal(data, "flagship_restyle", now,

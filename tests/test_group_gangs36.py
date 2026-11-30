@@ -1,5 +1,5 @@
 """Cross-group gangs (DESIGN §36): the global registry,
-chapters, the Peacethefirst flagship, headquarters, loyalty,
+chapters, the peacethefirst gang flagship, headquarters, loyalty,
 claim codes, and the owner's police override.
 
 Pins, in the brief's order: the flagship auto-appears in a
@@ -148,6 +148,9 @@ NOW = time.time()
 
 
 # ── the flagship ─────────────────────────────────────────────
+# The gang's name is "peacethefirst gang" (owner order
+# 2026-11-29: the footer "Powered by peacethefirst" stays;
+# only the gang was renamed, from "Peacethefirst").
 
 def test_flagship_seeds_lazily_in_claimed_group_only(tmp_path):
     surface = _surface(tmp_path, owner=True)
@@ -157,7 +160,7 @@ def test_flagship_seeds_lazily_in_claimed_group_only(tmp_path):
     gangs = list(state["gangs"].values())
     assert len(gangs) == 1
     chapter = gangs[0]
-    assert chapter["name"] == "Peacethefirst"
+    assert chapter["name"] == "peacethefirst gang"
     assert chapter["leader"] == OWNER
     assert chapter.get("flagship") is True
     record = surface.gangs.gang(str(chapter["global"]))
@@ -176,7 +179,7 @@ def test_flagship_leadership_cannot_be_granted_away(tmp_path):
     surface = _surface(tmp_path, owner=True)
     _mode(surface, KEY, "warfare")
     surface.gangs_touch(KEY, now=NOW)
-    joined = surface.gang_join(KEY, "41", "Peacethefirst",
+    joined = surface.gang_join(KEY, "41", "peacethefirst gang",
                                now=NOW)
     assert joined["ok"], joined
     record = surface.gangs.flagship()
@@ -188,7 +191,7 @@ def test_flagship_leadership_cannot_be_granted_away(tmp_path):
     # can never register over the flagship
     _mode(surface, KEY2, "warfare")
     made = surface.conflict.create_gang(
-        KEY2, "77", "Peacethefirst", "street", now=NOW)
+        KEY2, "77", "peacethefirst gang", "street", now=NOW)
     assert made["ok"]
     reg = surface.gangs.register_local_gang(
         KEY2, str(made["gang"]["id"]), now=NOW)
@@ -486,7 +489,7 @@ def test_loyalty_matrix(tmp_path):
     surface.gangs_touch(KEY, now=NOW)
     # 41 rides the flagship (cross slot) + a local crew —
     # the one allowed dual shape
-    assert surface.gang_join(KEY, "41", "Peacethefirst",
+    assert surface.gang_join(KEY, "41", "peacethefirst gang",
                              now=NOW)["ok"]
     _gang(surface, KEY2, "42", [], name="Dock Rats", now=NOW)
     assert surface.gang_join(KEY2, "41", "Dock Rats",
@@ -496,7 +499,7 @@ def test_loyalty_matrix(tmp_path):
           name="Iron Fen", now=NOW)
     out = surface.gang_join(KEY3, "41", "Iron Fen", now=NOW)
     assert out["reason"] == "cross_taken"
-    assert out["holder"] == "Peacethefirst"
+    assert out["holder"] == "peacethefirst gang"
     # a second local gang refuses too
     _gang(surface, KEY4, "44", [], name="Alley Cats", now=NOW)
     out = surface.gang_join(KEY4, "41", "Alley Cats", now=NOW)
@@ -504,7 +507,7 @@ def test_loyalty_matrix(tmp_path):
     assert out["holder"] == "Dock Rats"
     view = surface.gangs.person_view("telegram:41")
     slots = {m["gang"]: m["slot"] for m in view["memberships"]}
-    assert slots == {"Peacethefirst": "cross",
+    assert slots == {"peacethefirst gang": "cross",
                      "Dock Rats": "local"}
 
 
@@ -522,7 +525,7 @@ def test_officer_exclusivity_reads_chapters_live(tmp_path):
     out = surface.conflict.gang_set_role(
         KEY2, "42", "45", "officer", now=NOW)
     assert out["ok"]
-    assert surface.gang_join(KEY, "45", "Peacethefirst",
+    assert surface.gang_join(KEY, "45", "peacethefirst gang",
                              now=NOW)["ok"]
     record = surface.gangs.flagship()
     out = surface.gangs.set_role(

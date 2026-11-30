@@ -57,14 +57,24 @@ class ActionableMessage:
     ``session`` names the session (``"riddle"``); ``session_edit``
     marks a continuation render — one that belongs in the existing
     live message even when the turn was typed rather than tapped.
+
+    ``mentions`` is the reply's ping list: platform ids to notify
+    (WhatsApp JIDs — the text must carry the matching
+    ``@<local>`` form, the way /tagall does). The gateway
+    forwards them only to adapters whose ``send`` declares
+    them; every other adapter never sees the kwarg. A reply
+    that names a member without this list is a plain message
+    they never notice — the claim replies ride it (owner order
+    2026-11-29).
     """
 
     __slots__ = ("text", "buttons", "session", "session_edit",
-                 "media")
+                 "media", "mentions")
 
     def __init__(self, text: str, buttons: Keyboard,
                  session: str = "", session_edit: bool = False,
-                 media: dict | None = None) -> None:
+                 media: dict | None = None,
+                 mentions: list[str] | None = None) -> None:
         self.text = text
         self.buttons = buttons
         self.session = str(session or "")
@@ -75,6 +85,10 @@ class ActionableMessage:
         # same keyboard) where the surface supports it; later
         # renders edit the caption in place.  None = text-only.
         self.media = media
+        # The ping list (see the class docstring): ids to
+        # notify, or None when the reply tags nobody.
+        self.mentions = [str(m) for m in (mentions or [])] \
+            if mentions else None
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return f"ActionableMessage(text={self.text[:40]!r}, buttons={self.buttons!r})"
@@ -82,7 +96,8 @@ class ActionableMessage:
 
 def actionable(text: str, buttons: list, *, session: str = "",
                session_edit: bool = False,
-               media: dict | None = None) -> ActionableMessage:
+               media: dict | None = None,
+               mentions: list[str] | None = None) -> ActionableMessage:
     """Build a message with tappable inline buttons.
 
     ``buttons`` is ``[(label, command), …]`` — ``command`` is the chat
@@ -96,6 +111,9 @@ def actionable(text: str, buttons: list, *, session: str = "",
     (see :class:`ActionableMessage`): an interactive flow's states
     render into ONE message, edited in place, never a chain of
     follow-up posts.
+
+    ``mentions`` is the reply's ping list (see
+    :class:`ActionableMessage`): platform ids to notify.
 
     Raises :class:`ValueError` if any callback payload exceeds Telegram's
     47-byte budget (after the adapter's HMAC signature is added).
@@ -128,7 +146,7 @@ def actionable(text: str, buttons: list, *, session: str = "",
                           for row in rows if row]
     return ActionableMessage(text, keyboard, session=session,
                              session_edit=session_edit,
-                             media=media)
+                             media=media, mentions=mentions)
 
 
 def grid_layout(keyboard: Keyboard | None) -> Keyboard | None:

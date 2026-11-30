@@ -9854,6 +9854,11 @@ class PartnerRuntime(
         buttons authored together from the same state that
         rendered the display, so the buttons always match what's
         on screen.  Platforms without buttons ignore the keyboard.
+        A reply may also carry a ``mentions`` ping list (the
+        ActionableMessage slot): it rides the final gateway
+        send below, forwarded only to adapters whose ``send``
+        declares it — the claim replies tag their claimer
+        through it (owner order 2026-11-29).
 
         ``output_kind`` / ``output_meta`` (from
         :func:`_control_output_kind`, at the dispatch call sites)
@@ -9882,6 +9887,11 @@ class PartnerRuntime(
         media = getattr(reply, "media", None)
         if not isinstance(media, dict) or not media.get("path"):
             media = None
+        # The reply's ping list (ActionableMessage.mentions):
+        # platform ids to notify, carried to the final gateway
+        # send below. A plain string reply tags nobody.
+        mentions = [str(m) for m in
+                    (getattr(reply, "mentions", None) or []) if m]
         text = str(text or "")
         if not text and not buttons:
             return None
@@ -10093,7 +10103,12 @@ class PartnerRuntime(
                                    # it; authored buttons above still
                                    # win wherever they exist.
                                    output_kind=output_kind,
-                                   output_meta=output_meta)
+                                   output_meta=output_meta,
+                                   # The reply's ping list (from the
+                                   # ActionableMessage slot above):
+                                   # the gateway forwards it only to
+                                   # adapters whose send declares it.
+                                   mentions=mentions or None)
         if session and result is not None \
                 and getattr(result, "ok", False):
             _mid = str(getattr(result, "message_id", "") or "")

@@ -198,6 +198,7 @@ class Outbox:
         fresh: bool = False,
         output_kind: str | None = None,
         output_meta: dict[str, Any] | None = None,
+        mentions: list[str] | None = None,
     ) -> str:
         """Enqueue one send. Returns the job id (the receipt handle).
 
@@ -254,6 +255,10 @@ class Outbox:
             payload["output_kind"] = str(output_kind)
         if output_meta is not None:
             payload["output_meta"] = json.loads(json.dumps(output_meta))
+        if mentions:
+            # The ping list (see gateway.send): the drain forwards
+            # it on the row's first delivery, like ``fresh``.
+            payload["mentions"] = [str(m) for m in mentions if m]
         job_id = self.queue.enqueue(
             topic, payload,
             max_attempts=self.max_attempts,

@@ -55,7 +55,7 @@ __all__ = [
     "WATERMARK_MODES", "DEFAULT_WATERMARK_MODE",
     "MediaMark", "resolve_media_mark",
     "Card", "render_card", "render_card_framed", "card_text",
-    "fmt_amount", "sparks", "progress_bar",
+    "fmt_amount", "sparks", "progress_bar", "cmd",
     "moderation_warning", "notice_line",
 ]
 
@@ -409,6 +409,20 @@ def progress_bar(frac: float, width: int = 10) -> str:
     filled = int(f * width + 0.5)
     return (f"`{'█' * filled}{'░' * (width - filled)}` "
             f"{int(f * 100 + 0.5)}%")
+
+
+def cmd(text: Any) -> str:
+    """A command as a house-dialect code span:
+    ``cmd("/heist start convoy abc")`` →
+    `` `/heist start convoy abc` `` — mono and copyable on
+    WhatsApp (triple-backtick), ``<code>`` on Telegram, bare
+    text on plain surfaces. Stray backticks are stripped
+    first, so it is idempotent: a command already wrapped
+    stays wrapped once. Every command printed in a bot
+    message goes through here (owner order 2026-11-29) —
+    a bare ``/command`` in a reply is the defect this kills."""
+    t = str(text or "").strip().strip("`").strip()
+    return f"`{t}`" if t else ""
 
 
 # ── the Card ─────────────────────────────────────────────────────

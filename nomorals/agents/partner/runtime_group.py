@@ -28,6 +28,8 @@ import logging
 import time
 from typing import Any
 
+from ...social.chat.typography import cmd
+
 _log = logging.getLogger(__name__)
 
 
@@ -228,11 +230,11 @@ class RuntimeGroupMixin:
         if self._group_key_or_none(message) is not None:
             return ("🛡️ audits run in DM — findings are "
                     "disclosure material and never post to a "
-                    "group. Run /scan <url> in my DM.")
+                    + "group. Run " + cmd("/scan <url>") + " in my DM.")
         url = str(tail or "").strip().split()[0] \
             if str(tail or "").strip() else ""
         if not url:
-            return "usage: /scan <url>"
+            return "usage: " + cmd("/scan <url>")
         book = self._secaudit_book()
         job = book.enqueue(
             kind="web", target=url,
@@ -256,15 +258,15 @@ class RuntimeGroupMixin:
         if self._group_key_or_none(message) is not None:
             return ("🛡️ audits run in DM — findings are "
                     "disclosure material and never post to a "
-                    "group. Run /audit in my DM.")
+                    + "group. Run " + cmd("/audit") + " in my DM.")
         text = str(tail or "").strip()
         words = text.split()
         book = self._secaudit_book()
         if words and words[0].lower() == "own":
             return self._control_audit_own(words[1:], book)
         if not words:
-            return ("usage: /audit <repo url|path> · "
-                    "/audit own add|remove|list <asset>")
+            return ("usage: " + cmd("/audit <repo url|path>") + " · " +
+                    cmd("/audit own add|remove|list <asset>"))
         target = words[0]
         job = book.enqueue(
             kind="repo", target=target,
@@ -284,14 +286,14 @@ class RuntimeGroupMixin:
             assets = book.own_assets()
             if not assets:
                 return ("own-asset registry is empty — "
-                        "/audit own add <host|url|path> declares "
+                        + cmd("/audit own add <host|url|path>") + " declares " +
                         "one of your systems (full-depth, "
                         "unmasked capture for those targets).")
             return ("🛡️ your declared assets:\n"
                     + "\n".join(f"· {a}" for a in assets))
         if sub in ("add", "remove"):
             if len(words) < 2:
-                return f"usage: /audit own {sub} <host|url|path>"
+                return "usage: " + cmd("/audit own") + f" {sub} <host|url|path>"
             value = " ".join(words[1:])
             if sub == "add":
                 added = book.add_own_asset(value)
@@ -303,7 +305,7 @@ class RuntimeGroupMixin:
             return (f"🛡️ {value} removed from the registry."
                     if removed else
                     f"{value} was not in the registry.")
-        return ("usage: /audit own add|remove|list <asset>")
+        return ("usage: " + cmd("/audit own add|remove|list <asset>"))
 
     def _secaudit_report_card(self, outcome, *, platform=""):  # type: ignore[no-untyped-def]
         """The chat card for a finished audit: severity counts
@@ -948,6 +950,55 @@ class RuntimeGroupMixin:
                               session_edit=session_edit)
         return rendered.text
 
+    def _mention_for(self, message, user_id):  # type: ignore[no-untyped-def]
+        """The reply's ping for one member: ``(text, mentions)``.
+
+        WhatsApp: the sender id IS the JID, so the text is
+        ``@<local>`` and the payload is ``[jid]`` — the same
+        shape /tagall uses, and the only form that actually
+        pings (a printed "@name" without the payload does
+        not). Telegram: the member's username is the native
+        tag (``@username`` text, no payload — the Bot API
+        needs none); a member with no username gets their
+        name and no ping, honestly. Anything else: the name.
+        """
+        uid = str(user_id or "")
+        platform = str(
+            getattr(message.chat, "platform", "") or "").strip().lower()
+        if platform in ("whatsapp", "wa") and uid:
+            return f"@{uid.split('@')[0]}", [uid]
+        if platform.startswith("telegram") or platform in (
+                "tg", "tgbot", "tgpersonal"):
+            username = str(
+                getattr(message, "sender_username", "") or "")
+            if not username:
+                try:
+                    member = self._group_surface().member(
+                        message.chat.key, uid) or {}
+                except Exception:  # noqa: BLE001 - name fallback
+                    member = {}
+                username = str(member.get("username") or "")
+                if not username:
+                    return str(member.get("name")
+                               or message.sender or uid), []
+            return f"@{username}", []
+        return str(message.sender or uid), []
+
+    def _tagged_reply(self, message, text, user_id):  # type: ignore[no-untyped-def]
+        """A control reply that tags its addressee: the mention
+        leads the text and the ping list rides the
+        ActionableMessage, so the control-reply channel
+        forwards it to the adapter. A plain string reply can
+        carry no mention — that is why the claim replies come
+        back through here, never bare."""
+        from ...social.chat.tgbot_buttons import actionable
+
+        mention, mentions = self._mention_for(message, user_id)
+        body = str(text or "").strip()
+        if mention:
+            body = f"{mention} {body}" if body else mention
+        return actionable(body, None, mentions=mentions or None)
+
     def _welcome_buttons(self, surface: Any, key: str) -> list:
         """Buttons authored from the group's LIVE state: rules are
         always reachable; the sparks row appears only when the
@@ -1433,9 +1484,9 @@ class RuntimeGroupMixin:
                 not in ("telegram-bot", "telegram"):
             # No-button platforms get the text form of the same
             # affordances (§31 platform honesty).
-            card.note(f"admins: /repclear {user_id} clears a "
-                      f"hold · /repdismiss {rid} dismisses this "
-                      f"warning here")
+            card.note("admins: " + cmd("/repclear") + f" {user_id} clears a "
+                      + "hold · " + cmd("/repdismiss") + f" {rid} dismisses this "
+                      "warning here")
         self._send(message.chat, surface._card_render(
             key, card), buttons=buttons,
             parse_mode="Markdown")
@@ -2128,8 +2179,8 @@ class RuntimeGroupMixin:
             key, user_id=user_id, person=person,
             category=category,
             note=f"auto-proposed: the {rule} sensor banned them "
-                 f"here — an admin must confirm before this "
-                 f"brands anyone"
+                 "here — an admin must confirm before this "
+                 "brands anyone"
                  + (f" (link: {action.get('url')})"
                     if action.get("url") else ""),
             by=f"sensor:{rule}", by_label=f"the {rule} sensor",
@@ -2426,7 +2477,7 @@ class RuntimeGroupMixin:
                     + ("stickers landing here join my library "
                        "as they pass." if on else
                        "I only take stickers I'm handed here "
-                       "(/steal)."))
+                       + "(" + cmd("/steal") + ")."))
         return None
 
     def _reputation_update(self, surface, key, **fields):  # type: ignore[no-untyped-def]
@@ -2460,7 +2511,7 @@ class RuntimeGroupMixin:
                           "notice in the group.",
                 "admins": "reputation warnings: admins only — "
                           "flagged joiners land in the console "
-                          "and /glog, nothing posts in-group.",
+                          + "and " + cmd("/glog") + ", nothing posts in-group.",
                 "restricted": "reputation warnings: restricted — "
                               "a flagged joiner is admitted "
                               "restricted until an admin taps "
@@ -2560,7 +2611,7 @@ class RuntimeGroupMixin:
             cfg = self._rhythm_update(
                 surface, key, silent_enabled=on)
             if on:
-                return (f"silent hours on — "
+                return ("silent hours on — "
                         f"{cfg.get('silent_start')}–"
                         f"{cfg.get('silent_end')} "
                         f"({format_offset(int(cfg.get('tz_offset_min') or 0))}); "
@@ -2603,7 +2654,7 @@ class RuntimeGroupMixin:
             on = low[1] == "on"
             cfg = self._rhythm_update(
                 surface, key, briefing_enabled=on)
-            return (f"group briefing on — yesterday's shape "
+            return ("group briefing on — yesterday's shape "
                     f"posts at {int(cfg.get('briefing_hour') or 8)}"
                     ":00 group time."
                     if on else
@@ -2657,7 +2708,7 @@ class RuntimeGroupMixin:
                     "days": [], "kind": "rules"})
                 self._rhythm_update(surface, key,
                                     reminders=reminders)
-                return (f"rules reminder set: the rules card "
+                return ("rules reminder set: the rules card "
                         f"posts daily at {w[2]}.")
             if low[1] == "remove" and len(w) == 3 \
                     and w[2].isdigit():
@@ -2666,7 +2717,7 @@ class RuntimeGroupMixin:
                     gone = reminders.pop(idx)
                     self._rhythm_update(surface, key,
                                         reminders=reminders)
-                    return (f"reminder removed: "
+                    return ("reminder removed: "
                             f"{gone.get('time')} — "
                             f"{gone.get('text') or 'rules card'}")
                 return "no reminder with that number — " \
@@ -2726,7 +2777,7 @@ class RuntimeGroupMixin:
                     f"{i}. {label}{flag} — score "
                     f"{event.get('score')}: "
                     f"{str(event.get('text') or '')[:90]}")
-            lines.append("rule: /gsettings review approve N · "
+            lines.append("rule: " + cmd("/gsettings review approve N") + " · " +
                          "reject N")
             return "\n".join(lines)
         if len(w) == 2 and low[0] in ("approve", "reject") \
@@ -2769,13 +2820,13 @@ class RuntimeGroupMixin:
         if left > 0:
             bits.append(f"closes in {_duration_text(left)}")
         if poll.get("kind") == "treasury":
-            bits.append(f"treasury vote — quorum "
+            bits.append("treasury vote — quorum "
                         f"{poll.get('quorum')}")
         if poll.get("changeable"):
             bits.append("votes can change until close")
         else:
             bits.append("one vote, final")
-        bits.append("vote with /vote <option number>")
+        bits.append("vote with " + cmd("/vote <option number>"))
         card.note(" · ".join(bits))
         spec = [[("poll", f"{i}. {option}",
                   f"vote {poll['id']} {i}")]
@@ -2798,7 +2849,7 @@ class RuntimeGroupMixin:
         if not raw:
             open_polls = surface.polls(key, open_only=True)
             if not open_polls:
-                return ("no open polls. Start one: /poll "
+                return ("no open polls. Start one: " + cmd("/poll") + " " +
                         "<question> | <option> | <option>")
             now = float(getattr(message, "ts", 0) or time.time())
             lines = ["🗳️ Open polls:"]
@@ -2810,9 +2861,9 @@ class RuntimeGroupMixin:
                     f"{len(poll.get('votes') or {})} vote(s)"
                     + (f", closes in {_duration_text(left)}"
                        if left > 0 else ""))
-            lines.append("vote: /vote <poll number> <option "
-                         "number> — or just /vote <option> on "
-                         "the newest.")
+            lines.append("vote: " + cmd("/vote <poll number> <option number>")
+                         + " — or just " + cmd("/vote <option> on")
+                         + " the newest.")
             return "\n".join(lines)
         if raw.lower() == "close" or raw.lower().startswith(
                 "close "):
@@ -2832,7 +2883,7 @@ class RuntimeGroupMixin:
                 if poll is None and self._group_admin_ok(message):
                     poll = open_polls[-1]
             if poll is None:
-                return ("name the poll's number from /poll — "
+                return ("name the poll's number from " + cmd("/poll") + " — " +
                         "or the poll's creator / an admin "
                         "closes it.")
             if str(poll.get("by") or "") != sender \
@@ -2857,7 +2908,7 @@ class RuntimeGroupMixin:
                 return err
             parts = raw.split()
             if len(parts) < 4 or parts[1].lower() != "grant":
-                return ("usage: /poll treasury grant @member "
+                return ("usage: " + cmd("/poll treasury grant @member") + " " +
                         "500 [reason]")
             amount = None
             target_token = ""
@@ -2867,7 +2918,7 @@ class RuntimeGroupMixin:
                 elif not target_token:
                     target_token = part
             if amount is None or not target_token:
-                return ("usage: /poll treasury grant @member "
+                return ("usage: " + cmd("/poll treasury grant @member") + " " +
                         "500 [reason]")
             recipient, miss = self._named_ref(
                 surface, key, target_token, message)
@@ -2908,8 +2959,8 @@ class RuntimeGroupMixin:
             elif seg:
                 options.append(seg)
         if not question or len(options) < 2:
-            return ("usage: /poll <question> | <option> | "
-                    "<option> — add `| for 2h` to shorten it, "
+            return ("usage: " + cmd("/poll <question> | <option> | <option>")
+                    + " — add `| for 2h` to shorten it, "
                     "`| flexible` to let votes change.")
         out = surface.create_poll(
             key, question=question, options=options, by=sender,
@@ -2937,7 +2988,7 @@ class RuntimeGroupMixin:
             open_polls = surface.polls(key, open_only=True)
             idx = int(parts[0]) - 1
             if not (0 <= idx < len(open_polls)):
-                return "no open poll with that number — /poll lists them."
+                return "no open poll with that number — " + cmd("/poll") + " lists them."
             poll = open_polls[idx]
             option = int(parts[1]) - 1
         elif len(parts) == 2 and parts[1].isdigit():
@@ -2948,9 +2999,9 @@ class RuntimeGroupMixin:
                 return "that poll is gone."
             option = int(parts[1]) - 1
         if option is None:
-            return ("usage: /vote <option number> (newest "
-                    "poll), or /vote <poll number> <option "
-                    "number>.")
+            return ("usage: " + cmd("/vote <option number>")
+                    + " (newest poll), or "
+                    + cmd("/vote <poll number> <option number>") + ".")
         out = surface.vote_poll(
             key, str(poll["id"]) if poll else "", sender,
             option, now=now)
@@ -3017,7 +3068,7 @@ class RuntimeGroupMixin:
                 card.stats([(r["label"], str(r["counted"]))
                             for r in rows])
             card.note("raw activity still counts every message "
-                      "(/member); this board counts reviewed "
+                      + "(" + cmd("/member") + "); this board counts reviewed " +
                       "contributions only." if
                       surface.review_mode(key) != "off" else
                       "contribution review is off here — every "
@@ -3026,7 +3077,7 @@ class RuntimeGroupMixin:
         if low.startswith("appeal"):
             parts = raw.split()
             if len(parts) != 2 or not parts[1].isdigit():
-                return "usage: /contributions appeal <number from your list below>"
+                return "usage: " + cmd("/contributions appeal <number from your list below>")
             mine = surface.contributions_of(key, sender)
             rejected = [e for e in mine
                         if e.get("state") == "rejected"]
@@ -3049,7 +3100,7 @@ class RuntimeGroupMixin:
         member = surface.member(key, sender) or {}
         counted = int((member.get("contributions") or {}).get(
             "counted") or 0)
-        lines = [f"📚 *Your contributions* — review mode: "
+        lines = ["📚 *Your contributions* — review mode: "
                  f"{mode}"]
         lines.append(f"counted toward the rankers: {counted}")
         if not mine:
@@ -3073,7 +3124,7 @@ class RuntimeGroupMixin:
                 f"{str(event.get('text') or '')[:60]}… — {why}")
         if rejected:
             lines.append("appeal once per item: "
-                         "/contributions appeal <number> — "
+                         + cmd("/contributions appeal <number>") + " — " +
                          "the numbers count your rejected "
                          "items, oldest first.")
         return "\n".join(lines)
@@ -3186,7 +3237,7 @@ class RuntimeGroupMixin:
                     icon="🎁")
         card.line(f"**{sparks(int(item.get('amount') or 0))}** to "
                   f"{item.get('label') or 'a member'} — the week's "
-                  f"top reviewed contributor "
+                  "top reviewed contributor "
                   f"({int(item.get('count') or 0)} counted).")
         card.note("admins decide — a tap settles it in this room")
         buttons = buttons_from_spec(
@@ -3212,22 +3263,22 @@ class RuntimeGroupMixin:
         kind = str(drop.get("kind") or "")
         if kind in ("sparks", "sparks_big"):
             card.line(f"**{sparks(int(drop.get('amount') or 0))}**"
-                      f" scattered in the open.")
+                      " scattered in the open.")
             card.stats([("Per claim",
                          sparks(int(drop.get("per_claim") or 0)),
                          True),
                         ("Claims", str(drop.get("slots") or 1))])
         elif kind == "gems":
             card.line(f"**{int(drop.get('amount') or 0)} 💎** "
-                      f"glinting in the open — one claim takes "
-                      f"them.")
+                      "glinting in the open — one claim takes "
+                      "them.")
         elif kind in ("gear", "gear_rare"):
             from ...community.group_conflict import ARSENAL
 
             spec = ARSENAL.get(str(drop.get("item") or "")) or {}
             card.line(f"a **{spec.get('icon', '🎁')} "
                       f"{spec.get('name', 'piece of gear')}** "
-                      f"lies in the open — one claim takes it.")
+                      "lies in the open — one claim takes it.")
         card.note("first come, first served — claims are final")
         buttons = buttons_from_spec(
             [[("claim", "Claim", f"claimdrop {drop.get('id')}")]],
@@ -3253,7 +3304,7 @@ class RuntimeGroupMixin:
         the XMD box grammar (owner order 2026-11-05), the same
         frame as the WhatsApp menu — content unchanged, cut down
         to this room, claim block included."""
-        from ...social.chat.typography import Card
+        from ...social.chat.typography import Card, cmd
 
         key = message.chat.key
         surface = self._group_surface()
@@ -3293,151 +3344,201 @@ class RuntimeGroupMixin:
                     "owner's own account, and my group systems "
                     "stay off in a room until the owner "
                     "designates it.",
-                    "what works here today: /math, the group "
-                    "pages — /rules · /member · /glog · "
-                    "/boards · /milestones · /contributions — "
-                    "and /gsettings for admins.",
+                    "what works here today: " + cmd("/math")
+                    + ", the group pages — " + cmd("/rules")
+                    + " · " + cmd("/member") + " · " + cmd("/glog")
+                    + " · " + cmd("/boards") + " · "
+                    + cmd("/milestones") + " · "
+                    + cmd("/contributions") + " — and "
+                    + cmd("/gsettings") + " for admins.",
                     "designation switches on the rest: the "
-                    "purse (sparks — /balance · /work · /pay "
-                    "· /gshop), the engine games, /poll, "
-                    "property and gangs.  Switching a room on "
-                    "is the owner's call: "
+                    "purse (sparks — " + cmd("/balance") + " · "
+                    + cmd("/work") + " · " + cmd("/pay")
+                    + " · " + cmd("/gshop") + "), the engine "
+                    "games, " + cmd("/poll") + ", property and "
+                    "gangs.  Switching a room on is the owner's "
+                    "call: "
                     "`/gsettings system output on`.",
                 ]
         card = Card("settings",
                     title=f"{message.chat.title or 'this group'} "
-                          f"— what I do here",
+                          "— what I do here",
                     icon="🛠️")
         everyone = [
-            "/rules — the group rules",
-            "/report — flag a message or member for the admins "
-            "(reply to it, or /report @member why)",
-            "/member [@name] — a member's card: tenure, activity, "
-            "username/name changes",
-            "/recheck — if the door rules let you in restricted "
-            "(muted until you fix what's missing), tap this after "
-            "fixing it and the checks re-run live",
-            "/ping — check I'm alive, and how fast I answered",
-            "🎮 games — /ttt /connect4 /reversi /checkers /mines "
-            "and the rest of the board; /game lists them, moves are "
+            cmd("/rules") + " — the group rules",
+            cmd("/report") + " — flag a message or member for "
+            "the admins (reply to it, or "
+            + cmd("/report @member why") + ")",
+            cmd("/member [@name]") + " — a member's card: "
+            "tenure, activity, username/name changes",
+            cmd("/recheck") + " — if the door rules let you in "
+            "restricted (muted until you fix what's missing), "
+            "tap this after fixing it and the checks re-run "
+            "live",
+            cmd("/ping") + " — check I'm alive, and how fast I "
+            "answered",
+            "🎮 games — " + cmd("/ttt") + " " + cmd("/connect4")
+            + " " + cmd("/reversi") + " " + cmd("/checkers")
+            + " " + cmd("/mines") + " and the rest of the "
+            "board; " + cmd("/game") + " lists them, moves are "
             "plain text (a1, b2 …). Some games queue you against "
             "players on other platforms.",
         ]
         if eco:
             everyone.append(
-                "🪙 sparks (the group purse) — /balance · /daily · "
-                "/mine · /work · /pay @member 50 · /deposit · "
-                "/withdraw · /gshop · /quests · /treasury · /top · "
-                "/tax · /claim when a drop is live. Chatting, "
-                "streaks, quests and in-group game wins all earn.")
+                "🪙 sparks (the group purse) — " + cmd("/balance")
+                + " · " + cmd("/daily") + " · " + cmd("/mine")
+                + " · " + cmd("/work") + " · "
+                + cmd("/pay @member 50") + " · " + cmd("/deposit")
+                + " · " + cmd("/withdraw") + " · " + cmd("/gshop")
+                + " · " + cmd("/quests") + " · "
+                + cmd("/treasury") + " · " + cmd("/top") + " · "
+                + cmd("/tax") + " · " + cmd("/claim")
+                + " when a drop is live. Chatting, streaks, "
+                "quests and in-group game wins all earn.")
             everyone.append(
-                "🥷 the risky side — /rob @member (fail and it's "
-                "jail; /bail gets you out) · 🎰 /slots 10 · 🪙 "
-                "/coinflip 10 — losses feed the treasury and the "
-                "jackpot pot; triple 7️⃣ takes the pot.")
+                "🥷 the risky side — " + cmd("/rob @member")
+                + " (fail and it's jail; " + cmd("/bail")
+                + " gets you out) · 🎰 " + cmd("/slots 10")
+                + " · 🪙 " + cmd("/coinflip 10") + " — losses "
+                "feed the treasury and the jackpot pot; triple "
+                "7️⃣ takes the pot.")
             everyone.append(
-                "🏘️ property — /property (districts, the market "
-                "index, your portfolio) · /buyproperty "
-                "<district> <tier> · /rent collects daily rent "
-                "as gems 💎 · /sellproperty · /listproperty "
-                "(the member market) · /auctions (treasury "
-                "escrow) · /mortgage (borrow against a "
-                "building) · /insure (cover against repair "
-                "waves). Gems buy the premium shelf in /gshop "
-                "and the penthouse/tower tiers — they never "
-                "come from sparks.")
+                "🏘️ property — " + cmd("/property")
+                + " (districts, the market index, your "
+                "portfolio) · "
+                + cmd("/buyproperty <district> <tier>") + " · "
+                + cmd("/rent") + " collects daily rent as gems "
+                "💎 · " + cmd("/sellproperty") + " · "
+                + cmd("/listproperty") + " (the member market) "
+                "· " + cmd("/auctions") + " (treasury escrow) · "
+                + cmd("/mortgage") + " (borrow against a "
+                "building) · " + cmd("/insure") + " (cover "
+                "against repair waves). Gems buy the premium "
+                "shelf in " + cmd("/gshop") + " and the "
+                "penthouse/tower tiers — they never come from "
+                "sparks.")
         conflict_mode = surface._conflict_mode(key)
         if eco and conflict_mode != "off":
             everyone.append(
-                "🧰 the arsenal — /gshop carries the conflict "
-                "shelf (breach gear, defenses, armor, support); "
-                "/gear is your loadout, /gear install <item> "
-                "treasury|bank <district>|vault puts a defense "
-                "on guard. Gear also falls from 🪂 supply drops "
-                "— tap Claim when one lands (claims are final).")
+                "🧰 the arsenal — " + cmd("/gshop") + " carries "
+                "the conflict shelf (breach gear, defenses, "
+                "armor, support); " + cmd("/gear") + " is your "
+                "loadout, "
+                + cmd("/gear install <item> treasury|bank "
+                      "<district>|vault")
+                + " puts a defense on guard. Gear also falls "
+                "from 🪂 supply drops — tap Claim when one lands "
+                "(claims are final).")
             everyone.append(
-                "💰 crime, geared — /shoot · /kill (a real "
-                "weapon) · /assassinate (a heavy one) · "
-                "/sabotage @member (wrecks their best property) "
-                "· /heist start treasury|bank <district>|vault "
-                "@member, /heist join, /heist go — crews of 2–5 "
-                "against installed defenses, odds printed up "
-                "front. Failure is jail; a kill puts them in "
-                "hospital (/bail pays the bill, a medkit "
+                "💰 crime, geared — " + cmd("/shoot") + " · "
+                + cmd("/kill") + " (a real weapon) · "
+                + cmd("/assassinate") + " (a heavy one) · "
+                + cmd("/sabotage @member") + " (wrecks their "
+                "best property) · "
+                + cmd("/heist start treasury|bank <district>|"
+                      "vault @member")
+                + ", " + cmd("/heist join") + ", "
+                + cmd("/heist go") + " — crews of 2–5 against "
+                "installed defenses, odds printed up front. "
+                "Failure is jail; a kill puts them in hospital ("
+                + cmd("/bail") + " pays the bill, a medkit "
                 "discharges free).")
             everyone.append(
-                "🏴 gangs — /gang create <lifestyle> <name> "
-                "(syndicate · cartel · bikers · street · mafia "
-                "· vigilantes) · /gang join · /gang job · /gang "
-                "deposit — crews grow into gangs (5+) and "
-                "syndicates (15+); strength is members + armory "
-                "+ territory. 🚔 /police is the precinct board: "
-                "the wanted list, open bounties, your heat — "
-                "the police hunt members who farm the weak and "
-                "the new, never ordinary play. /bounty post "
-                "@member 200 · /bounty hunt @member.")
+                "🏴 gangs — "
+                + cmd("/gang create <lifestyle> <name>")
+                + " (syndicate · cartel · bikers · street · "
+                "mafia · vigilantes) · " + cmd("/gang join")
+                + " · " + cmd("/gang job") + " · "
+                + cmd("/gang deposit") + " — crews grow into "
+                "gangs (5+) and syndicates (15+); strength is "
+                "members + armory + territory. 🚔 "
+                + cmd("/police") + " is the precinct board: the "
+                "wanted list, open bounties, your heat — the "
+                "police hunt members who farm the weak and the "
+                "new, never ordinary play. "
+                + cmd("/bounty post @member 200") + " · "
+                + cmd("/bounty hunt @member") + ".")
             if conflict_mode == "warfare":
                 everyone.append(
-                    "⚔️ warfare — /war declare <gang> (in this "
-                    "group, or across claimed groups) · /war "
-                    "accept · /war join — escrowed pots, rounds "
-                    "on the cycle, the winner takes the pot and "
-                    "can claim a district: /gang claim "
-                    "<district> holds ground that pays daily. "
-                    "The gang holding 2+ districts and the "
-                    "strength crown RULES: its leaders drive "
-                    "/grant and /approve like admins, and set "
-                    "the transfer tax with /gang tax N.")
+                    "⚔️ warfare — " + cmd("/war declare <gang>")
+                    + " (in this group, or across claimed "
+                    "groups) · " + cmd("/war accept") + " · "
+                    + cmd("/war join") + " — escrowed pots, "
+                    "rounds on the cycle, the winner takes the "
+                    "pot and can claim a district: "
+                    + cmd("/gang claim <district>") + " holds "
+                    "ground that pays daily. The gang holding "
+                    "2+ districts and the strength crown RULES: "
+                    "its leaders drive " + cmd("/grant") + " and "
+                    + cmd("/approve") + " like admins, and set "
+                    "the transfer tax with "
+                    + cmd("/gang tax N") + ".")
         everyone.append(
-            "🗳️ polls — /poll <question> | <option> | <option> "
-            "opens one (tap a button or /vote <option number>); "
-            "a treasury poll that passes actually spends — the "
-            "group votes, the treasury moves.")
+            "🗳️ polls — "
+            + cmd("/poll <question> | <option> | <option>")
+            + " opens one (tap a button or "
+            + cmd("/vote <option number>") + "); a treasury "
+            "poll that passes actually spends — the group "
+            "votes, the treasury moves.")
         everyone.append(
             "📚 contributions — substantive posts are what the "
-            "group remembers: /contributions shows yours "
-            "(counted, waiting, not counted — and why), "
-            "/contributions top is the reviewed board, "
-            "/milestones is the group's memory book.")
+            "group remembers: " + cmd("/contributions")
+            + " shows yours (counted, waiting, not counted — "
+            "and why), " + cmd("/contributions top")
+            + " is the reviewed board, " + cmd("/milestones")
+            + " is the group's memory book.")
         everyone.append(
-            "/help /balance — the full page for any command")
+            cmd("/help /balance") + " — the full page for any "
+            "command")
         if wa_claim_lines is not None:
             card.block_lines(wa_claim_lines,
                              title="this room, on WhatsApp:")
         card.block_lines(everyone, title="for everyone:")
         card.block_lines([
-            "/gsettings — welcome & goodbye, the rules list, "
-            "flood/link moderation, service-message cleanup, the "
-            "economy switch and transfer tax",
-            "/drop 100 10 — fund a giveaway pool from your own "
-            "sparks (or /drop treasury 100 10 from the treasury); "
-            "members claim with /claim",
-            "/grant @member 100 — pay a member from the treasury; "
-            "above the governance threshold a second admin must "
-            "/approve it first",
-            "/grant gems @member 25 — gift gems 💎 (the premium "
-            "purse moves only through governance)",
-            "/buyproperty public <district> <tier> — the treasury "
-            "buys a public building; its rent funds drops and "
-            "prizes (large buys go through /approve like any "
+            cmd("/gsettings") + " — welcome & goodbye, the "
+            "rules list, flood/link moderation, "
+            "service-message cleanup, the economy switch and "
+            "transfer tax",
+            cmd("/drop 100 10") + " — fund a giveaway pool from "
+            "your own sparks (or " + cmd("/drop treasury 100 10")
+            + " from the treasury); members claim with "
+            + cmd("/claim"),
+            cmd("/grant @member 100") + " — pay a member from "
+            "the treasury; above the governance threshold a "
+            "second admin must " + cmd("/approve")
+            + " it first",
+            cmd("/grant gems @member 25") + " — gift gems 💎 "
+            "(the premium purse moves only through governance)",
+            cmd("/buyproperty public <district> <tier>")
+            + " — the treasury buys a public building; its "
+            "rent funds drops and prizes (large buys go "
+            "through " + cmd("/approve") + " like any "
             "treasury spend)",
             # The mute family is not listed on WhatsApp: the
             # platform has no per-person mute to execute it
             # (owner ruling 2026-11-04 — a command the platform
             # cannot run does not sit on its surface).
             ("moderation, by hand: reply to a member's message "
-             "with /warn, /ban or /kick — or name @member "
-             "instead. /unban undoes a ban; /pin and /purge "
-             "work on the message you reply to; warns pile up "
-             "the ladder toward its final step (limit in "
-             "/gsettings). WhatsApp has no per-person mute — "
-             "removal is the strongest step there is."
+             "with " + cmd("/warn") + ", " + cmd("/ban")
+             + " or " + cmd("/kick") + " — or name @member "
+             "instead. " + cmd("/unban") + " undoes a ban; "
+             + cmd("/pin") + " and " + cmd("/purge")
+             + " work on the message you reply to; warns pile "
+             "up the ladder toward its final step (limit in "
+             + cmd("/gsettings") + "). WhatsApp has no "
+             "per-person mute — removal is the strongest step "
+             "there is."
              if on_whatsapp else
              "moderation, by hand: reply to a member's message "
-             "with /warn, /mute 10m|2h|1d, /ban or /kick — or name "
-             "@member instead. /unmute /unban undo them; /pin and "
-             "/purge work on the message you reply to; warns pile "
-             "up to an automatic mute (limit in /gsettings)."),
+             "with " + cmd("/warn") + ", "
+             + cmd("/mute 10m|2h|1d") + ", " + cmd("/ban")
+             + " or " + cmd("/kick") + " — or name @member "
+             "instead. " + cmd("/unmute") + " " + cmd("/unban")
+             + " undo them; " + cmd("/pin") + " and "
+             + cmd("/purge") + " work on the message you reply "
+             "to; warns pile up to an automatic mute (limit in "
+             + cmd("/gsettings") + ")."),
             # Member cleanup is Telegram machinery (member list +
             # deleted-account markers); on WhatsApp the line
             # states that truth instead of listing commands the
@@ -3445,12 +3546,13 @@ class RuntimeGroupMixin:
             ("🧹 member cleanup: deleted accounts are removed "
              "automatically on my upkeep cycle (claimed groups "
              "where I hold admin power; journaled, never "
-             "announced) — /cleanup scans and reports as a dry "
-             "run, /rmdeleted runs the removal now, and "
-             "/rminactive removes members inactive past the "
-             "window by command (kicked, not banned; every "
-             "outcome in /glog). The switches live in "
-             "/gsettings (cleanup)."
+             "announced) — " + cmd("/cleanup") + " scans and "
+             "reports as a dry run, " + cmd("/rmdeleted")
+             + " runs the removal now, and " + cmd("/rminactive")
+             + " removes members inactive past the window by "
+             "command (kicked, not banned; every outcome in "
+             + cmd("/glog") + "). The switches live in "
+             + cmd("/gsettings cleanup") + "."
              if not on_whatsapp else
              "🧹 member cleanup is a Telegram tool — WhatsApp "
              "gives me no member list to scan and no "
@@ -3458,79 +3560,88 @@ class RuntimeGroupMixin:
             # The §16 P5 kinds, same treatment as cleanup:
             # listed where the platform can run them; on
             # WhatsApp the line states the truth instead.
-            ("🏷️ the §16 kit: /tag @member <words> — a "
-             "member's tag (16 characters, no emoji; shows on "
-             "/member) · /bansender — reply to a channel post "
+            ("🏷️ the §16 kit: " + cmd("/tag @member <words>")
+             + " — a member's tag (16 characters, no emoji; "
+             "shows on " + cmd("/member") + ") · "
+             + cmd("/bansender") + " — reply to a channel post "
              "to ban that CHANNEL identity (never its owner); "
-             "/unbansender lifts it · /reactwipe @member — "
-             "wipe their recent reactions · /boosters — who's "
-             "boosting this room · auto-named forum topics "
-             "rename themselves when the duty is on "
-             "(/gsettings p5)"
+             + cmd("/unbansender") + " lifts it · "
+             + cmd("/reactwipe @member") + " — wipe their "
+             "recent reactions · " + cmd("/boosters") + " — "
+             "who's boosting this room · auto-named forum "
+             "topics rename themselves when the duty is on ("
+             + cmd("/gsettings p5") + ")"
              if not on_whatsapp else
              "🏷️ member tags, channel bans, reaction wipes "
              "and boosts are Telegram systems — WhatsApp has "
              "none of them."),
-            "/glog — the group audit log (I keep it; I only show "
-            "it when an admin asks)",
-            "/setlog <channel id> — designate the log channel: "
-            "nothing is ever posted there; an admin asks in that "
-            "channel with /glog to pull the log. /unsetlog "
-            "removes it; /log and /nolog choose which categories "
-            "the pull shows.",
-            "/strikes — the defense strike ledger: who is on "
-            "the ladder, and how close the rungs are",
-            "/lock <type> [action] — lock a content type "
-            "(stickers, links, games, polls, photos, voice, "
-            "forwards and the rest): the hit deletes, warns, "
-            "mutes, kicks or bans, and strikes the shared "
-            "ladder. /unlock <type> opens it again; /locks "
-            "lists the state.",
-            "/joinq — the join queue: requests the acceptance "
-            "rules held for a human, decided here or on the "
-            "notice's buttons; the door rules themselves live "
-            "in /gsettings (acceptance block)",
-            "/flag @member <kind> [note] — reputation (§32): "
-            "stage a cross-group record (scam · fraud · raid · "
-            "harassment · spam-ring · other); an admin confirms "
-            "it, then it warns every group they join — without "
-            "ever deciding admission itself. Bare /flag reviews "
-            "the proposals reports and sensor bans filed; "
-            "/flag retract @member clears this group's records",
-            "/rep @member — their reputation file: live records, "
-            "sources, and what became of them",
-            "/gsettings conflict off|crime|warfare — the "
-            "conflict layer (§23): crime needs crime mode; "
-            "wars, territory and governance capture need "
+            cmd("/glog") + " — the group audit log (I keep it; "
+            "I only show it when an admin asks)",
+            cmd("/setlog <channel id>") + " — designate the log "
+            "channel: nothing is ever posted there; an admin "
+            "asks in that channel with " + cmd("/glog")
+            + " to pull the log. " + cmd("/unsetlog")
+            + " removes it; " + cmd("/log") + " and "
+            + cmd("/nolog") + " choose which categories the "
+            "pull shows.",
+            cmd("/strikes") + " — the defense strike ledger: "
+            "who is on the ladder, and how close the rungs are",
+            cmd("/lock <type> [action]") + " — lock a content "
+            "type (stickers, links, games, polls, photos, "
+            "voice, forwards and the rest): the hit deletes, "
+            "warns, mutes, kicks or bans, and strikes the "
+            "shared ladder. " + cmd("/unlock <type>")
+            + " opens it again; " + cmd("/locks")
+            + " lists the state.",
+            cmd("/joinq") + " — the join queue: requests the "
+            "acceptance rules held for a human, decided here "
+            "or on the notice's buttons; the door rules "
+            "themselves live in "
+            + cmd("/gsettings acceptance") + " block",
+            cmd("/flag @member <kind> [note]") + " — reputation "
+            "(§32): stage a cross-group record (scam · fraud · "
+            "raid · harassment · spam-ring · other); an admin "
+            "confirms it, then it warns every group they join "
+            "— without ever deciding admission itself. Bare "
+            + cmd("/flag") + " reviews the proposals reports "
+            "and sensor bans filed; "
+            + cmd("/flag retract @member")
+            + " clears this group's records",
+            cmd("/rep @member") + " — their reputation file: "
+            "live records, sources, and what became of them",
+            cmd("/gsettings conflict off|crime|warfare")
+            + " — the conflict layer (§23): crime needs crime "
+            "mode; wars, territory and governance capture need "
             "warfare. `/gsettings conflict drops N` sets the "
             "daily system-drop budget (§35, 0 = none); "
             "`conflict police on|off` stands the precinct up "
-            "or down. Police actions land in /glog with their "
-            "evidence; a police jail's Undo lifts the jail "
-            "only — fines, raids and bounties are settlements.",
+            "or down. Police actions land in " + cmd("/glog")
+            + " with their evidence; a police jail's Undo "
+            "lifts the jail only — fines, raids and bounties "
+            "are settlements.",
             "I moderate on my own: floods, repeat spam and "
             "off-allowlist links get deleted; crash payloads are "
             "quarantined, channel injections and mass tags are "
             "struck; repeat offenders are muted, kicked, then "
-            "banned — all tuned in /gsettings.",
-            "/gsettings rhythm — the room's clock: silent "
-            "hours (system posts hold for a morning digest; "
-            "moderation never holds), the group's own clock "
-            "offset, the nightshield (the door tightens at "
-            "night, drop/war events pause), the daily group "
+            "banned — all tuned in " + cmd("/gsettings") + ".",
+            cmd("/gsettings rhythm") + " — the room's clock: "
+            "silent hours (system posts hold for a morning "
+            "digest; moderation never holds), the group's own "
+            "clock offset, the nightshield (the door tightens "
+            "at night, drop/war events pause), the daily group "
             "briefing, reminders, and poll quorum. "
             "`/gsettings review …` runs §26 contribution "
             "review (off|auto|assisted|manual + the queue).",
-            "/poll treasury grant @member 500 — a treasury "
-            "poll: it passes with quorum and the grant executes "
-            "through governance on close; it fails, nothing "
-            "moves.",
+            cmd("/poll treasury grant @member 500") + " — a "
+            "treasury poll: it passes with quorum and the "
+            "grant executes through governance on close; it "
+            "fails, nothing moves.",
         ], title="for admins:")
         card.note(
             f"{len(members)} members in my ledger · "
             f"{len(settings.get('rules') or [])} rules · welcome "
             f"{'on' if settings['welcome_enabled'] else 'off'} · "
-            f"link moderation "
+            "link moderation "
             f"{'allowlist' if (settings['moderation'].get('link_allowlist')) else 'open'}")
         from ...social.chat.expression import buttons_from_spec
 
@@ -3629,9 +3740,9 @@ class RuntimeGroupMixin:
                 key, message, wanted)
             if not res.found:
                 if res.channel_post:
-                    return (f"that was posted as "
+                    return ("that was posted as "
                             f"{res.channel_label} — a channel, "
-                            f"not a member with a card.")
+                            "not a member with a card.")
                 return res.exhaustion_text()
             target = surface.member(key, res.member.user_id)
             if target is None:
@@ -3762,7 +3873,7 @@ class RuntimeGroupMixin:
                                     found["group_title"]}
         if not target_id:
             if is_whatsapp:
-                scanned = (f" — the live roster scan of "
+                scanned = (" — the live roster scan of "
                            f"{wa_scanned} WhatsApp group(s) "
                            "didn't find it either"
                            if wa_scanned else "")
@@ -3911,7 +4022,7 @@ class RuntimeGroupMixin:
                     if journal_phone:
                         phone = journal_phone
                         phone_source = (
-                            "added via /addcontact" + (
+                            "added via " + cmd("/addcontact") + (
                                 f" on {_fmt_ts(journal_ts)}"
                                 if journal_ts else ""))
                     else:
@@ -4130,7 +4241,7 @@ class RuntimeGroupMixin:
             if status_kind == "online":
                 presence = "online now"
             elif status_kind == "offline" and last_seen_ts:
-                presence = (f"last seen "
+                presence = ("last seen "
                             f"{_fmt_ts(last_seen_ts)}")
             elif status_kind == "recently":
                 presence = "recently (Telegram's own bucket)"
@@ -4196,7 +4307,7 @@ class RuntimeGroupMixin:
                                "shown.")
                 elif db_state == "absent":
                     db_note = (" Devon holds no copy of the "
-                               "database (run /lookup provision "
+                               + "database (run " + cmd("/lookup provision") + " " +
                                "telegramdb).")
                 elif db_state == "no-row":
                     window = self._lookup_telegramdb_window()
@@ -4208,7 +4319,7 @@ class RuntimeGroupMixin:
                               "number to mutual contacts or when the "
                               "account sets it public; no route found "
                               "one (live read, userbot contacts, "
-                              "/addcontact record, Telegram user "
+                              + cmd("/addcontact record") + ", Telegram user "
                               f"database).{db_note} Paid lookup APIs "
                               "stay out unless you supply a key.")
             rows = [("Telegram ID", target_id),
@@ -5664,10 +5775,10 @@ class RuntimeGroupMixin:
                 if status.get("status") == "building" else ""
             if progress:
                 return ("Telegram user database: still building — "
-                        f"{progress}.  /lookup provision says when "
-                        "it lands.")
+                        + f"{progress}.  " + cmd("/lookup provision")
+                        + " says when it lands.")
             return ("Telegram user database: still building — "
-                    "check again with /lookup provision.")
+                    + "check again with " + cmd("/lookup provision") + ".")
 
         if len(parts) >= 2 and parts[1].lower() == "telegramdb":
             st = ensure_telegramdb(
@@ -5679,9 +5790,9 @@ class RuntimeGroupMixin:
                     f" Its coverage is {window} — accounts created "
                     "after that window are not in it."
                     if window else "")
-                return (f"Telegram user database: already stocked "
-                        f"— {st['rows']} usable rows.  /lookup can "
-                        f"uncover a number from it when the account "
+                return ("Telegram user database: already stocked "
+                        + f"— {st['rows']} usable rows.  " + cmd("/lookup") + " can "
+                        "uncover a number from it when the account "
                         f"hides it.{window_note}")
             if in_memory_building or st["status"] == "building":
                 return _building_line(st)
@@ -5696,12 +5807,12 @@ class RuntimeGroupMixin:
             except OSError:
                 free = None
             if free is not None and free < NEED_BYTES:
-                return (f"Telegram user database: cannot build — "
+                return ("Telegram user database: cannot build — "
                         f"it needs {NEED_BYTES / 1024 ** 3:.1f} GB "
-                        f"free and this box has "
+                        "free and this box has "
                         f"{free / 1024 ** 3:.1f} GB free.  Clear "
-                        f"space first, then run /lookup provision "
-                        f"telegramdb again.")
+                        + "space first, then run " + cmd("/lookup provision") + " "
+                        "telegramdb again.")
 
             def _run() -> None:
                 self._telegramdb_build = build_db(home=home)
@@ -5726,8 +5837,8 @@ class RuntimeGroupMixin:
                         + " — starting over.)")
             return ("Telegram user database: building in the "
                     "background — the public 4.6 GB corpus is "
-                    "being indexed.  /lookup provision says when "
-                    f"it lands.{note}")
+                    + "being indexed.  " + cmd("/lookup provision")
+                    + f" says when it lands.{note}")
         if in_memory_building:
             return _building_line(
                 ensure_telegramdb(home=home, building=True))
@@ -5741,15 +5852,15 @@ class RuntimeGroupMixin:
                 "after that window are not in it."
                 if window else
                 " (Stale data: absence means nothing.)")
-            return (f"Telegram user database: stocked — "
-                    f"{st['rows']} usable rows.  /lookup can "
-                    f"uncover a number from it when the account "
+            return ("Telegram user database: stocked — "
+                    + f"{st['rows']} usable rows.  " + cmd("/lookup") + " can "
+                    "uncover a number from it when the account "
                     f"hides it.{window_note}")
         if st["status"] in ("failed", "interrupted"):
             return (f"Telegram user database: {st['detail']}  "
-                    f"Run /lookup provision telegramdb to rebuild "
-                    f"it.")
-        return ("Telegram user database: not stocked.  /lookup "
+                    + "Run " + cmd("/lookup provision telegramdb") + " to rebuild "
+                    "it.")
+        return ("Telegram user database: not stocked.  " + cmd("/lookup") + " " +
                 "provision telegramdb stocks it — it downloads "
                 "the public 4.6 GB corpus and builds a local "
                 "index (needs ~3 GB free).")
@@ -5918,7 +6029,7 @@ class RuntimeGroupMixin:
         if not groups:
             return ("this channel isn't any group's log channel — "
                     "designate it from the group first: "
-                    "/setlog <channel id>.")
+                    + cmd("/setlog <channel id>") + ".")
         if len(groups) > 1:
             return ("several groups log here — ask in the group "
                     "itself to read one: " + ", ".join(groups)
@@ -5943,7 +6054,7 @@ class RuntimeGroupMixin:
             return ("nothing in the log for the categories this "
                     "group shows (" + ", ".join(enabled) + ") — "
                     "the log itself still holds everything; turn "
-                    "a category back on with /log <category> in "
+                    + "a category back on with " + cmd("/log <category>") + " in " +
                     "the group.")
         card = Card("settings", title="Group log", icon="📋")
         card.board("\n".join(_audit_line(entry)
@@ -6007,13 +6118,13 @@ class RuntimeGroupMixin:
             if old:
                 return (f"log channel: {old} — nothing is ever "
                         "posted there; an admin asks in that "
-                        "channel with /glog to pull the log. "
-                        "/unsetlog removes it; /log and /nolog "
+                        + "channel with " + cmd("/glog") + " to pull the log. " +
+                        cmd("/unsetlog") + " removes it; " + cmd("/log") + " and " + cmd("/nolog") + " " +
                         "choose which categories the pull shows.")
-            return ("no log channel set — /setlog <channel id> "
+            return ("no log channel set — " + cmd("/setlog <channel id>") + " " +
                     "designates one (the channel's id, or "
                     "platform:id). Nothing is ever posted to it; "
-                    "an admin asks in that channel with /glog to "
+                    + "an admin asks in that channel with " + cmd("/glog") + " to " +
                     "pull the log.")
         channel = self._normalize_log_channel(key, raw)
         if channel is None:
@@ -6032,8 +6143,8 @@ class RuntimeGroupMixin:
         surface.store.save()
         return (f"log channel: {channel} — nothing is ever "
                 "posted there. An admin asks in that channel "
-                "with /glog to pull this group's log; /log and "
-                "/nolog choose which categories the pull shows.")
+                + "with " + cmd("/glog") + " to pull this group's log; " + cmd("/log") + " and " +
+                cmd("/nolog") + " choose which categories the pull shows.")
 
     def _control_unsetlog(self, arg, message) -> str:  # type: ignore[no-untyped-def]
         """Remove the log-channel designation.  The held log
@@ -6053,7 +6164,7 @@ class RuntimeGroupMixin:
                        by=actor)
         surface.store.save()
         return (f"log channel removed ({old}) — the log stays "
-                "held; /glog in the group still reads it.")
+                + "held; " + cmd("/glog") + " in the group still reads it.")
 
     #: Short names for the log categories (/log and /nolog).
     _LOG_CATEGORY_ALIASES = {
@@ -6150,7 +6261,7 @@ class RuntimeGroupMixin:
         surface = self._group_surface()
         words = str(arg or "").split()
         if not words:
-            return ("usage: /lock <type> [action] — the types "
+            return ("usage: " + cmd("/lock <type> [action]") + " — the types " +
                     "are: "
                     + ", ".join(MEDIA_LOCK_LABELS[k]
                                 for k in MEDIA_LOCK_KINDS)
@@ -6158,13 +6269,13 @@ class RuntimeGroupMixin:
                       "mute, kick or ban (sban/smute/skick/swarn "
                       "run as their loud equivalent until Silent "
                       "Actions lands); without one, the group's "
-                      "block action applies. /locks lists the "
+                      + "block action applies. " + cmd("/locks") + " lists the " +
                       "state.")
         kind = self._LOCK_ALIASES.get(words[0].lower(),
                                       words[0].lower())
         action = words[1].lower() if len(words) > 1 else ""
         if len(words) > 2:
-            return ("usage: /lock <type> [action] — one type, "
+            return ("usage: " + cmd("/lock <type> [action]") + " — one type, " +
                     "one action.")
         if kind != "all" and kind not in MEDIA_LOCK_KINDS:
             return (f"I don't lock {words[0]!r} — the types are: "
@@ -6217,10 +6328,10 @@ class RuntimeGroupMixin:
         surface = self._group_surface()
         words = str(arg or "").split()
         if not words:
-            return ("usage: /unlock <type> — the types are: "
+            return ("usage: " + cmd("/unlock <type>") + " — the types are: "
                     + ", ".join(MEDIA_LOCK_LABELS[k]
                                 for k in MEDIA_LOCK_KINDS)
-                    + ". /locks lists the state.")
+                    + ". " + cmd("/locks") + " lists the state.")
         kind = self._LOCK_ALIASES.get(words[0].lower(),
                                       words[0].lower())
         if kind != "all" and kind not in MEDIA_LOCK_KINDS:
@@ -6258,10 +6369,10 @@ class RuntimeGroupMixin:
         surface = self._group_surface()
         block = (surface.store.settings(key).get("defense") or {}
                  ).get("media_locks") or {}
-        return (f"locks for this group: "
+        return ("locks for this group: "
                 f"{describe_media_locks(block)}. "
-                "/lock <type> [action] locks one, /unlock <type> "
-                "opens it, /gsettings medialock does the same.")
+                + cmd("/lock <type> [action]") + " locks one, " + cmd("/unlock <type>") + " " +
+                "opens it, " + cmd("/gsettings medialock") + " does the same.")
 
     def _control_gsettings(self, tail, message) -> str:  # type: ignore[no-untyped-def]
         key = self._group_key_or_none(message)
@@ -6306,7 +6417,7 @@ class RuntimeGroupMixin:
                          bool(s["economy_enabled"]))],
                 [(button_label("theme", f"Theme: {theme_now}",
                                settings=s),
-                  f"gsettings theme "
+                  "gsettings theme "
                   f"{theme_cycle.get(theme_now, 'house')}"),
                  _toggle("stamp", "Stamp", "stamp",
                          bool(pres.get("stamp", True)))],
@@ -6345,7 +6456,7 @@ class RuntimeGroupMixin:
                     "mute settings are stored for this group, "
                     "but WhatsApp has no per-person mute for "
                     "them to fire — at execution they refuse "
-                    "honestly (see /glog) instead of pretending.")
+                    + "honestly (see " + cmd("/glog") + ") instead of pretending.")
             degraded = []
             for entry in surface.audit(key, limit=50):
                 if entry.get("kind") == "moderation_unexecuted":
@@ -6375,7 +6486,7 @@ class RuntimeGroupMixin:
                 f"{', '.join(mod.get('link_allowlist') or []) or 'open'}"
                 f" · filters: {len(mod.get('word_filters') or [])} "
                 f"({mod.get('filter_action') or 'delete'})"
-                f" · slow mode "
+                " · slow mode "
                 f"{'off' if not int(mod.get('slowmode_delay_s') or 0) else _duration_text(int(mod.get('slowmode_delay_s') or 0))}",
                 f"economy: {'on' if s['economy_enabled'] else 'off'}"
                 f" · transfer tax {s.get('transfer_tax_pct', 2)}%"
@@ -6383,35 +6494,35 @@ class RuntimeGroupMixin:
                 f" · governance ≥{s.get('governance_threshold', 500)}",
             ])
             defense_lines = [
-                f"autonomy "
+                "autonomy "
                 f"{'ON' if d.get('autonomy', True) else 'OFF'}"
-                f" (owner's switch — WhatsApp: any admin; "
-                f"Telegram: group owner only)",
-                f"anticrash: "
+                " (owner's switch — WhatsApp: any admin; "
+                "Telegram: group owner only)",
+                "anticrash: "
                 f"{'on' if d_ac.get('enabled', True) else 'off'}"
                 f" ({d_ac.get('action', 'delete')}) · antichannel: "
                 f"{'on' if d_ch.get('enabled', True) else 'off'}"
-                f" · antitag: "
+                " · antitag: "
                 f"{'on' if d_tg.get('enabled', True) else 'off'}"
                 f" (≤{d_tg.get('max_mentions', 10)} mentions or "
                 f"{d_tg.get('max_roster_pct', 20)}% of the group)",
-                f"antidelete: "
+                "antidelete: "
                 f"{'on' if d_dl.get('enabled', True) else 'off'}"
                 f" ({d_dl.get('mode', 'log')}) · antiedit: "
                 f"{'on' if d_ed.get('enabled', True) else 'off'}"
                 f" ({d_ed.get('mode', 'log')}) · "
-                f"mute default: "
+                "mute default: "
                 f"{_duration_text(int(s.get('mute_default_s') or 0)) if s.get('mute_default_s') else 'ask'}",
-                f"media locks: "
+                "media locks: "
                 f"{_describe_media_locks(d.get('media_locks') or {})}",
-                f"log channel: "
+                "log channel: "
                 f"{(s.get('log_channel') or {}).get('channel') or 'none'}"
-                f" (pull-only — /setlog sets it; /log and /nolog "
-                f"choose the categories the pull shows)",
-                f"scamlink: "
+                + " (pull-only — " + cmd("/setlog") + " sets it; " + cmd("/log") + " and " + cmd("/nolog") + " "
+                "choose the categories the pull shows)",
+                "scamlink: "
                 f"{'on' if d_sl.get('enabled', True) else 'off'}"
                 f" (≤{d_sl.get('max_links', 3)} links per message"
-                f" · suspicious: "
+                " · suspicious: "
                 f"{d_sl.get('suspicious', 'flag')})",
             ]
             defense_lines += [f"⚠ {note}" for note in honesty]
@@ -6425,11 +6536,11 @@ class RuntimeGroupMixin:
                 f"theme: {game_style.theme} · games render "
                 f"{game_style.preset} · panels render "
                 f"{economy_style.preset}",
-                f"stamp: "
+                "stamp: "
                 f"{'ON' if pres.get('stamp', True) else 'OFF'}"
                 f" — \"{pres.get('stamp_text') or DEFAULT_STAMP_TEXT}\""
-                f" on presented panels"
-                + (f" (classes: "
+                " on presented panels"
+                + (" (classes: "
                    f"{', '.join(pres.get('stamp_classes') or [])})"
                    if pres.get("stamp_classes") else ""),
             ], title="Presentation")
@@ -6449,14 +6560,14 @@ class RuntimeGroupMixin:
                 f"mode: {acc.get('mode', 'open')} · action on a "
                 f"failed check: {acc.get('action', 'restricted')}"
                 f" · grace {int(acc.get('grace_minutes') or 60)}m"
-                f" · auto-approve "
+                " · auto-approve "
                 f"{'on' if acc.get('auto_approve', True) else 'off'}",
                 "criteria on: "
                 + (", ".join(crit_on) if crit_on
                    else "none — the door is open"),
                 f"queue: {queue_n} waiting · raid posture: "
                 f"{'ACTIVE (tightened)' if raid_now else 'calm'}",
-                f"raid: auto-arm "
+                "raid: auto-arm "
                 f"{'off' if burst == 0 else f'on {burst} joins'}"
                 f" · holds {int(acc.get('raid_cooldown_s') or 600)}s"
                 f" · grace {int(acc.get('raid_grace_minutes') or 5)}m"
@@ -6490,10 +6601,10 @@ class RuntimeGroupMixin:
             con_health = surface.conflict.health(key)
             card.block_lines([
                 f"mode: {con.get('mode', 'off')} — crime verbs, "
-                f"heists, gangs and drops need crime; wars, "
-                f"territory and capture need warfare",
+                "heists, gangs and drops need crime; wars, "
+                "territory and capture need warfare",
                 f"system drops: {con.get('drops_per_day', 2)}"
-                f"/day budget · police: "
+                "/day budget · police: "
                 f"{'on' if con.get('police', True) else 'off'}"
                 f" · war escrow {con.get('war_escrow', 200)}",
                 (f"street now: {con_health.get('gangs', 0)} "
@@ -6502,7 +6613,7 @@ class RuntimeGroupMixin:
                  f"{con_health.get('open_bounties', 0)} bounties"
                  if con_health.get("ok") else
                  "street now: the conflict state is unreadable "
-                 "— the layer is frozen (see /glog)"),
+                 + "— the layer is frozen (see " + cmd("/glog") + ")"),
             ], title="Conflict")
             # System-output claim (§33): where Devon's bot
             # systems may speak and accrue in this room — the
@@ -6515,7 +6626,7 @@ class RuntimeGroupMixin:
             claim_now = surface.claim_state(key)
             if claim_now["claimed"]:
                 claim_line = (
-                    f"system output: ON — claimed "
+                    "system output: ON — claimed "
                     f"({claim_now['source']})")
             else:
                 claim_line = (
@@ -6533,14 +6644,14 @@ class RuntimeGroupMixin:
                 f"ledger: FROZEN — {diag['ledger_frozen']}"
                 if diag["ledger_frozen"] else
                 f"ledger: healthy — {diag['ledger_entries']} "
-                f"entries, balances rebuild from it")
+                "entries, balances rebuild from it")
             diag_lines = [
                 claim_line,
-                f"claim facts: designated "
+                "claim facts: designated "
                 f"{'yes' if diag['designated'] else 'no'} · "
                 f"{admin_word} · platform "
                 f"{'bot' if diag['bot_platform'] else 'personal'}"
-                f" · economy "
+                " · economy "
                 f"{'on' if diag['economy_enabled'] else 'off'}",
                 ledger_line,
             ]
@@ -6559,19 +6670,19 @@ class RuntimeGroupMixin:
             try:
                 svc = getattr(self, "_expression_service", None)
                 if svc is not None:
-                    lib_n = (f" · library "
+                    lib_n = (" · library "
                              f"{len(svc().library)} items")
             except Exception:  # noqa: BLE001 - display only
                 lib_n = ""
             card.block_lines([
-                f"expression: "
+                "expression: "
                 f"{'on' if expr.get('enabled', True) else 'off'}"
                 f" · gifs {expr.get('gifs', 'normal')}"
-                f" · welcome media "
+                " · welcome media "
                 f"{'on' if expr.get('welcome_media', True) else 'off'}"
-                f" · ban theatre "
+                " · ban theatre "
                 f"{'on' if expr.get('ban_theatre', True) else 'off'}"
-                f" · auto-collect "
+                " · auto-collect "
                 f"{'on' if expr.get('auto_collect', False) else 'off'}"
                 f"{lib_n}",
                 "warnings carry a moment like the rest of the "
@@ -6584,13 +6695,13 @@ class RuntimeGroupMixin:
             pending_n = len(surface.flag_proposals(key))
             card.block_lines([
                 f"join warnings: {rep.get('warning', 'public')}"
-                f" — what happens when someone carrying a "
-                f"cross-group record is admitted here",
+                " — what happens when someone carrying a "
+                "cross-group record is admitted here",
                 f"the book: {rep_stats['live']} live records "
-                f"across every group I serve"
+                "across every group I serve"
                 + (f" · {pending_n} flag proposal"
                    f"{'s' if pending_n != 1 else ''} waiting "
-                   f"here (/flag reviews them)"
+                   + "here (" + cmd("/flag") + " reviews them)"
                    if pending_n else ""),
                 "a record never decides admission — the door "
                 "rules above do; it only warns, and only about "
@@ -6608,17 +6719,17 @@ class RuntimeGroupMixin:
                 "mode", "off")
             rhy_queue = len(surface.contribution_queue(key))
             card.block_lines([
-                f"silent hours: "
+                "silent hours: "
                 f"{'on' if rhy.get('silent_enabled') else 'off'}"
                 f" · {rhy.get('silent_start', '23:00')}–"
                 f"{rhy.get('silent_end', '07:00')} "
                 f"{_fmt_offset(int(rhy.get('tz_offset_min') or 0))}"
-                f" · nightshield "
+                " · nightshield "
                 f"{'on' if rhy.get('nightshield') else 'off'}",
-                f"briefing: "
+                "briefing: "
                 f"{'on' if rhy.get('briefing_enabled') else 'off'}"
                 f" at {rhy.get('briefing_hour', 8)}:00 group "
-                f"time · reminders: "
+                "time · reminders: "
                 f"{len(rhy.get('reminders') or [])} set, "
                 f"{'on' if rhy.get('reminders_enabled', True) else 'off'}",
                 f"polls: quorum {rhy.get('poll_quorum', 3)} · "
@@ -6632,13 +6743,13 @@ class RuntimeGroupMixin:
             brd = s.get("boards") or {}
             card.block_lines([
                 f"daily: {', '.join(brd.get('daily') or []) or '—'}"
-                f" · weekly: "
+                " · weekly: "
                 f"{', '.join(brd.get('weekly') or []) or '—'}"
-                f" · publish hour "
+                " · publish hour "
                 f"{int(brd.get('hour', 20))}:00 group time",
                 "boards post on the cycle and hold through "
                 "silent hours; movement reads the last "
-                "published snapshot — /boards peeks never move "
+                + "published snapshot — " + cmd("/boards") + " peeks never move " +
                 "the baseline",
             ], title="Boards")
             # Member cleanup: the deleted-account scan + the
@@ -6646,18 +6757,18 @@ class RuntimeGroupMixin:
             # the commands read.
             cln = s.get("cleanup") or {}
             card.block_lines([
-                f"removals: "
+                "removals: "
                 f"{'on' if cln.get('enabled', True) else 'OFF'}"
-                f" · auto-remove deleted: "
+                " · auto-remove deleted: "
                 f"{'on' if cln.get('auto_deleted', True) else 'OFF'}"
-                f" · inactivity window: "
+                " · inactivity window: "
                 f"{int(cln.get('inactive_days') or 90)} days",
                 "deleted accounts are removed automatically "
                 "on the upkeep cycle (claimed groups where I "
                 "hold admin power, under the defense autonomy "
-                "switch; journaled in /glog, never announced) · "
-                "/cleanup scans and reports · /rmdeleted runs "
-                "the removal now · /rminactive removes members "
+                + "switch; journaled in " + cmd("/glog") + ", never announced) · " +
+                cmd("/cleanup") + " scans and reports · " + cmd("/rmdeleted") + " runs " +
+                "the removal now · " + cmd("/rminactive") + " removes members " +
                 "inactive past the window, by command only — "
                 "Telegram groups only; admins, bots and my own "
                 "accounts are never removed",
@@ -6674,7 +6785,7 @@ class RuntimeGroupMixin:
             card.block_lines([
                 f"roster diff: {_rd.describe_roster_diff(_rd_cfg)}",
                 "joins, leaves, name changes and role changes "
-                "land in /glog — the diff posts nothing, ever · "
+                + "land in " + cmd("/glog") + " — the diff posts nothing, ever · " +
                 "the live list comes from the userbot; on the "
                 "Bot API alone a small group is probed member "
                 "by member, a large one is skipped honestly · "
@@ -6689,19 +6800,19 @@ class RuntimeGroupMixin:
             if not _on_wa:
                 p5 = s.get("p5") or {}
                 card.block_lines([
-                    f"topic auto-rename: "
+                    "topic auto-rename: "
                     f"{'on' if p5.get('topics_rename') else 'OFF'}"
-                    f" · admin command scopes: "
+                    " · admin command scopes: "
                     f"{'on' if p5.get('member_scopes') else 'OFF'}"
-                    f" · ephemeral answers: "
+                    " · ephemeral answers: "
                     f"{'on' if p5.get('ephemeral') else 'OFF'}",
                     "auto-named forum topics get a proper name "
                     "from their first message · scopes sync "
                     "gives this room's admins their full "
                     "command menu (bot surface) · ephemeral "
-                    "sends sensitive replies (/balance) to the "
-                    "asker only · /tag, /bansender, "
-                    "/reactwipe and /boosters ride along",
+                    + "sends sensitive replies (" + cmd("/balance") + ") to the " +
+                    "asker only · " + cmd("/tag") + ", " + cmd("/bansender") + ", " +
+                    cmd("/reactwipe") + " and " + cmd("/boosters") + " ride along",
                 ], title="P5 layer")
             # The ladder's step menu (§30): on WhatsApp the
             # mute/restrict steps are not offered — the
@@ -6844,7 +6955,7 @@ class RuntimeGroupMixin:
                 "`… roster now` · `… roster status` — scheduled "
                 "roster diffing (§9.1): the roster is checked "
                 "against the live member list on a schedule, "
-                "changes land in /glog, nothing is posted",
+                + "changes land in " + cmd("/glog") + ", nothing is posted",
             ], title="Change it")
             card.note("tap a button to flip a switch, or type a "
                       "command")
@@ -6882,7 +6993,7 @@ class RuntimeGroupMixin:
                 surface, key, text.split()[1:])
             if out is not None:
                 return out
-            return ("usage: /gsettings expression on|off · "
+            return ("usage: " + cmd("/gsettings expression on|off") + " · " +
                     "expression gifs off|low|normal · "
                     "expression welcome on|off · "
                     "expression ban on|off · "
@@ -6895,7 +7006,7 @@ class RuntimeGroupMixin:
                 surface, key, text.split()[1:])
             if out is not None:
                 return out
-            return ("usage: /gsettings reputation "
+            return ("usage: " + cmd("/gsettings reputation") + " " +
                     "public|admins|restricted|off")
         if head == "conflict":
             # The conflict layer (§23/§24/§35): mode, the drop
@@ -6905,7 +7016,7 @@ class RuntimeGroupMixin:
                 surface, key, text.split()[1:])
             if out is not None:
                 return out
-            return ("usage: /gsettings conflict "
+            return ("usage: " + cmd("/gsettings conflict") + " " +
                     "off|crime|warfare · conflict drops N · "
                     "conflict police on|off · conflict escrow N")
         if head == "rhythm":
@@ -6917,7 +7028,7 @@ class RuntimeGroupMixin:
                 surface, key, text.split()[1:])
             if out is not None:
                 return out
-            return ("usage: /gsettings rhythm on|off · rhythm "
+            return ("usage: " + cmd("/gsettings rhythm on|off") + " · rhythm " +
                     "silent HH:MM HH:MM · rhythm tz +1 · rhythm "
                     "nightshield on|off · rhythm briefing "
                     "on|off|hour N · rhythm reminder add HH:MM "
@@ -6930,7 +7041,7 @@ class RuntimeGroupMixin:
                 surface, key, text.split()[1:])
             if out is not None:
                 return out
-            return ("usage: /gsettings boards daily "
+            return ("usage: " + cmd("/gsettings boards daily") + " " +
                     "sparks|gems|messages|contributions|gangs "
                     "(or full board ids) · boards weekly "
                     "<spec...> · boards hour N · boards off")
@@ -6944,7 +7055,7 @@ class RuntimeGroupMixin:
                 surface, key, text.split()[1:])
             if out is not None:
                 return out
-            return ("usage: /gsettings cleanup on|off · "
+            return ("usage: " + cmd("/gsettings cleanup on|off") + " · " +
                     "cleanup auto on|off · cleanup days N")
         if head == "roster":
             # Scheduled roster diffing (§9.1): cadence, a manual
@@ -6954,7 +7065,7 @@ class RuntimeGroupMixin:
                 surface, key, text.split()[1:], message=message)
             if out is not None:
                 return out
-            return ("usage: /gsettings roster off|daily|weekly "
+            return ("usage: " + cmd("/gsettings roster off|daily|weekly") + " " +
                     "[hour N] · roster now · roster status")
         if head in ("p5", "topics", "scopes", "ephemeral"):
             # The §16 P5 layer's switches: the topic
@@ -6966,7 +7077,7 @@ class RuntimeGroupMixin:
                 by=str(message.sender_id or ""), message=message)
             if out is not None:
                 return out
-            return ("usage: /gsettings topics on|off · scopes "
+            return ("usage: " + cmd("/gsettings topics on|off") + " · scopes " +
                     "on|off|sync|clear · ephemeral on|off")
         if head == "review":
             # §26 contribution review: the mode and the queue —
@@ -6977,7 +7088,7 @@ class RuntimeGroupMixin:
                 by=str(message.sender_id or ""))
             if out is not None:
                 return out
-            return ("usage: /gsettings review "
+            return ("usage: " + cmd("/gsettings review") + " " +
                     "off|auto|assisted|manual · review queue · "
                     "review approve N · review reject N")
         if head == "warns" and rest.isdigit():
@@ -7005,15 +7116,15 @@ class RuntimeGroupMixin:
             secs, _why = _parse_duration(rest2)
             if secs:
                 surface.update_settings(key, mute_default_s=secs)
-                return (f"standing mute length "
+                return ("standing mute length "
                         f"{_duration_text(secs)} when a named "
-                        f"member is given none.")
-            return "usage: /gsettings mute default 10m|2h|1d|off"
+                        "member is given none.")
+            return "usage: " + cmd("/gsettings mute default 10m|2h|1d|off")
         if head == "fine" and rest.lstrip("-").isdigit():
             amount = max(0, int(rest))
             surface.update_settings(key, fine_amount=amount)
             return (f"moderation fine {amount} sparks per auto-mute "
-                    f"(paid to the treasury)."
+                    "(paid to the treasury)."
                     if amount else "moderation fines off.")
         if head == "governance" and rest.isdigit():
             threshold = max(0, int(rest))
@@ -7037,10 +7148,10 @@ class RuntimeGroupMixin:
             if verb in ("on", "off") and not rest2:
                 cfg["enabled"] = verb == "on"
                 surface.update_settings(key, exchange=cfg)
-                return (f"currency exchange "
+                return ("currency exchange "
                         f"{'on' if cfg['enabled'] else 'off'} — "
-                        f"members convert games coins ⇄ sparks "
-                        f"with /convert.")
+                        "members convert games coins ⇄ sparks "
+                        + "with " + cmd("/convert") + ".")
             if verb == "pool" and rest2.isdigit():
                 cfg["pool_sparks"] = max(0, int(rest2))
                 surface.update_settings(key, exchange=cfg)
@@ -7048,36 +7159,36 @@ class RuntimeGroupMixin:
                     return ("exchange pool set to 0 — the "
                             "exchange is closed until an admin "
                             "allocates a weekly pool.")
-                return (f"exchange pool "
+                return ("exchange pool "
                         f"{cfg['pool_sparks']} sparks a week.")
             if verb == "rate" and rest2.isdigit():
                 cfg["base_rate"] = max(1, int(rest2))
                 surface.update_settings(key, exchange=cfg)
-                return (f"exchange base rate "
+                return ("exchange base rate "
                         f"{cfg['base_rate']} sparks per 100 coins "
-                        f"(the live rate floats 60–140% of it "
-                        f"with the pool).")
+                        "(the live rate floats 60–140% of it "
+                        "with the pool).")
             if verb == "spread" and rest2.rstrip("%").isdigit():
                 pct = max(0, min(90, int(rest2.rstrip("%"))))
                 cfg["spread_bps"] = pct * 100
                 surface.update_settings(key, exchange=cfg)
                 return (f"reverse-door spread {pct}% — a round "
-                        f"trip always loses it.")
+                        "trip always loses it.")
             if verb == "skim" and rest2.rstrip("%").isdigit():
                 pct = max(0, min(10, int(rest2.rstrip("%"))))
                 cfg["skim_pct"] = pct
                 surface.update_settings(key, exchange=cfg)
                 return (f"territory skim {pct}% on conversions "
-                        f"while a gang holds power "
-                        f"(0 = no skim).") if pct else \
+                        "while a gang holds power "
+                        "(0 = no skim).") if pct else \
                     "territory skim off."
             if verb == "allowance" and rest2.isdigit():
                 cfg["allowance_base"] = max(0, int(rest2))
                 surface.update_settings(key, exchange=cfg)
-                return (f"base conversion allowance "
+                return ("base conversion allowance "
                         f"{cfg['allowance_base']} sparks a week "
-                        f"(level, mastery and gang rank grow it).")
-            return ("usage: /gsettings exchange on|off · "
+                        "(level, mastery and gang rank grow it).")
+            return ("usage: " + cmd("/gsettings exchange on|off") + " · " +
                     "exchange pool <sparks a week> · exchange "
                     "rate <sparks per 100 coins> · exchange "
                     "spread <pct> · exchange skim <pct> · "
@@ -7115,17 +7226,17 @@ class RuntimeGroupMixin:
             return f"flood action: {rest2.lower()}."
         if head == "flood" and rest.lower() == "mode":
             return ("flood mode: mute | ban | kick | tban | tmute "
-                    "— /gsettings flood mode <one>.")
+                    + "— " + cmd("/gsettings flood mode <one>") + ".")
         if head == "flood" and rest.lower() == "duration":
             parsed, _why = _parse_duration(rest2)
             if parsed is None or parsed <= 0:
-                return ("usage: /gsettings flood duration 30m|2h|1d "
+                return ("usage: " + cmd("/gsettings flood duration 30m|2h|1d") + " " +
                         "— the length a flood tban/tmute lasts.")
             current = surface.store.settings(key)
             mod = dict(current["moderation"])
             mod["flood_action_seconds"] = parsed
             surface.update_settings(key, moderation=mod)
-            return (f"flood action length: "
+            return ("flood action length: "
                     f"{_duration_text(parsed)}.")
         if head == "slowmode":
             if key.partition(":")[0].strip().lower() \
@@ -7138,7 +7249,7 @@ class RuntimeGroupMixin:
             else:
                 parsed, _why = _parse_duration(rest)
                 if parsed is None:
-                    return ("usage: /gsettings slowmode "
+                    return ("usage: " + cmd("/gsettings slowmode") + " " +
                             "30s|5m|1h|off")
                 snapped = _slowmode_snap(parsed)
                 if snapped is None:
@@ -7221,7 +7332,7 @@ class RuntimeGroupMixin:
                                  autonomy=on)
             return (f"defense autonomy {'on' if on else 'off'}."
                     + ("" if on else
-                       " Sensors still watch and log to /glog — "
+                       " Sensors still watch and log to " + cmd("/glog") + " — " +
                        "nothing is enforced or announced."))
         if head in ("anticrash", "antichannel", "antitag",
                     "antidelete", "antiedit", "scamlink"):
@@ -7234,7 +7345,7 @@ class RuntimeGroupMixin:
                 self._defense_update(surface, key, head,
                                      action=rest.lower())
                 return (f"anticrash action: {rest.lower()} "
-                        f"quarantined payloads.")
+                        "quarantined payloads.")
             if head == "antitag" and rest.isdigit():
                 ceiling = max(1, int(rest))
                 self._defense_update(surface, key, head,
@@ -7251,7 +7362,7 @@ class RuntimeGroupMixin:
                     and rest2.lower() in ("flag", "off"):
                 self._defense_update(surface, key, head,
                                      suspicious=rest2.lower())
-                return (f"scamlink suspicious links: "
+                return ("scamlink suspicious links: "
                         f"{rest2.lower()}.")
             if head in ("antidelete", "antiedit") \
                     and rest.lower() == "mode" \
@@ -7273,12 +7384,12 @@ class RuntimeGroupMixin:
                 surface, key, text.split()[1:])
             if out is not None:
                 return out
-            return ("usage: /gsettings medialock <kind> on|off · "
-                    "/gsettings medialock <kind> <action> · "
-                    "/gsettings medialock all on|off · "
-                    "/gsettings medialock action "
-                    "delete|warn|delete_warn|mute|kick|ban · "
-                    "/gsettings medialock status")
+            return ("usage: " + cmd("/gsettings medialock <kind> on|off") + " · "
+                    + cmd("/gsettings medialock <kind> <action>") + " · "
+                    + cmd("/gsettings medialock all on|off") + " · "
+                    + cmd("/gsettings medialock action "
+                          "delete|warn|delete_warn|mute|kick|ban") + " · "
+                    + cmd("/gsettings medialock status"))
         # ── presentation grammar (DESIGN §27) ───────────────────
         if head == "theme" and rest.lower() in (
                 "house", "clean", "board"):
@@ -7363,12 +7474,12 @@ class RuntimeGroupMixin:
                         "AMOUNT · at N kick · clear N · reset "
                         "— no mute or restrict step on "
                         "WhatsApp: there's no per-person mute "
-                        "for the ladder to fire. /gsettings "
+                        + "for the ladder to fire. " + cmd("/gsettings") + " " +
                         "shows the ladder.")
             return ("escalation grammar: limit N · final "
                     "kick|ban · window DAYS · at N mute [10m] · "
                     "at N fine AMOUNT · at N restrict|kick · "
-                    "clear N · reset — /gsettings shows the "
+                    + "clear N · reset — " + cmd("/gsettings") + " shows the " +
                     "ladder.")
         # ── estate grammar (§17/§20 levers) ─────────────────────
         if head == "estate":
@@ -7377,7 +7488,7 @@ class RuntimeGroupMixin:
             if reply is not None:
                 return reply
             return ("estate grammar: cut PCT · sellback PCT · "
-                    "cap N · ltv PCT · rate PCT — /gsettings "
+                    + "cap N · ltv PCT · rate PCT — " + cmd("/gsettings") + " " +
                     "shows the levers.")
         # ── acceptance grammar (DESIGN §28) ─────────────────────
         if head == "captcha":
@@ -7413,7 +7524,7 @@ class RuntimeGroupMixin:
                 if verb == "list":
                     if not questions:
                         return ("no captcha questions yet — "
-                                "/gsettings captcha question add "
+                                + cmd("/gsettings captcha question add") + " " +
                                 "QUESTION|ANSWER to set one.")
                     lines = [f"{i + 1}. {q.get('question', '')}"
                              for i, q in enumerate(questions)]
@@ -7423,7 +7534,7 @@ class RuntimeGroupMixin:
                     q, _, a = arg.partition("|")
                     q, a = q.strip(), a.strip()
                     if not q or not a:
-                        return ("usage: /gsettings captcha "
+                        return ("usage: " + cmd("/gsettings captcha") + " " +
                                 "question add QUESTION|ANSWER")
                     questions.append({"question": q, "answer": a})
                     surface.update_settings(
@@ -7435,7 +7546,7 @@ class RuntimeGroupMixin:
                         by=str(message.sender_id or message.sender
                                or ""))
                     surface.store.save()
-                    return (f"captcha question added "
+                    return ("captcha question added "
                             f"({len(questions)} set) — question "
                             "mode asks the first one.")
                 if verb == "remove" and arg.isdigit():
@@ -7454,7 +7565,7 @@ class RuntimeGroupMixin:
                         surface.store.save()
                         return (f"captcha question {n} removed "
                                 f"({len(questions)} left).")
-                    return ("no question N there — /gsettings "
+                    return ("no question N there — " + cmd("/gsettings") + " " +
                             "captcha question list shows them.")
                 if verb == "clear":
                     surface.update_settings(
@@ -7469,11 +7580,11 @@ class RuntimeGroupMixin:
                     return ("captcha questions cleared — "
                             "question mode has nothing to ask "
                             "with until one is added.")
-                return ("usage: /gsettings captcha question "
+                return ("usage: " + cmd("/gsettings captcha question") + " " +
                         "add QUESTION|ANSWER · list · remove N · "
                         "clear")
-            return ("usage: /gsettings captcha mode "
-                    "off|button|math|question · /gsettings "
+            return ("usage: " + cmd("/gsettings captcha mode") + " " +
+                    "off|button|math|question · " + cmd("/gsettings") + " " +
                     "captcha question add Q|A|list|remove N|clear")
         if head == "acceptance":
             sub = rest.lower()
@@ -7488,7 +7599,7 @@ class RuntimeGroupMixin:
                            "request": "joins wait for an admin's "
                                       "approval — requests and "
                                       "walk-ins alike sit in "
-                                      "/joinq until decided.",
+                                      + cmd("/joinq") + " until decided.",
                            "invite": "joins arrive by invite; "
                                      "the criteria still judge "
                                      "them on arrival."}
@@ -7546,7 +7657,7 @@ class RuntimeGroupMixin:
                                 "or decline; there is no "
                                 "muted grace window here"
                         }[rest2.lower()]
-                return (f"a failed check now means: "
+                return ("a failed check now means: "
                         f"{rest2.lower()} ({explain}).")
             if sub == "grace" and rest2.rstrip("m").isdigit():
                 minutes = max(1, min(10080,
@@ -7554,12 +7665,12 @@ class RuntimeGroupMixin:
                 self._acceptance_update(surface, key,
                                          grace_minutes=minutes)
                 return (f"acceptance grace: {minutes} minutes "
-                        f"before a kick-action escalates.")
+                        "before a kick-action escalates.")
             if sub == "auto" and rest2.lower() in ("on", "off"):
                 self._acceptance_update(
                     surface, key,
                     auto_approve=(rest2.lower() == "on"))
-                return (f"auto-approve of clean requests: "
+                return ("auto-approve of clean requests: "
                         f"{rest2.lower()}.")
             if sub == "override" and rest2:
                 bits = rest2.split(None, 1)
@@ -7582,7 +7693,7 @@ class RuntimeGroupMixin:
                                             overrides=overrides)
                     return (f"{crit_name} failures now take: "
                             f"{act if act != 'default' else 'the group action'}.")
-                return ("usage: /gsettings acceptance override "
+                return ("usage: " + cmd("/gsettings acceptance override") + " " +
                         "username|photo|firstname|lastname|hygiene"
                         "|banned|bots decline|restricted|kick"
                         "|default")
@@ -7601,9 +7712,9 @@ class RuntimeGroupMixin:
                         wl = [w for w in wl if w != token]
                     self._acceptance_update(surface, key,
                                             bot_whitelist=wl)
-                    return (f"bot whitelist: "
+                    return ("bot whitelist: "
                             f"{', '.join(wl) or 'empty'}.")
-                return ("usage: /gsettings acceptance whitelist "
+                return ("usage: " + cmd("/gsettings acceptance whitelist") + " " +
                         "add|remove @name|id")
             if sub == "raid" and rest2.lower() in (
                     "hold", "captcha", "kick"):
@@ -7627,8 +7738,8 @@ class RuntimeGroupMixin:
                         f"({explain})")
             return ("acceptance grammar: mode, the criterion "
                     "names, action, grace, auto, override, "
-                    "whitelist, raid — /gsettings shows the block.")
-        return ("I didn't follow that — /gsettings alone shows the "
+                    + "whitelist, raid — " + cmd("/gsettings") + " shows the block.")
+        return ("I didn't follow that — " + cmd("/gsettings") + " alone shows the " +
                 "current settings and the change grammar.")
 
     # ---- escalation + estate settings (DESIGN §30 / §20) -------
@@ -7702,7 +7813,7 @@ class RuntimeGroupMixin:
                 self._escalation_update(
                     surface, key,
                     window_days=max(1, int(digits)))
-                return (f"warns expire after "
+                return ("warns expire after "
                         f"{max(1, int(digits))} days. {ladder()}")
             return None
         if head == "reset" and len(words) == 1:
@@ -7847,7 +7958,7 @@ class RuntimeGroupMixin:
         if low == ["off"]:
             self._boards_update(surface, key, daily=[],
                                 weekly=[])
-            return "board publishing off — /boards still reads."
+            return "board publishing off — " + cmd("/boards") + " still reads."
         return None
 
     def _board_games_rows(self):  # type: ignore[no-untyped-def]
@@ -7935,7 +8046,7 @@ class RuntimeGroupMixin:
             from ...social.chat.typography import Card
 
             card = Card("leaderboard", title="boards", icon="🏆")
-            card.line("/boards <name> reads one:")
+            card.line(cmd("/boards <name>") + " reads one:")
             scope_lines: list[str] = []
             if key:
                 scope_lines.append(
@@ -7955,12 +8066,12 @@ class RuntimeGroupMixin:
                 cfg = surface.store.settings(key).get(
                     "boards") or {}
                 scope_lines.append(
-                    f"this group publishes daily "
+                    "this group publishes daily "
                     f"[{', '.join(cfg.get('daily') or []) or '—'}]"
-                    f" · weekly "
+                    " · weekly "
                     f"[{', '.join(cfg.get('weekly') or []) or '—'}]"
                     f" at {int(cfg.get('hour', 20))}:00 — "
-                    "/gsettings boards changes it.")
+                    + cmd("/gsettings boards") + " changes it.")
             card.block_lines(scope_lines, title="scopes")
             rows = self._board_index_buttons(key)
             return self._card(message, card, rows if rows else None)
@@ -7976,7 +8087,7 @@ class RuntimeGroupMixin:
             from ...social.chat.tgbot_buttons import actionable
 
             return actionable(
-                f"no board called {name!r} — /boards lists "
+                f"no board called {name!r} — " + cmd("/boards") + " lists " +
                 "what exists.",
                 [[("🏆 Boards", "boards")]])
         rows = self._board_nav_buttons(board_id, key)
@@ -8301,7 +8412,7 @@ class RuntimeGroupMixin:
             self._webshot_deliver(message, bytes(
                 evidence.screenshot), caption=caption,
                 pdf=False, audience="")
-            return (f"\n🚧 challenge evidence attached: the "
+            return ("\n🚧 challenge evidence attached: the "
                     f"{wall} page as found")
         return ""
 
@@ -8505,7 +8616,7 @@ class RuntimeGroupMixin:
             book.record(url=url, ok=True, rung="watermark",
                         size=len(data), scope=scope,
                         requester=requester,
-                        options=f"brand pill · send seam · "
+                        options="brand pill · send seam · "
                                 f"{mark.mode}")
         title = result.title or url
         for i, shot in enumerate(shots):
@@ -8538,7 +8649,7 @@ class RuntimeGroupMixin:
             reply += ("\n🚪 cleared on the way in: "
                       + ", ".join(result.gates_cleared))
         if result.wall_via:
-            reply += (f"\n🧱 bot check passed via "
+            reply += ("\n🧱 bot check passed via "
                       f"{result.wall_via}")
         if len(result.presentations_tried) > 1:
             reply += ("\n🧭 fingerprint ladder: "
@@ -8550,7 +8661,7 @@ class RuntimeGroupMixin:
                 note = self._webshot_vision(data)
             except Exception as exc:  # noqa: BLE001 - vision
                 note = ""              # honesty below
-                reply += (f"\n👁 vision read unavailable on "
+                reply += ("\n👁 vision read unavailable on "
                           f"this host ({type(exc).__name__})")
             if note:
                 reply += f"\n👁 {note}"
@@ -8651,7 +8762,7 @@ class RuntimeGroupMixin:
             note = ""
             evidence = getattr(exc, "evidence", None)
             if evidence is not None:
-                note = (f"\n🚧 challenge evidence: "
+                note = ("\n🚧 challenge evidence: "
                         f"{getattr(evidence, 'wall', '') or 'gate'}"
                         f" at {evidence.url or url}"
                         + (f" — {evidence.title}"
@@ -8695,14 +8806,14 @@ class RuntimeGroupMixin:
                           "the frames are on disk in order")
             if opts.clamped:
                 ceiling = ("300s" if opts.long else "60s")
-                reply += (f"\n⏱ duration clamped to the "
+                reply += ("\n⏱ duration clamped to the "
                           f"{'5s minimum' if opts.clamped == 'min' else ceiling + ' maximum'}")
             if outcome.nav and outcome.nav.gates:
                 reply += ("\n🚪 cleared on the way in: "
                           + ", ".join(
                               g.kind for g in outcome.nav.gates))
             if outcome.nav and outcome.nav.wall:
-                reply += (f"\n🧱 bot check passed via "
+                reply += ("\n🧱 bot check passed via "
                           f"{outcome.nav.wall}")
             finish(f"🎬 {title}")
             return reply
@@ -8742,14 +8853,14 @@ class RuntimeGroupMixin:
                  f"{outcome.fmt} · {options_line}")
         if opts.clamped:
             ceiling = ("300s" if opts.long else "60s")
-            reply += (f"\n⏱ duration clamped to the "
+            reply += ("\n⏱ duration clamped to the "
                       f"{'5s minimum' if opts.clamped == 'min' else ceiling + ' maximum'}")
         if outcome.nav and outcome.nav.gates:
             reply += ("\n🚪 cleared on the way in: "
                       + ", ".join(
                           g.kind for g in outcome.nav.gates))
         if outcome.nav and outcome.nav.wall:
-            reply += (f"\n🧱 bot check passed via "
+            reply += ("\n🧱 bot check passed via "
                       f"{outcome.nav.wall}")
         if outcome.nav and \
                 len(outcome.nav.presentations_tried) > 1:
@@ -8778,14 +8889,14 @@ class RuntimeGroupMixin:
             rows = [w for w in book.watches()
                     if w.get("scope") == scope]
             if not rows:
-                return ("no page-watches here — /webshot watch "
+                return ("no page-watches here — " + cmd("/webshot watch") + " " +
                         "<url> [every 2h] starts one.")
             lines = ["👀 <b>page-watches</b>"]
             for w in rows:
                 lines.append(
                     f"{w['id']} · {w['url']} · every "
                     f"{int(float(w.get('interval_s') or 0)) // 60}m"
-                    f" · last change "
+                    " · last change "
                     f"{_fmt_ts(w.get('last_change')) if w.get('last_change') else '—'}")
             return "\n".join(lines)
         if sub in ("remove", "stop", "drop"):
@@ -9032,8 +9143,8 @@ class RuntimeGroupMixin:
             if head == "sudo" and len(words) >= 4:
                 on = words[1].lower() == "add"
                 if words[1].lower() not in ("add", "remove"):
-                    return ("sudo grammar: /owner sudo add|"
-                            "remove <platform> <id>")
+                    return ("sudo grammar: "
+                            + cmd("/owner sudo add|remove <platform> <id>"))
                 changed = registry.set_sudo(
                     "owner", via_group=in_group,
                     platform=words[2], user_id=words[3], on=on,
@@ -9044,7 +9155,7 @@ class RuntimeGroupMixin:
             if head == "deputy" and len(words) >= 4:
                 on = words[1].lower() == "add"
                 if words[1].lower() not in ("add", "remove"):
-                    return ("deputy grammar: /owner deputy "
+                    return ("deputy grammar: " + cmd("/owner deputy") + " " +
                             "add|remove <group key> <id>")
                 changed = registry.set_deputy(
                     "owner", via_group=in_group,
@@ -9070,7 +9181,7 @@ class RuntimeGroupMixin:
                 passphrase = text.split(None, 3)[3] \
                     if len(text.split(None, 3)) > 3 else ""
                 if not passphrase:
-                    return ("rebind grammar: /owner rebind "
+                    return ("rebind grammar: " + cmd("/owner rebind") + " " +
                             "<platform> <new id> <seal "
                             "passphrase> — the passphrase is "
                             "verified and never stored.")
@@ -9083,8 +9194,8 @@ class RuntimeGroupMixin:
                         f"{words[2]} — sealed recovery done.")
         except OwnerAuthorityError as exc:
             return str(exc)
-        return ("owner grammar: /owner (verification card) · "
-                "/owner status · /owner audit · bind|unbind "
+        return ("owner grammar: " + cmd("/owner") + " (verification card) · " +
+                cmd("/owner status") + " · " + cmd("/owner audit") + " · bind|unbind " +
                 "<platform> <id> · sudo add|remove <platform> "
                 "<id> · deputy add|remove <group key> <id> · "
                 "mark <text> · rebind <platform> <new id> "
@@ -9139,17 +9250,17 @@ class RuntimeGroupMixin:
             except Exception as journal_exc:  # noqa: BLE001 - journaling never breaks a reply
                 _log.debug("sudo journal failed: %s", journal_exc)
             return ("sudo: I couldn't read the owner record just "
-                    "now — /owner shows the same rung on its card.")
+                    + "now — " + cmd("/owner") + " shows the same rung on its card.")
         if grants:
             return (f"sudo: {', '.join(grants)} — recognized on "
                     "every surface, exempt from automatic actions, "
-                    "never the owner. /sudo remove <platform> <id> "
+                    + "never the owner. " + cmd("/sudo remove <platform> <id>") + " " +
                     "drops a grant.")
         return ("sudo: none — nobody holds sudo. Sudo holders are "
                 "recognized on every surface and exempt from "
                 "automatic actions, but never the owner. Grant it "
-                "with /sudo add <platform> <id> "
-                "(or /owner sudo add <platform> <id>).")
+                + "with " + cmd("/sudo add <platform> <id>") + " " +
+                "(or " + cmd("/owner sudo add <platform> <id>") + ").")
 
     # ---- channels: settings write path + the drive (§16/P4a) ---
     def _channel_update(self, surface, key, **fields):  # type: ignore[no-untyped-def]
@@ -9550,10 +9661,10 @@ class RuntimeGroupMixin:
             # design): the console is a live-DM surface — same answer
             # as any non-DM chat gets.
             return ("the console lives in my DM — open a chat "
-                    "with me there and send /console.")
+                    + "with me there and send " + cmd("/console") + ".")
         if message.chat.kind != ChatKind.DM:
             return ("the console lives in my DM — open a chat "
-                    "with me there and send /console.")
+                    + "with me there and send " + cmd("/console") + ".")
         surface = self._group_surface()
         sender = str(message.sender_id or message.sender or "")
         words = str(tail or "").split()
@@ -9620,10 +9731,10 @@ class RuntimeGroupMixin:
 
         if message is None or getattr(message, "chat", None) is None:
             return ("the groups board lives in my DM — open a chat "
-                    "with me there and send /groups.")
+                    + "with me there and send " + cmd("/groups") + ".")
         if message.chat.kind != ChatKind.DM:
             return ("the groups board lives in my DM — open a chat "
-                    "with me there and send /groups.")
+                    + "with me there and send " + cmd("/groups") + ".")
         surface = self._group_surface()
         sender = str(message.sender_id or message.sender or "")
         skey = f"{message.chat.platform}:{sender}"
@@ -9645,7 +9756,7 @@ class RuntimeGroupMixin:
                              "group systems yet — the roster diff "
                              "runs where I'm claimed (my bot "
                              "operating here, or the owner's "
-                             "designation: /gsettings system "
+                             + "designation: " + cmd("/gsettings system") + " " +
                              "output on)."}
         platform = str(key).split(":", 1)[0]
         candidates: list = []
@@ -9726,10 +9837,10 @@ class RuntimeGroupMixin:
             return _gh.render_group_health(health)
         if message is None or getattr(message, "chat", None) is None:
             return ("the health board lives in my DM — open a chat "
-                    "with me there and send /ghealth.")
+                    + "with me there and send " + cmd("/ghealth") + ".")
         if message.chat.kind != ChatKind.DM:
             return ("the health board lives in my DM — open a chat "
-                    "with me there and send /ghealth.")
+                    + "with me there and send " + cmd("/ghealth") + ".")
         sender = str(message.sender_id or message.sender or "")
         operator = self._operator_or_false(message)
         overview = _gh.build_overview(surface)
@@ -9748,7 +9859,7 @@ class RuntimeGroupMixin:
         if not selector:
             if refresh:
                 return ("refresh names one group — "
-                        "/ghealth <group> refresh.")
+                        + cmd("/ghealth <group> refresh") + ".")
             totals = {
                 "groups": len(visible),
                 "members": sum(h["members_total"] for h in visible),
@@ -9825,17 +9936,17 @@ class RuntimeGroupMixin:
                 if value not in _wd.GROUP_POLICIES:
                     return ("digest policy is one of always, "
                             "only-when-mentioned, never — "
-                            "/digest policy <value>.")
+                            + cmd("/digest policy <value>") + ".")
                 surface.update_settings(key, digest_policy=value)
-                return (f"digest policy for this group is now "
+                return ("digest policy for this group is now "
                         f"{value}.")
             return self._digest_reply(surface, key)
         if message is None or getattr(message, "chat", None) is None:
             return ("the digest board lives in my DM — open a chat "
-                    "with me there and send /digest.")
+                    + "with me there and send " + cmd("/digest") + ".")
         if message.chat.kind != ChatKind.DM:
             return ("the digest board lives in my DM — open a chat "
-                    "with me there and send /digest.")
+                    + "with me there and send " + cmd("/digest") + ".")
         sender = str(message.sender_id or message.sender or "")
         operator = self._operator_or_false(message)
         words = text.split()
@@ -9845,20 +9956,20 @@ class RuntimeGroupMixin:
             if value not in _wd.GROUP_POLICIES:
                 return ("digest policy is one of always, "
                         "only-when-mentioned, never — "
-                        "/digest <group> policy <value>.")
+                        + cmd("/digest <group> policy <value>") + ".")
             selector = " ".join(words[:-2]).strip()
             group_key = self._digest_pick(surface, selector, sender,
                                           operator)
             if isinstance(group_key, str) and group_key.startswith(
                     "whatsapp:"):
                 surface.update_settings(group_key, digest_policy=value)
-                return (f"digest policy for "
+                return ("digest policy for "
                         f"{_wd._group_title(surface, group_key)} "
                         f"is now {value}.")
             return group_key  # the pick's refusal, verbatim
         if words and words[0].lower() == "policy":
             return ("policy names one group — "
-                    "/digest <group> policy <value>.")
+                    + cmd("/digest <group> policy <value>") + ".")
         selector = " ".join(words).strip()
         if selector:
             group_key = self._digest_pick(surface, selector, sender,
@@ -9952,7 +10063,7 @@ class RuntimeGroupMixin:
             return str(digest.get("text") or "")
         if digest.get("policy") == "never":
             return ("digests are off for this group (policy never) "
-                    "— /digest policy only-when-mentioned to turn "
+                    + "— " + cmd("/digest policy") + " only-when-mentioned to turn " +
                     "them back on.")
         return (f"nothing needs you in {digest.get('title') or group_key} "
                 "in the last 24h.")
@@ -10016,7 +10127,7 @@ class RuntimeGroupMixin:
         if channel_rows:
             card.block_lines(channel_rows, title="Your channels")
         card.note("tap a group to open its console, "
-                  "or type /console g1")
+                  + "or type " + cmd("/console g1"))
         return self._card(message, card, buttons,
                           session="groups", session_edit=True)
 
@@ -10114,13 +10225,13 @@ class RuntimeGroupMixin:
     # ── group backup / export (§9.8) ──────────────────────────
 
     def _gbackup_usage(self) -> str:
-        return ("usage: /gbackup — your groups and their backups · "
-                "/gbackup <g1> — list one group's backups · "
-                "/gbackup export <g1> — back up now and send the file · "
-                "/gbackup restore <g1> <id> — show what a restore "
+        return ("usage: " + cmd("/gbackup") + " — your groups and their backups · " +
+                cmd("/gbackup <g1>") + " — list one group's backups · " +
+                cmd("/gbackup export <g1>") + " — back up now and send the file · " +
+                cmd("/gbackup restore <g1> <id>") + " — show what a restore " +
                 "would change (add yes to apply it) · "
-                "/gbackup schedule <g1> <off|daily|weekly> [hour N] "
-                "[keep N] · /gbackup delete <g1> <id>")
+                + cmd("/gbackup schedule <g1> <off|daily|weekly> [hour N]") + " " +
+                "[keep N] · " + cmd("/gbackup delete <g1> <id>"))
 
     def _control_gbackup(self, tail, message):  # type: ignore[no-untyped-def]
         """The §9.8 group backup/export command (/gbackup): one
@@ -10135,10 +10246,10 @@ class RuntimeGroupMixin:
 
         if message is None or getattr(message, "chat", None) is None:
             return ("group backups live in my DM — open a chat "
-                    "with me there and send /gbackup.")
+                    + "with me there and send " + cmd("/gbackup") + ".")
         if message.chat.kind != ChatKind.DM:
             return ("group backups live in my DM — open a chat "
-                    "with me there and send /gbackup.")
+                    + "with me there and send " + cmd("/gbackup") + ".")
         surface = self._group_surface()
         sender = str(message.sender_id or message.sender or "")
         skey = f"{message.chat.platform}:{sender}"
@@ -10268,39 +10379,39 @@ class RuntimeGroupMixin:
         return key, None
 
     def _community_usage(self) -> str:  # type: ignore[no-untyped-def]
-        return ("/community — the §16 community board: Telegram "
+        return (cmd("/community") + " — the §16 community board: Telegram " +
                 "Communities (several supergroups, channels and bots "
                 "linked around one audience) and WhatsApp communities, "
                 "one board over both.\n"
-                "/community — list every community carrying a group "
+                + cmd("/community") + " — list every community carrying a group " +
                 "you admin\n"
-                "/community show <id|name> — the groups in one "
+                + cmd("/community show <id|name>") + " — the groups in one " +
                 "community\n"
-                "/community link <g1|key> <id> [name] — tag a group "
+                + cmd("/community link <g1|key> <id> [name]") + " — tag a group " +
                 "to a community (manual; platform syncs never "
                 "overwrite it)\n"
-                "/community unlink <g1|key> — clear a group's tag\n"
-                "/community sync [g1|key] — re-read the platform "
+                + cmd("/community unlink <g1|key>") + " — clear a group's tag\n" +
+                cmd("/community sync [g1|key]") + " — re-read the platform " +
                 "community (bare sync = every claimed group, "
                 "operator only)\n"
-                "/community post <id|name> | <text> [| live] — "
+                + cmd("/community post <id|name> | <text> [| live]") + " — " +
                 "preview a cross-post to every linked WhatsApp "
                 "subgroup, then send it live once armed\n"
-                "/community mirror <id|name> | <text> [| live] — "
+                + cmd("/community mirror <id|name> | <text> [| live]") + " — " +
                 "mirror one message to the community's groups on "
                 "the other platforms (rules, audit and per-target "
                 "policy applied), then send it live once armed\n"
-                "/community member add <g1|key> <name> — add a "
+                + cmd("/community member add <g1|key> <name>") + " — add a " +
                 "member to a group's roster (link their platform "
                 "identities next, so mirrors attribute them)\n"
-                "/community member link <g1|key> <member-id> "
+                + cmd("/community member link <g1|key> <member-id>") + " " +
                 "<platform> <platform-user-id> — link one of a "
                 "member's platform identities to them\n"
-                "/community member unlink <g1|key> <member-id> "
+                + cmd("/community member unlink <g1|key> <member-id>") + " " +
                 "<platform> — drop one linked platform identity\n"
-                "/community member list <g1|key> — the roster: "
+                + cmd("/community member list <g1|key>") + " — the roster: " +
                 "members and their linked platform identities\n"
-                "/community arm [post|mirror] | disarm [post|mirror] "
+                + cmd("/community arm [post|mirror] | disarm [post|mirror]") + " " +
                 "| status — arm live cross-posts or mirrors, disarm "
                 "them, or see the arm state")
 
@@ -10386,9 +10497,9 @@ class RuntimeGroupMixin:
                         f"{len(groups)} group(s)")
         if not rows:
             return ("no community carries a group you admin yet — "
-                    "link one with /community link <g1> <id>, or "
+                    + "link one with " + cmd("/community link <g1> <id>") + ", or " +
                     "sync a group whose platform already put it in "
-                    "a community (/community sync <g1>).")
+                    + "a community (" + cmd("/community sync <g1>") + ").")
         return "communities:\n" + "\n".join(rows)
 
     def _community_resolve_id(self, surface, query):  # type: ignore[no-untyped-def]
@@ -10412,7 +10523,7 @@ class RuntimeGroupMixin:
                 "use its id instead.")
         return None, None, (
             f"no community “{query}” carries a group I serve — "
-            "/community lists the ones that do.")
+            + cmd("/community") + " lists the ones that do.")
 
     def _community_show(self, surface, message, sender,
                         query):  # type: ignore[no-untyped-def]
@@ -10524,7 +10635,7 @@ class RuntimeGroupMixin:
         if not targets:
             held_note = "; ".join(f"{key} — {reason}"
                                   for key, reason in held)
-            return (f"no WhatsApp groups to post to in community "
+            return ("no WhatsApp groups to post to in community "
                     f"{name}"
                     + (f" — held: {held_note}" if held_note else "")
                     + ".")
@@ -10539,7 +10650,7 @@ class RuntimeGroupMixin:
             for key, reason in held:
                 lines.append(f"  – {key} — held: {reason}")
             lines.append("say “| live” to send it — arm first: "
-                         "/community arm")
+                         + cmd("/community arm"))
             return "\n".join(lines)
         svc = self._community_service()
         arms, journal = svc["arms"], svc["journal"]
@@ -10562,9 +10673,9 @@ class RuntimeGroupMixin:
             _journal_row(community=cid, targets=len(targets),
                          sent=0, failed=0, refused="disarmed",
                          results=[])
-            return ("⚠️ /community post is disarmed — a live post "
+            return ("⚠️ " + cmd("/community post") + " is disarmed — a live post " +
                     "needs an explicit arm first.\n"
-                    "Arm it with: /community arm")
+                    + "Arm it with: " + cmd("/community arm"))
         adapter = self._adapter_for("whatsapp")
         if adapter is None:
             return ("no live whatsapp surface here — nothing sent.")
@@ -10652,7 +10763,7 @@ class RuntimeGroupMixin:
         origin = {"telegram-bot": "telegram"}.get(origin_chat_platform,
                                                  origin_chat_platform)
         if origin not in ("telegram", "whatsapp"):
-            return (f"mirroring starts from a Telegram or WhatsApp "
+            return ("mirroring starts from a Telegram or WhatsApp "
                     f"room — this chat is {origin_chat_platform or '?'}.")
         if not (text or "").strip():
             return "empty message text — nothing to mirror"
@@ -10708,7 +10819,7 @@ class RuntimeGroupMixin:
             for key, reason in held:
                 lines.append(f"  – {key} — held: {reason}")
             lines.append("say “| live” to send it — arm first: "
-                         "/community arm mirror")
+                         + cmd("/community arm mirror"))
             return "\n".join(lines)
         svc = self._community_service()
         arms, journal = svc["arms"], svc["journal"]
@@ -10724,12 +10835,12 @@ class RuntimeGroupMixin:
             _journal_row(community=cid,
                          targets=sum(len(v) for v in targets.values()),
                          sent=0, failed=0, refused="disarmed", results=[])
-            return ("⚠️ /community mirror is disarmed — a live mirror "
+            return ("⚠️ " + cmd("/community mirror") + " is disarmed — a live mirror " +
                     "needs an explicit arm first.\n"
-                    "Arm it with: /community arm mirror")
+                    + "Arm it with: " + cmd("/community arm mirror"))
         engine = self._community_mirror_engine()
         if msg_id in engine.seen_ids:
-            return (f"already mirrored — this exact text was already "
+            return ("already mirrored — this exact text was already "
                     f"mirrored to community {name} (same message id).")
         senders = {}
         for platform in targets:
@@ -10773,7 +10884,7 @@ class RuntimeGroupMixin:
         token = str(token or "").strip()
         if not token:
             return None, ("name a member id — see "
-                          "/community member list <g1>.")
+                          + cmd("/community member list <g1>") + ".")
         for member in roster.members:
             if member.id == token:
                 return member, None
@@ -10781,11 +10892,11 @@ class RuntimeGroupMixin:
         if len(matches) == 1:
             return matches[0], None
         if len(matches) > 1:
-            return None, (f"more than one member id starts with "
+            return None, ("more than one member id starts with "
                           f"“{token}” — use the full id from "
-                          "/community member list.")
+                          + cmd("/community member list") + ".")
         return None, (f"no member {token!r} in this group's roster "
-                      "— see /community member list <g1>.")
+                      + "— see " + cmd("/community member list <g1>") + ".")
 
     def _community_member(self, surface, message, sender, tail,
                           session):  # type: ignore[no-untyped-def]
@@ -10818,7 +10929,7 @@ class RuntimeGroupMixin:
             member = roster.add_member(name)
             store.save(key, roster)
             return (f"added {name} as member {member.id} in {key} — "
-                    "link a platform identity with /community "
+                    + "link a platform identity with " + cmd("/community") + " "
                     f"member link {key} {member.id} <platform> <id>.")
         if sub == "list":
             if len(words) < 3:
@@ -10830,7 +10941,7 @@ class RuntimeGroupMixin:
             roster = self._community_bridge_store().load(key)
             if not roster.members:
                 return (f"no members in {key} yet — add one with "
-                        f"/community member add {key} <name>.")
+                        + cmd("/community member add") + f" {key} <name>.")
             lines = [f"members in {key}:"]
             for member in roster.members:
                 links = ", ".join(
@@ -11049,14 +11160,14 @@ class RuntimeGroupMixin:
 
         if message is None or getattr(message, "chat", None) is None:
             return ("the community board lives in my DM — open a chat "
-                    "with me there and send /community.")
+                    + "with me there and send " + cmd("/community") + ".")
         surface = self._group_surface()
         sender = str(message.sender_id or message.sender or "")
         if message.chat.kind != ChatKind.DM:
             words = str(tail or "").split()
             if words:
                 return ("community management lives in my DM — open a "
-                        "chat with me there and send /community.")
+                        + "chat with me there and send " + cmd("/community") + ".")
             key = message.chat.key
             return (f"{key}: "
                     f"{_gc.describe_community(surface, key)}.")
@@ -11084,22 +11195,22 @@ class RuntimeGroupMixin:
             svc = self._community_service()
             if len(words) > 1 and words[1].lower() == "mirror":
                 svc["arms"].arm("community-mirror")
-                return ("✅ /community mirror is ARMED. Live mirrors "
+                return ("✅ " + cmd("/community mirror") + " is ARMED. Live mirrors " +
                         "are possible now; a mirror still previews "
                         "unless you say “| live”. Disarm any time: "
-                        "/community disarm mirror")
+                        + cmd("/community disarm mirror"))
             svc["arms"].arm("community-post")
-            return ("✅ /community post is ARMED. Live posts are "
+            return ("✅ " + cmd("/community post") + " is ARMED. Live posts are " +
                     "possible now; a post still previews unless you "
-                    "say “| live”. Disarm any time: /community disarm")
+                    + "say “| live”. Disarm any time: " + cmd("/community disarm"))
         if verb == "disarm":
             svc = self._community_service()
             if len(words) > 1 and words[1].lower() == "mirror":
                 svc["arms"].disarm("community-mirror")
-                return ("⏸️ /community mirror disarmed — live mirrors "
+                return ("⏸️ " + cmd("/community mirror") + " disarmed — live mirrors " +
                         "refuse until you arm it again.")
             svc["arms"].disarm("community-post")
-            return ("⏸️ /community post disarmed — live posts refuse "
+            return ("⏸️ " + cmd("/community post") + " disarmed — live posts refuse " +
                     "until you arm it again.")
         if verb == "status":
             svc = self._community_service()
@@ -11109,11 +11220,11 @@ class RuntimeGroupMixin:
                 else "disarmed"
             mirror_state = ("armed" if arms.armed("community-mirror")
                             else "disarmed")
-            return (f"/community post: {state} · live runs: "
+            return (cmd("/community post") + f": {state} · live runs: "
                     f"{arms.live_runs('community-post')} · rate: "
                     f"{limiter.limit} post/min, "
                     f"{limiter.remaining()} remaining\n"
-                    f"/community mirror: {mirror_state} · live runs: "
+                    + cmd("/community mirror") + f": {mirror_state} · live runs: "
                     f"{arms.live_runs('community-mirror')}")
         if verb == "link":
             if len(words) < 3:
@@ -11148,7 +11259,7 @@ class RuntimeGroupMixin:
                 if not self._operator_or_false(message):
                     return ("syncing every group is an operator call "
                             "— sync one group you admin instead "
-                            "(/community sync <g1>).")
+                            + "(" + cmd("/community sync <g1>") + ").")
                 gateway = getattr(self, "gateway", None)
                 adapters = getattr(gateway, "adapters", {}) or {}
                 claimed = [k for k in sorted(
@@ -11236,7 +11347,7 @@ class RuntimeGroupMixin:
         card = Card("settings", title="Group backups", icon="💾")
         card.block_lines(rows, title="Your groups")
         card.note("tap a group to list its backups, or type "
-                  "/gbackup g1 — export, restore, schedule and "
+                  + cmd("/gbackup g1") + " — export, restore, schedule and " +
                   "delete live there")
         return self._card(message, card, buttons,
                           session="gbackup", session_edit=True)
@@ -11266,7 +11377,7 @@ class RuntimeGroupMixin:
                 + (" · economy degraded"
                    if info["economy_status"] != "ok" else ""))
         if not rows:
-            rows.append("no backups on file yet — /gbackup export "
+            rows.append("no backups on file yet — " + cmd("/gbackup export") + " "
                         f"{token} makes one now.")
         card = Card("settings", title=f"Backups — {key}", icon="💾")
         card.block_lines(rows, title="Backups")
@@ -11274,9 +11385,9 @@ class RuntimeGroupMixin:
                  + (f" at {cfg['hour']:02d}:00"
                     if cfg["cadence"] != "off" else "")
                  + f", keeping the newest {cfg['keep']}")
-        card.note(f"{sched} · export: /gbackup export {token} · "
-                  f"restore: /gbackup restore {token} <id> · "
-                  f"delete: /gbackup delete {token} <id>"
+        card.note(f"{sched} · export: " + cmd("/gbackup export") + f" {token} · "
+                  + "restore: " + cmd("/gbackup restore") + f" {token} <id> · "
+                  + "delete: " + cmd("/gbackup delete") + f" {token} <id>"
                   + (f" · {corrupt} unreadable backup file(s) on "
                      "disk" if corrupt else ""))
         return self._card(message, card, None,
@@ -11305,7 +11416,7 @@ class RuntimeGroupMixin:
             f"{counts.get('economy_files', 0)} economy files · "
             f"{info['size_bytes']} bytes")
         if info["economy_status"] != "ok":
-            summary += (f" — economy degraded: "
+            summary += (" — economy degraded: "
                         f"{info['economy_reason']}")
         if info["pruned"]:
             summary += (f" — pruned {len(info['pruned'])} older "
@@ -11363,7 +11474,7 @@ class RuntimeGroupMixin:
                  "changes:"]
         lines.extend(preview["lines"])
         lines.append("")
-        lines.append(f"to apply it: /gbackup restore {words[1]} "
+        lines.append("to apply it: " + cmd("/gbackup restore") + f" {words[1]} "
                      f"{backup_id} yes")
         return "\n".join(lines)
 
@@ -11383,18 +11494,18 @@ class RuntimeGroupMixin:
                 try:
                     hour = int(words[i + 1])
                 except ValueError:
-                    return (f"hour is a number 0–23 — not "
+                    return ("hour is a number 0–23 — not "
                             f"{words[i + 1]!r}.")
                 i += 2
             elif word == "keep" and i + 1 < len(words):
                 try:
                     keep = int(words[i + 1])
                 except ValueError:
-                    return (f"keep is a number 1–30 — not "
+                    return ("keep is a number 1–30 — not "
                             f"{words[i + 1]!r}.")
                 i += 2
             else:
-                return (f"I didn't follow {words[i]!r} — /gbackup "
+                return (f"I didn't follow {words[i]!r} — " + cmd("/gbackup") + " "
                         f"schedule {words[1]} daily [hour N] "
                         "[keep N].")
         try:
@@ -11490,7 +11601,7 @@ class RuntimeGroupMixin:
             card.block_lines(rows, title="Your groups")
         if channel_rows:
             card.block_lines(channel_rows, title="Your channels")
-        card.note("tap a group, or type /console g1 — then a "
+        card.note("tap a group, or type " + cmd("/console g1") + " — then a " +
                   "section: " + ", ".join(self._CONSOLE_SECTIONS)
                   + (" · channels open with their c-handle: "
                      "queue, post, analytics, settings"
@@ -11508,7 +11619,7 @@ class RuntimeGroupMixin:
         _identity_line = (
             f"members {len(surface.members(key))} · identity "
             f"changes {len(_changes)}"
-            + (f" (latest: "
+            + (" (latest: "
                f"{_latest_change.get('kind', 'changed')} "
                f"{_latest_change.get('old') or '—'} → "
                f"{_latest_change.get('new') or '—'})"
@@ -11516,7 +11627,7 @@ class RuntimeGroupMixin:
         from ...social.chat import group_roster_diff as _rd
 
         _roster_line = (
-            f"roster diff: "
+            "roster diff: "
             f"{_rd.describe_roster_diff(_rd.roster_diff_settings(surface, key))}")
         from ...social.chat import group_community as _gc
 
@@ -11524,47 +11635,47 @@ class RuntimeGroupMixin:
         card = Card("settings", title=f"Console — {key}",
                     icon="🛠️")
         card.block_lines([
-            f"defense autonomy "
+            "defense autonomy "
             f"{'ON' if (s.get('defense') or {}).get('autonomy', True) else 'OFF'}"
             f" · ladder: {esc.describe()}",
-            f"acceptance mode "
+            "acceptance mode "
             f"{(s.get('acceptance') or {}).get('mode', 'open')}"
-            f" · economy "
+            " · economy "
             f"{'on' if s.get('economy_enabled') else 'off'}"
-            f" · governance "
+            " · governance "
             f"≥{s.get('governance_threshold', 500)}",
-            f"welcome "
+            "welcome "
             f"{'on' if s.get('welcome_enabled') else 'off'}"
             f" · rules {len(s.get('rules') or [])} · presentation "
             f"theme {(s.get('presentation') or {}).get('theme', 'house')}",
-            f"expression "
+            "expression "
             f"{'on' if (s.get('expression') or {}).get('enabled', True) else 'off'}"
             f" · gifs {(s.get('expression') or {}).get('gifs', 'normal')}",
-            f"reputation warnings "
+            "reputation warnings "
             f"{(s.get('reputation') or {}).get('warning', 'public')}"
-            f" · flag proposals waiting "
+            " · flag proposals waiting "
             f"{len(surface.flag_proposals(key))}",
-            f"conflict mode "
+            "conflict mode "
             f"{(s.get('conflict') or {}).get('mode', 'off')}"
-            f" · system drops "
+            " · system drops "
             f"{(s.get('conflict') or {}).get('drops_per_day', 2)}/day"
-            f" · police "
+            " · police "
             f"{'on' if (s.get('conflict') or {}).get('police', True) else 'off'}",
-            f"rhythm: silent hours "
+            "rhythm: silent hours "
             f"{'on' if (s.get('rhythm') or {}).get('silent_enabled') else 'off'}"
             f" {(s.get('rhythm') or {}).get('silent_start', '23:00')}"
             f"–{(s.get('rhythm') or {}).get('silent_end', '07:00')}"
-            f" · briefing "
+            " · briefing "
             f"{'on' if (s.get('rhythm') or {}).get('briefing_enabled') else 'off'}"
-            f" · review "
+            " · review "
             f"{((s.get('rhythm') or {}).get('review') or {}).get('mode', 'off')}",
-            f"member cleanup: removals "
+            "member cleanup: removals "
             f"{'on' if (s.get('cleanup') or {}).get('enabled', True) else 'OFF'}"
-            f" · auto-deleted "
+            " · auto-deleted "
             f"{'on' if (s.get('cleanup') or {}).get('auto_deleted', True) else 'OFF'}"
-            f" · inactive window "
+            " · inactive window "
             f"{int((s.get('cleanup') or {}).get('inactive_days') or 90)}d"
-            f" (Telegram groups)",
+            " (Telegram groups)",
             _identity_line,
             _roster_line,
             _community_line,
@@ -11599,7 +11710,7 @@ class RuntimeGroupMixin:
              ("back", "All groups", "console")],
         ], settings=s)
         card.note("tap a section, or type its grammar — every "
-                  "change lands in the group's /glog with your "
+                  + "change lands in the group's " + cmd("/glog") + " with your " +
                   "name on it")
         return self._card(message, card, buttons,
                               session="console", session_edit=True)
@@ -11650,41 +11761,41 @@ class RuntimeGroupMixin:
                 "(no slow mode on WhatsApp)"
                 if key.partition(":")[0].strip().lower()
                 in ("whatsapp", "wa") else
-                f"slow mode "
+                "slow mode "
                 f"{'off' if not slow_s else _duration_text(slow_s)}")
             from ...social.chat.group_defense import describe_media_locks as _describe_media_locks
 
             card.block_lines([
-                f"autonomy "
+                "autonomy "
                 f"{'ON' if d.get('autonomy', True) else 'OFF'}"
                 " (owner's switch — Telegram: group owner; "
                 "WhatsApp: any admin)",
-                f"sensors: anticrash "
+                "sensors: anticrash "
                 f"{'on' if (d.get('anticrash') or {}).get('enabled', True) else 'off'}"
-                f" · antichannel "
+                " · antichannel "
                 f"{'on' if (d.get('antichannel') or {}).get('enabled', True) else 'off'}"
-                f" · antitag "
+                " · antitag "
                 f"{'on' if (d.get('antitag') or {}).get('enabled', True) else 'off'}"
-                f" · antidelete "
+                " · antidelete "
                 f"{'on' if (d.get('antidelete') or {}).get('enabled', True) else 'off'}"
-                f" · antiedit "
+                " · antiedit "
                 f"{'on' if (d.get('antiedit') or {}).get('enabled', True) else 'off'}",
-                f"media locks: "
+                "media locks: "
                 f"{_describe_media_locks(d.get('media_locks') or {})}",
-                f"log channel: "
+                "log channel: "
                 f"{(s.get('log_channel') or {}).get('channel') or 'none'}"
-                f" (pull-only — /setlog sets it; /log and /nolog "
-                f"choose the categories the pull shows)",
-                f"scamlink "
+                + " (pull-only — " + cmd("/setlog") + " sets it; " + cmd("/log") + " and " + cmd("/nolog") + " "
+                "choose the categories the pull shows)",
+                "scamlink "
                 f"{'on' if (d.get('scamlink') or {}).get('enabled', True) else 'off'}"
                 f" (≤{(d.get('scamlink') or {}).get('max_links', 3)}"
-                f" links · suspicious: "
+                " links · suspicious: "
                 f"{(d.get('scamlink') or {}).get('suspicious', 'flag')})",
-                f"moderation: flood "
+                "moderation: flood "
                 f"{(s.get('moderation') or {}).get('flood_max', 6)}"
-                f" per window · filters "
+                " per window · filters "
                 f"{len((s.get('moderation') or {}).get('word_filters') or [])}"
-                f" · standing mute "
+                " · standing mute "
                 f"{_duration_text(int(s.get('mute_default_s') or 0)) if s.get('mute_default_s') else 'ask'}"
                 f" · mute fine {s.get('fine_amount', 0)}"
                 f"{mute_truth} · {slow_txt}",
@@ -11833,7 +11944,7 @@ class RuntimeGroupMixin:
                 f"mode {acc.get('mode', 'open')} · action "
                 f"{acc.get('action', 'restricted')} · grace "
                 f"{int(acc.get('grace_minutes') or 60)}m · "
-                f"auto-approve "
+                "auto-approve "
                 f"{'on' if acc.get('auto_approve', True) else 'off'}",
                 "criteria on: "
                 + (", ".join(on) if on else "none — door open"),
@@ -11848,9 +11959,9 @@ class RuntimeGroupMixin:
             ], title="Grammar")
         elif section == "economy":
             card.block_lines([
-                f"economy "
+                "economy "
                 f"{'on' if s.get('economy_enabled') else 'off'}"
-                f" · transfer tax "
+                " · transfer tax "
                 f"{s.get('transfer_tax_pct', 2)}% · governance "
                 f"threshold {s.get('governance_threshold', 500)}"
                 f" · moderation fine {s.get('fine_amount', 0)}",
@@ -11900,11 +12011,11 @@ class RuntimeGroupMixin:
             ], title="Grammar")
         elif section == "welcome":
             card.block_lines([
-                f"welcome "
+                "welcome "
                 f"{'on' if s.get('welcome_enabled') else 'off'}"
-                f" · goodbye "
+                " · goodbye "
                 f"{'on' if s.get('goodbye_enabled') else 'off'}"
-                f" · service cleanup "
+                " · service cleanup "
                 f"{'on' if s.get('clean_service') else 'off'}"
                 f" · rules {len(s.get('rules') or [])}",
             ])
@@ -11928,23 +12039,23 @@ class RuntimeGroupMixin:
                 svc = getattr(self, "_expression_service", None)
                 if svc is not None:
                     lib_line = (f"library {len(svc().library)} "
-                                f"items (steals, makes and "
-                                f"provider finds — it grows)")
+                                "items (steals, makes and "
+                                "provider finds — it grows)")
             except Exception:  # noqa: BLE001 - display only
                 pass
             card.block_lines([
-                f"expression "
+                "expression "
                 f"{'ON' if expr.get('enabled', True) else 'OFF'}"
                 f" · gifs {expr.get('gifs', 'normal')}",
-                f"welcome media "
+                "welcome media "
                 f"{'on' if expr.get('welcome_media', True) else 'off'}"
-                f" · ban theatre "
+                " · ban theatre "
                 f"{'on' if expr.get('ban_theatre', True) else 'off'}"
                 f" · {lib_line}",
-                f"auto-collect "
+                "auto-collect "
                 f"{'on' if expr.get('auto_collect', False) else 'off'}"
-                f" — stickers landing here join the library "
-                f"passively, when on (claimed rooms only)",
+                " — stickers landing here join the library "
+                "passively, when on (claimed rooms only)",
                 "moments: welcome · quest complete · jackpot · "
                 "season podium · duel wins · estate milestones · "
                 "bans · mutes · kicks · warnings (theatre)",
@@ -11979,21 +12090,21 @@ class RuntimeGroupMixin:
             appeals = [a for a in surface.bans.appeals(status="open")
                        if a.group_id == key or not a.group_id]
             card.block_lines([
-                f"join warnings: "
+                "join warnings: "
                 f"{rep.get('warning', 'public')} — public posts "
-                f"the factual ⚠️ notice in-group · admins keeps "
-                f"it to the console + /glog · restricted holds "
-                f"the joiner until an admin taps Clear · off "
-                f"stays silent",
+                "the factual ⚠️ notice in-group · admins keeps "
+                + "it to the console + " + cmd("/glog") + " · restricted holds "
+                "the joiner until an admin taps Clear · off "
+                "stays silent",
                 f"the book: {stats['live']} live records across "
                 f"every group I serve ({stats['total']} "
-                f"all-time)",
+                "all-time)",
                 f"flag proposals waiting here: {len(pending)}"
-                + (" — decide them in the group with /flag"
+                + (" — decide them in the group with " + cmd("/flag")
                    if pending else ""),
                 f"open reports here: {len(reports)}"
                 + (" — decide them below, or in the group with "
-                   "/report queue" if reports else ""),
+                   + cmd("/report queue") if reports else ""),
                 f"open appeals: {len(appeals)}"
                 + (" — review them below" if appeals else ""),
                 "a record never decides admission — the door "
@@ -12038,7 +12149,7 @@ class RuntimeGroupMixin:
                          f"{appeal.id}")])
                 else:
                     card.line("  global ban — review it in-group "
-                              "with /appeal ok|no "
+                              + "with " + cmd("/appeal ok|no") + " "
                               f"{appeal.id} (no single group to "
                               "unban from here)")
             card.block_lines([
@@ -12051,23 +12162,23 @@ class RuntimeGroupMixin:
             health = surface.conflict.health(key)
             card.block_lines([
                 f"mode: {con.get('mode', 'off')} — off sleeps "
-                f"the whole layer · crime runs geared crime, "
-                f"heists, gangs, police and drops · warfare "
-                f"adds wars, territory and governance capture",
+                "the whole layer · crime runs geared crime, "
+                "heists, gangs, police and drops · warfare "
+                "adds wars, territory and governance capture",
                 f"system drops: {con.get('drops_per_day', 2)}"
                 f"/day · war escrow {con.get('war_escrow', 200)}"
-                f" · police "
+                " · police "
                 f"{'on' if con.get('police', True) else 'off'}",
                 (f"the street: {health.get('gangs', 0)} gangs "
                  f"· {health.get('wars', 0)} wars · "
                  f"{health.get('territory', 0)} districts held "
                  f"· {health.get('wanted', 0)} wanted · "
                  f"{health.get('open_bounties', 0)} bounties "
-                 f"open" if health.get("ok") else
+                 "open" if health.get("ok") else
                  "the street: conflict state unreadable — the "
                  "layer is frozen until it's repaired"),
                 "police actions journal their evidence (the "
-                "bully index's inputs) — /glog shows exactly "
+                + "bully index's inputs) — " + cmd("/glog") + " shows exactly " +
                 "why the precinct moved",
             ])
             card.block_lines([
@@ -12083,29 +12194,29 @@ class RuntimeGroupMixin:
             held = surface._extras(key).get(
                 "rhythm_held") or []
             card.block_lines([
-                f"silent hours: "
+                "silent hours: "
                 f"{'on' if rhy.get('silent_enabled') else 'off'}"
                 f" · {rhy.get('silent_start', '23:00')}–"
                 f"{rhy.get('silent_end', '07:00')} "
                 f"{_fmt_offset(int(rhy.get('tz_offset_min') or 0))}"
-                f" — system posts hold for one morning digest; "
-                f"moderation never holds"
+                " — system posts hold for one morning digest; "
+                "moderation never holds"
                 + (f" · {len(held)} post(s) held right now"
                    if held else ""),
-                f"nightshield: "
+                "nightshield: "
                 f"{'on' if rhy.get('nightshield') else 'off'}"
-                f" — the door takes the raid posture at night; "
-                f"drop/war events pause",
-                f"briefing: "
+                " — the door takes the raid posture at night; "
+                "drop/war events pause",
+                "briefing: "
                 f"{'on' if rhy.get('briefing_enabled') else 'off'}"
                 f" at {rhy.get('briefing_hour', 8)}:00 group "
-                f"time · reminders: "
+                "time · reminders: "
                 f"{len(rhy.get('reminders') or [])} set",
                 f"polls: quorum {rhy.get('poll_quorum', 3)}"
-                f" · §26 review: "
+                " · §26 review: "
                 f"{(rhy.get('review') or {}).get('mode', 'off')}"
                 + (f" · {len(queue)} contribution(s) waiting "
-                   f"in the queue" if queue else
+                   "in the queue" if queue else
                    " · the review queue is empty"),
             ])
             card.block_lines([
@@ -12123,9 +12234,9 @@ class RuntimeGroupMixin:
         elif section == "boards":
             brd = s.get("boards") or {}
             card.block_lines([
-                f"daily publishes: "
+                "daily publishes: "
                 f"{', '.join(brd.get('daily') or []) or 'none set'}",
-                f"weekly publishes: "
+                "weekly publishes: "
                 f"{', '.join(brd.get('weekly') or []) or 'none set'}"
                 " (Mondays, group time)",
                 f"publish hour: {int(brd.get('hour', 20))}:00 "
@@ -12133,7 +12244,7 @@ class RuntimeGroupMixin:
                 "hold through silent hours like every other "
                 "cycle post",
                 "movement (▲▼) reads the last PUBLISHED "
-                "snapshot; /boards peeks never move the "
+                + "snapshot; " + cmd("/boards") + " peeks never move the " +
                 "baseline",
             ])
             card.block_lines([
@@ -12146,21 +12257,21 @@ class RuntimeGroupMixin:
         elif section == "cleanup":
             cln = s.get("cleanup") or {}
             card.block_lines([
-                f"removals: "
+                "removals: "
                 f"{'on' if cln.get('enabled', True) else 'OFF'}"
-                f" — whether /rmdeleted and /rminactive may "
-                f"act in this group (the /cleanup scan always "
-                f"runs: it removes nothing)",
-                f"auto-remove deleted: "
+                + " — whether " + cmd("/rmdeleted") + " and " + cmd("/rminactive") + " may "
+                + "act in this group (the " + cmd("/cleanup scan") + " always "
+                "runs: it removes nothing)",
+                "auto-remove deleted: "
                 f"{'on' if cln.get('auto_deleted', True) else 'OFF'}"
-                f" — the upkeep cycle removes deleted accounts "
-                f"on its own in claimed groups where she holds "
-                f"admin power (and only while defense autonomy "
-                f"is on); journaled in /glog, never announced",
-                f"inactivity window: "
+                " — the upkeep cycle removes deleted accounts "
+                "on its own in claimed groups where she holds "
+                "admin power (and only while defense autonomy "
+                + "is on); journaled in " + cmd("/glog") + ", never announced",
+                "inactivity window: "
                 f"{int(cln.get('inactive_days') or 90)} days — "
-                f"members with no activity past it are what "
-                f"/rminactive removes, by command only",
+                "members with no activity past it are what "
+                + cmd("/rminactive") + " removes, by command only",
                 "scope, honestly: activity truth is Devon's "
                 "member ledger plus Telegram last-seen from "
                 "her userbot session; the Bot API alone has "
@@ -12173,7 +12284,7 @@ class RuntimeGroupMixin:
                 "`on` · `off` · `auto on` · `auto off` · "
                 "`days N`",
                 "the sweep itself runs in the group: "
-                "/cleanup (scan) · /rmdeleted · /rminactive "
+                + cmd("/cleanup") + " (scan) · " + cmd("/rmdeleted") + " · " + cmd("/rminactive") + " " +
                 "[days]",
             ], title="Grammar")
         elif section == "roster":
@@ -12181,15 +12292,15 @@ class RuntimeGroupMixin:
 
             _rd_cfg = _rd.roster_diff_settings(surface, key)
             card.block_lines([
-                f"schedule: "
+                "schedule: "
                 f"{_rd.describe_roster_diff(_rd_cfg)} — the "
-                f"live member list is polled on this cadence "
-                f"and diffed against the last snapshot, so "
-                f"changes made while she was offline are "
-                f"caught too",
+                "live member list is polled on this cadence "
+                "and diffed against the last snapshot, so "
+                "changes made while she was offline are "
+                "caught too",
                 "what the diff records: joins, leaves, username "
                 "and display-name changes, deleted accounts, "
-                "role changes — every one lands in /glog, and "
+                + "role changes — every one lands in " + cmd("/glog") + ", and " +
                 "the diff posts nothing, ever",
                 "scope, honestly: the live list comes from the "
                 "userbot; on the Bot API alone a small group "
@@ -12223,25 +12334,25 @@ class RuntimeGroupMixin:
                 ])
             else:
                 card.block_lines([
-                    f"topic auto-rename: "
+                    "topic auto-rename: "
                     f"{'on' if p5.get('topics_rename') else 'OFF'}"
-                    f" — auto-named forum topics get a proper "
-                    f"name from their first message (the bot "
-                    f"surface flags them; journaled in /glog)",
-                    f"admin command scopes: "
+                    " — auto-named forum topics get a proper "
+                    "name from their first message (the bot "
+                    + "surface flags them; journaled in " + cmd("/glog") + ")",
+                    "admin command scopes: "
                     f"{'on' if p5.get('member_scopes') else 'OFF'}"
-                    f" — the bot publishes this room's admin "
-                    f"command menu per member + as a class "
-                    f"(setMyCommands, bot surface only)",
-                    f"ephemeral answers: "
+                    " — the bot publishes this room's admin "
+                    "command menu per member + as a class "
+                    "(setMyCommands, bot surface only)",
+                    "ephemeral answers: "
                     f"{'on' if p5.get('ephemeral') else 'OFF'}"
-                    f" — sensitive replies (/balance) go to "
-                    f"the asker only: in-group ephemeral on the "
-                    f"bot surface, else their DMs",
-                    "riding along, no switches: /tag · "
-                    "/bansender · /unbansender · /reactwipe · "
-                    "/boosters — the acts live in the group; "
-                    "their outcomes land in /glog.",
+                    + " — sensitive replies (" + cmd("/balance") + ") go to "
+                    "the asker only: in-group ephemeral on the "
+                    "bot surface, else their DMs",
+                    "riding along, no switches: " + cmd("/tag") + " · " +
+                    cmd("/bansender") + " · " + cmd("/unbansender") + " · " + cmd("/reactwipe") + " · " +
+                    cmd("/boosters") + " — the acts live in the group; " +
+                    "their outcomes land in " + cmd("/glog") + ".",
                 ])
                 card.block_lines([
                     "`topics on|off` · `scopes on|off|sync|clear`"
@@ -12258,7 +12369,7 @@ class RuntimeGroupMixin:
                     "levels, pardon, call off enforcement, aim "
                     "its focus) belongs to the owner alone. "
                     "Admins meet the police as everyone does: "
-                    "/police in the group.",
+                    + cmd("/police") + " in the group.",
                 ])
             else:
                 view = surface.console_police_view(key)
@@ -12269,7 +12380,7 @@ class RuntimeGroupMixin:
                         "can land until it's repaired."])
                 else:
                     lines = [
-                        f"enforcement focus: "
+                        "enforcement focus: "
                         f"×{view['focus']:g} — the bully index "
                         "the ladder reads is scaled by it "
                         "(100% = the precinct's own judgment)",
@@ -12278,14 +12389,14 @@ class RuntimeGroupMixin:
                         for row in view["wanted"]:
                             label = surface._member_label(
                                 key, row["member"])
-                            mark = (f" · owner's mark "
+                            mark = (" · owner's mark "
                                     f"{row['mark']}★"
                                     if row.get("mark")
                                     is not None else "")
                             lines.append(
                                 f"{label}: {row['stars']}★ · "
                                 f"index {row['index']:g} · "
-                                f"rung served "
+                                "rung served "
                                 f"{row['episode_rung']}{mark}")
                     else:
                         lines.append(
@@ -12360,7 +12471,7 @@ class RuntimeGroupMixin:
                         and words[2].lower() in ("flag", "off"):
                     self._defense_update(surface, key, head,
                                          suspicious=words[2].lower())
-                    return (f"scamlink suspicious links: "
+                    return ("scamlink suspicious links: "
                             f"{words[2].lower()}.")
                 if head in ("antidelete", "antiedit") \
                         and rest == "mode" and len(words) > 2 \
@@ -12411,7 +12522,7 @@ class RuntimeGroupMixin:
                 mod = dict(current["moderation"])
                 mod["flood_action_seconds"] = parsed
                 surface.update_settings(key, moderation=mod)
-                return (f"flood action length: "
+                return ("flood action length: "
                         f"{_duration_text(parsed)}.")
             if head == "slowmode":
                 from ...social.chat.base import ChatKind, ChatRef
@@ -12527,7 +12638,7 @@ class RuntimeGroupMixin:
                 if secs:
                     surface.update_settings(key,
                                             mute_default_s=secs)
-                    return (f"standing mute length "
+                    return ("standing mute length "
                             f"{_duration_text(secs)}.")
                 return None
             if head == "fine" and rest.lstrip("-").isdigit():
@@ -12603,7 +12714,7 @@ class RuntimeGroupMixin:
                         wl = [w for w in wl if w != token]
                     self._acceptance_update(surface, key,
                                             bot_whitelist=wl)
-                    return (f"bot whitelist: "
+                    return ("bot whitelist: "
                             f"{', '.join(wl) or 'empty'}.")
                 return None
             return None
@@ -12779,7 +12890,7 @@ class RuntimeGroupMixin:
         if not self._operator_or_false(message):
             return ("the police override is the owner's hand "
                     "alone — group admins run the precinct "
-                    "through /police, not over it. Nothing was "
+                    + "through " + cmd("/police") + ", not over it. Nothing was " +
                     "changed.")
         w = [str(x) for x in words or []]
         if not w:
@@ -12798,7 +12909,7 @@ class RuntimeGroupMixin:
                 return None
             if not out.get("ok"):
                 return "the registry is frozen — no override landed."
-            return (f"enforcement focus: "
+            return ("enforcement focus: "
                     f"{out['aggression']:g}× — the bully index "
                     "thresholds read it from the next sweep.")
         if head not in ("wanted", "stars", "pardon", "calloff"):
@@ -12821,7 +12932,7 @@ class RuntimeGroupMixin:
                 bits.append(f"owner's mark at {view['mark']}★")
             if view.get("episode_rung"):
                 bits.append(
-                    f"episode served to rung "
+                    "episode served to rung "
                     f"{view['episode_rung']}")
             if view.get("police_bounties"):
                 bits.append(
@@ -12840,7 +12951,7 @@ class RuntimeGroupMixin:
                         if out.get("reason") == "range" else
                         "the registry is frozen — no override "
                         "landed.")
-            return (f"wanted level set: "
+            return ("wanted level set: "
                     f"{surface._member_label(key, member)} now "
                     f"stands at {out['stars']}★ — the mark "
                     "holds for the index window and is journaled "
@@ -12861,7 +12972,7 @@ class RuntimeGroupMixin:
             key, member, by_person=by)
         if not out.get("ok"):
             return "the registry is frozen — no call-off landed."
-        return (f"called off: the precinct stands down on "
+        return ("called off: the precinct stands down on "
                 f"{surface._member_label(key, member)} at "
                 f"{out['stars']}★ — the episode is marked "
                 "handled and police bounties are cancelled, "
@@ -12891,7 +13002,7 @@ class RuntimeGroupMixin:
             surface, key, message, sender, session, section,
             words[2:])
         if reply is None:
-            return (f"I didn't follow that for the channel "
+            return ("I didn't follow that for the channel "
                     f"{section} section — its card shows the "
                     "grammar.")
         surface._audit(key, "console_change", by=sender,
@@ -12923,9 +13034,9 @@ class RuntimeGroupMixin:
             f"{int(cfg.get('cadence_min') or 0)} min · trigger "
             f"links: {len(cfg.get('links') or {})} group(s)",
             f"series: {analytics['series']['active']} running"
-            f" · digest: "
+            " · digest: "
             f"{'on (' + str((cfg.get('digest') or {}).get('kind') or 'daily') + ')' if (cfg.get('digest') or {}).get('enabled') else 'off'}"
-            f" · discussion: "
+            " · discussion: "
             f"{'linked' if analytics['discussion'] else 'none on record'}",
         ])
         card.note("the channel itself stays silent (§16) — "
@@ -12979,13 +13090,13 @@ class RuntimeGroupMixin:
                     body = str(entry.get("text") or "")
                     if entry.get("poll"):
                         poll = entry.get("poll") or {}
-                        body = (f"🗳 poll"
+                        body = ("🗳 poll"
                                 f"{' (quiz)' if poll.get('quiz') else ''}"
                                 f" — {poll.get('question') or body}"
                                 f" · {' · '.join(str(o) for o in (poll.get('options') or []))}")
                     elif entry.get("forward"):
                         fwd = entry.get("forward") or {}
-                        body = (f"↪ cross-post from "
+                        body = ("↪ cross-post from "
                                 f"{fwd.get('from_title') or fwd.get('from_channel') or 'a channel'}")
                     elif entry.get("media"):
                         body = "📎 media" + (f" — {body}"
@@ -13109,15 +13220,15 @@ class RuntimeGroupMixin:
                     f"digest: {dcfg.get('kind') or 'daily'}"
                     f"{' ' + ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'][int(dcfg['weekday'])] if dcfg.get('kind') == 'weekly' and dcfg.get('weekday') is not None else ''}"
                     f" at {dcfg.get('time') or '09:00'}"
-                    f" · silence "
+                    " · silence "
                     f"{'on' if dcfg.get('silence', True) else 'off'}")
             card.block_lines([
-                f"cadence floor: "
+                "cadence floor: "
                 f"{int(cfg.get('cadence_min') or 0)} min "
                 "between posts",
-                f"analytics sampling: "
+                "analytics sampling: "
                 f"{'on' if cfg.get('analytics', True) else 'off'}",
-                f"stamp: "
+                "stamp: "
                 f"{'on' if pres.get('stamp', True) else 'off'}"
                 " (presentation)",
                 digest_line,
@@ -13177,16 +13288,16 @@ class RuntimeGroupMixin:
         if analytics["posts"]:
             lines.append(
                 f"posts: {analytics['posts']} posted from the "
-                f"queue · last at "
+                "queue · last at "
                 f"{time.strftime('%Y-%m-%d %H:%M', time.gmtime(analytics['last_post_at']))} UTC")
         else:
             lines.append("posts: none posted yet")
         if analytics["views_total"] is not None:
-            line = (f"post views: "
+            line = ("post views: "
                     f"{analytics['views_total']:,} total "
                     "where the platform returned them")
             if analytics["views_sampled_at"]:
-                line += (f" · last read "
+                line += (" · last read "
                          f"{time.strftime('%Y-%m-%d %H:%M', time.gmtime(analytics['views_sampled_at']))} UTC")
             lines.append(line)
         else:
@@ -13226,7 +13337,7 @@ class RuntimeGroupMixin:
         elif analytics["stats_unavailable"]:
             lines.append(
                 "broadcast stats: Telegram does not grant "
-                f"them for this channel — "
+                "them for this channel — "
                 f"{analytics['stats_unavailable']} (checked "
                 f"{time.strftime('%Y-%m-%d %H:%M', time.gmtime(analytics['stats_checked_at']))} UTC) "
                 "— not a zero, and not retried off-cycle")
@@ -13371,7 +13482,7 @@ class RuntimeGroupMixin:
                     dcfg["enabled"] = low[1] == "on"
                     self._channel_update(surface, key,
                                          digest=dcfg)
-                    return (f"digest "
+                    return ("digest "
                             f"{'on' if dcfg['enabled'] else 'off'}"
                             " — it posts on its cadence from "
                             "recorded facts only.")
@@ -13572,7 +13683,7 @@ class RuntimeGroupMixin:
                         "parse as HH:MM, and a channel runs "
                         "at most 20 series.")
             return (f"series open: {name} ({kind} {at}) — "
-                    f"add instalments with "
+                    "add instalments with "
                     f"`add {len(rows) + 1} <text>`.")
         if head in ("add", "archive", "resume", "drop"):
             if len(w) < 2 or not w[1].isdigit():
@@ -13590,7 +13701,7 @@ class RuntimeGroupMixin:
                     key, str(row.get("id") or ""), text)
                 if added is None:
                     return "that series is gone."
-                return (f"instalment "
+                return ("instalment "
                         f"{len(added.get('items') or [])} "
                         f"added to {row.get('name')}.")
             if head == "archive":
@@ -13873,7 +13984,7 @@ class RuntimeGroupMixin:
         record = surface.get_notice(key, nid) if nid else None
         if record is None:
             return ("I don't have that notice on record — "
-                    "notices age out of the registry (the /glog "
+                    + "notices age out of the registry (the " + cmd("/glog") + " " +
                     "journal keeps the history).")
         if record.get("undone"):
             return "already undone — the reversal stands."
@@ -13894,7 +14005,7 @@ class RuntimeGroupMixin:
                 bits.append(f"the {fine}-spark fine is refunded")
             else:
                 bits.append("the fine could not be refunded "
-                            "(see /glog)")
+                            + "(see " + cmd("/glog") + ")")
         action = str(record.get("action") or "")
         extra = record.get("extra") or {}
         if action == "mute":
@@ -13902,13 +14013,13 @@ class RuntimeGroupMixin:
                 surface, key, message, "unmute", user_id,
                 self._mod_unrestrict_call(message, user_id))
             bits.append("the mute is lifted" if ok else
-                        "the mute could not be lifted (see /glog)")
+                        "the mute could not be lifted (see " + cmd("/glog") + ")")
         elif action == "ban":
             ok = self._mod_run(
                 surface, key, message, "unban", user_id,
                 self._mod_unban_call(message, user_id))
             bits.append("the ban is lifted" if ok else
-                        "the ban could not be lifted (see /glog)")
+                        "the ban could not be lifted (see " + cmd("/glog") + ")")
         elif action == "acceptance_restrict":
             ok = self._mod_run(
                 surface, key, message, "unmute", user_id,
@@ -13916,7 +14027,7 @@ class RuntimeGroupMixin:
             surface.clear_acceptance(key, user_id)
             bits.append("the restriction is lifted" if ok else
                         "the restriction could not be lifted "
-                        "(see /glog)")
+                        + "(see " + cmd("/glog") + ")")
         elif action == "kick":
             bits.append("a removal needs nothing lifted — they "
                         "can rejoin")
@@ -14101,8 +14212,9 @@ class RuntimeGroupMixin:
                 surface, key, message, user_id, res)
         if verb == "answer":
             if len(parts) < 3:
-                return ("usage: /captcha answer <id> <your "
-                        "answer> — or tap the button.")
+                return ("usage: "
+                        + cmd("/captcha answer <id> <your answer>")
+                        + " — or tap the button.")
             target = str(parts[1])
             if target != user_id:
                 return ("that's their captcha to pass — only "
@@ -14117,16 +14229,16 @@ class RuntimeGroupMixin:
                     self._operator_or_false(message)
                     or self._group_admin_ok(message)):
                 return ("that's an admin read — your own "
-                        "standing is bare /captcha.")
+                        + "standing is bare " + cmd("/captcha") + ".")
             if target.startswith("@"):
                 target = self._captcha_id_for_name(
                     surface, key, target[1:]) or target
             return self._captcha_status_line(
                 surface, key, target,
                 surface.captcha_status(key, target))
-        return ("usage: /captcha — your standing · /captcha "
-                "verify <id> · /captcha answer <id> <text> · "
-                "/captcha status <id>")
+        return ("usage: " + cmd("/captcha") + " — your standing · " + cmd("/captcha") + " " +
+                "verify <id> · " + cmd("/captcha answer <id> <text>") + " · " +
+                cmd("/captcha status <id>"))
 
     def _captcha_id_for_name(self, surface, key, username
                              ) -> str | None:  # type: ignore[no-untyped-def]
@@ -14175,9 +14287,9 @@ class RuntimeGroupMixin:
         if state == "blocked":
             return (f"{label} is blocked on the {mode} captcha "
                     f"({attempts} failed attempt(s)) — a "
-                    "moderator decides from /joinq.")
+                    + "moderator decides from " + cmd("/joinq") + ".")
         return (f"{label} is waiting on the {mode} captcha "
-                f"({attempts} failed attempt(s)) — /joinq "
+                + f"({attempts} failed attempt(s)) — " + cmd("/joinq") + " " +
                 "decides.")
 
     def _joinq_label(self, surface, key, record) -> str:  # type: ignore[no-untyped-def]
@@ -14205,7 +14317,7 @@ class RuntimeGroupMixin:
                 break
         if record is None:
             return ("that request isn't waiting anymore — "
-                    "/joinq shows what's live.")
+                    + cmd("/joinq") + " shows what's live.")
         label = self._joinq_label(surface, key, record)
         platform = str(message.chat.platform or "")
         sent, why = False, ""
@@ -14272,8 +14384,8 @@ class RuntimeGroupMixin:
                     message.chat.platform or "") == "whatsapp"
                     else "Telegram")
                 return (f"{label}: {door} wouldn't carry that "
-                        f"out — the request may have expired or "
-                        f"been decided already (see /glog).")
+                        "out — the request may have expired or "
+                        + "been decided already (see " + cmd("/glog") + ").")
             if not approve:
                 return f"🚫 {label}'s request declined."
             admitted = surface.acceptance_request_admitted(
@@ -14287,9 +14399,9 @@ class RuntimeGroupMixin:
                     # and the admin who approved sees them here.
                     return (
                         f"✅ {label} approved — they're in. "
-                        f"WhatsApp has no restricted state, so "
-                        f"they're a full member; the unmet "
-                        f"checks stand in /glog: "
+                        "WhatsApp has no restricted state, so "
+                        "they're a full member; the unmet "
+                        + "checks stand in " + cmd("/glog") + ": "
                         f"{'; '.join(admitted.get('reasons') or [])}")
                 self._execute_group_action(
                     surface, key, adapter, message,
@@ -14300,7 +14412,7 @@ class RuntimeGroupMixin:
                     admitted.get("reasons") or [],
                     grace_minutes=admitted.get("grace_minutes"))
                 return (f"✅ {label} approved — in, restricted "
-                        f"until they fix: "
+                        "until they fix: "
                         f"{'; '.join(admitted.get('reasons') or [])}")
             if admitted.get("welcome"):
                 text = surface.welcome_text_for(
@@ -14335,8 +14447,8 @@ class RuntimeGroupMixin:
             return (f"✅ {label} released — full member."
                     if done else
                     f"{label} released on the books — the "
-                    f"platform didn't lift the restriction "
-                    f"(see /glog).")
+                    "platform didn't lift the restriction "
+                    + "(see " + cmd("/glog") + ").")
         if execute == "captcha_admit":
             # A captcha hold the admin approved: release the
             # hold, then the deferred admit (welcome + hooks).
@@ -14363,7 +14475,7 @@ class RuntimeGroupMixin:
             return (f"🚫 {label} removed from the queue."
                     if done else
                     f"{label}: the removal didn't go through "
-                    f"(see /glog).")
+                    + "(see " + cmd("/glog") + ").")
         return f"{label}: nothing to do."
 
     def _control_joinq(self, tail, message) -> str:  # type: ignore[no-untyped-def]
@@ -14397,13 +14509,13 @@ class RuntimeGroupMixin:
                 key, parts[1], approve=approve, by=by)
             if not decided.get("ok"):
                 return ("that request isn't waiting anymore — "
-                        "/joinq shows what's live.")
+                        + cmd("/joinq") + " shows what's live.")
             return self._joinq_execute(
                 surface, key, adapter, message, decided,
                 approve=approve)
         if parts and parts[0].lower() == "ask":
             if len(parts) < 3:
-                return ("usage: /joinq ask <id> <message> — "
+                return ("usage: " + cmd("/joinq ask <id> <message>") + " — " +
                         "write to the applicant while their "
                         "window is open; the id is on the "
                         "queue list.")
@@ -14461,13 +14573,13 @@ class RuntimeGroupMixin:
         if not text:
             current = int(acc.get("raid_cooldown_s") or 600)
             return (f"raid mode holds for {current}s once the "
-                    "burst sensor arms it — /raidtime <seconds> "
+                    + "burst sensor arms it — " + cmd("/raidtime <seconds>") + " " +
                     "to change it (60–86400).")
         try:
             seconds = int(text.split()[0])
         except ValueError:
             return ("that's not a number of seconds — "
-                    "/raidtime <seconds>.")
+                    + cmd("/raidtime <seconds>") + ".")
         if seconds < 60 or seconds > 86400:
             return "raid time is 60–86400 seconds."
         self._acceptance_update(surface, key,
@@ -14493,13 +14605,13 @@ class RuntimeGroupMixin:
         if not text:
             current = int(acc.get("raid_grace_minutes") or 5)
             return (f"a raid-held member gets {current}m to "
-                    "fix their profile — /raidactiontime "
+                    + "fix their profile — " + cmd("/raidactiontime") + " " +
                     "<seconds> to change it (60–86400).")
         try:
             seconds = int(text.split()[0])
         except ValueError:
             return ("that's not a number of seconds — "
-                    "/raidactiontime <seconds>.")
+                    + cmd("/raidactiontime <seconds>") + ".")
         if seconds < 60 or seconds > 86400:
             return "raid grace is 60–86400 seconds."
         minutes = seconds // 60
@@ -14529,12 +14641,12 @@ class RuntimeGroupMixin:
             state = "off" if current == 0 \
                 else f"{current} joins"
             return (f"raid mode auto-arms on {state} inside "
-                    "the raid window — /autoantiraid <n> to "
+                    + "the raid window — " + cmd("/autoantiraid <n>") + " to " +
                     "change it (0 = off, 1–64).")
         try:
             n = int(text.split()[0])
         except ValueError:
-            return "that's not a number — /autoantiraid <n>."
+            return "that's not a number — " + cmd("/autoantiraid <n>") + "."
         if n < 0 or n > 64:
             return "auto-raid is 0–64 joins (0 = off)."
         self._acceptance_update(surface, key, raid_burst=n)
@@ -14577,7 +14689,7 @@ class RuntimeGroupMixin:
         lines = [f"{who}", f"category: **{cat_label}**"]
         if prop.get("note"):
             lines.append(f"note: {prop['note']}")
-        origin = ("an admin's /flag" if prop.get("direct")
+        origin = ("an admin's " + cmd("/flag") if prop.get("direct")
                   else f"proposed by {prop.get('source') or 'a report'}")
         lines.append(f"{origin} · proposed by "
                      f"{prop.get('by_label') or prop.get('by')}")
@@ -14609,7 +14721,7 @@ class RuntimeGroupMixin:
             # keyboard.
             return ("that question already settled — "
                     + str(settled.get("text") or "done")
-                    + ". Its buttons are closed; run /flag "
+                    + ". Its buttons are closed; run " + cmd("/flag") + " " +
                       "again for a fresh one.")
         text = str(tail or "").strip()
         parts = text.split()
@@ -14624,12 +14736,12 @@ class RuntimeGroupMixin:
                 by_label=by_label)
             if not out.get("ok"):
                 return ("that proposal isn't waiting anymore — "
-                        "/flag shows what's live.")
+                        + cmd("/flag") + " shows what's live.")
             prop = out.get("proposal") or {}
             who = self._flag_who(surface, key, prop)
             if not approve:
                 return (f"discarded — no record for {who}. "
-                        f"Proposals brand nobody until confirmed.")
+                        "Proposals brand nobody until confirmed.")
             record = out.get("record") or {}
             from ...social.chat.group_reputation import \
                 CATEGORIES
@@ -14639,14 +14751,14 @@ class RuntimeGroupMixin:
                     "label", record.get("category") or "")
             return (f"🚩 recorded: {who} — **{cat_label}** "
                     f"[{record.get('id')}]. Every group I serve "
-                    f"will see this record when they join; it "
-                    f"never decides admission by itself. Retract "
-                    f"it here any time with /flag retract.")
+                    "will see this record when they join; it "
+                    "never decides admission by itself. Retract "
+                    + "it here any time with " + cmd("/flag retract") + ".")
         if not parts or low[0] == "queue":
             pending = surface.flag_proposals(key)
             if not pending:
                 return ("no flag proposals waiting here. "
-                        "/flag @member <category> [note] stages "
+                        + cmd("/flag @member <category> [note]") + " stages " +
                         "one; reports and sensor bans propose "
                         "their own.")
             from ...social.chat.typography import Card
@@ -14677,28 +14789,28 @@ class RuntimeGroupMixin:
             if not res.found:
                 msg = self._mod_no_target(res, "retract")
                 return msg or (
-                    "usage: /flag retract @member — clears the "
+                    "usage: " + cmd("/flag retract @member") + " — clears the " +
                     "records THIS group sourced for them.")
             gone = surface.reputation_retract_for(
                 key, res.member.user_id, by=by,
                 by_label=by_label,
                 any_source=self._operator_or_false(message))
             if not gone:
-                return (f"no live record from this group for "
+                return ("no live record from this group for "
                         f"{res.member.label} — nothing to "
-                        f"retract. (Another group's record is "
-                        f"theirs to retract.)")
+                        "retract. (Another group's record is "
+                        "theirs to retract.)")
             cats = ", ".join(sorted(
                 {str(r.get('category') or '') for r in gone}))
             return (f"retracted — {res.member.label}'s record "
                     f"({cats}) is cleared everywhere; it stops "
-                    f"warning from now. Past warnings aren't "
-                    f"un-sent.")
+                    "warning from now. Past warnings aren't "
+                    "un-sent.")
         res = self._mod_target(surface, key, text, message)
         if not res.found:
             msg = self._mod_no_target(res, "flag")
             return msg or (
-                "usage: /flag @member <category> [note] — "
+                "usage: " + cmd("/flag @member <category> [note]") + " — " +
                 "categories: scam · fraud · raid · harassment · "
                 "spam-ring · other. Reply to their message, or "
                 "name them.")
@@ -14733,7 +14845,7 @@ class RuntimeGroupMixin:
                 buttons.append(row)
             return actionable(
                 f"which kind of flag for {res.member.label}? "
-                f"Tap one — or just reply with it.", buttons,
+                "Tap one — or just reply with it.", buttons,
                 session="modask")
         category = rest[0].lower()
         note = rest[1] if len(rest) > 1 else ""
@@ -14758,16 +14870,16 @@ class RuntimeGroupMixin:
                     surface, key, message, pending_ask,
                     f"✅ settled — a {category} flag for "
                     f"{res.member.label} was already waiting in "
-                    f"the queue")
+                    "the queue")
             return (f"already waiting: a {category} flag for "
                     f"{res.member.label} is in the queue — "
-                    f"/flag reviews it.")
+                    + cmd("/flag") + " reviews it.")
         if pending_ask:
             self._settle_ask_card(
                 surface, key, message, pending_ask,
                 f"✅ settled — a {category} flag for "
                 f"{res.member.label} is staged; it brands nobody "
-                f"until confirmed")
+                "until confirmed")
         return self._flag_proposal_card(
             surface, key, message, prop, res.member.label)
 
@@ -14784,8 +14896,8 @@ class RuntimeGroupMixin:
             stats = surface.reputation.stats()
             return (f"the reputation book: {stats['live']} live "
                     f"records ({stats['total']} all-time) across "
-                    f"every group I serve. /rep @member shows one "
-                    f"person's file; /flag starts one.")
+                    + "every group I serve. " + cmd("/rep @member") + " shows one "
+                    + "person's file; " + cmd("/flag") + " starts one.")
         res = self._mod_target(surface, key, text, message)
         if res.found:
             view = surface.reputation_view(
@@ -14808,7 +14920,7 @@ class RuntimeGroupMixin:
             records = surface.reputation.all_for(probe)
             if not records:
                 msg = self._mod_no_target(res, "look up")
-                return msg or "usage: /rep @member"
+                return msg or "usage: " + cmd("/rep @member")
             person = records[0].get("person") or {}
             names = person.get("names") or []
             handles = person.get("usernames") or []
@@ -14838,7 +14950,7 @@ class RuntimeGroupMixin:
                 f"{status} · from "
                 f"{record.get('source_group')} · "
                 f"{_fmt_ts(record.get('created_ts'))} · "
-                f"confirmed by "
+                "confirmed by "
                 f"{record.get('confirmed_by_label') or record.get('confirmed_by')}")
             if record.get("note"):
                 lines.append(f"   note: {record['note']}")
@@ -14858,7 +14970,7 @@ class RuntimeGroupMixin:
                 lines.append("   " + " · ".join(bits))
         card.lines(lines)
         card.note("retraction belongs to the source group: "
-                  "/flag retract there")
+                  + cmd("/flag retract") + " there")
         return self._card(message, card)
 
     def _control_repclear(self, tail, message) -> str:  # type: ignore[no-untyped-def]
@@ -14871,7 +14983,7 @@ class RuntimeGroupMixin:
         surface = self._group_surface()
         words = str(tail or "").strip().split()
         if not words:
-            return ("usage: /repclear <member id> — or tap "
+            return ("usage: " + cmd("/repclear <member id>") + " — or tap " +
                     "Clear on the warning notice.")
         target = words[0]
         out = surface.reputation_clear(
@@ -14891,8 +15003,8 @@ class RuntimeGroupMixin:
             or (f"@{member['username']}"
                 if member.get("username") else target)
         return (f"cleared — {label} [{target}] is free of the "
-                f"reputation hold here. The record itself stands "
-                f"in the book.")
+                "reputation hold here. The record itself stands "
+                "in the book.")
 
     def _control_repdismiss(self, tail, message) -> str:  # type: ignore[no-untyped-def]
         """Dismiss on a warning (§32): this group stops hearing
@@ -14905,7 +15017,7 @@ class RuntimeGroupMixin:
         surface = self._group_surface()
         words = str(tail or "").strip().split()
         if not words or not words[0].startswith("rep-"):
-            return ("usage: /repdismiss <record id> — or tap "
+            return ("usage: " + cmd("/repdismiss <record id>") + " — or tap " +
                     "Dismiss on the warning notice.")
         record_id = words[0]
         by = str(message.sender_id or message.sender or "")
@@ -14930,7 +15042,7 @@ class RuntimeGroupMixin:
                 released += 1
         tail_note = (f" The hold it had here is lifted too."
                      if released else "")
-        return (f"dismissed for this group — record "
+        return ("dismissed for this group — record "
                 f"[{record_id}] stands in the book and still "
                 f"warns elsewhere.{tail_note}")
 
@@ -14970,11 +15082,11 @@ class RuntimeGroupMixin:
         was tried — never the generic who-prompt.  "" means
         nothing was named at all (caller shows usage)."""
         if res.channel_post:
-            return (f"that message was posted as "
+            return ("that message was posted as "
                     f"{res.channel_label} — there's no member "
-                    f"to {verb}. Reply to it with /purge to "
-                    f"delete it, and /gsettings antichannel "
-                    f"keeps channel posts out.")
+                    + f"to {verb}. Reply to it with " + cmd("/purge") + " to "
+                    + "delete it, and " + cmd("/gsettings antichannel") + " "
+                    "keeps channel posts out.")
         if res.named_token:
             return res.exhaustion_text()
         return ""
@@ -15185,7 +15297,7 @@ class RuntimeGroupMixin:
                            field="ephemeral", value=on)
             surface.store.save()
             return (f"ephemeral answers {'on' if on else 'off'}"
-                    " — sensitive replies (/balance) go to "
+                    + " — sensitive replies (" + cmd("/balance") + ") go to " +
                     "the asker only: in-group ephemeral on the "
                     "bot surface, else their DMs.") if on else \
                 "ephemeral answers off — replies post in the " \
@@ -15247,11 +15359,11 @@ class RuntimeGroupMixin:
             return None
         if low == ["on"]:
             self._cleanup_update(surface, key, enabled=True)
-            return ("member cleanup removals on — /rmdeleted "
-                    "and /rminactive may act here.")
+            return ("member cleanup removals on — " + cmd("/rmdeleted") + " " +
+                    "and " + cmd("/rminactive") + " may act here.")
         if low == ["off"]:
             self._cleanup_update(surface, key, enabled=False)
-            return ("member cleanup removals off — /cleanup "
+            return ("member cleanup removals off — " + cmd("/cleanup") + " " +
                     "still scans; nothing is removed.")
         if low[0] == "auto":
             if low == ["auto", "on"]:
@@ -15266,14 +15378,14 @@ class RuntimeGroupMixin:
                                      auto_deleted=False)
                 return ("auto-remove deleted accounts off — "
                         "deleted accounts are removed only "
-                        "when an admin runs /rmdeleted.")
+                        + "when an admin runs " + cmd("/rmdeleted") + ".")
             return None
         if low[0] == "days" and len(w) == 2 and w[1].isdigit():
             days = max(1, min(3650, int(w[1])))
             self._cleanup_update(surface, key,
                                  inactive_days=days)
             return (f"inactivity window: {days} days — the "
-                    f"sweep judges members against it.")
+                    "sweep judges members against it.")
         return None
 
     def _apply_roster_grammar(self, surface, key, words,
@@ -15300,12 +15412,12 @@ class RuntimeGroupMixin:
                     try:
                         hour = int(w[i + 1])
                     except ValueError:
-                        return (f"hour is a number 0–23 — not "
+                        return ("hour is a number 0–23 — not "
                                 f"{w[i + 1]!r}.")
                     i += 2
                 else:
                     return (f"I didn't follow {w[i]!r} — "
-                            "/gsettings roster off|daily|weekly "
+                            + cmd("/gsettings roster off|daily|weekly") + " " +
                             "[hour N].")
             try:
                 out = _rd.set_roster_diff_schedule(
@@ -15331,7 +15443,7 @@ class RuntimeGroupMixin:
                         "group systems yet — the roster diff runs "
                         "where I'm claimed (my bot operating "
                         "here, or the owner's designation: "
-                        "/gsettings system output on).")
+                        + cmd("/gsettings system output on") + ").")
             platform = str(key).split(":", 1)[0]
             candidates: list = []
             seen_ids: set = set()
@@ -15509,7 +15621,7 @@ class RuntimeGroupMixin:
                           "group systems yet — cleanup runs "
                           "where I'm claimed (my bot operating "
                           "here, or the owner's designation: "
-                          "/gsettings system output on).")
+                          + cmd("/gsettings system output on") + ").")
         return key, None
 
     #: The Bot API path has no member list, so the scan probes
@@ -15781,16 +15893,16 @@ class RuntimeGroupMixin:
             f"{len(findings['inactive'])} · couldn't judge: "
             f"{len(findings['unknown'])} · left alone: "
             f"{len(findings['protected'])}",
-            f"removals are "
+            "removals are "
             f"{'ON' if cfg.get('enabled', True) else 'OFF'} "
-            f"here — /rmdeleted removes the deleted, "
-            f"/rminactive the inactive (window "
-            f"{days} days; /gsettings cleanup days N changes "
-            f"it)",
-            f"deleted accounts are also removed automatically "
-            f"on the upkeep cycle: "
+            + "here — " + cmd("/rmdeleted") + " removes the deleted, "
+            + cmd("/rminactive") + " the inactive (window "
+            + f"{days} days; " + cmd("/gsettings cleanup") + " days N changes "
+            "it)",
+            "deleted accounts are also removed automatically "
+            "on the upkeep cycle: "
             f"{'on' if cfg.get('auto_deleted', True) else 'off'}"
-            f" (/gsettings cleanup auto on|off)",
+            + " (" + cmd("/gsettings cleanup auto on|off") + ")",
         ])
         coverage = [
             f"scanned {cov['scanned']} members from "
@@ -15804,19 +15916,19 @@ class RuntimeGroupMixin:
             coverage.append(
                 "⚠ the probe budget ran out — "
                 f"{len(roster['rows']) - roster.get('probed', 0)} "
-                f"member(s) went unchecked for the deleted "
-                f"marker in this scan")
+                "member(s) went unchecked for the deleted "
+                "marker in this scan")
         if roster["member_count"]:
             coverage.append(
-                f"Telegram counts "
+                "Telegram counts "
                 f"{roster['member_count']} members in this "
-                f"group")
+                "group")
         if cov["bots_skipped"]:
             coverage.append(
                 f"{cov['bots_skipped']} bot(s) sit outside the "
-                f"inactivity sweep — a utility bot is quiet by "
-                f"design (a deleted bot still counts as "
-                f"deleted)")
+                "inactivity sweep — a utility bot is quiet by "
+                "design (a deleted bot still counts as "
+                "deleted)")
         if not roster["admins_known"]:
             coverage.append(
                 "the admin list wasn't readable on any "
@@ -15827,8 +15939,8 @@ class RuntimeGroupMixin:
             rows, pages = _page(findings["deleted"])
             card.block_lines(
                 [f"{f['label']} — Telegram marks this "
-                 f"account deleted" for f in rows],
-                title=f"Deleted accounts "
+                 "account deleted" for f in rows],
+                title="Deleted accounts "
                       f"({len(findings['deleted'])})")
         if findings["inactive"]:
             rows, pages = _page(findings["inactive"])
@@ -15848,13 +15960,13 @@ class RuntimeGroupMixin:
             card.block_lines(
                 [f"{f['label']} — {f['reason']}"
                  for f in rows],
-                title=f"Couldn't judge "
+                title="Couldn't judge "
                       f"({len(findings['unknown'])}) — never "
-                      f"removed on a guess")
+                      "removed on a guess")
         if findings["protected"]:
             card.block_lines(
                 [f"{f['label']} — flagged, but an admin / "
-                 f"the owner: cleanup never removes them"
+                 "the owner: cleanup never removes them"
                  for f in findings["protected"]],
                 title="Left alone")
         total_pages = max(
@@ -15863,11 +15975,11 @@ class RuntimeGroupMixin:
                     len(findings["inactive"]),
                     len(findings["unknown"])) // per_page))
         note = ("scan only — nothing was removed. "
-                "/rmdeleted removes the deleted · /rminactive "
+                + cmd("/rmdeleted") + " removes the deleted · " + cmd("/rminactive") + " " +
                 "removes the inactive.")
         if total_pages > 1:
             note += (f" Page {min(page, total_pages)} of "
-                     f"{total_pages} — /cleanup <n> for more.")
+                     + f"{total_pages} — " + cmd("/cleanup <n>") + " for more.")
         card.note(note)
         return self._card(message, card)
 
@@ -16006,14 +16118,14 @@ class RuntimeGroupMixin:
         noun = "deleted account" if which == "deleted" \
             else "inactive member"
         if not targets:
-            return (f"nothing to remove — the scan found no "
+            return ("nothing to remove — the scan found no "
                     f"{noun}s"
                     + (f" past {days} days." if which != "deleted"
                        else ".")
-                    + (f" The scan was partial — "
+                    + (" The scan was partial — "
                        f"{len(roster['rows']) - roster.get('probed', 0)} "
-                       f"member(s) went unchecked for the deleted "
-                       f"marker."
+                       "member(s) went unchecked for the deleted "
+                       "marker."
                        if roster.get("probes_truncated") else ""))
         adapter = self._group_adapter(message.chat.platform)
         removed: list = []
@@ -16034,10 +16146,10 @@ class RuntimeGroupMixin:
         ]
         if roster.get("probes_truncated"):
             lines.append(
-                f"⚠ the scan was partial — "
+                "⚠ the scan was partial — "
                 f"{len(roster['rows']) - roster.get('probed', 0)} "
-                f"member(s) went unchecked for the deleted "
-                f"marker")
+                "member(s) went unchecked for the deleted "
+                "marker")
         shown = 0
         for finding in removed:
             if shown < 20:
@@ -16045,14 +16157,14 @@ class RuntimeGroupMixin:
             shown += 1
         if len(removed) > 20:
             lines.append(f"… and {len(removed) - 20} more "
-                         f"removed (all in /glog)")
+                         + "removed (all in " + cmd("/glog") + ")")
         for finding in failed[:10]:
             lines.append(f"✗ {finding['label']} — the "
-                         f"platform refused (in /glog)")
+                         + "platform refused (in " + cmd("/glog") + ")")
         for finding, why in skipped[:10]:
             lines.append(f"— {finding['label']} skipped: {why}")
         lines.append("kicked, not banned — and every outcome "
-                     "is journaled in /glog.")
+                     + "is journaled in " + cmd("/glog") + ".")
         text = "\n".join(lines)
         if removed:
             # An act landed: it carries its visual, captioned.
@@ -16204,7 +16316,7 @@ class RuntimeGroupMixin:
             note = self._mod_no_target(res, "tag")
             if note:
                 return note
-            return ("who should I tag? /tag @member <words> — "
+            return ("who should I tag? " + cmd("/tag @member <words>") + " — " +
                     "or reply to their message.")
         user_id, label = res.member.user_id, res.member.label
         words = str(res.rest or "").strip()
@@ -16212,7 +16324,7 @@ class RuntimeGroupMixin:
         if not words:
             current = str(member.get("tag") or "")
             return (f"{label}'s tag: “{current}”." if current
-                    else f"{label} has no tag — /tag {label} "
+                    else f"{label} has no tag — " + cmd("/tag") + f" {label} " +
                          "<words> sets one.")
         from ...social.chat.group_p5 import validate_tag
 
@@ -16244,7 +16356,7 @@ class RuntimeGroupMixin:
                 hint = (" — the bot needs its manage-tags "
                         "admin right for native tags."
                         if "tag" in reason.lower() else "")
-                return (f"Telegram refused the tag: "
+                return ("Telegram refused the tag: "
                         f"{reason}{hint}")
         record = surface.member_set_tag(
             key, user_id, tag=cleaned,
@@ -16307,7 +16419,7 @@ class RuntimeGroupMixin:
             sender_chat_id = token
         if not sender_chat_id:
             return ("reply to a post made as a channel, then "
-                    "/bansender — or name the channel's numeric "
+                    + cmd("/bansender") + " — or name the channel's numeric " +
                     "id. (A channel post is its channel's act; "
                     "there's no member to ban here.)")
         label = title or "that channel"
@@ -16329,7 +16441,7 @@ class RuntimeGroupMixin:
                              sender_chat_id, call):
             return (f"the {'unban' if unban else 'ban'} didn't "
                     "go through — the platform refused it "
-                    "(it's in /glog).")
+                    + "(it's in " + cmd("/glog") + ").")
         if unban:
             return self._admin_reply(
                 message, "unban",
@@ -16354,7 +16466,7 @@ class RuntimeGroupMixin:
             if note:
                 return note
             return ("whose reactions should I wipe? "
-                    "/reactwipe @member — or reply to their "
+                    + cmd("/reactwipe @member") + " — or reply to their " +
                     "message.")
         user_id, label = res.member.user_id, res.member.label
 
@@ -16368,7 +16480,7 @@ class RuntimeGroupMixin:
         if not self._mod_run(surface, key, message,
                              "reaction_wipe", user_id, call):
             return ("the wipe didn't go through — the "
-                    "platform refused it (it's in /glog).")
+                    + "platform refused it (it's in " + cmd("/glog") + ").")
         return self._admin_reply(
             message, "reactwipe",
             f"🧹 wiped {label}'s recent reactions here "
@@ -16863,8 +16975,8 @@ class RuntimeGroupMixin:
                 if key is not None:
                     current = int(surface.cleanup_cfg(key).get(
                         "inactive_days") or DEFAULT_INACTIVE_DAYS)
-                return (f"usage: /rminactive [days] — bare "
-                        f"uses this group's window "
+                return ("usage: " + cmd("/rminactive [days]") + " — bare "
+                        "uses this group's window "
                         f"({current} days).")
         return self._cleanup_remove(message, which="inactive",
                                     days_override=days)
@@ -17015,7 +17127,7 @@ class RuntimeGroupMixin:
             "at": time.time()})
         return actionable(
             f"for how long should I mute {label}? Tap a length "
-            f"— or just reply with one.",
+            "— or just reply with one.",
             [[("10m", f"mute {token} 10m"),
               ("2h", f"mute {token} 2h"),
               ("1d", f"mute {token} 1d")],
@@ -17083,7 +17195,7 @@ class RuntimeGroupMixin:
             # keyboard.
             return ("that question already settled — "
                     + str(settled.get("text") or "done")
-                    + ". Its buttons are closed; run /mute "
+                    + ". Its buttons are closed; run " + cmd("/mute") + " " +
                       "again for a fresh one.")
         res = self._mod_target(surface, key, tail, message)
         if not res.found:
@@ -17091,7 +17203,7 @@ class RuntimeGroupMixin:
             if note:
                 return note
             return ("who should I mute? Reply to their message with "
-                    "/mute, or /mute @member [10m|2h|1d].")
+                    + cmd("/mute") + ", or " + cmd("/mute @member [10m|2h|1d]") + ".")
         user_id, label = res.member.user_id, res.member.label
         seconds, reason = _parse_duration(res.rest)
         if seconds is not None and reason.strip() == "+default":
@@ -17127,7 +17239,7 @@ class RuntimeGroupMixin:
             surface, key, message, "mute", user_id,
             self._mod_mute_call(message, user_id, seconds))
         if not ok:
-            return "the mute didn't go through — the platform refused it (it's in /glog)."
+            return "the mute didn't go through — the platform refused it (it's in " + cmd("/glog") + ")."
         span = "indefinitely" if seconds == 0 else \
             f"for {_duration_text(seconds)}"
         if pending_ask:
@@ -17154,7 +17266,7 @@ class RuntimeGroupMixin:
             note = self._mod_no_target(res, "unmute")
             if note:
                 return note
-            return "who should I unmute? Reply to them or /unmute @member."
+            return "who should I unmute? Reply to them or " + cmd("/unmute @member") + "."
         user_id, label = res.member.user_id, res.member.label
 
         def call(adapter):  # type: ignore[no-untyped-def]
@@ -17165,7 +17277,7 @@ class RuntimeGroupMixin:
 
         if not self._mod_run(surface, key, message, "unmute",
                              user_id, call):
-            return "the unmute didn't go through — the platform refused it (it's in /glog)."
+            return "the unmute didn't go through — the platform refused it (it's in " + cmd("/glog") + ")."
         return self._admin_reply(
             message, "unmute", f"🔊 {label} can speak again.")
 
@@ -17193,7 +17305,7 @@ class RuntimeGroupMixin:
             surface.store.save()
             return False, ("slow mode didn't change — there's no "
                            "adapter for this platform (it's in "
-                           "/glog).")
+                           + cmd("/glog") + ").")
         fn = getattr(adapter, "admin_set_slow_mode", None)
         if fn is None:
             surface._audit(key, "admin_action_failed",
@@ -17203,7 +17315,7 @@ class RuntimeGroupMixin:
             surface.store.save()
             return False, ("slow mode didn't change — this "
                            "platform path can't set it (it's in "
-                           "/glog).")
+                           + cmd("/glog") + ").")
         try:
             result = fn(chat, int(seconds))
             if isinstance(result, dict) \
@@ -17219,10 +17331,10 @@ class RuntimeGroupMixin:
             if "Bot API cannot set slow mode" in str(exc):
                 return False, ("slow mode didn't change — the "
                                "Bot API can't set it, only the "
-                               "userbot can. Run /slowmode in the "
-                               "group itself (it's in /glog).")
+                               + "userbot can. Run " + cmd("/slowmode") + " in the " +
+                               "group itself (it's in " + cmd("/glog") + ").")
             return False, ("slow mode didn't change — the "
-                           "platform refused it (it's in /glog).")
+                           + "platform refused it (it's in " + cmd("/glog") + ").")
         surface.set_slowmode_delay(key, int(seconds))
         surface._audit(key, "admin_action", action="slowmode",
                        user_id=0, by=actor, **details)
@@ -17276,9 +17388,9 @@ class RuntimeGroupMixin:
                     f"{_duration_text(stored)}")
             detected = self._slowmode_detected(message)
             if detected is not None and detected != stored:
-                line += (f" — Telegram itself shows "
+                line += (" — Telegram itself shows "
                          f"{'off' if not detected else _duration_text(detected)}")
-            return line + ". /slowmode 30s | 5m | 1h | off"
+            return line + ". " + cmd("/slowmode 30s | 5m | 1h | off")
         low = raw.lower()
         if low in ("off", "0", "disable", "none"):
             seconds = 0
@@ -17286,14 +17398,15 @@ class RuntimeGroupMixin:
         else:
             requested, _rest = _parse_duration(raw)
             if requested is None:
-                return ("usage: /slowmode 30s | 5m | 15m | 1h | "
-                        "off — Telegram allows 5s, 10s, 30s, 1m, "
+                return ("usage: " + cmd("/slowmode 30s | 5m | 15m | 1h | off")
+                        + " — Telegram allows 5s, 10s, 30s, 1m, "
                         "5m, 15m, 1h.")
             snapped = _slowmode_snap(requested)
             if snapped is None:
                 return ("too short — Telegram's smallest "
-                        "slow-mode step is 5s. /slowmode 5s | "
-                        "10s | 30s | 1m | 5m | 15m | 1h | off.")
+                        + "slow-mode step is 5s. "
+                        + cmd("/slowmode 5s | 10s | 30s | 1m | 5m | 15m | 1h | off")
+                        + ".")
             seconds = snapped
         ok, reply = self._slowmode_set(
             surface, key, message.chat, message.chat.platform,
@@ -17304,10 +17417,10 @@ class RuntimeGroupMixin:
             return self._admin_reply(
                 message, "slowmode",
                 "slow mode off — the group is back to full speed.")
-        text = (f"🐢 slow mode on — one message every "
+        text = ("🐢 slow mode on — one message every "
                 f"{_duration_text(seconds)}")
         if seconds != requested:
-            text += (f" (the closest Telegram allows under "
+            text += (" (the closest Telegram allows under "
                      f"{_duration_text(requested)})")
         return self._admin_reply(message, "slowmode", text)
 
@@ -17321,7 +17434,7 @@ class RuntimeGroupMixin:
             note = self._mod_no_target(res, "ban")
             if note:
                 return note
-            return "who should I ban? Reply to their message or /ban @member."
+            return "who should I ban? Reply to their message or " + cmd("/ban @member") + "."
         user_id, label, rest = (res.member.user_id,
                                 res.member.label, res.rest)
 
@@ -17333,7 +17446,7 @@ class RuntimeGroupMixin:
 
         if not self._mod_run(surface, key, message, "ban", user_id,
                              call):
-            return "the ban didn't go through — the platform refused it (it's in /glog)."
+            return "the ban didn't go through — the platform refused it (it's in " + cmd("/glog") + ")."
         # The BanList record: the ban survives restarts now, and
         # carries the appeal path — a ban with no record had no
         # appeal at all.
@@ -17361,7 +17474,7 @@ class RuntimeGroupMixin:
             note = self._mod_no_target(res, "unban")
             if note:
                 return note
-            return "who should I unban? /unban @member or their id."
+            return "who should I unban? " + cmd("/unban @member") + " or their id."
         user_id, label = res.member.user_id, res.member.label
 
         def call(adapter):  # type: ignore[no-untyped-def]
@@ -17372,7 +17485,7 @@ class RuntimeGroupMixin:
 
         if not self._mod_run(surface, key, message, "unban",
                              user_id, call):
-            return "the unban didn't go through — the platform refused it (it's in /glog)."
+            return "the unban didn't go through — the platform refused it (it's in " + cmd("/glog") + ")."
         # Lift the matching BanList records, so the ban is gone
         # from the record the appeal path reads, not just from
         # the platform.
@@ -17395,7 +17508,7 @@ class RuntimeGroupMixin:
             note = self._mod_no_target(res, "kick")
             if note:
                 return note
-            return "who should I kick? Reply to their message or /kick @member."
+            return "who should I kick? Reply to their message or " + cmd("/kick @member") + "."
         user_id, label, rest = (res.member.user_id,
                                 res.member.label, res.rest)
 
@@ -17413,7 +17526,7 @@ class RuntimeGroupMixin:
 
         if not self._mod_run(surface, key, message, "kick",
                              user_id, call):
-            return "the kick didn't go through — the platform refused it (it's in /glog)."
+            return "the kick didn't go through — the platform refused it (it's in " + cmd("/glog") + ")."
         # Theatre, same as the rest (§21): a kick is a
         # moderation act with her voice on it, not a bare line —
         # the reply IS the moment's captioned animation.
@@ -17433,7 +17546,7 @@ class RuntimeGroupMixin:
             note = self._mod_no_target(res, "warn")
             if note:
                 return note
-            return "who should I warn? Reply to their message or /warn @member."
+            return "who should I warn? Reply to their message or " + cmd("/warn @member") + "."
         user_id, label, rest = (res.member.user_id,
                                 res.member.label, res.rest)
         actor = str(message.sender_id or message.sender or "")
@@ -17479,7 +17592,7 @@ class RuntimeGroupMixin:
                 message, "warn",
                 f"⚠️ {label}: warning {count}/{denom} — "
                 f"that's the step ({phrase}), but it was "
-                "refused (see /glog).")
+                + "refused (see " + cmd("/glog") + ").")
         if is_final:
             tail_note = f" — that's the limit: {phrase}, " \
                         "warns reset."
@@ -17513,15 +17626,15 @@ class RuntimeGroupMixin:
             if note:
                 return note
             return ("who should I temp-ban? Reply to their message "
-                    "or /tban 1d @member [reason].")
+                    + "or " + cmd("/tban 1d @member [reason]") + ".")
         user_id, label = res.member.user_id, res.member.label
         seconds, reason = _parse_duration(res.rest)
         if seconds is None:
-            return ("a temp-ban needs a length — /tban 1d @member "
-                    "[reason]. A permanent ban is /ban.")
+            return ("a temp-ban needs a length — " + cmd("/tban 1d @member") + " " +
+                    "[reason]. A permanent ban is " + cmd("/ban") + ".")
         if seconds == 0:
-            return ("'inf' is a permanent ban — that's /ban. "
-                    "/tban takes a real length: 10m, 2h, 1d.")
+            return ("'inf' is a permanent ban — that's " + cmd("/ban") + ". " +
+                    cmd("/tban") + " takes a real length: 10m, 2h, 1d.")
         actor = str(message.sender_id or message.sender or "")
 
         def call(adapter):  # type: ignore[no-untyped-def]
@@ -17533,7 +17646,7 @@ class RuntimeGroupMixin:
         if not self._mod_run(surface, key, message, "tban",
                              user_id, call):
             return ("the temp-ban didn't go through — the platform "
-                    "refused it (it's in /glog).")
+                    + "refused it (it's in " + cmd("/glog") + ").")
         surface.bans.ban(user_id, reason=reason.strip(),
                          group_id=key,
                          expires_at=time.time() + seconds,
@@ -17558,7 +17671,7 @@ class RuntimeGroupMixin:
             note = self._mod_no_target(res, "resetwarns")
             if note:
                 return note
-            return "whose warns should I clear? /resetwarns @member."
+            return "whose warns should I clear? " + cmd("/resetwarns @member") + "."
         user_id, label = res.member.user_id, res.member.label
         surface.clear_warns(key, user_id)
         surface._audit(key, "warns_reset", user_id=user_id,
@@ -17629,7 +17742,7 @@ class RuntimeGroupMixin:
         surface = self._group_surface()
         name = str(tail or "").strip()
         if not name:
-            return "usage: /newfed <name> — the federation's name."
+            return "usage: " + cmd("/newfed <name>") + " — the federation's name."
         actor = str(message.sender_id or message.sender or "")
         try:
             fed = surface.feds.create(name, owner=actor)
@@ -17639,8 +17752,8 @@ class RuntimeGroupMixin:
                        name=name)
         surface.store.save()
         return (f"federation {fed.name} created — {fed.id}. "
-                f"Subscribe groups with /fedjoin {fed.id}, add "
-                f"admins with /fedadmin {fed.id} add @member.")
+                + "Subscribe groups with " + cmd("/fedjoin") + f" {fed.id}, add "
+                + "admins with " + cmd("/fedadmin") + f" {fed.id} add @member.")
 
     def _control_delfed(self, tail, message) -> str:  # type: ignore[no-untyped-def]
         """ /delfed <fed-id> — delete a federation (owner
@@ -17653,7 +17766,7 @@ class RuntimeGroupMixin:
         fed_id = str(tail or "").strip().split(None, 1)[0] \
             if str(tail or "").strip() else ""
         if not fed_id:
-            return "usage: /delfed <fed-id> — see /myfeds."
+            return "usage: " + cmd("/delfed <fed-id>") + " — see " + cmd("/myfeds") + "."
         actor = str(message.sender_id or message.sender or "")
         try:
             fed = surface.feds.require_owner(fed_id, actor)
@@ -17682,7 +17795,7 @@ class RuntimeGroupMixin:
         fed_id = str(tail or "").strip().split(None, 1)[0] \
             if str(tail or "").strip() else ""
         if not fed_id:
-            return "usage: /fedjoin <fed-id> — see /myfeds."
+            return "usage: " + cmd("/fedjoin <fed-id>") + " — see " + cmd("/myfeds") + "."
         actor = str(message.sender_id or message.sender or "")
         try:
             fed = surface.feds.subscribe(fed_id, key, by=actor)
@@ -17704,7 +17817,7 @@ class RuntimeGroupMixin:
         fed_id = str(tail or "").strip().split(None, 1)[0] \
             if str(tail or "").strip() else ""
         if not fed_id:
-            return "usage: /fedleave <fed-id> — see /myfeds."
+            return "usage: " + cmd("/fedleave <fed-id>") + " — see " + cmd("/myfeds") + "."
         actor = str(message.sender_id or message.sender or "")
         try:
             fed = surface.feds.unsubscribe(fed_id, key, by=actor)
@@ -17730,7 +17843,7 @@ class RuntimeGroupMixin:
         surface = self._group_surface()
         parts = str(tail or "").strip().split(None, 1)
         if not parts:
-            return "usage: /fban <fed-id> @member [reason]."
+            return "usage: " + cmd("/fban <fed-id> @member [reason]") + "."
         fed_id, rest = parts[0], parts[1] if len(parts) > 1 else ""
         fed, ferr = self._fed_resolve(surface, key, message, fed_id)
         if ferr:
@@ -17740,7 +17853,7 @@ class RuntimeGroupMixin:
             note = self._mod_no_target(res, "fban")
             if note:
                 return note
-            return ("who should I fed-ban? /fban "
+            return ("who should I fed-ban? " + cmd("/fban") + " "
                     f"{fed.id} @member [reason].")
         user_id, label, reason = (res.member.user_id,
                                   res.member.label, res.rest)
@@ -17755,7 +17868,7 @@ class RuntimeGroupMixin:
         if not self._mod_run(surface, key, message, "fban",
                              user_id, call):
             return ("the fed-ban didn't go through here — the "
-                    "platform refused it (it's in /glog). The "
+                    + "platform refused it (it's in " + cmd("/glog") + "). The " +
                     "record is not written.")
         surface.bans.ban(user_id, reason=reason.strip(),
                          scope="global", fed_id=fed.id,
@@ -17772,7 +17885,7 @@ class RuntimeGroupMixin:
         if refused:
             text += (f" ({len(refused)} refused: "
                      + ", ".join(refused) + ")")
-        text += " — appeal with /appeal, the record carries it."
+        text += " — appeal with " + cmd("/appeal") + ", the record carries it."
         return self._admin_reply(message, "ban", text)
 
     def _control_funban(self, tail, message) -> str:  # type: ignore[no-untyped-def]
@@ -17785,7 +17898,7 @@ class RuntimeGroupMixin:
         surface = self._group_surface()
         parts = str(tail or "").strip().split(None, 1)
         if not parts:
-            return "usage: /funban <fed-id> @member."
+            return "usage: " + cmd("/funban <fed-id> @member") + "."
         fed_id, rest = parts[0], parts[1] if len(parts) > 1 else ""
         fed, ferr = self._fed_resolve(surface, key, message, fed_id)
         if ferr:
@@ -17795,7 +17908,7 @@ class RuntimeGroupMixin:
             note = self._mod_no_target(res, "funban")
             if note:
                 return note
-            return ("who should I fed-unban? /funban "
+            return ("who should I fed-unban? " + cmd("/funban") + " "
                     f"{fed.id} @member.")
         user_id, label = res.member.user_id, res.member.label
         actor = str(message.sender_id or message.sender or "")
@@ -17826,7 +17939,7 @@ class RuntimeGroupMixin:
         mine = surface.feds.feds_for_admin(sender)
         lines = ["your federations:"]
         if not mine:
-            lines.append("none — /newfed <name> starts one.")
+            lines.append("none — " + cmd("/newfed <name>") + " starts one.")
         for fed in mine:
             role = "owner" if str(fed.owner) == sender else "admin"
             lines.append(
@@ -17838,7 +17951,7 @@ class RuntimeGroupMixin:
             subs = surface.feds.feds_for_group(key)
             lines.append("this group subscribes to:")
             if not subs:
-                lines.append("none — /fedjoin <fed-id> subscribes.")
+                lines.append("none — " + cmd("/fedjoin <fed-id>") + " subscribes.")
             for fed in subs:
                 lines.append(f"{fed.id} · {fed.name}")
         return "\n".join(lines)
@@ -17850,7 +17963,7 @@ class RuntimeGroupMixin:
         fed_id = str(tail or "").strip().split(None, 1)[0] \
             if str(tail or "").strip() else ""
         if not fed_id:
-            return "usage: /fedinfo <fed-id> — see /myfeds."
+            return "usage: " + cmd("/fedinfo <fed-id>") + " — see " + cmd("/myfeds") + "."
         try:
             fed = surface.feds.require(fed_id)
         except ValueError as exc:
@@ -17886,7 +17999,7 @@ class RuntimeGroupMixin:
         parts = str(tail or "").strip().split(None, 2)
         if len(parts) < 3 or parts[1].lower() not in ("add",
                                                      "remove"):
-            return ("usage: /fedadmin <fed-id> add|remove @member.")
+            return ("usage: " + cmd("/fedadmin <fed-id> add|remove @member") + ".")
         fed_id, verb, rest = parts[0], parts[1].lower(), parts[2]
         actor = str(message.sender_id or message.sender or "")
         try:
@@ -17898,7 +18011,7 @@ class RuntimeGroupMixin:
             note = self._mod_no_target(res, "fedadmin")
             if note:
                 return note
-            return "who should I add or remove? /fedadmin " \
+            return "who should I add or remove? " + cmd("/fedadmin") + " " \
                    f"{fed.id} add|remove @member."
         user_id, label = res.member.user_id, res.member.label
         try:
@@ -18088,7 +18201,7 @@ class RuntimeGroupMixin:
         surface = self._group_surface()
         target_id = str(getattr(message, "reply_to", "") or "")
         if not target_id:
-            return "reply to the message you want pinned, with /pin."
+            return "reply to the message you want pinned, with " + cmd("/pin") + "."
 
         def call(adapter):  # type: ignore[no-untyped-def]
             fn = getattr(adapter, "admin_pin", None)
@@ -18098,7 +18211,7 @@ class RuntimeGroupMixin:
 
         if not self._mod_run(surface, key, message, "pin",
                              target_id, call):
-            return "the pin didn't go through — the platform refused it (it's in /glog)."
+            return "the pin didn't go through — the platform refused it (it's in " + cmd("/glog") + ")."
         return self._admin_reply(message, "pin", "📌 pinned.")
 
     def _control_unpin(self, tail, message) -> str:  # type: ignore[no-untyped-def]
@@ -18115,7 +18228,7 @@ class RuntimeGroupMixin:
 
         if not self._mod_run(surface, key, message, "unpin", "",
                              call):
-            return "the unpin didn't go through — the platform refused it (it's in /glog)."
+            return "the unpin didn't go through — the platform refused it (it's in " + cmd("/glog") + ")."
         return self._admin_reply(message, "unpin", "📌 unpinned.")
 
     def _control_report(self, tail, message) -> str:  # type: ignore[no-untyped-def]
@@ -18182,19 +18295,19 @@ class RuntimeGroupMixin:
                 direct=False, source="report")
         if user_id:
             return (f"📣 reported {label} — it's in the group log "
-                    f"for the admins (/glog).")
+                    + "for the admins (" + cmd("/glog") + ").")
         if res.channel_post:
-            return (f"📣 reported — that message was posted as "
+            return ("📣 reported — that message was posted as "
                     f"{res.channel_label} (a channel post, not a "
-                    f"member); it's in the group log for the "
-                    f"admins (/glog).")
+                    "member); it's in the group log for the "
+                    + "admins (" + cmd("/glog") + ").")
         if res.named_token:
-            return (f"📣 reported — I couldn't pin "
+            return ("📣 reported — I couldn't pin "
                     f"{res.named_token} to a member, but your "
-                    f"words are in the group log for the admins "
-                    f"(/glog).")
+                    "words are in the group log for the admins "
+                    + "(" + cmd("/glog") + ").")
         return ("📣 reported — it's in the group log for the "
-                "admins (/glog). Reply to the message next time "
+                + "admins (" + cmd("/glog") + "). Reply to the message next time " +
                 "and I'll attach who wrote it.")
 
     def _report_queue_text(self, surface, key, message) -> str:  # type: ignore[no-untyped-def]
@@ -18203,7 +18316,7 @@ class RuntimeGroupMixin:
         buttons (the /flag queue's shape)."""
         pending = surface.open_reports(key)
         if not pending:
-            return ("no open reports here. /report @member [reason] "
+            return ("no open reports here. " + cmd("/report @member [reason]") + " " +
                     "files one — reply to their message and the "
                     "evidence rides along.")
         from ...social.chat.typography import Card
@@ -18226,7 +18339,7 @@ class RuntimeGroupMixin:
                 (f"🚫 dismiss {rid}"[:24],
                  f"report {rid} dismiss")])
         card.lines(lines)
-        card.note("review verbs: /report <id> warn|mute|ban|dismiss "
+        card.note("review verbs: " + cmd("/report <id> warn|mute|ban|dismiss") + " " +
                   "— warn/mute/ban mark the report acted")
         return self._card(message, card, buttons)
 
@@ -18244,7 +18357,7 @@ class RuntimeGroupMixin:
             return err
         report = surface.get_report(key, report_id)
         if report is None:
-            return ("that report isn't waiting anymore — /report "
+            return ("that report isn't waiting anymore — " + cmd("/report") + " " +
                     "queue shows what's live.")
         user_id = str(report.get("user_id") or "")
         label = report.get("label") or user_id
@@ -18255,9 +18368,9 @@ class RuntimeGroupMixin:
             surface.decide_report(key, report_id, action="dismissed",
                                   by=by, by_label=by_label)
             return (f"dismissed — {label}'s report is closed, "
-                    f"nothing was done to them.")
+                    "nothing was done to them.")
         if verb not in ("warn", "mute", "ban"):
-            return ("review verbs: /report <id> "
+            return ("review verbs: " + cmd("/report <id>") + " " +
                     "warn|mute|ban|dismiss.")
         handler = {"warn": self._control_warn,
                    "mute": self._control_mute,
@@ -18343,9 +18456,9 @@ class RuntimeGroupMixin:
                 key, user_id, amount=int(step.get("amount") or 0))
             if paid:
                 return f" — that's the step: fined {paid} sparks"
-            return (f" — that's the step: a "
+            return (" — that's the step: a "
                     f"{int(step.get('amount') or 0)}-spark fine "
-                    f"(nothing to collect)")
+                    "(nothing to collect)")
         if action == "mute":
             minutes = int(step.get("minutes") or 60)
 
@@ -18366,7 +18479,7 @@ class RuntimeGroupMixin:
                       else f"muted for {minutes} min")
             return (f" — that's the step: {phrase}" if ok else
                     f" — that's the step ({phrase}), but it was "
-                    f"refused (see /glog)")
+                    + "refused (see " + cmd("/glog") + ")")
         if action == "ban":
             def ban_call(adapter, chat):  # type: ignore[no-untyped-def]
                 fn = getattr(adapter, "admin_ban", None)
@@ -18383,7 +18496,7 @@ class RuntimeGroupMixin:
             return (" — that's the step: banned from the group"
                     if ok else
                     " — that's the step (banned from the group), "
-                    "but it was refused (see /glog)")
+                    + "but it was refused (see " + cmd("/glog") + ")")
         if action == "kick":
             def kick_call(adapter, chat):  # type: ignore[no-untyped-def]
                 ban = getattr(adapter, "admin_ban", None)
@@ -18399,7 +18512,7 @@ class RuntimeGroupMixin:
             return (" — that's the step: removed from the group"
                     if ok else
                     " — that's the step (removed from the group), "
-                    "but it was refused (see /glog)")
+                    + "but it was refused (see " + cmd("/glog") + ")")
         if action == "restrict":
             def restrict_call(adapter, chat):  # type: ignore[no-untyped-def]
                 if not self._acceptance_restrict(
@@ -18413,7 +18526,7 @@ class RuntimeGroupMixin:
             return (" — that's the step: restricted until an admin "
                     "lifts it" if ok else
                     " — that's the step (restricted until an admin "
-                    "lifts it), but it was refused (see /glog)")
+                    + "lifts it), but it was refused (see " + cmd("/glog") + ")")
         return f" — that's the step: {action}"
 
     def _appeal_notify(self, surface, key, appeal,
@@ -18479,7 +18592,7 @@ class RuntimeGroupMixin:
                     surface, key, "unban", appeal.user_id, by,
                     unban_call):
                 return ("the unban didn't go through — the "
-                        "platform refused it (it's in /glog). The "
+                        + "platform refused it (it's in " + cmd("/glog") + "). The " +
                         "appeal stays open.")
         try:
             surface.bans.review_appeal(
@@ -18534,7 +18647,7 @@ class RuntimeGroupMixin:
                                       action="dismissed", by=by,
                                       by_label=by_label)
                 return (f"dismissed — {label}'s report is closed, "
-                        f"nothing was done to them.")
+                        "nothing was done to them.")
             if verb == "warn":
                 count = surface.record_warn(key, user_id, by=by,
                                             reason=reason)
@@ -18545,7 +18658,7 @@ class RuntimeGroupMixin:
                                       by_label=by_label)
                 return (f"⚠️ {label} — warning {count} recorded "
                         f"from the report{step_note} — report "
-                        f"closed.")
+                        "closed.")
             if verb == "mute":
                 def mute_call(adapter, chat):  # type: ignore[no-untyped-def]
                     fn = getattr(adapter, "admin_restrict", None)
@@ -18561,13 +18674,13 @@ class RuntimeGroupMixin:
                 if not self._console_mod_call(
                         surface, key, "mute", user_id, by, mute_call):
                     return ("the mute didn't go through — the "
-                            "platform refused it (it's in /glog). "
+                            + "platform refused it (it's in " + cmd("/glog") + "). " +
                             "The report stays open.")
                 surface.decide_report(key, report_id,
                                       action="acted", by=by,
                                       by_label=by_label)
                 return (f"🔇 {label} muted for an hour — report "
-                        f"closed.")
+                        "closed.")
             if verb == "ban":
                 def ban_call(adapter, chat):  # type: ignore[no-untyped-def]
                     fn = getattr(adapter, "admin_ban", None)
@@ -18579,7 +18692,7 @@ class RuntimeGroupMixin:
                 if not self._console_mod_call(
                         surface, key, "ban", user_id, by, ban_call):
                     return ("the ban didn't go through — the "
-                            "platform refused it (it's in /glog). "
+                            + "platform refused it (it's in " + cmd("/glog") + "). " +
                             "The report stays open.")
                 surface.bans.ban(user_id, reason=reason,
                                  group_id=key, banned_by=by)
@@ -18635,7 +18748,7 @@ class RuntimeGroupMixin:
                             "shipped, there's no record to appeal; "
                             "ask a group admin.")
                 lines = ["your bans — appeal one with "
-                         "/appeal <ban-id> <your reason>:"]
+                         + cmd("/appeal <ban-id> <your reason>") + ":"]
                 for ban in bans:
                     where = ("everywhere" if ban.scope == "global"
                              else ban.group_id)
@@ -18649,7 +18762,7 @@ class RuntimeGroupMixin:
             ban_id = parts[0]
             reason = " ".join(parts[1:]).strip()
             if not reason:
-                return "say why — /appeal <ban-id> <your reason>."
+                return "say why — " + cmd("/appeal <ban-id> <your reason>") + "."
             try:
                 appeal = surface.bans.file_appeal(
                     sender, ban_id, reason)
@@ -18661,8 +18774,8 @@ class RuntimeGroupMixin:
                                ban=ban_id, by=sender)
                 surface.store.save()
             return (f"appeal filed [{appeal.id}] — the admins "
-                    f"will review it with the full record. "
-                    f"You'll hear the outcome here.")
+                    "will review it with the full record. "
+                    "You'll hear the outcome here.")
         # In-group: appeal your own ban here (a banned member
         # can't speak, so this is for the restricted/muted — and
         # for a global ban, which is appealable from any group).
@@ -18680,7 +18793,7 @@ class RuntimeGroupMixin:
                         "system shipped, there's no record to "
                         "appeal; ask an admin.")
             lines = ["your bans here — appeal one with "
-                     "/appeal <ban-id> <your reason>:"]
+                     + cmd("/appeal <ban-id> <your reason>") + ":"]
             for ban in bans:
                 ap = appeals.get(ban.id)
                 state = (f" — appeal {ap.id}: {ap.status}"
@@ -18690,7 +18803,7 @@ class RuntimeGroupMixin:
         ban_id = parts[0]
         reason = " ".join(parts[1:]).strip()
         if not reason:
-            return "say why — /appeal <ban-id> <your reason>."
+            return "say why — " + cmd("/appeal <ban-id> <your reason>") + "."
         try:
             appeal = surface.bans.file_appeal(sender, ban_id, reason)
         except ValueError as exc:
@@ -18700,8 +18813,8 @@ class RuntimeGroupMixin:
                        ban=ban_id, by=sender)
         surface.store.save()
         return (f"appeal filed [{appeal.id}] — the admins will "
-                f"review it with the full record. You'll hear "
-                f"the outcome here.")
+                "review it with the full record. You'll hear "
+                "the outcome here.")
 
     #: Mass-report run cap: at most this many submissions per run.
     #: 10 × (20s floor + ≤5s jitter) ≈ 4 minutes worst case —
@@ -18777,9 +18890,9 @@ class RuntimeGroupMixin:
                          "massreport run")]]
             return self._card(message, card, buttons)
         if verb != "run":
-            return ("usage: /massreport — list the set · "
-                    "/massreport dry — preview without submitting "
-                    "· /massreport run — submit them.")
+            return ("usage: " + cmd("/massreport") + " — list the set · " +
+                    cmd("/massreport dry") + " — preview without submitting " +
+                    "· " + cmd("/massreport run") + " — submit them.")
         adapter = self._group_adapter("telegram")
         fn = (getattr(adapter, "admin_report_peer", None)
               if adapter is not None else None)
@@ -18859,7 +18972,7 @@ class RuntimeGroupMixin:
         surface = self._group_surface()
         target_id = str(getattr(message, "reply_to", "") or "")
         if not target_id:
-            return "reply to the message you want gone, with /purge."
+            return "reply to the message you want gone, with " + cmd("/purge") + "."
 
         def call(adapter):  # type: ignore[no-untyped-def]
             fn = getattr(adapter, "admin_delete", None)
@@ -18894,7 +19007,7 @@ class RuntimeGroupMixin:
             return None, ("my group systems aren't running in "
                           "this group — they speak only where my "
                           "bot operates, or where the owner has "
-                          "designated the room (/gsettings system "
+                          + "designated the room (" + cmd("/gsettings system") + " " +
                           "output on).")
         frozen = surface.economy_frozen(key)
         if frozen:
@@ -18985,16 +19098,16 @@ class RuntimeGroupMixin:
         if standing["blacklist"]:
             bl = standing["blacklist"]
             card.line(
-                f"🚫 **bank deposits blacklisted** — case "
+                "🚫 **bank deposits blacklisted** — case "
                 f"{bl['case_id']} (busted bank heist, "
                 f"{bl['hours']}h). It lifts on its own at "
                 f"{self._until_text(bl['until'])}; withdrawals "
-                f"still work.")
+                "still work.")
         elif standing["lifted"]:
             card.line(
-                f"✅ the deposit blacklist from case "
+                "✅ the deposit blacklist from case "
                 f"{standing['lifted']['case_id']} has lifted — "
-                f"the bank takes your deposits again.")
+                "the bank takes your deposits again.")
         if bank:
             card.note("banked sparks are safe from robbery")
         disclaimer = str(stmt.get("disclaimer") or "")
@@ -19023,14 +19136,14 @@ class RuntimeGroupMixin:
         surface = self._group_surface()
         user_id = str(message.sender_id or message.sender or "")
         if surface.jail_state(key, user_id):
-            return "🔒 no mining from jail — /bail first."
+            return "🔒 no mining from jail — " + cmd("/bail") + " first."
         buttons = [[("🛠️ Work", "work"), ("🪙 My balance", "balance")]]
         entry = surface.economy.mining_claim(key, user_id)
         if entry is None:
             rate = surface.economy.claim_rate(key, user_id)
             return actionable(
-                f"⛏️ nothing to claim yet — claims cool down "
-                f"between hits, and the daily cap is real. "
+                "⛏️ nothing to claim yet — claims cool down "
+                "between hits, and the daily cap is real. "
                 f"Next claim pays <b>{rate}</b> sparks.", buttons)
         rate = surface.economy.hashrate(key, user_id)
         from ...social.chat.typography import Card, sparks
@@ -19053,13 +19166,16 @@ class RuntimeGroupMixin:
         surface = self._group_surface()
         user_id = str(message.sender_id or message.sender or "")
         if surface.jail_state(key, user_id):
-            return "🔒 no shifts from jail — /bail first."
+            return "🔒 no shifts from jail — " + cmd("/bail") + " first."
         result = surface.work_shift(key, user_id)
         if not result["ok"]:
             if result["reason"] == "cooldown":
-                return (f"🛠️ you're between shifts — next one opens "
+                return ("🛠️ you're between shifts — next one opens "
                         f"in ~{max(1, result['wait_s'] // 60)} min.")
-            return "🛠️ no shift paid — the daily earn cap is hit."
+            return self._tagged_reply(
+                message,
+                "🛠️ no shift paid — the daily earn cap is hit.",
+                user_id)
         from ...social.chat.typography import Card, sparks
 
         card = Card("economy", title="Shift done", icon="🛠️")
@@ -19084,7 +19200,7 @@ class RuntimeGroupMixin:
             elif not target_token:
                 target_token = part
         if amount is None or not target_token:
-            return "usage: /pay @member 50"
+            return "usage: " + cmd("/pay @member 50")
         recipient, miss = self._named_ref(surface, key,
                                           target_token, message)
         if not recipient:
@@ -19136,16 +19252,16 @@ class RuntimeGroupMixin:
                     return (f"not enough gems — {item['name']} "
                             f"costs {item['cost']} 💎, you have "
                             f"{gems} 💎. Gems come from property "
-                            f"rent, season rewards and "
-                            f"governance gifts — never from "
-                            f"sparks.")
+                            "rent, season rewards and "
+                            "governance gifts — never from "
+                            "sparks.")
                 return (f"💎 {grant['name']} is yours — granted "
-                        f"for gems and ledgered.")
+                        "for gems and ledgered.")
             grant = surface.economy.buy_status(key, user_id, item_id)
             if grant is None:
                 item = STATUS_SHOP.get(item_id)
                 if item is None:
-                    return "no such item — /gshop lists the shelf."
+                    return "no such item — " + cmd("/gshop") + " lists the shelf."
                 return (f"not enough sparks — {item['name']} costs "
                         f"{item['cost']}, you have "
                         f"{surface.economy.balance(key, user_id)}.")
@@ -19158,9 +19274,9 @@ class RuntimeGroupMixin:
                        and f"@{message.sender_username}") \
                     or message.sender or "a member"
                 return (f"📣 SHOUT-OUT for {who}! bought with "
-                        f"sparks, heard by the whole group.")
+                        "sparks, heard by the whole group.")
             return (f"✨ {grant['name']} is yours — granted and "
-                    f"ledgered.")
+                    "ledgered.")
         from ...social.chat.typography import Card, sparks
 
         balance = surface.economy.balance(key, user_id)
@@ -19252,9 +19368,9 @@ class RuntimeGroupMixin:
             if gear_row:
                 buttons.append(gear_row)
             card.block_lines(gear, title="Arsenal — conflict gear")
-            card.note("gear wears, breaks and drops — /gear "
+            card.note("gear wears, breaks and drops — " + cmd("/gear") + " " +
                       "shows your loadout; defenses install "
-                      "with /gear install")
+                      + "with " + cmd("/gear install"))
         buttons.append([("🪙 My balance", "balance")])
         return self._card(message, card, buttons)
 
@@ -19291,7 +19407,7 @@ class RuntimeGroupMixin:
         buttons = []
         for quest_id, quest in progress.items():
             mark = "✅ claimed" if quest["claimed"] else (
-                "🎁 ready — /quests claim " + quest_id
+                "🎁 ready — " + cmd("/quests claim") + " " + quest_id
                 if quest["complete"] else
                 f"{quest['have']}/{quest['need']}")
             mine.append(f"`{quest_id}` — **{quest['name']}**: "
@@ -19362,7 +19478,7 @@ class RuntimeGroupMixin:
                 "catch up.")
         else:
             card.line(
-                f"📈 monetary policy: normal — "
+                "📈 monetary policy: normal — "
                 f"{sparks(policy.get('earned', 0))} issued vs "
                 f"{sparks(policy.get('sunk', 0))} sunk this week.")
         proposals = surface.open_proposals(key)
@@ -19385,7 +19501,7 @@ class RuntimeGroupMixin:
                   f"approve {open_pid}")]
                 for open_pid, proposal
                 in list(proposals.items())[:6]]
-        card.note("triple 7️⃣ on /slots takes the jackpot pot")
+        card.note("triple 7️⃣ on " + cmd("/slots") + " takes the jackpot pot")
         url = self._site_page_url(key, "economy")
         platform = str(getattr(message.chat, "platform", "") or "")
         if url and platform == "telegram-bot":
@@ -19412,8 +19528,8 @@ class RuntimeGroupMixin:
         words = str(tail or "").split()
         numbers = [int(p) for p in words if p.isdigit()]
         if len(numbers) < 2:
-            return ("usage: /drop <total> <per claim> — or "
-                    "/drop treasury <total> <per claim> to fund "
+            return ("usage: " + cmd("/drop <total> <per claim>") + " — or " +
+                    cmd("/drop treasury <total> <per claim>") + " to fund " +
                     "it from the treasury.")
         surface = self._group_surface()
         funder = str(message.sender_id or message.sender or "")
@@ -19430,7 +19546,7 @@ class RuntimeGroupMixin:
                 from ...social.chat.tgbot_buttons import actionable
                 return actionable(
                     f"🗳️ that treasury drop ({numbers[0]} sparks) "
-                    f"is above the governance threshold "
+                    "is above the governance threshold "
                     f"({threshold}) — proposal "
                     f"<code>{proposal['id']}</code> is open. A "
                     "SECOND admin approves it:",
@@ -19439,7 +19555,7 @@ class RuntimeGroupMixin:
                 key, numbers[0], numbers[1], by=funder)
             if not result["ok"]:
                 if result["reason"] == "funds":
-                    return (f"the treasury can't fund that — "
+                    return ("the treasury can't fund that — "
                             f"{result.get('available', 0)} available "
                             "after open-drop reservations.")
                 return "that drop doesn't work as written."
@@ -19449,11 +19565,11 @@ class RuntimeGroupMixin:
             claims = drop["total"] // drop["per_claim"]
             card = Card("announcement", title="Drop", icon="🎁")
             card.line(f"**{sparks(drop['total'])}** from the "
-                      f"treasury is up for grabs.")
+                      "treasury is up for grabs.")
             card.stats([("Per claim", sparks(drop["per_claim"]),
                          True),
                         ("Claims", str(claims))])
-            card.note("tap Claim or send /claim")
+            card.note("tap Claim or send " + cmd("/claim"))
             nid = self._record_drop_notice(
                 surface, key, message, drop, treasury=True)
             return self._card(
@@ -19479,7 +19595,7 @@ class RuntimeGroupMixin:
         card.line(f"**{sparks(drop['total'])}** in the pool.")
         card.stats([("Per claim", sparks(drop["per_claim"]), True),
                     ("Claims", str(claims))])
-        card.note("tap Claim or send /claim")
+        card.note("tap Claim or send " + cmd("/claim"))
         nid = self._record_drop_notice(
             surface, key, message, drop, treasury=False)
         return self._card(
@@ -19546,7 +19662,7 @@ class RuntimeGroupMixin:
             if self._system_send_ok(surface, key, message,
                                     "drop_close"):
                 self._send_best_effort(message.chat, (
-                    f"🎁 the drop is done — "
+                    "🎁 the drop is done — "
                     f"**{sparks(result.get('drop_total') or 0)}** "
                     "claimed in full."))
         card = Card("economy", title="Drop claimed", icon="🎁")
@@ -19603,20 +19719,20 @@ class RuntimeGroupMixin:
         amount = self._amount_arg(
             tail, surface.economy.balance(key, user_id))
         if amount is not None and amount < 0:
-            return "usage: /deposit 50 — or /deposit all"
+            return "usage: " + cmd("/deposit 50") + " — or " + cmd("/deposit all")
         result = surface.deposit(
             key, user_id, amount,
             op_id=self._msg_op_id(message, key, "deposit"))
         if not result["ok"]:
             if result["reason"] == "blacklisted":
                 return (
-                    f"🚫 the bank won't take your deposits — "
-                    f"you're blacklisted under case "
+                    "🚫 the bank won't take your deposits — "
+                    "you're blacklisted under case "
                     f"{result['case_id']} after the busted "
-                    f"heist. It lifts on its own at "
+                    "heist. It lifts on its own at "
                     f"{self._until_text(result['until'])}; "
-                    f"withdrawing what's already banked and "
-                    f"spending your wallet still work.")
+                    "withdrawing what's already banked and "
+                    "spending your wallet still work.")
             if result["reason"] == "empty":
                 return "your wallet is empty — nothing to deposit."
             return "that deposit doesn't work as written."
@@ -19624,7 +19740,7 @@ class RuntimeGroupMixin:
 
         card = Card("economy", title="Deposit", icon="🏦")
         card.line(f"deposited **{sparks(result['amount'])}** — "
-                  f"now in your vault.")
+                  "now in your vault.")
         card.stats([("Wallet", sparks(result["wallet"]), True),
                     ("Banked", sparks(result["bank"]), True)])
         card.note("robbers can't touch banked sparks")
@@ -19642,7 +19758,7 @@ class RuntimeGroupMixin:
         amount = self._amount_arg(
             tail, surface.economy.bank_balance(key, user_id))
         if amount is not None and amount < 0:
-            return "usage: /withdraw 50 — or /withdraw all"
+            return "usage: " + cmd("/withdraw 50") + " — or " + cmd("/withdraw all")
         result = surface.withdraw(
             key, user_id, amount,
             op_id=self._msg_op_id(message, key, "withdraw"))
@@ -19654,7 +19770,7 @@ class RuntimeGroupMixin:
 
         card = Card("economy", title="Withdraw", icon="💵")
         card.line(f"withdrew **{sparks(result['amount'])}** — "
-                  f"back in your wallet.")
+                  "back in your wallet.")
         card.stats([("Wallet", sparks(result["wallet"]), True),
                     ("Banked", sparks(result["bank"]), True)])
         return self._card(message, card,
@@ -19711,7 +19827,7 @@ class RuntimeGroupMixin:
             card.line("the exchange is **closed this week** — "
                       "this group has no conversion pool "
                       "allocated. An admin opens it with "
-                      "/gsettings exchange pool <sparks>.")
+                      + cmd("/gsettings exchange pool <sparks>") + ".")
         elif not quote["enabled"]:
             card.line("the exchange is **off** in this group.")
         else:
@@ -19720,7 +19836,7 @@ class RuntimeGroupMixin:
                  True),
                 ("Reverse",
                  f"100 sparks → {quote['reverse_rate_coins']} "
-                 f"coins", True),
+                 "coins", True),
                 ("Pool this week",
                  f"{pool['remaining']:,} of "
                  f"{pool['capacity']:,} sparks left", True),
@@ -19796,9 +19912,10 @@ class RuntimeGroupMixin:
             amount = None if tokens[1] in ("max", "all") \
                 else int(tokens[1]) if tokens[1].isdigit() else ...
         if amount is ...:
-            return ("usage: /convert — the rates · /convert "
-                    "<coins> — coins → sparks · /convert sparks "
-                    "<n> — sparks → coins · /convert max — "
+            return ("usage: " + cmd("/convert") + " — the rates · "
+                    + cmd("/convert <coins>") + " — coins → sparks · "
+                    + cmd("/convert sparks <n>") + " — sparks → coins · "
+                    + cmd("/convert max") + " — "
                     "everything your allowance allows")
         result = surface.exchange_convert(
             key, user_id, direction, amount, wallet=wallet,
@@ -19856,47 +19973,47 @@ class RuntimeGroupMixin:
         quote = result.get("quote") or {}
         if reason == "off":
             return ("the currency exchange is off in this group "
-                    "(an admin can open it: /gsettings exchange "
+                    + "(an admin can open it: " + cmd("/gsettings exchange") + " " +
                     "on).")
         if reason == "closed":
             return ("the exchange is closed this week — this "
                     "group has no conversion pool allocated. An "
-                    "admin opens it with /gsettings exchange "
+                    + "admin opens it with " + cmd("/gsettings exchange") + " " +
                     "pool <sparks>.")
         if reason == "pool":
             left = int(result.get("pool_left") or 0)
             rate = max(1, int(quote.get("rate") or 1))
-            return (f"the weekly pool can't cover that — "
+            return ("the weekly pool can't cover that — "
                     f"{left:,} sparks left in this week's pool "
-                    f"(it refills Monday). At the current rate "
+                    "(it refills Monday). At the current rate "
                     f"that's about {left * 100 // rate:,} coins "
-                    f"of conversions, total.")
+                    "of conversions, total.")
         if reason == "allowance":
             left = int(result.get("allowance_left") or 0)
-            return (f"that's past your weekly conversion "
+            return ("that's past your weekly conversion "
                     f"allowance — {left:,} sparks of allowance "
-                    f"left, and it resets Monday. Level, mastery "
-                    f"and gang rank all grow it. /convert max "
-                    f"takes exactly what's left.")
+                    "left, and it resets Monday. Level, mastery "
+                    + "and gang rank all grow it. " + cmd("/convert max") + " "
+                    "takes exactly what's left.")
         if reason == "funds_coins":
             return (f"you have {int(result.get('have') or 0):,} "
-                    f"games coins — not enough for that. Win "
-                    f"coins at the tables, or convert less.")
+                    "games coins — not enough for that. Win "
+                    "coins at the tables, or convert less.")
         if reason == "funds_sparks":
             return (f"you have {int(result.get('have') or 0):,} "
-                    f"sparks here — not enough for that.")
+                    "sparks here — not enough for that.")
         if reason == "too_small":
             if "min_coins" in result:
-                return (f"too few coins — at today's rate the "
-                        f"smallest conversion is "
+                return ("too few coins — at today's rate the "
+                        "smallest conversion is "
                         f"{result['min_coins']} coins for 1 "
-                        f"spark.")
-            return (f"too few sparks — the smallest reverse "
-                    f"conversion right now is "
+                        "spark.")
+            return ("too few sparks — the smallest reverse "
+                    "conversion right now is "
                     f"{result.get('min_sparks')} sparks.")
-        return ("usage: /convert — the rates · /convert <coins> "
-                "— coins → sparks · /convert sparks <n> — "
-                "sparks → coins · /convert max")
+        return ("usage: " + cmd("/convert") + " — the rates · " + cmd("/convert <coins>") + " " +
+                "— coins → sparks · " + cmd("/convert sparks <n>") + " — " +
+                "sparks → coins · " + cmd("/convert max"))
 
     def _control_group_daily(self, message):  # type: ignore[no-untyped-def]
         key, err = self._economy_gate(message)
@@ -19907,7 +20024,7 @@ class RuntimeGroupMixin:
         result = surface.daily_claim(key, user_id)
         if not result["ok"]:
             if result["reason"] == "cooldown":
-                return (f"🌅 already claimed today — streak at "
+                return ("🌅 already claimed today — streak at "
                         f"{result.get('streak', 0)}. Tomorrow it "
                         "grows.")
             return "🌅 no daily paid — the earn cap is hit."
@@ -19941,14 +20058,14 @@ class RuntimeGroupMixin:
         words = str(tail or "").split()
         if words and words[0].lower() == "bank":
             if len(words) < 2:
-                return ("usage: /rob bank <district> — the "
+                return ("usage: " + cmd("/rob bank <district>") + " — the " +
                         "lone-wolf score against a district bank.")
             return self._rob_bank_reply(surface, key, message,
                                         actor, words[1].lower())
         target = self._rob_target(surface, key, tail, message)
         if not target:
-            return ("usage: reply to a member with /rob, or "
-                    "/rob @member")
+            return ("usage: reply to a member with " + cmd("/rob") + ", or " +
+                    cmd("/rob @member"))
         if target == actor:
             return "robbing yourself is just moving sparks around."
         result = surface.rob(key, actor, target,
@@ -19959,12 +20076,12 @@ class RuntimeGroupMixin:
                 jail = result.get("jail") or {}
                 from ...social.chat.tgbot_buttons import actionable
                 return actionable(
-                    f"🔒 you're in jail — bail is "
+                    "🔒 you're in jail — bail is "
                     f"<b>{jail.get('bail', 0)} sparks</b> to the "
                     "treasury, or wait it out.",
                     [[("🔓 Pay bail", "bail")]])
             if reason == "cooldown":
-                return (f"🥷 too soon — the heat dies down in "
+                return ("🥷 too soon — the heat dies down in "
                         f"~{max(1, result['wait_s'] // 60)} min.")
             if reason == "empty":
                 return "their wallet is empty — nothing to take."
@@ -19980,7 +20097,7 @@ class RuntimeGroupMixin:
             card.stats([("Balance", sparks(result["balance"]),
                          True)])
             card.note("bank it before someone returns the "
-                      "favour: /deposit all")
+                      + "favour: " + cmd("/deposit all"))
             return self._card(
                 message, card,
                 [[("🏦 Deposit", "deposit all"),
@@ -20012,7 +20129,7 @@ class RuntimeGroupMixin:
                          f"{int(round(float(result.get('odds') or 0) * 100))}%",
                          True)])
             card.note("bank it before someone returns the "
-                      "favour: /deposit all")
+                      + "favour: " + cmd("/deposit all"))
             return self._card(
                 message, card,
                 [[("🏦 Deposit", "deposit all"),
@@ -20044,7 +20161,7 @@ class RuntimeGroupMixin:
 
         card = Card("economy", title="Bail paid", icon="🔓")
         card.line(f"**{sparks(result['cost'])}** to the treasury "
-                  f"— you're out.")
+                  "— you're out.")
         card.stats([("Balance", sparks(result["balance"]), True)])
         return self._card(message, card)
 
@@ -20059,21 +20176,21 @@ class RuntimeGroupMixin:
         if reason == "mode":
             need = result.get("need") or "crime"
             mode = result.get("mode") or "off"
-            return (f"the streets are quiet here — conflict "
+            return ("the streets are quiet here — conflict "
                     f"mode is {mode}, and that needs {need}. An "
-                    f"admin sets it: /gsettings conflict "
-                    f"crime|warfare.")
+                    + "admin sets it: " + cmd("/gsettings conflict") + " "
+                    "crime|warfare.")
         if reason == "off":
             return "the group economy is off here."
         if reason == "frozen":
             return ("the conflict state is frozen — its records "
                     "need an admin's eyes before the street "
-                    "moves again (see /glog).")
+                    + "moves again (see " + cmd("/glog") + ").")
         if reason == "jailed":
             jail = result.get("jail") or {}
             from ...social.chat.tgbot_buttons import actionable
             return actionable(
-                f"🔒 you're in jail — bail is "
+                "🔒 you're in jail — bail is "
                 f"<b>{jail.get('bail', 0)} sparks</b> to the "
                 "treasury, or wait it out.",
                 [[("🔓 Pay bail", "bail")]])
@@ -20084,14 +20201,14 @@ class RuntimeGroupMixin:
                 from ...social.chat.tgbot_buttons import actionable
 
                 return actionable(
-                    f"🏥 you're in hospital — the bill is "
+                    "🏥 you're in hospital — the bill is "
                     f"{bill} sparks (a medkit discharges you "
-                    f"free).",
+                    "free).",
                     [[("🔓 Pay the bill", "bail")]])
             return ("🏥 you're in hospital — a medkit "
                     "discharges you, or wait it out.")
         if reason == "cooldown":
-            return (f"🥷 too soon — the heat dies down in "
+            return ("🥷 too soon — the heat dies down in "
                     f"~{max(1, int(result.get('wait_s') or 0) // 60)}"
                     " min.")
         if reason == "self":
@@ -20140,9 +20257,9 @@ class RuntimeGroupMixin:
             elif scope_word == "vault":
                 scope = f"vault:{user_id}"
             else:
-                return ("usage: /gear install <item> treasury · "
-                        "/gear install <item> bank <district> · "
-                        "/gear install <item> vault (your own)")
+                return ("usage: " + cmd("/gear install <item> treasury") + " · " +
+                        cmd("/gear install <item> bank <district>") + " · " +
+                        cmd("/gear install <item> vault") + " (your own)")
             can_shared = self._group_admin_ok(message) or bool(
                 surface.gang_power_actor(key, user_id))
             out = surface.gear_install(key, user_id, item_id,
@@ -20210,7 +20327,7 @@ class RuntimeGroupMixin:
             card.block_lines(lines, title="Loadout")
         else:
             card.line("empty hands — the arsenal shelf is in "
-                      "/gshop.")
+                      + cmd("/gshop") + ".")
         for scope, items in (view.get("defenses") or {}).items():
             names = ", ".join(
                 (ARSENAL.get(str(i.get("item") or "")) or {}).get(
@@ -20229,7 +20346,7 @@ class RuntimeGroupMixin:
 
         spec = ARSENAL.get(item_id)
         if spec is None:
-            return "no such item — the arsenal shelf is in /gshop."
+            return "no such item — the arsenal shelf is in " + cmd("/gshop") + "."
         is_admin = self._group_admin_ok(message) \
             or self._operator_or_false(message)
         out = surface.gear_buy(key, user_id, item_id,
@@ -20258,7 +20375,7 @@ class RuntimeGroupMixin:
             price.append(f"{out['gems']} 💎")
         return (f"{spec.get('icon', '🎁')} **{spec['name']}** is "
                 f"yours — {' + '.join(price) or 'free'}, "
-                "ledgered. /gear shows your loadout.")
+                + "ledgered. " + cmd("/gear") + " shows your loadout.")
 
     def _control_hit_verb(self, tail, message, verb):  # type: ignore[no-untyped-def]
         """``/shoot`` · ``/kill`` · ``/assassinate`` @member —
@@ -20286,7 +20403,7 @@ class RuntimeGroupMixin:
                         "rifle, strike drone or better)"}.get(
                     int(out.get("need") or 0), "a weapon")
                 return (f"you need {need} for that — the arsenal "
-                        "shelf is in /gshop.")
+                        + "shelf is in " + cmd("/gshop") + ".")
             return self._conflict_refusal(surface, key, out)
         from ...social.chat.typography import Card, sparks
 
@@ -20296,12 +20413,12 @@ class RuntimeGroupMixin:
                         icon="🎯")
             card.line(f"**{label}** goes down — you lift "
                       f"**{sparks(int(out.get('take') or 0))}** "
-                      f"from their wallet.")
+                      "from their wallet.")
             if verb in ("kill", "assassinate"):
                 card.line(f"🏥 they're in hospital — a bill, a "
                           f"medkit, or time gets them out.")
             if out.get("bounty"):
-                card.line(f"🎯 bounty collected: "
+                card.line("🎯 bounty collected: "
                           f"**{sparks(int(out['bounty']))}**.")
             card.stats([("The odds were", f"{odds}%")])
             return self._card(message, card)
@@ -20335,8 +20452,8 @@ class RuntimeGroupMixin:
         target, label = self._conflict_target(surface, key, tail,
                                               message)
         if not target:
-            return ("usage: reply to a member with /sabotage, or "
-                    "/sabotage @member")
+            return ("usage: reply to a member with " + cmd("/sabotage") + ", or " +
+                    cmd("/sabotage @member"))
         out = surface.crime_sabotage(key, actor, target,
                                      rng=random.Random())
         if not out.get("ok"):
@@ -20348,7 +20465,7 @@ class RuntimeGroupMixin:
         if out.get("success"):
             card = Card("economy", title="Wrecked", icon="🔨")
             card.line(f"**{label}**'s {out.get('property') or 'property'}"
-                      f" is wrecked — a "
+                      " is wrecked — a "
                       f"**{sparks(int(out.get('bill') or 0))}** "
                       "repair bill lands on them (insurance "
                       "answers first, if they hold a policy).")
@@ -20375,8 +20492,10 @@ class RuntimeGroupMixin:
             target, _label = self._conflict_target(
                 surface, key, " ".join(words[1:]), message)
             if not target:
-                return None, "", (f"usage: /heist {verb} vault "
-                                  "@member")
+                from ...social.chat.typography import cmd
+
+                return None, "", ("usage: "
+                                  f"{cmd(f'/heist {verb} vault @member')}")
             return "vault", target, None
         if kind in ("convoy", "hoard") and len(words) >= 2:
             return kind, words[1].lower(), None
@@ -20390,6 +20509,8 @@ class RuntimeGroupMixin:
         combined loadout against the target's installed
         defenses, odds printed before and after."""
         import random
+
+        from ...social.chat.typography import cmd
 
         key, err = self._economy_gate(message)
         if err:
@@ -20412,10 +20533,11 @@ class RuntimeGroupMixin:
                 surface, key, words[1:], message, verb="scout")
             if kind is None:
                 return (usage or
-                        "usage: /heist scout treasury · /heist "
-                        "scout bank <district> · /heist scout "
-                        "vault @member · /heist scout "
-                        "convoy|hoard <id>")
+                        "usage: " + cmd("/heist scout treasury")
+                        + " · " + cmd("/heist scout bank <district>")
+                        + " · " + cmd("/heist scout vault @member")
+                        + " · "
+                        + cmd("/heist scout convoy|hoard <id>"))
             out = surface.heist_scout(key, user_id, kind,
                                       target_id)
             if not out.get("ok"):
@@ -20433,10 +20555,11 @@ class RuntimeGroupMixin:
                 surface, key, words[1:], message)
             if kind is None:
                 return (usage or
-                        "usage: /heist start treasury · /heist "
-                        "start bank <district> · /heist start "
-                        "vault @member · /heist start "
-                        "convoy|hoard <id>")
+                        "usage: " + cmd("/heist start treasury")
+                        + " · " + cmd("/heist start bank <district>")
+                        + " · " + cmd("/heist start vault @member")
+                        + " · "
+                        + cmd("/heist start convoy|hoard <id>"))
             out = surface.heist_start(key, user_id, kind,
                                       target_id)
             if not out.get("ok"):
@@ -20455,10 +20578,12 @@ class RuntimeGroupMixin:
                                 for d, v in DISTRICTS.items()))
                 if out.get("reason") == "gone":
                     return ("that score is already gone — "
-                            "/heist targets for what's open.")
+                            + cmd("/heist targets")
+                            + " for what's open.")
                 if out.get("reason") == "expired":
                     return ("that score's window closed — "
-                            "/heist targets for what's open.")
+                            + cmd("/heist targets")
+                            + " for what's open.")
                 return self._conflict_refusal(surface, key, out)
             lobby = out["heist"]
             return self._heist_card(surface, key, message, lobby,
@@ -20486,10 +20611,10 @@ class RuntimeGroupMixin:
             if not out.get("ok"):
                 if out.get("reason") == "not_found":
                     return ("you're not leading an open crew — "
-                            "/heist start one first.")
+                            + cmd("/heist start") + " one first.")
                 if out.get("reason") == "crew_small":
                     return ("a heist needs a crew of 2–5 — "
-                            "/heist join brings riders.")
+                            + cmd("/heist join") + " brings riders.")
                 return self._conflict_refusal(surface, key, out)
             return self._heist_result(surface, key, message, out)
         if head == "case" and len(words) >= 2:
@@ -20506,12 +20631,13 @@ class RuntimeGroupMixin:
                                          case)
         lobby = surface.heist_open(key)
         if lobby is None:
-            return ("no heist is forming. Case the board first "
-                    "(/heist targets), then start one: /heist "
-                    "start treasury · /heist start bank "
-                    "<district> · /heist start vault @member · "
-                    "/heist start convoy|hoard <id> — crews of "
-                    "2–5, gear decides the odds.")
+            return ("no heist is forming. Case the board first ("
+                    + cmd("/heist targets") + "), then start one: "
+                    + cmd("/heist start treasury") + " · "
+                    + cmd("/heist start bank <district>") + " · "
+                    + cmd("/heist start vault @member") + " · "
+                    + cmd("/heist start convoy|hoard <id>")
+                    + " — crews of 2–5, gear decides the odds.")
         return self._heist_card(surface, key, message, lobby,
                                 lead="a crew is forming:")
 
@@ -20545,7 +20671,7 @@ class RuntimeGroupMixin:
             for note in preview.get("notes") or []:
                 card.line(f"⚡ {note}")
             if preview.get("heat_stars"):
-                card.line(f"🚔 police heat on this crew: "
+                card.line("🚔 police heat on this crew: "
                           f"{preview['heat_stars']:.0f}★ — heat "
                           "hardens the target.")
         buttons = buttons_from_spec(
@@ -20557,7 +20683,7 @@ class RuntimeGroupMixin:
     def _heist_targets_card(self, surface, key, message,
                             out):  # type: ignore[no-untyped-def]
         """``/heist targets`` — the casing board."""
-        from ...social.chat.typography import Card, sparks
+        from ...social.chat.typography import Card, cmd, sparks
 
         treasury = out.get("treasury") or {}
         card = Card("economy", title="Scores on the board",
@@ -20571,27 +20697,29 @@ class RuntimeGroupMixin:
                 line += f" · HQ +{int(bank['hq_defense'])}"
             card.line(line)
         for score in out.get("scores") or []:
+            start = cmd("/heist start "
+                        f"{score.get('kind')} {score.get('id')}")
             card.line(f"{score.get('name')} — "
                       f"**{sparks(int(score.get('prize') or 0))}** · "
                       f"defense {int(score.get('defense') or 0)} · "
-                      f"/heist start {score.get('kind')} "
-                      f"{score.get('id')}")
+                      f"{start}")
         if not (out.get("scores") or []):
             card.line("no street score is open right now — the "
                       "cycle opens one a day.")
         card.line(f"member vaults: {int(out.get('vaults') or 0)} "
                   f"hold {sparks(int(out.get('vault_total') or 0))} "
-                  f"in total — target one with /heist start "
-                  f"vault @member.")
+                  "in total — target one with "
+                  f"{cmd('/heist start vault @member')}.")
         if out.get("lobby") is not None:
-            card.line("a crew is forming — /heist join to ride.")
+            card.line("a crew is forming — "
+                      f"{cmd('/heist join')} to ride.")
         return self._card(message, card)
 
     def _heist_scout_card(self, surface, key, message, kind,
                           target_id,
                           out):  # type: ignore[no-untyped-def]
         """``/heist scout <target>`` — one member's odds."""
-        from ...social.chat.typography import Card
+        from ...social.chat.typography import Card, cmd
 
         if kind == "treasury":
             where = "the group treasury"
@@ -20599,7 +20727,7 @@ class RuntimeGroupMixin:
             where = f"the bank in {target_id}"
         elif kind == "vault":
             where = (f"{self._estate_member_label(surface, key, target_id)}"
-                     f"'s vault")
+                     "'s vault")
         else:
             where = str(out.get("name") or target_id)
         card = Card("economy", title="Scouted", icon="🔭")
@@ -20615,11 +20743,11 @@ class RuntimeGroupMixin:
         for note in out.get("notes") or []:
             card.line(f"⚡ {note}")
         if out.get("heat_stars"):
-            card.line(f"🚔 police heat on you: "
+            card.line("🚔 police heat on you: "
                       f"{float(out['heat_stars']):.0f}★ — heat "
-                      f"hardens the target.")
+                      "hardens the target.")
         card.note("a crew's combined gear is what moves the "
-                  "odds — /heist start to form one.")
+                  "odds — " + cmd("/heist start") + " to form one.")
         return self._card(message, card)
 
     def _bunker_refusal(self, surface, key,
@@ -20628,28 +20756,28 @@ class RuntimeGroupMixin:
         through to the conflict voice."""
         reason = str(out.get("reason") or "")
         if reason == "none":
-            return ("you own no bunker yet — /bunker buy 1|2|3 "
+            return ("you own no bunker yet — " + cmd("/bunker buy 1|2|3") + " " +
                     "(bolt-hole, safehouse, bunker).")
         if reason == "tier":
-            return "usage: /bunker buy 1|2|3."
+            return "usage: " + cmd("/bunker buy 1|2|3") + "."
         if reason == "amount":
-            return "usage: /bunker stash <amount|all> · /bunker take <amount|all>."
+            return "usage: " + cmd("/bunker stash <amount|all>") + " · " + cmd("/bunker take <amount|all>") + "."
         if reason == "sparks":
             return "your wallet can't cover that."
         if reason == "gems":
             return "you don't hold the gems that tier needs."
         if reason == "full":
-            return (f"the bunker is full (cap "
+            return ("the bunker is full (cap "
                     f"{int(out.get('cap') or 0)} sparks) — take "
-                    f"some out first.")
+                    "some out first.")
         if reason == "empty":
             return "nothing stashed to take."
         if reason == "hidden":
             return "you're already lying low."
         if reason == "cooldown":
-            return (f"the hide needs "
+            return ("the hide needs "
                     f"~{max(1, int(out.get('wait_s') or 0) // 60)} "
-                    f"min before you can lie low again.")
+                    "min before you can lie low again.")
         return self._conflict_refusal(surface, key, out)
 
     def _bunker_card(self, surface, key, message, bunker, *,
@@ -20713,7 +20841,7 @@ class RuntimeGroupMixin:
             try:
                 tier = int(words[1])
             except (TypeError, ValueError):
-                return "usage: /bunker buy 1|2|3."
+                return "usage: " + cmd("/bunker buy 1|2|3") + "."
             out = surface.bunker_buy(key, user_id, tier)
             if not out.get("ok"):
                 return self._bunker_refusal(surface, key, out)
@@ -20723,7 +20851,7 @@ class RuntimeGroupMixin:
         if head == "stash" and len(words) >= 2:
             amount = _amount(words[1])
             if amount is None:
-                return "usage: /bunker stash <amount|all>."
+                return "usage: " + cmd("/bunker stash <amount|all>") + "."
             if amount == "all":
                 amount = int(surface.economy.balance(
                     key, user_id))
@@ -20734,11 +20862,11 @@ class RuntimeGroupMixin:
                 surface, key, message,
                 surface.conflict.bunker_of(key, user_id),
                 lead=f"stashed {int(out.get('amount') or 0)} "
-                     f"sparks.")
+                     "sparks.")
         if head == "take" and len(words) >= 2:
             amount = _amount(words[1])
             if amount is None:
-                return "usage: /bunker take <amount|all>."
+                return "usage: " + cmd("/bunker take <amount|all>") + "."
             if amount == "all":
                 held = surface.conflict.bunker_of(key, user_id)
                 amount = int((held or {}).get("sparks") or 0)
@@ -20749,7 +20877,7 @@ class RuntimeGroupMixin:
                 surface, key, message,
                 surface.conflict.bunker_of(key, user_id),
                 lead=f"took {int(out.get('amount') or 0)} sparks "
-                     f"back to your wallet.")
+                     "back to your wallet.")
         if head == "hide":
             out = surface.bunker_hide(key, user_id)
             if not out.get("ok"):
@@ -20784,7 +20912,7 @@ class RuntimeGroupMixin:
                       "split between them.")
         elif outcome == "partial":
             card.line(f"🌓 the crew gets into {where} but has "
-                      f"to run early — "
+                      "to run early — "
                       f"**{sparks(int(out.get('take') or 0))}** "
                       "grabbed, nobody caught.")
         elif outcome == "decoy":
@@ -20815,7 +20943,7 @@ class RuntimeGroupMixin:
                 .values())
             card.line(
                 f"⚖️ case **{case.get('id')}** — the bust is "
-                f"on the books, the whole crew on it.")
+                "on the books, the whole crew on it.")
             card.line(
                 "🏦 crew bank deposits are blacklisted: 48h "
                 "from the bust (96h on a repeat), then it "
@@ -20824,8 +20952,8 @@ class RuntimeGroupMixin:
                 card.line(
                     f"🏠 {seized_total} "
                     f"propert{'y' if seized_total == 1 else 'ies'}"
-                    f" seized into the bank recovery estate — "
-                    f"the case file lists them.")
+                    " seized into the bank recovery estate — "
+                    "the case file lists them.")
             if case.get("state") != "committed":
                 card.line(
                     "⚠️ the settlement isn't finished — open "
@@ -20860,14 +20988,14 @@ class RuntimeGroupMixin:
             label = self._estate_member_label(surface, key,
                                               member)
             if slot.get("jailed_now"):
-                custody = (f"in jail until "
+                custody = ("in jail until "
                            f"{self._until_text(slot['jail_until'])}")
             elif slot.get("jailed_until"):
                 custody = "custody served / bailed"
             else:
                 custody = "arrest not recorded"
             if slot.get("blacklisted_now"):
-                banking = (f"deposits blacklisted until "
+                banking = ("deposits blacklisted until "
                            f"{self._until_text(slot['blacklist_until'])} "
                            f"({slot['blacklist_hours']}h"
                            f"{', repeat' if slot.get('repeat') else ''})")
@@ -20883,7 +21011,7 @@ class RuntimeGroupMixin:
                     f"   🏠 seized: {tier.get('icon', '')} "
                     f"{tier.get('name', seized.get('tier'))} in "
                     f"{district.get('name', seized.get('district'))}"
-                    f" — bank recovery estate")
+                    " — bank recovery estate")
         buttons = [[("🔓 Pay bail", "bail"),
                     ("🏦 Bank status", "balance")]]
         return self._card(message, card, buttons)
@@ -20916,7 +21044,7 @@ class RuntimeGroupMixin:
                         + " · ".join(
                             f"{k} ({v['name']})"
                             for k, v in LIFESTYLES.items())
-                        + " — usage: /gang create <lifestyle> "
+                        + " — usage: " + cmd("/gang create <lifestyle>") + " " +
                           "<name>")
             name = " ".join(words[2:])
             out = surface.gang_create(key, user_id, name,
@@ -20933,7 +21061,7 @@ class RuntimeGroupMixin:
                         "that gang doesn't form."))
             return self._gang_card(surface, key, message, user_id,
                                    lead=f"🏴 **{name}** is formed "
-                                        "— recruit with /gang "
+                                        + "— recruit with " + cmd("/gang") + " " +
                                         "join; crews grow: 5+ is a "
                                         "gang, 15+ a syndicate.")
         if head == "join" and len(words) >= 2:
@@ -20943,16 +21071,16 @@ class RuntimeGroupMixin:
                 return self._conflict_refusal(
                     surface, key, out,
                     {"not_found": "no gang by that name here — "
-                                  "/gang list shows them.",
+                                  + cmd("/gang list") + " shows them.",
                      "cross_taken": (
-                         f"your cross-group seat is taken — "
-                         f"you ride with "
+                         "your cross-group seat is taken — "
+                         "you ride with "
                          f"**{out.get('holder') or 'another gang'}** "
                          "across groups. One cross-group gang "
                          "plus one local crew is the loyalty "
                          "shape; leave that one first."),
                      "local_taken": (
-                         f"your local seat is taken — you ride "
+                         "your local seat is taken — you ride "
                          f"with **{out.get('holder') or 'another gang'}** "
                          "as your single-group gang. One local "
                          "gang plus one cross-group gang is "
@@ -20975,7 +21103,7 @@ class RuntimeGroupMixin:
         if head == "list":
             rows = surface.gang_list(key)
             if not rows:
-                return ("no gangs here yet — /gang create "
+                return ("no gangs here yet — " + cmd("/gang create") + " " +
                         "<lifestyle> <name> starts one.")
             from ...social.chat.typography import Card, sparks
 
@@ -20999,7 +21127,7 @@ class RuntimeGroupMixin:
             target, _label = self._conflict_target(
                 surface, key, " ".join(words[1:]), message)
             if not target:
-                return f"usage: /gang {head} @member"
+                return "usage: " + cmd("/gang") + f" {head} @member"
             out = organ.gang_set_role(
                 key, user_id, target,
                 "officer" if head == "promote" else "member",
@@ -21013,7 +21141,7 @@ class RuntimeGroupMixin:
                         out.get("reason") or "", "no."))
             return (f"{'⬆️' if head == 'promote' else '⬇️'} "
                     f"{self._estate_member_label(surface, key, target)}"
-                    f" is now "
+                    " is now "
                     f"{'an officer' if head == 'promote' else 'a member'}"
                     " of the gang.")
         if head == "deposit":
@@ -21021,7 +21149,7 @@ class RuntimeGroupMixin:
                 words[1] if len(words) > 1 else "",
                 surface.economy.balance(key, user_id))
             if amount is not None and amount < 0:
-                return "usage: /gang deposit 100 — or all"
+                return "usage: " + cmd("/gang deposit 100") + " — or all"
             if amount is None:
                 amount = surface.economy.balance(key, user_id)
             out = organ.gang_deposit(key, user_id, amount,
@@ -21034,7 +21162,7 @@ class RuntimeGroupMixin:
                         out.get("reason") or "", "can't deposit."))
             from ...social.chat.typography import sparks
             return (f"🏦 {sparks(out['amount'])} into the gang "
-                    f"treasury — it now holds "
+                    "treasury — it now holds "
                     f"{sparks(int(out['gang'].get('treasury') or 0))}.")
         if head == "withdraw" and len(words) >= 2 \
                 and words[1].isdigit():
@@ -21126,7 +21254,7 @@ class RuntimeGroupMixin:
                               "can't strangle the economy."}.get(
                         out.get("reason") or "", "can't set tax."))
             return (f"🏛️ {out['gang']['name']} sets the group's "
-                    f"transfer tax to {out['pct']}% — /pay fees "
+                    + f"transfer tax to {out['pct']}% — " + cmd("/pay") + " fees " +
                     "follow it while they hold power.")
         # ── §36: cross-group gangs — chapters, HQ, codes ──
         if head == "register":
@@ -21151,7 +21279,7 @@ class RuntimeGroupMixin:
                     "global registry now — one chapter (here), "
                     "its history and treasury exactly as they "
                     "stood. It expands as it climbs tiers: "
-                    "/gang chapter <name> founds a chapter where "
+                    + cmd("/gang chapter <name>") + " founds a chapter where " +
                     "its officers stand.")
         if head == "chapter" and len(words) >= 2:
             name = " ".join(words[1:])
@@ -21159,7 +21287,7 @@ class RuntimeGroupMixin:
             if not out.get("ok"):
                 return self._conflict_refusal(
                     surface, key, out,
-                    {"no_gang": f"no registered gang called "
+                    {"no_gang": "no registered gang called "
                                 f"{name}.",
                      "rank": "chapters are founded by the "
                              "gang's leader or an officer.",
@@ -21200,7 +21328,7 @@ class RuntimeGroupMixin:
                          "no_chapter": "your gang has no "
                                        "chapter here.",
                          "hq_exists": "your gang already has "
-                                      "an HQ — /gang hq move "
+                                      + "an HQ — " + cmd("/gang hq move") + " " +
                                       "relocates it (a tier "
                                       "drops; it costs).",
                          "frozen": "the gang registry is "
@@ -21208,7 +21336,7 @@ class RuntimeGroupMixin:
                             out.get("reason") or "",
                             "can't designate."))
                 return ("🏰 this chapter is your gang's "
-                        "headquarters now. Build it: /gang hq "
+                        + "headquarters now. Build it: " + cmd("/gang hq") + " " +
                         "build (hideout first) — the vault, the "
                         "shared armory and the defense of this "
                         "group all live here.")
@@ -21219,14 +21347,14 @@ class RuntimeGroupMixin:
                         surface, key, out,
                         {"no_gang": "you're not in a gang here.",
                          "no_hq": "your gang has no HQ — "
-                                  "/gang hq claim where it "
+                                  + cmd("/gang hq claim") + " where it " +
                                   "should stand.",
                          "rank": "HQ building is the chapter "
                                  "leader's or an officer's call.",
                          "max_tier": "fortress — the top. "
                                      "Nothing above it to buy.",
                          "funds": (
-                             f"the next tier costs "
+                             "the next tier costs "
                              f"{out.get('cost')} sparks from "
                              "the gang treasury (it holds "
                              f"{out.get('treasury')})."),
@@ -21256,7 +21384,7 @@ class RuntimeGroupMixin:
                          "already_hq": "the HQ already stands "
                                        "here.",
                          "funds": (
-                             f"relocation costs "
+                             "relocation costs "
                              f"{out.get('cost')} sparks from "
                              "THIS chapter's treasury (it holds "
                              f"{out.get('treasury')})."),
@@ -21264,9 +21392,9 @@ class RuntimeGroupMixin:
                                    "frozen."}.get(
                             out.get("reason") or "",
                             "can't relocate."))
-                return (f"🏰 the HQ relocates here — "
+                return ("🏰 the HQ relocates here — "
                         f"{out['cost']} sparks spent, the "
-                        f"fortress drops to "
+                        "fortress drops to "
                         f"**{out['tier_name']}** (a fortress is "
                         "built, not carried), and the old vault "
                         f"released {out['released']} sparks to "
@@ -21278,7 +21406,7 @@ class RuntimeGroupMixin:
             if hq is None:
                 return ("🏰 your gang has no headquarters yet "
                         "— the global leader designates one "
-                        "with /gang hq claim, standing in the "
+                        + "with " + cmd("/gang hq claim") + ", standing in the " +
                         "chapter that should hold it.")
             from ...community.group_conflict import HQ_TIERS
             return (f"🏰 **HQ** — {hq['tier_name']} "
@@ -21287,8 +21415,8 @@ class RuntimeGroupMixin:
                     f"{hq['vault']} sparks held in reserve · "
                     f"chapter treasury {hq['treasury']} · "
                     f"{len(hq['armory'])} item(s) in the "
-                    "shared armory. /gang hq build raises it; "
-                    "/gang vault works the reserve.")
+                    + "shared armory. " + cmd("/gang hq build") + " raises it; " +
+                    cmd("/gang vault") + " works the reserve.")
         if head == "vault" and len(words) >= 3 \
                 and words[1].lower() in ("deposit", "withdraw") \
                 and words[2].isdigit():
@@ -21328,10 +21456,10 @@ class RuntimeGroupMixin:
                     or i.get("item")) for i in out["armory"]]
                 return ("🧰 the shared armory (at HQ): "
                         + (", ".join(names) if names
-                           else "empty — /gang armory store "
+                           else "empty — " + cmd("/gang armory store") + " " +
                                 "<item> shelves your gear for "
                                 "the whole gang")
-                        + ". Draw from any chapter: /gang "
+                        + ". Draw from any chapter: " + cmd("/gang") + " " +
                           "armory draw <item>.")
             if sub in ("store", "draw") and len(words) >= 3:
                 item = words[2].lower()
@@ -21363,8 +21491,8 @@ class RuntimeGroupMixin:
                            if sub == "store" else
                            "drawn from the shared armory — "
                            "it's in your loadout here now."))
-            return ("🧰 /gang armory · /gang armory store "
-                    "<item> · /gang armory draw <item>")
+            return ("🧰 " + cmd("/gang armory") + " · " + cmd("/gang armory store") + " " +
+                    "<item> · " + cmd("/gang armory draw <item>"))
         if head == "code":
             out = surface.gang_claim_code(key, user_id)
             if not out.get("ok"):
@@ -21376,9 +21504,9 @@ class RuntimeGroupMixin:
                      "frozen": "the gang registry is frozen."}
                     .get(out.get("reason") or "",
                          "can't mint a code."))
-            return (f"🎟️ your gang claim code: "
+            return ("🎟️ your gang claim code: "
                     f"`{out['code']}` — redeem it from your "
-                    "other platform with /gang redeem "
+                    + "other platform with " + cmd("/gang redeem") + " "
                     f"{out['code']} standing in a group where "
                     "the gang has a chapter, and that identity "
                     "joins this roster. One use, 30 minutes.")
@@ -21390,10 +21518,10 @@ class RuntimeGroupMixin:
                     surface, key, out,
                     {"bad_code": "that code doesn't ring any "
                                  "bell — codes are one-shot; "
-                                 "mint a fresh one with /gang "
+                                 + "mint a fresh one with " + cmd("/gang") + " " +
                                  "code.",
                      "expired": "that code expired — mint a "
-                                "fresh one with /gang code.",
+                                + "fresh one with " + cmd("/gang code") + ".",
                      "no_chapter": "the code's real — your "
                                    "identity is bound — but "
                                    "the gang has no chapter in "
@@ -21409,7 +21537,7 @@ class RuntimeGroupMixin:
                      "frozen": "the gang registry is frozen."}
                     .get(out.get("reason") or "",
                          "can't redeem."))
-            return (f"🎟️ bound and seated — this identity now "
+            return ("🎟️ bound and seated — this identity now "
                     f"rides with **{out['gang']['name']}** "
                     "here, one person across platforms.")
         if head == "side" and len(words) >= 2:
@@ -21431,16 +21559,16 @@ class RuntimeGroupMixin:
                     .get(out.get("reason") or "",
                          "can't declare."))
             return ("⚔️ declared — in this war you fight for "
-                    f"**{name}** only; /war join seats you on "
+                    + f"**{name}** only; " + cmd("/war join") + " seats you on " +
                     "that side, and the other gang gets "
                     "nothing from you.")
         gang = organ.gang_of(key, user_id)
         if gang is None:
             from ...community.group_conflict import LIFESTYLES
-            return ("you're not in a gang. Form one: /gang "
+            return ("you're not in a gang. Form one: " + cmd("/gang") + " " +
                     "create <lifestyle> <name> — lifestyles: "
                     + " · ".join(f"{k}" for k in LIFESTYLES)
-                    + ". Or /gang list to see who's hiring.")
+                    + ". Or " + cmd("/gang list") + " to see who's hiring.")
         return self._gang_card(surface, key, message, user_id)
 
     def _gang_card(self, surface, key, message, user_id, *,  # type: ignore[no-untyped-def]
@@ -21478,7 +21606,7 @@ class RuntimeGroupMixin:
             ("War record",
              f"{int(gang.get('wins') or 0)}W · "
              f"{int(gang.get('losses') or 0)}L"),
-            ("In power", "yes — /gang tax N sets the group's "
+            ("In power", "yes — " + cmd("/gang tax N") + " sets the group's " +
                          "transfer tax" if view["power"]
              else "no"),
         ])
@@ -21545,18 +21673,18 @@ class RuntimeGroupMixin:
                         f"war on **{out['theirs']['name']}** — "
                         f"{int(war.get('escrow') or 0)} sparks "
                         "escrowed from your gang treasury. Their "
-                        "leadership answers with /war accept.")
+                        + "leadership answers with " + cmd("/war accept") + ".")
             if out.get("reason") == "not_found":
                 inter = surface.war_declare_inter(key, user_id,
                                                   name)
                 if inter.get("ok"):
                     war = inter["war"]
                     return (f"⚔️ **{inter['mine']['name']}** "
-                            f"declares war across groups — on "
+                            "declares war across groups — on "
                             f"**{inter['theirs']['name']}** in "
                             "another claimed group. Escrow is "
                             "down; their leadership answers "
-                            "there with /war accept.")
+                            + "there with " + cmd("/war accept") + ".")
                 return self._conflict_refusal(
                     surface, key, inter,
                     {"tier": "inter-group wars are gang-tier "
@@ -21570,7 +21698,7 @@ class RuntimeGroupMixin:
                               "it.",
                      "book": "the war book is unreadable — "
                              "inter-group wars pause until an "
-                             "admin looks (see /glog).",
+                             + "admin looks (see " + cmd("/glog") + ").",
                      "frozen": "that group's conflict state is "
                                "frozen."}.get(
                         inter.get("reason") or "",
@@ -21606,7 +21734,7 @@ class RuntimeGroupMixin:
                     .get(out.get("reason") or "", "can't answer."))
             if accept:
                 return ("⚔️ the war is ON — members opt in with "
-                        "/war join; rounds fight on the cycle "
+                        + cmd("/war join") + "; rounds fight on the cycle " +
                         "until one side takes the best of it.")
             return ("🏳️ war declined — the challenger's escrow "
                     "is returned.")
@@ -21620,13 +21748,13 @@ class RuntimeGroupMixin:
                      "tier": "HQ raids are gang-tier work "
                              "(5+ members) — crews don't march "
                              "on fortresses.",
-                     "not_found": f"no registered gang called "
+                     "not_found": "no registered gang called "
                                   f"{name}.",
                      "self": "that's your own gang's HQ.",
                      "no_hq": f"{name} has no headquarters to "
                               "raid — yet.",
                      "local": "their HQ stands HERE — that's "
-                              "an in-group war (/war declare), "
+                              + "an in-group war (" + cmd("/war declare") + "), " +
                               "not a raid.",
                      "busy": "your gang is already at war.",
                      "funds": "the raid escrow (double the "
@@ -21640,12 +21768,12 @@ class RuntimeGroupMixin:
             war = out["war"]
             return (f"🏰⚔️ **{out['mine']['name']}** marches "
                     f"on the **{out['theirs']['name']}** "
-                    f"headquarters — a "
+                    "headquarters — a "
                     f"{out['hq']['tier_name']} fortress with "
                     f"{out['pool']} sparks of its vault in "
                     f"reach. {int(war.get('escrow') or 0)} "
                     "sparks escrowed; their leadership answers "
-                    "there with /war accept.")
+                    + "there with " + cmd("/war accept") + ".")
         if head == "join":
             out = surface.war_join(key, user_id)
             if not out.get("ok") and out.get("reason") \
@@ -21664,7 +21792,7 @@ class RuntimeGroupMixin:
                      "no_gang": "you're not in a gang.",
                      "undeclared": "your two gangs are BOTH in "
                                    "this war — declare a side "
-                                   "first (/gang side <gang>), "
+                                   + "first (" + cmd("/gang side <gang>") + "), " +
                                    "or sit it out.",
                      "declared_other": "you declared for the "
                                        "other gang in this "
@@ -21732,7 +21860,7 @@ class RuntimeGroupMixin:
             card.stats([("Rounds", f"{score.get('a', 0)} – "
                                     f"{score.get('b', 0)}")])
         else:
-            card.line("your gang is at peace. /war declare "
+            card.line("your gang is at peace. " + cmd("/war declare") + " " +
                       "<gang> starts one — escrow from the "
                       "gang treasury, best of rounds, the "
                       "winner takes the pot (and, at home, a "
@@ -21767,7 +21895,7 @@ class RuntimeGroupMixin:
                                    "precinct to pay off.",
                      "funds": "a bribe costs 40 sparks a star — "
                               "your wallet can't cover it (a "
-                              "bribe envelope from /gshop "
+                              + "bribe envelope from " + cmd("/gshop") + " " +
                               "works instead)."}.get(
                         out.get("reason") or "", "no bribe."))
             if out.get("success"):
@@ -21816,7 +21944,7 @@ class RuntimeGroupMixin:
             card.block_lines(lines, title="Open bounties")
         card.note("the police hunt the bully index — farming "
                   "the weak and the new; ordinary scores are "
-                  "just the game. /glog shows the evidence "
+                  + "just the game. " + cmd("/glog") + " shows the evidence " +
                   "behind every action.")
         buttons = buttons_from_spec(
             [[("police", "Bribe (40★/star)", "police bribe"),
@@ -21846,7 +21974,7 @@ class RuntimeGroupMixin:
                 elif not token:
                     token = part
             if amount is None or not token:
-                return "usage: /bounty post @member 200"
+                return "usage: " + cmd("/bounty post @member 200")
             target, label = self._conflict_target(
                 surface, key, token, message)
             if not target:
@@ -21864,12 +21992,12 @@ class RuntimeGroupMixin:
             from ...social.chat.typography import sparks
             return (f"🎯 **{sparks(amount)}** on **{label}**'s "
                     "head — whoever brings them down (a geared "
-                    "hit, or /bounty hunt) collects.")
+                    + "hit, or " + cmd("/bounty hunt") + ") collects.")
         if head == "hunt":
             target, label = self._conflict_target(
                 surface, key, " ".join(words[1:]), message)
             if not target:
-                return "usage: /bounty hunt @member"
+                return "usage: " + cmd("/bounty hunt @member")
             out = surface.bounty_hunt(key, user_id, target,
                                       rng=random.Random())
             if not out.get("ok"):
@@ -21886,7 +22014,7 @@ class RuntimeGroupMixin:
                 card.line(f"**{label}** is brought in — 30 "
                           "minutes in jail.")
                 if out.get("bounty"):
-                    card.line(f"🎯 bounty paid: "
+                    card.line("🎯 bounty paid: "
                               f"**{sparks(int(out['bounty']))}**.")
                 card.stats([("The odds were", f"{odds}%")])
                 return self._card(message, card)
@@ -21905,6 +22033,8 @@ class RuntimeGroupMixin:
         claims the live drop when exactly one is open.
         Claims are settlements: final, journaled, and the
         drop edits closed when its slots fill."""
+        from ...social.chat.typography import cmd
+
         key, err = self._economy_gate(message)
         if err:
             return err
@@ -21918,26 +22048,32 @@ class RuntimeGroupMixin:
                                       or {}).values()
                           if d.get("status") == "open"]
             if len(open_drops) != 1:
-                return ("no single live drop to claim — when "
-                        "one is announced, tap its Claim "
-                        "button.")
+                return self._tagged_reply(
+                    message,
+                    "no single live drop to claim — when "
+                    "one is announced, tap its Claim "
+                    "button.",
+                    user_id)
             ref = str(open_drops[0].get("id") or "")
         out = surface.sysdrop_claim(key, user_id, ref)
         if not out.get("ok"):
-            return {"gone": "that drop is gone — claimed out "
-                            "or expired.",
-                    "expired": "too late — that drop expired.",
-                    "already": "you already claimed from this "
-                               "drop.",
-                    "full": "the last slot just went — the "
-                            "drop is full.",
-                    "cap": "your daily earn cap is full — the "
-                           "slot stays open for someone else.",
-                    "mode": "the conflict layer is off here.",
-                    "frozen": "the conflict state is frozen "
-                              "— see /glog."}.get(
-                        out.get("reason") or "",
-                        "can't claim that drop.")
+            return self._tagged_reply(
+                message,
+                {"gone": "that drop is gone — claimed out "
+                         "or expired.",
+                 "expired": "too late — that drop expired.",
+                 "already": "you already claimed from this "
+                            "drop.",
+                 "full": "the last slot just went — the "
+                         "drop is full.",
+                 "cap": "your daily earn cap is full — the "
+                        "slot stays open for someone else.",
+                 "mode": "the conflict layer is off here.",
+                 "frozen": "the conflict state is frozen "
+                           "— see " + cmd("/glog") + "."}.get(
+                    out.get("reason") or "",
+                    "can't claim that drop."),
+                user_id)
         got = out.get("got") or {}
         from ...social.chat.typography import Card, sparks
 
@@ -21953,7 +22089,7 @@ class RuntimeGroupMixin:
             spec = ARSENAL.get(str(got.get("item") or "")) or {}
             card.line(f"**{spec.get('icon', '🎁')} "
                       f"{spec.get('name', 'gear')}** — into "
-                      "your loadout (/gear).")
+                      + "your loadout (" + cmd("/gear") + ").")
         if out.get("closed"):
             card.note("that was the last slot — the drop is "
                       "closed")
@@ -22005,7 +22141,7 @@ class RuntimeGroupMixin:
                                rng=random.Random())
         if not result["ok"]:
             if result.get("reason") == "jailed":
-                return "🔒 no slots from jail — /bail first."
+                return "🔒 no slots from jail — " + cmd("/bail") + " first."
             return "not enough sparks in your wallet for that bet."
         reels = " ".join(result["symbols"])
         from ...social.chat.expression import buttons_from_spec
@@ -22020,7 +22156,7 @@ class RuntimeGroupMixin:
             card.board(reels)
             card.line(f"🎉 **JACKPOT — {sparks(result['jackpot'])}!** "
                       f"plus {sparks(result['payout'])} from the "
-                      f"reels.")
+                      "reels.")
             card.stats([("Balance", sparks(result["balance"]),
                          True)])
             # The jackpot moment (§21): the room celebrates in
@@ -22062,7 +22198,7 @@ class RuntimeGroupMixin:
                                   rng=random.Random())
         if not result["ok"]:
             if result.get("reason") == "jailed":
-                return "🔒 no coinflips from jail — /bail first."
+                return "🔒 no coinflips from jail — " + cmd("/bail") + " first."
             return "not enough sparks in your wallet for that bet."
         from ...social.chat.expression import buttons_from_spec
         from ...social.chat.typography import Card, sparks
@@ -22074,7 +22210,7 @@ class RuntimeGroupMixin:
         card = Card("game", title="Coinflip", icon="🪙")
         card.board(f"🪙 {result['flip']}")
         if result["won"]:
-            card.line(f"you called it — "
+            card.line("you called it — "
                       f"**+{sparks(result['payout'])}**")
             card.stats([("Balance", sparks(result["balance"]),
                          True)])
@@ -22093,7 +22229,7 @@ class RuntimeGroupMixin:
         surface = self._group_surface()
         rows = surface.top_holders(key, limit=10)
         if not rows:
-            return "no sparks held yet — /work and /mine start it."
+            return "no sparks held yet — " + cmd("/work") + " and " + cmd("/mine") + " start it."
         members = surface.members(key)
         card = Card("leaderboard", title="richest in the group",
                     icon="🏆")
@@ -22109,7 +22245,7 @@ class RuntimeGroupMixin:
                 value += f" (🏦 {sparks(row['bank'])} banked)"
             if row.get("property"):
                 value += (f" (🏘️ {sparks(row['property'])} "
-                          f"property)")
+                          "property)")
             stats.append((f"{mark} {who}", value, True))
         card.stats(stats)
         url = self._site_page_url(key, "standings")
@@ -22151,9 +22287,9 @@ class RuntimeGroupMixin:
              True),
             ("Earn caps", "200/day · 800/week"),
             ("Governance",
-             f"treasury spends above "
+             "treasury spends above "
              f"{sparks(s.get('governance_threshold', 500))} need "
-             f"a second admin"),
+             "a second admin"),
             ("Issuance this week",
              f"{sparks(policy['earned'])} issued / "
              f"{sparks(policy['sunk'])} sunk"),
@@ -22190,7 +22326,7 @@ class RuntimeGroupMixin:
             elif not target_token:
                 target_token = part
         if amount is None or not target_token:
-            return "usage: /grant @member 100"
+            return "usage: " + cmd("/grant @member 100")
         recipient, miss = self._named_ref(surface, key,
                                           target_token, message)
         if not recipient:
@@ -22216,14 +22352,14 @@ class RuntimeGroupMixin:
                 [[("✅ Approve grant", f"approve {proposal['id']}")]])
         result = surface.grant(key, recipient, amount, by=admin)
         if not result["ok"]:
-            return (f"the treasury can't cover that — "
+            return ("the treasury can't cover that — "
                     f"{result.get('available', 0)} available after "
                     "open-drop reservations.")
         from ...social.chat.typography import Card, sparks
 
         card = Card("economy", title="Grant paid", icon="🏦")
         card.line(f"**{sparks(amount)}** granted from the "
-                  f"treasury.")
+                  "treasury.")
         card.stats([("Treasury now", sparks(result["treasury"]),
                      True)])
         return self._card(message, card)
@@ -22242,7 +22378,7 @@ class RuntimeGroupMixin:
             elif not target_token:
                 target_token = part
         if amount is None or not target_token:
-            return "usage: /grant gems @member 25"
+            return "usage: " + cmd("/grant gems @member 25")
         recipient, miss = self._named_ref(surface, key,
                                           target_token, message)
         if not recipient:
@@ -22261,7 +22397,7 @@ class RuntimeGroupMixin:
             return actionable(
                 f"🗳️ that gems gift ({amount} 💎) is above the "
                 f"governance threshold ({threshold}) — the "
-                f"proposal is open. A SECOND admin approves it:",
+                "proposal is open. A SECOND admin approves it:",
                 [[("✅ Approve gift",
                    f"approve {proposal['id']}")]])
         result = surface.estate_grant_gems(
@@ -22273,7 +22409,7 @@ class RuntimeGroupMixin:
 
         card = Card("economy", title="Gems gifted", icon="💎")
         card.line(f"**{amount} 💎** gifted from the premium "
-                  f"purse — through governance, on the record.")
+                  "purse — through governance, on the record.")
         card.stats([("Their gems now",
                      f"{result['gems']} 💎", True)])
         return self._card(message, card)
@@ -22339,7 +22475,7 @@ class RuntimeGroupMixin:
                                               recipient)
             text = (f"🏦 {label} [{recipient}] received "
                     f"**{int(payload.get('amount') or 0)} sparks** "
-                    f"from the treasury — proposal approved by "
+                    "from the treasury — proposal approved by "
                     f"{message.sender or 'an admin'}.")
             surface.record_notice(
                 key, user_id=recipient, mention=label,
@@ -22351,7 +22487,7 @@ class RuntimeGroupMixin:
         if self._settle_proposal_announcement(
                 surface, key, message, pid,
                 f"✅ approved by {message.sender or 'an admin'} "
-                f"and executed."):
+                "and executed."):
             return ""
         return "✅ proposal approved and executed."
 
@@ -22378,7 +22514,7 @@ class RuntimeGroupMixin:
             if not open_now:
                 return "no treasury proposals are open."
             return ("the open proposals and their decision "
-                    "buttons are listed by /approve.")
+                    + "buttons are listed by " + cmd("/approve") + ".")
         result = surface.deny_spend(key, pid, by=sender)
         if not result["ok"]:
             return {"no_proposal": "no open proposal with that id."
@@ -22386,7 +22522,7 @@ class RuntimeGroupMixin:
         if self._settle_proposal_announcement(
                 surface, key, message, pid,
                 f"❌ denied by {message.sender or 'an admin'} — "
-                f"the sparks stay in the treasury."):
+                "the sparks stay in the treasury."):
             return ""
         return ("❌ proposal denied — nothing moved.")
 
@@ -22418,7 +22554,7 @@ class RuntimeGroupMixin:
             from ...social.chat.typography import Card, sparks
 
             card = Card("announcement", title="Drop", icon="🎁")
-            card.line(f"the drop is done — "
+            card.line("the drop is done — "
                       f"**{sparks(total or 0)}** claimed in full.")
             rendered = self._card(message, card)
             text = rendered.text if hasattr(rendered, "text") \
@@ -22483,10 +22619,10 @@ class RuntimeGroupMixin:
         claims = int(drop["total"]) // int(drop["per_claim"])
         card = Card("announcement", title="Drop", icon="🎁")
         card.line(f"**{sparks(drop['total'])}** from the "
-                  f"treasury is up for grabs.")
+                  "treasury is up for grabs.")
         card.stats([("Per claim", sparks(drop["per_claim"]), True),
                     ("Claims", str(claims))])
-        card.note("tap Claim or send /claim")
+        card.note("tap Claim or send " + cmd("/claim"))
         nid = self._record_drop_notice(surface, key, message,
                                        drop, treasury=True)
         rendered = self._card(
@@ -22617,8 +22753,8 @@ class RuntimeGroupMixin:
         mgr = MANAGER_LEVELS.get(level)
         card.note(
             f"manager: {mgr['name'] if mgr else 'none'} — "
-            f"/property manager hires the next rung "
-            f"(auto-collect, more rent, longer accrual)")
+            + cmd("/property") + " manager hires the next rung "
+            "(auto-collect, more rent, longer accrual)")
         buttons = []
         if summary["rent_ready_gems"] > 0:
             buttons.append([("💎 Collect rent", "rent")])
@@ -22635,7 +22771,7 @@ class RuntimeGroupMixin:
                 return ("🧑‍💼 you already run an Estate Agency — "
                         "the top rung. Your whole portfolio is "
                         "managed.")
-            return (f"🧑‍💼 the next rung costs "
+            return ("🧑‍💼 the next rung costs "
                     f"{result.get('cost', 0)} sparks — you have "
                     f"{surface.economy.balance(key, user_id)}.")
         from ...social.chat.typography import Card, sparks
@@ -22643,7 +22779,7 @@ class RuntimeGroupMixin:
         card = Card("economy", title="Management hired",
                     icon="🧑‍💼")
         card.line(f"**{result['name']}** now runs your "
-                  f"properties.")
+                  "properties.")
         card.stats([
             ("Rent", f"+{result['yield_pct']}%"),
             ("Accrual cap", f"{result['cap_days']} days"),
@@ -22651,7 +22787,7 @@ class RuntimeGroupMixin:
                              "or away" if result["auto"] else "no"),
         ])
         card.note(f"paid {sparks(result['cost'])} to the "
-                  f"treasury")
+                  "treasury")
         return self._card(message, card,
                           [[("🏘️ My property", "property")]])
 
@@ -22666,27 +22802,27 @@ class RuntimeGroupMixin:
             return self._estate_buy_public(message, key, surface,
                                            parts[1:], user_id)
         if len(parts) < 2:
-            return ("usage: /buyproperty <district> <tier> — "
-                    "/property shows the districts and tiers.")
+            return ("usage: " + cmd("/buyproperty <district> <tier>") + " — " +
+                    cmd("/property") + " shows the districts and tiers.")
         district, tier = parts[0].lower(), parts[1].lower()
         result = surface.estate_buy(key, user_id, district, tier)
         if not result["ok"]:
             return {
                 "catalog": "no such district or tier — "
-                           "/property shows the map.",
-                "cap": f"you hold the group's property cap "
+                           + cmd("/property") + " shows the map.",
+                "cap": "you hold the group's property cap "
                        f"({result.get('cap')}) — sell or trade "
-                       f"before buying more.",
-                "funds": f"not enough sparks — that costs "
+                       "before buying more.",
+                "funds": "not enough sparks — that costs "
                          f"{result.get('price')} and you have "
                          f"{surface.economy.balance(key, user_id)}.",
-                "gems": f"that tier is priced in gems 💎 — it "
+                "gems": "that tier is priced in gems 💎 — it "
                         f"costs {result.get('price')}💎 and you "
-                        f"have "
+                        "have "
                         f"{surface.estate.gems_balance(key, user_id)}💎. "
-                        f"Gems come from property rent, season "
-                        f"rewards and governance gifts — never "
-                        f"from sparks.",
+                        "Gems come from property rent, season "
+                        "rewards and governance gifts — never "
+                        "from sparks.",
             }.get(result["reason"], "can't buy that.")
         from ...community.group_real_estate import DISTRICTS, TIERS
         from ...social.chat.typography import Card, sparks
@@ -22697,7 +22833,7 @@ class RuntimeGroupMixin:
                     icon="🏘️")
         card.line(f"**{spec['name']}** in "
                   f"{DISTRICTS[prop['district']]['name']} is "
-                  f"yours.")
+                  "yours.")
         price_text = (f"{result['price']} 💎"
                       if prop["currency"] == "gems"
                       else sparks(result["price"]))
@@ -22708,7 +22844,7 @@ class RuntimeGroupMixin:
              str(result["index"]["value"])),
             ("Property id", prop["id"]),
         ])
-        card.note("rent accrues daily — /rent collects it as "
+        card.note("rent accrues daily — " + cmd("/rent") + " collects it as " +
                   "gems")
         return self._card(
             message, card,
@@ -22720,13 +22856,13 @@ class RuntimeGroupMixin:
         if not self._group_admin_ok(message):
             return "public property is an admin call."
         if len(parts) < 2:
-            return ("usage: /buyproperty public <district> "
+            return ("usage: " + cmd("/buyproperty public <district>") + " " +
                     "<tier>")
         district, tier = parts[0].lower(), parts[1].lower()
         from ...community.group_real_estate import DISTRICTS, TIERS
 
         if district not in DISTRICTS or tier not in TIERS:
-            return "no such district or tier — /property shows it."
+            return "no such district or tier — " + cmd("/property") + " shows it."
         if TIERS[tier]["currency"] == "gems":
             return ("public property is bought with treasury "
                     "sparks — gem tiers are members' premium "
@@ -22745,15 +22881,15 @@ class RuntimeGroupMixin:
                 f"🗳️ a public {TIERS[tier]['name']} "
                 f"({price} sparks of treasury money) is above "
                 f"the governance threshold ({threshold}) — the "
-                f"proposal is open. A SECOND admin approves it:",
+                "proposal is open. A SECOND admin approves it:",
                 [[("✅ Approve purchase",
                    f"approve {proposal['id']}")]])
         result = surface.estate_buy_public(key, district, tier,
                                            by=user_id)
         if not result["ok"]:
-            return (f"the treasury can't cover that — "
+            return ("the treasury can't cover that — "
                     f"{result.get('available', 0)} available "
-                    f"after reservations.")
+                    "after reservations.")
         from ...community.group_real_estate import DISTRICTS
         from ...social.chat.typography import Card, sparks
 
@@ -22761,7 +22897,7 @@ class RuntimeGroupMixin:
                     icon="🏛️")
         card.line(f"**{TIERS[tier]['name']}** in "
                   f"{DISTRICTS[district]['name']} now belongs "
-                  f"to the group.")
+                  "to the group.")
         card.stats([("Paid from treasury", sparks(price), True),
                     ("Treasury now",
                      sparks(surface.economy.treasury_balance(key)),
@@ -22778,16 +22914,16 @@ class RuntimeGroupMixin:
         user_id = str(message.sender_id or message.sender or "")
         parts = str(tail or "").split()
         if not parts:
-            return ("usage: /sellproperty <property id> — "
-                    "/property lists yours with their ids.")
+            return ("usage: " + cmd("/sellproperty <property id>") + " — " +
+                    cmd("/property") + " lists yours with their ids.")
         pid = parts[0]
         result = surface.estate_sell(key, user_id, pid)
         if not result["ok"]:
             return {
                 "not_found": "no property of yours with that "
-                             "id — /property lists yours.",
+                             + "id — " + cmd("/property") + " lists yours.",
                 "listed": "that property is on the market — "
-                          "/listproperty cancel <id> first.",
+                          + cmd("/listproperty cancel <id>") + " first.",
                 "auction": "that property is at auction — the "
                            "auction owns it until it settles.",
                 "mortgaged": "that property carries a mortgage "
@@ -22838,13 +22974,13 @@ class RuntimeGroupMixin:
         if not result["lines"]:
             summary = surface.estate_summary(key, user_id)
             if not summary["properties"]:
-                return ("you don't own property yet — /property "
-                        "shows the map, /buyproperty starts you.")
+                return ("you don't own property yet — " + cmd("/property") + " " +
+                        "shows the map, " + cmd("/buyproperty") + " starts you.")
             soonest = min(
                 float(p.get("anchor") or 0) + 86400
                 for p in summary["properties"])
             wait_h = max(1, int((soonest - _time.time()) // 3600))
-            return (f"no rent standing yet — the next full day "
+            return ("no rent standing yet — the next full day "
                     f"lands in ~{wait_h}h. Rent pays gems 💎.")
         card = Card("economy", title="Rent collected", icon="💎")
         card.line(f"**+{result['gems']} 💎**")
@@ -22856,12 +22992,12 @@ class RuntimeGroupMixin:
                     f"+{line['gems']} 💎")
             if line["garnished"]:
                 text += (f" ({line['garnished']} 💎 went to "
-                         f"its repair debt)")
+                         "its repair debt)")
             lines.append(text)
         card.block_lines(lines)
         if result["offset"]:
             card.note(f"{result['offset']} 💎 of rent offset "
-                      f"repair debt first")
+                      "repair debt first")
         card.stats([("Gems now", f"{result['balance']} 💎", True)])
         return self._card(
             message, card,
@@ -22881,12 +23017,12 @@ class RuntimeGroupMixin:
             if not result["ok"]:
                 return {
                     "not_found": "that listing is gone — "
-                                 "/listproperty shows the live "
+                                 + cmd("/listproperty") + " shows the live " +
                                  "market.",
                     "own": "that's your own listing.",
                     "cap": "you hold the group's property cap "
                            "— sell before buying more.",
-                    "funds": f"not enough sparks — the ask is "
+                    "funds": "not enough sparks — the ask is "
                              f"{result.get('ask')} and you have "
                              f"{surface.economy.balance(key, user_id)}.",
                 }.get(result["reason"], "can't buy that.")
@@ -22916,7 +23052,7 @@ class RuntimeGroupMixin:
             if not result["ok"]:
                 return {
                     "not_found": "no property of yours with "
-                                 "that id — /property lists "
+                                 + "that id — " + cmd("/property") + " lists " +
                                  "yours.",
                     "currency": "gem-priced tiers trade for "
                                 "gems at auction only — the "
@@ -22930,9 +23066,9 @@ class RuntimeGroupMixin:
                              "number of sparks.",
                 }.get(result["reason"], "can't list that.")
             return (f"🏪 listed for {parts[1]} sparks as "
-                    f"`{result['listing']}` — /listproperty "
-                    f"shows the board; the treasury takes the "
-                    f"group's market cut on a sale.")
+                    + f"`{result['listing']}` — " + cmd("/listproperty") + " "
+                    "shows the board; the treasury takes the "
+                    "group's market cut on a sale.")
         # bare: the market board
         from ...community.group_real_estate import DISTRICTS, TIERS
         from ...social.chat.typography import Card, fmt_amount
@@ -22941,7 +23077,7 @@ class RuntimeGroupMixin:
         card = Card("economy", title="Property market", icon="🏪")
         if not listings:
             card.line("nothing listed right now — list yours: "
-                      "/listproperty <property id> <ask>")
+                      + cmd("/listproperty <property id> <ask>"))
         buttons = []
         lines = []
         for listing in listings:
@@ -22965,7 +23101,7 @@ class RuntimeGroupMixin:
         card.block_lines(lines)
         cut = surface.estate_cfg(key)["market_cut_pct"]
         card.note(f"the treasury takes {cut}% of every sale · "
-                  f"rent clocks follow the property")
+                  "rent clocks follow the property")
         buttons.append([("🏘️ Property", "property")])
         return self._card(message, card, buttons)
 
@@ -22978,7 +23114,7 @@ class RuntimeGroupMixin:
         parts = str(tail or "").split()
         if parts and parts[0].lower() == "start":
             if len(parts) < 3 or not parts[2].isdigit():
-                return ("usage: /auctions start <property id> "
+                return ("usage: " + cmd("/auctions start <property id>") + " " +
                         "<start price> [hours]")
             hours = 24.0
             if len(parts) >= 4:
@@ -23004,23 +23140,23 @@ class RuntimeGroupMixin:
                              "positive.",
                 }.get(result["reason"], "can't start that.")
             return (f"🔨 auction `{result['auction']}` is open "
-                    f"— /auctions shows it; bids are held in "
-                    f"the treasury until it settles.")
+                    + "— " + cmd("/auctions") + " shows it; bids are held in "
+                    "the treasury until it settles.")
         if parts and parts[0].lower() == "bid":
             if len(parts) < 3 or not parts[2].isdigit():
-                return "usage: /auctions bid <auction id> <amount>"
+                return "usage: " + cmd("/auctions bid <auction id> <amount>")
             result = surface.estate_bid(key, user_id, parts[1],
                                         int(parts[2]))
             if not result["ok"]:
                 return {
                     "not_found": "that auction is closed or "
-                                 "gone — /auctions shows the "
+                                 + "gone — " + cmd("/auctions") + " shows the " +
                                  "live ones.",
                     "own": "you can't bid on your own auction.",
                     "leading": "you're already the high bidder "
                                "— your sparks are held; raise "
                                "only by being outbid first.",
-                    "low": f"too low — the next bid is at "
+                    "low": "too low — the next bid is at "
                            f"least {result.get('floor')}.",
                     "funds": "not enough sparks in your wallet "
                              "for that bid.",
@@ -23029,8 +23165,8 @@ class RuntimeGroupMixin:
 
             card = Card("economy", title="Bid placed", icon="🔨")
             card.line(f"you lead at **{sparks(result['high'])}** "
-                      f"— held in the treasury until the "
-                      f"auction settles.")
+                      "— held in the treasury until the "
+                      "auction settles.")
             if result["refunded"]:
                 card.line("the outbid member was refunded in "
                           "full.")
@@ -23049,7 +23185,7 @@ class RuntimeGroupMixin:
         auctions = surface.estate_auctions(key)
         card = Card("economy", title="Auctions", icon="🔨")
         if not auctions:
-            card.line("no auctions live — start one: /auctions "
+            card.line("no auctions live — start one: " + cmd("/auctions") + " " +
                       "start <property id> <start price> [hours]")
         buttons = []
         lines = []
@@ -23098,7 +23234,7 @@ class RuntimeGroupMixin:
         parts = str(tail or "").split()
         if parts and parts[0].lower() == "borrow":
             if len(parts) < 3 or not parts[2].isdigit():
-                return ("usage: /mortgage borrow <property id> "
+                return ("usage: " + cmd("/mortgage borrow <property id>") + " " +
                         "<amount>")
             result = surface.estate_borrow(key, user_id,
                                            parts[1],
@@ -23115,14 +23251,14 @@ class RuntimeGroupMixin:
                                "be mortgaged.",
                     "mortgaged": "that property already "
                                  "carries a mortgage.",
-                    "ltv": f"too much — against a value of "
+                    "ltv": "too much — against a value of "
                            f"{result.get('value')}, the most "
-                           f"the treasury lends is "
+                           "the treasury lends is "
                            f"{result.get('max')}.",
-                    "funds": f"the treasury can't lend that "
-                             f"right now — "
+                    "funds": "the treasury can't lend that "
+                             "right now — "
                              f"{result.get('available', 0)} "
-                             f"available after reservations.",
+                             "available after reservations.",
                     "jailed": "🔒 no borrowing from jail.",
                     "shape": "the amount must be positive.",
                 }.get(result["reason"], "can't borrow that.")
@@ -23140,7 +23276,7 @@ class RuntimeGroupMixin:
                  sparks(m["principal"] + m["interest"]), True),
                 ("Instalment",
                  f"{sparks(m['installment'])} / week from "
-                 f"your BANK", True),
+                 "your BANK", True),
                 ("Periods", str(m["periods_left"])),
             ])
             card.note("miss 3 weekly instalments and the "
@@ -23150,14 +23286,14 @@ class RuntimeGroupMixin:
                                 ("🪙 My balance", "balance")]])
         if parts and parts[0].lower() == "repay":
             if len(parts) < 3 or not parts[2].isdigit():
-                return ("usage: /mortgage repay <mortgage id> "
+                return ("usage: " + cmd("/mortgage repay <mortgage id>") + " " +
                         "<amount>")
             result = surface.estate_repay(key, user_id, parts[1],
                                           int(parts[2]))
             if not result["ok"]:
                 return {
                     "not_found": "no open mortgage of yours "
-                                 "with that id — /mortgage "
+                                 + "with that id — " + cmd("/mortgage") + " " +
                                  "lists yours.",
                     "funds": "not enough sparks in your "
                              "wallet for that payment.",
@@ -23170,16 +23306,15 @@ class RuntimeGroupMixin:
 
             return (f"🏦 paid {sparks(result['paid'])} — "
                     f"{sparks(result['remaining'])} of debt "
-                    f"left.")
+                    "left.")
         # bare: my mortgages
         from ...social.chat.typography import Card, fmt_amount
 
         mine = surface.estate_mortgages(key, user_id)
         card = Card("economy", title="Your mortgages", icon="🏦")
         if not mine:
-            card.line("no mortgages — borrow against a "
-                      "property: /mortgage borrow <property "
-                      "id> <amount>")
+            card.line("no mortgages — borrow against a property: "
+                      + cmd("/mortgage borrow <property id> <amount>"))
         buttons = []
         lines = []
         import time as _time
@@ -23192,7 +23327,7 @@ class RuntimeGroupMixin:
             lines.append(
                 f"`{m['id']}` on `{m['property']}` — "
                 f"**{fmt_amount(m['remaining'])} sparks** of "
-                f"debt · instalment "
+                "debt · instalment "
                 f"{fmt_amount(m['installment'])} from your "
                 f"bank in {due}"
                 + (f" · ⚠️ {m['missed']} missed"
@@ -23206,10 +23341,10 @@ class RuntimeGroupMixin:
                       f"mortgage repay {m['id']} {pay}")])
         card.block_lines(lines)
         cfg = surface.estate_cfg(key)
-        card.note(f"the treasury lends up to "
+        card.note("the treasury lends up to "
                   f"{cfg['ltv_pct']}% of a property's value at "
                   f"{cfg['mortgage_rate_pct']}% per week, flat; "
-                  f"instalments debit your bank weekly")
+                  "instalments debit your bank weekly")
         buttons.append([("🏘️ Property", "property")])
         return self._card(message, card, buttons)
 
@@ -23228,13 +23363,13 @@ class RuntimeGroupMixin:
                 return {
                     "not_found": "no property of yours with "
                                  "that id.",
-                    "funds": f"the premium is "
+                    "funds": "the premium is "
                              f"{result.get('premium')} sparks — "
-                             f"not enough in your wallet.",
-                    "gems": f"the premium is "
+                             "not enough in your wallet.",
+                    "gems": "the premium is "
                             f"{result.get('premium')} 💎 — not "
-                            f"enough gems (premiums price in the "
-                            f"property's own currency).",
+                            "enough gems (premiums price in the "
+                            "property's own currency).",
                 }.get(result["reason"], "can't insure that.")
             import time as _time
 
@@ -23246,7 +23381,7 @@ class RuntimeGroupMixin:
                        else f"{result['premium']} sparks")
             return (f"🛡️ insured for 30 days (until {until}) "
                     f"— premium {premium}. Repair-wave bills "
-                    f"on it are covered in full.")
+                    "on it are covered in full.")
         if parts and parts[0].lower() == "pay" \
                 and len(parts) >= 2:
             result = surface.estate_pay_repair(key, user_id,
@@ -23257,14 +23392,14 @@ class RuntimeGroupMixin:
                                  "that id.",
                     "no_debt": "that property carries no "
                                "repair debt.",
-                    "funds": f"nothing payable — the debt is "
+                    "funds": "nothing payable — the debt is "
                              f"{result.get('debt')} and your "
-                             f"wallet is empty.",
+                             "wallet is empty.",
                 }.get(result["reason"], "can't pay that.")
             from ...social.chat.typography import sparks
 
             tail_text = (f" — {sparks(result['remaining'])} "
-                         f"still owed"
+                         "still owed"
                          if result["remaining"] else
                          " — debt cleared")
             return (f"🔧 paid {sparks(result['paid'])} of "
@@ -23280,7 +23415,7 @@ class RuntimeGroupMixin:
         card = Card("economy", title="Insurance", icon="🛡️")
         if not summary["properties"]:
             card.line("you don't own property yet — insurance "
-                      "rides on property. /property shows the "
+                      + "rides on property. " + cmd("/property") + " shows the " +
                       "map.")
             return self._card(message, card,
                               [[("🏘️ Property", "property")]])
