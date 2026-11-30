@@ -1045,7 +1045,6 @@ class ChatGateway:
                 kind=str(media.get("kind") or "file"),
                 name=str(media.get("name") or ""),
                 view_once=bool(media.get("view_once")),
-                thumb=str(media.get("thumb") or ""),
             )
             cap_mode = str(media.get("caption_parse_mode") or "")
             media_buttons = media.get("buttons")
@@ -1489,7 +1488,6 @@ class ChatGateway:
         buttons: list[list[tuple[str, str]]] | None = None,
         view_once: bool = False,
         audience: str = "",
-        thumb: str = "",
     ) -> SendResult:
         """Send a file, auto-compressing when it would exceed ``max_send_mb``.
 
@@ -1535,13 +1533,6 @@ class ChatGateway:
         default "" is unclassified and sends unmarked — images made
         for the owner himself are personal and stay unmarked, and
         only a caller that knows the surface opts in.
-
-        ``thumb`` is the path to a small JPEG cover that rides WITH
-        the media in the same message (music-engine v2: the rendered
-        music card for an audio send). It travels on the MediaRef
-        and through the durable outbox row, so a drained send keeps
-        it; adapters that cannot carry a thumbnail ignore it, and a
-        missing file degrades to no cover, never a failed send.
         """
         chat = chat if isinstance(chat, ChatRef) else ChatRef.parse(str(chat))
         adapter = self._adapter_for(chat.platform)
@@ -1622,8 +1613,7 @@ class ChatGateway:
         media = MediaRef(path=target, mime="", kind=kind,
                          name=str(name or "")
                          or os.path.basename(target),
-                         view_once=bool(view_once),
-                         thumb=str(thumb or ""))
+                         view_once=bool(view_once))
         use_durable = durable if durable is not None else self.durable_outbox
         if use_durable and self.outbox is not None:
             group_id = new_id("send")
@@ -1637,8 +1627,7 @@ class ChatGateway:
                            "caption": caption_first,
                            "caption_parse_mode": caption_parse_mode,
                            "buttons": buttons,
-                           "view_once": bool(view_once),
-                           "thumb": str(thumb or "")},
+                           "view_once": bool(view_once)},
                     caption_rest=caption_rest,
                 )
                 if not self.durable_drain_sync:

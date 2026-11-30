@@ -2803,16 +2803,19 @@ class WhatsAppAdapter(ChatAdapter):
         wire_buttons = (
             [[[str(label), str(data)] for label, data in row]
              for row in buttons if row] if buttons else None)
-        # Music-engine v2 — a dressed audio (it carries a card thumb)
-        # goes out as a DOCUMENT, not an audio message: both bridges
-        # drop the caption on an audio message (the AudioMessage proto
-        # has no caption field), while a document carries the caption
-        # and can head the interactive message. The file is the same
-        # audio, playable inline. `dressed` is the one-message-card
-        # signal; every other audio send is untouched. Computed here,
-        # before the offline enqueue, so a queued-then-flushed card
-        # replays as a document too.
-        dressed = bool(str(getattr(media, "thumb", "") or "").strip())
+        # Music-engine v2, generalised: a dressed audio (it carries a
+        # caption) goes out as a DOCUMENT, not an audio message: both
+        # bridges drop the caption on an audio message (the
+        # AudioMessage proto has no caption field), while a document
+        # carries the caption and can head the interactive message.
+        # The file is the same audio, playable inline. `dressed` is
+        # the one-message-card signal — an audio send WITH a caption;
+        # every other audio send is untouched. (The v2 trigger was
+        # the card thumbnail; the card is text art now, so the
+        # caption itself is the signal.) Computed here, before the
+        # offline enqueue, so a queued-then-flushed card replays as
+        # a document too.
+        dressed = bool((caption or "").strip())
         send_kind = "document" if (kind == "audio" and dressed) else kind
         # Keyboard placement (the form policy decides, see the
         # docstring): ON the media only when the media can head an

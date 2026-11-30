@@ -3418,14 +3418,6 @@ class TelegramAdapter(ChatAdapter):
                 # with the round-message attribute set, which is
                 # what makes clients render the circle.
                 kwargs["video_note"] = True
-            # Music-engine v2: the rendered music card rides as the
-            # file's thumbnail — Telethon's send_file takes a thumb.
-            # A missing thumb file degrades to no cover, never a
-            # failed send (the TypeError fallback below drops it on
-            # a client too old to know it).
-            thumb = str(getattr(media, "thumb", "") or "").strip()
-            if thumb and Path(thumb).is_file():
-                kwargs["thumb"] = thumb
             # F7: the caption's parse mode rides Telethon's own
             # parser (same accepted spellings as send()).
             if parse_mode in ("html", "HTML", "md", "markdown"):
@@ -6536,24 +6528,18 @@ class TelegramBotAdapter(ChatAdapter):
 
     def _api_upload(self, method: str, fields: dict[str, Any],
                     file_field: str, path: Path, *,
-                    file_name: str = "",
-                    thumb: Path | None = None) -> dict[str, Any]:
+                    file_name: str = "") -> dict[str, Any]:
         """One Bot API multipart upload, via ``post_multipart`` only.
 
         ``fields`` are the form fields (chat_id, caption, …); the file
         rides as ``file_field`` with an explicit multipart filename
         (Bot API decides media type from the filename extension).
-        ``thumb`` is an optional second file: the ``thumbnail`` field
-        a method like ``sendAudio`` accepts (JPEG, ≤ 320×320, ≤ 200
-        KB) — the cover that rides the audio message. Returns the
-        API ``result`` object; raises ValidationError with
+        Returns the API ``result`` object; raises ValidationError with
         Telegram's description when the API rejects the upload.
         """
         url = _BOT_API.format(token=self.token, method=method)
         files = [(file_field, path, _mime_for(str(path)),
                   file_name or path.name)]
-        if thumb is not None:
-            files.append(("thumbnail", thumb, "image/jpeg", thumb.name))
         resp = self._sess().post_multipart(
             url, fields, files=files, timeout=120)
         result = resp.json()
@@ -8828,19 +8814,6 @@ class TelegramBotAdapter(ChatAdapter):
             return SendResult(ok=False, platform=self.name,
                               error=f"media file not found: {media.path}")
         cap = for_platform("telegram-bot").max_caption
-        # Music-engine v2: an audio send carries its cover as the
-        # Bot API thumbnail — the rendered music card, JPEG ≤ 320×320.
-        # Only sendAudio takes one (sendVoice takes none, and the
-        # file_id re-send branch above has no upload to ride it on);
-        # a missing thumb file degrades to no cover, never a failed
-        # audio send.
-        thumb_path: Path | None = None
-        if method == "sendAudio":
-            thumb = str(getattr(media, "thumb", "") or "").strip()
-            if thumb:
-                thumb_p = Path(thumb)
-                if thumb_p.is_file():
-                    thumb_path = thumb_p
         try:
             data = {"chat_id": chat.chat_id}
             if _reply_to is not None:
@@ -8866,8 +8839,7 @@ class TelegramBotAdapter(ChatAdapter):
                 # rides as its JSON form.
                 data["reply_markup"] = json.dumps(markup)
             try:
-                result = self._api_upload(method, data, field, path,
-                                          thumb=thumb_path)
+                result = self._api_upload(method, data, field, path)
             except Exception as exc:  # noqa: BLE001 - classified below
                 if not (parse_mode and _is_entity_parse_error(exc)):
                     raise
@@ -8882,8 +8854,7 @@ class TelegramBotAdapter(ChatAdapter):
 
                 data.pop("parse_mode", None)
                 data["caption"] = strip_html(caption)[:cap]
-                result = self._api_upload(method, data, field, path,
-                                          thumb=thumb_path)
+                result = self._api_upload(method, data, field, path)
             self.stats["sent"] += 1
             if method == "sendVideoNote" and caption:
                 self._note_caption_followup(chat, caption, parse_mode)

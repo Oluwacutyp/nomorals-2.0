@@ -11,14 +11,20 @@ Owner orders (2026-11-29 20:02 MST):
      DejaVu default, the PIL bitmap default) and the video
      caption / explainer scenes still ask for DejaVu by name.
 
+Owner correction 2026-11-30 14:27 MST: the M1 card is TEXT ART
+in the message (cool design arts in text and emoticons/kaomoji,
+headed "Peacethefirst music engine 💥") — NOT an image. The v1/v2
+image card (render_music_card / render_music_thumb / the thumb
+plumbing) was the wrong read and is gone; the tests below pin the
+text-art card instead. The v1/v2 thumb tests were deleted with
+that machinery, each deletion carrying this reason.
+
 New modules are imported INSIDE the tests that need them, so the
 failing-first run is granular: new-behavior tests fail/error on
 base, while the control tests (the music byte path that already
 works, the video receipt without a runtime) pass on base.
 """
 
-import io
-import json
 import threading
 import time
 from collections import deque
@@ -156,71 +162,46 @@ def _fake_deliver_video(calls):
     return _fake
 
 
-# ── M1: the music card ─────────────────────────────────────────────
+# ── M1: the music card (text art) ──────────────────────────────────
 
 
 class TestMusicCard:
-    def test_card_renders_through_policy_door(self):
-        from nomorals.media.music_card import BRAND_LINE, render_music_card
+    def test_card_is_text_art_with_header_and_fullwidth_title(self):
+        # Owner correction 2026-11-30: the card is design art in
+        # the message text — header, dividers, the title in
+        # fullwidth flash, the artist line, a kaomoji. No image,
+        # no render, nothing to fail.
+        from nomorals.media.music_card import render_music_text_card
 
-        png, record = render_music_card("Midnight City", "M83")
-        assert record["brand"] == BRAND_LINE == \
-            "peacethefirst music engine"
-        assert record["fonts"]["title"] == "Anton"
-        assert record["fonts"]["artist"] == "Montserrat"
-        assert record["fonts"]["brand"] == "Montserrat"
-        assert "DejaVu" not in json.dumps(record["fonts"])
-        assert "Pillow default" not in json.dumps(record["fonts"])
-        from PIL import Image
-
-        img = Image.open(io.BytesIO(png))
-        assert img.size == (1000, 1000)
-        assert img.format == "PNG"
+        card = render_music_text_card("Midnight City", "M83")
+        assert "Peacethefirst music engine 💥" in card
+        assert "Ｍｉｄｎｉｇｈｔ Ｃｉｔｙ" in card
+        assert "M83" in card
+        assert "(^～^;ゞ" in card
+        assert "✦" in card
 
     def test_card_handles_long_titles_and_empty(self):
-        from nomorals.media.music_card import render_music_card
+        # Owner correction 2026-11-30: same card, new shape — a
+        # long title truncates with an ellipsis, an empty title
+        # falls back to "audio", an empty artist drops its line.
+        from nomorals.media.music_card import render_music_text_card
 
-        png, record = render_music_card(
+        card = render_music_text_card(
             "A Very Long Song Title That Keeps Going And Going And "
             "Going Past Any Reasonable Cover Width At All",
             "Some Artist With An Equally Long Name")
-        from PIL import Image
+        assert "…" in card
+        assert "Some Artist With An Equally Long Name" in card
+        assert len(card) < 1024
+        card2 = render_music_text_card("", "")
+        assert "ａｕｄｉｏ" in card2  # the fallback, in fullwidth
+        assert "Peacethefirst music engine 💥" in card2
 
-        assert Image.open(io.BytesIO(png)).size == (1000, 1000)
-        assert record["fonts"]["title"] == "Anton"
-        png2, _ = render_music_card("", "")
-        assert Image.open(io.BytesIO(png2)).size == (1000, 1000)
-
-    def test_thumb_renders_for_delivery(self, tmp_path):
-        # Owner correction 2026-11-30: the card no longer sends
-        # first as its own image — its art rides WITH the audio as
-        # the message's cover, so the delivery helper renders a
-        # thumb file instead of sending anything.
-        rt = _handler()
-        thumb = rt._play_music_thumb("Midnight City", "M83")
-        assert thumb.endswith(".jpg")
-        assert Path(thumb).is_file()
-        from PIL import Image
-
-        assert Image.open(thumb).format == "JPEG"
-        Path(thumb).unlink()
-
-    def test_thumb_failure_never_blocks_audio(self, tmp_path, monkeypatch):
-        # Owner correction 2026-11-30: same fail-open contract, new
-        # shape — a thumb that cannot render yields "" (no cover),
-        # never an exception, so the audio still goes.
-        from nomorals.media import music_card
-
-        monkeypatch.setattr(
-            music_card, "render_music_card",
-            mock.Mock(side_effect=RuntimeError("no fonts")))
-        rt = _handler()
-        assert rt._play_music_thumb("T", "A") == ""
-
-    def test_play_delivery_is_one_message_with_thumb(self, tmp_path):
+    def test_play_delivery_is_one_message_with_text_card(self, tmp_path):
         # Owner correction 2026-11-30: one message carries the /play
-        # delivery — the audio INSIDE it, dressed (cover thumb +
-        # brand line), never a card image first and the audio second.
+        # delivery — the audio INSIDE it, dressed in text art,
+        # never a card image first and the audio second. No thumb
+        # rides the send at all (the v1/v2 thumb kwarg is gone).
         rt = _handler()
         chat = _chat()
         engine = mock.Mock()
@@ -233,16 +214,16 @@ class TestMusicCard:
         calls = rt.gateway.send_file.call_args_list
         assert len(calls) == 1, calls
         assert calls[0].kwargs.get("kind") == "audio"
-        thumb = calls[0].kwargs.get("thumb") or ""
-        assert thumb.endswith(".jpg")
-        # The temp thumb file is gone after the send.
-        assert not Path(thumb).exists()
+        assert "thumb" not in calls[0].kwargs
+        caption = calls[0].kwargs.get("caption") or ""
+        assert "Peacethefirst music engine 💥" in caption
+        assert "Ｍｉｄｎｉｇｈｔ Ｃｉｔｙ" in caption
         assert "Midnight City" in line
-        assert "peacethefirst music engine" in line
+        assert "Peacethefirst music engine" in line
 
-    def test_registry_delivery_is_one_message_with_thumb(self):
+    def test_registry_delivery_is_one_message_with_text_card(self):
         # Owner correction 2026-11-30: the registry path is one
-        # message too — audio + cover thumb + dressed caption.
+        # message too — audio + text-art card, no thumb.
         rt = _handler()
         chat = _chat()
         result = SimpleNamespace(
@@ -254,11 +235,12 @@ class TestMusicCard:
         calls = rt.gateway.send_file.call_args_list
         assert len(calls) == 1, calls
         assert calls[0].kwargs.get("kind") == "audio"
-        thumb = calls[0].kwargs.get("thumb") or ""
-        assert thumb.endswith(".jpg")
-        assert not Path(thumb).exists()
+        assert "thumb" not in calls[0].kwargs
+        caption = calls[0].kwargs.get("caption") or ""
+        assert "Peacethefirst music engine 💥" in caption
+        assert "Ｍｉｄｎｉｇｈｔ Ｃｉｔｙ" in caption
         assert "Midnight City" in line
-        assert "peacethefirst music engine" in line
+        assert "Peacethefirst music engine" in line
 
 
 # ── M2: one shared progress mechanism ──────────────────────────────

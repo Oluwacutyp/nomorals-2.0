@@ -7,7 +7,6 @@ import contextvars
 import os
 import random
 import re
-import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -817,7 +816,7 @@ class RuntimeMediaMixin:
             return _registry_play.registry_play_text(_result)
         actions = {"add", "pause", "resume", "stop", "seek", "volume",
                    "next", "prev", "queue", "remove", "clear", "status",
-                   "pick", "ver"}
+                   "pick", "ver", "lyrics", "dl", "video"}
         parts = tail.split(None, 1)
         first = parts[0].lower() if parts else ""
         if first in ("l", "album"):
@@ -864,6 +863,20 @@ class RuntimeMediaMixin:
             if action == "ver":
                 # A version-button tap — the token carries the song.
                 return self._play_version_button(
+                    rest, chat_key, claim_key=claim_key)
+            if action == "lyrics":
+                # A Lyrics-button tap (``play lyrics <token>``) or the
+                # typed path (``/play lyrics <song>``) — the handler
+                # tells them apart by whether the token resolves.
+                return self._play_lyrics_button(
+                    rest, chat_key, claim_key=claim_key)
+            if action == "dl":
+                # A Download-button tap — the token carries the song.
+                return self._play_download_button(
+                    rest, chat_key, claim_key=claim_key)
+            if action == "video":
+                # A Lyric-video-button tap — the token carries the song.
+                return self._play_lyric_video_button(
                     rest, chat_key, claim_key=claim_key)
             if action in ("play", "add"):
                 if not rest:
@@ -3249,36 +3262,6 @@ class RuntimeMediaMixin:
         text, _sent = self._play_send_in_chat_result(engine, item, chat)
         return text
 
-    def _play_music_thumb(self, title: str, artist: str) -> str:
-        """Render the music-card thumb for a /play delivery: the card
-        art (title in the flashy cover face, artist in Montserrat,
-        the brand line) as a small JPEG that rides WITH the audio in
-        the same message — the cover of the one-message card (owner
-        correction 2026-11-30: the audio goes INSIDE the first
-        message, dressed — never a card image first and the audio as
-        a second message). Best-effort — a thumb that cannot render
-        never blocks the audio; "" means send without a cover. The
-        caller unlinks the temp file after the send. Never raises.
-        """
-        try:
-            from ...media.music_card import render_music_thumb
-
-            jpeg, _record = render_music_thumb(title, artist)
-        except Exception as exc:  # noqa: BLE001 - thumb never blocks audio
-            _log.debug("music thumb render failed: %s", exc)
-            return ""
-        if not jpeg:
-            return ""
-        try:
-            with tempfile.NamedTemporaryFile(prefix="music-thumb-",
-                                             suffix=".jpg",
-                                             delete=False) as fh:
-                fh.write(jpeg)
-                return fh.name
-        except Exception as exc:  # noqa: BLE001 - thumb never blocks audio
-            _log.debug("music thumb temp file failed: %s", exc)
-            return ""
-
     def _play_deliver_fetched(self, chat: Any, result: Any,
                               payload: dict[str, Any]) -> str:
         """Deliver a file a wired journey already fetched (the
@@ -3288,18 +3271,15 @@ class RuntimeMediaMixin:
         UNVERIFIED verdict is labelled on the delivered line, never
         passed off as proof.  Never raises.
         """
-        from ...media.music_card import BRAND_LINE
+        from ...media.music_card import render_music_text_card
 
         path = str(payload.get("path") or "")
         title = str(payload.get("title") or result.query or "audio")
         artist = str(payload.get("artist") or "")
-        line = f"🎵 {title}"
-        if artist and artist.lower() not in title.lower():
-            line += f" — {artist}"
         # The dressed text rides the same message as the audio: the
-        # brand line under the title (the card's own words, for
-        # surfaces where the cover art cannot ride).
-        line += f"\n{BRAND_LINE}"
+        # text-art card (owner correction 2026-11-30 — the card is
+        # design art in the message text, never an image).
+        line = render_music_text_card(title, artist)
         line += (f"\nvia {result.source_name} · licence: {result.licence}"
                  f" · fetched via "
                  f"{payload.get('served_via') or 'a wired source'}")
@@ -3318,29 +3298,20 @@ class RuntimeMediaMixin:
         try:
             from ...core.progress_events import UPLOADING, emit_stage
             emit_stage(UPLOADING, note="sending the file")
-            # One message: the audio carries its cover (the rendered
-            # card as a thumbnail) and the dressed caption — never a
-            # card image first and the audio second.
-            thumb_path = self._play_music_thumb(title, artist)
-            try:
-                send_kw: dict[str, Any] = {}
-                if keyboard is not None:
-                    send_kw["buttons"] = keyboard
-                if thumb_path:
-                    send_kw["thumb"] = thumb_path
-                res = self.gateway.send_file(
-                    chat.platform, f"{chat.platform}:{chat.chat_id}",
-                    send_path, caption=line[:1024],
-                    kind=_send_kind_for(send_path), **send_kw)
-                if res is not None and getattr(res, "ok", True) is False:
-                    err = str(getattr(res, "error", "") or "send failed")
-                    return (f"had the file but couldn't send it: {err} "
-                            f"(it's saved on the server at {path})")
-                return line
-            finally:
-                if thumb_path:
-                    with contextlib.suppress(OSError):
-                        os.unlink(thumb_path)
+            # One message: the audio inside it, dressed in text art —
+            # never a card image first and the audio second.
+            send_kw: dict[str, Any] = {}
+            if keyboard is not None:
+                send_kw["buttons"] = keyboard
+            res = self.gateway.send_file(
+                chat.platform, f"{chat.platform}:{chat.chat_id}",
+                send_path, caption=line[:1024],
+                kind=_send_kind_for(send_path), **send_kw)
+            if res is not None and getattr(res, "ok", True) is False:
+                err = str(getattr(res, "error", "") or "send failed")
+                return (f"had the file but couldn't send it: {err} "
+                        f"(it's saved on the server at {path})")
+            return line
         except Exception as exc:  # noqa: BLE001
             return (f"had the file but couldn't send it: {exc} "
                     f"(it's saved on the server at {path})")
@@ -3618,15 +3589,12 @@ class RuntimeMediaMixin:
         artist = str(dl.get("artist") or item.get("artist", "") or "")
         send_path = self._delivery_path(path, title, artist)
         send_path = self._tag_delivery_copy(send_path, title, artist)
-        from ...media.music_card import BRAND_LINE
+        from ...media.music_card import render_music_text_card
 
-        line = f"🎵 {title}"
-        if artist and artist.lower() not in title.lower():
-            line += f" — {artist}"
         # The dressed text rides the same message as the audio: the
-        # brand line under the title (the card's own words, for
-        # surfaces where the cover art cannot ride).
-        line += f"\n{BRAND_LINE}"
+        # text-art card (owner correction 2026-11-30 — the card is
+        # design art in the message text, never an image).
+        line = render_music_text_card(title, artist)
         if note:
             line += f"\n{note}"
         # Version buttons ride the delivered song: store the record
@@ -3647,34 +3615,25 @@ class RuntimeMediaMixin:
         try:
             from ...core.progress_events import UPLOADING, emit_stage
             emit_stage(UPLOADING, note="sending the file")
-            # One message: the audio carries its cover (the rendered
-            # card as a thumbnail) and the dressed caption — never a
-            # card image first and the audio second. Version sends
-            # funnel through here too, so every stage is one card.
-            thumb_path = self._play_music_thumb(title, artist)
-            try:
-                send_kw: dict[str, Any] = {}
-                if keyboard is not None:
-                    send_kw["buttons"] = keyboard
-                if thumb_path:
-                    send_kw["thumb"] = thumb_path
-                res = self.gateway.send_file(
-                    chat.platform, f"{chat.platform}:{chat.chat_id}",
-                    send_path, caption=line[:1024],
-                    kind=_send_kind_for(send_path), **send_kw)
-                # The gateway reports a failed media send as a RESULT,
-                # not a raise — an unchecked ok=False here would edit
-                # the ack to the delivery line for a file that never
-                # arrived (a false success on the owner's own surface).
-                if res is not None and getattr(res, "ok", True) is False:
-                    err = str(getattr(res, "error", "") or "send failed")
-                    return (f"had the file but couldn't send it: {err} "
-                            f"(it's saved on the server at {path})"), False
-                return line, True
-            finally:
-                if thumb_path:
-                    with contextlib.suppress(OSError):
-                        os.unlink(thumb_path)
+            # One message: the audio inside it, dressed in text art —
+            # never a card image first and the audio second. Version
+            # sends funnel through here too, so every stage is one card.
+            send_kw: dict[str, Any] = {}
+            if keyboard is not None:
+                send_kw["buttons"] = keyboard
+            res = self.gateway.send_file(
+                chat.platform, f"{chat.platform}:{chat.chat_id}",
+                send_path, caption=line[:1024],
+                kind=_send_kind_for(send_path), **send_kw)
+            # The gateway reports a failed media send as a RESULT,
+            # not a raise — an unchecked ok=False here would edit
+            # the ack to the delivery line for a file that never
+            # arrived (a false success on the owner's own surface).
+            if res is not None and getattr(res, "ok", True) is False:
+                err = str(getattr(res, "error", "") or "send failed")
+                return (f"had the file but couldn't send it: {err} "
+                        f"(it's saved on the server at {path})"), False
+            return line, True
         except Exception as exc:  # noqa: BLE001
             return (f"had the file but couldn't send it: {exc} "
                     f"(it's saved on the server at {path})"), False
@@ -3814,18 +3773,23 @@ class RuntimeMediaMixin:
 
     def _play_version_keyboard(self, token: str
                                ) -> list[list[tuple[str, str]]]:
-        """The four version buttons for a delivered song, in the
-        house 2x2 grid. The callback data is the command the tap
-        re-enters as — ``play ver <token> <version>`` — so the song
-        identity travels with the button and is never re-derived
-        from chat history. Payloads stay under the 47-byte Telegram
-        callback budget (token 8 + command ~19)."""
+        """The version buttons for a delivered song, in the house 2x2
+        grid, plus the lyrics rows. The callback data is the command
+        the tap re-enters as — ``play ver <token> <version>`` /
+        ``play lyrics <token>`` / ``play dl <token>`` /
+        ``play video <token>`` — so the song identity travels with
+        the button and is never re-derived from chat history.
+        Payloads stay under the 47-byte Telegram callback budget
+        (token 8 + command ~19)."""
         rows = [("Reverb", "reverb"), ("Nightcore", "nightcore"),
                 ("Slowed", "slowed"), ("Sped up", "sped up")]
         return [[(label, f"play ver {token} {version}")
                  for label, version in rows[:2]],
                 [(label, f"play ver {token} {version}")
-                 for label, version in rows[2:]]]
+                 for label, version in rows[2:]],
+                [("📜 Lyrics", f"play lyrics {token}"),
+                 ("⬇️ Download", f"play dl {token}")],
+                [("🎬 Lyric video", f"play video {token}")]]
 
     def _play_version_hint(self, title: str) -> str:
         """The typed fallback for surfaces without buttons — it rides
@@ -3836,7 +3800,8 @@ class RuntimeMediaMixin:
         if len(short) > 40:
             short = short[:39] + "…"
         return (f"\n🎛 Versions: Reverb · Nightcore · Slowed · Sped up"
-                f" — tap below, or type /play {short} reverb")
+                f" — tap below, or type /play {short} reverb"
+                f"\n📜 Lyrics: tap below, or type /play lyrics {short}")
 
     def _play_version_send(self, engine: Any, version: str,
                            search_q: str, rest: str, title_q: str,
@@ -4025,6 +3990,225 @@ class RuntimeMediaMixin:
                 resolution),
             title=f"{title} ({label} version)",
             claim_key=claim_key)
+
+    def _play_lyrics_text(self, title: str, artist: str) -> str:
+        """The lyrics for a song, dressed in the text-art card.
+
+        lrclib (free, no key) is the source. An instrumental track
+        says so; a track lrclib has never heard of says so; a dead
+        network says so — never placeholder lyrics, never silence.
+        Returns the full dressed text (the caller chunks it for
+        chat). Never raises.
+        """
+        from ...media.lyrics import fetch_lyrics
+        from ...media.music_card import render_music_text_card
+
+        card = render_music_text_card(title, artist)
+        result = fetch_lyrics(title, artist)
+        if not result.ok:
+            return (f"{card}\n\nno lyrics found for "
+                    f"{title!r}" + (f" by {artist!r}" if artist else "")
+                    + f" — {result.reason}")
+        if result.instrumental:
+            return (f"{card}\n\n{title!r} is instrumental — "
+                    "there are no lyrics to show.")
+        body = result.plain_text
+        if not body.strip():
+            return (f"{card}\n\nno lyrics found for "
+                    f"{title!r}" + (f" by {artist!r}" if artist else "")
+                    + " — lrclib has the track but no lyric text.")
+        head = f"{card}\n\n📜 Lyrics — {title}"
+        if artist:
+            head += f" — {artist}"
+        head += f" (lrclib{', synced' if result.synced else ''})"
+        return f"{head}\n\n{body}"
+
+    def _play_send_lyrics(self, title: str, artist: str,
+                          chat: Any) -> str:
+        """Send a song's lyrics to a chat, chunked when long.
+
+        The first chunk comes back as the handler's reply; the rest
+        go out as their own messages through the gateway, in order.
+        Never raises.
+        """
+        from ...media.lyrics import chunk_lyrics
+
+        try:
+            text = self._play_lyrics_text(title, artist)
+        except Exception as exc:  # noqa: BLE001 - lyrics never crash play
+            return f"couldn't fetch the lyrics: {exc}"
+        chunks = chunk_lyrics(text)
+        if not chunks:
+            return "no lyrics found for that song."
+        if len(chunks) == 1:
+            return chunks[0]
+        for extra in chunks[1:]:
+            try:
+                self.gateway.send(chat.platform,
+                                  f"{chat.platform}:{chat.chat_id}",
+                                  extra)
+            except Exception:  # noqa: BLE001 - a lost chunk is named below
+                return (f"{chunks[0]}\n\n(the rest of the lyrics "
+                        "couldn't be sent)")
+        return chunks[0]
+
+    def _play_lyrics_button(self, rest: str, chat_key: str = "",
+                            *, claim_key: str = "") -> str:
+        """A Lyrics-button tap — ``/play lyrics <token>`` — or the
+        typed path — ``/play lyrics <song>``.
+
+        A tap resolves the token to the song the button rode on
+        (never re-derived from chat history); the typed path takes
+        the words after ``lyrics`` as the song. An unknown or
+        expired token says so plainly and names the typed grammar.
+        Never raises.
+        """
+        parts = (rest or "").strip().split(None, 1)
+        chat = self._ref_from_key(chat_key) if chat_key else None
+        if not parts:
+            return ("usage: tap the 📜 Lyrics button on a delivered "
+                    "song, or type /play lyrics <song>.")
+        record = self._play_version_record(parts[0])
+        if record is not None:
+            title = str(record.get("title") or "")
+            artist = str(record.get("artist") or "")
+        elif (len(parts) == 1
+              and re.fullmatch(r"[0-9a-f]{8}", parts[0])):
+            # A lone 8-hex token that resolves to nothing: the tap's
+            # buttons ran out, not a one-word song by that name.
+            return ("those lyrics buttons ran out — the song was sent "
+                    "more than a day ago or Devon restarted since. "
+                    "Type /play lyrics <song> to fetch them again.")
+        else:
+            title = (rest or "").strip()
+            artist = ""
+        if not title:
+            return ("usage: tap the 📜 Lyrics button on a delivered "
+                    "song, or type /play lyrics <song>.")
+        if chat is None:
+            return self._play_lyrics_text(title, artist)
+        return self._play_send_lyrics(title, artist, chat)
+
+    def _play_download_button(self, rest: str, chat_key: str = "",
+                              *, claim_key: str = "") -> str:
+        """A Download-button tap — ``/play dl <token>``.
+
+        The token resolves to the song the button rode on; the
+        recorded file (the delivery copy itself) is sent again,
+        dressed in the same text-art card. An unknown or expired
+        token says so plainly and names the typed grammar. Never
+        raises.
+        """
+        from ...media.music_card import render_music_text_card
+
+        parts = (rest or "").strip().split(None, 1)
+        if not parts:
+            return ("usage: tap the ⬇️ Download button on a delivered "
+                    "song.")
+        record = self._play_version_record(parts[0])
+        chat = self._ref_from_key(chat_key) if chat_key else None
+        if record is None:
+            return ("those buttons ran out — the song was sent more "
+                    "than a day ago or Devon restarted since. Type "
+                    "/play <song> to fetch it again.")
+        title = str(record.get("title") or "")
+        artist = str(record.get("artist") or "")
+        path = str(record.get("path") or "")
+        if not path:
+            return "that download has no file saved to send again."
+        if chat is None:
+            return (f"type /play {title or 'the song'} to fetch it "
+                    "again.")
+        line = render_music_text_card(title, artist)
+        try:
+            res = self.gateway.send_file(
+                chat.platform, f"{chat.platform}:{chat.chat_id}",
+                path, caption=line[:1024],
+                kind=_send_kind_for(path))
+        except Exception as exc:  # noqa: BLE001
+            return (f"had the file but couldn't send it: {exc} "
+                    f"(it's saved on the server at {path})")
+        if res is not None and getattr(res, "ok", True) is False:
+            err = str(getattr(res, "error", "") or "send failed")
+            return (f"had the file but couldn't send it: {err} "
+                    f"(it's saved on the server at {path})")
+        return line
+
+    def _play_lyric_video_button(self, rest: str, chat_key: str = "",
+                                 *, claim_key: str = "") -> str:
+        """A Lyric-video-button tap — ``/play video <token>``.
+
+        The token resolves to the song the button rode on; the
+        lyric-video edit renders in a background job behind one ack
+        (a full song takes minutes to render) and lands as an MP4
+        in the chat. Synced lyrics come from lrclib; a track with
+        plain lyrics only renders with estimated timings and says
+        so; a track with no lyrics at all is refused honestly —
+        never a video passed off as synced. Never raises.
+        """
+        parts = (rest or "").strip().split(None, 1)
+        if not parts:
+            return ("usage: tap the 🎬 Lyric video button on a "
+                    "delivered song.")
+        record = self._play_version_record(parts[0])
+        chat = self._ref_from_key(chat_key) if chat_key else None
+        if record is None:
+            return ("those buttons ran out — the song was sent more "
+                    "than a day ago or Devon restarted since. Type "
+                    "/play <song> to fetch it again.")
+        title = str(record.get("title") or "")
+        artist = str(record.get("artist") or "")
+        path = str(record.get("path") or "")
+        if not title or not path:
+            return "that download has nothing to build the video from."
+        if chat is None:
+            return (f"type /play {title} to fetch it again, then tap "
+                    "🎬 Lyric video.")
+        return self._play_download_bg(
+            chat, chat_key,
+            f"⏳ {title} — making your lyric video…",
+            lambda: self._play_lyric_video_send(
+                title, artist, path, chat),
+            title=f"{title} (lyric video)",
+            claim_key=claim_key)
+
+    def _play_lyric_video_send(self, title: str, artist: str,
+                               audio_path: str, chat: Any) -> str:
+        """Render a lyric-video edit and send the MP4 to the chat.
+
+        Runs inside the background job the tap started. The MP4
+        rides ``gateway.send_file`` kind ``"video"`` with a short
+        lyric caption; a failed send or a missing-lyrics refusal is
+        named honestly, never reported as delivered. Never raises.
+        """
+        from ...media.lyrics import build_lyric_video
+        from ...media.music_card import render_music_text_card
+
+        try:
+            video_path, record = build_lyric_video(
+                audio_path, title, artist)
+        except ValueError as exc:
+            return f"couldn't make the lyric video: {exc}"
+        except Exception as exc:  # noqa: BLE001
+            return f"couldn't make the lyric video: {exc}"
+        timing = record.get("timing") or "estimated"
+        caption = (f"{render_music_text_card(title, artist)}\n\n"
+                   f"🎬 lyric video — {title}"
+                   + (f" — {artist}" if artist else "")
+                   + (" (synced lyrics, lrclib)" if timing == "lrclib-synced"
+                      else " (lyrics on screen, timings estimated)"))
+        try:
+            res = self.gateway.send_file(
+                chat.platform, f"{chat.platform}:{chat.chat_id}",
+                video_path, caption=caption[:1024], kind="video")
+        except Exception as exc:  # noqa: BLE001
+            return (f"had the video but couldn't send it: {exc} "
+                    f"(it's saved on the server at {video_path})")
+        if res is not None and getattr(res, "ok", True) is False:
+            err = str(getattr(res, "error", "") or "send failed")
+            return (f"had the video but couldn't send it: {err} "
+                    f"(it's saved on the server at {video_path})")
+        return caption
 
     def _play_spotify_track_in_chat(self, track: Any, meta: Any,
                                     chat: Any, *,

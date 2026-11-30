@@ -412,15 +412,6 @@ class MediaRef:
     # adapters that do not know sound stickers simply ignore it.
     audio_path: str = ""
     audio_seconds: float = 0.0
-    # Cover art for the attachment itself (music-engine v2): the
-    # path to a small JPEG thumbnail that rides WITH the media in
-    # the same message — the rendered music card for an audio send.
-    # Empty means no cover. Adapters that cannot carry a thumbnail
-    # ignore it; the WhatsApp adapter reads it as the "dressed
-    # card" signal and sends a thumb-carrying audio as a captioned
-    # document instead (an audio message there carries no caption
-    # at all — both bridges drop it).
-    thumb: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {"path": self.path, "mime": self.mime, "kind": self.kind,
@@ -429,8 +420,7 @@ class MediaRef:
                 "is_voice": self.is_voice, "audience": self.audience,
                 "file_id": self.file_id,
                 "audio_path": self.audio_path,
-                "audio_seconds": self.audio_seconds,
-                "thumb": self.thumb}
+                "audio_seconds": self.audio_seconds}
 
 
 @dataclass
