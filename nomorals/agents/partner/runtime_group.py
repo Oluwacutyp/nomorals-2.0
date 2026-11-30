@@ -5645,14 +5645,34 @@ class RuntimeGroupMixin:
             NEED_BYTES,
             build_db,
             ensure_telegramdb,
+            progress_text,
             telegramdb_path,
         )
 
         home = self._telegramdb_home()
         parts = str(wanted or "").split()
         state = getattr(self, "_telegramdb_build", None) or {}
+        in_memory_building = (
+            isinstance(state, dict)
+            and state.get("status") == "building")
+
+        def _building_line(status: dict) -> str:
+            """Still building, with the numbers when the build
+            has reported any — the plain "check again" line only
+            covers the seconds before the first status write."""
+            progress = progress_text(status) \
+                if status.get("status") == "building" else ""
+            if progress:
+                return ("Telegram user database: still building — "
+                        f"{progress}.  /lookup provision says when "
+                        "it lands.")
+            return ("Telegram user database: still building — "
+                    "check again with /lookup provision.")
+
         if len(parts) >= 2 and parts[1].lower() == "telegramdb":
-            st = ensure_telegramdb(home=home)
+            st = ensure_telegramdb(
+                home=home,
+                building=True if in_memory_building else None)
             if st["status"] == "ready":
                 window = self._lookup_telegramdb_window()
                 window_note = (
@@ -5663,10 +5683,8 @@ class RuntimeGroupMixin:
                         f"— {st['rows']} usable rows.  /lookup can "
                         f"uncover a number from it when the account "
                         f"hides it.{window_note}")
-            if (isinstance(state, dict)
-                    and state.get("status") == "building"):
-                return ("Telegram user database: still building — "
-                        "check again with /lookup provision.")
+            if in_memory_building or st["status"] == "building":
+                return _building_line(st)
             # The disk guard, up front and honest: the build
             # refuses here rather than dying halfway in a
             # background thread where nobody sees it.
@@ -5692,15 +5710,30 @@ class RuntimeGroupMixin:
                 "status": "building",
                 "detail": "building in the background"}
             threading.Thread(target=_run, daemon=True).start()
+            # Starting over a dead build names it — the owner
+            # sees his previous attempt was noticed, and why.
+            note = ""
+            if st["status"] == "failed":
+                reason = str(st.get("detail") or "")
+                if reason.startswith("build failed: "):
+                    reason = reason[len("build failed: "):]
+                note = (f"  (A previous build failed: {reason} — "
+                        "starting over.)")
+            elif st["status"] == "interrupted":
+                where = progress_text(st)
+                note = ("  (A previous build stopped"
+                        + (f" at {where}" if where else "")
+                        + " — starting over.)")
             return ("Telegram user database: building in the "
                     "background — the public 4.6 GB corpus is "
                     "being indexed.  /lookup provision says when "
-                    "it lands.")
-        if (isinstance(state, dict)
-                and state.get("status") == "building"):
-            return ("Telegram user database: still building — "
-                    "check again with /lookup provision.")
-        st = ensure_telegramdb(home=home)
+                    f"it lands.{note}")
+        if in_memory_building:
+            return _building_line(
+                ensure_telegramdb(home=home, building=True))
+        st = ensure_telegramdb(home=home, building=None)
+        if st["status"] == "building":
+            return _building_line(st)
         if st["status"] == "ready":
             window = self._lookup_telegramdb_window()
             window_note = (
@@ -5712,7 +5745,7 @@ class RuntimeGroupMixin:
                     f"{st['rows']} usable rows.  /lookup can "
                     f"uncover a number from it when the account "
                     f"hides it.{window_note}")
-        if st["status"] == "failed":
+        if st["status"] in ("failed", "interrupted"):
             return (f"Telegram user database: {st['detail']}  "
                     f"Run /lookup provision telegramdb to rebuild "
                     f"it.")

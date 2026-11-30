@@ -28,6 +28,14 @@ Honesty rules, same as the other phone routes:
 - the row names its source: "Telegram user database
   (leaked corpus)".
 
+The build reports itself as it goes: ``telegramdb.build.json``
+next to the copy records started / progress (stage, parquet
+files done of total, rows written) / landed / failed-with-reason,
+so ``/lookup provision`` can say how far along a build is, a
+restart mid-build reads as interrupted instead of "not stocked",
+and a failed build's reason survives even when no copy file
+exists.
+
 ``python -m nomorals.agents.osint_telegramdb build|verify|status``
 """
 
@@ -49,14 +57,18 @@ from ..core.logging_setup import get_logger
 _log = get_logger(__name__)
 
 __all__ = [
+    "BUILD_STATUS_FILENAME",
     "DATASET",
     "DB_FILENAME",
     "NEED_BYTES",
     "TABLE",
     "build_db",
+    "build_status_path",
     "db_status",
     "ensure_telegramdb",
     "lookup_telegramdb",
+    "progress_text",
+    "read_build_status",
     "telegramdb_path",
     "verify_db",
 ]
@@ -71,6 +83,18 @@ HF_RESOLVE = (
 #: The local copy: one SQLite file, two indexes.
 DB_FILENAME = "telegramdb.sqlite"
 TABLE = "telegram_users"
+
+#: The build's own record, next to the copy: started / progress /
+#: landed / failed-with-reason.  The status read answers from
+#: this file when the copy is absent, so a build that dies — or a
+#: Devon that restarts mid-build — leaves a record instead of
+#: silence.
+BUILD_STATUS_FILENAME = "telegramdb.build.json"
+
+#: A "building" record this old with no update is a wedged build,
+#: not a live one (indexing a ~10M-row copy takes minutes, never
+#: this long).
+BUILD_STALE_SECONDS = 10 * 60
 
 #: Free space the build needs: the SQLite copy holds ~9.7M usable
 #: rows (~2 GB with indexes) plus working room.  The parquet set
@@ -92,6 +116,143 @@ def telegramdb_path(home: Any = None) -> Path:
     """Where the local copy lives in Devon's data estate."""
     base = Path(home).expanduser() if home else _default_home()
     return base / "osint" / DB_FILENAME
+
+
+def build_status_path(home: Any = None) -> Path:
+    """Where the build's status record lives (next to the copy)."""
+    return telegramdb_path(home).with_name(BUILD_STATUS_FILENAME)
+
+
+def read_build_status(home: Any = None) -> dict[str, Any]:
+    """The build's status record, or {} when there is none.
+    Never raises."""
+    path = build_status_path(home)
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except OSError:
+        return {}
+    try:
+        import json
+
+        data = json.loads(raw)
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write_build_status(home: Any, status: dict[str, Any]) -> None:
+    """Persist one build-status record, atomically.  Never raises:
+    a status write must not kill the build it reports on."""
+    path = build_status_path(home)
+    try:
+        import json
+
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.parent / (path.name + ".tmp")
+        tmp.write_text(json.dumps(status), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError as exc:
+        _log.warning("telegramdb: cannot write build status: %s", exc)
+
+
+def _pid_alive(pid: Any) -> bool:
+    """Is this pid a live process right now?  False when the pid
+    is missing, unparseable, or dead.  (os.kill(pid, 0) checks
+    existence on POSIX and on Windows.)"""
+    try:
+        pid = int(pid)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
+def _fresh(updated_at: Any) -> bool:
+    """Was this record updated recently (not a wedged build)?"""
+    try:
+        age = time.time() - float(updated_at)
+    except (TypeError, ValueError):
+        return False
+    return 0 <= age <= BUILD_STALE_SECONDS
+
+
+def _fmt_int(n: Any) -> str:
+    try:
+        return f"{int(n):,}"
+    except (TypeError, ValueError):
+        return str(n)
+
+
+def progress_text(st: dict[str, Any]) -> str:
+    """One shared rendering of how far a build got: stage, files
+    done of total, rows written, started time.  "" when the record
+    carries no progress at all."""
+    stage = str(st.get("stage") or "")
+    total = st.get("parquet_files_total")
+    done = st.get("parquet_files_done")
+    rows = st.get("rows_written")
+    bits = []
+    if total is not None and done is not None:
+        bits.append(f"{_fmt_int(done)} of {_fmt_int(total)} "
+                    "parquet files")
+    elif done is not None:
+        bits.append(f"{_fmt_int(done)} parquet files done")
+    if rows is not None:
+        bits.append(f"{_fmt_int(rows)} rows written")
+    text = ", ".join(bits)
+    started = st.get("started_at")
+    if started:
+        try:
+            when = time.strftime("%H:%M",
+                                 time.localtime(float(started)))
+            text = (f"{text} (started {when})" if text
+                    else f"started {when}")
+        except (TypeError, ValueError, OverflowError):
+            pass
+    if stage and text:
+        return f"{stage}: {text}"
+    return stage or text
+
+
+def _progress_fields(kept: dict[str, Any]) -> dict[str, Any]:
+    """The progress-carrying keys of a status record, for a
+    status read to hand on."""
+    fields: dict[str, Any] = {}
+    for key in ("stage", "started_at", "updated_at", "pid",
+                "parquet_files_total", "parquet_files_done",
+                "rows_written", "rows"):
+        if kept.get(key) is not None:
+            fields[key] = kept[key]
+    return fields
+
+
+def _persist_terminal(home: Any, result: dict[str, Any],
+                      state: dict[str, Any] | None = None) -> None:
+    """Persist a build's terminal status (ready / failed /
+    blocked) next to the copy, carrying the progress it reached."""
+    record: dict[str, Any] = {
+        "status": result.get("status"),
+        "detail": result.get("detail", ""),
+        "updated_at": time.time(),
+        "pid": os.getpid(),
+    }
+    if state:
+        record["started_at"] = state.get("started_at")
+        record["stage"] = state.get("stage")
+        record["parquet_files_total"] = \
+            state.get("parquet_files_total")
+        record["parquet_files_done"] = state.get("parquet_files_done")
+        record["rows_written"] = state.get("rows_written")
+    if result.get("rows") is not None:
+        record["rows"] = result["rows"]
+    if record["status"] in ("failed", "blocked"):
+        record["failed_at"] = time.time()
+    _write_build_status(home, record)
 
 
 def _human(n: int) -> str:
@@ -288,13 +449,17 @@ def _usable(row: tuple) -> tuple | None:
 
 
 def _write_sqlite(rows: Any, path: Any, *,
-                  dataset: str = DATASET) -> dict[str, Any]:
+                  dataset: str = DATASET,
+                  progress: Any = None) -> dict[str, Any]:
     """Store usable rows into a SQLite file, atomically.
 
     Rows land in a temp file beside the target with both
     indexes, then the temp file replaces the target — a
     killed build never leaves a half-written database in
-    place.  Returns the stored row count.
+    place.  Returns the stored row count.  ``progress(stage,
+    rows)`` is called at each 100k-row flush with
+    ("downloading", count) and once before the indexes with
+    ("indexing", count), so a long build can say where it is.
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -318,10 +483,14 @@ def _write_sqlite(rows: Any, path: Any, *,
                     f"INSERT INTO {TABLE} VALUES (?, ?, ?)", batch)
                 count += len(batch)
                 batch = []
+                if progress:
+                    progress("downloading", count)
         if batch:
             con.executemany(
                 f"INSERT INTO {TABLE} VALUES (?, ?, ?)", batch)
             count += len(batch)
+        if progress:
+            progress("indexing", count)
         con.execute(
             f"CREATE INDEX idx_tdb_account ON {TABLE}(account_id)")
         con.execute(
@@ -470,57 +639,165 @@ def build_db(home: Any = None, *, parquet_files: list[str] | None = None,
     ``parquet_files`` overrides the Hugging Face file list
     (local paths for verification).  Returns a status dict —
     never raises.  A killed build leaves the previous copy
-    (or none) untouched: the write is atomic.
+    (or none) untouched: the write is atomic.  The build
+    reports itself as it goes: it writes
+    ``telegramdb.build.json`` next to the copy at every stage
+    (and on every terminal return), so the status read can
+    show progress, a restart reads as interrupted, and a
+    failure's reason survives even when no copy file exists.
+    The corpus streams one parquet file at a time so the
+    record knows files done of total; the stored row set is
+    unchanged (no dedup exists anywhere).
     """
     path = telegramdb_path(home)
     ready = verify_db(path)
     if ready["ok"]:
-        return {"status": "ready", "rows": ready["rows"],
-                "detail": "already stocked", "path": str(path)}
+        result = {"status": "ready", "rows": ready["rows"],
+                  "detail": "already stocked", "path": str(path)}
+        _persist_terminal(home, result)
+        return result
     home_dir = path.parent.parent
     home_dir.mkdir(parents=True, exist_ok=True)
     try:
         free = shutil.disk_usage(home_dir).free
     except OSError as exc:
-        return {"status": "failed",
-                "detail": f"cannot measure free disk: {exc}"}
+        result = {"status": "failed",
+                  "detail": f"cannot measure free disk: {exc}"}
+        _persist_terminal(home, result)
+        return result
     if free < int(need_bytes):
-        return {"status": "blocked",
-                "detail": f"needs {_human(int(need_bytes))} free "
-                          f"to build, has {_human(free)}"}
+        result = {"status": "blocked",
+                  "detail": f"needs {_human(int(need_bytes))} free "
+                            f"to build, has {_human(free)}"}
+        _persist_terminal(home, result)
+        return result
+    started_at = time.time()
+    state: dict[str, Any] = {
+        "status": "building",
+        "stage": "preparing",
+        "started_at": started_at,
+        "updated_at": started_at,
+        "pid": os.getpid(),
+        "parquet_files_total": None,
+        "parquet_files_done": 0,
+        "rows_written": 0,
+        "detail": "preparing",
+    }
+
+    def report(stage: Any = None, rows: Any = None,
+               files_done: Any = None, total: Any = None) -> None:
+        """One progress update: merge what this call knows
+        into the record and write it."""
+        if stage is not None:
+            state["stage"] = stage
+        if rows is not None:
+            state["rows_written"] = rows
+        if files_done is not None:
+            state["parquet_files_done"] = files_done
+        if total is not None:
+            state["parquet_files_total"] = total
+        state["updated_at"] = time.time()
+        state["detail"] = progress_text(state)
+        _write_build_status(home, dict(state))
+
+    _write_build_status(home, dict(state))
     duck = _ensure_duckdb()
     if not duck["ok"]:
-        return {"status": "failed", "detail": duck["detail"]}
+        result = {"status": "failed", "detail": duck["detail"]}
+        _persist_terminal(home, result, state)
+        return result
+    report(stage="listing")
     try:
         urls = list(parquet_files) if parquet_files else \
             _parquet_urls()
     except Exception as exc:  # noqa: BLE001 - honest status
-        return {"status": "failed",
-                "detail": f"cannot list the corpus files: {exc}"}
+        result = {"status": "failed",
+                  "detail": f"cannot list the corpus files: {exc}"}
+        _persist_terminal(home, result, state)
+        return result
+    report(stage="downloading", total=len(urls))
     if log:
         log("telegramdb: streaming %d parquet files", len(urls))
+
+    def _stream() -> Any:
+        for files_done, url in enumerate(urls, start=1):
+            yield from _read_parquet_rows([url])
+            report(files_done=files_done)
+
     try:
-        written = _write_sqlite(_read_parquet_rows(urls), path)
+        written = _write_sqlite(
+            _stream(), path,
+            progress=lambda s, n: report(stage=s, rows=n))
     except Exception as exc:  # noqa: BLE001 - honest status
         _log.exception("telegramdb build failed")
-        return {"status": "failed",
-                "detail": f"build failed: {exc}"}
+        result = {"status": "failed",
+                  "detail": f"build failed: {exc}"}
+        _persist_terminal(home, result, state)
+        return result
+    report(stage="verifying", rows=written["rows"])
     checked = verify_db(path)
     if not checked["ok"]:
-        return {"status": "failed",
-                "detail": f"built file did not verify: "
-                          f"{checked['detail']}"}
-    return {"status": "ready", "rows": written["rows"],
-            "detail": f"stocked {written['rows']} usable rows "
-                      f"from {DATASET}",
-            "path": str(path)}
+        result = {"status": "failed",
+                  "detail": f"built file did not verify: "
+                            f"{checked['detail']}"}
+        _persist_terminal(home, result, state)
+        return result
+    result = {"status": "ready", "rows": written["rows"],
+              "detail": f"stocked {written['rows']} usable rows "
+                        f"from {DATASET}",
+              "path": str(path)}
+    _persist_terminal(home, result, state)
+    return result
 
 
-def ensure_telegramdb(home: Any = None) -> dict[str, Any]:
+def ensure_telegramdb(home: Any = None, *,
+                      building: bool | None = None) -> dict[str, Any]:
     """The copy's status — no download.  The provision is
-    explicit (a 4.6 GB corpus is not a quiet-boot act)."""
+    explicit (a 4.6 GB corpus is not a quiet-boot act).
+
+    ``building`` says whether a build runs in THIS process
+    (the runtime's in-memory flag): True trusts the record as
+    live, False reads it as interrupted, None decides from
+    the recorded pid and how recently the record was updated.
+    When the copy is missing, the build's own record answers:
+    a live build shows its progress, a failed build reports
+    its reason, and a build killed by a restart reads as
+    interrupted — never "not stocked" as if nothing happened.
+    """
     st = db_status(home)
     if not st["present"]:
+        kept = read_build_status(home)
+        status = str(kept.get("status") or "")
+        if status == "building":
+            if building is True:
+                live = True
+            elif building is False:
+                live = False
+            else:
+                live = (_pid_alive(kept.get("pid"))
+                        and _fresh(kept.get("updated_at")))
+            if live:
+                return {"status": "building",
+                        "detail": progress_text(kept)
+                                  or "building in the background",
+                        "path": st["path"],
+                        **_progress_fields(kept)}
+            where = progress_text(kept)
+            return {"status": "interrupted",
+                    "detail": ("build stopped"
+                               + (f" at {where}" if where else "")
+                               + " — Devon restarted or the build "
+                                 "was killed"),
+                    "path": st["path"],
+                    **_progress_fields(kept)}
+        if status in ("failed", "blocked"):
+            return {"status": "failed",
+                    "detail": str(kept.get("detail")
+                                  or "build failed"),
+                    "path": st["path"],
+                    **_progress_fields(kept)}
+        # A "ready" record with no copy behind it is a stale
+        # claim — never trusted; fall through to missing.
         return {"status": "missing",
                 "detail": "not stocked — /lookup provision "
                           "telegramdb stocks it (downloads the "
