@@ -6528,9 +6528,12 @@ class PartnerRuntime(
         (b) this runtime IS the command's sender — the owner
         typed on his own account (WhatsApp JID/LID folded to
         the canonical form, so either addressing names him);
-        (c) an attached adapter carries a _bot_id — this
-        runtime operates a Bot API account, so it is a bot
-        surface.
+        (c) the adapter that RECEIVED this command operates
+        a Bot API account — it carries a _bot_id (Telegram
+        Bot API surfaces), or it is WhatsApp and its own JID
+        is provably the bot's — so THIS copy is a bot surface.
+        An adapter on another platform proves nothing about
+        this copy.
 
         No ground fires, no own id at all, or any error, fails
         SLOW (True) — the fast window is taken only on positive
@@ -6573,25 +6576,57 @@ class PartnerRuntime(
                         return True
                     if sender_id and sender_id in own_ids:
                         return True
-            # (c) this runtime operates a Bot API account — an
-            # attached adapter carrying a _bot_id — so it IS a
-            # bot surface, even when the owner registry is
-            # unseeded and the command came from a member (the
-            # live /help double: neither (a) nor (b) can fire
-            # for a member's command on the userbot, and the old
-            # fall-through took the bot's fast window there, so
-            # both sweepers failed over together). The fast
-            # window is taken ONLY on this positive proof.
+            # (c) this COPY operates a Bot API account — the
+            # adapter that RECEIVED the command carries a
+            # _bot_id — so it IS a bot surface, even when the
+            # owner registry is unseeded and the command came
+            # from a member (the live /help double: neither (a)
+            # nor (b) can fire for a member's command on the
+            # userbot, and the old fall-through took the bot's
+            # fast window there, so both sweepers failed over
+            # together). The fast window is taken ONLY on this
+            # positive proof, from the receiving adapter alone.
             # Settings tokens do NOT prove it — the userbot
             # runtime can carry bot tokens (helpdup2 rig) — and
             # neither does the shared bot registry, which those
-            # tokens feed; only the adapter's own _bot_id
-            # counts. MTProto userbot adapters carry _me_id,
-            # not _bot_id; WhatsApp adapters carry neither.
+            # tokens feed; only the receiving adapter's own
+            # _bot_id counts. MTProto userbot adapters carry
+            # _me_id, not _bot_id.
+            # The a1776071 shape scanned EVERY adapter in the
+            # gateway, so in a gateway holding the userbot AND
+            # both bots at once (build_adapters builds every
+            # enabled platform into one gateway — the live box
+            # shape, and the documented telegram,telegram-bot
+            # shape) the userbot's copy took the bot's 3s
+            # window beside the bot copy, and with Bot API poll
+            # lag its failover fired before the bot's answer
+            # landed — every group command doubled, not only
+            # /help. Only the receiving adapter counts: the
+            # same platform-role rule the plain-text path
+            # already uses (BOT_PLATFORMS).
+            # WhatsApp adapters carry no _bot_id at all, so the
+            # WhatsApp proof is the adapter's own JID when the
+            # owner registry proves it is not the owner's
+            # (_whatsapp_bot_account_id) — the box side of the
+            # WhatsApp pair; the owner's own WhatsApp account
+            # stays slow. Unproven stays slow, as always.
             gateway = getattr(self, "gateway", None)
             adapters = getattr(gateway, "adapters", {}) or {}
-            return not any(getattr(adapter, "_bot_id", None)
-                           for adapter in adapters.values())
+            plat = str(platform or "")
+            adapter = adapters.get(plat)
+            if adapter is not None and getattr(
+                    adapter, "_bot_id", None):
+                return False
+            if plat in ("whatsapp", "wa"):
+                wa_adapter = (adapter if plat == "whatsapp"
+                              else adapters.get("whatsapp"))
+                try:
+                    if self._whatsapp_bot_account_id(
+                            wa_adapter) is not None:
+                        return False
+                except Exception:  # noqa: BLE001 - unproven: slow
+                    pass
+            return True
         except Exception:  # noqa: BLE001 - fail slow, never double
             return True
 
