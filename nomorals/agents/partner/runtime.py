@@ -6520,16 +6520,22 @@ class PartnerRuntime(
         probe had stamped the bot side during the turn, and
         with the owner registry unseeded the probe stays silent
         on BOTH sides, both took 8s, and both sweepers answered
-        together (groupdup2 rig). Two grounds, either suffices:
+        together (groupdup2 rig). Three grounds: (a) or (b)
+        prove the owner side; (c) proves the bot side.
 
         (a) the owner registry knows one of this runtime's own
         account ids is the owner's;
         (b) this runtime IS the command's sender — the owner
         typed on his own account (WhatsApp JID/LID folded to
-        the canonical form, so either addressing names him).
+        the canonical form, so either addressing names him);
+        (c) an attached adapter carries a _bot_id — this
+        runtime operates a Bot API account, so it is a bot
+        surface.
 
-        No own id at all, or any error, fails SLOW (True) —
-        fail to defer, never to double-handle."""
+        No ground fires, no own id at all, or any error, fails
+        SLOW (True) — the fast window is taken only on positive
+        proof of a bot surface; fail to defer, never to
+        double-handle."""
         try:
             own_ids = self._own_account_ids(platform)
             if not own_ids:
@@ -6567,7 +6573,25 @@ class PartnerRuntime(
                         return True
                     if sender_id and sender_id in own_ids:
                         return True
-            return False
+            # (c) this runtime operates a Bot API account — an
+            # attached adapter carrying a _bot_id — so it IS a
+            # bot surface, even when the owner registry is
+            # unseeded and the command came from a member (the
+            # live /help double: neither (a) nor (b) can fire
+            # for a member's command on the userbot, and the old
+            # fall-through took the bot's fast window there, so
+            # both sweepers failed over together). The fast
+            # window is taken ONLY on this positive proof.
+            # Settings tokens do NOT prove it — the userbot
+            # runtime can carry bot tokens (helpdup2 rig) — and
+            # neither does the shared bot registry, which those
+            # tokens feed; only the adapter's own _bot_id
+            # counts. MTProto userbot adapters carry _me_id,
+            # not _bot_id; WhatsApp adapters carry neither.
+            gateway = getattr(self, "gateway", None)
+            adapters = getattr(gateway, "adapters", {}) or {}
+            return not any(getattr(adapter, "_bot_id", None)
+                           for adapter in adapters.values())
         except Exception:  # noqa: BLE001 - fail slow, never double
             return True
 
