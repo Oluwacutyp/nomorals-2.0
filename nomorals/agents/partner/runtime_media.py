@@ -6208,8 +6208,8 @@ class RuntimeMediaMixin:
                      "qc", "explain") or (
                 first == "motion" and len(words) > 1
                 and words[1].lower() in _motion_kinds):
-            return self._control_video_studio(first,
-                                              tail[len(words[0]):].strip())
+            return self._control_video_studio(
+                first, tail[len(words[0]):].strip(), chat_key=chat_key)
         if words[0].lower() == "platforms":
             return "platforms: " + ", ".join(sorted(_PLATFORM_SITES))
         if words[0].lower() == "download":
@@ -6436,13 +6436,63 @@ class RuntimeMediaMixin:
         except Exception as exc:  # noqa: BLE001 - chat surfaces as text
             return _send(f"video watch error: {exc}")
 
-    def _control_video_studio(self, action: str, tail: str) -> str:
+    def _send_video_result(self, res: Any, chat_key: str = ""
+                           ) -> str | None:
+        """Send a rendered video's MP4 into the chat it was asked from.
+
+        The code-video handlers used to return ``res.message()`` only —
+        the file itself never reached chat. This is the same seam the
+        music path uses (``gateway.send_file`` with a short caption);
+        the full receipt still comes back as the handler's text reply,
+        so the caption stays short instead of duplicating it.
+
+        Returns None when there is no chat to send to (empty
+        ``chat_key`` — CLI/test paths keep today's message-only
+        behaviour) or the send landed. Returns an error string when
+        the file could not be sent, so the caller can name it
+        honestly instead of reporting a delivery that never arrived.
+        Never raises.
+        """
+        if not (chat_key or "").strip():
+            return None
+        path = str(getattr(res, "path", "") or "")
+        if not path:
+            return None
+        chat = self._ref_from_key(chat_key)
+        if chat is None:
+            return None
+        meta = getattr(res, "meta", None)
+        narr = meta.get("narration", {}) \
+            if isinstance(meta, dict) else {}
+        if isinstance(narr, dict) and narr.get("status") == "spoken":
+            caption = (f"🧩 {getattr(res, 'engine', 'code')} video — "
+                       f"narrated by {narr.get('backend') or 'TTS'} "
+                       f"({narr.get('segments', 0)} segments)")
+        elif isinstance(narr, dict) and narr.get("status") == "missing":
+            caption = ("🧩 code video — silent: narration missing: "
+                       f"{narr.get('reason') or 'no TTS voice'}")
+        else:
+            caption = "🧩 code video"
+        try:
+            out = self.gateway.send_file(
+                chat.platform, f"{chat.platform}:{chat.chat_id}",
+                path, caption=caption[:1024], kind="video")
+        except Exception as exc:  # noqa: BLE001 - send failure is a reply
+            return f"couldn't send it: {exc}"
+        if out is not None and getattr(out, "ok", True) is False:
+            return (f"couldn't send it: "
+                    f"{getattr(out, 'error', '') or 'send failed'}")
+        return None
+
+    def _control_video_studio(self, action: str, tail: str,
+                              chat_key: str = "") -> str:
         """Devon Studio generation subcommands for /video. Never raises."""
         try:
             if action in ("gen", "generate"):
                 return self._video_studio_gen(tail)
             if action == "explain":
-                return self._control_video_explain(tail)
+                return self._control_video_explain(tail,
+                                                   chat_key=chat_key)
             if action == "qc":
                 return self._video_studio_qc(tail)
             if action == "motion":
@@ -7908,7 +7958,8 @@ class RuntimeMediaMixin:
             return text + "\nsent."
         return text + f"\nfile: {path}"
 
-    def _control_video_explain(self, tail: str) -> str:
+    def _control_video_explain(self, tail: str,
+                               chat_key: str = "") -> str:
         """Explainer presets: /video explain <preset> <content>.
 
         ``/video explain code-trace x = 1 | x = x + 1 --values "x = 1 |
@@ -7984,9 +8035,17 @@ class RuntimeMediaMixin:
             return f"explain: {exc}"
         except Exception as exc:  # noqa: BLE001 - chat surfaces as text
             return f"explain error: {exc}"
-        return res.message()
+        message = res.message()
+        # Bare-object doubles (tests predate the delivery seam) carry
+        # no sender — the file is still named, never sent, never raised.
+        sender = getattr(self, "_send_video_result", None)
+        err = sender(res, chat_key) if sender is not None else None
+        if err is not None:
+            return f"{message}\n   had the file but {err}"
+        return message
 
-    def _control_code_format(self, kind: str, tail: str) -> str:
+    def _control_code_format(self, kind: str, tail: str,
+                             chat_key: str = "") -> str:
         """Code-video format commands: /map-route, /headline, /teardown.
 
         Each builds its scene spec from the tail and renders it on the
@@ -8053,7 +8112,14 @@ class RuntimeMediaMixin:
             return f"{kind}: {exc}"
         except Exception as exc:  # noqa: BLE001 - chat surfaces as text
             return f"{kind} error: {exc}"
-        return res.message()
+        message = res.message()
+        # Bare-object doubles (tests predate the delivery seam) carry
+        # no sender — the file is still named, never sent, never raised.
+        sender = getattr(self, "_send_video_result", None)
+        err = sender(res, chat_key) if sender is not None else None
+        if err is not None:
+            return f"{message}\n   had the file but {err}"
+        return message
 
     def _control_videocall(self, tail: str, chat_key: str = "",
                            message: Any = None) -> str:
