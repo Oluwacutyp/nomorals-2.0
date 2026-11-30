@@ -39,14 +39,12 @@ from __future__ import annotations
 
 import contextlib
 import re
-import time
 import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ..core.jobs import report_progress
 from ..core.logging_setup import get_logger
 from .cookies import YTDLP_INSTALL_HELP
 from .resolver import ensure_ytdlp, ytdlp_available
@@ -460,35 +458,17 @@ def throttled_report_progress(*, min_interval_s: float = 5.0,
     counters rendered throttled onto the job's progress line — at
     most every ``min_interval_s`` seconds, or when the percentage
     moved ``min_pct_step`` points, or at 100%.  Never raises (a
-    broken sink must never kill the download it reports on)."""
-    state = {"last_t": 0.0, "last_pct": -1.0, "last_mb": -1.0}
+    broken sink must never kill the download it reports on).
 
-    def sink(downloaded: int, total: int | None) -> None:
-        try:
-            now = time.monotonic()
-            if total and total > 0:
-                pct = float(downloaded) / float(total) * 100.0
-                if (pct >= 100.0
-                        or pct - state["last_pct"] >= min_pct_step
-                        or (now - state["last_t"] >= min_interval_s
-                            and pct > state["last_pct"])):
-                    report_progress(
-                        f"downloading… {pct:.0f}% "
-                        f"({downloaded / 1048576:.1f} of "
-                        f"{total / 1048576:.1f} MB)")
-                    state["last_t"] = now
-                    state["last_pct"] = pct
-            else:
-                mb = float(downloaded) / 1048576
-                if (now - state["last_t"] >= min_interval_s
-                        and mb - state["last_mb"] >= 1.0):
-                    report_progress(f"downloading… {mb:.1f} MB so far")
-                    state["last_t"] = now
-                    state["last_mb"] = mb
-        except Exception:  # noqa: BLE001 - reporting never breaks a download
-            pass
+    This is the shared sink now — one mechanism for music and
+    video alike (:func:`nomorals.core.progress_events.
+    tracker_progress_sink`); the text and the throttle are
+    byte-identical to the wrapper this replaces.
+    """
+    from ..core.progress_events import tracker_progress_sink
 
-    return sink
+    return tracker_progress_sink(min_interval_s=min_interval_s,
+                                 min_pct_step=min_pct_step)
 
 
 def deliver_video(url: str, *, base_dir: str | Path, user_id: str,

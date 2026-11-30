@@ -534,6 +534,64 @@ def _hex_to_rgb(hexstr: str) -> tuple[int, int, int]:
     return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
 
 
+def _stocked_chart_font(size: int):
+    """A Pillow font for chart text through the typography policy
+    door (the "card" context — Inter).  The charts used to draw in
+    whatever Pillow happened to hand them — the bitmap default —
+    which is why the owner's charts still wore the old fonts after
+    the policy door landed.  A total miss falls back to Pillow's
+    bitmap default and is logged as the registry miss it is; a
+    chart in the wrong font beats no chart.
+    """
+    try:
+        from ..media.typography import get_service, pil_font_for
+
+        return pil_font_for(get_service(), "card", int(size))
+    except Exception as exc:  # noqa: BLE001 - named fallback
+        _log.warning("price chart: stocked font miss (%s); Pillow's "
+                     "default carries the chart", exc)
+        from PIL import ImageFont
+
+        return ImageFont.load_default()
+
+
+def _stocked_chart_font_path() -> str | None:
+    """The stocked chart face as a FILE path (for matplotlib
+    registration), or None on a miss (logged)."""
+    try:
+        from ..media.typography import get_service
+
+        return str(get_service().font_library().resolve("Inter"))
+    except Exception as exc:  # noqa: BLE001 - named fallback
+        _log.warning("price chart: stocked font path miss (%s); "
+                     "matplotlib keeps its default face", exc)
+        return None
+
+
+def _stocked_chart_font_context():
+    """A context manager that makes matplotlib draw in the stocked
+    Inter face: the file is registered with the font manager once
+    (a second render does not re-add it), then the family is scoped
+    to the draw — never a global rcParams leak.  A miss is a
+    no-op context: the chart still renders, in the default face.
+    """
+    path = _stocked_chart_font_path()
+    if path is None:
+        return contextlib.nullcontext()
+    try:
+        import matplotlib
+        import matplotlib.font_manager as fm
+
+        if not any(str(entry.fname) == path
+                   for entry in fm.fontManager.ttflist):
+            fm.fontManager.addfont(path)
+        return matplotlib.rc_context({"font.family": "Inter"})
+    except Exception as exc:  # noqa: BLE001 - named fallback
+        _log.warning("price chart: matplotlib font setup miss (%s); "
+                     "the default face carries the chart", exc)
+        return contextlib.nullcontext()
+
+
 def _render_chart_matplotlib(
         points: list[PricePoint], *, title: str,
         target_minor: int, currency: str,
@@ -547,25 +605,27 @@ def _render_chart_matplotlib(
     grouped = _chart_series(points)
     fig, ax = plt.subplots(figsize=(10, 6), dpi=100)
     try:
-        for idx, (series, ps) in enumerate(sorted(grouped.items())):
-            dates = [datetime.datetime.fromtimestamp(p.ts) for p in ps]
-            prices = [p.price_minor / 100 for p in ps]
-            ax.plot(dates, prices, color=_series_color(series, idx),
-                    marker="o", markersize=3,
-                    label=_series_label(series))
-        if target_minor:
-            ax.axhline(target_minor / 100, color="#d62728",
-                       linestyle="--", linewidth=1.5,
-                       label=f"target {_fmt_minor(target_minor, currency)}")
-        ax.set_title(f"{title} — since {started_at}")
-        ax.set_ylabel(f"price ({currency or 'minor'})")
-        ax.grid(True, alpha=0.5, linestyle="--", linewidth=0.5)
-        ax.legend(loc="best", fontsize=9)
-        fig.autofmt_xdate()
-        fig.tight_layout()
-        buf = io.BytesIO()
-        fig.savefig(buf, format="png", dpi=100)
-        png = buf.getvalue()
+        with _stocked_chart_font_context():
+            for idx, (series, ps) in enumerate(sorted(grouped.items())):
+                dates = [datetime.datetime.fromtimestamp(p.ts)
+                         for p in ps]
+                prices = [p.price_minor / 100 for p in ps]
+                ax.plot(dates, prices, color=_series_color(series, idx),
+                        marker="o", markersize=3,
+                        label=_series_label(series))
+            if target_minor:
+                ax.axhline(target_minor / 100, color="#d62728",
+                           linestyle="--", linewidth=1.5,
+                           label=f"target {_fmt_minor(target_minor, currency)}")
+            ax.set_title(f"{title} — since {started_at}")
+            ax.set_ylabel(f"price ({currency or 'minor'})")
+            ax.grid(True, alpha=0.5, linestyle="--", linewidth=0.5)
+            ax.legend(loc="best", fontsize=9)
+            fig.autofmt_xdate()
+            fig.tight_layout()
+            buf = io.BytesIO()
+            fig.savefig(buf, format="png", dpi=100)
+            png = buf.getvalue()
     finally:
         plt.close(fig)
     if not png:
@@ -581,15 +641,13 @@ def _render_chart_pil(
         points: list[PricePoint], *, title: str,
         target_minor: int, currency: str,
         started_at: str) -> ChartResult:
-    from PIL import Image, ImageDraw, ImageFont
+    from PIL import Image, ImageDraw
 
     grouped = _chart_series(points)
     img = Image.new("RGB", (_CHART_W, _CHART_H), "white")
     draw = ImageDraw.Draw(img)
-    try:
-        font = ImageFont.load_default()
-    except Exception as exc:  # noqa: BLE001 - default font is a fallback
-        raise ValueError(f"no font for chart: {exc}") from exc
+    font = _stocked_chart_font(18)
+    title_font = _stocked_chart_font(28)
     left, right, top, bottom = 80, 20, 50, 60
     plot_w = _CHART_W - left - right
     plot_h = _CHART_H - top - bottom
@@ -611,7 +669,7 @@ def _render_chart_pil(
         return top + plot_h - (plot_h * (minor - lo) / span)
 
     draw.text((left, 10), f"{title} — since {started_at}",
-              fill="black", font=font)
+              fill="black", font=title_font)
     for row in range(5):
         gy = top + plot_h * row / 4
         val = hi - span * row / 4

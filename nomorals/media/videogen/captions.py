@@ -466,7 +466,10 @@ def draw_captions(img: Any, words: list[dict[str, Any]], t: float
         return img
     width, height = img.size
     m = min(width, height)
-    font = find_font(max(14, int(m * 0.058)), "DejaVuSans-Bold.ttf")
+    # Anton (the stocked cover face) — the old request name
+    # resolved to the host catalogue's DejaVu, so captions still
+    # wore the old font after the policy door landed.
+    font = find_font(max(14, int(m * 0.058)), "Anton")
     draw = ImageDraw.Draw(img)
     lines = _layout_lines(words, width, font, draw)
     line = next((ln for ln in lines if active[0] in ln), lines[0])

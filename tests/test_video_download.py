@@ -293,7 +293,11 @@ def test_no_ytdlp_is_honest(monkeypatch, tmp_path):
 
 def test_progress_hook_reports_real_percentages(monkeypatch, tmp_path):
     seen: list[str] = []
-    monkeypatch.setattr(vd, "report_progress", seen.append)
+    # The job-line call moved with the sink into the shared
+    # tracker_progress_sink (progress_events) — patch it where
+    # the call now resolves, not the old video_download import.
+    monkeypatch.setattr("nomorals.core.jobs.report_progress",
+                        seen.append)
     sink = vd.throttled_report_progress(min_interval_s=0.0,
                                         min_pct_step=10.0)
     dl = FakeDownload(tmp_path)
@@ -314,7 +318,9 @@ def test_progress_hook_reports_real_percentages(monkeypatch, tmp_path):
 
 def test_progress_unknown_total_reports_megabytes(monkeypatch):
     seen: list[str] = []
-    monkeypatch.setattr(vd, "report_progress", seen.append)
+    # Same move as above: the sink lives in progress_events now.
+    monkeypatch.setattr("nomorals.core.jobs.report_progress",
+                        seen.append)
     sink = vd.throttled_report_progress(min_interval_s=0.0)
     sink(0, None)
     sink(2 * 1024 * 1024, None)

@@ -45,6 +45,7 @@ already profile-tuned inside the browser organ).
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -1679,6 +1680,11 @@ class CoreMind:
         # behavior; queueing replaced it, and the counter stays in
         # status() as the standing proof it remains 0.
         self._send_queued = 0  # sends held by the admission queue
+        self._chat_reported_jobs: set[str] = set()
+        # Job ids whose receipt already reached the chat through
+        # their own live message (a video delivery editing its ack
+        # to the receipt): _start_run skips the completion notify
+        # for those, so the user never sees the receipt twice.
         self._queue: deque[dict[str, Any]] = deque()
         self._queue_lock = threading.Lock()
         # ── agent loop integration ──────────────────────────────────────
@@ -2545,7 +2551,17 @@ class CoreMind:
                 # One-shot thread: don't leak its DB connection.
                 release_thread_connection(getattr(self.context, "db", None))
             self._job_done(job_id, ok, note)
-            if self.runtime is not None:
+            # The receipt already reached the chat through the
+            # job's own live message (a video delivery edited its
+            # ack to it) — a completion notify here would post the
+            # same receipt a second time.  The mark is consumed
+            # once, so a later job with this id notifies normally.
+            reported = False
+            with self._lock:
+                if job_id in self._chat_reported_jobs:
+                    self._chat_reported_jobs.discard(job_id)
+                    reported = True
+            if not reported and self.runtime is not None:
                 try:
                     ref = self.runtime._ref_from_key(chat_key)
                     text = (note if (ok and note)
@@ -3007,7 +3023,8 @@ class CoreMind:
 
     def _maybe_video_delivery(self, url: str, chat_key: str,
                               message: Any, *,
-                              info: dict | None = None) -> str | None:
+                              info: dict | None = None,
+                              job_id: str = "") -> str | None:
         """A URL that is really a video → download it and send it to
         this chat (the video-download organ).  Returns the receipt
         string, or None when this is NOT a video — the caller falls
@@ -3021,14 +3038,28 @@ class CoreMind:
         gets the bridge's video send.  With no live runtime
         (console/tests) the video is saved and the receipt names
         the path instead.
+
+        The download reports into ONE live ack message: a
+        ProgressTracker bound on this thread feeds the ack with the
+        shared sink (the same mechanism music downloads report
+        through), and the ack is edited to the receipt when the
+        video lands — so the chat sees progress and the result in
+        one place, and _start_run skips its own completion notify
+        for this job.  An ack that cannot post costs nothing: the
+        download still runs and the receipt still lands.
         """
         try:
             from pathlib import Path
 
+            from ..core.progress_events import (
+                DOWNLOADING,
+                ProgressTracker,
+                bind_tracker,
+                tracker_progress_sink,
+            )
             from ..media.video_download import (
                 classify_url,
                 deliver_video,
-                throttled_report_progress,
             )
 
             kind, probed = classify_url(url)
@@ -3039,6 +3070,7 @@ class CoreMind:
             sender_id = str(getattr(message, "sender_id", "") or "")
             base = self.context.settings.resolve("data/downloads")
             send = None
+            ref = None
             if self.runtime is not None:
                 def send(path: str, title: str, _ck: str = chat_key,
                          _rt: Any = self.runtime) -> tuple[bool, str]:
@@ -3060,10 +3092,74 @@ class CoreMind:
                         # sender is a failed delivery, never a raise
                         return (False, str(exc))
 
-            delivery = deliver_video(
-                url, base_dir=str(base),
-                user_id=sender_id or chat_key, send=send, info=info,
-                progress_event=throttled_report_progress())
+            # The live ack + its tracker, best-effort: when even
+            # the ack can't post, the job still runs and the
+            # receipt falls back to _start_run's own notify.
+            tracker = None
+            ack_id = ""
+            if self.runtime is not None:
+                try:
+                    ref = self.runtime._ref_from_key(chat_key)
+                    title = str((info or {}).get("title") or url[:60])
+                    tracker = ProgressTracker(
+                        op_id=job_id or "video-download",
+                        title=f"📥 {title}")
+                    # The stage is what makes the percentage render:
+                    # the video rungs only ever feed byte counters,
+                    # never a stage (unlike the music downloader,
+                    # which sets its own) — so this ack declares
+                    # itself a download up front.
+                    tracker.set_stage(DOWNLOADING)
+
+                    def _on_event(event, _t=tracker, _r=ref,
+                                  _rt=self.runtime):
+                        if not ack_id:
+                            return
+                        # The ack's own text already says
+                        # "downloading": an edit carrying no stage
+                        # and no measurement yet would only flash
+                        # noise — the first measured byte is news.
+                        snap = _t.snapshot()
+                        if not (snap["stage"] or snap["bytes_received"]
+                                or snap["source_index"] > 1):
+                            return
+                        with contextlib.suppress(Exception):
+                            _rt._edit_chat_message(
+                                _r, ack_id, _t.render_text(),
+                                progress=True)
+
+                    tracker.on_event = _on_event
+                    ack = self.runtime.gateway.send(
+                        ref.platform, ref, "📥 downloading…")
+                    if ack is not None and getattr(ack, "ok", True):
+                        ack_id = str(getattr(ack, "message_id", "")
+                                     or "")
+                except Exception as exc:  # noqa: BLE001 - ack is optional
+                    _log.debug("video ack unavailable: %s", exc)
+                    tracker = None
+                    ack_id = ""
+
+            if tracker is not None:
+                sink = tracker_progress_sink()
+                with bind_tracker(tracker):
+                    delivery = deliver_video(
+                        url, base_dir=str(base),
+                        user_id=sender_id or chat_key, send=send,
+                        info=info, progress_event=sink)
+            else:
+                delivery = deliver_video(
+                    url, base_dir=str(base),
+                    user_id=sender_id or chat_key, send=send, info=info,
+                    progress_event=tracker_progress_sink())
+            if ack_id and ref is not None:
+                try:
+                    edited = self.runtime._edit_chat_message(
+                        ref, ack_id, delivery.receipt)
+                except Exception:  # noqa: BLE001 - best-effort edit
+                    edited = False
+                if edited and job_id:
+                    with self._lock:
+                        self._chat_reported_jobs.add(job_id)
             return delivery.receipt
         except Exception as exc:  # noqa: BLE001 - never break dispatch
             record_failure("coremind.maybe_video_delivery", exc)
@@ -3080,7 +3176,8 @@ class CoreMind:
             # check / look at this link") keeps its browse — only the
             # bare-URL guess takes the video-first check.
             if (intent.why or "").startswith("bare URL"):
-                video = self._maybe_video_delivery(url, chat_key, message)
+                video = self._maybe_video_delivery(url, chat_key, message,
+                                                   job_id=job_id)
                 if video is not None:
                     return video
             return self._browse_job(url, chat_key, job_id)
@@ -3102,7 +3199,8 @@ class CoreMind:
                 # (download + send to this chat); anything else
                 # keeps the save-to-disk path below.
                 video = self._maybe_video_delivery(target, chat_key,
-                                                   message)
+                                                   message,
+                                                   job_id=job_id)
                 if video is not None:
                     return video
             from ..tools import media

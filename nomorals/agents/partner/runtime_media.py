@@ -7,6 +7,7 @@ import contextvars
 import os
 import random
 import re
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -3248,6 +3249,44 @@ class RuntimeMediaMixin:
         text, _sent = self._play_send_in_chat_result(engine, item, chat)
         return text
 
+    def _play_send_music_card(self, chat: Any, title: str,
+                              artist: str) -> bool:
+        """Send the peacethefirst music engine card ahead of the
+        audio: the rendered cover (title in the flashy cover face,
+        artist in Montserrat, the brand line) as an image, so a
+        /play download lands flashy instead of bare.  Best-effort —
+        a card that cannot render or send never blocks the audio.
+        Never raises.
+        """
+        try:
+            from ...media.music_card import render_music_card
+
+            png, _record = render_music_card(title, artist)
+        except Exception as exc:  # noqa: BLE001 - card never blocks audio
+            _log.debug("music card render failed: %s", exc)
+            return False
+        try:
+            with tempfile.NamedTemporaryFile(prefix="music-card-",
+                                             suffix=".png",
+                                             delete=False) as fh:
+                fh.write(png)
+                card_path = fh.name
+        except Exception as exc:  # noqa: BLE001 - card never blocks audio
+            _log.debug("music card temp file failed: %s", exc)
+            return False
+        try:
+            res = self.gateway.send_file(
+                chat.platform, f"{chat.platform}:{chat.chat_id}",
+                card_path, caption="", kind="image")
+            return not (res is not None
+                        and getattr(res, "ok", True) is False)
+        except Exception as exc:  # noqa: BLE001 - card never blocks audio
+            _log.debug("music card send failed: %s", exc)
+            return False
+        finally:
+            with contextlib.suppress(OSError):
+                os.unlink(card_path)
+
     def _play_deliver_fetched(self, chat: Any, result: Any,
                               payload: dict[str, Any]) -> str:
         """Deliver a file a wired journey already fetched (the
@@ -3281,6 +3320,7 @@ class RuntimeMediaMixin:
         try:
             from ...core.progress_events import UPLOADING, emit_stage
             emit_stage(UPLOADING, note="sending the file")
+            self._play_send_music_card(chat, title, artist)
             send_kw: dict[str, Any] = {}
             if keyboard is not None:
                 send_kw["buttons"] = keyboard
@@ -3593,6 +3633,7 @@ class RuntimeMediaMixin:
         try:
             from ...core.progress_events import UPLOADING, emit_stage
             emit_stage(UPLOADING, note="sending the file")
+            self._play_send_music_card(chat, title, artist)
             send_kw: dict[str, Any] = {}
             if keyboard is not None:
                 send_kw["buttons"] = keyboard

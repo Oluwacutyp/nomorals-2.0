@@ -103,6 +103,21 @@ NODE_SHAPES = ("box", "circle")
 CHART_KINDS = ("bar", "line")
 
 
+def _card_font(size: int):
+    """A body face (Inter regular) through the typography policy
+    door — the "card" context.  NOT via ``find_font``: its host
+    catalogue search returns Inter-Italic first for a bare
+    "Inter" request.  A miss raises MotionStudioError, matching
+    the contract ``find_font`` keeps for a named miss."""
+    from ..typography import get_service, pil_font_for
+
+    try:
+        return pil_font_for(get_service(), "card", int(size))
+    except Exception as exc:  # noqa: BLE001 - named miss, like find_font
+        raise MotionStudioError(
+            f"explainer body font unavailable: {exc}") from exc
+
+
 def list_explainers() -> list[dict[str, str]]:
     return [{"kind": k, "label": _KIND_LABELS[k]}
             for k in EXPLAINER_KINDS]
@@ -399,16 +414,18 @@ class _Scene:
         self.w, self.h = int(size[0]), int(size[1])
         self.words = list(words)
         m = min(self.w, self.h)
-        self.f_title = find_font(max(16, int(m * 0.062)),
-                                 "DejaVuSans-Bold.ttf")
-        self.f_body = find_font(max(12, int(m * 0.046)),
-                                "DejaVuSans.ttf")
-        self.f_bold = find_font(max(12, int(m * 0.046)),
-                                "DejaVuSans-Bold.ttf")
-        self.f_eq = find_font(max(14, int(m * 0.058)),
-                              "DejaVuSans-Bold.ttf")
-        self.f_small = find_font(max(10, int(m * 0.033)),
-                                 "DejaVuSans.ttf")
+        # Bold display faces: Anton (the stocked cover face) —
+        # the old request names resolved to the host catalogue's
+        # DejaVu, so scenes still wore the old font after the
+        # policy door landed.
+        self.f_title = find_font(max(16, int(m * 0.062)), "Anton")
+        # Body faces: Inter, through the policy door — NOT via
+        # find_font, whose catalogue search returns Inter-Italic
+        # first for a bare "Inter" request.
+        self.f_body = _card_font(max(12, int(m * 0.046)))
+        self.f_bold = find_font(max(12, int(m * 0.046)), "Anton")
+        self.f_eq = find_font(max(14, int(m * 0.058)), "Anton")
+        self.f_small = _card_font(max(10, int(m * 0.033)))
         self._base = self._bake_base()
         self._caption_lines = self._layout_caption()
 

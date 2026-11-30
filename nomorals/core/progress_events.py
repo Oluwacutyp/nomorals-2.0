@@ -47,6 +47,7 @@ __all__ = [
     "current_tracker", "bind_tracker", "set_current_tracker",
     "reset_current_tracker", "emit_stage", "emit_bytes", "emit_attempt",
     "emit_source", "emit_segments", "emit_finish",
+    "tracker_progress_sink",
 ]
 
 _log = logging.getLogger(__name__)
@@ -491,6 +492,60 @@ def emit_bytes(received: int, expected: int | None = None) -> bool:
         return False
     tracker.report_bytes(received, expected)
     return True
+
+
+def tracker_progress_sink(*, min_interval_s: float = 5.0,
+                          min_pct_step: float = 10.0
+                          ) -> Callable[[int, int | None], None]:
+    """ONE shared ``progress_event`` sink for download hooks — music,
+    video, anything else that counts bytes.
+
+    Every call does two things: it feeds the bound tracker (if a
+    :class:`ProgressTracker` is bound on this context — the live
+    message the user watches), and it mirrors the same throttled
+    ``"downloading… 42% (x of y MB)"`` text onto the job line
+    (:func:`nomorals.core.jobs.report_progress` — the line the
+    runner reads).  Throttle: at most every ``min_interval_s``
+    seconds, or when the percentage moved ``min_pct_step`` points,
+    or at 100%.  Never raises (a broken sink must never kill the
+    download it reports on).
+
+    This is the mechanism the video downloader's
+    :func:`nomorals.media.video_download.throttled_report_progress`
+    used to own; that wrapper now delegates here, so music and
+    video report through the same code and the same text.
+    """
+    state = {"last_t": 0.0, "last_pct": -1.0, "last_mb": -1.0}
+
+    def sink(downloaded: int, total: int | None) -> None:
+        try:
+            emit_bytes(downloaded, total)
+            from .jobs import report_progress
+
+            now = time.monotonic()
+            if total and total > 0:
+                pct = float(downloaded) / float(total) * 100.0
+                if (pct >= 100.0
+                        or pct - state["last_pct"] >= min_pct_step
+                        or (now - state["last_t"] >= min_interval_s
+                            and pct > state["last_pct"])):
+                    report_progress(
+                        f"downloading… {pct:.0f}% "
+                        f"({downloaded / 1048576:.1f} of "
+                        f"{total / 1048576:.1f} MB)")
+                    state["last_t"] = now
+                    state["last_pct"] = pct
+            else:
+                mb = float(downloaded) / 1048576
+                if (now - state["last_t"] >= min_interval_s
+                        and mb - state["last_mb"] >= 1.0):
+                    report_progress(f"downloading… {mb:.1f} MB so far")
+                    state["last_t"] = now
+                    state["last_mb"] = mb
+        except Exception:  # noqa: BLE001 - reporting never breaks a download
+            pass
+
+    return sink
 
 
 def emit_attempt(note: str = "") -> bool:
