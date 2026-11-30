@@ -2376,6 +2376,32 @@ class Scheduler:
         tools = getattr(self.context, "tools", None)
         if tools is None:
             raise RuntimeError("no tool registry on this context")
+        # Brain gate (braindispatch F4): a job has no slash kind, so
+        # the classification is the tool's own derived flag (rule 3).
+        # Standalone tools run exactly as today. A needs-brain tool
+        # with no model up runs its deterministic part and the stored
+        # text carries the honest note (NO_MODEL_BEHAVIOUR="answer");
+        # under "hold" the job does not run at all — the held text
+        # records ok so the run neither pages nor retries (the next
+        # scheduled firing is the retry).
+        try:
+            from .partner.brain_dispatch import (
+                consult_tool,
+                no_model_note,
+            )
+
+            _decision = consult_tool(tool, self.context)
+        except Exception:  # noqa: BLE001 - the gate never eats the job
+            _decision = None
+        _note = ""
+        if _decision is not None \
+                and _decision.mode == "needs_brain" \
+                and not _decision.brain_available:
+            if _decision.hold:
+                return (f"{tool}:\nheld by the brain gate — no model "
+                        "up; job not run (NO_MODEL_BEHAVIOUR=hold)",
+                        None, "held by the brain gate — no model up")
+            _note = no_model_note(tool)
         outcome = tools.call(tool, capabilities=CapabilitySet.all(), **args)
         if not outcome.ok:
             raise RuntimeError(f"tool {tool} failed: {getattr(outcome.error, 'message', outcome.error)}")
@@ -2408,7 +2434,12 @@ class Scheduler:
         except Exception:  # noqa: BLE001 - a report bug must not fail the job
             _log.debug("job report build failed for tool %s", tool,
                        exc_info=True)
-        return f"{tool}:\n{text}", doc, silent
+        text = f"{tool}:\n{text}"
+        if _note:
+            # The brain's part was missing for a needs-brain tool:
+            # the deterministic part ran, and the stored text says so.
+            text += f"\n\n{_note}"
+        return text, doc, silent
 
     def _run_command(self, payload: dict[str, Any]) -> str:
         text, _doc, _silent = self._run_command_report(payload)
@@ -2436,6 +2467,28 @@ class Scheduler:
         tools = getattr(self.context, "tools", None)
         if tools is None:
             raise RuntimeError("no tool registry on this context")
+        # Same brain gate as the tool payloads (F4): a command runs
+        # through the shell_run tool, so the tool's own derived flag
+        # decides. shell_run is standalone today, so this is a no-op
+        # unless a future shell_run ever needs the brain.
+        try:
+            from .partner.brain_dispatch import (
+                consult_tool,
+                no_model_note,
+            )
+
+            _decision = consult_tool("shell_run", self.context)
+        except Exception:  # noqa: BLE001 - the gate never eats the job
+            _decision = None
+        _note = ""
+        if _decision is not None \
+                and _decision.mode == "needs_brain" \
+                and not _decision.brain_available:
+            if _decision.hold:
+                return ("held by the brain gate — no model up; "
+                        "command not run (NO_MODEL_BEHAVIOUR=hold)",
+                        None, "held by the brain gate — no model up")
+            _note = no_model_note("shell_run")
         outcome = tools.call(
             "shell_run", command=command,
             capabilities=CapabilitySet.all(),
@@ -2471,8 +2524,10 @@ class Scheduler:
         except Exception:  # noqa: BLE001 - a report bug must not fail the job
             _log.debug("command report build failed for %r", command,
                        exc_info=True)
-        return (f"exit={value.get('exit_code')}\n{stdout}".strip(),
-                doc, silent)
+        text = (f"exit={value.get('exit_code')}\n{stdout}".strip())
+        if _note:
+            text += f"\n\n{_note}"
+        return text, doc, silent
 
     # ── loop ─────────────────────────────────────────────────────────────────
     def start(self, *, catch_up: bool = True,

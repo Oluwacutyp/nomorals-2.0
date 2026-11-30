@@ -490,6 +490,53 @@ def consult_brain(kind: str, runtime: Any, context: Any, *,
     return decision
 
 
+def consult_tool(tool: str, context: Any, *,
+                 registry: Any | None = None) -> BrainGateDecision:
+    """The gate entry point for a scheduled job's tool payload (F4).
+
+    The job twin of :func:`consult_brain`: a job has no slash kind,
+    so the chain lookup has nothing to resolve — the classification
+    is the tool's own derived needs-brain flag (rule 3: the job
+    invokes a registry tool by name). An unregistered tool classifies
+    standalone (the call fails as it always has — the failure is the
+    tool's, not the gate's). Mock never satisfies the consult; the
+    no-model ruling (NO_MODEL_BEHAVIOUR) rides the decision the same
+    way. Records on ``context.extras["brain_gate"]``.
+    """
+    if registry is None:
+        registry = getattr(context, "tools", None) \
+            if context is not None else None
+    needs = False
+    if registry is not None:
+        try:
+            needs = bool(registry.derived_needs_brain(tool))
+        except Exception:  # noqa: BLE001 - one bad tool never sinks the gate
+            needs = False
+    reason = (f"job invokes needs-brain tool {tool!r}" if needs else
+              f"job tool {tool!r} is standalone")
+    decision = BrainGateDecision(
+        kind=tool,
+        mode="needs_brain" if needs else "standalone",
+        handler=tool, reason=reason)
+    decision.brain_available = brain_available(context)
+    if decision.mode == "needs_brain" and not decision.brain_available:
+        if NO_MODEL_BEHAVIOUR == "hold":
+            decision.hold = True
+            decision.notes.append(
+                "no model up; NO_MODEL_BEHAVIOUR=hold — stay silent")
+        else:
+            decision.notes.append(
+                "no model up; NO_MODEL_BEHAVIOUR=answer — deterministic "
+                "part + honest note")
+    try:
+        extras = getattr(context, "extras", None)
+        if isinstance(extras, dict):
+            extras["brain_gate"] = decision
+    except Exception:  # noqa: BLE001 - recording never breaks the job
+        pass
+    return decision
+
+
 def gate_decision(context: Any) -> BrainGateDecision | None:
     """The decision the gate recorded for this turn, if any."""
     try:
@@ -560,6 +607,10 @@ def no_model_note(kind: str) -> str:
                 "an answer — the brain's part is missing. Here are the "
                 "passages themselves, undigested; read the full texts "
                 "with the links below.")
+    if kind == "motivation":
+        return ("no model is up right now, so I can't digest this into "
+                "a piece in my voice — the brain's part is missing. "
+                "Here is the passage itself, undigested.")
     return ("no model is up right now, so the brain's part is missing — "
             "here's the solid part I can give you without it.")
 

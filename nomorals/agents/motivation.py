@@ -368,31 +368,81 @@ _FRAMING = {
 def _synthesize(context: Any, item: dict[str, Any], window: str) -> str | None:
     """The brain's piece: 120–220 words, Devon's voice, passage-spined.
 
+    The digest pass (braindispatch F4): the brain reads the ledger
+    lines and reworks them through its tool loop
+    (``generate_with_tools``) — the raw passage is never the piece.
+    The loop runs only when the runtime is bound and a real model is
+    up (mock never satisfies the consult — no loop call, no mock
+    text as the piece). The direct ``brain.chat`` call below is the
+    fallback for contexts with no runtime bound (bare registries,
+    tests that stub ``brain_for``); in production the runtime is
+    always bound, so the fallback never serves mock text there.
+
     Returns None when no brain answers or the answer is off-size —
     the caller degrades to the teaching card, never to canned text.
     """
+    src = item.get("source") or {}
+    passage = str(src.get("passage") or "").strip()
+    label = str(src.get("label") or "").strip()
+    theme = str(item.get("theme") or "").strip()
+    when = "morning" if window == "morning" else "evening"
+    prompt = (
+        f"Write a {when} motivation for your owner, in your own "
+        "voice — direct, warm, unpatronizing, specific over "
+        "abstract, no filler, no greeting fluff, no sign-off. "
+        "120 to 220 words. The passage below is the spine of the "
+        "piece: build on what it actually says, and connect it to "
+        "a real life of building, goals and discipline without "
+        "inventing facts about him.\n\n"
+        f"Theme: {theme or 'the day'}\n"
+        f"Passage (from {label or 'her library'}):\n{passage}"
+    )
+    extras = getattr(context, "extras", None)
+    runtime = extras.get("partner_runtime") \
+        if isinstance(extras, dict) else None
+    brain = getattr(runtime, "brain", None) if runtime is not None else None
+    if brain is not None and hasattr(brain, "generate_with_tools"):
+        from .partner.brain_dispatch import brain_available
+
+        if not brain_available(context):
+            return None
+        try:
+            from ..social.chat.base import (
+                ChatKind,
+                ChatMessage,
+                ChatRef,
+            )
+
+            message = ChatMessage(
+                chat=ChatRef(platform="local", chat_id="motivation",
+                             kind=ChatKind.DM),
+                incoming=True, text=prompt, sender_id="owner",
+                message_id="", meta={"via": "motivation"},
+            )
+            result = brain.generate_with_tools(
+                message,
+                context_lines=[
+                    f"Theme: {theme or 'the day'}",
+                    f"Passage (from {label or 'her library'}):\n{passage}",
+                ],
+                is_owner=True)
+            text = (getattr(result, "answer", "") or "").strip()
+        except Exception:  # noqa: BLE001 - no loop answer == degraded card
+            _log.debug("motivation: loop synthesis unavailable",
+                       exc_info=True)
+            return None
+        words = len(text.split())
+        if not (70 <= words <= 320):
+            _log.info("motivation: synthesis off-size (%d words); "
+                      "degrading to card", words)
+            return None
+        return text
     try:
         from ..llm.brain import brain_for
 
         brain = brain_for(context)
         if brain is None:
             return None
-        src = item.get("source") or {}
-        passage = str(src.get("passage") or "").strip()
-        label = str(src.get("label") or "").strip()
-        theme = str(item.get("theme") or "").strip()
-        when = "morning" if window == "morning" else "evening"
-        prompt = (
-            f"Write a {when} motivation for your owner, in your own "
-            "voice — direct, warm, unpatronizing, specific over "
-            "abstract, no filler, no greeting fluff, no sign-off. "
-            "120 to 220 words. The passage below is the spine of the "
-            "piece: build on what it actually says, and connect it to "
-            "a real life of building, goals and discipline without "
-            "inventing facts about him.\n\n"
-            f"Theme: {theme or 'the day'}\n"
-            f"Passage (from {label or 'her library'}):\n{passage}"
-        )
         resp = brain.chat([{"role": "user", "content": prompt}])
         text = resp.text if hasattr(resp, "text") else str(resp)
         text = (text or "").strip()
@@ -756,6 +806,32 @@ def run_motivation(context: Any, window: str = "morning", *,
 
         synthesized = _synthesize(context, item, window)
         body = _piece_body(item, window, synthesized)
+        # No brain answered (or the answer was off-size): the card is
+        # real material, not a faked digest — and the delivered body
+        # says so in her voice. Under NO_MODEL_BEHAVIOUR="hold" with
+        # no model up the piece is not delivered at all (the item
+        # stays for the next firing); a digest failure with the model
+        # up still delivers the card with the honest note. The note
+        # rides in the text body only, never in the rendered piece
+        # or the voice note (both are the piece itself).
+        _note = ""
+        if synthesized is None:
+            from .partner.brain_dispatch import (
+                NO_MODEL_BEHAVIOUR,
+                brain_available,
+                digest_failed_note,
+                no_model_note,
+            )
+
+            if NO_MODEL_BEHAVIOUR == "hold" \
+                    and not brain_available(context):
+                result["reason"] = ("held — no model up "
+                                    "(NO_MODEL_BEHAVIOUR=hold)")
+                result["degraded_card"] = True
+                return result
+            _note = (no_model_note("motivation")
+                     if not brain_available(context)
+                     else digest_failed_note())
         theme = str(item.get("theme") or "").strip()
         emoji = "🌅" if window == "morning" else "🌙"
         title = f"{emoji} {window.capitalize()} motivation"
@@ -811,6 +887,8 @@ def run_motivation(context: Any, window: str = "morning", *,
         if card_path is None:
             body += ("\n\n🖼 (I couldn't render today's piece "
                      "as a card — here it is as words instead.)")
+        if _note:
+            body += f"\n\n{_note}"
 
         delivered = False
         try:
@@ -819,7 +897,13 @@ def run_motivation(context: Any, window: str = "morning", *,
                 from .notifier import Notifier
 
                 notifier = Notifier(context)
-            res = notifier.publish("motivation", title, body, force=True)
+            res = notifier.publish(
+                "motivation", title, body, force=True,
+                # The delivery-time hold applies only to a
+                # brain-composed piece: the degraded card is
+                # deterministic text and the note in its body
+                # already says the brain was missing.
+                needs_brain=bool(synthesized))
             delivered = bool(res.get("delivered")) if isinstance(
                 res, dict) else True
         except Exception as exc:  # noqa: BLE001

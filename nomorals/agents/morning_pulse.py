@@ -539,6 +539,10 @@ def run_pulse(context: Any) -> dict[str, Any]:
     result = {"ok": True, "stages": stages, "text": briefing_text,
                 "audio_path": audio_path, "delivered_text": text_ok,
                 "delivered_audio": audio_ok, "elapsed_s": elapsed,
+                # The script the brain didn't write is the template,
+                # byte for byte — the flag names that, it never gates.
+                "script_degraded":
+                    script == _script_template_body(briefing_text),
                 "stories_delivered": len(story_keys),
                 "stories_pending": len(news_items) - len(story_keys),
                 "stories_left_out": news_pick["not_shown"],
@@ -547,36 +551,108 @@ def run_pulse(context: Any) -> dict[str, Any]:
     return result
 
 
+def _script_template_body(briefing_text: str) -> str:
+    """The template's text, pure — so the caller can tell a
+    brain-written script from the fallback by exact equality."""
+    body = " ".join(briefing_text.split())[:800]
+    return f"{HOST_1_NAME}: Good evening. Here's your pulse. {body}"
+
+
+def _script_template(briefing_text: str) -> str:
+    """The single-host template: the script when no brain wrote one."""
+    _log.info("morning-pulse: using fallback single-host script")
+    return _script_template_body(briefing_text)
+
+
 def _write_script(context: Any, briefing_text: str,
                   news_items: list[dict[str, Any]]) -> str:
-    """Write the two-host conversational script via the LLM.
+    """Write the two-host conversational script via the brain.
 
-    Falls back to a single-voice template when no brain is available.
+    The digest pass (braindispatch F4): when the runtime is bound
+    and a real model is up, the script is written through the
+    brain's tool loop (``generate_with_tools``) — mock never
+    satisfies the consult, so mock text never becomes the script.
+    The direct ``brain.chat`` call below is the fallback for
+    contexts with no runtime bound (bare registries, tests that
+    stub ``brain_for``); in production the runtime is always
+    bound, so the fallback never serves mock text there. No brain
+    at all means the single-host template — a script the brain
+    didn't write is never dressed up as one.
     Returns "Host: line" format, one turn per line.
     """
-    # Try the LLM first.
+    headlines = "\n".join(
+        f"- {n.get('title', '')}" for n in news_items[:5])
+    prompt = (
+        f"You are writing a 90-second morning news pulse for a "
+        f"personal AI's daily briefing. Two hosts: {HOST_1_NAME} "
+        f"(warm, direct) and {HOST_2_NAME} (sharp, playful). "
+        f"Write ONLY dialogue lines, one per line, in this exact "
+        f"format:\n{HOST_1_NAME}: <line>\n{HOST_2_NAME}: <line>\n\n"
+        f"Cover these in conversational order — no bullet lists, "
+        f"no headlines read verbatim, talk like humans:\n"
+        f"{briefing_text[:1500]}\n\n"
+        f"Top stories:\n{headlines}\n\n"
+        f"Rules: every line a complete spoken sentence. "
+        f"Numbers written out (twenty-three, not 23). "
+        f"No URLs, no markup, no stage directions. "
+        f"Keep it under 200 words total."
+    )
+    extras = getattr(context, "extras", None)
+    runtime = extras.get("partner_runtime") \
+        if isinstance(extras, dict) else None
+    brain = getattr(runtime, "brain", None) if runtime is not None else None
+    if brain is not None and hasattr(brain, "generate_with_tools"):
+        from .partner.brain_dispatch import brain_available
+
+        if not brain_available(context):
+            return _script_template(briefing_text)
+        try:
+            from ..social.chat.base import (
+                ChatKind,
+                ChatMessage,
+                ChatRef,
+            )
+
+            message = ChatMessage(
+                chat=ChatRef(platform="local", chat_id="pulse",
+                             kind=ChatKind.DM),
+                incoming=True, text=prompt, sender_id="owner",
+                message_id="", meta={"via": "pulse"})
+            result = brain.generate_with_tools(
+                message,
+                context_lines=[f"Top stories:\n{headlines}"],
+                is_owner=True)
+            text = (getattr(result, "answer", "") or "").strip()
+            # accept the brain's script when it actually looks like
+            # dialogue (Speaker: line turns) — a missing host name
+            # alone shouldn't discard a good script.
+            dialogue_lines = [ln for ln in text.splitlines()
+                              if ":" in ln and ln.partition(":")[2].strip()]
+            if len(dialogue_lines) >= 2 or HOST_1_NAME in text:
+                _log.info("morning-pulse: brain wrote %d-char script",
+                          len(text))
+                return text
+            _log.info("morning-pulse: brain reply wasn't dialogue-shaped; "
+                      "using template fallback")
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("morning-pulse: loop script failed: %s", exc)
+        return _script_template(briefing_text)
+
+    # Direct path (no runtime bound): the old brain_for.chat call,
+    # gated on a real model being up — a mock router never
+    # satisfies it, so mock text never becomes the script.
     try:
         router = getattr(context, "router", None)
         if router is not None:
+            from .partner.brain_dispatch import brain_available
+
+            if not brain_available(context):
+                return _script_template(briefing_text)
             from ..llm.base import Message
-            headlines = "\n".join(
-                f"- {n.get('title', '')}" for n in news_items[:5])
-            prompt = (
-                f"You are writing a 90-second morning news pulse for a "
-                f"personal AI's daily briefing. Two hosts: {HOST_1_NAME} "
-                f"(warm, direct) and {HOST_2_NAME} (sharp, playful). "
-                f"Write ONLY dialogue lines, one per line, in this exact "
-                f"format:\n{HOST_1_NAME}: <line>\n{HOST_2_NAME}: <line>\n\n"
-                f"Cover these in conversational order — no bullet lists, "
-                f"no headlines read verbatim, talk like humans:\n"
-                f"{briefing_text[:1500]}\n\n"
-                f"Top stories:\n{headlines}\n\n"
-                f"Rules: every line a complete spoken sentence. "
-                f"Numbers written out (twenty-three, not 23). "
-                f"No URLs, no markup, no stage directions. "
-                f"Keep it under 200 words total."
-            )
-            response = brain_for(context).chat([Message(role="user", content=prompt)], task_kind="creative")
+
+            response = brain_for(context).chat(
+                [Message(role="user", content=prompt)],
+                task_kind="creative")
             text = (getattr(response, "text", "") or "").strip()
             # accept the LLM script when it actually looks like dialogue
             # (Speaker: line turns) — a missing host name alone shouldn't
@@ -593,9 +669,7 @@ def _write_script(context: Any, briefing_text: str,
         _log.warning("morning-pulse: LLM script failed: %s", exc)
 
     # Fallback: single-host template from the briefing.
-    _log.info("morning-pulse: using fallback single-host script")
-    body = " ".join(briefing_text.split())[:800]
-    return f"{HOST_1_NAME}: Good evening. Here's your pulse. {body}"
+    return _script_template(briefing_text)
 
 
 def _synthesize(context: Any, script: str) -> str:

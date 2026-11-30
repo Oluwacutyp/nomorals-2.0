@@ -383,6 +383,7 @@ class Notifier:
         critical: bool = False,
         channels: list[str] | None = None,
         proactive_check: bool = True,
+        needs_brain: bool = False,
         output_kind: str | None = None,
         output_meta: dict[str, Any] | None = None,
         alert_subject: str = "",
@@ -410,6 +411,17 @@ class Notifier:
         hours.  A held send is still stored — with ``delivery_state``
         ``"disabled"`` / ``"held-quiet-hours"`` — so the owner can see
         what didn't go out and why.
+
+        ``needs_brain`` (braindispatch F4): the body is a
+        brain-composed piece, so delivery consults the brain too —
+        when a router exists but no real model is up, the publish
+        is held with ``delivery_state`` ``"held-brain-degraded"``
+        (visible on ``/notify``, never redelivered stale) instead
+        of sending brain-composed words while the brain is down.
+        No-router contexts pass through — the compose-time gate
+        already ruled there.  Deterministic text passes
+        ``needs_brain=False`` (the default) and is never held by
+        this consult.
 
         Focus gate (audit R3-55): a publish that would otherwise page
         now is held when a focus session is in progress and the
@@ -669,6 +681,31 @@ class Notifier:
                                 decision, STATE_HELD_BRAIN,
                                 nid=str(result.get("id") or ""),
                                 detail="brain competence gate hold")
+                            return result
+                    # Needs-brain delivery consult (braindispatch F4):
+                    # a brain-composed piece is held at delivery when
+                    # a router exists but no real model is up — the
+                    # compose-time gate may have cleared while the
+                    # model was up.  No-router contexts pass through:
+                    # the compose-time gate already ruled there, and
+                    # a held row is never redelivered stale.
+                    if needs_brain:
+                        from .partner.brain_dispatch import brain_available
+
+                        router = getattr(self.context, "router", None)
+                        if router is not None \
+                                and not brain_available(self.context):
+                            result = self._store(
+                                kind, title, body, delivered=0,
+                                delivery_state=STATE_HELD_BRAIN,
+                                doc_json=doc_json)
+                            result["attempts"] = []
+                            self._ack_decision(
+                                decision, STATE_HELD_BRAIN,
+                                nid=str(result.get("id") or ""),
+                                detail="brain competence gate hold "
+                                       "(needs-brain publish, "
+                                       "no model up)")
                             return result
             # Focus gate (audit R3-55): a page that would otherwise
             # go out now is held when a focus session is in progress
