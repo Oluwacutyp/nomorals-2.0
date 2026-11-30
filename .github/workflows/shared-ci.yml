@@ -84,6 +84,25 @@ jobs:
           dev-deps: "true"
           with-ffmpeg: "true"
 
+      # The braindispatch census test (tests/test_braindispatch_census.py,
+      # slice 5) derives every tool's needs-brain flag at registry build —
+      # cold that is ~2.5 minutes per shard. Restore the F3 disk cache
+      # ($NM_HOME/cache/needs_brain_v1.json, default ~/.nomorals/cache)
+      # keyed on the .py tree it fingerprints: an exact hit makes the
+      # census test warm (~10s); a miss is SAFE — the loader validates
+      # the stored fingerprint and re-derives cold, then the fresh file
+      # is saved at job end. Never set NM_NEEDS_BRAIN_CACHE=off in CI:
+      # the census check must run against the same warm path production
+      # boots on. The cache file carries no secrets (tool names +
+      # booleans only).
+      - name: Restore needs-brain derivation cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.nomorals/cache/needs_brain_v1.json
+          key: needs-brain-v1-${{ matrix.python-version }}-${{ hashFiles('nomorals/**/*.py') }}
+          restore-keys: |
+            needs-brain-v1-${{ matrix.python-version }}-
+
       - name: Validate this workflow parses
         run: python3 -c "import yaml; yaml.safe_load(open('.github/workflows/ci.yml'))"
 

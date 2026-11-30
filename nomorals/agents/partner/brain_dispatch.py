@@ -248,12 +248,12 @@ def resolve_handler(handler_name: str) -> Any | None:
     # Branch-local import: the name lives in _handle_control_inner's
     # own import statements, never at module level.
     try:
-        from ...tools.registry import _local_import_map
+        from ...tools.registry import _dedent_source, _local_import_map
         chain_fn = getattr(target, "_handle_control_inner", None) \
             if target is not None else None
         if chain_fn is None:
             return None
-        tree = ast.parse(textwrap.dedent(inspect.getsource(chain_fn)))
+        tree = ast.parse(_dedent_source(inspect.getsource(chain_fn)))
         return _local_import_map(chain_fn, tree).get(handler_name)
     except Exception:  # noqa: BLE001 - classification never breaks dispatch
         return None
@@ -303,6 +303,7 @@ def classify_handler(handler: Any | None, *,
             kind="", mode="standalone",
             reason="no handler resolved for this kind — nothing to consult")
     from ...tools.registry import (
+        _dedent_source,
         _fn_model_backed,
         _tool_call_names_in_tree,
     )
@@ -313,7 +314,7 @@ def classify_handler(handler: Any | None, *,
             reason=f"handler needs the brain: {evidence}")
     # Rule 3: the handler invokes a needs-brain tool by literal name.
     try:
-        tree = ast.parse(textwrap.dedent(inspect.getsource(handler)))
+        tree = ast.parse(_dedent_source(inspect.getsource(handler)))
     except (OSError, TypeError, SyntaxError):
         tree = None
     if tree is not None and registry is not None:

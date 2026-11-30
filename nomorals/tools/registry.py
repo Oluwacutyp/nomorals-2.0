@@ -22,7 +22,6 @@ import json
 import os
 import re
 import sys
-import textwrap
 import threading
 import time
 import types
@@ -570,6 +569,39 @@ def _ordered_nodes(tree: ast.AST) -> Iterator[ast.AST]:
         stack.extend(reversed(list(ast.iter_child_nodes(node))))
 
 
+def _dedent_source(src: str) -> str:
+    """Strip the enclosing indent from ``inspect.getsource`` output.
+
+    ``textwrap.dedent`` is the wrong tool here: it strips the longest
+    common leading-whitespace prefix across ALL lines, so a single
+    line inside a triple-quoted string that sits at column 0 (e.g.
+    ``/pulse status [slot]`` in ``_control_pulse``'s docstring)
+    makes the common prefix empty — the ``def`` keeps its indent,
+    ``ast.parse`` fails with "unexpected indent", and the walker
+    silently reports the function as STANDALONE (braindispatch F5:
+    the pulse kind read STANDALONE while the pulse tool derived
+    NEEDS-BRAIN, from exactly this). Strip exactly the first
+    non-blank line's indent from every line that carries it
+    instead: in the normal case the common prefix IS the def's
+    indent, so the output is byte-identical to ``dedent``'s, and a
+    column-0 string-content line is left alone (it is string
+    content, not code) so the parse succeeds.
+    """
+    lines = src.splitlines(keepends=True)
+    if not lines:
+        return src
+    indent = ""
+    for line in lines:
+        stripped = line.lstrip()
+        if stripped:
+            indent = line[:len(line) - len(stripped)]
+            break
+    if not indent:
+        return src
+    return "".join(line[len(indent):] if line.startswith(indent)
+                   else line for line in lines)
+
+
 #: __init__ attribute maps, cached per class: (module, qualname) ->
 #: (attr -> class for ``self.attr = Class(...)``,
 #:  attr -> parameter name for ``self.attr = param``).
@@ -599,7 +631,7 @@ def _init_attr_map(cls: type) -> tuple[dict[str, type], dict[str, str]]:
     if callable(init) and init is not object.__init__:
         try:
             src = inspect.getsource(init)
-            tree = ast.parse(textwrap.dedent(src))
+            tree = ast.parse(_dedent_source(src))
         except (OSError, TypeError, SyntaxError):
             tree = None
         if tree is not None:
@@ -732,7 +764,7 @@ def _factory_returns_model_backed(fn: Any, *, depth: int,
     result: tuple[bool, str] = (False, "factory returns no model-backed closure")
     try:
         src = inspect.getsource(fn)
-        tree = ast.parse(textwrap.dedent(src))
+        tree = ast.parse(_dedent_source(src))
     except (OSError, TypeError, SyntaxError):
         _FACTORY_CACHE[key] = result
         return result
@@ -1028,7 +1060,7 @@ def _function_returns(fn: Any, *, depth: int, cache: dict, active: set,
         return None, {}
     try:
         src = inspect.getsource(fn)
-        tree = ast.parse(textwrap.dedent(src))
+        tree = ast.parse(_dedent_source(src))
     except (OSError, TypeError, SyntaxError):
         return None, {}
     # The guard MUST be added before the context build: the build
@@ -1313,7 +1345,7 @@ def _cached_ast(fn: Any) -> ast.Module | None:
     if key not in _AST_CACHE:
         try:
             src = inspect.getsource(fn)
-            _AST_CACHE[key] = ast.parse(textwrap.dedent(src))
+            _AST_CACHE[key] = ast.parse(_dedent_source(src))
         except (OSError, TypeError, SyntaxError):
             _AST_CACHE[key] = None
     return _AST_CACHE[key]
@@ -1685,7 +1717,7 @@ def _fn_model_backed(fn: Any, *, depth: int = 7,
     try:
         # Tool functions are usually nested inside register() — their
         # source carries the enclosing indent, which ast.parse rejects.
-        tree = ast.parse(textwrap.dedent(src))
+        tree = ast.parse(_dedent_source(src))
     except SyntaxError:
         return False, "source-unparseable"
     hit = _direct_model_call_in_tree(tree)
@@ -1891,7 +1923,7 @@ def _verb_branches(fn: Any) -> tuple[dict[str, list[ast.stmt]],
     (None, {}, None).
     """
     try:
-        tree = ast.parse(textwrap.dedent(inspect.getsource(fn)))
+        tree = ast.parse(_dedent_source(inspect.getsource(fn)))
     except (OSError, TypeError, SyntaxError):
         return None, {}, None
     root = next(
@@ -1981,7 +2013,7 @@ def _fn_model_backed_branch(fn: Any, verb: str, *, depth: int = 7,
         return None
     try:
         src = inspect.getsource(fn)
-        tree = ast.parse(textwrap.dedent(src))
+        tree = ast.parse(_dedent_source(src))
     except (OSError, TypeError, SyntaxError):
         return None
     active: set = set()
@@ -2622,7 +2654,7 @@ def derive_tool_needs_brain(
     if backed:
         return True, ev, False
     try:
-        tree = ast.parse(textwrap.dedent(inspect.getsource(fn)))
+        tree = ast.parse(_dedent_source(inspect.getsource(fn)))
     except (OSError, TypeError):
         return False, "source-unavailable", False
     except SyntaxError:

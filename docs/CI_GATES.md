@@ -103,6 +103,33 @@ health-gate idiom: the production construction gets it by default;
 scripted constructions (injected health gates, stubbed git seams) get
 one only when they pass it explicitly.
 
+## 5. The braindispatch census — a stale needs-brain flag fails the build
+
+`tests/test_braindispatch_census.py` (slice 5) reproduces the §3
+census from the live derivation and pins it: 418 rows from
+`tests/fixtures/braindispatch/census_kinds_v4.csv` (380 kinds, the
+two GENERIC kinds expanded per sub-verb), 378 matched, and the
+mismatch set is exactly the 40 named misses. A new model-backed
+organ that lands unflagged — or a walker regression that silently
+flips a kind back to STANDALONE — fails the suite in whichever
+shard collects the file. The same file pins the F4 job census
+(6 needs-brain of the 19 named job tools) and the pulse
+correction (the kind derives NEEDS-BRAIN and agrees with the
+tool). The comparison is proven live by a tamper test that flips
+one pinned expectation and asserts exactly that mismatch is
+reported. When a deliberate census move is made, update the CSV
+and the pinned set in the same commit, with each moved entry
+named in the commit message.
+
+Speed: the census test builds the registry once per process. In
+CI the F3 disk cache (`$NM_HOME/cache/needs_brain_v1.json`) is
+restored by the "Restore needs-brain derivation cache" step in
+`.github/workflows/shared-ci.yml` (actions/cache v4.3.0, keyed on
+the Python version + `hashFiles('nomorals/**/*.py')`) — an exact
+hit makes the test warm (~10s). A cache miss is safe: the loader
+validates the stored fingerprint and re-derives cold. Never set
+`NM_NEEDS_BRAIN_CACHE=off` in CI.
+
 ## Personal-surface laws gate (2026-11-05)
 
 `tests/test_surface_laws.py` pins the owner's personal-surface laws
