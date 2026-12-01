@@ -1705,6 +1705,18 @@ class PartnerRuntime(
             ]
         else:
             self.context.extras.pop("attachments", None)
+        # Chat documents (gapfix191): a document attachment is opened
+        # here — the adapters already downloaded it at arrival — parsed
+        # through the real read_document engine and kept open in this
+        # chat for follow-ups. The brain's _media_notes turns the
+        # opened record into a digest note; the model answers "what's
+        # it about" from that, in her own words. Failure-isolated:
+        # an unopenable document stamps an honest error, never silence.
+        try:
+            self._open_chat_document_for(message)
+        except Exception as exc:  # noqa: BLE001 - a document never breaks intake
+            record_failure(
+                "runtime.PartnerRuntime._open_chat_document_for", exc)
         # Per-chat voice toggle, decision D3 (text-replies-only): with
         # voice off in this chat, inbound voice notes STILL transcribe
         # (transcription is understanding, not a voice reply) — only
@@ -6629,6 +6641,75 @@ class PartnerRuntime(
             return True
         except Exception:  # noqa: BLE001 - fail slow, never double
             return True
+
+    def _open_chat_document_for(self, message) -> None:  # type: ignore[no-untyped-def]
+        """Open a document attachment for this turn (gapfix191).
+
+        Document media in this message is parsed through the real
+        ``read_document`` engine and kept open in this chat (in-memory,
+        replaced by a newer document) so follow-up questions are
+        answered from the parsed content. With no new document media,
+        the chat's open document (if any) is re-set on the turn's
+        context so the brain still sees it. An unopenable document
+        stamps an honest error instead of silence. Never raises —
+        a document never breaks intake.
+        """
+        try:
+            from .chat_documents import (
+                ChatDocumentError,
+                is_document_media,
+                open_chat_document,
+            )
+        except Exception:  # noqa: BLE001 - documents stay optional
+            return
+        try:
+            store = getattr(self, "_open_chat_documents", None)
+            if store is None:
+                store = self._open_chat_documents = {}
+            docs = [m for m in (getattr(message, "media", None) or [])
+                    if is_document_media(m)]
+            if not docs:
+                opened = store.get(message.chat.key)
+                if opened is not None:
+                    self.context.extras["open_document"] = \
+                        opened.to_note_dict()
+                else:
+                    self.context.extras.pop("open_document", None)
+                self.context.extras.pop("document_error", None)
+                return
+            first = docs[0]
+            try:
+                opened = open_chat_document(
+                    path=str(getattr(first, "path", "") or ""),
+                    name=str(getattr(first, "name", "") or ""),
+                    mime=str(getattr(first, "mime", "") or ""))
+            except ChatDocumentError as exc:
+                store.pop(message.chat.key, None)
+                self.context.extras.pop("open_document", None)
+                self.context.extras["document_error"] = {
+                    "name": str(getattr(first, "name", "") or ""),
+                    "reason": str(exc),
+                }
+                _log.info("chat document in %s unopenable: %s",
+                          message.chat.key, exc)
+                return
+            except Exception as exc:  # noqa: BLE001 - honest, never silent
+                store.pop(message.chat.key, None)
+                self.context.extras.pop("open_document", None)
+                self.context.extras["document_error"] = {
+                    "name": str(getattr(first, "name", "") or ""),
+                    "reason": f"I couldn't open it ({exc}).",
+                }
+                return
+            store[message.chat.key] = opened
+            self.context.extras["open_document"] = opened.to_note_dict()
+            self.context.extras.pop("document_error", None)
+            if len(docs) > 1:
+                _log.info("chat document in %s: %d documents, "
+                          "opened the first (%s)",
+                          message.chat.key, len(docs), opened.name)
+        except Exception:  # noqa: BLE001 - a document never breaks intake
+            return
 
     def _command_stands_down(self, message, command) -> bool:  # type: ignore[no-untyped-def]
         """True when THIS surface must not handle ``command`` right

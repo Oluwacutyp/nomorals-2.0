@@ -394,6 +394,69 @@ class PartnerBrain:
         }
 
     # ── media ────────────────────────────────────────────────────────────────
+    def _is_document_media_item(self, media: Any) -> bool:
+        """True when this media item is a document to open (gapfix191)."""
+        try:
+            from .chat_documents import is_document_media
+
+            return bool(is_document_media(media))
+        except Exception:  # noqa: BLE001 - unproven: not a document
+            return False
+
+    def _open_document_note(self, data: dict[str, Any]) -> str:
+        """The brain note for an opened document (plain-dict shape)."""
+        from .chat_documents import document_note_from_dict
+
+        return document_note_from_dict(data)
+
+    def _document_media_note(self, media: Any) -> str | None:
+        """The note for a document attachment in this message.
+
+        The runtime's open record (matched by local path, falling back
+        to file name) carries the digest + text; an open failure for
+        this file carries the honest reason. None when the runtime seam
+        never ran for this media — the caller keeps the bare note.
+        """
+        extras = getattr(self.context, "extras", None) or {}
+        opened = extras.get("open_document")
+        if (isinstance(opened, dict) and opened.get("name")
+                and (str(opened.get("path") or "")
+                     == str(getattr(media, "path", "") or "")
+                     or str(opened.get("name") or "")
+                     == str(getattr(media, "name", "") or ""))):
+            return self._open_document_note(opened)
+        err = extras.get("document_error")
+        if (isinstance(err, dict) and err.get("reason")
+                and (str(err.get("name") or "")
+                     == str(getattr(media, "name", "") or "")
+                     or not err.get("name"))):
+            return (
+                f"document {getattr(media, 'name', '') or 'the document'}"
+                f" — I couldn't open it: {err.get('reason')} Say that "
+                f"plainly if asked, never pretend I read it.")
+        return None
+
+    def _no_model_document_parts(self, message: ChatMessage) -> list[str] | None:
+        """Deterministic document reply when no model rung answers.
+
+        The digest is the solid part (NO-MODEL COMMAND RULE: say
+        plainly + give what's solid). None when this turn has no
+        document — the generic fallback owns those turns.
+        """
+        extras = getattr(self.context, "extras", None) or {}
+        opened = extras.get("open_document")
+        if isinstance(opened, dict) and opened.get("name"):
+            name = str(opened.get("name") or "the document")
+            digest = str(opened.get("digest") or "").strip()
+            head = (f"No model up right now, so here's the straight "
+                    f"summary of {name}:")
+            return [head, digest] if digest else [head]
+        err = extras.get("document_error")
+        if isinstance(err, dict) and err.get("reason"):
+            name = str(err.get("name") or "the document")
+            return [f"I couldn't open {name}: {err.get('reason')}"]
+        return None
+
     def _media_notes(self, message: ChatMessage) -> list[str]:
         notes: list[str] = []
         tools = getattr(self.context, "tools", None)
@@ -517,7 +580,37 @@ class PartnerBrain:
                 else:
                     notes.append(f"audio: {media.name or media.path}")
             else:
+                # Documents (gapfix191): the runtime opened this one
+                # already — the note carries the digest + parsed text,
+                # never the bare file reference the old code served
+                # (a bare "file: name" is what let the model say only
+                # "you sent a file"). No open record (a direct brain
+                # caller that skipped the runtime seam) keeps the old
+                # bare note instead of inventing a summary.
+                _doc_note = self._document_media_note(media)
+                if _doc_note is not None:
+                    notes.append(_doc_note)
+                    continue
                 notes.append(f"file: {media.name or media.path}")
+        # An open document in this chat (follow-up turn, no new media):
+        # the runtime keeps it in context.extras — the model answers
+        # from the parsed content, not from memory of the file name.
+        _doc_media_seen = any(
+            self._is_document_media_item(m)
+            for m in (message.media or [])[:3])
+        _extras = getattr(self.context, "extras", None) or {}
+        _open_doc = _extras.get("open_document")
+        if (not _doc_media_seen and isinstance(_open_doc, dict)
+                and _open_doc.get("name")):
+            notes.append(self._open_document_note(_open_doc))
+        _doc_err = _extras.get("document_error")
+        if (not _doc_media_seen and isinstance(_doc_err, dict)
+                and _doc_err.get("reason")):
+            _err_name = str(_doc_err.get("name") or "the document")
+            notes.append(
+                f"document {_err_name} — I couldn't open it: "
+                f"{_doc_err.get('reason')} Say that plainly if "
+                f"asked, never pretend I read it.")
         # Media the adapter KNOWS arrived but could not fetch
         # (download failed on Telegram; the bridge reported the
         # item without a local path on WhatsApp) is stamped on
@@ -540,6 +633,11 @@ class PartnerBrain:
                     "file couldn't be fetched just now, so if I "
                     "mention it at all, I say I can't view images "
                     "right now)")
+            elif _mkind in ("document", "file"):
+                notes.append(
+                    "a document was sent but its download failed, so "
+                    "I can't open it — say that plainly if asked, "
+                    "never pretend I read it")
         try:
             meta = getattr(message, "meta", None)
             if isinstance(meta, dict):
@@ -1322,6 +1420,21 @@ class PartnerBrain:
                 sender_name=str(getattr(message, "sender", "") or ""),
                 style_overrides=_style_overrides_for(chat.key),
             )
+
+        # Chat documents, no-model rule (gapfix191): the model is down
+        # or timed out (bundle.fallback) but the turn opened a document
+        # — serve the deterministic digest + the honest note instead of
+        # the generic one-liner. The digest is the solid part; the
+        # SimpleNamespace bundle shape mirrors the STT-failure guard
+        # above, and the persist tail below reads it the same way.
+        if getattr(bundle, "fallback", False):
+            _doc_parts = self._no_model_document_parts(message)
+            if _doc_parts:
+                from types import SimpleNamespace
+
+                bundle = SimpleNamespace(
+                    parts=_doc_parts, model="document-digest",
+                    degraded=False, degraded_note="")
 
         # Persist + downstream hooks.
         parts = bundle.parts
