@@ -327,9 +327,18 @@ def test_peer_bot_dm_claim_without_answer_fails_over(
 
 def test_group_bot_admin_standing_without_answer_fails_over(
         split_homes, monkeypatch):
-    """S3: the group surface says the bot is admin, but the bot
-    never answers the owner's /ping in that group. Standing is not
-    an answer: the echo must defer and the sweep must answer."""
+    """S3 (gapfix192, supersedes the old shape): the group
+    surface says the bot is admin, and the owner's /ping
+    arrives in that group. The old shape deferred the echo
+    and failed over when the bot stayed silent ("standing is
+    not an answer"). The owner's group rule supersedes that:
+    in a group where the public bot is VERIFIED present, the
+    public bot is the ONLY surface that replies — a non-bot
+    surface stands down ("down": no deferral armed, no
+    failover), even when the bot stays silent. Silence from a
+    present-but-silent bot is the ordered trade-off, not a
+    failover trigger; the bot-less-group failover (proven
+    absence / unproven standing) is untouched."""
     home_a, _home_b = split_homes
     ad = {"telegram": BareUserbotAdapter("telegram")}
     rt, _ctx = _make_runtime(home_a, ad)
@@ -341,15 +350,13 @@ def test_group_bot_admin_standing_without_answer_fails_over(
         base = time.time()
         rt._process_inner(_group_echo("/ping", "s3-1"))
         assert _texts(ad["telegram"]) == []
-        assert _pending(rt) == 1, "the echo must defer, not stand down"
-        # Group window is 8s from the record's creation, and
-        # _process_inner takes ~1s before it creates the record —
-        # +9.0 is only a hair past the deadline and slips under
-        # load. +12.0 is safely past it.
+        assert _pending(rt) == 0, (
+            "the echo must stand down, not defer — the bot "
+            "owns this group's commands")
+        # No deferral was armed, so the sweep has nothing to
+        # re-arm or fail over — the room stays silent.
         rt._sweep_peer_deferrals(now=base + 12.0)
-        texts = _texts(ad["telegram"])
-        assert len(texts) == 1, f"the sweep must answer once: {texts}"
-        assert "pong" in texts[0]
+        assert _texts(ad["telegram"]) == []
         assert _pending(rt) == 0
     finally:
         _stop(rt)

@@ -6748,6 +6748,62 @@ class PartnerRuntime(
         except Exception:  # noqa: BLE001 - unproven: not present
             return False
 
+    def _operates_public_bot(self, platform: str) -> bool | None:  # type: ignore[no-untyped-def]
+        """True when THIS copy provably operates the public bot
+        account on ``platform``; False when it provably does NOT
+        (it operates the owner's own account); None when it
+        cannot be told. Ground (c) of :meth:`_is_owner_surface`
+        as a tri-state, without the sender ground — the
+        command's sender says nothing about which account this
+        copy operates.
+
+        Telegram: the receiving adapter's ``_bot_id`` proves the
+        bot; ``_me_id`` without ``_bot_id`` proves the userbot
+        (a Bot API surface with no id learned yet is still the
+        bot — the platform name is the surface type). WhatsApp:
+        the adapter's JID is the bot's
+        (:meth:`_whatsapp_bot_account_id`) or the owner's
+        (the owner registry proves it). None fails toward
+        defer, never toward a stand-down: an unproven copy must
+        not silence a command no other surface may answer.
+        Never raises."""
+        try:
+            gateway = getattr(self, "gateway", None)
+            adapters = getattr(gateway, "adapters", {}) or {}
+            adapter = adapters.get(str(platform or ""))
+            if adapter is None:
+                return None
+            if getattr(adapter, "_bot_id", None):
+                return True
+            if str(platform or "") in ("telegram-bot",
+                                       "telegram-personal"):
+                return True
+            if getattr(adapter, "_me_id", None):
+                return False
+            if str(platform or "") in ("whatsapp", "wa"):
+                wa_adapter = (adapter if platform == "whatsapp"
+                              else adapters.get("whatsapp"))
+                try:
+                    if self._whatsapp_bot_account_id(
+                            wa_adapter) is not None:
+                        return True
+                except Exception:  # noqa: BLE001 - unproven
+                    pass
+                try:
+                    registry = self._owner_registry()
+                    own = str(getattr(
+                        wa_adapter, "user_jid", "")
+                        or "").strip()
+                    if own and registry is not None \
+                            and registry.is_owner("whatsapp", own):
+                        return False
+                except Exception:  # noqa: BLE001 - unproven
+                    pass
+                return None
+            return None
+        except Exception:  # noqa: BLE001 - unproven: not the bot
+            return None
+
     def _peer_bot_dm(self, message) -> str | None:  # type: ignore[no-untyped-def]
         """The bot account id when ``message`` sits in a DM with
         one of Devon's own bots on a NON-bot surface, else None.
@@ -7100,7 +7156,6 @@ class PartnerRuntime(
         holder instead of claiming."""
         chat = message.chat
         platform = str(chat.platform or "")
-        bot_surface = platform in ("telegram-bot", "telegram-personal")
         # (1) Addressed commands belong to the addressed account's
         # surface, everywhere: /cmd@Nomorals_bot is the bot's, on
         # the userbot's copy too — and a command addressed to an
@@ -7122,6 +7177,15 @@ class PartnerRuntime(
                 if owner_surface != platform:
                     if chat.kind == ChatKind.DM:
                         return "handle"
+                    # gapfix192: addressed to the bot in a group
+                    # where the bot is verified present — stand
+                    # down, no failover; the bot's own copy
+                    # answers. Unproven keeps the defer.
+                    if (self._operates_public_bot(platform)
+                            is False
+                            and self._group_bot_verified_present(
+                                message)):
+                        return "down"
                     return "defer"
         # (1.5) A group game command belongs to the runtime that
         # OWNS the live room in that chat — it answers at once,
@@ -7152,6 +7216,18 @@ class PartnerRuntime(
                         live = None
                     if live is not None:
                         return "handle"
+                    # gapfix192: no live room here — a non-bot
+                    # surface in a bot-present group stands down
+                    # rather than deferring a game command it
+                    # cannot end; the bot's own copy defers (and
+                    # fails over) as before, and a bot-less group
+                    # keeps the defer + failover. Unproven
+                    # bot-ness defers too.
+                    if (self._operates_public_bot(platform)
+                            is False
+                            and self._group_bot_verified_present(
+                                message)):
+                        return "down"
                     return "defer"
         # (2) A bot's DM belongs to that bot: a non-bot surface
         # never handles commands in a DM whose peer is one of
@@ -7198,7 +7274,40 @@ class PartnerRuntime(
         # already decided them, and the peer-observation channel
         # is what keeps a game command to one answer across
         # surfaces.
-        if chat.kind == ChatKind.GROUP and not bot_surface:
+        # gapfix192: the gate is per-COPY, by account — never the
+        # bare platform name. On WhatsApp both runtimes are
+        # platform "whatsapp", so the name test would stand the
+        # WhatsApp BOT runtime down too and silence the group.
+        # _operates_public_bot answers by account id instead
+        # (Telegram _bot_id vs _me_id; WhatsApp bot JID vs owner
+        # JID); an unproven copy still enters the rule, and the
+        # verified-present branch below only stands down a copy
+        # that is PROVABLY not the bot. Which copies skip this
+        # rule: a Telegram bot surface ALWAYS skips it, as
+        # before (rule (4) claims and handles at once — the
+        # helpdouble_repair mixed-gateway shape). A WhatsApp
+        # bot copy skips it only when the bot is verified
+        # present (it is the answerer); when presence is
+        # unproven — or the shared store is broken — it enters
+        # the rule exactly as before: the both-unknown
+        # coordination needs both copies to defer, never a
+        # blind per-home claim (groupdup2 broken-store law).
+        # The verified read here is the claim state directly —
+        # _group_bot_verified_present returns False on bot
+        # platforms by design, so it cannot serve as this gate.
+        bot_surface = platform in ("telegram-bot",
+                                   "telegram-personal")
+        try:
+            _cs = self._group_surface().claim_state(chat.key)
+            _verified = (_cs.get("bot_present") is True
+                         or _cs.get("bot_admin") is True)
+        except Exception:  # noqa: BLE001 - unproven: not present
+            _verified = False
+        _bot_skip = bot_surface or (
+            str(platform) == "whatsapp"
+            and self._operates_public_bot(platform) is True
+            and _verified)
+        if chat.kind == ChatKind.GROUP and not _bot_skip:
             try:
                 surface = self._group_surface()
                 state = surface.claim_state(chat.key)
@@ -7207,12 +7316,28 @@ class PartnerRuntime(
             present = (state or {}).get("bot_present")
             admin = (state or {}).get("bot_admin")
             if present is True or admin is True:
-                # Verified standing is not a proven answer: the
-                # bot may be down even though it was in the room
-                # when probed. Defer and watch for its answer;
-                # the sweep fails over if none comes. Only a
-                # proven answer stands this surface down at once
-                # — under any key shape (dupfix6, mode 4).
+                # gapfix192: the public bot owns group commands
+                # in a room it is verified in — a non-bot surface
+                # stands down silently, NO deferral is armed, NO
+                # failover exists. The proven-answer check below
+                # survives only for the two shapes that must NOT
+                # take the stand-down: a copy whose bot-ness is
+                # unproven (it defers, as before — an unproven
+                # copy never silences a command), and a command
+                # addressed to THIS surface (a member naming the
+                # owner's own account wants the userbot, not the
+                # bot; it falls through to the defer, as before).
+                addressed_here = False
+                _addr = str(getattr(command, "addressee", "")
+                            or "").strip().lower()
+                if _addr:
+                    _owners = self._surface_usernames()
+                    if _owners and _owners.get(_addr) == platform:
+                        addressed_here = True
+                if (not addressed_here
+                        and self._operates_public_bot(platform)
+                        is False):
+                    return "down"
                 proven, _stamp = self._answer_proof(message)
                 if proven:
                     return "down"

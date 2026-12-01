@@ -528,7 +528,33 @@ class RuntimeGroupMixin:
         once. ``surface``/``group_key`` let the gate read the
         room's bot standing; without them the owner yields on
         the claim observation alone.
+
+        gapfix192 (posts, 2026-12-01 — the owner's live report:
+        game/system posts double too, not only commands): when
+        the bot is VERIFIED present in the room, a surface that
+        provably does NOT operate the bot stands down AT ONCE
+        — no claim, no bot-first wait. Same rule as commands:
+        verified present + provably not the bot → False. The
+        wait below survives for the shapes that must NOT take
+        the stand-down: an unproven copy (it waits, as before)
+        and a bot-less/unproven room (the failover still serves
+        the group). Never raises: any doubt falls through to
+        the old wait.
         """
+        try:
+            if surface is not None and group_key:
+                _plat = str(getattr(chat, "platform", "") or "")
+                try:
+                    _state = surface.claim_state(group_key)
+                except Exception:  # noqa: BLE001 - unproven
+                    _state = {}
+                _verified = (_state.get("bot_present") is True
+                             or _state.get("bot_admin") is True)
+                if _verified and self._operates_public_bot(
+                        _plat) is False:
+                    return False
+        except Exception:  # noqa: BLE001 - never eats a send
+            pass
         try:
             ledger = self._shared_conversation_claims()
             if ledger is None:
@@ -1987,6 +2013,21 @@ class RuntimeGroupMixin:
                     kind=str(message.chat.kind or "")))
             except Exception:  # noqa: BLE001 - no verdict, no exemption
                 game_input = False
+        # gapfix192 (posts): a non-bot copy in a room the
+        # bot is verified in opens no drop/score — the bot
+        # copy is the only opener, so the room never holds
+        # an orphaned drop/score the bot's store never
+        # heard of. Unproven bot-ness, an unproven room, or
+        # any probe failure keeps the old behaviour (open).
+        may_open_events = True
+        try:
+            _plat = str(message.chat.platform or "")
+            if (self._operates_public_bot(_plat) is False
+                    and self._group_bot_verified_present(
+                        message)):
+                may_open_events = False
+        except Exception:  # noqa: BLE001 - open, never eaten
+            may_open_events = True
         result = surface.handle_message(
             key, user_id,
             username=str(message.sender_username or ""),
@@ -1998,7 +2039,8 @@ class RuntimeGroupMixin:
             envelope=meta.get("envelope"),
             sender_is_admin=self._group_admin_ok(message),
             sender_is_operator=self._operator_or_false(message),
-            game_input=game_input)
+            game_input=game_input,
+            may_open_events=may_open_events)
         notices = result.get("notices") or []
         if notices and self._system_send_ok(
                 surface, key, message, "notice"):

@@ -317,13 +317,18 @@ def test_group_member_command_unproven_standing_defers_not_races(
 
 def test_group_slow_bot_presence_holds_deferral_past_claim_expiry(
         split_homes, shared_claims_file):
-    """(S2) The slow case: the owner's group echo of /ping, the
-    bot stamped PRESENT in the room (a completed probe), the bot
-    claimed the command 595 s ago (a slow scan) and never
-    answered. At the short window the sweep re-arms on the live
-    claim; past claim expiry it must STILL send nothing — the
-    bot is in the room and may still be working. On the base the
-    sweep fails over at expiry and answers."""
+    """(S2) (gapfix192, supersedes the mechanism, keeps the
+    intent): the owner's group echo of /ping, the bot stamped
+    PRESENT in the room (a completed probe), the bot claimed
+    the command 595 s ago (a slow scan) and never answered.
+    The old shape DEFERRED the echo and held the deferral
+    past claim expiry — never failing over onto a present bot.
+    The owner's group rule achieves the same intent at
+    intake: in a bot-present group the non-bot surface stands
+    down ("down": no deferral armed, no failover), so there is
+    no deferral to hold and no sweep can ever answer. Past
+    claim expiry it must STILL send nothing — the bot is in
+    the room and may still be working."""
     home_a, home_b = split_homes
     ad_a = {"telegram-personal": BotAdapter(
         "telegram-personal", PERSONAL_BOT_ID, "De_von_bot")}
@@ -340,19 +345,21 @@ def test_group_slow_bot_presence_holds_deferral_past_claim_expiry(
         base = time.time()
         rt_b._process_inner(echo)
         assert _texts(ad_b["telegram"]) == []
-        assert _pending(rt_b) == 1, "the echo must defer"
+        assert _pending(rt_b) == 0, (
+            "the echo must stand down at once, not defer — "
+            "the bot owns this group's commands")
         rt_b._sweep_peer_deferrals(now=base + 12.0)
         assert _texts(ad_b["telegram"]) == []
-        assert _pending(rt_b) == 1, (
-            "the live claim must re-arm, never answer")
+        assert _pending(rt_b) == 0, (
+            "no deferral was armed, so no sweep can answer")
         # The claim expires ~5 s after the test started; wait it out.
         time.sleep(6.5)
         rt_b._sweep_peer_deferrals(now=base + 12.0)
         assert _texts(ad_b["telegram"]) == [], (
             "a present bot must never be failed over onto — "
             "claim expiry is not proof the bot is down")
-        assert _pending(rt_b) == 1, (
-            "the deferral must hold while the bot is in the room")
+        assert _pending(rt_b) == 0, (
+            "the stand-down holds while the bot is in the room")
     finally:
         _stop(rt_a)
         _stop(rt_b)

@@ -2617,7 +2617,8 @@ class GroupSurface:
                        envelope: Any = None,
                        sender_is_admin: bool = False,
                        sender_is_operator: bool = False,
-                       game_input: bool = False
+                       game_input: bool = False,
+                       may_open_events: bool | None = None,
                        ) -> dict[str, Any]:
         """One ordinary group message: ledger observation, then
         the DEFENSE pipeline in its fixed order (brief §1.4) —
@@ -2887,8 +2888,17 @@ class GroupSurface:
                 # drops, war rounds, territory income and the
                 # police ride the same cycle — the organ
                 # self-gates on mode, claim and freeze.
-                notices.extend(self.conflict_cycle(group_key,
-                                                   now=now))
+                # gapfix192 (posts): may_open_events threads
+                # the caller's verdict on whether THIS copy
+                # may open drops/scores — a non-bot copy in a
+                # room the bot is verified in opens nothing,
+                # so no orphaned drop/score is left unfunded
+                # in its store. None (the default) keeps the
+                # old behaviour: every other caller is
+                # unaffected.
+                notices.extend(self.conflict_cycle(
+                    group_key, now=now,
+                    may_open_events=may_open_events))
                 # The rhythm beat (P3): the day counter, the
                 # §26 contribution read on this surviving
                 # message, and the rhythm cycle itself — polls
@@ -7877,7 +7887,9 @@ class GroupSurface:
         return {t: len(r) for t, r in seen.items() if len(r) >= 3}
 
     def conflict_cycle(self, group_key: str, *, rng: Any = None,
-                       now: float | None = None) -> list[str]:
+                       now: float | None = None,
+                       may_open_events: bool | None = None
+                       ) -> list[str]:
         """The conflict beat on the message cycle (§23/§24/
         §35): drop openings roll against the admin's daily
         budget, war rounds fall due, territory pays, expired
@@ -7994,9 +8006,16 @@ class GroupSurface:
         budget = int(cfg.get("drops_per_day") or 0)
         open_now = sum(1 for d in (state.get("drops") or {})
                        .values() if d.get("status") == "open")
-        if not shield and budget > 0 and open_now == 0 and float(
-                rng.random()) < float(cfg.get("drop_chance")
-                                      or 0.25):
+        # gapfix192 (posts): may_open_events is False
+        # only on a non-bot copy in a room the bot is
+        # verified in — that copy opens no drop, so it
+        # cannot fund an orphaned drop its own store owns
+        # and the bot's room never sees. None/True keeps
+        # the old roll.
+        if (may_open_events is not False and not shield
+                and budget > 0 and open_now == 0 and float(
+                    rng.random()) < float(cfg.get("drop_chance")
+                                          or 0.25)):
             drop = organ.open_drop(group_key, rng=rng, now=now,
                                    cfg=cfg)
             if drop is not None:
@@ -8010,7 +8029,9 @@ class GroupSurface:
         for score in organ.expire_scores(group_key, now=now):
             self._audit(group_key, "score_expired",
                         score=str(score.get("id") or ""))
-        if not shield:
+        # gapfix192 (posts): the same gate as the drop
+        # roll — a stood-down copy spawns no score either.
+        if may_open_events is not False and not shield:
             spawned = organ.cycle_scores(group_key, rng=rng,
                                          now=now, cfg=cfg)
             if spawned is not None:

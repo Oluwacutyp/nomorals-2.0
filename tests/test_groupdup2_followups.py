@@ -400,9 +400,14 @@ def test_shared_store_group_standing_merges_across_homes(
         split_whatsapp):
     """The bot runtime's probe stamp lands in the shared file;
     the userbot runtime reads it as the room's standing and
-    defers its non-game group commands (rule 3: standing is not
-    proof of an answer — it watches for the bot's answer and
-    fails over only if none comes; cmdsilence, lane 62)."""
+    STANDS DOWN its non-game group commands (gapfix192: in a
+    group where the public bot is VERIFIED present, the public
+    bot is the ONLY surface that replies — "down", no deferral
+    armed, no failover). The old shape deferred here (rule 3:
+    standing is not proof of an answer — it watched for the
+    bot's answer and failed over only if none came; cmdsilence,
+    lane 62); that deferral is superseded for verified-present
+    groups."""
     (rt_a, ad_a, _ctx_a), (rt_b, ad_b, _ctx_b) = split_whatsapp
     assert rt_b._group_surface().claim_state(
         GROUP_KEY)["bot_admin"] is None
@@ -410,7 +415,7 @@ def test_shared_store_group_standing_merges_across_homes(
         GROUP_KEY, True, bot_jid=BOT_JID)
     assert rt_b._group_surface().claim_state(
         GROUP_KEY)["bot_admin"] is True
-    assert _arbitrate(rt_b, "/ping", "p1") == "defer"
+    assert _arbitrate(rt_b, "/ping", "p1") == "down"
 
 
 def test_shared_store_unavailable_defers_on_unproven(

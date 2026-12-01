@@ -484,9 +484,17 @@ def test_sibling_stands_down_after_theatre_answer(
 
 def test_userbot_only_group_still_answers(
         split_homes, shared_claims_file):
-    """The single-surface case must keep working: no bot anywhere,
-    the userbot's echo defers, the sweep fails over and answers
-    exactly once — with the theatre, never the bug text."""
+    """The single-surface case, bot PRESENT (gapfix192,
+    supersedes the old shape): the group is designated WITH
+    bot presence (``_designate`` stamps bot_present True, so
+    the theatre gate passes), so the userbot's echo stands
+    down ("down": no deferral armed, no failover) — the public
+    bot owns this group's commands, and the theatre rides on
+    ITS answer, not on a userbot failover. The old shape
+    deferred the echo and failed over with theatre; the
+    failover-with-theatre path lives on only for bot-absent
+    groups now (the arbitration_stress fallback test covers
+    the failover itself)."""
     home_a, _home_b = split_homes
     ad = {"telegram": BareUserbotAdapter("telegram")}
     rt = _make_runtime(home_a, ad)
@@ -504,10 +512,13 @@ def test_userbot_only_group_still_answers(
         base = time.time()
         rt._process_inner(_group_echo("/mute @loud 2h", "g-mute-2"))
         assert _texts(ad["telegram"]) == []
-        assert _pending(rt) == 1
+        assert len(ad["telegram"].media) == 0
+        assert _pending(rt) == 0, (
+            "the echo must stand down, not defer — the bot "
+            "owns this group's commands")
         rt._sweep_peer_deferrals(now=base + 25.0)
-        assert len(ad["telegram"].media) == 1, (
-            "the failover must answer once, with theatre")
+        assert len(ad["telegram"].media) == 0, (
+            "no deferral was armed, so no sweep can answer")
         assert _texts(ad["telegram"]) == []
         assert _pending(rt) == 0
     finally:

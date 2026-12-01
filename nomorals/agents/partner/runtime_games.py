@@ -1859,8 +1859,16 @@ class RuntimeGamesMixin:
                 # retrying an empty post on every cycle pass.
                 posted.append(record)
                 continue
-            if not self._claim_system_send(message.chat, "math_close",
-                                           text):
+            # gapfix192 (posts): the close rides the same
+            # exactly-once gate as every other system post —
+            # the surface/key thread the room's bot standing
+            # in, so a non-bot copy stands down when the bot
+            # is verified present instead of doubling the
+            # close. The ack-away below already handles the
+            # stand-down: the record is consumed, not retried.
+            if not self._claim_system_send(
+                    message.chat, "math_close", text,
+                    surface=surface, group_key=key):
                 # The sibling sent this identical close — ack it
                 # away here (it was already taken from the queue)
                 # instead of sending a second copy.
