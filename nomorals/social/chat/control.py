@@ -5089,21 +5089,21 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                          "stops become nodes, legs become edges, each "
                          "revealed in turn. Deterministic seek(t) frames, "
                          "no video model (videogen code backend).",
-                  "usage": "/map-route <A> to <B> [via <C>…] | /map-route <A>, <B>, <C> [--seconds N]",
+                  "usage": "/map-route <A> to <B> [via <C>…] | /map-route <A>, <B>, <C> [--seconds N] [--html]",
                   "example": "/map-route Lagos to Abuja",
                   "related": "/headline · /teardown · /video gen"},
     "headline": {"what": "Code-video headline scene: a newspaper push-in — "
                         "the headline line is boxed and highlighted, "
                         "sub-lines follow. Deterministic seek(t) frames, "
                         "no video model (videogen code backend).",
-                 "usage": "/headline <text> [--lines \"a|b\"] [--seconds N]",
+                 "usage": "/headline <text> [--lines \"a|b\"] [--seconds N] [--html]",
                  "example": "/headline Devon renders video from code",
                  "related": "/map-route · /teardown · /video gen"},
     "teardown": {"what": "Code-video teardown scene: an exploded parts "
                         "diagram — numbered parts appear in assembly order. "
                         "Deterministic seek(t) frames, no video model "
                         "(videogen code backend).",
-                 "usage": "/teardown <thing> : <part>, <part>… [--seconds N]",
+                 "usage": "/teardown <thing> : <part>, <part>… [--seconds N] [--html]",
                  "example": "/teardown keyboard : keycap, switch, plate, case",
                  "related": "/map-route · /headline · /video gen"},
     "videocall": {"what": "LiveKit video call: Devon joins a room as a "

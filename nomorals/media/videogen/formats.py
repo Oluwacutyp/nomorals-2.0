@@ -26,7 +26,8 @@ from typing import Any
 
 from .capabilities import VideogenError
 
-__all__ = ["FORMATS", "list_formats", "build_format", "render_format"]
+__all__ = ["FORMATS", "list_formats", "build_format", "build_html_format",
+           "render_format"]
 
 
 # ---------------------------------------------------------------------------
@@ -202,11 +203,68 @@ def build_format(name: str, **params: Any) -> dict[str, Any]:
             f"format {name!r}: bad parameters: {exc}") from exc
 
 
+def build_html_format(name: str, **params: Any) -> dict[str, Any]:
+    """Build a format's scene as a real HTML page (not a design dict).
+
+    The same composition the design builders produce, painted as HTML
+    (:mod:`nomorals.media.videogen.html_scenes`) — a real page whose
+    every pixel is a pure function of ``t`` via ``window.__devon_seek``.
+    Raises the same :class:`VideogenError` for an unknown format or
+    missing parameters as :func:`build_format`.
+    """
+    from .html_scenes import headline_html, map_route_html, teardown_html
+
+    fmt = (name or "").strip().lower()
+    if fmt not in FORMATS:
+        known = ", ".join(FORMATS)
+        raise VideogenError(
+            f"unknown video format {name!r} — known formats: {known}")
+    try:
+        if fmt == "map-route":
+            names = _parse_stops(params.get("route", ""),
+                                 params.get("stops"))
+            return map_route_html(names)
+        if fmt == "headline":
+            head = (params.get("headline") or "").strip()
+            if not head:
+                raise VideogenError(
+                    "headline needs a non-empty 'headline' text")
+            try:
+                hl = int(params.get("highlight", 0))
+            except (TypeError, ValueError):
+                hl = 0
+            return headline_html(head, lines=params.get("lines"),
+                                highlight=hl)
+        thing = (params.get("thing") or "").strip()
+        if not thing:
+            raise VideogenError(
+                "teardown needs a non-empty 'thing' to take apart, "
+                "e.g. 'keyboard'")
+        parts = params.get("parts")
+        if isinstance(parts, str):
+            items = [s.strip() for s in parts.split(",") if s.strip()]
+        elif isinstance(parts, (list, tuple)):
+            items = [str(p).strip() for p in parts if str(p).strip()]
+        else:
+            items = []
+        if not items:
+            raise VideogenError(
+                f"teardown needs 'parts' — a non-empty list of part "
+                f"names for {thing!r}, e.g. ['keycap', 'switch', "
+                f"'plate', 'case']")
+        return teardown_html(thing, items)
+    except VideogenError:
+        raise
+    except TypeError as exc:
+        raise VideogenError(
+            f"format {name!r}: bad parameters: {exc}") from exc
+
+
 def render_format(name: str, *, duration_s: float = 5.0,
                   fps: float | None = None,
                   size: tuple[int, int] | None = None,
                   out: str | None = None, narrate: bool = True,
-                  captions: bool = True,
+                  captions: bool = True, html: bool = False,
                   **params: Any):
     """Build a format's scene and render it on the code backend.
 
@@ -215,10 +273,18 @@ def render_format(name: str, *, duration_s: float = 5.0,
     ladder) with word captions burned in by default;
     ``narrate=False`` renders it silent on purpose and
     ``captions=False`` renders it without captions.
+
+    ``html=True`` renders the format as a real HTML page through a
+    live headless-Chromium tab instead of the explainer design scene
+    — the same composition, painted as a page. The design scene stays
+    the default: it is CPU-only and always available, while the HTML
+    path needs the browser organ (Playwright + Chromium, which the
+    organ self-provisions on first use).
     """
     from .pipeline import generate
 
-    design = build_format(name, **params)
+    design = (build_html_format(name, **params) if html
+              else build_format(name, **params))
     return generate("", backend="code", scene=design,
                     duration_s=duration_s, fps=fps, size=size, out=out,
                     narrate=narrate, captions=captions)

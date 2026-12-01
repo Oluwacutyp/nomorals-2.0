@@ -4932,9 +4932,9 @@ def _parser() -> argparse.ArgumentParser:
     video = sub.add_parser("video", aliases=CLI_ALIASES["video"],
         help="Devon Studio: neural + motion-graphics video generation",
         description=("nm video generate \"<prompt>\" [--backend auto|ltx|wan|motion|code]\n"
-                     "nm video code map-route \"Lagos to Abuja\" [--seconds N]\n"
-                     "nm video code headline \"Big news\" [--lines \"sub|sub2\"]\n"
-                     "nm video code teardown \"keyboard: keycap, switch, plate, case\"\n"
+                     "nm video code map-route \"Lagos to Abuja\" [--seconds N] [--html]\n"
+                     "nm video code headline \"Big news\" [--lines \"sub|sub2\"] [--html]\n"
+                     "nm video code teardown \"keyboard: keycap, switch, plate, case\" [--html]\n"
                      "nm video motion lyric --audio song.mp3 --lyrics \"...\" [--preset neon_pop]\n"
                      "nm video motion visual --audio song.mp3 [--preset phonk]\n"
                      "nm video motion slideshow --images a.png,b.png [--audio song.mp3]\n"
@@ -4984,6 +4984,10 @@ def _parser() -> argparse.ArgumentParser:
                              "parsing spec)")
     v_code.add_argument("--seconds", type=float, default=5.0)
     v_code.add_argument("--out", default="")
+    v_code.add_argument("--html", action="store_true",
+                        help="render the format as a real HTML page "
+                             "through a headless browser instead of the "
+                             "design scene")
     v_mo = v_sub.add_parser("motion", help="motion-studio products (CPU-only)")
     mo_sub = v_mo.add_subparsers(dest="motion_action", required=True)
     mo_ly = mo_sub.add_parser("lyric", help="kinetic lyric video")

@@ -8245,12 +8245,16 @@ class RuntimeMediaMixin:
         seconds = 5.0
         narrate = True
         captions = True
+        html = False
         if "--silent" in tail:
             narrate = False
             tail = tail.replace("--silent", " ").strip()
         if "--no-captions" in tail:
             captions = False
             tail = tail.replace("--no-captions", " ").strip()
+        if "--html" in tail:
+            html = True
+            tail = tail.replace("--html", " ").strip()
         sm = re.search(r"--seconds\s+([\d.]+)", tail)
         if sm:
             try:
@@ -8263,10 +8267,10 @@ class RuntimeMediaMixin:
                 if not tail:
                     return ("usage: /map-route <A> to <B> [via <C>…] | "
                             "/map-route <A>, <B>, <C> [--seconds N] "
-                            "[--silent] [--no-captions]")
+                            "[--silent] [--no-captions] [--html]")
                 res = render_format("map-route", route=tail,
                                     duration_s=seconds, narrate=narrate,
-                                    captions=captions)
+                                    captions=captions, html=html)
             elif kind == "headline":
                 lines = None
                 lm = re.search(r'--lines\s+"([^"]*)"', tail)
@@ -8275,23 +8279,28 @@ class RuntimeMediaMixin:
                     tail = (tail[:lm.start()] + tail[lm.end():]).strip()
                 if not tail:
                     return ('usage: /headline <text> [--lines "a|b"] '
-                            "[--seconds N] [--silent] [--no-captions]")
+                            "[--seconds N] [--silent] [--no-captions] "
+                            "[--html]")
                 res = render_format("headline", headline=tail,
                                     lines=lines, duration_s=seconds,
-                                    narrate=narrate, captions=captions)
+                                    narrate=narrate, captions=captions,
+                                    html=html)
             else:  # teardown
                 if not tail:
                     return ("usage: /teardown <thing> : <part>, <part>… "
-                            "[--seconds N] [--silent] [--no-captions]")
+                            "[--seconds N] [--silent] [--no-captions] "
+                            "[--html]")
                 thing, sep, parts = tail.partition(":")
                 if not sep:
                     thing, sep, parts = tail.partition("—")
                 if not sep or not parts.strip():
                     return ("usage: /teardown <thing> : <part>, <part>… "
-                            "[--seconds N] [--silent] [--no-captions]")
+                            "[--seconds N] [--silent] [--no-captions] "
+                            "[--html]")
                 res = render_format("teardown", thing=thing.strip(),
                                     parts=parts, duration_s=seconds,
-                                    narrate=narrate, captions=captions)
+                                    narrate=narrate, captions=captions,
+                                    html=html)
         except VideogenError as exc:
             return f"{kind}: {exc}"
         except Exception as exc:  # noqa: BLE001 - chat surfaces as text

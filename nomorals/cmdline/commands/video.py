@@ -1,9 +1,9 @@
 """``nm video`` — Devon Studio on the command line.
 
     nm video generate "a neon alley in rain" [--backend auto|ltx|wan|motion|code]
-    nm video code map-route "Lagos to Abuja" [--seconds N] [--out clip.mp4]
-    nm video code headline "Big news" [--lines "sub|sub2"]
-    nm video code teardown "keyboard: keycap, switch, plate, case"
+    nm video code map-route "Lagos to Abuja" [--seconds N] [--out clip.mp4] [--html]
+    nm video code headline "Big news" [--lines "sub|sub2"] [--html]
+    nm video code teardown "keyboard: keycap, switch, plate, case" [--html]
     nm video motion lyric --audio song.mp3 --lyrics "..." [--preset neon_pop]
     nm video motion visual --audio song.mp3 [--preset phonk] [--images cover.png]
     nm video motion slideshow --images a.png,b.png [--audio song.mp3]
@@ -89,7 +89,9 @@ def _cmd_code(args: argparse.Namespace, context) -> int:
         params["parts"] = rest
     try:
         res = render_format(fmt, duration_s=args.seconds,
-                            out=args.out or None, **params)
+                            out=args.out or None,
+                            html=bool(getattr(args, "html", False)),
+                            **params)
     except VideogenError as exc:
         return _err(str(exc))
     except Exception as exc:  # noqa: BLE001 - CLI surfaces as text

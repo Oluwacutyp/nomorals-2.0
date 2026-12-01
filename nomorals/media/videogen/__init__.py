@@ -30,7 +30,7 @@ from .capabilities import (
 )
 from .pipeline import generate, request_hero_clip, capability_report, VideoResult
 from .codegen import render_code_scene
-from .formats import build_format, list_formats, render_format
+from .formats import build_format, build_html_format, list_formats, render_format
 from .presets import build_preset, list_presets, render_preset
 from .narration import scene_narration, synthesize_narration
 from .captions import (
@@ -59,6 +59,7 @@ __all__ = [
     "VideoResult",
     "render_code_scene",
     "build_format",
+    "build_html_format",
     "list_formats",
     "render_format",
     "build_preset",
