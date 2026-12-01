@@ -409,13 +409,42 @@ class PartnerBrain:
 
         return document_note_from_dict(data)
 
-    def _document_media_note(self, media: Any) -> str | None:
+    def _message_asks_about_document(self, message: ChatMessage) -> bool:
+        """True when the sender's words ask about the document.
+
+        A bare send ("", "here", a sticker of a file) is NOT a
+        question — a person sent a PDF out of nowhere gets "what's
+        this?" first, not an unprompted summary (owner order,
+        2026-12-01). The check is deliberately generous: answering
+        is never wrong, asking when he already asked is.
+        """
+        text = str(getattr(message, "text", "") or "").strip().lower()
+        if not text:
+            return False
+        if "?" in text:
+            return True
+        return any(word in text for word in (
+            "what", "summar", "read", "about", "explain", "tell",
+            "check", "look", "open", "mean", "say", "inside",
+            "content", "review", "meant", "about", "give",
+        ))
+
+    def _document_media_note(self, media: Any,
+                             message: ChatMessage | None = None
+                             ) -> str | None:
         """The note for a document attachment in this message.
 
         The runtime's open record (matched by local path, falling back
         to file name) carries the digest + text; an open failure for
         this file carries the honest reason. None when the runtime seam
         never ran for this media — the caller keeps the bare note.
+
+        Ask-first (owner order, 2026-12-01): a document that arrives
+        with no question gets "what's this?" first, like a person
+        would — the note then carries that instruction and NOT the
+        digest, so the model doesn't summarize unprompted. The digest
+        stays in the runtime's open record for the follow-up, once
+        they say what they want.
         """
         extras = getattr(self.context, "extras", None) or {}
         opened = extras.get("open_document")
@@ -424,6 +453,15 @@ class PartnerBrain:
                      == str(getattr(media, "path", "") or "")
                      or str(opened.get("name") or "")
                      == str(getattr(media, "name", "") or ""))):
+            if (message is not None
+                    and not self._message_asks_about_document(message)):
+                _name = str(opened.get("name") or "the document")
+                return (
+                    f"a document just arrived ({_name}) with no "
+                    f"question attached — ask what's this first, "
+                    f"like a person would, don't summarize it "
+                    f"unprompted. You already opened it, so once "
+                    f"they say what they want, answer from it.")
             return self._open_document_note(opened)
         err = extras.get("document_error")
         if (isinstance(err, dict) and err.get("reason")
@@ -439,18 +477,24 @@ class PartnerBrain:
     def _no_model_document_parts(self, message: ChatMessage) -> list[str] | None:
         """Deterministic document reply when no model rung answers.
 
-        The digest is the solid part (NO-MODEL COMMAND RULE: say
-        plainly + give what's solid). None when this turn has no
-        document — the generic fallback owns those turns.
+        She answers like a person (owner order, 2026-12-01 — she IS
+        human in his chats): no system-voice disclaimer, no "no model
+        up" line. A document that arrives with no question gets
+        "What's this?" first; one that arrives with a question gets
+        the digest, minus its report-style stats header, as the
+        answer. The digest is the solid part. None when this turn has
+        no document — the generic fallback owns those turns.
         """
         extras = getattr(self.context, "extras", None) or {}
         opened = extras.get("open_document")
         if isinstance(opened, dict) and opened.get("name"):
-            name = str(opened.get("name") or "the document")
+            if not self._message_asks_about_document(message):
+                return ["What's this?"]
             digest = str(opened.get("digest") or "").strip()
-            head = (f"No model up right now, so here's the straight "
-                    f"summary of {name}:")
-            return [head, digest] if digest else [head]
+            lines = [line for line in digest.split("\n") if line.strip()]
+            if len(lines) > 1:
+                lines = lines[1:]
+            return lines if lines else [digest]
         err = extras.get("document_error")
         if isinstance(err, dict) and err.get("reason"):
             name = str(err.get("name") or "the document")
@@ -587,7 +631,7 @@ class PartnerBrain:
                 # "you sent a file"). No open record (a direct brain
                 # caller that skipped the runtime seam) keeps the old
                 # bare note instead of inventing a summary.
-                _doc_note = self._document_media_note(media)
+                _doc_note = self._document_media_note(media, message)
                 if _doc_note is not None:
                     notes.append(_doc_note)
                     continue

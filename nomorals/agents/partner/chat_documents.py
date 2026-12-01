@@ -9,7 +9,7 @@ place that turns such a ref into a parsed document:
   (kind ``"document"`` / ``"file"``, or a MIME / extension the document
   engine parses), as opposed to image / audio / video / voice, which
   keep their own paths.
-* :func:`open_chat_document` — bounded size cap, format detection and
+* :func:`open_chat_document` — no size limit, format detection and
   parsing through the real ``read_document`` engine (never a second
   reader), plus the existing OCR verb for a text-less PDF. Never writes
   the file to a user-visible path. Every failure raises
@@ -38,8 +38,6 @@ from ...documents.expose import (
 from ...documents.model import Document, full_text
 
 __all__ = [
-    "CHAT_DOCUMENT_MAX_MB",
-    "CHAT_DOCUMENT_MAX_BYTES",
     "OPEN_DOCUMENT_NOTE_CHARS",
     "OPEN_DOCUMENT_STORE_CHARS",
     "ChatDocumentError",
@@ -50,10 +48,12 @@ __all__ = [
     "document_note_from_dict",
 ]
 
-#: Honest size cap on a chat attachment. Over it she refuses plainly
-#: and names the cap — never a faked summary.
-CHAT_DOCUMENT_MAX_MB = 20
-CHAT_DOCUMENT_MAX_BYTES = CHAT_DOCUMENT_MAX_MB * 1024 * 1024
+#: No size limit on a chat attachment (owner order, 2026-12-01: "No
+#: mb limits"). She opens whatever arrives, however big. The bounded
+#: excerpt/store below are context bounds for the brain, not open
+#: limits — a huge document still opens, she just answers from a
+#: bounded slice of it. If the box itself cannot hold the file the
+#: open fails honestly (see open_chat_document), never by a limit.
 
 #: Bounded excerpt of the parsed text fed to the brain per turn.
 OPEN_DOCUMENT_NOTE_CHARS = 12_000
@@ -272,10 +272,12 @@ def open_chat_document(*, path: str, name: str = "",
                        mime: str = "") -> OpenedDocument:
     """Open an already-downloaded chat attachment.
 
-    Size cap, format detection, parse through the real
-    ``read_document`` engine. A text-less PDF goes through the
-    existing OCR verb when it is installed; when it is not, the
-    failure names what is missing instead of faking a summary.
+    No size limit (owner order, 2026-12-01): whatever arrives is
+    opened. Format detection, parse through the real ``read_document``
+    engine. A text-less PDF goes through the existing OCR verb when
+    it is installed; when it is not, the failure names what is
+    missing instead of faking a summary. A file the box itself
+    cannot hold fails honestly with the reason, never by a limit.
     """
     display = name or os.path.basename(path) or "the document"
     try:
@@ -284,11 +286,6 @@ def open_chat_document(*, path: str, name: str = "",
         raise ChatDocumentError(
             f"I couldn't read {display} — the file never landed "
             f"on my side ({exc}).") from exc
-    if size > CHAT_DOCUMENT_MAX_BYTES:
-        raise ChatDocumentError(
-            f"{display} is {size / (1024 * 1024):.1f} MB — bigger "
-            f"than the {CHAT_DOCUMENT_MAX_MB} MB I can open in "
-            f"chat. Send it in parts, or a smaller file.")
     if size == 0:
         raise ChatDocumentError(f"{display} arrived empty — nothing to open.")
     try:
@@ -297,6 +294,10 @@ def open_chat_document(*, path: str, name: str = "",
     except OSError as exc:
         raise ChatDocumentError(
             f"I couldn't read {display} ({exc}).") from exc
+    except MemoryError as exc:
+        raise ChatDocumentError(
+            f"I couldn't open {display} — it's too big for my side "
+            f"to hold in one go right now ({exc}).") from exc
     try:
         fmt = detect_document_format(data, filename=name, mime=mime)
     except _doc_errors.DocumentError as exc:

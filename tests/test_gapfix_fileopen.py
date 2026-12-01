@@ -19,7 +19,6 @@ from typing import Any
 
 from nomorals.agents.partner.brain import PartnerBrain
 from nomorals.agents.partner.chat_documents import (
-    CHAT_DOCUMENT_MAX_MB,
     ChatDocumentError,
     digest_document,
     is_document_media,
@@ -170,14 +169,20 @@ class OpenChatDocumentTest(unittest.TestCase):
                 open_chat_document(path=path, name="empty.docx")
         self.assertIn("empty", str(ctx.exception))
 
-    def test_oversized_names_the_cap(self) -> None:
+    def test_no_size_limit(self) -> None:
+        # Owner order, 2026-12-01: "No mb limits". A 21 MB text file
+        # — over the old 20 MB cap — opens like any other file. (The
+        # old cap test asserted the refusal; it is factually wrong
+        # about the intended behaviour now, so it is replaced, not
+        # kept.)
         with tempfile.TemporaryDirectory(prefix="nm-fo-") as tmp:
-            path = os.path.join(tmp, "big.docx")
+            path = os.path.join(tmp, "big.txt")
             with open(path, "wb") as fh:
-                fh.truncate((CHAT_DOCUMENT_MAX_MB + 1) * 1024 * 1024)
-            with self.assertRaises(ChatDocumentError) as ctx:
-                open_chat_document(path=path, name="big.docx")
-        self.assertIn(f"{CHAT_DOCUMENT_MAX_MB} MB", str(ctx.exception))
+                fh.write(b"lorem ipsum dolor sit amet. " * 800_000)
+            self.assertGreater(os.path.getsize(path), 21 * 1024 * 1024)
+            opened = open_chat_document(path=path, name="big.txt")
+        self.assertEqual(opened.format, "txt")
+        self.assertGreater(opened.words, 1_000_000)
 
     def test_missing_file_is_honest(self) -> None:
         with self.assertRaises(ChatDocumentError) as ctx:
@@ -239,12 +244,29 @@ class BrainDocumentNotesTest(unittest.TestCase):
                               mime="application/vnd.openxmlformats"
                                    "-officedocument.wordprocessingml"
                                    ".document", name=DOCX_NAME)]
-            notes = brain._media_notes(_msg(media=media))
+            notes = brain._media_notes(
+                _msg(text="what's it about?", media=media))
         joined = " ".join(notes)
         self.assertNotIn(f"file: {DOCX_NAME}", joined)
         self.assertIn(DOCX_NAME, joined)
         self.assertIn("climate policy", joined)
         self.assertIn("never dump it raw", joined)
+
+    def test_bare_document_asks_first_not_summary(self) -> None:
+        # Owner order, 2026-12-01: a document sent with no question
+        # gets "what's this?" first, like a person would — never an
+        # unprompted summary.
+        brain = _brain(self._opened_extras())
+        with tempfile.TemporaryDirectory(prefix="nm-fo-") as tmp:
+            path = _write(tmp, DOCX_NAME, _real_docx_bytes())
+            media = [MediaRef(path=path, kind="document",
+                              mime="application/vnd.openxmlformats"
+                                   "-officedocument.wordprocessingml"
+                                   ".document", name=DOCX_NAME)]
+            notes = brain._media_notes(_msg(media=media))
+        joined = " ".join(notes)
+        self.assertIn("what's this", joined.lower())
+        self.assertNotIn("climate policy", joined)
 
     def test_no_open_record_keeps_bare_note(self) -> None:
         brain = _brain()
@@ -294,11 +316,24 @@ class NoModelDocumentPartsTest(unittest.TestCase):
             path = _write(tmp, DOCX_NAME, _real_docx_bytes())
             opened = open_chat_document(path=path, name=DOCX_NAME)
         brain = _brain({"open_document": opened.to_note_dict()})
-        parts = brain._no_model_document_parts(_msg())
+        parts = brain._no_model_document_parts(
+            _msg(text="what's this about?"))
         self.assertIsNotNone(parts)
         assert parts is not None
-        self.assertIn("No model", parts[0])
+        # Human voice (owner order, 2026-12-01): no system-voice
+        # "No model" disclaimer — just the answer, like a person.
+        self.assertNotIn("No model", " ".join(parts))
         self.assertIn("climate policy", " ".join(parts))
+
+    def test_no_model_asks_first_on_bare_document(self) -> None:
+        # Owner order, 2026-12-01: a document sent with no question
+        # gets "What's this?" first — even with no model up.
+        with tempfile.TemporaryDirectory(prefix="nm-fo-") as tmp:
+            path = _write(tmp, DOCX_NAME, _real_docx_bytes())
+            opened = open_chat_document(path=path, name=DOCX_NAME)
+        brain = _brain({"open_document": opened.to_note_dict()})
+        parts = brain._no_model_document_parts(_msg())
+        self.assertEqual(parts, ["What's this?"])
 
     def test_no_model_serves_the_open_error(self) -> None:
         brain = _brain({"document_error": {
