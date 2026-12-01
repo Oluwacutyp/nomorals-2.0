@@ -31,6 +31,7 @@ import json
 import os
 import queue
 import re
+import socket
 import subprocess
 import threading
 import time
@@ -101,6 +102,15 @@ REC_MIN_S = 5.0
 REC_MAX_S = 60.0
 
 StepHook = Callable[[str], None]
+
+
+def _free_loopback_port() -> int:
+    """A free 127.0.0.1 port for the browser's CDP endpoint
+    (bind 0, read, close). Best effort: the launcher binds it
+    promptly; a race is an honest launch error."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
 
 
 # ── errors ────────────────────────────────────────────────
@@ -1679,6 +1689,19 @@ class NavSession:
         self._started_at: float | None = None
         self._slot_held = False
         self.probe: _PlaywrightProbe | None = None
+        #: CDP port this session's chromium listens on (loopback),
+        #: or None before the browser is launched. The takeover
+        #: transport attaches its screencast here.
+        self._cdp_port: int | None = None
+
+    @property
+    def cdp_http_url(self) -> str:
+        """This session's CDP HTTP endpoint
+        (``http://127.0.0.1:<port>``), or ``""`` before the
+        browser is launched. Loopback-only."""
+        if self._cdp_port is None:
+            return ""
+        return f"http://127.0.0.1:{self._cdp_port}"
 
     def _estate(self) -> Any:
         """The session's cookie estate, or None when the home
@@ -1761,19 +1784,24 @@ class NavSession:
             kwargs = context_kwargs(
                 self._device, scheme=self._scheme,
                 record_dir=self._record_dir)
+            # CDP on a free loopback port: the takeover transport
+            # attaches its screencast here (no per-second
+            # screenshots). The port is loopback-only.
+            self._cdp_port = _free_loopback_port()
+            cdp_args = [f"--remote-debugging-port={self._cdp_port}"]
             if self._profile_dir is not None:
                 self._profile_dir.mkdir(parents=True,
                                         exist_ok=True)
                 self._context = \
                     self._pw.chromium.launch_persistent_context(
                         str(self._profile_dir), headless=True,
-                        **kwargs)
+                        args=cdp_args, **kwargs)
                 self._page = (self._context.pages[0]
                               if self._context.pages
                               else self._context.new_page())
             else:
                 self._browser = self._pw.chromium.launch(
-                    headless=True)
+                    headless=True, args=cdp_args)
                 self._context = self._browser.new_context(
                     **kwargs)
                 self._page = self._context.new_page()
@@ -2322,6 +2350,12 @@ class NavTabAdapter:
     @property
     def title(self) -> str:
         return self._probe.title()
+
+    @property
+    def cdp_http_url(self) -> str:
+        """The session's CDP HTTP endpoint (loopback) for the
+        Node transport's screencast, or "" when not launched."""
+        return self._session.cdp_http_url
 
     def html(self) -> str:
         return self._probe.html()

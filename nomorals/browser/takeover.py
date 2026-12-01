@@ -24,13 +24,30 @@ or settings) — nothing here knows about EC2, Windows, hostnames, or
 IPs. When no public base URL is configured and the bind is loopback,
 the grant is flagged ``needs_public_base``: the link works on the host
 network only until the operator configures a tunnel / port-forward.
+
+Transport (Node, since the 2026-12-01 forced-Python fix): the live
+view is served by ``nomorals/browser/takeover-node/server.js`` — a
+Node process that streams frames from the browser over CDP screencast
+(a real video stream, no polling, no per-second screenshots) and
+forwards the owner's inputs through the same CDP session. Python owns
+everything else: grants, tokens, expiry, supersede, hand-back, audit
+log, the ``HandoffSession`` HANDED pause. Node validates every
+request against a loopback control endpoint owned by this manager and
+never mints or stores grants. If Node is missing, the takeover fails
+loudly instead of issuing a dead link.
 """
 from __future__ import annotations
 
+import atexit
+import contextlib
 import hashlib
 import json
 import os
+import queue
 import secrets
+import shutil
+import socket
+import subprocess
 import threading
 import time
 from dataclasses import dataclass, field
@@ -51,12 +68,6 @@ __all__ = [
     "TakeoverManager",
     "TakeoverTabAdapter",
 ]
-
-#: Frame refresh floor per profile — screenshots are cheap, but a
-#: phone-streaming owner does not need 60fps, and Termux hosts are
-#: slow. Config ``frame_interval_s`` overrides when > 0.
-_FRAME_INTERVAL_S = {"termux": 3.0, "laptop": 1.0, "workstation": 0.75}
-_DEFAULT_FRAME_INTERVAL_S = 1.0
 
 
 class TakeoverTabAdapter(Protocol):
@@ -89,9 +100,9 @@ class TakeoverConfig:
     link_ttl_s: int = 900
     wait_timeout_s: int = 900
     poll_s: float = 2.0
-    #: Min seconds between served frames; 0 = profile default.
-    frame_interval_s: float = 0.0
-    profile: str | None = None
+    #: Node binary for the frame server (the transport). "node" is
+    #: resolved on PATH; override when Node lives elsewhere.
+    node_bin: str = "node"
 
     @classmethod
     def from_env(cls) -> "TakeoverConfig":
@@ -117,6 +128,8 @@ class TakeoverConfig:
             link_ttl_s=_int("NM_TAKEOVER_LINK_TTL_S", 900),
             wait_timeout_s=_int("NM_TAKEOVER_WAIT_TIMEOUT_S", 900),
             poll_s=_float("NM_TAKEOVER_POLL_S", 2.0),
+            node_bin=os.environ.get("NM_TAKEOVER_NODE_BIN", "node").strip()
+            or "node",
         )
 
     @classmethod
@@ -135,17 +148,8 @@ class TakeoverConfig:
             wait_timeout_s=int(getattr(section, "wait_timeout_s", 900)
                                or 900),
             poll_s=float(getattr(section, "poll_s", 2.0) or 2.0),
+            node_bin=str(getattr(section, "node_bin", "node") or "node"),
         )
-
-    def frame_interval(self) -> float:
-        if self.frame_interval_s and self.frame_interval_s > 0:
-            return self.frame_interval_s
-        try:
-            from ..core.profiles import get_profile_kind
-            kind = (self.profile or get_profile_kind()).strip().lower()
-        except Exception:  # noqa: BLE001 - profile lookup never blocks
-            kind = ""
-        return _FRAME_INTERVAL_S.get(kind, _DEFAULT_FRAME_INTERVAL_S)
 
 
 @dataclass
@@ -197,190 +201,165 @@ class Resolution:
                 "waited_s": self.waited_s}
 
 
-_TAKEOVER_PAGE = """<!doctype html>
-<html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Devon browser takeover</title>
-<style>
-body{font-family:system-ui,sans-serif;margin:12px;background:#111;color:#eee}
-img{width:100%;border:1px solid #444;background:#000;touch-action:none}
-button{font-size:16px;padding:10px 16px;margin:6px 4px}
-input{font-size:16px;padding:8px;width:70%}
-.note{color:#aaa;font-size:13px}
-</style></head><body>
-<h3>🧑‍💻 You are controlling Devon's live browser</h3>
-<p class="note">Same session, same login. Tap the screenshot to click.
-Type below to send text to the focused field.</p>
-<img id="frame" alt="live browser frame">
-<div>
-<input id="text" placeholder="type text…" aria-label="Text to send to the browser">
-<button onclick="sendType()">Send text</button>
-<button onclick="sendKey('Enter')">Enter</button>
-<button onclick="sendKey('Tab')">Tab</button>
-</div>
-<div><button onclick="done()" style="background:#2a7;color:#fff">
-✅ Done, take over</button></div>
-<p class="note">If this view feels cramped, copy this page's link and
-open it in Chrome — it is the same live session. The link expires and
-stops working once you tap Done.</p>
-<script>
-const base = location.pathname.replace(/\\/$/, "");
-const img = document.getElementById("frame");
-function refresh(){ img.src = base + "/frame?t=" + Date.now(); }
-setInterval(refresh, 1000); refresh();
-img.addEventListener("click", (e) => {
-  const r = img.getBoundingClientRect();
-  const x = (e.clientX - r.left) / r.width;
-  const y = (e.clientY - r.top) / r.height;
-  fetch(base + "/click", {method: "POST",
-    headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({x, y})});
-});
-function sendType(){
-  const v = document.getElementById("text").value;
-  if(!v) return;
-  fetch(base + "/type", {method: "POST",
-    headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({text: v})});
-  document.getElementById("text").value = "";
-}
-function sendKey(k){
-  fetch(base + "/key", {method: "POST",
-    headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({key: k})});
-}
-function done(){
-  fetch(base + "/done", {method: "POST",
-    headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({note: "owner tapped Done"})})
-    .then(() => { document.body.innerHTML =
-      "<h3>✅ Handed back — Devon is checking the wall and resuming.</h3>"; });
-}
-</script></body></html>
-"""
-
-
 def _hash_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
-def _make_handler(manager: "TakeoverManager"):
-    class Handler(BaseHTTPRequestHandler):
-        protocol_version = "HTTP/1.1"
+def _free_loopback_port() -> int:
+    """A free 127.0.0.1 port (bind 0, read, close). Best effort: the
+    caller binds it promptly; a race is an honest bind error."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
 
-        def log_message(self, *args: Any) -> None:  # noqa: ANN401
-            pass  # never log takeover URLs (they carry tokens)
 
-        # -- plumbing ------------------------------------------------------
-        def _send(self, code: int, body: bytes,
-                  ctype: str = "application/json") -> None:
-            try:
-                self.send_response(code)
-                self.send_header("Content-Type", ctype)
-                self.send_header("Content-Length", str(len(body)))
-                # Security headers (MWG legacy-scan audit, 2026-11-14 —
-                # the takeover page set none before this). The page runs
-                # inline scripts and fetches its own frame/actions
-                # same-origin, so the policy allows exactly that.
-                self.send_header(
-                    "Content-Security-Policy",
-                    "default-src 'none'; script-src 'unsafe-inline'; "
-                    "style-src 'unsafe-inline'; img-src 'self'; "
-                    "connect-src 'self'; font-src 'none'; "
-                    "object-src 'none'; base-uri 'none'; "
-                    "form-action 'none'; frame-ancestors 'none'")
-                self.send_header("X-Content-Type-Options", "nosniff")
-                self.send_header("Referrer-Policy", "no-referrer")
-                self.send_header("X-Frame-Options", "DENY")
-                self.end_headers()
-                self.wfile.write(body)
-            except (BrokenPipeError, ConnectionResetError):
-                pass
+# -- Node transport ---------------------------------------------------------
+# The live view is served by a Node process (CDP screencast). Python
+# owns grants; Node validates every request against the loopback
+# control server below and never mints or stores grants. The control
+# server answers from this manager's grant store only.
 
-        def _json(self, code: int, payload: dict[str, Any]) -> None:
-            self._send(code, json.dumps(payload).encode("utf-8"))
+#: Transports alive in this process — killed at interpreter exit so a
+#: dead parent never strands a stream server.
+_LIVE_TRANSPORTS: set["_NodeTransport"] = set()
 
-        def _grant(self) -> TakeoverGrant | None:
-            parts = urlparse(self.path).path.strip("/").split("/")
-            # /takeover/<token>[/action]
-            if len(parts) < 2 or parts[0] != "takeover":
-                return None
-            return manager.validate_token(parts[1])
 
-        def _body_json(self) -> dict[str, Any]:
-            try:
-                length = int(self.headers.get("Content-Length") or 0)
-            except ValueError:
-                return {}
-            if length <= 0 or length > 1_000_000:
-                return {}
-            try:
-                raw = self.rfile.read(length)
-                parsed = json.loads(raw.decode("utf-8"))
-                return parsed if isinstance(parsed, dict) else {}
-            except (ValueError, UnicodeDecodeError):
-                return {}
+def _kill_all_transports() -> None:
+    for transport in list(_LIVE_TRANSPORTS):
+        # Exit-time teardown: never raise.
+        with contextlib.suppress(Exception):
+            transport.shutdown()
 
-        # -- routes ----------------------------------------------------------
-        def do_GET(self) -> None:  # noqa: N802 - stdlib name
-            grant = self._grant()
+
+atexit.register(_kill_all_transports)
+
+
+class _ControlHandler(BaseHTTPRequestHandler):
+    """Loopback control endpoint for the Node transport. Never logs.
+
+    POST /validate {token} -> the grant verdict (valid, token-hash
+    prefix, live tab URL, CDP endpoint, expiry). POST /done {token,
+    note} -> mark_done. GET /health -> liveness. Auth is a shared
+    secret header; the listener is loopback-only by construction.
+    """
+
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args: Any) -> None:  # noqa: ANN401
+        pass  # never log control traffic (bodies carry tokens)
+
+    def _send(self, code: int, body: bytes) -> None:
+        try:
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # a dead peer ends the send; no state depends on it
+
+    def _json(self, code: int, payload: dict[str, Any]) -> None:
+        self._send(code, json.dumps(payload).encode("utf-8"))
+
+    def _manager(self) -> TakeoverManager:
+        return self.server.manager  # type: ignore[attr-defined]
+
+    def _authed(self) -> bool:
+        return (self.headers.get("X-Takeover-Control") or "") == \
+            self.server.secret  # type: ignore[attr-defined]
+
+    def _body_json(self) -> dict[str, Any]:
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return {}
+        if length <= 0 or length > 1_000_000:
+            return {}
+        try:
+            raw = self.rfile.read(length)
+            parsed = json.loads(raw.decode("utf-8"))
+            return parsed if isinstance(parsed, dict) else {}
+        except (ValueError, UnicodeDecodeError):
+            return {}
+
+    def do_GET(self) -> None:  # noqa: N802 - stdlib name
+        if urlparse(self.path).path != "/health" or not self._authed():
+            self._json(404, {"ok": False})
+            return
+        self._json(200, {"ok": True})
+
+    def do_POST(self) -> None:  # noqa: N802 - stdlib name
+        path = urlparse(self.path).path
+        if not self._authed():
+            self._json(403, {"ok": False})
+            return
+        body = self._body_json()
+        manager = self._manager()
+        if path == "/validate":
+            self._json(200, manager.control_verdict(
+                str(body.get("token", "") or "")))
+            return
+        if path == "/done":
+            grant = manager.validate_token(
+                str(body.get("token", "") or ""))
             if grant is None:
-                self._json(403, {"ok": False, "error": "invalid/expired "
-                              "takeover link"})
+                self._json(200, {"ok": False})
                 return
-            parts = urlparse(self.path).path.strip("/").split("/")
-            if len(parts) == 3 and parts[2] == "frame":
-                png = manager.frame_for(grant)
-                if png is None:
-                    self._json(502, {"ok": False,
-                                     "error": "no frame available"})
-                    return
-                self._send(200, png, ctype="image/png")
-                return
-            if len(parts) == 2:
-                self._send(200, _TAKEOVER_PAGE.encode("utf-8"),
-                           ctype="text/html; charset=utf-8")
-                return
-            self._json(404, {"ok": False, "error": "unknown route"})
+            manager.mark_done(grant, note=str(body.get("note", "") or ""))
+            self._json(200, {"ok": True})
+            return
+        self._json(404, {"ok": False})
 
-        def do_POST(self) -> None:  # noqa: N802 - stdlib name
-            grant = self._grant()
-            if grant is None:
-                self._json(403, {"ok": False, "error": "invalid/expired "
-                              "takeover link"})
-                return
-            parts = urlparse(self.path).path.strip("/").split("/")
-            if len(parts) != 3 or parts[0] != "takeover":
-                self._json(404, {"ok": False, "error": "unknown route"})
-                return
-            action = parts[2]
-            body = self._body_json()
-            tab = grant.tab
-            try:
-                if action == "click" and tab is not None:
-                    x = max(0.0, min(1.0, float(body.get("x", 0.0))))
-                    y = max(0.0, min(1.0, float(body.get("y", 0.0))))
-                    tab.click_norm(x, y)
-                elif action == "type" and tab is not None:
-                    tab.type_text(str(body.get("text", "")))
-                elif action == "key" and tab is not None:
-                    tab.press_key(str(body.get("key", "")))
-                elif action == "scroll" and tab is not None:
-                    tab.scroll_norm(float(body.get("dx", 0.0)),
-                                    float(body.get("dy", 0.0)))
-                elif action == "done":
-                    manager.mark_done(
-                        grant, note=str(body.get("note", "") or ""))
-                else:
-                    self._json(400, {"ok": False,
-                                     "error": f"unknown action {action!r}"})
-                    return
-            except Exception as exc:  # noqa: BLE001 - input errors are data
-                self._json(502, {"ok": False, "error": str(exc)})
-                return
-            self._json(200, {"ok": True, "action": action})
 
-    return Handler
+class _NodeTransport:
+    """One spawned Node frame server. Quacks like the old stdlib
+    server for shutdown: ``shutdown()`` then ``server_close()``,
+    best effort, and ``server_address`` for the public URL.
+
+    ``stderr_tail`` is the last few lines Node wrote to stderr,
+    kept in memory for diagnostics — never logged (a crash line
+    could carry a URL) and never shown to the owner."""
+
+    def __init__(self, proc: subprocess.Popen, host: str,
+                 port: int, stderr_tail: list[str] | None = None,
+                 stderr_lock: threading.Lock | None = None) -> None:
+        self._proc = proc
+        self._host = host
+        self._port = port
+        self._stderr_tail = stderr_tail if stderr_tail is not None else []
+        self._stderr_lock = (stderr_lock if stderr_lock is not None
+                             else threading.Lock())
+
+    @property
+    def server_address(self) -> tuple[str, int]:
+        return (self._host, self._port)
+
+    def stderr_tail(self) -> list[str]:
+        with self._stderr_lock:
+            return list(self._stderr_tail)
+
+    def shutdown(self) -> None:
+        proc, self._proc = self._proc, None  # type: ignore[assignment]
+        if proc is None:
+            return
+        # stdin end: Node exits by itself. Every step is best
+        # effort — a half-dead child never blocks teardown.
+        with contextlib.suppress(Exception):
+            if proc.stdin is not None:
+                proc.stdin.close()
+        try:
+            proc.wait(timeout=5)
+        except Exception:  # noqa: BLE001 - still running: kill it
+            with contextlib.suppress(Exception):
+                proc.kill()
+            with contextlib.suppress(Exception):
+                proc.wait(timeout=5)
+        _LIVE_TRANSPORTS.discard(self)
+
+    def server_close(self) -> None:
+        # No socket of our own to close (the child owns the port);
+        # kept so shutdown() keeps the old call shape.
+        return None
 
 
 class TakeoverManager:
@@ -401,10 +380,10 @@ class TakeoverManager:
         self._grants: dict[str, TakeoverGrant] = {}
         self._by_session: dict[str, TakeoverGrant] = {}
         self._lock = threading.Lock()
-        self._server: ThreadingHTTPServer | None = None
-        self._server_thread: threading.Thread | None = None
-        self._frame_cache: dict[str, tuple[bytes, float]] = {}
-        self._frame_lock = threading.Lock()
+        self._server: _NodeTransport | None = None
+        self._control_server: ThreadingHTTPServer | None = None
+        self._control_port: int | None = None
+        self._control_secret: str | None = None
 
     # -- config ---------------------------------------------------------------
     @property
@@ -602,21 +581,177 @@ class TakeoverManager:
         self._audit("hand_back", grant, {"note": note})
         return True
 
-    # -- live view server -----------------------------------------------------------
-    def ensure_server(self) -> ThreadingHTTPServer:
-        """Start the stream server (once). Binds the configured address."""
+    # -- live view server (Node transport) ----------------------------------
+    def _ensure_control_server(self) -> int:
+        """Loopback control endpoint for the Node transport (once).
+
+        Returns its port. The Node process validates tokens and
+        reports Done through here; the secret is per-manager and
+        never leaves the loopback.
+        """
+        if self._control_server is not None and self._control_port:
+            return self._control_port
+        secret = secrets.token_hex(16)
+        handler = _ControlHandler
+        server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        server.daemon_threads = True
+        server.manager = self  # type: ignore[attr-defined]
+        server.secret = secret  # type: ignore[attr-defined]
+        thread = threading.Thread(target=server.serve_forever, daemon=True,
+                                  name="takeover-control")
+        thread.start()
+        self._control_server = server
+        self._control_port = int(server.server_address[1])
+        self._control_secret = secret
+        return self._control_port
+
+    @property
+    def _control_url(self) -> str:
+        return f"http://127.0.0.1:{self._ensure_control_server()}"
+
+    def control_verdict(self, token: str) -> dict[str, Any]:
+        """Grant verdict for the Node transport's /validate call.
+
+        Never reveals why a token failed. Includes the live tab URL
+        and CDP endpoint so Node can attach its screencast to the
+        right page; a tab without a CDP endpoint yields an empty
+        string and the stream 502s honestly instead of faking a
+        frame.
+        """
+        grant = self.validate_token(token or "")
+        if grant is None:
+            return {"valid": False, "token_hash_prefix": "",
+                    "tab_url": "", "cdp_http_url": "", "expires_at": 0}
+        tab = grant.tab
+        tab_url = ""
+        cdp_http_url = ""
+        if tab is not None:
+            try:
+                tab_url = str(getattr(tab, "url", "") or "")
+            except Exception:  # noqa: BLE001 - tab reads are data
+                tab_url = ""
+            getter = getattr(tab, "cdp_http_url", None)
+            try:
+                cdp_http_url = str(getter() if callable(getter)
+                                   else (getter or ""))
+            except Exception:  # noqa: BLE001 - tab reads are data
+                cdp_http_url = ""
+        return {"valid": True,
+                "token_hash_prefix": grant.token_hash[:8],
+                "tab_url": tab_url, "cdp_http_url": cdp_http_url,
+                "expires_at": grant.expires_at}
+
+    def ensure_server(self) -> _NodeTransport:
+        """Start the Node frame server (once). Binds the configured
+        address. Raises an honest error when Node is missing or the
+        server fails to come up — a takeover link is never issued
+        against a dead stream.
+        """
         if self._server is not None:
             return self._server
-        handler = _make_handler(self)
-        server = ThreadingHTTPServer(
-            (self._config.bind_host, self._config.port), handler)
-        server.daemon_threads = True
-        thread = threading.Thread(target=server.serve_forever, daemon=True,
-                                  name="takeover-stream")
-        thread.start()
-        self._server = server
-        self._server_thread = thread
-        return server
+        node_bin = (self._config.node_bin or "node").strip() or "node"
+        node_path = shutil.which(node_bin)
+        if node_path is None:
+            raise RuntimeError(
+                "takeover frame server needs Node.js "
+                f"({node_bin!r} not found on PATH) — the Node transport "
+                "serves the live view; install Node.js to enable "
+                "takeovers")
+        server_js = (Path(__file__).resolve().parent
+                     / "takeover-node" / "server.js")
+        if not server_js.is_file():
+            raise RuntimeError(
+                "takeover frame server is missing: "
+                f"{server_js} not found")
+        control_port = self._ensure_control_server()
+        env = dict(os.environ)
+        env.update({
+            "TAKEOVER_HOST": self._config.bind_host,
+            "TAKEOVER_PORT": str(self._config.port),
+            "TAKEOVER_CONTROL_URL": f"http://127.0.0.1:{control_port}",
+            "TAKEOVER_CONTROL_SECRET": self._control_secret or "",
+        })
+        try:
+            proc = subprocess.Popen(
+                [node_path, str(server_js)],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, env=env)
+        except OSError as exc:
+            raise RuntimeError(
+                f"takeover frame server failed to start ({exc})") from exc
+        # Drain both pipes in daemon threads: a PIPE nobody reads
+        # fills and stalls the child. stdout feeds the READY wait;
+        # stderr is kept (bounded, in memory, never logged).
+        stdout_lines: queue.Queue[str] = queue.Queue()
+        stderr_lines: list[str] = []
+        stderr_lock = threading.Lock()
+
+        def _drain_stdout() -> None:
+            assert proc.stdout is not None
+            for raw in proc.stdout:
+                try:
+                    stdout_lines.put(
+                        raw.decode("utf-8", "replace").strip())
+                except Exception:  # noqa: BLE001 - decode is data
+                    continue
+
+        def _drain_stderr() -> None:
+            assert proc.stderr is not None
+            for raw in proc.stderr:
+                try:
+                    line = raw.decode("utf-8", "replace").rstrip("\n")
+                except Exception:  # noqa: BLE001 - decode is data
+                    continue
+                with stderr_lock:
+                    stderr_lines.append(line)
+                    del stderr_lines[:-50]
+
+        threading.Thread(target=_drain_stdout, daemon=True,
+                         name="takeover-node-stdout").start()
+        threading.Thread(target=_drain_stderr, daemon=True,
+                         name="takeover-node-stderr").start()
+        host, port = self._config.bind_host, self._config.port
+        try:
+            port = self._wait_node_ready(proc, stdout_lines)
+        except Exception:
+            with contextlib.suppress(Exception):
+                proc.kill()
+            err = ""
+            try:
+                _, raw_err = proc.communicate(timeout=5)
+                err = (raw_err or b"").decode("utf-8", "replace")[-500:]
+            except Exception:  # noqa: BLE001 - stderr is best effort
+                pass
+            raise RuntimeError(
+                "takeover frame server failed to start"
+                + (f": {err.strip()}" if err.strip() else "")) from None
+        transport = _NodeTransport(proc, host, port, stderr_lines,
+                                 stderr_lock)
+        _LIVE_TRANSPORTS.add(transport)
+        self._server = transport
+        return transport
+
+    def _wait_node_ready(self, proc: subprocess.Popen,
+                         stdout_lines: queue.Queue[str],
+                         timeout_s: float = 15.0) -> int:
+        """Read the Node READY line (``READY {"port": N}``) with a
+        deadline. Returns the bound port. The stdout drain thread
+        feeds the queue; the wait polls it so a silent-but-alive
+        Node cannot hang the wait past its deadline."""
+        deadline = time.time() + max(1.0, timeout_s)
+        while time.time() < deadline:
+            if proc.poll() is not None:
+                raise RuntimeError("node exited before READY")
+            try:
+                text = stdout_lines.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            if text.startswith("READY "):
+                try:
+                    return int(json.loads(text[6:])["port"])
+                except (ValueError, KeyError, TypeError):
+                    continue
+        raise RuntimeError("node did not report READY in time")
 
     @property
     def server_url(self) -> str:
@@ -629,34 +764,19 @@ class TakeoverManager:
             return self._config.base_url.rstrip("/")
         return self.server_url
 
-    def frame_for(self, grant: TakeoverGrant) -> bytes | None:
-        """Latest screenshot for a grant, throttled by profile interval."""
-        tab = grant.tab
-        if tab is None:
-            return None
-        interval = self._config.frame_interval()
-        now = self._clock()
-        with self._frame_lock:
-            cached = self._frame_cache.get(grant.session_id)
-            if cached is not None and now - cached[1] < interval:
-                return cached[0]
-        try:
-            png = tab.screenshot_png()
-        except Exception:  # noqa: BLE001 - frame errors are 502s
-            return None
-        if not isinstance(png, (bytes, bytearray)) or not png:
-            return None
-        raw = bytes(png)
-        with self._frame_lock:
-            self._frame_cache[grant.session_id] = (raw, now)
-        return raw
-
     def shutdown(self) -> None:
         server, self._server = self._server, None
         if server is not None:
             try:
                 server.shutdown()
                 server.server_close()
+            except Exception:  # noqa: BLE001 - shutdown is best effort
+                pass
+        control, self._control_server = self._control_server, None
+        if control is not None:
+            try:
+                control.shutdown()
+                control.server_close()
             except Exception:  # noqa: BLE001 - shutdown is best effort
                 pass
 

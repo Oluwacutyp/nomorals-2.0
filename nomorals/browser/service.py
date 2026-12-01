@@ -24,6 +24,7 @@ import mimetypes
 import os
 import random
 import re
+import socket
 import time
 import urllib.error
 import urllib.parse
@@ -537,6 +538,16 @@ _LOW_RESOURCE_CHROME_ARGS = [
     "--disable-gpu",
 ]
 
+
+def _free_loopback_port() -> int:
+    """A free 127.0.0.1 port for the browser's CDP endpoint
+    (bind 0, read, close). Best effort: the launcher binds it
+    promptly; a race is an honest launch error."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
 #: Fallback accessibility-tree walker for snapshot() when the driver has
 #: no aria_snapshot (older playwright). Produces the same ref-handle
 #: shape as playwright's tree — ``- role "name" [ref=fN]`` — so agents
@@ -781,6 +792,19 @@ class RenderedTab:
         self._browser: Any = None
         self._context: Any = None
         self._page: Any = None
+        #: CDP port this tab's chromium listens on (loopback), or
+        #: None before the browser is launched. The takeover
+        #: transport attaches its screencast here; the port is
+        #: loopback-only, never exposed by the takeover link.
+        self._cdp_port: int | None = None
+
+    @property
+    def cdp_http_url(self) -> str:
+        """This tab's CDP HTTP endpoint (``http://127.0.0.1:<port>``),
+        or ``""`` before the browser is launched. Loopback-only."""
+        if self._cdp_port is None:
+            return ""
+        return f"http://127.0.0.1:{self._cdp_port}"
 
     # -- page telemetry ------------------------------------------------------
     def _remember(self, buf: list[dict[str, Any]], entry: dict[str, Any],
@@ -981,6 +1005,12 @@ class RenderedTab:
             }
             if self._stealth.get("enabled"):
                 launch_kwargs["args"].extend(_STEALTH_CHROME_ARGS)
+            # CDP on a free loopback port: the takeover transport
+            # attaches its screencast here (no per-second
+            # screenshots). The port is loopback-only.
+            self._cdp_port = _free_loopback_port()
+            launch_kwargs["args"].append(
+                f"--remote-debugging-port={self._cdp_port}")
             proxy_cfg = _playwright_proxy_config(self._proxy)
             if proxy_cfg:
                 launch_kwargs["proxy"] = proxy_cfg
@@ -3327,6 +3357,17 @@ class RenderedTabTakeoverAdapter:
     @property
     def title(self) -> str:
         return str(getattr(self._tab, "title", "") or "")
+
+    @property
+    def cdp_http_url(self) -> str:
+        """The tab's CDP HTTP endpoint (loopback) for the Node
+        transport's screencast, or "" when the tab has none."""
+        getter = getattr(self._tab, "cdp_http_url", None)
+        try:
+            value = getter() if callable(getter) else getter
+        except Exception:  # noqa: BLE001 - tab reads are data
+            return ""
+        return str(value or "")
 
     def html(self) -> str:
         raw = self._tab.html()

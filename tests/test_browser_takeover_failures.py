@@ -1,18 +1,20 @@
 """Failure pins for nomorals/browser/takeover.py (tail-69).
 
-Every site is an adjudicated EXCLUSION: profile tuning falls back to
-the documented default interval, a dead peer ends the send, handoff
-notes are bookkeeping behind an already-recorded grant state, a
-crashing cleared-check reads as NOT cleared (fail-closed — the wall
-is verified before any resume and nothing is saved on a non-clear),
-a failed screenshot surfaces as the handler's explicit 502, and
-shutdown is best-effort teardown. The module's decision paths
-(token validation, limiter-style gates, audit) all bind and report.
-Each pin proves the guarded operation was attempted (spy), the
-degraded value that follows, an honest control, and that nothing was
-recorded on the browser failure ledger.
+Every site is an adjudicated EXCLUSION: a dead peer ends the send,
+handoff notes are bookkeeping behind an already-recorded grant
+state, a crashing cleared-check reads as NOT cleared (fail-closed —
+the wall is verified before any resume and nothing is saved on a
+non-clear), and shutdown is best-effort teardown. The module's
+decision paths (token validation, limiter-style gates, audit) all
+bind and report. Each pin proves the guarded operation was
+attempted (spy), the degraded value that follows, an honest control,
+and that nothing was recorded on the browser failure ledger.
+
+Retired by the Node transport (2026-12-01): 146 (the frame
+throttle — a CDP screencast has no poll interval) and 602
+(frame_for — no per-second screenshots; the "no frame faked"
+pin now lives as a live 502 in tests/test_takeover_node.py).
 """
-from unittest import mock
 
 from nomorals.browser import failures as browser_failures
 from nomorals.browser import takeover as tk
@@ -24,26 +26,14 @@ def _grant(session_id, **kw):
                             created_at=0.0, expires_at=1e18, **kw)
 
 
-# 146 — frame_interval: the profile lookup raises -> "" -> the
-# documented 1.0s default, the same value an unknown profile gets.
-# Sole consumer is the frame throttle.
-def test_146_profile_lookup_failure_uses_default_interval():
-    before = browser_failures.failure_count()
-    assert tk.TakeoverConfig(profile="termux").frame_interval() == 3.0
-    cfg = tk.TakeoverConfig()
-    with mock.patch("nomorals.core.profiles.get_profile_kind",
-                    side_effect=RuntimeError("profile boom")):
-        assert cfg.frame_interval() == 1.0
-    assert browser_failures.failure_count() == before
-
-
-# 283 — Handler._send: the peer disconnects mid-response -> the send
-# ends silently; the response channel is the failed thing, so there
-# is no surface left to report to and no state depends on it.
+# 283 — ControlHandler._send: the peer disconnects mid-response ->
+# the send ends silently; the response channel is the failed thing,
+# so there is no surface left to report to and no state depends on
+# it. (Retargeted from the old page handler: the Node transport's
+# control endpoint carries the same _send shape.)
 def test_283_send_survives_dead_peer():
     before = browser_failures.failure_count()
-    mgr = tk.TakeoverManager(tk.TakeoverConfig())
-    handler_cls = tk._make_handler(mgr)
+    handler_cls = tk._ControlHandler
     handler = handler_cls.__new__(handler_cls)
     handler.send_response = lambda *a: None
     handler.send_header = lambda *a: None
@@ -119,30 +109,6 @@ def test_548_crashing_check_reads_not_cleared():
     assert mgr._safe_check(boom) is False
     assert mgr._safe_check(lambda: True) is True  # honest controls
     assert mgr._safe_check(lambda: False) is False
-    assert browser_failures.failure_count() == before
-
-
-# 602 — frame_for: the screenshot raises -> None, which the handler
-# serves as an explicit 502 "no frame available"; no frame is faked.
-def test_602_screenshot_failure_is_no_frame():
-    before = browser_failures.failure_count()
-    mgr = tk.TakeoverManager(tk.TakeoverConfig())
-
-    class ShotBoomTab:
-        url = "https://x.test/"
-
-        def screenshot_png(self):
-            raise RuntimeError("shot boom")
-
-    class ShotOkTab:
-        url = "https://x.test/"
-
-        def screenshot_png(self):
-            return b"\x89PNG\r\n\x1a\nFAKE"
-
-    assert mgr.frame_for(_grant("s3", tab=ShotBoomTab())) is None
-    assert mgr.frame_for(_grant("s4", tab=ShotOkTab())) == \
-        b"\x89PNG\r\n\x1a\nFAKE"  # honest control
     assert browser_failures.failure_count() == before
 
 

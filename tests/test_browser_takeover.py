@@ -9,8 +9,6 @@ from __future__ import annotations
 
 import time
 
-import pytest
-
 from nomorals.browser.challenge import (
     ChallengeSolver,
     detect_challenge_signal,
@@ -292,43 +290,12 @@ def test_still_blocked_is_honest_no_blind_continue():
     assert res.resume_state is None
 
 
-def test_server_endpoints_need_token_and_forward_input():
-    from urllib.request import Request, urlopen
-    from urllib.error import HTTPError
-    import json
-
-    mgr = TakeoverManager(TakeoverConfig(bind_host="127.0.0.1", port=0))
-    tab = FakeTab(CF_HTML)
-    grant = mgr.request_takeover(
-        session_id="s7", url=tab.url, task_label="t",
-        signal_kind="cloudflare-challenge", attempts=[],
-        resume_state={"step": 1}, tab=tab, owner_chat="owner-1",
-    )
-    base = mgr.server_url
-    assert base
-    # No token -> 403.
-    with pytest.raises(HTTPError) as excinfo:
-        urlopen(base + "/takeover/nope/frame", timeout=5)
-    assert excinfo.value.code == 403
-    # Frame with token -> PNG bytes.
-    with urlopen(grant.url + "/frame", timeout=5) as resp:
-        assert resp.status == 200
-        assert resp.read().startswith(b"\x89PNG")
-    # Click forwards normalized coords into the tab.
-    req = Request(grant.url + "/click", data=json.dumps(
-        {"x": 0.5, "y": 0.25}).encode(), method="POST",
-        headers={"Content-Type": "application/json"})
-    with urlopen(req, timeout=5) as resp:
-        assert resp.status == 200
-    assert tab.clicks == [(0.5, 0.25)]
-    # Done marks the grant done.
-    req = Request(grant.url + "/done", data=json.dumps(
-        {"note": "done"}).encode(), method="POST",
-        headers={"Content-Type": "application/json"})
-    with urlopen(req, timeout=5) as resp:
-        assert resp.status == 200
-    assert grant.done is True
-    mgr.shutdown()
+# NOTE (2026-12-01, Node transport): the Python page/frame
+# endpoints are gone — the live view is served by the Node
+# process (CDP screencast). The endpoint pins moved to
+# tests/test_takeover_node.py, retargeted at the Node routes:
+# token-gated page + MJPEG stream + input forwarding, plus a
+# live-browser round-trip.
 
 
 # -- learning ----------------------------------------------------------------
