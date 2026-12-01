@@ -56,6 +56,11 @@ _BROWSER_TIMEOUT_S = 900
 
 _CHROMIUM_EXE_NAMES = frozenset({
     "chrome", "headless_shell", "chrome.exe", "headless_shell.exe",
+    # Playwright 1.49+ headless-shell builds name the binary
+    # "chrome-headless-shell" (chromium_headless_shell-* dirs) — the
+    # set above missed it, so a host with only that build reported
+    # no Chromium at all (lane html-codevideo, 2026-11-30).
+    "chrome-headless-shell", "chrome-headless-shell.exe",
 })
 
 
