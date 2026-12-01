@@ -572,4 +572,4 @@ class TestToolCount:
 
         count = len(ToolRegistry(SimpleNamespace()).register_builtins()
                     ._tools)
-        assert count == 813  # 813: braindispatch F3 added run_command
+        assert count == 814  # 814: human-character video chain added character_video

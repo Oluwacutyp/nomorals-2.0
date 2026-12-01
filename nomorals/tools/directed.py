@@ -437,6 +437,51 @@ def register(registry: Any) -> None:
                 "note": res.note}
 
     @registry.register(
+        "character_video",
+        description=(
+            "Make a character speak on camera — the human-character "
+            "video chain. ('make Ana say hello', 'have Devon introduce "
+            "herself'). character: a name from the character store, a "
+            "Character, or a dict (name/voice_name/rvc_model/face_ref). "
+            "script: the words the character speaks. face: a photo or "
+            "video of the character (defaults to the character's "
+            "face_ref). voice: a catalogue voice (defaults to the "
+            "character's voice). diffusion: auto (Wan, then LTX) | wan "
+            "| ltx | none — a diffusion establishing clip renders when "
+            "a GPU backend is available and is refused honestly "
+            "otherwise; the talking head still delivers. Returns the "
+            "MP4 path, the backends that actually rendered, and the "
+            "honest note."
+        ),
+        capability=Capability.MEDIA,
+    )
+    def character_video(character: str, script: str, *, face: str = "",
+                        voice: str = "", diffusion: str = "auto",
+                        diffusion_prompt: str = "",
+                        workdir: str | None = None) -> dict[str, Any]:
+        # lazy import (the directed tools import their organs inside
+        # the function, at the top of the body — isort flags a
+        # try-nested import block).
+        from ..media.directed.character_chain import character_video as _chain
+        try:
+            res = _chain(character, script, face=face, voice=voice,
+                         diffusion=diffusion,
+                         diffusion_prompt=diffusion_prompt,
+                         workdir=workdir)
+        except Exception as exc:  # noqa: BLE001 - includes ImportError
+            # and ModelUnavailable (both surface as an honest error);
+            # a missing character/face/script surfaces the same way.
+            return {"ok": False, "error": str(exc)}
+        return {"ok": True, "path": res.path,
+                "backend": res.lipsync_backend,
+                "voice": res.voice,
+                "voice_backend": res.voice_backend,
+                "rvc_applied": res.rvc_applied,
+                "diffusion_backend": res.diffusion_backend,
+                "diffusion_refused": res.diffusion_refused,
+                "duration_s": res.duration_s, "note": res.note}
+
+    @registry.register(
         "dub_video",
         description=(
             "Dub a video: translated text is spoken in a catalogue voice, "

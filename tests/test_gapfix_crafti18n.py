@@ -910,5 +910,5 @@ def test_tool_count_unchanged():
     # re-bases this pin if lane 115 ships first — rebased here: 789
     # after D5 (walabel) added whatsapp_account_label.)
     registry = _registry()
-    assert len(registry._tools) == 813  # 813: braindispatch F3 added run_command
+    assert len(registry._tools) == 814  # 814: human-character-video lane added character_video
     assert "craftlibs" in registry._tools

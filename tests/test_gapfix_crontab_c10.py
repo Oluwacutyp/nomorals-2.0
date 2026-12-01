@@ -310,4 +310,4 @@ def test_tool_count_still_810():
 
     registry = ToolRegistry(SimpleNamespace())
     registry.register_builtins()
-    assert len(registry._tools) == 813  # 813: braindispatch F3 added run_command
+    assert len(registry._tools) == 814  # 814: human-character-video lane added character_video

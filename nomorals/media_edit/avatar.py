@@ -723,6 +723,135 @@ def _provision_latentsync(box: dict[str, Any]) -> dict[str, Any]:
                    steps)
 
 
+def _patch_wav2lip_vendored_compat(repo: Path, steps: list[str]) -> None:
+    """Make the vendored 2020-era Wav2Lip code run on modern deps.
+
+    The provision installs current torch/librosa (the 2020 pins
+    have no wheels), and two vendored calls break against them:
+
+    - ``audio.py`` ``_build_mel_basis`` calls
+      ``librosa.filters.mel(sr, n_fft, ...)`` positionally; librosa
+      0.10+ made ``sr``/``n_fft`` keyword-only (``TypeError: mel()
+      takes 0 positional arguments``). Keyword args work on old
+      librosa too.
+    - ``inference.py`` ``_load`` calls ``torch.load(...)`` bare;
+      torch 2.6+ defaults ``weights_only=True``, which refuses the
+      TorchScript-archived Wav2Lip checkpoint. The checkpoint comes
+      from the Wav2Lip authors' own Drive link the provision
+      downloads, so ``weights_only=False`` is the documented remedy.
+
+    Both patches are idempotent (a repo that already carries them
+    is left alone). The sibling ``librosa.output.write_wav`` call
+    is dead code — no caller in the repo — so it needs no patch.
+    """
+    audio_py = repo / "audio.py"
+    try:
+        text = audio_py.read_text()
+    except OSError as exc:
+        steps.append(f"wav2lip vendored compat patch skipped: {exc}")
+        return
+    old_mel = ("    return librosa.filters.mel(hp.sample_rate, hp.n_fft, "
+               "n_mels=hp.num_mels,\n"
+               "                               fmin=hp.fmin, fmax=hp.fmax)")
+    if old_mel in text:
+        new_mel = ("    # librosa 0.10+ made sr/n_fft keyword-only — the "
+                   "2020-era\n"
+                   "    # positional call raises TypeError on the modern "
+                   "librosa\n"
+                   "    # the provision installs. Keyword args work on old\n"
+                   "    # librosa too.\n"
+                   "    return librosa.filters.mel(sr=hp.sample_rate, "
+                   "n_fft=hp.n_fft,\n"
+                   "                               n_mels=hp.num_mels,\n"
+                   "                               fmin=hp.fmin, fmax=hp.fmax)")
+        audio_py.write_text(text.replace(old_mel, new_mel))
+        steps.append("wav2lip vendored compat patch: "
+                     "librosa.filters.mel positional -> keyword args")
+    elif "sr=hp.sample_rate" in text:
+        steps.append("wav2lip vendored compat patch: mel call already "
+                     "patched")
+    else:
+        steps.append("wav2lip vendored compat patch NOT applied: "
+                     "audio.py _build_mel_basis shape unrecognized — the "
+                     "render will fail at librosa.filters.mel")
+    inf_py = repo / "inference.py"
+    try:
+        text = inf_py.read_text()
+    except OSError as exc:
+        steps.append(f"wav2lip torch.load patch skipped: {exc}")
+        return
+    # the continuation line carries 8 tabs (verified against the
+    # vendored file — count them, do not guess).
+    old_load = ("\tif device == 'cuda':\n"
+                "\t\tcheckpoint = torch.load(checkpoint_path)\n"
+                "\telse:\n"
+                "\t\tcheckpoint = torch.load(checkpoint_path,\n"
+                "\t\t\t\t\t\t\t\tmap_location=lambda storage, loc: storage)")
+    if old_load in text:
+        new_load = ("\t# torch 2.6+ defaults weights_only=True, which "
+                    "refuses the\n"
+                    "\t# TorchScript-archived Wav2Lip checkpoint (it comes "
+                    "from the\n"
+                    "\t# authors' own Drive link, so weights_only=False is "
+                    "the remedy).\n"
+                    "\tif device == 'cuda':\n"
+                    "\t\tcheckpoint = torch.load(checkpoint_path, "
+                    "weights_only=False)\n"
+                    "\telse:\n"
+                    "\t\tcheckpoint = torch.load(checkpoint_path, "
+                    "weights_only=False,\n"
+                    "\t\t\t\t\t\t\t\tmap_location=torch.device('cpu'))")
+        inf_py.write_text(text.replace(old_load, new_load))
+        steps.append("wav2lip vendored compat patch: torch.load "
+                     "weights_only=False")
+    elif "weights_only=False" in text:
+        steps.append("wav2lip vendored compat patch: torch.load already "
+                     "patched")
+    else:
+        steps.append("wav2lip vendored compat patch NOT applied: "
+                     "inference.py _load shape unrecognized — the render "
+                     "will fail at torch.load")
+    # torch.jit.load (what torch.load dispatches to for this
+    # TorchScript-archived checkpoint) rejects the 2020-era
+    # map_location lambda — modern torch only accepts None, a string
+    # or a torch.device. torch.device('cpu') is the same mapping.
+    text = inf_py.read_text()
+    old_lambda = "map_location=lambda storage, loc: storage"
+    if old_lambda in text:
+        inf_py.write_text(text.replace(
+            old_lambda, "map_location=torch.device('cpu')"))
+        steps.append("wav2lip vendored compat patch: torch.jit "
+                     "map_location lambda -> torch.device('cpu')")
+    # The dispatch also changes the RETURN shape: torch.load now
+    # hands back a ScriptModule, and load_model reads
+    # checkpoint["state_dict"] — a ScriptModule has no __getitem__.
+    # Hand load_model the module's state dict in the shape it reads.
+    text = inf_py.read_text()
+    if '"state_dict": checkpoint.state_dict()' in text:
+        steps.append("wav2lip vendored compat patch: ScriptModule "
+                     "state_dict already handled")
+    elif "\treturn checkpoint\n\ndef load_model" in text:
+        old_ret = "\treturn checkpoint\n\ndef load_model"
+        new_ret = ("\t# torch 2.6+ dispatches torch.load to torch.jit.load "
+                   "for this\n"
+                   "\t# TorchScript-archived checkpoint, returning a "
+                   "ScriptModule —\n"
+                   "\t# load_model reads checkpoint[\"state_dict\"], so hand "
+                   "it the\n"
+                   "\t# module's state dict in that shape. (A plain dict "
+                   "has no\n"
+                   "\t# .state_dict, so the old-torch path is untouched.)\n"
+                   "\tif hasattr(checkpoint, \"state_dict\"):\n"
+                   "\t\treturn {\"state_dict\": checkpoint.state_dict()}\n"
+                   "\treturn checkpoint\n\ndef load_model")
+        inf_py.write_text(text.replace(old_ret, new_ret))
+        steps.append("wav2lip vendored compat patch: ScriptModule -> "
+                     "state_dict shape for load_model")
+    else:
+        steps.append("wav2lip vendored compat patch NOT applied: "
+                     "inference.py _load return shape unrecognized")
+
+
 def _provision_wav2lip(box: dict[str, Any]) -> dict[str, Any]:
     """Wav2Lip: clone + venv + modern deps + both checkpoints."""
     steps: list[str] = []
@@ -749,6 +878,7 @@ def _provision_wav2lip(box: dict[str, Any]) -> dict[str, Any]:
     if venv_python is None:
         return _report(False, "failed",
                        "Wav2Lip venv creation failed", steps)
+    _patch_wav2lip_vendored_compat(repo, steps)
     proc = _run([venv_python, "-m", "pip", "install", "-q",
                  "--extra-index-url",
                  "https://download.pytorch.org/whl/cpu",
@@ -767,7 +897,10 @@ def _provision_wav2lip(box: dict[str, Any]) -> dict[str, Any]:
             return _report(False, "failed",
                            "gdown is needed for the checkpoint "
                            "download", steps)
-        proc = _run([sys.executable, "-m", "gdown", "--fuzzy",
+        # gdown 5+ takes the full Drive URL as url_or_id and dropped
+        # the --fuzzy flag (this box has gdown 6.5.2, which rejects
+        # --fuzzy outright) — pass the URL bare.
+        proc = _run([sys.executable, "-m", "gdown",
                      WAV2LIP_GAN_DRIVE_URL, "-O", str(ckpt)],
                     timeout=1800)
         steps.append(f"gdown wav2lip_gan.pth: rc={proc.returncode}")
@@ -833,8 +966,16 @@ def provision_backends(backends: Any = None, *,
         installed = (_latentsync_installed() if name == "latentsync"
                      else _wav2lip_installed())
         if installed:
-            reports[name] = _report(True, "already-installed",
-                                    f"{name} already installed")
+            detail = f"{name} already installed"
+            if name == "wav2lip":
+                # an existing install still needs the librosa compat
+                # patch — the vendored audio.py predates it, and the
+                # already-installed path never runs _provision_wav2lip.
+                patch_steps: list[str] = []
+                _patch_wav2lip_vendored_compat(wav2lip_dir(), patch_steps)
+                if patch_steps:
+                    detail += " (" + "; ".join(patch_steps) + ")"
+            reports[name] = _report(True, "already-installed", detail)
             continue
         gate = (latentsync_gate if name == "latentsync"
                 else wav2lip_gate)

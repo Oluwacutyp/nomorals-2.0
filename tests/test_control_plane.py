@@ -555,8 +555,8 @@ class RegistryCountTests(unittest.TestCase):
     def test_registry_count_is_808_after_f3(self) -> None:
         registry = ToolRegistry(SimpleNamespace()).register_builtins()
         tools = registry.schemas()
-        self.assertEqual(len(tools), 813,  # 813: braindispatch F3 added run_command
-                         "808 after this lane (F3) added control; 809 after this lane (moneyprinter) added make_short; 810 after this lane (VoiceStudio) added voicestudio; 811 after this lane (Animato) added animato_spark; 812 after this lane (Animato autopost) added animato_autopost; 813 after braindispatch F3 added run_command")
+        self.assertEqual(len(tools), 814,  # 814: human-character-video lane added character_video
+                         "808 after this lane (F3) added control; 809 after this lane (moneyprinter) added make_short; 810 after this lane (VoiceStudio) added voicestudio; 811 after this lane (Animato) added animato_spark; 812 after this lane (Animato autopost) added animato_autopost; 813 after braindispatch F3 added run_command; 814 after this lane (human-character-video) added character_video")
 
 
 if __name__ == "__main__":

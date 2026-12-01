@@ -207,7 +207,7 @@ class TestBootTime(unittest.TestCase):
                           for n, s in warm_reg._tools.items()}
             print(f"\nboot cold={cold_s:.1f}s warm={warm_s:.1f}s "
                   f"ratio={warm_s / cold_s:.2f}")
-            self.assertEqual(len(cold_reg._tools), 813)
+            self.assertEqual(len(cold_reg._tools), 814)
             self.assertEqual(flags_cold, flags_warm)
             self.assertLess(warm_s, 0.7 * cold_s,
                             f"warm boot {warm_s:.1f}s not fast enough "
@@ -491,9 +491,9 @@ class TestCoreMindGate(unittest.TestCase):
 # ── 4. dj tool agrees with the dj kind ───────────────────────────────
 
 class TestDjTool(unittest.TestCase):
-    def test_registry_stays_813(self):
+    def test_registry_stays_814(self):
         # 812 -> 813 in F3: the run_command bridge tool.
-        self.assertEqual(len(_shared_registry()._tools), 813)
+        self.assertEqual(len(_shared_registry()._tools), 814)
 
     def test_dj_tool_needs_brain(self):
         # Slice 2 left the dj TOOL False (its 7-hop chain was cut by

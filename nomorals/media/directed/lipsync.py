@@ -113,6 +113,34 @@ def _has_torch_cuda() -> tuple[bool, bool]:
     return has_torch, cuda
 
 
+def _venv_has_torch(python: str) -> bool:
+    """torch importable under ``python`` — the interpreter that will
+    actually run the driver.
+
+    The drivers shell out to their own venv python (Wav2Lip,
+    LatentSync, SadTalker each carry one); torch living there does
+    not mean torch is importable in the caller's interpreter, and
+    the caller having torch does not mean the venv does. So when the
+    caller has no torch, the probe runs in the driver interpreter —
+    a find_spec check, never a torch import (the old code avoided
+    the import cost, and this keeps that: a bare interpreter start).
+    """
+    if python == sys.executable:
+        try:
+            return find_spec("torch") is not None
+        except Exception:  # noqa: BLE001 - probe, False is a valid answer
+            return False
+    try:
+        proc = subprocess.run(
+            [python, "-c",
+             "import importlib.util as _u; raise SystemExit("
+             "0 if _u.find_spec('torch') is not None else 1)"],
+            capture_output=True, timeout=120)
+        return proc.returncode == 0
+    except Exception:  # noqa: BLE001 - probe, False is a valid answer
+        return False
+
+
 # ── backend resolution ─────────────────────────────────────────────
 # The avatar organ provisions LatentSync + Wav2Lip to its canonical
 # homes (~/LatentSync, ~/Wav2Lip); the directed organ resolves those
@@ -223,6 +251,11 @@ def _sadtaker_python() -> str:
 # ── backend status checks ────────────────────────────────────────────
 def wav2lip_status() -> dict:
     has_torch, cuda = _has_torch_cuda()
+    if not has_torch:
+        # torch lives in the Wav2Lip venv, not the caller's
+        # interpreter — the driver runs there, so that is the torch
+        # that counts (the provision installs it for CPU boxes).
+        has_torch = _venv_has_torch(_wav2lip_python())
     repo = _wav2lip_repo()
     weights = _wav2lip_ckpt()
     sfd = _wav2lip_s3fd()
@@ -245,6 +278,11 @@ def wav2lip_status() -> dict:
 
 def latentsync_status() -> dict:
     has_torch, cuda = _has_torch_cuda()
+    if not has_torch:
+        # torch lives in the LatentSync venv, not the caller's
+        # interpreter — the driver runs there, so that is the torch
+        # that counts.
+        has_torch = _venv_has_torch(_latentsync_python())
     repo = _latentsync_repo()
     unet = _latentsync_unet()
     tiny = _latentsync_tiny()
@@ -290,6 +328,11 @@ def latentsync_status() -> dict:
 
 def sadtaker_status() -> dict:
     has_torch, cuda = _has_torch_cuda()
+    if not has_torch:
+        # torch lives in the SadTalker venv, not the caller's
+        # interpreter — the driver runs there, so that is the torch
+        # that counts.
+        has_torch = _venv_has_torch(_sadtaker_python())
     repo = _sadtaker_repo()
     ok = (has_torch and cuda and repo.is_dir()
           and (repo / "inference.py").is_file()
@@ -323,8 +366,12 @@ def wav2lip_sync(video: str, audio: str, *, out_path: str | None = None,
          "--outfile", out],
         cwd=str(repo), capture_output=True, timeout=3600)
     if proc.returncode != 0 or not os.path.exists(out):
-        raise RuntimeError("Wav2Lip failed: "
-                           + proc.stderr.decode()[-2000:])
+        # name the exit code: a negative rc means the driver was
+        # killed by a signal (-9/SIGKILL is usually the OOM killer
+        # on a tight box), not a render error in its own stderr.
+        raise RuntimeError(
+            f"Wav2Lip failed (rc={proc.returncode}): "
+            + proc.stderr.decode()[-2000:])
     return LipSyncResult(path=out, backend="wav2lip",
                          note="neural lip sync (Wav2Lip, 96px mouth region)")
 
@@ -371,8 +418,9 @@ def latentsync_sync(video: str, audio: str, *, out_path: str | None = None,
          "--guidance_scale", str(guidance)],
         cwd=str(repo), capture_output=True, timeout=3600)
     if proc.returncode != 0 or not os.path.exists(out):
-        raise RuntimeError("LatentSync failed: "
-                           + proc.stderr.decode()[-2000:])
+        raise RuntimeError(
+            f"LatentSync failed (rc={proc.returncode}): "
+            + proc.stderr.decode()[-2000:])
     return LipSyncResult(path=out, backend="latentsync",
                          note="neural lip sync (LatentSync 1.6, diffusion)")
 
@@ -396,8 +444,9 @@ def sadtaker_animate(image: str, audio: str, *,
     # SadTalker names output itself; find the mp4
     mp4s = sorted(wd.glob("*.mp4"))
     if proc.returncode != 0 or not mp4s:
-        raise RuntimeError("SadTalker failed: "
-                           + proc.stderr.decode()[-2000:])
+        raise RuntimeError(
+            f"SadTalker failed (rc={proc.returncode}): "
+            + proc.stderr.decode()[-2000:])
     if str(mp4s[0]) != out:
         import shutil
         shutil.move(str(mp4s[0]), out)

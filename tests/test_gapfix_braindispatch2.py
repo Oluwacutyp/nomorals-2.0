@@ -514,7 +514,7 @@ class CensusSampleTests(unittest.TestCase):
         # The count moves when tools are added, never because of
         # the derivation itself — 812 -> 813 in slice 3 (F3,
         # gapfix174), which adds the run_command bridge tool.
-        self.assertEqual(len(_shared_registry()._tools), 813)
+        self.assertEqual(len(_shared_registry()._tools), 814)
 
     def test_branch_function_returns_none_without_branch_or_else(self):
         # A verb with no branch and no else has no path to analyze

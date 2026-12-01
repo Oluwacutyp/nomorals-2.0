@@ -273,7 +273,7 @@ class CensusReproductionTests(unittest.TestCase):
 
     def test_registry_counts_hold(self):
         reg = _shared_registry()
-        self.assertEqual(len(reg._tools), 813)
+        self.assertEqual(len(reg._tools), 814)
         self.assertEqual(
             sum(1 for n in reg._tools if reg.derived_needs_brain(n)),
             72)

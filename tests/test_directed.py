@@ -123,7 +123,16 @@ def test_warp_end_to_end(tmp_path):
     assert os.path.getsize(res.path) > 1000
 
 
-def test_lipsync_backends_report_unavailable():
+def test_lipsync_backends_report_unavailable(monkeypatch):
+    # Simulate "no backend installed" instead of assuming the box
+    # has none: Wav2Lip is provisioned on this box now (the
+    # human-character-video lane installs it), so a live-box
+    # assertion would fail wherever the provision has run. The
+    # statuses still report unavailable when torch is absent in
+    # both the caller and the driver venvs.
+    import nomorals.media.directed.lipsync as ls
+    monkeypatch.setattr(ls, "_has_torch_cuda", lambda: (False, False))
+    monkeypatch.setattr(ls, "_venv_has_torch", lambda python: False)
     from nomorals.media.directed.lipsync import (
         wav2lip_status, latentsync_status, sadtaker_status)
     for fn in (wav2lip_status, latentsync_status, sadtaker_status):
