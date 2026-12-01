@@ -21,6 +21,12 @@ adds to the family):
 - ``chart-build`` — a chart growing bar by bar (or drawing its line),
   values labelled.
 
+Plus the Manim-class presets (lane 88): ``write-on`` (the equation
+writes itself character by character, then the result lands),
+``axes-and-plot`` (the axes draw themselves in, then the curve traces
+across them), ``transform`` (one shape becomes the next), and
+``vector-arrows`` (arrows from one origin, each labelled).
+
 An unknown preset name is refused with the list of real ones — never
 a silent default. A preset that cannot build its scene (empty lines,
 more values than code lines, a malformed chart series) raises
@@ -179,6 +185,135 @@ def _build_chart_build(*, series: Any = None, title: str = "",
             "series": _parse_series(series)}
 
 
+def _build_write_on(*, equation: Any = None, result: Any = None,
+                    title: str = "") -> dict[str, Any]:
+    """The equation writes itself, then the result lands.
+
+    One equation line with ``write`` (the engine reveals it
+    character by character across its own window — Manim's Write),
+    then the result as a boxed line in its own step. The result is
+    optional: without it the video is the write-on alone.
+    """
+    eq = str(equation or "").strip()
+    if not eq:
+        raise VideogenError(
+            "write-on needs a non-empty 'equation' — the line that "
+            "writes itself, e.g. 'x^2 + 2x + 1'")
+    lines: list[dict[str, Any]] = [{"text": eq, "write": True}]
+    res = str(result or "").strip()
+    if res:
+        lines.append({"text": res, "box": True})
+    return {"engine": "equation", "kind": "equation",
+            "title": str(title or ""), "lines": lines}
+
+
+def _build_axes_and_plot(*, series: Any = None, title: str = "",
+                         chart: str = "line", xlabel: str = "",
+                         ylabel: str = "") -> dict[str, Any]:
+    """The axes draw themselves in, then the curve traces across.
+
+    A chart scene with ``axes_draw``: step 0 is the axes drawing in
+    (the engine draws them across step 0's window), and each series
+    point builds from step 1 — the points carry their steps
+    explicitly. The curve (``chart="line"``, the default) traces
+    point to point; ``chart="bar"`` grows the bars instead.
+    """
+    kind = str(chart or "line").strip().lower()
+    if kind not in ("bar", "line"):
+        raise VideogenError(
+            f"axes-and-plot 'chart' must be 'bar' or 'line', got "
+            f"{chart!r}")
+    points = _parse_series(series)
+    stepped = [dict(pt, step=i + 1) for i, pt in enumerate(points)]
+    return {"engine": "chart", "kind": "chart",
+            "title": str(title or ""), "chart": kind,
+            "series": stepped, "axes_draw": True,
+            "xlabel": str(xlabel or ""), "ylabel": str(ylabel or "")}
+
+
+def _build_transform(*, stages: Any = None,
+                     title: str = "") -> dict[str, Any]:
+    """One shape becoming the next, in order.
+
+    ``stages`` is ``"shape:label | shape:label"`` — shape is ``box``
+    or ``circle``, the label names the shape on screen. At least two
+    stages: a morph needs something to become something else.
+    """
+    if isinstance(stages, (list, tuple)):
+        raw = [str(v).strip() for v in stages if str(v).strip()]
+    elif isinstance(stages, str):
+        raw = [s.strip() for s in stages.split("|") if s.strip()]
+    else:
+        raw = []
+    if len(raw) < 2:
+        raise VideogenError(
+            "transform needs at least two stages — pass "
+            "'shape:label | shape:label', e.g. "
+            "'box:square | circle:circle'")
+    built: list[dict[str, Any]] = []
+    for item in raw:
+        shape, sep, label = item.partition(":")
+        shape = shape.strip().lower()
+        if shape not in ("box", "circle"):
+            raise VideogenError(
+                f"transform stage {item!r}: shape must be 'box' or "
+                f"'circle', got {shape!r}")
+        built.append({"shape": shape,
+                      "label": label.strip() if sep else shape})
+    return {"engine": "transform", "kind": "transform",
+            "title": str(title or ""), "stages": built}
+
+
+def _build_vector_arrows(*, vectors: Any = None,
+                         title: str = "") -> dict[str, Any]:
+    """Arrows from one origin, each labelled — the vector diagram.
+
+    ``vectors`` is ``"label:degrees | label:degrees"`` — 0° points
+    east, 90° points north. Every arrow draws from the origin node,
+    the tip node carrying the label, the diagram engine's own
+    arrowhead on the edge.
+    """
+    if isinstance(vectors, (list, tuple)):
+        raw = [str(v).strip() for v in vectors if str(v).strip()]
+    elif isinstance(vectors, str):
+        raw = [s.strip() for s in vectors.split("|") if s.strip()]
+    else:
+        raw = []
+    if not raw:
+        raise VideogenError(
+            "vector-arrows needs non-empty 'vectors' — pass "
+            "'label:degrees | label:degrees', e.g. "
+            "'east:0 | north:90'")
+    import math
+
+    radius = 0.32
+    nodes = [{"id": "origin", "label": "O", "x": 0.5, "y": 0.5,
+              "shape": "circle", "step": 0}]
+    edges: list[dict[str, Any]] = []
+    for i, item in enumerate(raw):
+        label, sep, angle = item.partition(":")
+        if not sep or not label.strip():
+            raise VideogenError(
+                f"vector-arrows could not read a label:degrees pair "
+                f"from {item!r} — try 'east:0 | north:90'")
+        try:
+            deg = float(angle)
+        except ValueError:
+            raise VideogenError(
+                f"vector-arrows could not read a number from "
+                f"{item!r} — try 'east:0 | north:90'") from None
+        rad = math.radians(deg)
+        tx = 0.5 + radius * math.cos(rad)
+        ty = 0.5 - radius * math.sin(rad)
+        nodes.append({"id": f"tip{i}", "label": label.strip(),
+                      "x": round(tx, 4), "y": round(ty, 4),
+                      "shape": "circle", "step": i + 1})
+        edges.append({"from": "origin", "to": f"tip{i}", "label": "",
+                      "step": i + 1})
+    return {"engine": "diagram", "kind": "diagram",
+            "title": str(title or ""), "nodes": nodes, "edges": edges}
+
+
 PRESETS: dict[str, dict[str, Any]] = {
     "equation-walkthrough": {
         "description": ("An equation building up line by line — the "
@@ -211,6 +346,37 @@ PRESETS: dict[str, dict[str, Any]] = {
                    "chart ('bar' or 'line', default 'bar')",
                    "title (optional)"],
         "build": _build_chart_build,
+    },
+    "write-on": {
+        "description": ("The equation writes itself character by "
+                        "character, then the result lands boxed."),
+        "params": ["equation (required)",
+                   "result (optional — the line that lands)",
+                   "title (optional)"],
+        "build": _build_write_on,
+    },
+    "axes-and-plot": {
+        "description": ("The axes draw themselves in, then the curve "
+                        "traces across them point by point."),
+        "params": ["series ('a:3, b:5', required)",
+                   "chart ('line' or 'bar', default 'line')",
+                   "xlabel (optional)", "ylabel (optional)",
+                   "title (optional)"],
+        "build": _build_axes_and_plot,
+    },
+    "transform": {
+        "description": ("One shape becomes the next, in order — the "
+                        "morph."),
+        "params": ["stages ('box:square | circle:circle', required)",
+                   "title (optional)"],
+        "build": _build_transform,
+    },
+    "vector-arrows": {
+        "description": ("Arrows from one origin, each labelled — the "
+                        "vector diagram."),
+        "params": ["vectors ('east:0 | north:90', required)",
+                   "title (optional)"],
+        "build": _build_vector_arrows,
     },
 }
 

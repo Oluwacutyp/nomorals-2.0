@@ -8,9 +8,10 @@ engines over one discipline:
 
 * **Scenes are data.** A scene is a plain dict in a procedural
   segment's ``design`` (``engine`` = ``diagram`` | ``equation`` |
-  ``chart`` | ``code``, or the family name ``explainer`` + ``kind``), validated
-  by :func:`validate_design` at compile time — a malformed scene is
-  a build error naming the field, never a render-time surprise.
+  ``chart`` | ``code`` | ``transform``, or the family name
+  ``explainer`` + ``kind``), validated by :func:`validate_design`
+  at compile time — a malformed scene is a build error naming the
+  field, never a render-time surprise.
 * **Deterministic frame functions.** Every frame is a pure function
   of (spec, size, t): no wall clock, no unseeded randomness, no
   model. The same document renders the same frames on every run —
@@ -19,8 +20,8 @@ engines over one discipline:
   appear across their step's window with the studio's smooth ease —
   a labelled diagram assembles node by node, an equation accrues
   line by line, a chart grows bar by bar, a code trace lights each
-  line in turn (Manim's build idiom,
-  Devon-shaped).
+  line in turn, a transform morphs one shape into the next (Manim's
+  build idiom, Devon-shaped).
 * **Text is rendered, never model-drawn** (the P-brainstorm rule):
   labels, equations and values are composited by the deterministic
   text path — ``_core.find_font``/``text_size``, the same helpers
@@ -29,7 +30,7 @@ engines over one discipline:
   timing keeps its §2.4 provenance label (``measured`` /
   ``estimated`` / ``authored``) and the compile record states it.
 
-Out of scope stays refused, by name: engines outside the four
+Out of scope stays refused, by name: engines outside the five
 kinds (an ``explainer`` with no ``kind`` names no buildable scene),
 and scripted/freeform scene code — §1.5d's family is declarative
 scene data, not an embedded runtime (the §1.3b decision row).
@@ -72,7 +73,7 @@ __all__ = [
 ]
 
 #: the scene kinds the §1.5d family builds.
-EXPLAINER_KINDS = ("diagram", "equation", "chart", "code")
+EXPLAINER_KINDS = ("diagram", "equation", "chart", "code", "transform")
 
 #: engine names a procedural segment may carry for this family:
 #: the three kinds directly, plus the family alias (``explainer``),
@@ -88,6 +89,8 @@ _KIND_LABELS = {
              "draws on, values labelled",
     "code": "code trace — lines light up in execution order, the "
             "state each line leaves behind named beside it",
+    "transform": "shape morph — one centred shape becomes the next, "
+                 "in order",
 }
 
 # the studio's explainer palette (dark board, one accent family)
@@ -132,7 +135,7 @@ def explainer_kind(design: dict[str, Any]) -> str:
 
     The refusal is the family's scope boundary: engine ``explainer``
     with no (or an unknown) ``kind`` names no buildable scene, and
-    anything outside §1.5d's three kinds stays unbuilt on purpose.
+    anything outside §1.5d's five kinds stays unbuilt on purpose.
     """
     engine = str((design or {}).get("engine", ""))
     if engine in EXPLAINER_KINDS:
@@ -144,11 +147,12 @@ def explainer_kind(design: dict[str, Any]) -> str:
         raise MotionStudioError(
             f"explainer segment names no buildable scene kind "
             f"(kind={kind!r}) — the plan §1.5d family builds "
-            f"'diagram', 'equation', 'chart' and 'code' scenes; set "
-            f"design['kind'] to one of those")
+            f"'diagram', 'equation', 'chart', 'code' and 'transform' "
+            f"scenes; set design['kind'] to one of those")
     raise MotionStudioError(
         f"not an explainer engine: {engine!r} — the plan §1.5d "
-        f"family builds 'diagram', 'equation', 'chart' and 'code'")
+        f"family builds 'diagram', 'equation', 'chart', 'code' and "
+        f"'transform'")
 
 
 # ---------------------------------------------------------------------------
@@ -266,6 +270,10 @@ def _validate_equation(design: dict[str, Any]) -> dict[str, Any]:
         step, at = _step_of(raw, i, what)  # each line its own step
         lines.append({"text": text, "note": str(raw.get("note", "")),
                       "box": bool(raw.get("box", False)),
+                      # "write" is the Manim Write idiom: the line
+                      # reveals character by character across its own
+                      # window instead of fading in whole.
+                      "write": bool(raw.get("write", False)),
                       "step": step, "at": at})
     return {"lines": lines, "steps": _steps_of(lines)}
 
@@ -308,8 +316,44 @@ def _validate_chart(design: dict[str, Any]) -> dict[str, Any]:
         top = max(p["value"] for p in series)
         ymax = top * 1.15 if top > 0 else 1.0
     return {"chart": chart, "series": series,
-            "ylabel": str(design.get("ylabel", "")), "ymax": ymax,
+            "ylabel": str(design.get("ylabel", "")),
+            "xlabel": str(design.get("xlabel", "")),
+            # "axes_draw" is the Manim Axes idiom: the axes draw
+            # themselves in across step 0's window (series points
+            # then build from step 1) instead of sitting baked in
+            # from t=0. The preset sets each point's step explicitly.
+            "axes_draw": bool(design.get("axes_draw", False)),
+            "ymax": ymax,
             "steps": _steps_of(series)}
+
+
+def _validate_transform(design: dict[str, Any]) -> dict[str, Any]:
+    stages_in = design.get("stages")
+    if not isinstance(stages_in, list) or not stages_in:
+        raise MotionStudioError(
+            "transform scene needs a non-empty 'stages' list")
+    if len(stages_in) < 2:
+        raise MotionStudioError(
+            "transform scene needs at least two stages — one shape "
+            "becoming another")
+    stages: list[dict[str, Any]] = []
+    for i, raw in enumerate(stages_in):
+        what = f"transform stage #{i}"
+        if not isinstance(raw, dict):
+            raise MotionStudioError(f"{what}: must be a dict")
+        shape = str(raw.get("shape", "box"))
+        if shape not in NODE_SHAPES:
+            raise MotionStudioError(
+                f"{what}: shape must be one of {NODE_SHAPES}, "
+                f"got {shape!r}")
+        label = str(raw.get("label", shape)).strip()
+        if not label:
+            raise MotionStudioError(f"{what}: empty 'label'")
+        step, at = _step_of(raw, i, what)  # each stage its own step
+        stages.append({"shape": shape, "label": label,
+                       "color": _color_of(raw, i, what),
+                       "step": step, "at": at})
+    return {"stages": stages, "steps": _steps_of(stages)}
 
 
 def _validate_code(design: dict[str, Any]) -> dict[str, Any]:
@@ -353,6 +397,8 @@ def validate_design(design: dict[str, Any]) -> dict[str, Any]:
         spec.update(_validate_equation(design))
     elif kind == "code":
         spec.update(_validate_code(design))
+    elif kind == "transform":
+        spec.update(_validate_transform(design))
     else:
         spec.update(_validate_chart(design))
     return spec
@@ -447,7 +493,8 @@ class _Scene:
             tw, _ = text_size(d, title, self.f_title)
             d.text(((self.w - tw) / 2, self.h * 0.045), title,
                    font=self.f_title, fill=INK)
-        if self.spec["kind"] == "chart":
+        if self.spec["kind"] == "chart" and not self.spec.get(
+                "axes_draw"):
             self._draw_axes(d)
         return img
 
@@ -456,23 +503,43 @@ class _Scene:
         return (self.w * 0.13, self.h * 0.20,
                 self.w * 0.95, self.h * 0.78)
 
-    def _draw_axes(self, d) -> None:
+    def _draw_axes(self, d, p: float = 1.0) -> None:
+        """Chart axes + grid, drawn across progress ``p`` (0..1).
+
+        At p=1 the drawing is exactly the baked static axes: the
+        x-axis grows left→right, the y-axis bottom→top, grid lines
+        and labels fade in with p. ``p`` is the axes step's build
+        progress — an ``axes_draw`` chart calls this per frame, a
+        static chart bakes it once at p=1.
+        """
         x0, y0, x1, y1 = self._plot()
         ymax = float(self.spec["ymax"])
         for i in range(5):
             frac = i / 4
             y = y1 - frac * (y1 - y0)
-            d.line([(x0, y), (x1, y)], fill=GRID, width=1)
+            ex = x0 + (x1 - x0) * p
+            d.line([(x0, y), (ex, y)],
+                   fill=_lerp(BG_TOP, GRID, p), width=1)
             label = _fmt_value(ymax * frac)
             tw, th = text_size(d, label, self.f_small)
             d.text((x0 - tw - 8, y - th / 2), label,
-                   font=self.f_small, fill=DIM)
-        d.line([(x0, y0), (x0, y1)], fill=DIM, width=2)
-        d.line([(x0, y1), (x1, y1)], fill=DIM, width=2)
+                   font=self.f_small,
+                   fill=_lerp(BG_TOP, DIM, p))
+        d.line([(x0, y1), (x0 + (x1 - x0) * p, y1)],
+               fill=DIM, width=2)
+        d.line([(x0, y1), (x0, y1 - (y1 - y0) * p)],
+               fill=DIM, width=2)
         ylabel = self.spec.get("ylabel", "")
         if ylabel:
             d.text((x0, y0 - self.h * 0.055), ylabel,
-                   font=self.f_small, fill=DIM)
+                   font=self.f_small,
+                   fill=_lerp(BG_TOP, DIM, p))
+        xlabel = self.spec.get("xlabel", "")
+        if xlabel:
+            tw, th = text_size(d, xlabel, self.f_small)
+            d.text(((x0 + x1) / 2 - tw / 2, y1 + th + 14), xlabel,
+                   font=self.f_small,
+                   fill=_lerp(BG_TOP, DIM, p))
 
     # -- caption (narration on the deterministic text path) ----------------
     def _layout_caption(self) -> list[list[Word]]:
@@ -616,14 +683,22 @@ class _Scene:
         for i, line in enumerate(spec["lines"]):
             p = progresses[i]
             if p > 0:
+                # A "write" line reveals character by character
+                # across its own window (Manim's Write) — the box,
+                # when the line carries one, sizes to the text
+                # revealed so far.
+                text = line["text"]
+                if line.get("write"):
+                    n = max(1, int(round(len(text) * p)))
+                    text = text[:n]
                 if line["box"] and i == current:
-                    tw, _ = text_size(d, line["text"], self.f_eq)
+                    tw, _ = text_size(d, text, self.f_eq)
                     d.rounded_rectangle(
                         [x - 14, y - 8, x + tw + 14, y + glyph_h + 10],
                         radius=8, outline=_lerp(BG_TOP, ACCENT, p),
                         width=2)
                 color = INK if i == current else DIM
-                d.text((x, y), line["text"], font=self.f_eq,
+                d.text((x, y), text, font=self.f_eq,
                        fill=_lerp(BG_TOP, color, p))
                 if line["note"]:
                     nw, nh = text_size(d, line["note"], self.f_small)
@@ -670,6 +745,14 @@ class _Scene:
         d = ImageDraw.Draw(img)
         spec = self.spec
         n_steps = int(spec["steps"])
+        # An axes_draw chart draws its axes across step 0's window;
+        # the series points build from step 1 (their steps are set
+        # explicitly by the builder).
+        if spec.get("axes_draw"):
+            p_ax = _progress({"step": 0, "at": -1.0}, n_steps,
+                             duration, t)
+            if p_ax > 0:
+                self._draw_axes(d, p_ax)
         series = spec["series"]
         x0, y0, x1, y1 = self._plot()
         plot_w, plot_h = x1 - x0, y1 - y0
@@ -727,6 +810,58 @@ class _Scene:
                        font=self.f_small,
                        fill=_lerp(BG_TOP, DIM, p))
 
+    # -- transform -----------------------------------------------------------
+    def _frame_transform(self, img, t: float, duration: float) -> None:
+        """One centred shape becoming the next (Manim's Transform).
+
+        Stage i holds for the first 60% of its window, then morphs
+        into stage i+1 across the last 40%: the old shape shrinks
+        and fades toward the background while the new one grows and
+        fades in, both centred. The last stage holds to the end.
+        """
+        d = ImageDraw.Draw(img)
+        spec = self.spec
+        stages = spec["stages"]
+        n = len(stages)
+        step_len = duration / max(1, n)
+        idx = min(n - 1, int(t // step_len)) if step_len > 0 else 0
+        local = ((t - idx * step_len) / step_len
+                 if step_len > 0 else 1.0)
+        local = max(0.0, min(1.0, local))
+        width = max(2, int(min(self.w, self.h) * 0.007))
+        cx, cy = self.w / 2, self.h * 0.5
+        r = min(self.w, self.h) * 0.16
+        morph_at = 0.6
+        if idx < n - 1 and local >= morph_at:
+            q = (local - morph_at) / (1.0 - morph_at)
+            q = ease("smooth", q)
+            self._draw_morph_shape(d, stages[idx], cx, cy, r,
+                                   1.0 - 0.25 * q, 1.0 - q, width)
+            self._draw_morph_shape(d, stages[idx + 1], cx, cy, r,
+                                   0.75 + 0.25 * q, q, width)
+        else:
+            self._draw_morph_shape(d, stages[idx], cx, cy, r,
+                                   1.0, 1.0, width)
+
+    def _draw_morph_shape(self, d, stage: dict[str, Any],
+                          cx: float, cy: float, r: float,
+                          scale: float, alpha: float,
+                          width: int) -> None:
+        """One morph stage at a scale/alpha — the shape + its label."""
+        hw = hh = r * scale
+        fill = _lerp(BG_TOP, stage["color"], 0.30 * alpha)
+        border = _lerp(BG_TOP, stage["color"], alpha)
+        box = [cx - hw, cy - hh, cx + hw, cy + hh]
+        if stage["shape"] == "circle":
+            d.ellipse(box, fill=fill, outline=border, width=width)
+        else:
+            d.rounded_rectangle(box, radius=int(hh * 0.35),
+                                fill=fill, outline=border, width=width)
+        label = stage["label"]
+        tw, th = text_size(d, label, self.f_bold)
+        d.text((cx - tw / 2, cy - th / 2), label, font=self.f_bold,
+               fill=_lerp(BG_TOP, INK, alpha))
+
     # -- frame ---------------------------------------------------------------
     def frame(self, t: float, duration: float):
         img = self._base.copy()
@@ -737,6 +872,8 @@ class _Scene:
             self._frame_equation(img, t, duration)
         elif kind == "code":
             self._frame_code(img, t, duration)
+        elif kind == "transform":
+            self._frame_transform(img, t, duration)
         else:
             self._frame_chart(img, t, duration)
         d = ImageDraw.Draw(img)
@@ -801,6 +938,7 @@ def render_explainer(design: dict[str, Any],
                                   "edges": len(spec["edges"])},
               "equation": lambda: {"lines": len(spec["lines"])},
               "code": lambda: {"lines": len(spec["lines"])},
+              "transform": lambda: {"stages": len(spec["stages"])},
               "chart": lambda: {"points": len(spec["series"])}}[spec["kind"]]()
     return {"engine": str(design.get("engine", "")),
             "kind": spec["kind"], "title": spec["title"],

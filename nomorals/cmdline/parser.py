@@ -4935,6 +4935,7 @@ def _parser() -> argparse.ArgumentParser:
                      "nm video code map-route \"Lagos to Abuja\" [--seconds N] [--html]\n"
                      "nm video code headline \"Big news\" [--lines \"sub|sub2\"] [--html]\n"
                      "nm video code teardown \"keyboard: keycap, switch, plate, case\" [--html]\n"
+                     "nm video explain write-on \"x^2 + 2x + 1\" [--result \"(x + 1)^2\"]\n"
                      "nm video motion lyric --audio song.mp3 --lyrics \"...\" [--preset neon_pop]\n"
                      "nm video motion visual --audio song.mp3 [--preset phonk]\n"
                      "nm video motion slideshow --images a.png,b.png [--audio song.mp3]\n"
@@ -4988,6 +4989,33 @@ def _parser() -> argparse.ArgumentParser:
                         help="render the format as a real HTML page "
                              "through a headless browser instead of the "
                              "design scene")
+    v_ex = v_sub.add_parser(
+        "explain",
+        help="code-video: render a named explainer preset to MP4 "
+             "(no model)")
+    v_ex.add_argument("preset", help="equation-walkthrough | "
+                      "diagram-build | code-trace | chart-build | "
+                      "write-on | axes-and-plot | transform | "
+                      "vector-arrows")
+    v_ex.add_argument("content", help="write-on: the equation; "
+                      "axes-and-plot / chart-build: 'a:3, b:5'; "
+                      "transform: 'box:square | circle:circle'; "
+                      "vector-arrows: 'east:0 | north:90'; others: "
+                      "the preset's content, | separated")
+    v_ex.add_argument("--values", default="",
+                      help="code-trace values, | separated")
+    v_ex.add_argument("--title", default="")
+    v_ex.add_argument("--result", default="",
+                      help="write-on: the line that lands after the "
+                           "equation writes itself")
+    v_ex.add_argument("--chart", default="",
+                      help="axes-and-plot: line (default) or bar")
+    v_ex.add_argument("--xlabel", default="")
+    v_ex.add_argument("--ylabel", default="")
+    v_ex.add_argument("--seconds", type=float, default=5.0)
+    v_ex.add_argument("--silent", action="store_true",
+                      help="render without narration")
+    v_ex.add_argument("--out", default="")
     v_mo = v_sub.add_parser("motion", help="motion-studio products (CPU-only)")
     mo_sub = v_mo.add_subparsers(dest="motion_action", required=True)
     mo_ly = mo_sub.add_parser("lyric", help="kinetic lyric video")

@@ -8160,7 +8160,8 @@ class RuntimeMediaMixin:
         def _usage() -> str:
             lines = ["usage: /video explain <preset> <content> "
                      "[--values \"a|b\"] [--title \"T\"] [--seconds N] "
-                     "[--silent]"]
+                     "[--silent] [--result \"R\"] [--chart line|bar] "
+                     "[--xlabel \"X\"] [--ylabel \"Y\"]"]
             for entry in list_presets():
                 lines.append(f"  {entry['name']}: {entry['description']}")
             return "\n".join(lines)
@@ -8170,6 +8171,10 @@ class RuntimeMediaMixin:
         narrate = True
         values = ""
         title = ""
+        result = ""
+        chart = ""
+        xlabel = ""
+        ylabel = ""
         if "--silent" in tail:
             narrate = False
             tail = tail.replace("--silent", " ").strip()
@@ -8188,6 +8193,22 @@ class RuntimeMediaMixin:
         if tm:
             title = tm.group(1)
             tail = (tail[:tm.start()] + tail[tm.end():]).strip()
+        rm = re.search(r'--result\s+"([^"]*)"', tail)
+        if rm:
+            result = rm.group(1)
+            tail = (tail[:rm.start()] + tail[rm.end():]).strip()
+        cm = re.search(r'--chart\s+(\S+)', tail)
+        if cm:
+            chart = cm.group(1)
+            tail = (tail[:cm.start()] + tail[cm.end():]).strip()
+        xm = re.search(r'--xlabel\s+"([^"]*)"', tail)
+        if xm:
+            xlabel = xm.group(1)
+            tail = (tail[:xm.start()] + tail[xm.end():]).strip()
+        ym = re.search(r'--ylabel\s+"([^"]*)"', tail)
+        if ym:
+            ylabel = ym.group(1)
+            tail = (tail[:ym.start()] + tail[ym.end():]).strip()
         if not tail:
             return _usage()
         name, _, content = tail.partition(" ")
@@ -8208,8 +8229,26 @@ class RuntimeMediaMixin:
             params["code"] = content
             if values:
                 params["values"] = values
-        else:  # chart-build
+        elif name == "chart-build":
             params["series"] = content
+        elif name == "write-on":
+            params["equation"] = content
+            if result:
+                params["result"] = result
+        elif name == "axes-and-plot":
+            params["series"] = content
+            if chart:
+                params["chart"] = chart
+            if xlabel:
+                params["xlabel"] = xlabel
+            if ylabel:
+                params["ylabel"] = ylabel
+        elif name == "transform":
+            params["stages"] = content
+        elif name == "vector-arrows":
+            params["vectors"] = content
+        else:  # unreachable — name was checked against known above
+            return f"unknown explainer preset {name!r}"
         if title:
             params["title"] = title
         try:

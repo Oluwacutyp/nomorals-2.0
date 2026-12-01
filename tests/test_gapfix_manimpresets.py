@@ -4,7 +4,7 @@ The recheck (2026-11-18) proved the gap: ``motion_studio/explainers.py``
 carries diagram/equation/chart validators + ``list_explainers()`` — a
 preset set by another name at best, never shipped as named presets with
 a chat surface, and no code-trace kind at all. These tests pin the real
-build: four named presets over the existing render path (PIL scene
+build: eight named presets over the existing render path (PIL scene
 renderer + code backend + TTS narration), an unknown name refused with
 the list, and frames that build step by step — never a blank video
 passed off as an explainer.
@@ -30,8 +30,12 @@ from nomorals.media.videogen.presets import (
 
 SIZE = (640, 360)
 
+# The registry grew from four to eight in the gapfix188 lane
+# (write-on, axes-and-plot, transform, vector-arrows) — the pin
+# below names the full registry, not the lane-85 subset.
 PRESET_NAMES = ("equation-walkthrough", "diagram-build",
-                "code-trace", "chart-build")
+                "code-trace", "chart-build", "write-on",
+                "axes-and-plot", "transform", "vector-arrows")
 
 CODE_DESIGN = {
     "engine": "code",
@@ -47,7 +51,7 @@ CODE_DESIGN = {
 
 # -- the registry ---------------------------------------------------------------
 
-def test_list_presets_names_all_four():
+def test_list_presets_names_all_eight():
     names = {p["name"] for p in list_presets()}
     assert names == set(PRESET_NAMES)
     assert set(PRESETS) == set(PRESET_NAMES)

@@ -4,6 +4,7 @@
     nm video code map-route "Lagos to Abuja" [--seconds N] [--out clip.mp4] [--html]
     nm video code headline "Big news" [--lines "sub|sub2"] [--html]
     nm video code teardown "keyboard: keycap, switch, plate, case" [--html]
+    nm video explain write-on "x^2 + 2x + 1" [--result "(x + 1)^2"]
     nm video motion lyric --audio song.mp3 --lyrics "..." [--preset neon_pop]
     nm video motion visual --audio song.mp3 [--preset phonk] [--images cover.png]
     nm video motion slideshow --images a.png,b.png [--audio song.mp3]
@@ -91,6 +92,67 @@ def _cmd_code(args: argparse.Namespace, context) -> int:
         res = render_format(fmt, duration_s=args.seconds,
                             out=args.out or None,
                             html=bool(getattr(args, "html", False)),
+                            **params)
+    except VideogenError as exc:
+        return _err(str(exc))
+    except Exception as exc:  # noqa: BLE001 - CLI surfaces as text
+        return _err(str(exc))
+    return _ok(res.message())
+
+
+def _cmd_explain(args: argparse.Namespace, context) -> int:
+    """``nm video explain <preset> <content>`` — a preset to MP4."""
+    from ...media.videogen import VideogenError, render_preset
+
+    name = (getattr(args, "preset", "") or "").strip().lower()
+    content = (getattr(args, "content", "") or "").strip()
+    if not content:
+        return _err("usage: nm video explain <preset> <content> "
+                    "[--values \"a|b\"] [--title \"T\"] [--seconds N] "
+                    "[--silent] [--result \"R\"] [--chart line|bar] "
+                    "[--xlabel \"X\"] [--ylabel \"Y\"]")
+    params: dict = {}
+    if name == "equation-walkthrough":
+        params["lines"] = content
+    elif name == "diagram-build":
+        params["nodes"] = content
+    elif name == "code-trace":
+        params["code"] = content
+        values = (getattr(args, "values", "") or "").strip()
+        if values:
+            params["values"] = values
+    elif name == "chart-build":
+        params["series"] = content
+    elif name == "write-on":
+        params["equation"] = content
+        result = (getattr(args, "result", "") or "").strip()
+        if result:
+            params["result"] = result
+    elif name == "axes-and-plot":
+        params["series"] = content
+        chart = (getattr(args, "chart", "") or "").strip()
+        if chart:
+            params["chart"] = chart
+        xlabel = (getattr(args, "xlabel", "") or "").strip()
+        if xlabel:
+            params["xlabel"] = xlabel
+        ylabel = (getattr(args, "ylabel", "") or "").strip()
+        if ylabel:
+            params["ylabel"] = ylabel
+    elif name == "transform":
+        params["stages"] = content
+    elif name == "vector-arrows":
+        params["vectors"] = content
+    else:
+        return _err(f"unknown explainer preset {name!r}")
+    title = (getattr(args, "title", "") or "").strip()
+    if title:
+        params["title"] = title
+    try:
+        res = render_preset(name, duration_s=args.seconds,
+                            out=getattr(args, "out", "") or None,
+                            narrate=not bool(getattr(args, "silent",
+                                                    False)),
                             **params)
     except VideogenError as exc:
         return _err(str(exc))
@@ -448,6 +510,8 @@ def cmd_video(args: argparse.Namespace, context) -> int:
         return _cmd_generate(args, context)
     if action == "code":
         return _cmd_code(args, context)
+    if action == "explain":
+        return _cmd_explain(args, context)
     if action == "motion":
         fn = _MOTION_DISPATCH.get(getattr(args, "motion_action", ""))
         if fn is None:
@@ -466,4 +530,4 @@ def cmd_video(args: argparse.Namespace, context) -> int:
         return _cmd_capability(args, context)
     if action == "list":
         return _cmd_list(args, context)
-    return _err("usage: nm video generate|code|motion|chain|qc|capability|list ...")
+    return _err("usage: nm video generate|code|explain|motion|chain|qc|capability|list ...")

@@ -123,6 +123,13 @@ def _step_labels(spec: dict[str, Any]) -> dict[int, list[str]]:
                 if label else _fmt_value(point.get("value"))
             by_step.setdefault(int(point.get("step", 0)),
                               []).append(text)
+    elif kind == "transform":
+        for i, stage in enumerate(spec.get("stages", [])):
+            label = _speakable(str(stage.get("label", "") or ""))
+            if label:
+                text = f"becomes {label}" if i else label
+                by_step.setdefault(int(stage.get("step", i)),
+                                  []).append(text)
     return by_step
 
 
@@ -158,8 +165,14 @@ def scene_narration(scene: dict[str, Any], *, duration: float
     by_step = _step_labels(spec)
     title = _speakable(str(spec.get("title", "") or ""))
     segments: list[dict[str, Any]] = []
-    for step in sorted(by_step):
-        labels = by_step[step]
+    steps = sorted(by_step)
+    # A scene whose step 0 carries no speakable label (an axes_draw
+    # chart, whose step 0 is the axes drawing in) still opens with
+    # its title — otherwise the title is never spoken.
+    if title and 0 not in by_step:
+        steps = [0] + steps
+    for step in steps:
+        labels = by_step.get(step, [])
         parts: list[str] = []
         if step == 0 and title and title not in labels:
             parts.append(title)
