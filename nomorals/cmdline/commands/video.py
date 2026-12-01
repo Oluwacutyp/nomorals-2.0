@@ -64,7 +64,22 @@ def _cmd_code(args: argparse.Namespace, context) -> int:
     fmt = getattr(args, "format", "")
     spec = (getattr(args, "spec", "") or "").strip()
     params: dict = {}
-    if fmt == "map-route":
+    if fmt == "movie":
+        script = (getattr(args, "script", "") or "").strip()
+        if script:
+            title = spec
+        else:
+            title, sep, script = spec.partition(":")
+            if not sep:
+                return _err("usage: nm video code movie "
+                            "\"<title>: Name: <line> | Name: <line> …\"")
+            title = title.strip()
+        if not title or not script.strip():
+            return _err("usage: nm video code movie "
+                        "\"<title>: Name: <line> | Name: <line> …\"")
+        params["title"] = title
+        params["script"] = script.strip()
+    elif fmt == "map-route":
         stops = (getattr(args, "stops", "") or "").strip()
         if stops:
             params["stops"] = stops

@@ -148,6 +148,28 @@ def scene_narration(scene: dict[str, Any], *, duration: float
     """
     if not isinstance(scene, dict) or not scene:
         return []
+    # A movie scene speaks its dialogue: one narration segment per
+    # line, each placed in its own window by the layout below (the
+    # scene's slot is sized to the slowest line, so the voice starts
+    # exactly where the picture starts speaking). The generic HTML
+    # branch below would narrate the title only — a movie must speak
+    # its lines.
+    dialogue = scene.get("dialogue") if isinstance(scene, dict) else None
+    if dialogue:
+        segments = []
+        for index, line in enumerate(dialogue):
+            text = (line.get("text") or "").strip()
+            if not text:
+                continue
+            speaker = (line.get("speaker") or "").strip()
+            spoken = f"{speaker}: {text}" if speaker else text
+            segments.append(
+                {"text": spoken, "step": index,
+                 "start": float(line.get("start", 0.0)),
+                 "end": float(line.get("end", 0.0)),
+                 "kind": "dialogue"})
+        if segments:
+            return segments
     if "html" in scene:
         title = _speakable(str(scene.get("title", "") or ""))
         if not title:

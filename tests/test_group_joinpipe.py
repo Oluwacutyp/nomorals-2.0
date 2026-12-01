@@ -703,9 +703,9 @@ def test_registry_counts_include_join_pipeline():
         assert kind in COMMAND_DETAILS
         assert any(kind in kinds for _, kinds in _HELP_GROUPS)
         assert any(kind in kinds for _, kinds in LIST_GROUPS)
-    assert len(PUBLIC_COMMANDS) == 302
+    assert len(PUBLIC_COMMANDS) == 303
     # 291 on pristine 2deb8285 + 11 Rose build-3 kinds (gapfix174):
     # tban, resetwarns, newfed, delfed, fban, funban, myfeds,
     # fedinfo, fedjoin, fedleave, fedadmin.
-    assert len(CONTROL_COMMANDS) == 704
+    assert len(CONTROL_COMMANDS) == 705
     # 693 on pristine 2deb8285 + the same 11 (gapfix174).

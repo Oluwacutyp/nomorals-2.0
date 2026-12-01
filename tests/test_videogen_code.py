@@ -171,8 +171,8 @@ def test_motion_backend_with_a_scene_raises():
 
 def test_list_formats_names_the_first_three():
     names = [f["name"] for f in list_formats()]
-    assert names == ["map-route", "headline", "teardown"]
-    assert set(FORMATS) == {"map-route", "headline", "teardown"}
+    assert names == ["map-route", "headline", "teardown", "movie"]
+    assert set(FORMATS) == {"map-route", "headline", "teardown", "movie"}
 
 
 def test_format_map_route_builds_a_valid_diagram():

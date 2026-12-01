@@ -8269,7 +8269,8 @@ class RuntimeMediaMixin:
 
     def _control_code_format(self, kind: str, tail: str,
                              chat_key: str = "") -> str:
-        """Code-video format commands: /map-route, /headline, /teardown.
+        """Code-video format commands: /map-route, /headline, /teardown,
+        /movie.
 
         Each builds its scene spec from the tail and renders it on the
         videogen code backend — deterministic seek(t) frames, no model.
@@ -8302,7 +8303,25 @@ class RuntimeMediaMixin:
                 seconds = 5.0
             tail = (tail[:sm.start()] + tail[sm.end():]).strip()
         try:
-            if kind == "map-route":
+            if kind == "movie":
+                # A movie's duration comes from its own dialogue, so
+                # --seconds is parsed above and then ignored here —
+                # the usage does not advertise it. --no-captions is
+                # likewise moot: a movie page carries its own subtitle
+                # pill, so the pipeline captions are off for movies
+                # (see render_format).
+                if not tail:
+                    return ("usage: /movie <title>: Name: <line> | "
+                            "Name: <line> … [--silent]")
+                title, sep, script = tail.partition(":")
+                if not sep or not script.strip():
+                    return ("usage: /movie <title>: Name: <line> | "
+                            "Name: <line> … [--silent]")
+                res = render_format("movie", title=title.strip(),
+                                    script=script.strip(),
+                                    duration_s=seconds, narrate=narrate,
+                                    captions=captions)
+            elif kind == "map-route":
                 if not tail:
                     return ("usage: /map-route <A> to <B> [via <C>…] | "
                             "/map-route <A>, <B>, <C> [--seconds N] "

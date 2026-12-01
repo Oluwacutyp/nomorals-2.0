@@ -491,5 +491,5 @@ def test_registration():
         assert kind in LIST_ONELINERS, kind
         assert any(kind in kinds for _, kinds in _HELP_GROUPS), kind
         assert any(kind in kinds for _, kinds in LIST_GROUPS), kind
-    assert len(PUBLIC_COMMANDS) == 302
-    assert len(CONTROL_COMMANDS) == 704
+    assert len(PUBLIC_COMMANDS) == 303
+    assert len(CONTROL_COMMANDS) == 705

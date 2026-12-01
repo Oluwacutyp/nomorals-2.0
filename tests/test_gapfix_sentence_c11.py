@@ -537,10 +537,10 @@ class WiringTests(unittest.TestCase):
                       mixin._control_sentence("", "test"))
 
     def test_sentence_not_on_public_menu(self):
-        # Owner-only verb: PUBLIC_COMMANDS stays 302.
+        # Owner-only verb: PUBLIC_COMMANDS stays 303.
         from nomorals.social.chat.control import PUBLIC_COMMANDS
 
-        self.assertEqual(len(PUBLIC_COMMANDS), 302)
+        self.assertEqual(len(PUBLIC_COMMANDS), 303)
         self.assertNotIn("sentence", PUBLIC_COMMANDS)
 
     def test_sentence_has_one_list_group_and_help(self):

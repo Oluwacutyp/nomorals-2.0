@@ -4970,11 +4970,12 @@ def _parser() -> argparse.ArgumentParser:
     v_code = v_sub.add_parser(
         "code", help="code-video: render a scene format to MP4 (no model)")
     v_code.add_argument("format", choices=["map-route", "headline",
-                                           "teardown"],
+                                           "teardown", "movie"],
                         help="the format preset to render")
     v_code.add_argument(
         "spec", help="map-route: 'A to B' or 'A, B, C'; headline: the "
-                     "headline text; teardown: 'thing: part, part, …'")
+                     "headline text; teardown: 'thing: part, part, …'; "
+                     "movie: '<title>: Name: <line> | Name: <line> …'")
     v_code.add_argument("--stops", default="",
                         help="map-route stops, comma-separated (overrides "
                              "parsing spec)")
@@ -4983,6 +4984,9 @@ def _parser() -> argparse.ArgumentParser:
     v_code.add_argument("--parts", default="",
                         help="teardown parts, comma-separated (overrides "
                              "parsing spec)")
+    v_code.add_argument("--script", default="",
+                        help="movie script, 'Name: <line> | Name: <line> …' "
+                             "(overrides the script part of spec)")
     v_code.add_argument("--seconds", type=float, default=5.0)
     v_code.add_argument("--out", default="")
     v_code.add_argument("--html", action="store_true",

@@ -209,7 +209,7 @@ PUBLIC_GAME_COMMANDS: tuple[str, ...] = (
 #: menu line in the same change.
 PUBLIC_COMMANDS: frozenset[str] = frozenset([
     "help", "ping", "search", "alternatives", "compute", "soundtrack", "soundscape", "evidence", "consensus", "papergraph", "scholar", "readpaper", "devask", "explain", "regex", "fmt", "news", "translate", "tl", "book", "music", "play", "video", "podcast",
-    "map-route", "headline", "teardown",
+    "map-route", "headline", "teardown", "movie",
     "tts", "stt", "look", "image", "lens", "decode", "dns", "whois",
     "cipher", "wisdom", "think",
     "rules", "member", "lookup", "glog", "gsettings", "strikes",
@@ -1050,6 +1050,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "map-route": (0, None),  # /map-route <A> to <B> [via <C>…] — code-video route scene (no model)
     "headline": (0, None),   # /headline <text> [--lines "a|b"] — code-video headline scene
     "teardown": (0, None),   # /teardown <thing> : <part>, <part>… — code-video teardown scene
+    "movie": (0, None),      # /movie <title>: Name: <line> | Name: <line> … — HTML movie scene: SVG characters, dialogue, camera moves (no model)
     "videocall": (0, None),  # /videocall <room> | status | stop | snapshot — LiveKit video: Devon publishes her video in a room and watches it (owner-only)
     "breach": (0, None),  # /breach <email|domain> | password <password> | watch add|remove|list|status|check — breach exposure (owner-only)
     "director": (0, None),   # /director cover|plan|shoot|regen|show — coverage → design → shoot → QA
@@ -5106,6 +5107,14 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                  "usage": "/teardown <thing> : <part>, <part>… [--seconds N] [--html]",
                  "example": "/teardown keyboard : keycap, switch, plate, case",
                  "related": "/map-route · /headline · /video gen"},
+    "movie": {"what": "HTML movie scene: SVG characters act out a script "
+                    "on drawn sets — expressions, poses, a speaking mouth, "
+                    "camera moves, scene changes. No video model: the "
+                    "movie is HTML/SVG/CSS plus the narration voice "
+                    "(videogen code backend).",
+            "usage": "/movie <title>: Name: <line> | Name: <line> … [--silent]",
+            "example": "/movie The first scene: Ana: We made a movie out of code. | Ben: No camera, no model — just a page.",
+            "related": "/map-route · /headline · /teardown · /video gen"},
     "videocall": {"what": "LiveKit video call: Devon joins a room as a "
                          "second participant and publishes a real video "
                          "track — a live title card, a still image, or "
@@ -5314,7 +5323,7 @@ _HELP_GROUPS: list[tuple[str, list[str]]] = [
                         "translate", "tl", "sentence"]),
     ("decoding & crypto", ["decode", "cookies", "cookielab", "structure", "cipher",
                            "monitor", "investigate", "breach"]),
-    ("media system", ["music", "distribute", "play", "video", "videocall", "map-route", "headline", "teardown", "explore", "director", "hub", "podcast", "dj", "mix", "produce", "like", "dislike", "cookies",
+    ("media system", ["music", "distribute", "play", "video", "videocall", "map-route", "headline", "teardown", "movie", "explore", "director", "hub", "podcast", "dj", "mix", "produce", "like", "dislike", "cookies",
                       "download", "tiktok", "ttdl", "instagram", "spotify", "aio", "shorts", "animato", "clip", "trend", "trendops", "caption", "imggen", "outfit", "poster", "trellis", "unirig", "blender", "mocap", "cloudcam", "live", "project", "facemcap", "facemesh", "g2p", "vtuber", "sham", "songrecon", "musicnote", "smarthome", "camwall", "robot",
                       "steal", "sticker", "convert", "gif", "emoji", "customemoji", "emojiart", "react"]),
     ("execution · archives · builders", ["exec", "zip", "apps", "fix", "deliver"]),
@@ -5588,7 +5597,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "deliver", "checkpoint", "checkpoints", "rewind", "novel", "books",
       "skills", "delegate", "workflow", "plan", "grill-me", "computer"]),
     ("media system — music · playback · video · podcast",
-     ["music", "play", "video", "videocall", "map-route", "headline", "teardown", "explore", "director", "hub", "podcast", "zip", "audio", "overview", "character", "audiobook",
+     ["music", "play", "video", "videocall", "map-route", "headline", "teardown", "movie", "explore", "director", "hub", "podcast", "zip", "audio", "overview", "character", "audiobook",
       "distribute", "dj", "mix", "download", "tiktok", "ttdl", "instagram", "spotify", "aio", "produce", "like", "dislike",
       "shorts", "animato", "clip", "trend", "trendops", "caption", "imggen", "outfit", "poster", "trellis", "unirig", "blender", "mocap", "cloudcam", "live", "project", "facemcap", "facemesh", "g2p", "vtuber", "sham", "songrecon", "musicnote", "smarthome", "camwall", "robot",
       "steal", "sticker", "convert", "gif", "emoji", "customemoji",
@@ -6183,6 +6192,7 @@ LIST_ONELINERS: dict[str, str] = {
     "map-route": "code-video: a route draws itself (no model)",
     "headline": "code-video: newspaper headline push-in (no model)",
     "teardown": "code-video: exploded parts diagram (no model)",
+    "movie": "movie: SVG characters act out a script (no model)",
     "director": "Devon directs: coverage → breakdown + shot design → shoot → QA",
     "exec": "run code sandboxed: py/js/bash/c/… with real output",
     "zip": "archives: create/list/info/extract (safe against zip-slip)",

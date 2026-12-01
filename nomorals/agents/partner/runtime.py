@@ -12670,7 +12670,7 @@ class PartnerRuntime(
             return self._control_video(command.tail or arg,
                                        chat_key=chat_key,
                                        message=message)
-        if kind in {"map-route", "headline", "teardown"}:
+        if kind in {"map-route", "headline", "teardown", "movie"}:
             return self._control_code_format(kind, command.tail or arg,
                                              chat_key=chat_key)
         if kind == "videocall":
