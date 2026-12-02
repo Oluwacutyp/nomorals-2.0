@@ -10,6 +10,33 @@ Sources, in order (first hit wins):
   returns ``{"lyrics": "..."}`` for the track. No key, no auth.
   Plain lyrics only (no synced lines) — the lyric video falls back
   to estimated, beat-snapped timings for these, labelled as such.
+* Genius (https://api.genius.com) — KEYED (``NM_GENIUS_API_KEY``,
+  the client access token from genius.com/api-clients): the search
+  API finds the track, then the song page is read for its lyrics
+  (the API itself never returns lyric text). The page is
+  Cloudflare-gated from some boxes — a found track whose page
+  cannot be read is reported honestly, never faked.
+* Musixmatch (https://api.musixmatch.com) — KEYED
+  (``NM_MUSIXMATCH_API_KEY``): ``matcher.lyrics.get`` returns the
+  full lyric body; the commercial-use disclaimer footer is stripped.
+* Vagalume (https://api.vagalume.com.br) — KEYED
+  (``NM_VAGALUME_API_KEY``): ``search.php`` returns the lyric text.
+* notjustok (https://notjustok.com) — Naija lyrics pages, no key:
+  the lyrics live in centred ``<p>`` blocks after the
+  "<Artist> - <Title> Lyrics" header, ``<br>``-separated. The page
+  is only accepted when its ``<title>`` says it is this song's
+  lyrics. Verified live 2026-12-02 (T.I Blaze "Lose My Mind",
+  2Baba "Kogbagidi").
+
+Keyed sources are rungs that activate when the owner provisions
+the key and degrade honestly without it: a missing key skips the
+source with no HTTP call, and the skip is recorded — the all-miss
+answer names what was tried AND which keys are missing, never
+silently pretending the source was tried. Two web pages were
+checked and NOT wired: genius.com and musixmatch.com song pages
+both answer 403 (bot wall) from this box, and afrobeatsglobal
+answers 403 too — the keyed APIs above are the working routes
+to those catalogues.
 
 The registry lists lrclib as metadata-only
 (`nomorals/music_sources/registry.py:582`) — the fetch itself lives
@@ -33,7 +60,9 @@ line level).
 
 from __future__ import annotations
 
+import html
 import json
+import os
 import re
 import time
 import urllib.parse
@@ -42,10 +71,17 @@ from dataclasses import dataclass, field
 
 LRCLIB_BASE = "https://lrclib.net/api"
 LYRICS_OVH_BASE = "https://api.lyrics.ovh/v1"
+GENIUS_API_BASE = "https://api.genius.com"
+MUSIXMATCH_API_BASE = "https://api.musixmatch.com/ws/1.1"
+VAGALUME_API_BASE = "https://api.vagalume.com.br"
+NOTJUSTOK_BASE = "https://notjustok.com/lyrics"
 _USER_AGENT = "Devon/devon-music-engine (lyrics lookup)"
+_BROWSER_UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+               "(KHTML, like Gecko) Chrome/120.0 Safari/537.36")
 _TIMEOUT_S = 15.0
 _CACHE_TTL_S = 3600.0
 _CACHE_MAX = 200
+_MUSIXMATCH_DISCLAIMER = ("******* This Lyrics is NOT for Commercial use *******")
 
 _LRC_RE = re.compile(
     r"^\s*\[(?P<mm>\d+):(?P<ss>\d{1,2})(?:[.:](?P<frac>\d{1,3}))?\]\s*(?P<text>.*)$"
@@ -67,6 +103,8 @@ class LyricsResult:
     instrumental: bool = False
     source: str = "lrclib"
     reason: str = ""
+    attempted: list[str] = field(default_factory=list)
+    skipped: list[str] = field(default_factory=list)
 
     @property
     def synced(self) -> bool:
@@ -117,6 +155,62 @@ def _get_json(url: str) -> tuple[int, dict | list | None]:
         return exc.code, None
     except Exception:  # noqa: BLE001 - any network failure is a lookup miss
         return 0, None
+
+
+def _get_text(url: str) -> tuple[int, str]:
+    """One GET of a web page → (status, decoded body or ""). Never raises.
+
+    Pages are built for browsers, so this one carries a browser
+    user-agent (the Genius and notjustok pages are read through it).
+    """
+    req = urllib.request.Request(url, headers={"User-Agent": _BROWSER_UA})
+    try:
+        with urllib.request.urlopen(req, timeout=_TIMEOUT_S) as resp:
+            return resp.status, resp.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        return exc.code, ""
+    except Exception:  # noqa: BLE001 - any network failure is a lookup miss
+        return 0, ""
+
+
+def _get_json_auth(url: str, token: str) -> tuple[int, dict | list | None]:
+    """One GET with a Bearer token → (status, parsed JSON or None).
+
+    Kept separate from :func:`_get_json` on purpose: the existing
+    tests stub ``_get_json`` with a one-argument fake, and a
+    ``headers=`` keyword would break them. Never raises.
+    """
+    req = urllib.request.Request(
+        url, headers={"User-Agent": _USER_AGENT,
+                      "Authorization": f"Bearer {token}"})
+    try:
+        with urllib.request.urlopen(req, timeout=_TIMEOUT_S) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8", "replace"))
+    except urllib.error.HTTPError as exc:
+        return exc.code, None
+    except Exception:  # noqa: BLE001 - any network failure is a lookup miss
+        return 0, None
+
+
+def _genius_token() -> str:
+    """The Genius client access token, when the owner provisioned it.
+
+    Same shape as the repo's other keyed rungs (``NM_TENOR_API_KEY``,
+    ``NM_GIPHY_API_KEY``): the key lives in the environment, never
+    in source. Empty when not provisioned — the caller skips the
+    rung and records the skip.
+    """
+    return os.environ.get("NM_GENIUS_API_KEY", "").strip()
+
+
+def _musixmatch_key() -> str:
+    """The Musixmatch API key, when the owner provisioned it."""
+    return os.environ.get("NM_MUSIXMATCH_API_KEY", "").strip()
+
+
+def _vagalume_key() -> str:
+    """The Vagalume API key, when the owner provisioned it."""
+    return os.environ.get("NM_VAGALUME_API_KEY", "").strip()
 
 
 def _result_from_record(record: dict, title: str, artist: str) -> LyricsResult:
@@ -200,13 +294,259 @@ def _lyrics_ovh_attempt(title: str, artist: str) -> LyricsResult | None:
                         source="lyrics.ovh")
 
 
-def fetch_lyrics(title: str, artist: str) -> LyricsResult:
-    """Fetch lyrics for a track — lrclib first, then lyrics.ovh.
+def _parse_genius_page(page: str) -> list[str]:
+    """A Genius song page → lyric lines.
 
-    Exact ``/api/get`` first; on a 404, ``/api/search`` and the first
-    result whose title and artist match (case-insensitive), else the
-    first result at all. When lrclib has nothing, lyrics.ovh gets
-    the same question. Results are cached in-process for an hour.
+    The lyrics live in ``<div data-lyrics-container="true">`` blocks
+    (one per section), lines separated by ``<br>``, with annotation
+    links and section spans inline — tags are stripped, entities
+    unescaped. A page with no such blocks yields []. Never raises.
+    """
+    lines: list[str] = []
+    try:
+        blocks = re.findall(
+            r'<div[^>]*data-lyrics-container="true"[^>]*>(.*?)</div>',
+            page or "", re.S | re.I)
+    except Exception:  # noqa: BLE001 - a bad page is a miss, never a crash
+        return []
+    for block in blocks:
+        chunk = re.sub(r"<br\s*/?>", "\n", block, flags=re.I)
+        chunk = re.sub(r"<[^>]+>", "", chunk)
+        chunk = html.unescape(chunk)
+        for ln in chunk.splitlines():
+            ln = ln.strip()
+            if ln:
+                lines.append(ln)
+    return lines
+
+
+def _genius_attempt(title: str, artist: str) -> LyricsResult | None:
+    """One Genius round → result or None.
+
+    Keyed: the search API (Bearer token) finds the track, then the
+    song page is read for its lyrics — the API itself never returns
+    lyric text. A hit is only accepted when the search result's
+    title matches (case-insensitive); the first title match whose
+    artist also matches wins. When the search finds the track but
+    the page cannot be read (Cloudflare-gated from some boxes),
+    the attempt returns a non-ok result carrying that note — the
+    caller records it and tries the next source, never faking
+    lyrics it could not read. No token → None (the caller records
+    the skip before calling).
+    """
+    token = _genius_token()
+    if not token:
+        return None
+    query = urllib.parse.urlencode(
+        {"q": f"{artist} {title}".strip() or title})
+    status, data = _get_json_auth(f"{GENIUS_API_BASE}/search?{query}", token)
+    if status != 200 or not isinstance(data, dict):
+        return None
+    hits = ((data.get("response") or {}).get("hits") or [])
+    pick: dict | None = None
+    for hit in hits:
+        res = (hit or {}).get("result") or {}
+        if str(res.get("title") or "").casefold() != title.casefold():
+            continue
+        if pick is None:
+            pick = res
+        if (str((res.get("primary_artist") or {}).get("name") or "")
+                .casefold() == artist.casefold()):
+            pick = res
+            break
+    if pick is None:
+        return None
+    url = str(pick.get("url") or "")
+    if not url:
+        return None
+    status, page = _get_text(url)
+    if status != 200 or not page:
+        return LyricsResult(ok=False, title=title, artist=artist,
+                            source="genius",
+                            reason=("found on Genius but the lyrics page "
+                                    "could not be read from this box"))
+    lines = _parse_genius_page(page)
+    if not lines:
+        return LyricsResult(ok=False, title=title, artist=artist,
+                            source="genius",
+                            reason=("found on Genius but the lyrics page "
+                                    "had no readable lyric text"))
+    return LyricsResult(ok=True, title=title, artist=artist,
+                        plain_lines=lines, source="genius")
+
+
+def _musixmatch_attempt(title: str, artist: str) -> LyricsResult | None:
+    """One Musixmatch round → result or None.
+
+    Keyed: ``matcher.lyrics.get`` returns the full lyric body; the
+    commercial-use disclaimer footer is stripped. A non-200
+    ``status_code`` inside the message header is a miss. No key →
+    None (the caller records the skip before calling).
+    """
+    key = _musixmatch_key()
+    if not key:
+        return None
+    query = urllib.parse.urlencode(
+        {"format": "json", "q_track": title, "q_artist": artist,
+         "apikey": key})
+    status, data = _get_json(
+        f"{MUSIXMATCH_API_BASE}/matcher.lyrics.get?{query}")
+    if status != 200 or not isinstance(data, dict):
+        return None
+    message = data.get("message") or {}
+    if (message.get("header") or {}).get("status_code") != 200:
+        return None
+    body = ((message.get("body") or {}).get("lyrics") or {})
+    text = str(body.get("lyrics_body") or "").strip()
+    if not text:
+        return None
+    if _MUSIXMATCH_DISCLAIMER in text:
+        text = text.split(_MUSIXMATCH_DISCLAIMER)[0].rstrip()
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    if not lines:
+        return None
+    return LyricsResult(ok=True, title=title, artist=artist,
+                        plain_lines=lines, source="musixmatch")
+
+
+def _vagalume_attempt(title: str, artist: str) -> LyricsResult | None:
+    """One Vagalume round → result or None.
+
+    Keyed: ``search.php`` returns the lyric text under ``mus[0].text``.
+    The first entry whose name matches the title wins; a type of
+    anything but ``exact``/``aprox`` (or no entries) is a miss.
+    No key → None (the caller records the skip before calling).
+    """
+    key = _vagalume_key()
+    if not key:
+        return None
+    query = urllib.parse.urlencode(
+        {"art": artist, "mus": title, "apikey": key})
+    status, data = _get_json(f"{VAGALUME_API_BASE}/search.php?{query}")
+    if status != 200 or not isinstance(data, dict):
+        return None
+    if str(data.get("type") or "") not in ("exact", "aprox"):
+        return None
+    songs = data.get("mus") or []
+    pick: dict | None = None
+    for song in songs:
+        if not isinstance(song, dict):
+            continue
+        if str(song.get("name") or "").casefold() == title.casefold():
+            pick = song
+            break
+    if pick is None and songs and isinstance(songs[0], dict):
+        pick = songs[0]
+    if pick is None:
+        return None
+    text = str(pick.get("text") or "").strip()
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    if not lines:
+        return None
+    return LyricsResult(ok=True, title=title, artist=artist,
+                        plain_lines=lines, source="vagalume")
+
+
+def _slug(text: str) -> str:
+    """A title/artist → URL slug the way notjustok builds permalinks:
+    lowercased, punctuation dropped (``T.I Blaze`` → ``ti-blaze``),
+    spaces collapsed to single hyphens."""
+    text = (text or "").casefold()
+    text = re.sub(r"[^a-z0-9\s-]", "", text)
+    text = re.sub(r"[\s-]+", "-", text.strip())
+    return text.strip("-")
+
+
+def _notjustok_from_page(page: str, title: str,
+                         artist: str) -> LyricsResult | None:
+    """A notjustok lyrics page → result or None.
+
+    The page must say it is this song's lyrics (its ``<title>``
+    carries the title and the artist); the lyrics live in centred
+    ``<p>`` blocks after the "<Artist> - <Title> Lyrics" header,
+    ``<br>``-separated. Collection stops at the first block with a
+    link or the "Check Lyrics" footer. Fewer than 4 lines is a miss
+    — a header with no lyric body is not lyrics. Never raises.
+    """
+    try:
+        m = re.search(r"<title>(.*?)</title>", page or "", re.S | re.I)
+        page_title = html.unescape(m.group(1)).strip() if m else ""
+        if (title.casefold() not in page_title.casefold()
+                or artist.casefold() not in page_title.casefold()):
+            return None
+        hdr = re.search(
+            r"<p[^>]*>\s*<strong>\s*([^<]*?Lyrics)\s*</strong>\s*</p>",
+            page, re.I)
+        if not hdr:
+            return None
+        rest = page[hdr.end():]
+        lines: list[str] = []
+        for pm in re.finditer(r"<p[^>]*>(.*?)</p>", rest, re.S | re.I):
+            inner = pm.group(1)
+            if "<a " in inner or "Check Lyrics" in inner:
+                break
+            chunk = re.sub(r"<br\s*/?>", "\n", inner, flags=re.I)
+            chunk = re.sub(r"<[^>]+>", "", chunk)
+            chunk = html.unescape(chunk)
+            for ln in chunk.splitlines():
+                ln = ln.strip()
+                if ln:
+                    lines.append(ln)
+            if len(lines) > 300:
+                break
+    except Exception:  # noqa: BLE001 - a bad page is a miss, never a crash
+        return None
+    if len(lines) < 4:
+        return None
+    return LyricsResult(ok=True, title=title, artist=artist,
+                        plain_lines=lines, source="notjustok")
+
+
+def _notjustok_attempt(title: str, artist: str) -> LyricsResult | None:
+    """One notjustok round → result or None.
+
+    The lyrics permalink is built from the title and artist
+    (``/lyrics/<title>-lyrics-by-<artist>/``) and fetched; the page
+    itself verifies it is the right song's lyrics, so a wrong guess
+    is a miss, never a wrong song's lyrics. Without an artist the
+    permalink cannot be built, so the attempt is skipped.
+    """
+    artist = (artist or "").strip()
+    if not artist:
+        return None
+    url = (f"{NOTJUSTOK_BASE}/{_slug(title)}-lyrics-by-{_slug(artist)}/")
+    status, page = _get_text(url)
+    if status != 200 or not page:
+        return None
+    return _notjustok_from_page(page, title, artist)
+
+
+# The chain, in order. Each entry is (display name, key reader or
+# None, attempt, needs-artist). A key reader that returns "" means
+# the rung is skipped with no HTTP call, and the skip is recorded.
+# A rung that needs an artist is not attempted at all when the
+# artist is empty — it is inapplicable, not skipped, so it is named
+# in neither list.
+_CHAIN = [
+    ("lrclib", None, _lrclib_attempt, False),
+    ("lyrics.ovh", None, _lyrics_ovh_attempt, True),
+    ("genius", _genius_token, _genius_attempt, False),
+    ("musixmatch", _musixmatch_key, _musixmatch_attempt, False),
+    ("vagalume", _vagalume_key, _vagalume_attempt, False),
+    ("notjustok", None, _notjustok_attempt, True),
+]
+
+
+def fetch_lyrics(title: str, artist: str) -> LyricsResult:
+    """Fetch lyrics for a track — lrclib, lyrics.ovh, Genius,
+    Musixmatch, Vagalume, then notjustok (first hit wins).
+
+    Keyed sources (Genius, Musixmatch, Vagalume) are skipped when
+    their key is not set — the skip is recorded on the result, never
+    silent: the all-miss answer names what was tried and which keys
+    are missing. A source that finds the track but cannot read its
+    lyrics (Genius's page, blocked from this box) records its note
+    the same way. Results are cached in-process for an hour.
     Never raises — every failure is an honest ``LyricsResult``.
     """
     title = (title or "").strip()
@@ -224,14 +564,38 @@ def fetch_lyrics(title: str, artist: str) -> LyricsResult:
         _cache[key] = (time.monotonic(), result)
         return result
 
-    result = (_lrclib_attempt(title, artist)
-              or _lyrics_ovh_attempt(title, artist))
-    if result is not None:
-        return _store(result)
+    attempted: list[str] = []
+    skipped: list[str] = []
+    notes: list[str] = []
+    for name, key_fn, fn, needs_artist in _CHAIN:
+        if needs_artist and not artist:
+            continue
+        if key_fn is not None and not key_fn():
+            skipped.append(name)
+            continue
+        attempted.append(name)
+        try:
+            result = fn(title, artist)
+        except Exception:  # noqa: BLE001 - one dead source never vetoes the rest
+            continue
+        if result is None:
+            continue
+        if result.ok:
+            result.attempted = attempted
+            result.skipped = skipped
+            return _store(result)
+        if result.reason:
+            notes.append(result.reason)
+    tried = ", ".join(attempted)
+    reason = (f"no lyrics found on {tried} for {title!r}"
+              + (f" by {artist!r}" if artist else ""))
+    if skipped:
+        reason += " — " + ", ".join(skipped) + " need API keys (not set)"
+    if notes:
+        reason += " — " + "; ".join(notes)
     return _store(LyricsResult(
-        ok=False, title=title, artist=artist,
-        reason=("no lyrics found on lrclib or lyrics.ovh for "
-                f"{title!r}" + (f" by {artist!r}" if artist else ""))))
+        ok=False, title=title, artist=artist, reason=reason,
+        attempted=attempted, skipped=skipped))
 
 
 def synced_words(synced_lines: list[tuple[float, str]],
@@ -302,8 +666,9 @@ def build_lyric_video(audio_path: str, title: str, artist: str, *,
                       ) -> tuple[str, dict]:
     """Render the lyric-video edit for a downloaded song.
 
-    Fetches the lyrics from lrclib, converts synced lines to timed
-    words (or falls back to plain lyrics with estimated, beat-snapped
+    Fetches the lyrics through the lyric sources (lrclib first,
+    then lyrics.ovh, Genius, Musixmatch, Vagalume, notjustok),
+    converts synced lines to timed words (or falls back to plain
     timings — labelled as such in the record), and renders through
     the motion-studio lyric seam (``studio.make_lyric_video``): the
     song's audio muxed, the lyrics animated on screen in time with

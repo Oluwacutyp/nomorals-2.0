@@ -4269,12 +4269,13 @@ class RuntimeMediaMixin:
     def _play_lyrics_text(self, title: str, artist: str) -> str:
         """The lyrics for a song, dressed in the text-art card.
 
-        lrclib first, then lyrics.ovh (both free, no key) — lyrics
-        come only from real sources, never generated. An
-        instrumental track says so; a track no source has heard of
-        says so; a dead network says so — never placeholder lyrics,
-        never silence. Returns the full dressed text (the caller
-        chunks it for chat). Never raises.
+        lrclib first, then lyrics.ovh, Genius, Musixmatch, Vagalume,
+        notjustok — lyrics come only from real sources, never
+        generated. An instrumental track says so; a track no source
+        has heard of says so, naming what was tried and which keys
+        are missing; a dead network says so — never placeholder
+        lyrics, never silence. Returns the full dressed text (the
+        caller chunks it for chat). Never raises.
         """
         from ...media.lyrics import fetch_lyrics
         from ...media.music_card import render_music_text_card

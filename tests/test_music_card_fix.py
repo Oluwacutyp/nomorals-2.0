@@ -440,6 +440,10 @@ def test_all_sources_miss_is_honest_and_names_both(monkeypatch):
 
     monkeypatch.setattr(lyrics_mod, "_get_json",
                         lambda url: (404, None))
+    # The notjustok rung fetches HTML, not JSON — stub that seam too
+    # so this test never touches the network.
+    monkeypatch.setattr(lyrics_mod, "_get_text",
+                        lambda url: (404, ""))
     lyrics_mod._cache.clear()
     result = fetch_lyrics("Deep Wounds", "TBANKZZ")
     assert result.ok is False

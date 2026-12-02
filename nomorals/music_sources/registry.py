@@ -585,7 +585,8 @@ MUSIC_REGISTRY: List[MusicSource] = [
        bulk=False, api=True, bot_wall=False, etiquette=API_POLITE,
        notes="Open synced-lyrics service; community contributions. "
              "First lyrics source in nomorals/media/lyrics.py "
-             "(fetch_lyrics tries lrclib, then lyrics.ovh)."),
+             "(fetch_lyrics tries lrclib, lyrics.ovh, Genius, "
+             "Musixmatch, Vagalume, then notjustok)."),
     _M(id="lyrics_ovh", name="Lyrics.ovh", source_class="metadata",
        auth="none", formats=[], quality_ceiling="metadata only",
        licence="Open", volatility="platform_api",
@@ -595,6 +596,33 @@ MUSIC_REGISTRY: List[MusicSource] = [
              "nomorals/media/lyrics.py — plain lyrics only, no "
              "synced lines (verified live 2026-12-01: Coldplay "
              "\"Yellow\" returns the real lyrics)."),
+    _M(id="genius", name="Genius", source_class="metadata",
+       auth="api_key", formats=[], quality_ceiling="metadata only",
+       licence="API terms", volatility="platform_api",
+       bulk=False, api=True, bot_wall=True, etiquette=API_POLITE,
+       notes="Lyrics catalogue; the API itself never returns lyric "
+             "text — the search API finds the track and the song "
+             "page is read for its lyrics. Third lyrics source in "
+             "nomorals/media/lyrics.py, keyed (NM_GENIUS_API_KEY); "
+             "the page is Cloudflare-gated from some boxes (403 "
+             "from this box 2026-12-02), reported honestly."),
+    _M(id="vagalume", name="Vagalume", source_class="metadata",
+       auth="api_key", formats=[], quality_ceiling="metadata only",
+       licence="API terms", volatility="platform_api",
+       bulk=False, api=True, bot_wall=False, etiquette=API_POLITE,
+       notes="Lyrics under API terms. Fifth lyrics source in "
+             "nomorals/media/lyrics.py, keyed "
+             "(NM_VAGALUME_API_KEY); search.php returns the lyric "
+             "text."),
+    _M(id="notjustok", name="NotJustOk", source_class="metadata",
+       auth="none", formats=[], quality_ceiling="metadata only",
+       licence="Site terms", volatility="platform_scrape",
+       bulk=False, api=False, bot_wall=False, etiquette=API_POLITE,
+       notes="Naija lyrics pages (notjustok.com/lyrics/...). Sixth "
+             "lyrics source in nomorals/media/lyrics.py, no key; "
+             "the page must say it is the requested song's lyrics "
+             "(verified live 2026-12-02: T.I Blaze \"Lose My Mind\" "
+             "and 2Baba \"Kogbagidi\")."),
     _M(id="cover_art_archive", name="Cover Art Archive",
        source_class="metadata", auth="none", formats=["JPEG", "PNG"],
        quality_ceiling="full artwork", licence="Open (CC0)",
@@ -647,7 +675,10 @@ MUSIC_REGISTRY: List[MusicSource] = [
        auth="api_key", formats=[], quality_ceiling="metadata only",
        licence="API terms", volatility="platform_api",
        bulk=False, api=True, bot_wall=False, etiquette=API_POLITE,
-       notes="Lyrics under API terms; honour the display terms."),
+       notes="Lyrics under API terms; honour the display terms. "
+             "Fourth lyrics source in nomorals/media/lyrics.py, "
+             "keyed (NM_MUSIXMATCH_API_KEY); matcher.lyrics.get "
+             "returns the lyric body."),
     _M(id="acrcloud", name="ACRCloud", source_class="metadata",
        auth="api_key", formats=[], quality_ceiling="metadata only",
        licence="Paid API terms", volatility="platform_api",

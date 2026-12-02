@@ -275,6 +275,10 @@ class TestLyricsButton:
 
         monkeypatch.setattr(lyrics, "_get_json",
                             lambda url: (404, None))
+        # The notjustok rung fetches HTML, not JSON — stub that seam
+        # too so this test never touches the network.
+        monkeypatch.setattr(lyrics, "_get_text",
+                            lambda url: (404, ""))
         rt = _handler()
         token = _store_record(rt, title="No Such Song At All",
                               artist="Nobody")
