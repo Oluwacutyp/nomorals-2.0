@@ -53,6 +53,9 @@ from nomorals.core import failure_store as _failure_store
 
 __all__ = [
     "SOURCE_DEAD_KINDS",
+    "TRANSIENT_KINDS",
+    "TRANSIENT_URL_TTL_S",
+    "TRANSIENT_REPEAT_COUNT",
     "DEFAULT_URL_TTL_S",
     "SEARCH_FAILURE_TTL_S",
     "classify_failure",
@@ -73,6 +76,24 @@ DEFAULT_URL_TTL_S = 6 * 3600
 #: near-term retries), not a standing verdict — the registry already
 #: keeps the long-term per-source stats.
 SEARCH_FAILURE_TTL_S = 600
+
+#: Failure kinds that are TRANSIENT (tiblaze lane, 2026-12-02): a
+#: site error, a timeout or a 5xx is usually a blip — a rate limit,
+#: a hiccup — not a verdict on the link.  A single transient
+#: failure condemns its URL only for ``TRANSIENT_URL_TTL_S``; the
+#: six-hour condemnation applies only when the SAME url fails
+#: transiently again inside the window (a repeat is evidence the
+#: outage is real) or when the kind is persistent (404, no media,
+#: wrong file, 403, generic download error).  Before this, one
+#: transient site_error condemned a link for the whole session —
+#: the owner picked a SoundCloud track whose first attempt died
+#: on a transient error, and the pick then met the guard's
+#: "failed recently — not re-fetched" refusal instead of a retry.
+TRANSIENT_KINDS = frozenset({"site_error", "timeout", "http_5xx"})
+TRANSIENT_URL_TTL_S = 600
+#: Transient failures of one URL inside the six-hour window that
+#: escalate it to the full condemnation.
+TRANSIENT_REPEAT_COUNT = 2
 
 #: Failure kinds that condemn a whole source for one song inside a
 #: fall-through attempt (see the module docstring).
@@ -329,20 +350,39 @@ def dead_kind_for_url(url: object,
                       within_s: float = DEFAULT_URL_TTL_S) -> str | None:
     """The recorded download-failure kind for *url*, or None.
 
-    The newest record inside the window wins. Never raises.
+    The newest record inside the window wins — with the transient
+    rule (see ``TRANSIENT_KINDS``): a single transient failure
+    condemns only for ``TRANSIENT_URL_TTL_S``; it takes a repeat
+    transient failure of the same URL inside the window to earn
+    the full condemnation.  A persistent kind condemns for the
+    whole window on first failure, exactly as before.  Never raises.
     """
     try:
         key = normalize_url(url)
         if not key:
             return None
-        cutoff = time.time() - float(within_s)
+        now = time.time()
+        cutoff = now - float(within_s)
         with _lock:
             _ensure_loaded()
-            for entry in reversed(_ledger):
-                if entry["scope"] != "download":
-                    continue
-                if entry["url"] == key and float(entry["ts"]) >= cutoff:
-                    return str(entry["kind"])
+            mine = [e for e in reversed(_ledger)
+                    if e["scope"] == "download"
+                    and e["url"] == key
+                    and float(e["ts"]) >= cutoff]
+        if not mine:
+            return None
+        newest = mine[0]
+        kind = str(newest["kind"])
+        if kind not in TRANSIENT_KINDS:
+            return kind
+        # Transient: dead while the short TTL holds, or once the
+        # URL has failed transiently twice inside the window.
+        if float(newest["ts"]) >= now - TRANSIENT_URL_TTL_S:
+            return kind
+        transient = [e for e in mine
+                     if str(e["kind"]) in TRANSIENT_KINDS]
+        if len(transient) >= TRANSIENT_REPEAT_COUNT:
+            return kind
         return None
     except Exception:  # noqa: BLE001
         return None

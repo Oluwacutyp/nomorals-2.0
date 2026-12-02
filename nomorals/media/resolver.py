@@ -71,6 +71,17 @@ __all__ = [
 #: recorded in the attempt trail (``ResolvedAudio.truncated``).
 DEFAULT_RESOLVER_BUDGET_S = 60.0
 
+#: Per-source cap on a candidate sweep's returned list (tiblaze lane,
+#: 2026-12-02): one source returning a full page used to fill every
+#: slot — SoundCloud returned 8 and crowded YouTube + Audiomack,
+#: which held the confident match, out of the 8-slot pick list
+#: entirely, so the owner got a list with zero of the track he
+#: asked for.  Each kind keeps at most this many candidates (chain
+#: order preserved within a kind): per-source copies of the same
+#: song still survive for the fall-through, the list just spans
+#: sources instead of one.
+SWEEP_PER_SOURCE_CAP = 3
+
 
 def resolver_budget() -> float:
     """Chain budget in seconds from NM_RESOLVER_BUDGET_S."""
@@ -640,7 +651,9 @@ class SourceResolver:
             ("netnaija-search", self._netnaija_search_many),
             ("notjustok-search", self._notjustok_search_many),
             ("tooxclusive-search", self._tooxclusive_search_many),
+            ("loadedhitz-search", self._loadedhitz_search_many),
             ("soundcloud-search", self._soundcloud_search_many),
+            ("audiomack-search", self._audiomack_search_many),
             ("bandcamp-search", self._bandcamp_search_many),
             ("youtube-search", self._youtube_search_many),
             ("youtube-music-search", self._youtube_music_search_many),
@@ -776,6 +789,19 @@ class SourceResolver:
                 continue
             seen.add(key)
             deduped.append(r)
+        # Per-source cap (see SWEEP_PER_SOURCE_CAP): one source
+        # never fills the whole list.  Chain order is preserved
+        # overall and within each kind; the cap only drops a
+        # kind's 4th+ copy, never reorders.
+        capped: list[ResolvedAudio] = []
+        per_kind: dict[str, int] = {}
+        for r in deduped:
+            kind = str(r.kind or "").lower()
+            if per_kind.get(kind, 0) >= SWEEP_PER_SOURCE_CAP:
+                continue
+            per_kind[kind] = per_kind.get(kind, 0) + 1
+            capped.append(r)
+        deduped = capped
         # Failure memory: a URL that failed to download recently is
         # demoted behind every live candidate (stable — live order
         # untouched). It stays in the list (the owner can still pick
@@ -1013,6 +1039,28 @@ class SourceResolver:
         return self._api_source_search_many(
             query, limit, "MP3JuiceSource", "mp3juice",
             "MP3Juice search", downloadable=True)
+
+    def _audiomack_search_many(self, query: str,
+                               limit: int) -> list[ResolvedAudio]:
+        # Audiomack (tiblaze lane, 2026-12-02): the OAuth1-signed
+        # v1 search in AudiomackSource — the track the owner asked
+        # for lives here (23.8M plays).  The candidate is the
+        # permalink; the download rides yt-dlp's audiomack
+        # extractor, and when that fails the fall-through moves on
+        # to the next source instead of dying on it.
+        return self._api_source_search_many(
+            query, limit, "AudiomackSource", "audiomack",
+            "Audiomack search", downloadable=True)
+
+    def _loadedhitz_search_many(self, query: str,
+                                limit: int) -> list[ResolvedAudio]:
+        # LoadedHitz (tiblaze lane, 2026-12-02): the WordPress REST
+        # API search in LoadedHitzSource — the post's content
+        # carries the direct CDN MP3, already resolved at search
+        # time, so the candidate IS the file.
+        return self._api_source_search_many(
+            query, limit, "LoadedHitzSource", "loadedhitz",
+            "LoadedHitz search", downloadable=True)
 
     def _preview_search_many(self, query: str, limit: int,
                              cls_name: str, kind: str,
@@ -1257,8 +1305,12 @@ class SourceResolver:
                 query, "NotJustOkSource", "notjustok")),
             ("tooxclusive-search", lambda: self._s_blog_search(
                 query, "TooXclusiveSource", "tooxclusive")),
+            ("loadedhitz-search", lambda: self._s_blog_search(
+                query, "LoadedHitzSource", "loadedhitz")),
             ("soundcloud-search",
              lambda: self._s_soundcloud_search(query)),
+            ("audiomack-search", lambda: self._s_blog_search(
+                query, "AudiomackSource", "audiomack")),
             ("bandcamp-search", lambda: self._s_bandcamp_search(query)),
             ("youtube-search", lambda: self._s_youtube_search(query)),
             ("youtube-music-search",

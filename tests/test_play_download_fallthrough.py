@@ -393,7 +393,17 @@ def test_search_candidates_detailed_reports_all_sources():
     r = SourceResolver(SimpleNamespace(), soundcloud=None, spotify=None)
     # The mock list must cover EVERY source in the sweep: an unmocked
     # source runs live (Mdundo did, in the tests below this one).
-    with mock.patch.object(
+    # NOTE (tiblaze lane, 2026-12-02): loadedhitz + audiomack
+    # joined the sweep — mocked here by hand because a single
+    # `with` tops out at 20 items (the 19 below + 2 = 21).
+    _extra = [mock.patch.object(r, "_loadedhitz_search_many",
+                                return_value=[]),
+              mock.patch.object(r, "_audiomack_search_many",
+                                return_value=[])]
+    for _p in _extra:
+        _p.start()
+    try:
+        with mock.patch.object(
             r, "_netnaija_search_many",
             return_value=[ResolvedAudio(ok=True, path_or_url="https://n/x",
                                         title="Lifestyle", kind="netnaija",
@@ -418,7 +428,10 @@ def test_search_candidates_detailed_reports_all_sources():
             mock.patch.object(r, "_wikimedia_search_many", return_value=[]), \
             mock.patch.object(r, "_itunes_search_many", return_value=[]), \
             mock.patch.object(r, "_deezer_search_many", return_value=[]):
-        cands, attempts = r.search_candidates_detailed("lifestyle", limit=8)
+            cands, attempts = r.search_candidates_detailed("lifestyle", limit=8)
+    finally:
+        for _p in _extra:
+            _p.stop()
     assert [c.title for c in cands] == ["Lifestyle"]
     joined = " | ".join(attempts)
     for name in ("netnaija-search", "notjustok-search",
@@ -439,7 +452,17 @@ def test_search_candidates_still_returns_candidates_only():
     r = SourceResolver(SimpleNamespace(), soundcloud=None, spotify=None)
     # The mock list must cover EVERY source in the sweep: an unmocked
     # source runs live (Mdundo did, in the tests below this one).
-    with mock.patch.object(
+    # NOTE (tiblaze lane, 2026-12-02): loadedhitz + audiomack
+    # joined the sweep — mocked here by hand because a single
+    # `with` tops out at 20 items (the 19 below + 2 = 21).
+    _extra = [mock.patch.object(r, "_loadedhitz_search_many",
+                                return_value=[]),
+              mock.patch.object(r, "_audiomack_search_many",
+                                return_value=[])]
+    for _p in _extra:
+        _p.start()
+    try:
+        with mock.patch.object(
             r, "_netnaija_search_many",
             return_value=[ResolvedAudio(ok=True, path_or_url="https://n/x",
                                         title="Lifestyle", kind="netnaija",
@@ -463,7 +486,10 @@ def test_search_candidates_still_returns_candidates_only():
             mock.patch.object(r, "_wikimedia_search_many", return_value=[]), \
             mock.patch.object(r, "_itunes_search_many", return_value=[]), \
             mock.patch.object(r, "_deezer_search_many", return_value=[]):
-        out = r.search_candidates("lifestyle", limit=8)
+            out = r.search_candidates("lifestyle", limit=8)
+    finally:
+        for _p in _extra:
+            _p.stop()
     assert [c.title for c in out] == ["Lifestyle"]
 
 

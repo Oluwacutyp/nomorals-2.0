@@ -76,9 +76,14 @@ from nomorals.media.sources import (
 
 #: The sweep / chain order the fix pins (mp3.pm first among remotes,
 #: mdundo last among audio-capable sources — owner order 2026-11-18).
+# NOTE (tiblaze lane, 2026-12-02): Audiomack + LoadedHitz joined
+# the sweep — "loadedhitz-search" after "tooxclusive-search",
+# "audiomack-search" after "soundcloud-search".  The order pin
+# below is updated for the deliberate new sources, not relaxed.
 EXPECTED_SWEEP_ORDER = [
     "mp3pm-search", "mp3juice-search", "netnaija-search",
-    "notjustok-search", "tooxclusive-search", "soundcloud-search",
+    "notjustok-search", "tooxclusive-search", "loadedhitz-search",
+    "soundcloud-search", "audiomack-search",
     "bandcamp-search", "youtube-search",
     "youtube-music-search", "archiveorg-search", "jamendo-search",
     "fma-search", "jiosaavn-search", "deezer-search",
@@ -160,9 +165,13 @@ class TestMusicChainOrder(unittest.TestCase):
         # stub them all to record the order they are tried in.
         resolver = SourceResolver()
         called: list[str] = []
+        # NOTE (tiblaze lane, 2026-12-02): "loadedhitz" +
+        # "audiomack" join the stub list — an unstubbed source
+        # runs live.
         fns = (
             "mp3pm", "mp3juice", "netnaija", "notjustok",
-            "tooxclusive", "soundcloud", "bandcamp",
+            "tooxclusive", "loadedhitz", "soundcloud", "audiomack",
+            "bandcamp",
             "youtube", "youtube-music", "archiveorg", "jamendo",
             "fma", "jiosaavn", "deezer",
             "mdundo", "musicbrainz", "openverse", "wikimedia",

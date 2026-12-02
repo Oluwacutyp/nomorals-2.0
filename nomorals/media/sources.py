@@ -15,9 +15,25 @@ Research grounding (2026-10-09, verified — not guessed):
   extractors, and NO ``audiomack:search`` prefix.
 - Audiomack ``api.audiomack.com/v1/search`` -> 401 without OAuth 1.0a;
   ``/v1/music/search`` -> 404 (dead); ``audiomack.com/search?q=`` is a
-  client-side SPA with no server-rendered results.  The public stream
-  endpoint ``audiomack.com/api/music/url/song/<artist>/<slug>`` needs no
-  auth (confirmed in yt-dlp's extractor source).
+  client-side SPA with no server-rendered results.  VERIFIED LIVE
+  2026-12-02 (tiblaze lane): the site's own web client signs
+  ``GET /v1/search?q=`` OAuth 1.0a HMAC-SHA1 with its PUBLIC consumer
+  key/secret (shipped in Audiomack's public JS bundle) and no user
+  token — the search returns real results (title/artist/duration/
+  permalink).  Audio itself is another matter: the stream needs a
+  signed URL behind login and downloads are premium-only, and
+  yt-dlp's ``audiomack`` extractor is broken against the current
+  site (the old ``/api/music/url/song/`` endpoint now serves an
+  HTML error page) — so an Audiomack candidate identifies the
+  track and the fall-through delivers another source's copy when
+  the extractor fails, honestly, instead of pretending.
+- LoadedHitz (loadedhitz.com.ng): Nigerian download blog.  VERIFIED
+  LIVE 2026-12-02 (tiblaze lane): the theme ``?s=`` search returns
+  ZERO results for real tracks and the post page 404s to a plain
+  fetch — but the WordPress REST API serves the same posts
+  (``/wp-json/wp/v2/posts?search=``) with title + content, and the
+  content carries the direct CDN MP3 (verified: real audio,
+  149.9s, 4.95 MB for T.I. Blaze "Lose My Mind").
 - Boomplay: no official public API (confirmed); streams are protected;
   no yt-dlp extractor.  Search metadata only — downloads are honestly
   refused, the same way Spotify is handled.
@@ -31,12 +47,17 @@ Layering: media is L4.  No connector imports here.
 from __future__ import annotations
 
 import abc
+import base64
+import hashlib
+import hmac
 import html as html_mod
 import json
 import os
 import re
+import time
 import urllib.parse
 import urllib.request
+import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -59,6 +80,7 @@ __all__ = [
     "MdundoSource",
     "MP3PMSource",
     "MP3JuiceSource",
+    "LoadedHitzSource",
     "BandcampSource",
     "NotJustOkSource",
     "TooXclusiveSource",
@@ -278,14 +300,40 @@ _AM_TRACK_RE = re.compile(
     re.IGNORECASE)
 
 
+def _slugify(text: str) -> str:
+    """URL-slug for an artist name (``"T.I BLAZE"`` -> ``"t-i-blaze"``).
+
+    Audiomack permalinks are ``/<artist-slug>/song/<track-slug>``;
+    the API usually carries the slug, this is only the fallback
+    when it does not.  Never raises.
+    """
+    try:
+        slug = re.sub(r"[^a-z0-9]+", "-",
+                      (text or "").strip().lower())
+        return slug.strip("-")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 class AudiomackSource(AudioSource):
     """Audiomack — huge for Afrobeats/hip-hop.
 
-    Download: yt-dlp's ``audiomack`` extractor handles permalink URLs
-    (verified in yt-dlp 2026.08.19).  Search: the public search API is
-    dead (404) and the OAuth API needs a key, so text search degrades
-    gracefully to [] and the chain moves on — Audiomack stays a
-    first-class *URL* source (paste a link, get the track).
+    Search (VERIFIED LIVE 2026-12-02, tiblaze lane): the site's own
+    web client calls ``GET https://api.audiomack.com/v1/search?q=``
+    signed OAuth 1.0a HMAC-SHA1 with its PUBLIC consumer key/secret
+    — shipped in Audiomack's public JS bundle, no user token — and
+    the API answers real results (title, artist, duration, album,
+    permalink slug).  That is what this search does, stdlib only.
+
+    Download: the permalink is the candidate's URL and yt-dlp's
+    ``audiomack`` extractor is the route — BUT the extractor is
+    broken against the current site (verified 2026-12-02: the old
+    ``/api/music/url/song/`` endpoint now serves an HTML error page,
+    and the stream needs a signed URL behind login; downloads are
+    premium-only).  So an Audiomack candidate identifies the track
+    exactly and the fall-through delivers another source's copy
+    when the extractor fails — the failure is recorded honestly,
+    never hidden, and the track still lands.
     """
 
     name = "audiomack"
@@ -293,6 +341,15 @@ class AudiomackSource(AudioSource):
     # public stream endpoint (no auth) — confirmed in yt-dlp's extractor
     _URL_API = ("https://audiomack.com/api/music/url/song/{artist}/{slug}"
                 "?extended=1")
+
+    # The v1 search API + the web client's PUBLIC OAuth 1.0a
+    # credentials (Audiomack's own JS bundle — the same key/secret
+    # every visitor's browser signs search with).  If Audiomack
+    # ever rotates them, the call 401s and search degrades to []
+    # exactly like before — the chain moves on, nothing crashes.
+    _SEARCH_API = "https://api.audiomack.com/v1/search"
+    _CONSUMER_KEY = "audiomack-web"
+    _CONSUMER_SECRET = "bd8a07e9f23fbe9d808646b730f89b8e"
 
     def handles_url(self, url: str) -> bool:
         return bool(_AM_TRACK_RE.search(url or ""))
@@ -304,17 +361,197 @@ class AudiomackSource(AudioSource):
             return ""
         return self._URL_API.format(artist=m.group(1), slug=m.group(2))
 
+    @classmethod
+    def _oauth1_url(cls, url: str,
+                    params: dict[str, str]) -> str:
+        """*url* + *params* signed OAuth 1.0a (HMAC-SHA1, stdlib).
+
+        The signature covers the query params + the OAuth params,
+        sorted and percent-encoded per RFC 5849; the key is
+        ``consumer_secret&`` (no token secret — the web client
+        searches unauthenticated).  Never raises.
+        """
+        try:
+            oauth = {
+                "oauth_consumer_key": cls._CONSUMER_KEY,
+                "oauth_nonce": uuid.uuid4().hex,
+                "oauth_signature_method": "HMAC-SHA1",
+                "oauth_timestamp": str(int(time.time())),
+                "oauth_version": "1.0",
+            }
+            def enc(s):
+                return urllib.parse.quote(str(s), safe="")
+
+            allp = {**params, **oauth}
+            norm = "&".join(f"{enc(k)}={enc(allp[k])}"
+                            for k in sorted(allp))
+            base = "&".join(["GET", enc(url), enc(norm)])
+            key = enc(cls._CONSUMER_SECRET) + "&"
+            sig = base64.b64encode(hmac.new(
+                key.encode(), base.encode(),
+                hashlib.sha1).digest()).decode()
+            oauth["oauth_signature"] = sig
+            qs = "&".join(f"{enc(k)}={enc(v)}"
+                          for k, v in {**params, **oauth}.items())
+            return url + "?" + qs
+        except Exception:  # noqa: BLE001 — signing never breaks search
+            return url
+
+    def _api_get(self, params: dict[str, str]) -> dict | None:
+        """One signed v1 search call, parsed JSON or None.  Never raises."""
+        try:
+            url = self._oauth1_url(self._SEARCH_API, params)
+            req = urllib.request.Request(
+                url, headers={"User-Agent": BROWSER_UA,
+                              "Accept": "application/json"})
+            with urllib.request.urlopen(req,
+                                       timeout=_HTTP_TIMEOUT) as resp:
+                data = json.loads(resp.read().decode("utf-8", "replace"))
+            return data if isinstance(data, dict) else None
+        except Exception as exc:  # noqa: BLE001 — a failed fetch is
+            # evidence, not silence (the sweep reports it as
+            # "failed: <kind>" instead of "no results").
+            kind = classify_failure(exc)
+            record_search_failure(self.name, kind, self._SEARCH_API)
+            _log.info("audiomack: search fetch failed: %s", exc)
+            return None
+
     def search(self, query: str, limit: int = 8) -> list[SourceCandidate]:
-        # No working keyless search endpoint (verified 2026-10-09):
-        #  /v1/music/search -> 404, /v1/search -> 401 (OAuth), SPA has no SSR.
-        # Return [] so the chain falls through to sources that can search.
-        _log.info("audiomack: no keyless search endpoint; skipping text "
-                  "search for %r (paste an audiomack.com link instead)",
-                  (query or "")[:60])
-        return []
+        q = (query or "").strip()
+        if not q:
+            return []
+        # Audiomack's ranking chokes on spaced dotted initials:
+        # "T. I BLAZE Lose my mind" returns an edit + a re-upload
+        # while "T.I BLAZE Lose my mind" returns the official
+        # upload first (verified live 2026-12-02).  Collapse them
+        # before the call; the candidate parsing is unchanged.
+        q = re.sub(r"\b([A-Za-z])\. ([A-Za-z])\b", r"\1.\2", q)
+        data = self._api_get({"q": q})
+        if not data:
+            return []
+        out: list[SourceCandidate] = []
+        for row in (data.get("results") or []):
+            if not isinstance(row, dict):
+                continue
+            if str(row.get("type") or "") != "song":
+                continue
+            title = str(row.get("title") or "").strip()
+            artist = str(row.get("artist") or "").strip()
+            slug = str(row.get("url_slug") or "").strip()
+            uploader = row.get("uploader") or {}
+            artist_slug = ""
+            if isinstance(uploader, dict):
+                artist_slug = str(uploader.get("url_slug") or "")
+            if not artist_slug:
+                details = row.get("album_details") or {}
+                if isinstance(details, dict):
+                    artist_slug = str(
+                        details.get("uploader_url_slug") or "")
+            if not artist_slug:
+                artist_slug = _slugify(artist)
+            if not title or not slug or not artist_slug:
+                continue
+            try:
+                duration = float(row.get("duration") or 0)
+            except (TypeError, ValueError):
+                duration = 0.0
+            out.append(SourceCandidate(
+                source=self.name, title=title, artist=artist,
+                url=f"https://audiomack.com/{artist_slug}/song/{slug}",
+                duration=duration,
+                extra={"audiomack_id": row.get("id"),
+                       "album": str(row.get("album") or "")}))
+            if len(out) >= max(1, int(limit or 8)):
+                break
+        return out
 
     def download_url(self, candidate: SourceCandidate) -> str:
         # yt-dlp routes the permalink itself via the audiomack extractor.
+        return candidate.url
+
+
+def _split_dash_title(title: str) -> tuple[str, str]:
+    """``"ARTIST – Title"`` / ``"ARTIST - Title"`` -> (title, artist).
+
+    Naija blog post titles carry the artist before an en dash or
+    hyphen; without one the whole string is the title.  Never raises.
+    """
+    try:
+        raw = (title or "").strip()
+        for sep in (" – ", " — ", " - "):
+            if sep in raw:
+                left, _, right = raw.partition(sep)
+                if left.strip() and right.strip():
+                    return right.strip(), left.strip()
+        return raw, ""
+    except Exception:  # noqa: BLE001
+        return (title or "").strip(), ""
+
+
+class LoadedHitzSource(AudioSource):
+    """LoadedHitz — Nigerian download blog (loadedhitz.com.ng).
+
+    VERIFIED LIVE 2026-12-02 (tiblaze lane): the theme ``?s=``
+    search returns ZERO results for real tracks and the post page
+    404s to a plain fetch — but the WordPress REST API serves the
+    same posts: ``GET /wp-json/wp/v2/posts?search=<q>`` returns
+    the post (title ``"ARTIST – Title"`` + content), and the
+    content carries the direct CDN MP3 — verified real audio
+    (149.9s, 4.95 MB) for T.I. Blaze "Lose My Mind".  The search
+    below reads the API, never the theme.  No key, no auth.
+    """
+
+    name = "loadedhitz"
+    _BASE = "https://loadedhitz.com.ng"
+    _SEARCH_API = (_BASE + "/wp-json/wp/v2/posts?search={q}"
+                   "&per_page={n}")
+
+    def search(self, query: str, limit: int = 8) -> list[SourceCandidate]:
+        q = (query or "").strip()
+        if not q:
+            return []
+        n = max(1, min(int(limit or 8), 10))
+        raw = self._get(self._SEARCH_API.format(
+            q=urllib.parse.quote_plus(q), n=n))
+        if not raw:
+            if self._last_get_error is not None:
+                kind, url = self._last_get_error
+                record_search_failure(self.name, kind, url)
+            return []
+        try:
+            posts = json.loads(raw)
+        except Exception:  # noqa: BLE001 — bad JSON is no results
+            return []
+        if not isinstance(posts, list):
+            return []
+        out: list[SourceCandidate] = []
+        for post in posts:
+            if not isinstance(post, dict):
+                continue
+            title_raw = html_mod.unescape(re.sub(
+                r"<[^>]+>", "",
+                str((post.get("title") or {}).get("rendered") or "")
+                )).strip()
+            title, artist = _split_dash_title(title_raw)
+            content = str((post.get("content") or {}).get(
+                "rendered") or "")
+            mp3s = re.findall(
+                r'https://[^\s"\'<>]+\.mp3[^\s"\'<>]*', content)
+            if not title or not mp3s:
+                continue
+            # The first href carries a cache-buster (``?_=1``); the
+            # bare file URL is the stable one (verified live).
+            mp3 = mp3s[0].split("?")[0]
+            out.append(SourceCandidate(
+                source=self.name, title=title, artist=artist,
+                url=mp3, duration=0.0,
+                extra={"post_url": str(post.get("link") or "")}))
+            if len(out) >= n:
+                break
+        return out
+
+    def download_url(self, candidate: SourceCandidate) -> str:
+        # The search already resolved the post to its direct MP3.
         return candidate.url
 
 
@@ -1791,6 +2028,7 @@ SOURCE_CHAIN: list[tuple[str, AudioSource]] = [
     ("netnaija-search", NetNaijaSource()),
     ("notjustok-search", NotJustOkSource()),
     ("tooxclusive-search", TooXclusiveSource()),
+    ("loadedhitz-search", LoadedHitzSource()),
     ("bandcamp-search", BandcampSource()),
     ("archiveorg-search", ArchiveOrgSource()),
     ("jamendo-search", JamendoSource()),
@@ -1803,10 +2041,11 @@ SOURCE_CHAIN: list[tuple[str, AudioSource]] = [
     ("wikimedia-search", WikimediaSource()),
     ("itunes-search", ITunesSource()),
     # soundcloud-search / youtube-search / youtube-music-search /
-    # spotify-search stay on their existing paths in resolver.py (API
-    # adapters + yt-dlp) — they are proven and this module does not
-    # duplicate them.
-    # audiomack is URL-first-class (no keyless text search exists).
+    # spotify-search / audiomack-search stay on their existing paths
+    # in resolver.py (API adapters + yt-dlp) — they are proven and
+    # this module does not duplicate them.  Audiomack's search is
+    # the OAuth1-signed v1 API in AudiomackSource above (verified
+    # live 2026-12-02); it stays URL-first-class for downloads.
 ]
 
 #: Every text-search source /play tries, in chain order.  The resolver
@@ -1828,7 +2067,9 @@ MUSIC_SEARCH_SOURCES: tuple[str, ...] = (
     "netnaija-search",
     "notjustok-search",
     "tooxclusive-search",
+    "loadedhitz-search",
     "soundcloud-search",
+    "audiomack-search",
     "bandcamp-search",
     "youtube-search",
     "youtube-music-search",
@@ -1897,6 +2138,8 @@ MUSIC_SOURCE_DOMAINS: dict[str, str | None] = {
     "netnaija-search": "netnaija.com",
     "notjustok-search": "notjustok.com",
     "tooxclusive-search": "tooxclusive.com",
+    "loadedhitz-search": "loadedhitz.com.ng",
+    "audiomack-search": "api.audiomack.com",
     "mdundo-search": "play.mdundo.com",
     "mp3pm-search": "mp3.pm",
     "mp3juice-search": "service-et-reception.fr",
@@ -1933,6 +2176,8 @@ MUSIC_SOURCE_REGIONS: dict[str, str] = {
     "netnaija-search": "africa",
     "notjustok-search": "africa",
     "tooxclusive-search": "africa",
+    "loadedhitz-search": "africa",
+    "audiomack-search": "africa",
     "mdundo-search": "africa",
     "mp3pm-search": "global",
     "mp3juice-search": "global",

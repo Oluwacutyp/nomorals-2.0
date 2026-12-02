@@ -108,9 +108,14 @@ class TestMdundoOrder(unittest.TestCase):
         # stub them all to record the order they are tried in.
         resolver = SourceResolver()
         called: list[str] = []
+        # NOTE (tiblaze lane, 2026-12-02): "loadedhitz" +
+        # "audiomack" join the stub list — an unstubbed source
+        # runs live.
         fns = (
-            "netnaija", "notjustok", "tooxclusive", "mp3pm",
-            "mp3juice", "soundcloud", "bandcamp", "youtube",
+            "netnaija", "notjustok", "tooxclusive", "loadedhitz",
+            "mp3pm",
+            "mp3juice", "soundcloud", "audiomack", "bandcamp",
+            "youtube",
             "youtube-music", "mdundo", "archiveorg", "jamendo",
             "fma", "jiosaavn", "musicbrainz", "openverse",
             "wikimedia", "itunes", "deezer",
@@ -128,10 +133,15 @@ class TestMdundoOrder(unittest.TestCase):
         # (service-et-reception.fr) sit at the top of the sweep,
         # before the regional blogs; mdundo stays last among the
         # audio-capable sources.
+        # NOTE (tiblaze lane, 2026-12-02): "loadedhitz-search"
+        # (after "tooxclusive-search") + "audiomack-search"
+        # (after "soundcloud-search") join the pinned order — the
+        # deliberate new sources, not a relaxed pin.
         self.assertEqual(called, [
             "mp3pm-search", "mp3juice-search",
             "netnaija-search", "notjustok-search",
-            "tooxclusive-search", "soundcloud-search",
+            "tooxclusive-search", "loadedhitz-search",
+            "soundcloud-search", "audiomack-search",
             "bandcamp-search", "youtube-search",
             "youtube-music-search", "archiveorg-search",
             "jamendo-search", "fma-search", "jiosaavn-search",

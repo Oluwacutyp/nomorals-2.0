@@ -1421,16 +1421,25 @@ class RuntimeMediaMixin:
         if n < 1 or n > len(cands):
             return (f"pick a number 1–{len(cands)} — “{num_s}” is out of range.")
         cand = cands[n - 1]
+        # Fall-through (tiblaze lane, 2026-12-02): the picked
+        # candidate first, then the other list entries that are
+        # confidently the SAME track, in list order.  One dead
+        # link no longer ends the pick — the next source's copy
+        # is tried, and only when every one of them fails does
+        # the message say so (with the list still live).
+        fallbacks = self._pick_fallbacks(cands, n - 1)
+        if not fallbacks:
+            return (f"“{cand.title}” can't be fetched right now — "
+                    "that link failed recently and nothing else on "
+                    "the list is the same track. Reply with another "
+                    "number, or /play the song by name.")
+        first = fallbacks[0]
         chat = self._ref_from_key(chat_key) if chat_key else None
         try:
             engine = PlaybackEngine(self.context)
-            item = engine._enqueue(
-                cand.path_or_url, cand.kind,
-                cand.title or cand.path_or_url,
-                artist=cand.artist or "", duration=cand.duration or 0.0)
         except Exception as exc:  # noqa: BLE001
-            return f"couldn't queue “{cand.title}”: {exc}"
-        out = f"picked {n}/{len(cands)}:\n  - {cand.title}"
+            return f"couldn't queue “{first.title}”: {exc}"
+        out = f"picked {n}/{len(cands)}:\n  - {first.title}"
         if chat is not None:
             # Background: the pick is consumed on the job thread ONLY
             # when the file actually went out (on_sent) — a failed
@@ -1440,13 +1449,20 @@ class RuntimeMediaMixin:
 
             return self._play_download_bg(
                 chat, chat_key, render_music_stage(
-                    str(cand.title or ""), str(cand.artist or ""),
+                    str(first.title or ""), str(first.artist or ""),
                     "⏳ downloading…"),
-                lambda: self._play_send_in_chat_result(
-                    engine, item, chat),
+                lambda: self._play_send_pick_fallthrough(
+                    engine, fallbacks, chat),
                 on_sent=lambda: PickCache.consume(token),
-                title=str(cand.title or ""),
-                artist=str(cand.artist or ""))
+                title=str(first.title or ""),
+                artist=str(first.artist or ""))
+        try:
+            engine._enqueue(
+                first.path_or_url, first.kind,
+                first.title or first.path_or_url,
+                artist=first.artist or "", duration=first.duration or 0.0)
+        except Exception as exc:  # noqa: BLE001
+            return f"couldn't queue “{first.title}”: {exc}"
         try:
             st = engine.play()
             if st.get("status") == "playing":
@@ -1455,6 +1471,79 @@ class RuntimeMediaMixin:
         except Exception as e:
             record_failure("runtime_media.RuntimeMediaMixin._play_pick", e)
         return out
+
+    @staticmethod
+    def _pick_fallbacks(cands: list[Any], picked_idx: int) -> list[Any]:
+        """The pick's fall-through order (tiblaze lane, 2026-12-02).
+
+        The picked candidate first, then the other list entries
+        that confidently match the SAME track (same title+artist
+        via :func:`is_confident_match`), in list order.  URLs the
+        failure memory already condemned are skipped — the guard
+        would refuse them in 0.0s anyway.  A static method so the
+        selection is unit-testable without a runtime.  Never raises.
+        """
+        from ...media.download_failures import is_url_dead
+        from ...media.picklist import is_confident_match
+
+        try:
+            if not cands or picked_idx < 0 or picked_idx >= len(cands):
+                return []
+            picked = cands[picked_idx]
+            out: list[Any] = []
+            if not is_url_dead(picked.path_or_url):
+                out.append(picked)
+            for i, cand in enumerate(cands):
+                if i == picked_idx:
+                    continue
+                if is_url_dead(cand.path_or_url):
+                    continue
+                if is_confident_match(cand.title, cand.artist,
+                                      picked.title, picked.artist):
+                    out.append(cand)
+            return out
+        except Exception:  # noqa: BLE001 — a bad list still tries the pick
+            return [cands[picked_idx]] \
+                if cands and 0 <= picked_idx < len(cands) else []
+
+    def _play_send_pick_fallthrough(self, engine: Any,
+                                    fallbacks: list[Any],
+                                    chat: Any) -> tuple[str, bool]:
+        """Try each pick fallback in turn; send the first that lands.
+
+        ``fallbacks`` is the picked candidate first, then the other
+        list entries that are confidently the same track (see
+        :meth:`_pick_fallbacks`).  A failed attempt records its
+        reason and moves on — one dead link no longer ends the
+        pick.  Returns ``(text, sent)`` like
+        :meth:`_play_send_in_chat_result`; ``sent`` is True only
+        when a file actually went out.  On total failure the text
+        names what was tried and that the list is still live — the
+        token is NOT consumed, so another number still works.
+        Never raises.
+        """
+        failures: list[str] = []
+        for cand in fallbacks:
+            try:
+                item = engine._enqueue(
+                    cand.path_or_url, cand.kind,
+                    cand.title or cand.path_or_url,
+                    artist=cand.artist or "",
+                    duration=cand.duration or 0.0)
+            except Exception as exc:  # noqa: BLE001
+                failures.append(f"{cand.kind}: couldn't queue ({exc})")
+                continue
+            _msg, sent = self._play_send_in_chat_result(
+                engine, item, chat)
+            if sent:
+                return _msg, True
+            failures.append(f"{cand.kind}: {_msg}")
+        tried = "; ".join(failures) if failures else "nothing could be tried"
+        return (
+            f"couldn't get “{fallbacks[0].title}” — "
+            f"{len(fallbacks)} source(s) tried: {tried}. "
+            "The list is still live: reply with another number, "
+            "or /play the song by name."), False
 
     def _play_pick_hook(self, message: ChatMessage) -> str | None:
         """Bare number reply after a /play pick-list → download that track.

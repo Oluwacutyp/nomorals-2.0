@@ -458,10 +458,14 @@ def test_pin_extra_note_candidate_not_recorded(monkeypatch):
                        title="Song Two", kind="netnaija")
     reg = _FakeReg(note_candidate=RuntimeError("boom"))
     r = SourceResolver(source_registry=reg)
+    # NOTE (tiblaze lane, 2026-12-02): "_loadedhitz_search_many" +
+    # "_audiomack_search_many" join the stub list — an unstubbed
+    # source runs live.
     for attr in ("_netnaija_search_many", "_notjustok_search_many",
-                 "_tooxclusive_search_many", "_mp3pm_search_many",
+                 "_tooxclusive_search_many", "_loadedhitz_search_many",
+                 "_mp3pm_search_many",
                  "_mp3juice_search_many", "_mdundo_search_many",
-                 "_soundcloud_search_many",
+                 "_soundcloud_search_many", "_audiomack_search_many",
                  "_bandcamp_search_many", "_youtube_search_many",
                  "_youtube_music_search_many", "_archiveorg_search_many",
                  "_musicbrainz_search_many", "_openverse_search_many",

@@ -151,9 +151,13 @@ def test_expired_url_failure_is_not_dead():
 
 # ── sweep: per-source copies survive ──────────────────────────────────
 
+# NOTE (tiblaze lane, 2026-12-02): "_loadedhitz_search_many" +
+# "_audiomack_search_many" join the stub list — an unstubbed
+# source runs live.
 _ALL_MANY = ("_netnaija_search_many", "_notjustok_search_many",
-             "_tooxclusive_search_many", "_mp3pm_search_many",
-             "_mp3juice_search_many", "_soundcloud_search_many",
+             "_tooxclusive_search_many", "_loadedhitz_search_many",
+             "_mp3pm_search_many", "_mp3juice_search_many",
+             "_soundcloud_search_many", "_audiomack_search_many",
              "_bandcamp_search_many", "_youtube_search_many",
              "_youtube_music_search_many", "_mdundo_search_many",
              "_archiveorg_search_many", "_jamendo_search_many",

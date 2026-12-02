@@ -118,10 +118,16 @@ class TestAudiomackSource:
         assert src.track_api_url("") == ""
 
     def test_search_degrades_gracefully(self):
-        # No keyless search endpoint exists (verified 2026-10-09) —
-        # search() must return [] and never raise, so the chain moves on.
+        # The v1 search is OAuth1-signed and live (verified
+        # 2026-12-02, tiblaze lane — the 2026-10-09 "no keyless
+        # search" premise is superseded) — but a failed fetch
+        # still returns [] and never raises, so the chain moves on.
+        # The fetch is mocked: the old version called the live API
+        # (which 401'd) and a live call here would return real
+        # results, not [].
         src = AudiomackSource()
-        assert src.search("burna boy") == []
+        with patch.object(src, "_api_get", return_value=None):
+            assert src.search("burna boy") == []
         assert src.search("") == []
 
     def test_download_url_is_permalink(self):
