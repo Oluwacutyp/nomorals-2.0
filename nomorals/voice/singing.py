@@ -342,6 +342,108 @@ def export_midi(notes: list[Note], path: str = "",
     return dest
 
 
+def _read_dsconfig(bank: str) -> dict[str, Any]:
+    """Read a bank's dsconfig.yaml (tolerant: missing file → {})."""
+    import os
+    path = os.path.join(bank, "dsconfig.yaml")
+    if not os.path.exists(path):
+        return {}
+    try:
+        import yaml  # local import: only needed for DiffSinger banks
+        with open(path, encoding="utf-8") as fh:
+            return dict(yaml.safe_load(fh) or {})
+    except Exception as exc:  # noqa: BLE001 — a bad config fails loudly below
+        _log.warning("singing: unreadable dsconfig.yaml in %s: %s", bank, exc)
+        return {}
+
+
+def _resolve_bank_files(bank: str) -> dict[str, Any]:
+    """Resolve a DiffSinger bank directory to its model files.
+
+    Real banks (TIGER v102 and kin) ship the predictor-subfolder layout:
+    ``dsacoustic/<name>.onnx`` (acoustic), ``dsvocoder/<name>.onnx``
+    (vocoder), ``dsacoustic/phonemes.txt`` (token table), speaker
+    ``.emb`` files, ``dsconfig.yaml`` (sample rate, hop, max depth,
+    speakers). The older flat layout (``acoustic.onnx`` /
+    ``vocoder.onnx`` / ``dsdict.yaml`` in the bank root) is accepted
+    too. Returns the resolved paths + parameters; raises RuntimeError
+    with the missing piece named.
+    """
+    import os
+    cfg = _read_dsconfig(bank)
+
+    def _pick(*cands: str) -> str:
+        for c in cands:
+            if c and os.path.exists(c):
+                return c
+        return ""
+
+    acoustic = _pick(
+        os.path.join(bank, str(cfg.get("acoustic", "") or "")),
+        os.path.join(bank, "acoustic.onnx"))
+    if not acoustic:
+        # no dsconfig pointer: any model in the acoustic subfolder
+        ac_dir = os.path.join(bank, "dsacoustic")
+        if os.path.isdir(ac_dir):
+            for n in sorted(os.listdir(ac_dir)):
+                if n.endswith(".onnx"):
+                    acoustic = os.path.join(ac_dir, n)
+                    break
+    if not acoustic:
+        raise RuntimeError(
+            f"voicebank {bank} has no acoustic model — expected "
+            "dsacoustic/<name>.onnx (per dsconfig.yaml) or acoustic.onnx")
+    phonemes = _pick(
+        os.path.join(bank, str(cfg.get("phonemes", "") or "")),
+        os.path.join(bank, "dsacoustic", "phonemes.txt"),
+        os.path.join(bank, "phonemes.txt"))
+    vocoder = ""
+    voc_dir = str(cfg.get("vocoder", "") or "")
+    if voc_dir:
+        vd = os.path.join(bank, voc_dir)
+        if os.path.isdir(vd):
+            for n in sorted(os.listdir(vd)):
+                if n.endswith(".onnx"):
+                    vocoder = os.path.join(vd, n)
+                    break
+    vocoder = vocoder or _pick(
+        os.path.join(bank, "dsvocoder", "tgm_hifigan.onnx"),
+        os.path.join(bank, "vocoder.onnx"))
+    if not vocoder:
+        raise RuntimeError(
+            f"voicebank {bank} has no vocoder — expected dsvocoder/*.onnx")
+    speakers: list[str] = []
+    for sp in (cfg.get("speakers") or []):
+        sp_path = os.path.join(bank, str(sp))
+        if os.path.exists(sp_path + ".emb"):
+            speakers.append(sp_path + ".emb")
+        elif os.path.exists(sp_path):
+            speakers.append(sp_path)
+    if not speakers:
+        for root, _dirs, files in os.walk(bank):
+            for f in sorted(files):
+                if f.endswith(".emb"):
+                    speakers.append(os.path.join(root, f))
+            if speakers:
+                break
+    table: list[str] = []
+    if phonemes:
+        with open(phonemes, encoding="utf-8") as fh:
+            table = [ln.strip() for ln in fh if ln.strip()]
+    if not table:
+        raise RuntimeError(
+            f"voicebank {bank} has no phoneme table — expected "
+            "dsacoustic/phonemes.txt (the token ids come from that file)")
+    return {
+        "acoustic": acoustic, "vocoder": vocoder, "phonemes": phonemes,
+        "table": table,
+        "sample_rate": int(cfg.get("sample_rate") or 44100),
+        "hop_size": int(cfg.get("hop_size") or 512),
+        "max_depth": int(cfg.get("max_depth") or 400),
+        "speakers": speakers,
+    }
+
+
 class DiffSingerBackend:
     """DiffSinger singing backend (tts.py backend contract + sing())."""
 
@@ -350,10 +452,16 @@ class DiffSingerBackend:
     supports_cloning = False
     supports_streaming = False
     supports_singing = True
-    sample_rate = 24000
+    sample_rate = 44100
 
-    def __init__(self, voicebank: str = "") -> None:
+    def __init__(self, voicebank: str = "", *, steps: int = 20,
+                 voice_mode: str = "") -> None:
         self.voicebank = voicebank or self._default_bank()
+        # a bare bank NAME ("TIGER") resolves against ~/.nomorals/svs/
+        if self.voicebank and not os.path.isdir(self.voicebank):
+            named = os.path.join(SVS_DIR(), self.voicebank)
+            if os.path.isdir(named):
+                self.voicebank = named
         if not self.voicebank:
             raise RuntimeError(
                 "no DiffSinger voicebank found — drop an OpenUtau "
@@ -364,35 +472,129 @@ class DiffSingerBackend:
             raise RuntimeError(
                 "onnxruntime not installed — pip install onnxruntime "
                 "for DiffSinger singing") from exc
+        self._files = _resolve_bank_files(self.voicebank)
+        self.sample_rate = self._files["sample_rate"]
+        self.hop_size = self._files["hop_size"]
+        self.steps = max(1, min(100, int(steps or 20)))
+        self._spk_embed = self._load_spk_embed(voice_mode)
+        self._sessions: dict[str, Any] | None = None
 
     def _default_bank(self) -> str:
         d = SVS_DIR()
         try:
             for n in sorted(os.listdir(d)):
                 p = os.path.join(d, n)
-                if os.path.isdir(p) and os.path.exists(
-                        os.path.join(p, "dsdict.yaml")):
+                if not os.path.isdir(p):
+                    continue
+                # real banks carry dsconfig.yaml at the root (TIGER and
+                # kin); the flat layout carries dsdict.yaml instead.
+                if (os.path.exists(os.path.join(p, "dsconfig.yaml"))
+                        or os.path.exists(os.path.join(p, "dsdict.yaml"))):
                     return p
         except OSError as e:
             record_failure('singing.DiffSingerBackend._default_bank:355', e)
         return ""
 
+    def _load_spk_embed(self, voice_mode: str = "") -> Any:
+        """The 256-float speaker embedding for the chosen voice mode."""
+        import numpy as np
+        speakers = self._files["speakers"]
+        chosen = ""
+        if voice_mode:
+            for s in speakers:
+                if voice_mode.lower() in os.path.basename(s).lower():
+                    chosen = s
+                    break
+        chosen = chosen or (speakers[0] if speakers else "")
+        if not chosen:
+            return None
+        with open(chosen, "rb") as fh:
+            raw = fh.read()
+        vals = np.frombuffer(raw, dtype=np.float32)
+        if vals.size != 256:
+            raise RuntimeError(
+                f"speaker embedding {chosen} has {vals.size} floats, "
+                "expected 256")
+        return vals
+
     def _load_sessions(self):
         import onnxruntime as ort
-        bank = self.voicebank
-        acoustic = os.path.join(bank, "acoustic.onnx")
-        vocoder = os.path.join(bank, "vocoder.onnx")
-        if not os.path.exists(acoustic):
-            # Some banks ship model.pt — honest: we need ONNX
-            raise RuntimeError(
-                f"voicebank has no acoustic.onnx ({bank}) — export the "
-                "DiffSinger model to ONNX first")
+        if self._sessions is not None:
+            return self._sessions
         sess = {"acoustic": ort.InferenceSession(
-            acoustic, providers=["CPUExecutionProvider"])}
-        if os.path.exists(vocoder):
-            sess["vocoder"] = ort.InferenceSession(
-                vocoder, providers=["CPUExecutionProvider"])
+            self._files["acoustic"], providers=["CPUExecutionProvider"])}
+        sess["vocoder"] = ort.InferenceSession(
+            self._files["vocoder"], providers=["CPUExecutionProvider"])
+        self._sessions = sess
         return sess
+
+    def _score_arrays(self, notes: list[Note]):
+        """Notes → the acoustic model's inputs (score-driven, literal
+        timing + literal pitch: durations and f0 come from the written
+        score, not the dsdur/dspitch predictors).
+
+        Returns (tokens, durations, f0, gender, velocity) as numpy
+        arrays plus the frame count. Phonemes come from
+        :func:`_english_phonemes` mapped through the bank's own
+        phoneme table (line number = token id); unknown phonemes are
+        dropped (their frames go to their siblings) and logged.
+        """
+        import numpy as np
+        sr = self.sample_rate
+        hop = self.hop_size
+        table = self._files["table"]
+        index = {p.lower(): i for i, p in enumerate(table)}
+        sp_id = index.get("sp", 1)
+        tokens: list[int] = []
+        durations: list[int] = []
+        velocity: list[float] = []  # per FRAME (expanded below)
+        prev_phons: list[str] = []
+        for n in notes:
+            frames = max(1, int(n.duration_s * sr / hop))
+            if n.lyric.upper() in ("SP", "REST", ""):
+                tokens.append(sp_id)
+                durations.append(frames)
+                velocity.extend([0.0] * frames)
+                prev_phons = []
+                continue
+            if n.lyric == "-":
+                # melisma: hold the previous vowel — repeat its last
+                # phoneme rather than re-articulating a consonant.
+                phons = prev_phons[-1:] if prev_phons else ["ah"]
+            else:
+                phons = _english_phonemes(n.lyric)
+            phons = [p.lower() for p in phons]
+            known = [p for p in phons if p in index]
+            dropped = [p for p in phons if p not in index]
+            if dropped:
+                _log.info("singing: phonemes not in bank, dropped: %s",
+                          ",".join(sorted(set(dropped))))
+            if not known:
+                known = ["ah"]
+            prev_phons = known
+            per = frames // len(known)
+            rem = frames - per * len(known)
+            for j, p in enumerate(known):
+                tokens.append(index[p])
+                durations.append(per + (1 if j < rem else 0))
+            velocity.extend([max(0.0, min(1.0, n.dynamics))] * frames)
+        n_frames = int(sum(durations))
+        f0 = _f0_curve(notes, sr, hop)
+        # _f0_curve truncates per note the same way (int(duration*sr/hop)),
+        # so its length matches the token frames; pad/trim defensively.
+        if len(f0) < n_frames:
+            f0 = f0 + [f0[-1] if f0 else 0.0] * (n_frames - len(f0))
+        elif len(f0) > n_frames:
+            f0 = f0[:n_frames]
+        gender = [0.0] * n_frames
+        return (
+            np.array([tokens], dtype=np.int64),
+            np.array([durations], dtype=np.int64),
+            np.array([f0], dtype=np.float32),
+            np.array([gender], dtype=np.float32),
+            np.array([velocity], dtype=np.float32),
+            n_frames,
+        )
 
     def sing(self, notes: list[Note] | str,
              rvc_model: str = "") -> dict[str, Any]:
@@ -403,27 +605,29 @@ class DiffSingerBackend:
             raise ValueError("no notes to sing")
         sessions = self._load_sessions()
         sr = self.sample_rate
-        hop = 256
-        f0 = _f0_curve(notes, sr, hop)
-        # Phoneme sequence aligned to notes
-        phonemes: list[str] = []
-        for n in notes:
-            if n.lyric.upper() in ("SP", "REST", ""):
-                phonemes.append("SP")
-            elif n.lyric == "-":
-                phonemes.append("v_sustain")
-            else:
-                phonemes.extend(_english_phonemes(n.lyric))
+        tokens, durations, f0, gender, velocity, n_frames = (
+            self._score_arrays(notes))
         import numpy as np
-        f0_arr = np.array(f0, dtype=np.float32)[None, :]
-        # Duration: frames per phoneme (even split across its note)
-        # — the acoustic model refines alignment internally.
-        acoustic_in = {"f0": f0_arr}
-        mel = sessions["acoustic"].run(None, acoustic_in)[0]
-        if "vocoder" in sessions:
-            wav_f = sessions["vocoder"].run(None, {"mel": mel})[0]
+        # speaker embedding tiled per frame
+        if self._spk_embed is not None:
+            spk = np.tile(self._spk_embed[None, None, :],
+                          (1, n_frames, 1)).astype(np.float32)
         else:
-            raise RuntimeError("voicebank has no vocoder.onnx")
+            spk = np.zeros((1, n_frames, 256), dtype=np.float32)
+        # classic export: depth = step count (clamped to the bank's
+        # max_depth), speedup = stride through the 1000-step schedule
+        # (depth // steps iterations).
+        depth = int(self._files["max_depth"])
+        speedup = max(1, depth // self.steps)
+        acoustic_in = {
+            "tokens": tokens, "durations": durations, "f0": f0,
+            "gender": gender, "velocity": velocity, "spk_embed": spk,
+            "depth": np.array(depth, dtype=np.int64),
+            "speedup": np.array(speedup, dtype=np.int64),
+        }
+        mel = sessions["acoustic"].run(None, acoustic_in)[0]
+        wav_f = sessions["vocoder"].run(
+            None, {"mel": mel, "f0": f0})[0]
         wav_f = np.clip(wav_f.flatten(), -1.0, 1.0)
         samples = array("h", (wav_f * 32767).astype(np.int16).tolist())
         # DYN/BREC per-note expression (post-stage on the render)

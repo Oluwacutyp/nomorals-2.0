@@ -8,6 +8,7 @@ album concepts, and video storyboarding live here too.
 from __future__ import annotations
 
 import logging
+import re as _re
 from typing import Any
 
 from ..core.failures import record_failure
@@ -37,6 +38,10 @@ def register(registry: Any) -> None:
         description=(
             "Devon's full music studio. Actions: song <topic> [style] (draft + "
             "perform a complete song end to end, returns audio + notebook), "
+            "label <topic> [style] (the record label in miniature — draft, "
+            "beat, tone, sung vocal, critique + listen-back, mixed + mastered "
+            "track, one card; accepts a beat-first run via beat_first with "
+            "beat_key/beat_tempo), "
             "draft <topic> [style] (write the artist's draft — lyrics, melody "
             "contours, structure), revise <instruction> (rework the active draft "
             "in plain words), notebook (show the draft as a readable page), "
@@ -50,7 +55,7 @@ def register(registry: Any) -> None:
         ),
         capability=Capability.MODEL_CALL,
         parameters={
-            "action": "str — song|draft|revise|notebook|perform|freestyle|taste|album|video|collab",
+            "action": "str — song|label|draft|revise|notebook|perform|freestyle|taste|album|video|collab",
             "text": "str — topic, instruction, seed, or feedback",
             "style": "str — pop|afrobeats|hiphop|rnb|dancehall|soul|rock|edm",
             "n": "int — bars for freestyle (default 8)",
@@ -63,6 +68,8 @@ def register(registry: Any) -> None:
 
         if action == "song":
             return _song(text, style or "pop", key, context)
+        if action == "label":
+            return _label(text, style or "afrobeats", context)
         if action == "draft":
             return _draft(text, style or "pop", key, context)
         if action == "revise":
@@ -228,6 +235,809 @@ def _perform(key: str, ctx: Any) -> str:
     note = res.get("note", "")
     path = res.get("path", "")
     return f"🎧 performed → {path}\n{note}"
+
+
+# ── the label: draft → beat → tone → vocal → listen-back → master ──
+# The record label in miniature. One song end to end through the whole
+# house: songwriting drafts it, the producer beats it, the tone
+# department decides how it should sound, a real DiffSinger bank sings
+# it, the critique judges it, the listen-back ears check the finished
+# mix, and the master goes out as one card. Nothing here is a stub:
+# every stage is a real organ, and a stage that cannot run fails the
+# run honestly instead of faking its part.
+#
+# The match goes both ways, the way real humans do it:
+#   song-first — the writer writes, the producer builds the beat
+#     around the song;
+#   beat-first — the producer makes the beat, the writer writes to it
+#     (the draft takes the beat's key/tempo/groove as its brief);
+#   together — the listen-back send-back can land on either side
+#     (vocal fights the beat → re-sing the vocal; beat fights the
+#     vocal → re-produce the beat).
+# Max 2 send-backs, then an honest refusal naming what failed.
+
+_STYLE_RE = _re.compile(
+    r"in the style of\s+(?P<a>.+)$|(?P<b>.+?)\s+style$|"
+    r"sound(?:s|ing)? like\s+(?P<c>.+)$|in\s+(?P<d>.+?)['\u2019]s style$",
+    _re.IGNORECASE)
+_DASH_TRACK_RE = _re.compile(r"^(?P<artist>.+?)\s+[-\u2013\u2014]\s+(?P<title>.+)$")
+_BY_TRACK_RE = _re.compile(r"^(?P<title>.+?)\s+by\s+(?P<artist>.+)$",
+                           _re.IGNORECASE)
+_LYRICS_ASK_RE = _re.compile(
+    r"lyrics\s+(?:to|for|of)\s+(?P<title>.+?)"
+    r"(?:\s+by\s+(?P<artist>.+))?$", _re.IGNORECASE)
+
+_LABEL_SECTIONS = frozenset({
+    "intro", "verse", "pre-chorus", "chorus", "post-chorus", "bridge",
+    "drop", "buildup", "break", "interlude", "outro", "hook", "tag",
+})
+_SUNG_SECTIONS = frozenset({
+    "verse", "pre-chorus", "chorus", "post-chorus", "bridge", "hook",
+    "drop",
+})
+
+# Groove briefs per style — the producer's starting brief, not a
+# template: the draft's own energy arc still shapes each section.
+_STYLE_GROOVE: dict[str, dict[str, Any]] = {
+    "afrobeats": {"feel": "afrobeats", "swing": 0.15,
+                  "kick_style": "syncopated afrobeats",
+                  "snare_style": "backbeat", "hat_style": "16th shaker",
+                  "percussion": "congas and shaker"},
+    "hiphop": {"feel": "hiphop", "swing": 0.12,
+               "kick_style": "boom bap", "snare_style": "backbeat",
+               "hat_style": "8th hats", "percussion": ""},
+    "rnb": {"feel": "rnb", "swing": 0.10,
+            "kick_style": "soft four on the floor",
+            "snare_style": "backbeat", "hat_style": "8th hats",
+            "percussion": ""},
+    "dancehall": {"feel": "dancehall", "swing": 0.10,
+                  "kick_style": "dancehall riddim",
+                  "snare_style": "backbeat", "hat_style": "offbeat hats",
+                  "percussion": "shaker"},
+}
+_DEFAULT_GROOVE: dict[str, Any] = {
+    "feel": "", "swing": 0.10, "kick_style": "four on the floor",
+    "snare_style": "backbeat", "hat_style": "8th hats", "percussion": "",
+}
+
+_MAX_SEND_BACKS = 2
+
+
+def _label_slug(topic: str) -> str:
+    slug = _re.sub(r"[^a-z0-9]+", "-", (topic or "untitled").lower()).strip("-")
+    return slug[:40] or "untitled"
+
+
+def _label_guard(topic: str, *, fetch_lyrics_fn: Any = None) -> tuple[str, Any]:
+    """The lyrics line for the label path.
+
+    Returns ("compose", None) | ("refuse", reason) |
+    ("redirect", {"title", "artist", "lyrics", "source"}).
+
+    * A named-artist style request ("in the style of X", "X style",
+      "sounds like X") is refused — the "in the style of" question is
+      still open with the owner, so the slice refuses until he answers.
+    * A topic naming an existing artist + track ("Artist - Title",
+      "lyrics to Title by Artist") is looked up in the real lyric
+      sources; a hit redirects to the lyrics renderer, a miss refuses
+      honestly — the label never composes a track that names a real
+      artist it cannot verify.
+    * "Title by Artist" is a weak shape — a topic can contain "by"
+      ("nights by the river") — so a miss there stays a topic and the
+      track is composed as Devon's original.
+    """
+    from ..media.lyrics import fetch_lyrics
+
+    fetch = fetch_lyrics_fn or fetch_lyrics
+    m = _STYLE_RE.search(topic or "")
+    if m:
+        name = next((g for g in m.groups() if g), "").strip()
+        return ("refuse",
+                f"a track in the style of {name or 'a named artist'} — "
+                "the label doesn't imitate a named artist's style until "
+                "the owner says that's allowed. Give me a topic and a "
+                "sound of your own instead.")
+    m = _DASH_TRACK_RE.match(topic or "") or _LYRICS_ASK_RE.search(topic or "")
+    if m:
+        artist = (m.group("artist") or "").strip()
+        title = (m.group("title") or "").strip()
+        res = fetch(title, artist)
+        if getattr(res, "ok", False):
+            lyrics = (getattr(res, "plain_text", None)
+                      or getattr(res, "lyrics", "") or "")
+            return ("redirect", {"title": title, "artist": artist,
+                                 "lyrics": lyrics,
+                                 "source": res.source})
+        return ("refuse",
+                f"“{title}” by {artist or 'an artist'} — I can't verify "
+                "whether that's a real track, so I won't write one under "
+                "that name. If it's your own title, say so plainly and "
+                "I'll write it as Devon's original.")
+    m = _BY_TRACK_RE.match(topic or "")
+    if m:
+        title = (m.group("title") or "").strip()
+        artist = (m.group("artist") or "").strip()
+        res = fetch(title, artist)
+        if getattr(res, "ok", False):
+            lyrics = (getattr(res, "plain_text", None)
+                      or getattr(res, "lyrics", "") or "")
+            return ("redirect", {"title": title, "artist": artist,
+                                 "lyrics": lyrics,
+                                 "source": res.source})
+        # weak shape, no known track — the topic stands as typed.
+    return ("compose", None)
+
+
+def _spec_from_draft(draft: Any, *, style: str, key: str = "",
+                     tempo: float = 0, groove: dict[str, Any] | None = None,
+                     seed: int = 7) -> Any:
+    """A draft → the Producer's SongSpec (the draft's own words, key,
+    tempo and energy arc; the groove brief comes from the style, or
+    from the beat in a beat-first run)."""
+    from ..media.songspec import GrooveSpec, SectionSpec, SongSpec
+
+    key_s = (key or getattr(draft, "key", "") or "A minor").strip()
+    parts = key_s.split()
+    if parts and parts[-1].lower() in ("minor", "major"):
+        mode = parts[-1].lower()
+        key_name = " ".join(parts[:-1]) or "A"
+    else:
+        key_name = key_s
+        mode = "minor" if style.lower() == "afrobeats" else "major"
+    tempo_v = float(tempo or getattr(draft, "tempo", 0) or 102)
+    g = dict(groove if groove is not None
+             else _STYLE_GROOVE.get(style.lower(), _DEFAULT_GROOVE))
+    sections = []
+    # The draft writes words and contours, not chords — the label
+    # arranges the harmony: the standard loop for the key (minor:
+    # i–VI–III–VII, the afrobeats home loop; major: I–V–vi–IV).
+    # The Producer renders the spec's own numerals, so this is the
+    # arrangement decision, not a guess at the draft's intent.
+    default_chords = (["i", "VI", "III", "VII"] if mode == "minor"
+                      else ["I", "V", "vi", "IV"])
+    for sec in getattr(draft, "sections", []) or []:
+        name = (sec.name or "verse").lower()
+        sections.append(SectionSpec(
+            name=name if name in _LABEL_SECTIONS else "verse",
+            bars=int(getattr(sec, "bars", 8) or 8),
+            chords=list(default_chords),
+            energy=float(getattr(sec, "energy", 0.5) or 0.5),
+            lyrics=[getattr(ln, "text", "") or str(ln)
+                    for ln in (getattr(sec, "lines", []) or [])],
+            melody_idea=getattr(sec, "purpose", "") or ""))
+    if not sections:
+        sections = [SectionSpec(name="verse", bars=8, energy=0.5,
+                                chords=list(default_chords))]
+    return SongSpec(
+        title=getattr(draft, "title", "") or "Untitled",
+        style=style, key=key_name, mode=mode, tempo=int(tempo_v),
+        mood=getattr(getattr(draft, "about", None), "mood", "") or "",
+        groove=GrooveSpec(
+            feel=str(g.get("feel", "") or style),
+            swing=float(g.get("swing", 0.1) or 0.1),
+            kick_style=str(g.get("kick_style", "") or ""),
+            snare_style=str(g.get("snare_style", "") or ""),
+            hat_style=str(g.get("hat_style", "") or ""),
+            percussion=str(g.get("percussion", "") or "")),
+        sections=sections)
+
+
+def _beat_brief_spec(*, style: str, key: str, tempo: float,
+                     groove: dict[str, Any] | None, seed: int) -> Any:
+    """The beat-first brief: a bare structure for the producer to beat
+    before any words exist. No lyrics yet — the writer writes to it."""
+    key_s = (key or "A minor").strip()
+    g = dict(groove if groove is not None
+             else _STYLE_GROOVE.get(style.lower(), _DEFAULT_GROOVE))
+    # reuse the draft→spec builder for the groove/key plumbing
+    draft_like = type("BeatBrief", (), {
+        "title": "beat brief", "key": key_s, "tempo": tempo or 102,
+        "about": type("About", (), {"mood": ""})(),
+        "sections": [
+            type("S", (), {"name": "intro", "bars": 2, "energy": 0.3,
+                           "lines": [], "idea": ""})(),
+            type("S", (), {"name": "verse", "bars": 8, "energy": 0.55,
+                           "lines": [], "idea": ""})(),
+            type("S", (), {"name": "chorus", "bars": 8, "energy": 0.8,
+                           "lines": [], "idea": ""})(),
+            type("S", (), {"name": "outro", "bars": 2, "energy": 0.3,
+                           "lines": [], "idea": ""})(),
+        ]})()
+    return _spec_from_draft(draft_like, style=style, key=key_s,
+                            tempo=float(tempo or 102), groove=g, seed=seed)
+
+
+def _line_syllables(line: str, language: str = "en") -> list[tuple[str, bool]]:
+    """A lyric line → [(fragment, word_break_after)] via the real
+    syllabifier, so a note's lyric never merges two words."""
+    from ..media.tonal_g2p import syllabify
+
+    out: list[tuple[str, bool]] = []
+    for word in (line or "").split():
+        frags = syllabify(word, language) or [word]
+        for i, f in enumerate(frags):
+            out.append((f, i == len(frags) - 1))
+    return out
+
+
+def _render_chunk(frags: list[tuple[str, bool]]) -> str:
+    text = ""
+    prev_brk = False
+    for f, brk in frags:
+        if prev_brk:
+            text += " "
+        text += f
+        prev_brk = brk
+    return text
+
+
+def _fit_chunks(syllables: list[tuple[str, bool]], n: int) -> list[str]:
+    """One lyric chunk per note. Fewer syllables than notes → the tail
+    sustains ("-"); more syllables than notes → fragments join across
+    the notes as evenly as possible."""
+    if n <= 0:
+        return []
+    if not syllables:
+        return ["-"] * n
+    if len(syllables) <= n:
+        chunks = [[s] for s in syllables]
+        chunks.extend([[] for _ in range(n - len(syllables))])
+        return [_render_chunk(c) if c else "-" for c in chunks]
+    base, extra = divmod(len(syllables), n)
+    chunks: list[list[tuple[str, bool]]] = []
+    i = 0
+    for k in range(n):
+        take = base + (1 if k < extra else 0)
+        chunks.append(syllables[i:i + take])
+        i += take
+    return [_render_chunk(c) for c in chunks]
+
+
+def _notes_for_draft(draft: Any, *, language: str = "en") -> list[Any]:
+    """The draft's contour walk + its lyrics → DiffSinger Notes, one
+    syllable per note, dynamics from the section's own energy.
+
+    DiffSinger Notes are SEQUENTIAL (no start time — each note follows
+    the previous one), so the walk's absolute beat starts become a
+    stream: notes in order, with an SP rest wherever the walk leaves
+    a gap of 50 ms or more between notes.
+    """
+    from ..media.draft_perform import draft_melody_events
+    from ..voice.singing import Note
+
+    events = sorted(draft_melody_events(draft), key=lambda e: e.start)
+    tempo = float(getattr(draft, "tempo", 0) or 100)
+    spb = 60.0 / tempo
+    # section spans in beats, in the same order the walk uses
+    spans: list[tuple[float, float, float]] = []
+    cursor = 0.0
+    for sec in getattr(draft, "sections", []) or []:
+        span = float(getattr(sec, "bars", 8) or 8) * 4.0
+        spans.append((cursor, cursor + span,
+                      float(getattr(sec, "energy", 0.5) or 0.5)))
+        cursor += span
+    # lyric chunk per event, from the line the event falls in
+    lyric_of: dict[int, str] = {}
+    for sec, (s0, s1, _energy) in zip(getattr(draft, "sections", []) or [],
+                                      spans, strict=True):
+        lines = [getattr(ln, "text", "") or str(ln)
+                 for ln in (getattr(sec, "lines", []) or [])]
+        if not lines:
+            continue
+        beats_per_line = (s1 - s0) / len(lines)
+        for li, line in enumerate(lines):
+            l0 = s0 + li * beats_per_line
+            l1 = l0 + beats_per_line
+            evs = [e for e in events if l0 <= e.start < l1]
+            if not evs:
+                continue
+            chunks = _fit_chunks(_line_syllables(line, language), len(evs))
+            for ev, lyric in zip(evs, chunks, strict=True):
+                lyric_of[id(ev)] = lyric
+    notes: list[Any] = []
+    cursor_beats = 0.0
+    for j, ev in enumerate(events):
+        start = float(ev.start)
+        if start - cursor_beats >= 0.05 / spb:
+            gap_s = (start - cursor_beats) * spb
+            notes.append(Note(midi=60, duration_s=round(gap_s, 3),
+                              lyric="SP", dynamics=0.0))
+        # the section energy for this note: the span it falls in
+        energy = 0.5
+        for s0, s1, e in spans:
+            if s0 <= start < s1:
+                energy = e
+                break
+        # fill the note's slot (the walk stores 92% of it for MIDI
+        # articulation; a sung line holds the full value) — the next
+        # note's start is the slot end, the last note keeps its own
+        # duration.
+        if j + 1 < len(events):
+            slot_beats = max(float(events[j + 1].start) - start,
+                             float(ev.duration))
+        else:
+            slot_beats = float(ev.duration) / 0.92
+        notes.append(Note(
+            midi=int(ev.note),
+            duration_s=max(0.05, round(slot_beats * spb, 3)),
+            lyric=lyric_of.get(id(ev), "-"),
+            dynamics=float(energy)))
+        cursor_beats = start + slot_beats
+    return notes
+
+
+def _section_spans(draft: Any) -> list[dict[str, Any]]:
+    """Draft sections → listen-back spans in seconds."""
+    tempo = float(getattr(draft, "tempo", 0) or 100)
+    spb = 60.0 / tempo
+    spans: list[dict[str, Any]] = []
+    cursor = 0.0
+    for sec in getattr(draft, "sections", []) or []:
+        bars = float(getattr(sec, "bars", 8) or 8)
+        name = (sec.name or "verse").lower()
+        spans.append({
+            "name": name, "start_s": round(cursor * 4 * spb, 3),
+            "end_s": round((cursor + bars) * 4 * spb, 3),
+            "sung": name in _SUNG_SECTIONS,
+        })
+        cursor += bars
+    return spans
+
+
+def _ride_vocal(vocal_path: str, bed_path: str,
+                sections: list[dict[str, Any]], out_path: str,
+                *, target_ratio: float = 1.15) -> float:
+    """Ride the vocal stem's level so it sits above the bed in the
+    chorus (a gain ride — standard mixing, not a fix-up: a vocal
+    buried under the bed is a bad mix, and the mixer's job is the
+    levels). Returns the gain applied (1.0 = no ride needed).
+    The gain is capped so the stem never clips; a silent vocal
+    stays silent (gain 1.0) so presence still fails honestly.
+    """
+    import os
+    import wave
+    from array import array
+
+    from ..media.listen_back import _read_wav_mono, _section_rms
+
+    _sr_v, vocal = _read_wav_mono(vocal_path)
+    _sr_b, bed = _read_wav_mono(bed_path)
+    chorus = [s for s in sections
+              if "chorus" in (s.get("name", "") or "").lower()]
+    spans = chorus or sections
+    if not spans:
+        return 1.0
+    voc = max((_section_rms(vocal, _sr_v, s["start_s"], s["end_s"])
+               for s in spans), default=0.0)
+    bed_r = max((_section_rms(bed, _sr_b, s["start_s"], s["end_s"])
+                 for s in spans), default=0.0)
+    if voc <= 0 or bed_r <= 0:
+        return 1.0
+    gain = target_ratio * bed_r / voc
+    if gain <= 1.0:
+        return 1.0
+    peak = max((abs(v) for v in vocal), default=0)
+    if peak > 0:
+        gain = min(gain, 0.95 * 32767 / peak)
+    if gain <= 1.0:
+        return 1.0
+    scaled = array("h", [max(-32767, min(32767, int(v * gain)))
+                         for v in vocal])
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    with wave.open(out_path, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(_sr_v)
+        w.writeframes(scaled.tobytes())
+    return round(gain, 2)
+
+
+def _note_spans(notes: list[Any]) -> list[tuple[float, float]]:
+    """Written note spans in seconds (sequential notes) — what the
+    listen-back judges on-beat against. Sustains and rests have no
+    attack of their own, so they are not spans."""
+    spans: list[tuple[float, float]] = []
+    cursor = 0.0
+    for n in notes:
+        dur = float(getattr(n, "duration_s", 0.0) or 0.0)
+        if str(getattr(n, "lyric", "") or "") not in ("SP", "-", ""):
+            spans.append((round(cursor, 3), round(cursor + dur, 3)))
+        cursor += dur
+    return spans
+
+
+def _scale_wav(src: str, gain: float, out: str) -> str:
+    """Scale a WAV's level (the balance send-back: a quieter bed)."""
+    import os
+    import wave
+    from array import array
+
+    with wave.open(src, "rb") as w:
+        sr, ch, sw = w.getframerate(), w.getnchannels(), w.getsampwidth()
+        raw = array("h")
+        raw.frombytes(w.readframes(w.getnframes()))
+    scaled = array("h", [max(-32767, min(32767, int(s * gain)))
+                         for s in raw])
+    os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+    with wave.open(out, "wb") as w:
+        w.setnchannels(ch)
+        w.setsampwidth(sw)
+        w.setframerate(sr)
+        w.writeframes(scaled.tobytes())
+    return out
+
+
+def _remaster(src: str, out: str, *, target_peak: float) -> str:
+    """Re-run the real mastering chain at a lower ceiling (the
+    clipping send-back)."""
+    import os
+    import wave
+
+    from ..media.musicgen_chain import _read_wav
+    from ..voice.mastering import master as _master
+
+    sr, ch, _sw, samples = _read_wav(src)
+    out_samples, _stages = _master(samples, sr, target_peak=target_peak,
+                                   fade_ms=25.0)
+    os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+    with wave.open(out, "wb") as w:
+        w.setnchannels(ch)
+        w.setsampwidth(2)
+        w.setframerate(sr)
+        w.writeframes(out_samples.tobytes())
+    return out
+
+
+def _write_manifest(workdir: Any, slug: str, manifest: dict[str, Any]) -> str:
+    import json
+    from pathlib import Path
+
+    path = str(Path(workdir) / f"{slug}-manifest.json")
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(manifest, fh, indent=2, ensure_ascii=False)
+    return path
+
+
+def run_label(topic: str, *, style: str = "afrobeats", ctx: Any = None,
+              workdir: Any = None, beat_first: bool = False,
+              beat_key: str = "", beat_tempo: float = 0.0,
+              beat_groove: dict[str, Any] | None = None,
+              explicit_tone: str = "", seed: int = 7, steps: int = 20,
+              draft_fn: Any = None, judge_fn: Any = None,
+              tone_fn: Any = None,
+              fetch_lyrics_fn: Any = None) -> dict[str, Any]:
+    """One song through the whole label. Returns a result dict.
+
+    ok=True → {title, direction, path (mastered WAV), vocal_path,
+    bed_path, manifest_path, card, tone, listen_back, send_backs}.
+    ok=False → {reason} naming what failed and what was tried — a
+    stage that cannot run fails the run, never fakes its part.
+    ``draft_fn``/``judge_fn``/``tone_fn`` inject test doubles; None
+    means the real organs.
+    """
+    import hashlib
+    import json
+    import shutil
+    from pathlib import Path
+
+    from ..media.listen_back import listen_back
+    from ..media.music_card import render_music_caption
+    from ..media.song_draft import draft_song, judge_draft, revise_draft
+    from ..media.tone import apply_tone, decide_tone, tone_line
+    from ..voice.singing import DiffSingerBackend
+
+    topic = (topic or "").strip()
+    if not topic:
+        return {"ok": False, "reason": "no topic — what should the song be about?"}
+    action, payload = _label_guard(topic, fetch_lyrics_fn=fetch_lyrics_fn)
+    if action == "refuse":
+        return {"ok": False, "reason": str(payload)}
+    if action == "redirect":
+        return {"ok": True, "redirect": "lyrics", **payload}
+
+    slug = _label_slug(topic)
+    if workdir is None:
+        from ..tools.filesystem import safe_path
+        wd = Path(safe_path(ctx, f"music-label/{slug}"))
+    else:
+        wd = Path(workdir)
+    wd.mkdir(parents=True, exist_ok=True)
+    direction = "beat-first" if beat_first else "song-first"
+    stages: list[dict[str, str]] = []
+
+    try:
+        # ── 1. the song, then the beat — or the beat, then the song ──
+        draft_call = draft_fn or draft_song
+        if beat_first:
+            beat_spec = _beat_brief_spec(
+                style=style, key=beat_key, tempo=beat_tempo,
+                groove=beat_groove, seed=seed)
+            from ..media.producer import Producer
+            bed_res = Producer(ctx).produce_from_spec(
+                beat_spec, seed=seed,
+                workdir=f"music-label/{slug}/produced-beat")
+            if not bed_res.get("ok"):
+                return {"ok": False, "reason": "beat failed: " + str(
+                    bed_res.get("reason", "producer refused"))}
+            bed_path = str(bed_res["path"])
+            stages.append({"name": "beat", "status": "real", "path": bed_path,
+                           "detail": f"{beat_spec.key} {beat_spec.mode}, "
+                           f"{beat_spec.tempo:.0f} BPM"})
+            draft = draft_call(topic, style=style,
+                               tempo=int(beat_spec.tempo),
+                               key=f"{beat_spec.key} {beat_spec.mode}",
+                               context=ctx)
+            spec = _spec_from_draft(
+                draft, style=style,
+                key=f"{beat_spec.key} {beat_spec.mode}",
+                tempo=float(beat_spec.tempo),
+                groove={"feel": beat_spec.groove.feel,
+                        "swing": beat_spec.groove.swing,
+                        "kick_style": beat_spec.groove.kick_style,
+                        "snare_style": beat_spec.groove.snare_style,
+                        "hat_style": beat_spec.groove.hat_style,
+                        "percussion": beat_spec.groove.percussion},
+                seed=seed)
+        else:
+            draft = draft_call(topic, style=style, context=ctx)
+            spec = _spec_from_draft(draft, style=style, seed=seed)
+        stages.append({"name": "draft", "status": "real", "path": "",
+                       "detail": f"“{draft.title}”, {len(draft.sections)} "
+                       "sections, " + direction})
+        # ── 2. the critique: it must ship, or back to songwriting ──
+        # judge_draft returns {"critique": {score, ship, issues, ...}} —
+        # the nested shape is the real one; tolerate a flat verdict too.
+        judge_call = judge_fn or judge_draft
+        verdict = judge_call(draft)
+        crit = verdict.get("critique", verdict) or {}
+        if not crit.get("ship"):
+            issues = "; ".join(str(i) for i in crit.get("issues", [])[:4])
+            draft = revise_draft(
+                draft,
+                "the critique wouldn't ship this draft: " + (issues or
+                f"score {crit.get('score', 0):.2f}"),
+                context=ctx)
+            verdict = judge_call(draft)
+            crit = verdict.get("critique", verdict) or {}
+            if not crit.get("ship"):
+                return {"ok": False,
+                        "reason": "the critique wouldn't ship the draft "
+                        f"(score {crit.get('score', 0):.2f}) even after "
+                        "one rewrite — the label won't put it out."}
+        stages.append({"name": "critique", "status": "real", "path": "",
+                       "detail": f"score {crit.get('score', 0):.2f}, ship"})
+        # ── 3. tone: the department decides how it should sound ──
+        tone_call = tone_fn or decide_tone
+        tone = tone_call(draft, context=ctx, explicit_tone=explicit_tone)
+        stages.append({"name": "tone", "status": "real", "path": "",
+                       "detail": tone_line(tone)})
+        # ── 4. the vocal: a real bank sings the draft's notes ──
+        raw_notes = _notes_for_draft(draft)
+        notes = apply_tone(raw_notes, tone,
+                           energies=[n.dynamics for n in raw_notes])
+        if not notes:
+            return {"ok": False, "reason": "the draft has no singable notes"}
+        try:
+            backend = DiffSingerBackend(voicebank=tone.voice, steps=steps)
+            vocal_res = backend.sing(notes, rvc_model=tone.rvc_model or "")
+        except Exception as exc:  # noqa: BLE001 — provision named, no fallback
+            return {"ok": False,
+                    "reason": "the vocal couldn't render: " + str(exc) +
+                    " — provision the DiffSinger voicebank + onnxruntime "
+                    "(/models), the label never falls back to spoken "
+                    "pitch-shift inside this slice."}
+        vocal_raw = str(wd / "vocal.wav")
+        vocal_path = vocal_raw
+        shutil.copy2(vocal_res["path"], vocal_raw)
+        stages.append({"name": "vocal", "status": "real", "path": vocal_path,
+                       "detail": f"{len(notes)} notes, "
+                       f"{tone.voice or 'default bank'}, "
+                       f"{vocal_res.get('sample_rate', 0)} Hz"})
+        # ── 5. the beat (song-first) ──
+        if not beat_first:
+            from ..media.producer import Producer
+            bed_res = Producer(ctx).produce_from_spec(
+                spec, seed=seed,
+                workdir=f"music-label/{slug}/produced")
+            if not bed_res.get("ok"):
+                return {"ok": False, "reason": "beat failed: " + str(
+                    bed_res.get("reason", "producer refused"))}
+            bed_path = str(bed_res["path"])
+            stages.append({"name": "beat", "status": "real", "path": bed_path,
+                           "detail": f"{spec.key} {spec.mode}, "
+                           f"{spec.tempo:.0f} BPM"})
+        bed_stem = str(wd / "bed.wav")
+        shutil.copy2(bed_path, bed_stem)
+        # ── 6. mix + master ──
+        from ..media.listen_back import send_back_targets
+        from ..media.musicgen_chain import _master_wav, _mix_wavs
+        spans = _section_spans(draft)
+        tempo_v = float(getattr(draft, "tempo", 0) or spec.tempo or 100)
+        starts = _note_spans(notes)
+        # the mixer's gain ride: the vocal sits above the bed in the
+        # chorus before anything is mixed (a silent vocal stays
+        # silent — the ride cannot invent a voice).
+        ridden_path = str(wd / "vocal-ridden.wav")
+        ride_gain = _ride_vocal(vocal_raw, bed_path, spans, ridden_path)
+        if ride_gain > 1.0:
+            vocal_path = ridden_path
+            stages.append({"name": "ride", "status": "real",
+                           "path": vocal_path,
+                           "detail": f"vocal gain ×{ride_gain} to sit "
+                           "above the bed"})
+        mixed_path = str(wd / "mixed.wav")
+        final_path = str(wd / f"{slug}-master.wav")
+        _mix_wavs(bed_path, vocal_path, mixed_path)
+        _master_wav(mixed_path, final_path)
+        stages.append({"name": "master", "status": "real", "path": final_path,
+                       "detail": "mixed + mastered"})
+        # ── 7. listen-back: ears on the finished mix, max 2 send-backs ──
+        lb = listen_back(final_path, vocal_path, bed_path, tempo_v, spans,
+                         starts)
+        send_backs: list[str] = []
+        tried: set[str] = set()
+        while not lb.ok and len(send_backs) < _MAX_SEND_BACKS:
+            # every department that owns a failure, in priority order —
+            # take the first ACTION not already tried. A send-back is
+            # never repeated: a re-sing that didn't fix the vocal
+            # won't fix it a second time, and the beat has two forms
+            # (quieter bed, then sparser beat) before it is exhausted.
+            target = ""
+            action = ""
+            for t in send_back_targets(lb.findings):
+                if t == "vocal" and "vocal-resing" not in tried:
+                    target, action = t, "vocal-resing"
+                    break
+                if t == "beat":
+                    if "beat-quiet" not in tried:
+                        target, action = t, "beat-quiet"
+                        break
+                    if "beat-sparse" not in tried:
+                        target, action = t, "beat-sparse"
+                        break
+                if t == "mix" and "mix-remaster" not in tried:
+                    target, action = t, "mix-remaster"
+                    break
+            if not target:
+                break
+            tried.add(action)
+            if action == "vocal-resing":
+                # the vocal fights the beat — sing it again, finer
+                try:
+                    backend = DiffSingerBackend(voicebank=tone.voice,
+                                                steps=40)
+                    vocal_res = backend.sing(notes,
+                                             rvc_model=tone.rvc_model or "")
+                except Exception as exc:  # noqa: BLE001
+                    return {"ok": False,
+                            "reason": "listen-back sent the vocal back "
+                            "and the re-sing failed: " + str(exc)}
+                shutil.copy2(vocal_res["path"], vocal_raw)
+                # the fresh render needs the same ride before mixing
+                ride_gain = _ride_vocal(vocal_raw, bed_path, spans,
+                                        ridden_path)
+                vocal_path = (ridden_path if ride_gain > 1.0
+                              else vocal_raw)
+                _mix_wavs(bed_path, vocal_path, mixed_path)
+                _master_wav(mixed_path, final_path)
+                send_backs.append("vocal: re-sung at 40 steps")
+            elif action == "beat-quiet":
+                # the beat fights the vocal — first, a quieter bed
+                quiet_bed = str(wd / "bed-quiet.wav")
+                _scale_wav(bed_path, 0.7, quiet_bed)
+                bed_path = quiet_bed
+                shutil.copy2(bed_path, bed_stem)
+                _mix_wavs(bed_path, vocal_path, mixed_path)
+                _master_wav(mixed_path, final_path)
+                send_backs.append("beat: bed -3dB in the mix")
+            elif action == "beat-sparse":
+                # then, a sparser beat altogether
+                from dataclasses import replace as _replace
+
+                from ..media.producer import Producer
+                from ..media.songspec import GrooveSpec
+                sparse = _replace(
+                    spec, groove=GrooveSpec(
+                        feel=spec.groove.feel,
+                        swing=spec.groove.swing,
+                        kick_style="four on the floor",
+                        snare_style="backbeat",
+                        hat_style="8th hats", percussion=""))
+                bed_res = Producer(ctx).produce_from_spec(
+                    sparse, seed=seed,
+                    workdir=f"music-label/{slug}/produced-sparse")
+                if not bed_res.get("ok"):
+                    return {"ok": False,
+                            "reason": "listen-back sent the beat back "
+                            "and the sparse re-produce failed: " +
+                            str(bed_res.get("reason", ""))}
+                bed_path = str(bed_res["path"])
+                shutil.copy2(bed_path, bed_stem)
+                _mix_wavs(bed_path, vocal_path, mixed_path)
+                _master_wav(mixed_path, final_path)
+                send_backs.append("beat: re-produced sparse")
+            elif action == "mix-remaster":
+                # clipping — the same mix, mastered under a lower ceiling
+                _remaster(mixed_path, final_path, target_peak=0.80)
+                send_backs.append("mix: re-mastered at 0.80 peak")
+            else:
+                break
+            lb = listen_back(final_path, vocal_path, bed_path, tempo_v,
+                             spans, starts)
+        if not lb.ok:
+            return {"ok": False,
+                    "reason": "listen-back wouldn't pass the mix after "
+                    f"{len(send_backs)} send-back(s) "
+                    f"({'; '.join(send_backs) or 'none'}): " +
+                    "; ".join(f"{f.axis}: {f.detail}"
+                              for f in lb.findings if not f.ok)}
+        # ── 8. the card + the manifest ──
+        spec_blob = {"title": draft.title, "topic": topic, "style": style,
+                     "key": f"{spec.key} {spec.mode}", "tempo": spec.tempo,
+                     "direction": direction, "seed": seed,
+                     "sections": [s.to_dict() for s in spec.sections]}
+        spec_hash = hashlib.sha256(json.dumps(
+            spec_blob, sort_keys=True, ensure_ascii=False).encode()
+        ).hexdigest()[:16]
+        card = render_music_caption(
+            draft.title, "Devon's original",
+            extra=tone_line(tone) + f"\n{direction} · {style} · "
+            f"{spec.tempo:.0f} BPM · {spec.key} {spec.mode}")
+        manifest = {
+            "title": draft.title, "spec_sha256_16": spec_hash,
+            "direction": direction, "style": style,
+            "key": f"{spec.key} {spec.mode}", "tempo": spec.tempo,
+            "stages": stages,
+            "stems": {"vocals": vocal_path, "bed": bed_stem},
+            "models_used": [tone.voice or "default DiffSinger bank",
+                            "producer-synth", "mastering"],
+            "tone": {"tone": tone.tone, "why": tone.why,
+                     "voice": tone.voice, "source": tone.source,
+                     "rvc_model": tone.rvc_model or ""},
+            "critique": {"score": crit.get("score", 0),
+                         "ship": bool(crit.get("ship"))},
+            "listen_back": {"ok": lb.ok,
+                            "findings": [{"axis": f.axis, "ok": f.ok,
+                                          "detail": f.detail,
+                                          "section": f.section}
+                                         for f in lb.findings],
+                            "send_backs": send_backs},
+            "licence": "Devon's original",
+            "provenance": ("A Devon's-original track: written, beaten, "
+                           "toned, sung and mastered by the label. The "
+                           "lyrics are new — fetched lyrics are never "
+                           "re-sung here."),
+        }
+        manifest_path = _write_manifest(wd, slug, manifest)
+        log.info("label ok: %s -> %s (%s)", draft.title, final_path, direction)
+        return {"ok": True, "title": draft.title, "direction": direction,
+                "path": final_path, "vocal_path": vocal_path,
+                "bed_path": bed_path, "manifest_path": manifest_path,
+                "card": card, "tone": tone, "listen_back": lb,
+                "send_backs": send_backs, "spec": spec, "draft": draft}
+    except Exception as exc:  # noqa: BLE001 — the label never crashes the chat
+        log.error("label failed for %r: %s", topic, exc)
+        return {"ok": False, "reason": f"label failed: {exc}"}
+
+
+def _label(topic: str, style: str, ctx: Any) -> str:
+    """``/music label <topic>`` — one song through the whole label."""
+    topic = (topic or "").strip()
+    if not topic:
+        return ("label what? e.g. /music label lagos nights — one song, "
+                "written, beaten, toned, sung and mastered. "
+                "Beat-first: /music label <topic> (the beat leads when you "
+                "say so).")
+    res = run_label(topic, style=style or "afrobeats", ctx=ctx)
+    if res.get("redirect") == "lyrics":
+        lyrics = res.get("lyrics", "")
+        return (f"that's “{res.get('title')}” by {res.get('artist')} — "
+                "a real track, so the label won't rewrite it. Here are "
+                f"the lyrics ({res.get('source')}):\n\n{lyrics}")
+    if not res.get("ok"):
+        return f"the label couldn't finish this one: {res.get('reason')}"
+    return (f"{res['card']}\n\n🎧 finished track → {res['path']}\n"
+            f"manifest → {res['manifest_path']}")
 
 
 # ── freestyle ────────────────────────────────────────────────────────
