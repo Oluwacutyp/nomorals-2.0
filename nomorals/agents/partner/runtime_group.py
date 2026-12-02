@@ -991,6 +991,21 @@ class RuntimeGroupMixin:
         from ...social.chat.tgbot_buttons import actionable
         from ...social.chat.typography import render_card, render_card_framed
 
+        # The design system styles economy + moderation Card titles
+        # with the settled header font — this is the ONE seam every
+        # such notice renders through, so a new handler's card gets
+        # the look for free. Other classes (menus, settings,
+        # consoles) keep their own look. The caller's Card is never
+        # mutated: the title rides a shallow copy.
+        if (getattr(card, "surface_class", "") in ("economy", "moderation")
+                and getattr(card, "title", "")):
+            import copy
+
+            from ...social.chat.design import header as _design_header
+
+            card = copy.copy(card)
+            card.title = _design_header(card.title)
+
         surface = self._group_surface()
         key = message.chat.key
         platform = str(message.chat.platform or "")
@@ -16540,16 +16555,38 @@ class RuntimeGroupMixin:
         ActionableMessage carrying the ping list -- so the
         shared control-reply path never re-tags the admin over
         it. Without a target the reply is exactly as before.
+
+        A member-directed act's notice also carries the design
+        system's banner (the act's own icon + section label,
+        ``social.chat.design.moderation_banner``) — the tag and
+        the banner share the first line (the tag-first contract
+        holds: the reply still starts with the tag), body third.
+        Acks and reports (pin / purge / slowmode / removal scans)
+        carry no banner: framing a one-word ack is noise, and
+        their text stays exactly as it was.
         """
         pings: list[str] = []
+        mention = ""
+        body = str(text or "").strip()
         if tag_user_id:
             # The tag may ride a media caption (no parse mode),
             # so no HTML anchor: @username when known, else the
             # plain name, honestly.
             mention, pings = self._mention_for(
                 message, tag_user_id, allow_html=False)
-            body = str(text or "").strip()
+        from ...social.chat.design import moderation_banner
+
+        banner = moderation_banner(moment)
+        if banner:
+            if mention:
+                text = (f"{mention} {banner}\n{body}" if body
+                        else f"{mention} {banner}")
+            else:
+                text = f"{banner}\n{body}" if body else banner
+        elif mention:
             text = f"{mention} {body}" if body else mention
+        else:
+            text = body
         theatre = getattr(self, "_admin_theatre", None)
         if theatre is not None:
             reply = theatre(message, moment, text)
@@ -19368,12 +19405,15 @@ class RuntimeGroupMixin:
                 message,
                 "🛠️ no shift paid — the daily earn cap is hit.",
                 user_id)
-        from ...social.chat.typography import Card, sparks
+        from ...social.chat.design import amount as _design_amount
+        from ...social.chat.design import number as _design_number
+        from ...social.chat.typography import Card
 
         card = Card("economy", title="Shift done", icon="🛠️")
-        card.line(f"**+{sparks(result['pay'])}**")
-        card.stats([("Level", str(result["level"])),
-                    ("Balance", sparks(result["balance"]), True)])
+        card.line(f"**+{_design_amount(result['pay'], ' sparks')}**")
+        card.stats([("Level", _design_number(result["level"])),
+                    ("Balance",
+                     _design_amount(result["balance"], " sparks"), True)])
         return self._card(
             message, card,
             [[("⛏️ Mine", "mine"), ("🪙 My balance", "balance")]])
@@ -19405,14 +19445,16 @@ class RuntimeGroupMixin:
             if result["reason"] == "funds":
                 return "not enough sparks for that."
             return "that payment doesn't work as written."
-        from ...social.chat.typography import Card, sparks
+        from ...social.chat.design import amount as _design_amount
+        from ...social.chat.typography import Card
 
         card = Card("economy", title="Payment sent", icon="💸")
-        card.line(f"**{sparks(result['net'])}** paid.")
-        rows = [("Your balance", sparks(result["balance"]), True)]
+        card.line(f"**{_design_amount(result['net'], ' sparks')}** paid.")
+        rows = [("Your balance",
+                 _design_amount(result["balance"], " sparks"), True)]
         if result["fee"]:
             rows.insert(0, ("Treasury fee",
-                            sparks(result["fee"]), True))
+                            _design_amount(result["fee"], " sparks"), True))
         card.stats(rows)
         return self._card(message, card,
                           [[("🪙 My balance", "balance")]],
@@ -20221,12 +20263,17 @@ class RuntimeGroupMixin:
                         f"{result.get('streak', 0)}. Tomorrow it "
                         "grows.")
             return "🌅 no daily paid — the earn cap is hit."
-        from ...social.chat.typography import Card, sparks
+        from ...social.chat.design import amount as _design_amount
+        from ...social.chat.design import number as _design_number
+        from ...social.chat.typography import Card
 
         card = Card("economy", title="Daily", icon="🌅")
-        card.line(f"daily claimed: **+{sparks(result['amount'])}**")
-        card.stats([("Streak", f"{result['streak']} days"),
-                    ("Balance", sparks(result["balance"]), True)])
+        card.line(
+            f"daily claimed: **+{_design_amount(result['amount'], ' sparks')}**")
+        card.stats([("Streak",
+                     f"{_design_number(result['streak'])} days"),
+                    ("Balance",
+                     _design_amount(result["balance"], " sparks"), True)])
         return self._card(
             message, card,
             [[("🪙 My balance", "balance"), ("🛠️ Work", "work")]])
@@ -22268,20 +22315,24 @@ class RuntimeGroupMixin:
                     "can't claim that drop."),
                 user_id)
         got = out.get("got") or {}
-        from ...social.chat.typography import Card, sparks
+        from ...social.chat.design import amount as _design_amount
+        from ...social.chat.design import name as _design_name
+        from ...social.chat.design import number as _design_number
+        from ...social.chat.typography import Card
 
         card = Card("economy", title="Drop claimed", icon="🎁")
         if got.get("kind") in ("sparks", "sparks_big"):
-            card.line(f"**+{sparks(int(got.get('amount') or 0))}**"
-                      " — yours, ledgered.")
+            card.line(
+                f"**+{_design_amount(int(got.get('amount') or 0), ' sparks')}**"
+                " — yours, ledgered.")
         elif got.get("kind") == "gems":
-            card.line(f"**+{int(got.get('amount') or 0)} 💎** — "
+            card.line(f"**+{_design_number(int(got.get('amount') or 0))} 💎** — "
                       "straight into your premium purse.")
         elif got.get("kind") in ("gear", "gear_rare"):
             from ...community.group_conflict import ARSENAL
             spec = ARSENAL.get(str(got.get("item") or "")) or {}
             card.line(f"**{spec.get('icon', '🎁')} "
-                      f"{spec.get('name', 'gear')}** — into "
+                      f"{_design_name(spec.get('name', 'gear'))}** — into "
                       + "your loadout (" + cmd("/gear") + ").")
         if out.get("closed"):
             card.note("that was the last slot — the drop is "

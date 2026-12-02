@@ -89,7 +89,7 @@ class CardLevelTests(unittest.TestCase):
 
         card = render_game_over_card(
             "slots", [ADA], {ADA.key: 10}, store=FakeStore())
-        self.assertIn("lvl 5", card)
+        self.assertIn("lvl 𝟝", card)
         self.assertNotIn("lvl 1", card)
 
 

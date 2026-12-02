@@ -1456,29 +1456,51 @@ class Leaderboard:
 
     def render(self, limit: int = 10, *, game: str = "",
                name_overrides: dict[str, str] | None = None) -> str:
+        # One rung of the message design system: the header is the
+        # settled double-struck header, names are script, key numbers
+        # are double-struck digits. The rank marks stay plain (medals
+        # for the top three, "4." after) — the rank is the interface
+        # for reading, and the medals already mean the podium.
+        from ..social.chat.design import (
+            header,
+        )
+        from ..social.chat.design import (
+            name as styled_name,
+        )
+        from ..social.chat.design import (
+            number as styled_number,
+        )
+
         rows = self.top(limit, game=game, name_overrides=name_overrides)
         if not rows:
             return "the board is empty — play a game first."
-        title = f"🏆 leaderboard — {game}" if game else "🏆 leaderboard"
+        title = f"🏆 {header('LEADERBOARD')}"
+        if game:
+            title += f" — {styled_name(game)}"
         lines = [title]
         medals = ("🥇", "🥈", "🥉")
         for i, row in enumerate(rows):
             mark = medals[i] if i < 3 else f"{i + 1}."
             if game:
                 lines.append(
-                    f" {mark} {row['name']} — {row['points']} pts · "
-                    f"{row['wins']}W/{row['played']} games"
+                    f" {mark} {styled_name(row['name'])} — "
+                    f"{styled_number(row['points'])} pts · "
+                    f"{styled_number(row['wins'])}W/"
+                    f"{styled_number(row['played'])} games"
                 )
             else:
                 streak = ""
                 if row["streak"] > 1:
-                    streak = f" 🔥{row['streak']}"
+                    streak = f" 🔥{styled_number(row['streak'])}"
                 elif row["streak"] < -1:
-                    streak = f" 🧊{-row['streak']} down"
+                    streak = f" 🧊{styled_number(-row['streak'])} down"
+                rate = styled_number(f"{row['win_rate']:.0%}")
                 lines.append(
-                    f" {mark} {row['name']} — {row['points']} pts · "
-                    f"{row['wins']}W-{row['losses']}L · "
-                    f"{row['win_rate']:.0%}{streak}"
+                    f" {mark} {styled_name(row['name'])} — "
+                    f"{styled_number(row['points'])} pts · "
+                    f"{styled_number(row['wins'])}W-"
+                    f"{styled_number(row['losses'])}L · "
+                    f"{rate}{streak}"
                 )
         return "\n".join(lines)
 

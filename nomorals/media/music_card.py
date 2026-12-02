@@ -27,6 +27,12 @@ Two compositions ride on the card:
 * ``render_music_stage`` — a status message (attempting sources,
   downloading, fetching a version): the card + one stage line, so
   every stage of a play shows the design, never plain text.
+
+The card is one rung of the message design system
+(``social.chat.design``): the header is the settled double-struck
+header, the title and artist are names in script, the divider is
+the house divider. The stage/extra lines stay plain — they are
+diagnostics and instructions, and they must read.
 """
 
 from __future__ import annotations
@@ -43,7 +49,9 @@ __all__ = [
     "to_fullwidth",
 ]
 
-_DIVIDER = "✦•┈๑⋅⋯ ⋯⋅๑┈•✦"
+#: The house divider lives in the design system now
+#: (``social.chat.design.divider``) — the card asks for it per
+#: render, so the rule has exactly one home.
 _KAOMOJI = "(^～^;ゞ"
 _TITLE_MAX = 48
 
@@ -83,31 +91,35 @@ def to_fullwidth(text: str) -> str:
 def render_music_text_card(title: str, artist: str) -> str:
     """The text-art card for one delivered song → the dressed text.
 
-    Header, dividers, the title in fullwidth flash with music notes,
-    the artist line, a kaomoji, a closing divider. An empty title
-    falls back to "audio"; an empty artist drops the artist line.
-    The block is short by design (~250 chars) so it fits the
+    Header, dividers, the title as a name in script with music
+    notes, the artist line, a kaomoji, a closing divider. An empty
+    title falls back to "audio"; an empty artist drops the artist
+    line. The block is short by design (~250 chars) so it fits the
     1024-char media-caption cap with room for the hint and footer
     the send sites append after it.
     """
-    name = (title or "").strip() or "audio"
-    if len(name) > _TITLE_MAX:
-        name = name[:_TITLE_MAX - 1] + "…"
-    # A URL title (a /download ack) is left as-is — fullwidth would
-    # mangle the address into unreadable characters.
-    shown = name if name.startswith(("http://", "https://")) \
-        else to_fullwidth(name)
+    from ..social.chat.design import divider, header, name
+
+    card_divider = divider()
+    card_name = (title or "").strip() or "audio"
+    if len(card_name) > _TITLE_MAX:
+        card_name = card_name[:_TITLE_MAX - 1] + "…"
+    # A URL title (a /download ack) is left as-is — styling it
+    # would mangle the address into unreadable characters, and a
+    # URL is something the reader taps, never a name.
+    shown = card_name if card_name.startswith(("http://", "https://")) \
+        else name(card_name)
     lines = [
-        _DIVIDER,
-        f"💥 {BRAND_LINE} 💥",
-        _DIVIDER,
+        card_divider,
+        f"💥 {header(BRAND_LINE)} 💥",
+        card_divider,
         f"♪ {shown} ♫",
     ]
     who = (artist or "").strip()
     if who:
-        lines.append(f"🎤 {who}")
+        lines.append(f"🎤 {name(who)}")
     lines.append(f"{_KAOMOJI} ♪")
-    lines.append(_DIVIDER)
+    lines.append(card_divider)
     return "\n".join(lines)
 
 

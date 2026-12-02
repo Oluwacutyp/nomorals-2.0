@@ -67,8 +67,8 @@ class SkillLearnButtonsTests(unittest.TestCase):
     def test_slaying_force_keyboard_exact(self):
         engine, _, stub = _make()
         _, reply = _learn(stub, engine, "slaying_force", 5375, 2700)
-        self.assertIn("learned Slaying Force!", reply.text)
-        self.assertIn("375c left", reply.text)
+        self.assertIn("learned 𝒮𝓁𝒶𝓎𝒾𝓃ℊ ℱℴ𝓇𝒸ℯ!", reply.text)
+        self.assertIn("𝟛𝟟𝟝c left", reply.text)
         self.assertEqual(getattr(reply, "buttons", None), [
             [("⬆️ Upgrade Slaying Force (9000c)",
               "skill upgrade slaying_force"),
@@ -102,7 +102,7 @@ class SkillLearnButtonsTests(unittest.TestCase):
     def test_passive_learn_has_only_my_skills(self):
         engine, _, stub = _make()
         _, reply = _learn(stub, engine, "iron_skin", 400, 60)
-        self.assertIn("learned Iron Skin!", reply.text)
+        self.assertIn("learned ℐ𝓇ℴ𝓃 𝒮𝓀𝒾𝓃!", reply.text)
         self.assertEqual(getattr(reply, "buttons", None), [
             [("🥋 My skills", "skill")],
         ])
@@ -126,7 +126,7 @@ class SkillLearnButtonFlowTests(unittest.TestCase):
         p, _ = _learn(stub, engine, "slaying_force", 14000, 4680)
         out = RuntimeGamesMixin._control_skills(
             stub, "upgrade slaying_force", player=p)
-        self.assertIn("Slaying Force: Sever", str(out))
+        self.assertIn("𝒮𝓁𝒶𝓎𝒾𝓃ℊ ℱℴ𝓇𝒸ℯ: 𝒮ℯ𝓋ℯ𝓇", str(out))
 
     def test_cast_button_starts_an_arena_fight(self):
         engine, _, stub = _make()
@@ -152,7 +152,7 @@ class SkillLearnButtonFlowTests(unittest.TestCase):
         engine, _, stub = _make()
         p, _ = _learn(stub, engine, "slaying_force", 5375, 2700)
         out = RuntimeGamesMixin._control_skills(stub, "", player=p)
-        self.assertIn("Slaying Force", str(out))
+        self.assertIn("𝒮𝓁𝒶𝓎𝒾𝓃ℊ ℱℴ𝓇𝒸ℯ", str(out))
 
 
 class GameFallbackUnchangedTests(unittest.TestCase):

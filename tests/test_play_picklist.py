@@ -215,7 +215,9 @@ class TestFormatPicklist:
         assert "2. Lifestyle — Other (3:00)" in msg
         assert "pick:a1b2c3d4" in msg
         # compact: no wall of text
-        assert len(msg.splitlines()) <= len(cands) + 3
+        # The design system adds two lines (divider + header),
+        # so the compact cap grows by two with them.
+        assert len(msg.splitlines()) <= len(cands) + 5
 
     def test_no_artist_no_duration(self):
         msg = format_picklist([_cand("X", "", 0)], "x", "a1b2c3d4")

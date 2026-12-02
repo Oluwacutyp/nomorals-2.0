@@ -1045,6 +1045,20 @@ class RuntimeGamesMixin:
             resolve_skill,
             tier_name,
         )
+
+        # One rung of the message design system: names in script,
+        # key numbers in double-struck digits. Slugs and commands
+        # stay plain ASCII — they are typed back, and a styled
+        # command is an untypable command.
+        from ...social.chat.design import (
+            header as _design_header,
+        )
+        from ...social.chat.design import (
+            name as _design_name,
+        )
+        from ...social.chat.design import (
+            number as _design_number,
+        )
         engine = self._game_engine()
         store = engine.store
         skills = SkillStore(engine.db)
@@ -1081,9 +1095,10 @@ class RuntimeGamesMixin:
                          f"def")
             up = " ⬆️" if max_tier(defn) > 1 else ""
             lock = "" if level >= defn.level_req else " 🔒"
-            return (f"{kind} {defn.name} [{defn.slug}]{up}{lock}\n"
+            return (f"{kind} {_design_name(defn.name)} [{defn.slug}]{up}{lock}\n"
                     f"   {defn.school} · {defn.desc}\n"
-                    f"   lvl {defn.level_req}+ · {defn.cost}c{cd}{extra}")
+                    f"   lvl {_design_number(defn.level_req)}+ · "
+                    f"{_design_number(defn.cost)}c{cd}{extra}")
 
         def _learned_line(slug: str) -> str:
             defn = SKILL_CATALOG.get(slug)
@@ -1096,12 +1111,15 @@ class RuntimeGamesMixin:
             if tier < max_tier(defn):
                 up = defn.tiers[tier - 1]
                 nxt_name = tier_name(defn, tier + 1)
-                nxt = (f" → ⬆️ {nxt_name} ({up.cost}c, lvl {up.level_req}+)")
-            return f"  ✅ {eff.name} ({tag}){nxt}"
+                nxt = (f" → ⬆️ {_design_name(nxt_name)} "
+                       f"({_design_number(up.cost)}c, "
+                       f"lvl {_design_number(up.level_req)}+)")
+            return f"  ✅ {_design_name(eff.name)} ({tag}){nxt}"
 
         if not tail or tail.lower() in ("list", "show"):
-            lines = [f"🥋 {player.name}'s skills — level {level}, "
-                     f"{prof.coins}c"]
+            lines = [f"🥋 {_design_name(player.name)}'s skills — level "
+                     f"{_design_number(level)}, "
+                     f"{_design_number(prof.coins)}c"]
             if learned:
                 lines.append("learned:")
                 for slug in learned:
@@ -1127,13 +1145,15 @@ class RuntimeGamesMixin:
             from ...games.skills import COMBO_CATALOG
             if not COMBO_CATALOG:
                 return "no dual-cast combos exist yet."
-            lines = ["⚡ dual-cast combos — setup first, payoff second:"]
+            lines = [f"⚡ {_design_header('DUAL-CAST COMBOS')} — "
+                     "setup first, payoff second:"]
             for (first, second), combo in sorted(
                     COMBO_CATALOG.items(), key=lambda kv: kv[1].name):
-                costs = (f"{int(combo.hp_cost_pct * 100)}% HP, "
-                         f"{combo.mana_cost} mana, +{combo.extra_cd} cd")
+                costs = (f"{_design_number(int(combo.hp_cost_pct * 100))}% HP, "
+                         f"{_design_number(combo.mana_cost)} mana, "
+                         f"+{_design_number(combo.extra_cd)} cd")
                 lines.append(
-                    f"  🔥 {combo.name}\n"
+                    f"  🔥 {_design_name(combo.name)}\n"
                     f"     {first} → {second}\n"
                     f"     {combo.desc}\n"
                     f"     costs: {costs}")
@@ -1178,7 +1198,8 @@ class RuntimeGamesMixin:
                             (t.name for t in TITLE_CATALOG
                              if t.id == title_id),
                             "Cutyp's Heir")
-                        title_note = f" 👑 title unlocked: {title_name}!"
+                        title_note = (f" 👑 title unlocked: "
+                                      f"{_design_name(title_name)}!")
                 except Exception as e:
                     record_failure("runtime_games.RuntimeGamesMixin._control_skills", e)
             up = (" ⬆️ upgradeable — /skill upgrade later"
@@ -1186,8 +1207,9 @@ class RuntimeGamesMixin:
             use = ("cast it in the arena with "
                    f"skill {defn.slug}." if defn.kind == "active"
                    else "it's passive — always on in the arena.")
-            text = (f"🥋 learned {defn.name}! ({defn.school} school){up} — "
-                    f"{new_balance}c left. {use}{title_note}")
+            text = (f"🥋 learned {_design_name(defn.name)}! "
+                    f"({defn.school} school){up} — "
+                    f"{_design_number(new_balance)}c left. {use}{title_note}")
             # The learned message carries its OWN next-actions — the
             # buttons the message itself names — never the generic
             # Rematch / Next / Leaderboard strip: a learn is not a
@@ -1248,8 +1270,9 @@ class RuntimeGamesMixin:
             return "the upgrade failed — coins refunded."
         more = (" — maxed out! 🏆" if cur + 1 >= top
                 else " — more power waits at the next tier.")
-        return (f"⬆️ {defn.name} → {nxt_name}! {up.desc} "
-                f"({new_balance}c left){more}")
+        return (f"⬆️ {_design_name(defn.name)} → "
+                f"{_design_name(nxt_name)}! {up.desc} "
+                f"({_design_number(new_balance)}c left){more}")
 
     def _control_titles(self, tail: str, *, player: Any = None) -> str:
         """Earnable titles: /title | /title set <name>.

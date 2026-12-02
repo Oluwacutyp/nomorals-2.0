@@ -620,8 +620,8 @@ class GameOverCardTests(unittest.TestCase):
         card = render_game_over_card(
             "pvp", [a, b], {"telegram:1": 30, "telegram:2": 10},
             winner_label="Ada")
-        self.assertIn("Ada", card)
-        self.assertIn("30 score", card)
+        self.assertIn("𝒜𝒹𝒶", card)
+        self.assertIn("𝟛𝟘 score", card)
         # Markup integrity (2026-11-06): rematch is a DECLARED
         # ACTION, never text in the card — the funnel's action
         # inference turns the card's shape into the Rematch button.
@@ -632,7 +632,7 @@ class GameOverCardTests(unittest.TestCase):
         callbacks = [cb for row in rows for _label, cb in row]
         self.assertIn("game rematch", callbacks)
         # sorted: winner first
-        self.assertLess(card.index("Ada"), card.index("Bob"))
+        self.assertLess(card.index("𝒜𝒹𝒶"), card.index("ℬℴ𝒷"))
 
     def test_card_never_raises(self):
         card = render_game_over_card("pvp", [], {})

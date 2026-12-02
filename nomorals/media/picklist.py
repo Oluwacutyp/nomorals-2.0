@@ -500,9 +500,29 @@ def format_picklist(candidates: list[Any], query: str, token: str) -> str:
 
     Every entry names its source, and 30s-preview entries say so —
     picking a preview blind is a wasted download and a confused user.
+
+    The list is one rung of the message design system
+    (``social.chat.design``): the house divider, the double-struck
+    ``MUSIC PICK`` header, the requested song as a name in script.
+    Two lines are load-bearing and stay byte-identical plain ASCII:
+
+    * the row numbers (``1. …``) — the adapters derive the tappable
+      buttons from lines starting with an ASCII digit + ``". "``;
+      a styled number would silently kill every button;
+    * the ``pick:<token>`` marker — the adapters match it with
+      ``pick:([0-9a-f]{8})`` to resolve the tap.
+
+    The ``"— pick one"`` phrase stays in the query line: the button
+    derivation keys on it too.
     """
     try:
-        lines = [f"🎵 “{query}” — pick one (reply with the number):"]
+        from ..social.chat.design import divider, header, name
+
+        lines = [
+            divider(),
+            f"🎵 {header('MUSIC PICK')}",
+            f"“{name(query)}” — pick one (reply with the number):",
+        ]
         for i, c in enumerate(candidates[:PICK_LIMIT], 1):
             title = (getattr(c, "title", "") or "untitled").strip()
             artist = (getattr(c, "artist", "") or "").strip()

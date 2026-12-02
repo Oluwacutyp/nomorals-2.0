@@ -86,29 +86,44 @@ def render_game_over_card(game_name: str, players: list[Player],
     that actually moved.
     """
     try:
+        from ..social.chat.design import name as styled_name
+        from ..social.chat.design import number as styled_number
+        from ..social.chat.design import result_banner
+
         humans = [p for p in players if not getattr(p, "is_ai", False)]
         rows = sorted(humans,
                       key=lambda p: (-scores.get(p.key, 0), p.name))
         medals = ("🥇", "🥈", "🥉")
+        # The head is load-bearing for the button derivation
+        # (``tgbot_buttons.buttons_for_text`` keys the Rematch /
+        # Next / Arena / Expert strip on ``"🏁 **"`` + ``"** — final"``)
+        # — it stays byte-identical except the winner's name, which
+        # is a name in script. The designed result banner rides
+        # ABOVE it when there is a winner (a banner must never
+        # manufacture a win: no winner, no banner).
         title = f"🏁 **{game_name}** — final"
         if winner_label:
-            title += f" · 👑 {winner_label}"
-        lines = [title]
+            title += f" · 👑 {styled_name(winner_label)}"
+        lines = []
+        if winner_label:
+            lines.append(result_banner("win", winner_label))
+        lines.append(title)
         for i, p in enumerate(rows):
             mark = medals[i] if i < 3 else f"{i + 1}."
-            bits = [f"{mark} {p.name}"]
+            bits = [f"{mark} {styled_name(p.name)}"]
             sc = scores.get(p.key)
             if sc is not None:
-                bits.append(f"{sc} score")
+                bits.append(f"{styled_number(sc)} score")
             bal = balances.get(p.key) if balances is not None else None
             if bal is not None:
-                bits.append(f"{bal}c")
+                bits.append(f"{styled_number(bal)}c")
                 if store is not None:
                     try:
                         from .progression import level_for_xp
 
                         prof = store.get_for(p)
-                        bits.append(f"lvl {level_for_xp(prof.xp)}")
+                        bits.append(
+                            f"lvl {styled_number(level_for_xp(prof.xp))}")
                     except Exception as e:  # noqa: BLE001
                         record_failure("render_game_over_card:bal_lvl", e)
             elif store is not None:
@@ -116,11 +131,11 @@ def render_game_over_card(game_name: str, players: list[Player],
                     from .progression import level_for_xp
 
                     prof = store.get_for(p)
-                    bits.append(f"{prof.coins}c")
+                    bits.append(f"{styled_number(prof.coins)}c")
                     # level is DERIVED from xp (Profile has no level
                     # field) — getattr(..., 'level', 1) pinned every
                     # card to "lvl 1" forever.
-                    bits.append(f"lvl {level_for_xp(prof.xp)}")
+                    bits.append(f"lvl {styled_number(level_for_xp(prof.xp))}")
                 except Exception as e:  # noqa: BLE001
                     record_failure("render_game_over_card:store_coins", e)
             if db is not None:
@@ -130,7 +145,8 @@ def render_game_over_card(game_name: str, players: list[Player],
                     if int(g.get("games", 0)) > 0:
                         from .matchmaking import rank_tier_emoji
                         bits.append(f"{rank_tier_emoji(g['ordinal'])}"
-                                    f"{g['tier']} {int(g['ordinal'])}")
+                                    f"{g['tier']} "
+                                    f"{styled_number(int(g['ordinal']))}")
                 except Exception as e:  # noqa: BLE001
                     record_failure("render_game_over_card:glicko", e)
             lines.append(" · ".join(bits))

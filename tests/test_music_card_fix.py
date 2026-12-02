@@ -171,9 +171,9 @@ def test_one_card_audio_inside_the_play_message():
     assert path == "/tmp/deep.mp3"
     # The file carries the designed caption AND the buttons.
     assert caption.startswith("✦")
-    assert "Devon music engine 💥" in caption
-    assert "Ｄｅｅｐ Ｗｏｕｎｄｓ" in caption
-    assert "🎤 TBANKZZ" in caption
+    assert "𝔻𝔼𝕍𝕆ℕ 𝕄𝕌𝕊𝕀ℂ 𝔼ℕ𝔾𝕀ℕ𝔼" in caption
+    assert "𝒟ℯℯ𝓅 𝒲ℴ𝓊𝓃𝒹𝓈" in caption
+    assert "🎤 𝒯ℬ𝒜𝒩𝒦𝒵𝒵" in caption
     assert "Powered by peacethefirst" in caption
     assert "Versions:" in caption
     assert "Lyrics:" in caption
@@ -209,7 +209,7 @@ def test_no_delete_verb_falls_back_to_the_ack_edit():
     assert rt.gateway.edits[-1] == ("m1", caption)
     # Not double-wrapped: the edit is the caption itself, the
     # header appears exactly once.
-    assert rt.gateway.edits[-1][1].count("Devon music engine 💥") == 1
+    assert rt.gateway.edits[-1][1].count("𝔻𝔼𝕍𝕆ℕ 𝕄𝕌𝕊𝕀ℂ 𝔼ℕ𝔾𝕀ℕ𝔼") == 1
 
 
 # ── 2: the design shows at every stage, artist with the song ─────────
@@ -250,14 +250,14 @@ def test_control_play_ack_carries_card_artist_and_song():
     # moment the resolve lands — the file caption below.
     ack = _sent_texts(rt)[0]
     assert ack.startswith("✦")
-    assert "Devon music engine 💥" in ack
-    assert "ｄｅｅｐ ｗｏｕｎｄｓ" in ack
+    assert "𝔻𝔼𝕍𝕆ℕ 𝕄𝕌𝕊𝕀ℂ 𝔼ℕ𝔾𝕀ℕ𝔼" in ack
+    assert "𝒹ℯℯ𝓅 𝓌ℴ𝓊𝓃𝒹𝓈" in ack
     assert "⏳ looking for the track…" in ack
     # The file that lands carries the resolved track WITH its artist.
     caption = rt.gateway.files[0][3]
-    assert "Devon music engine 💥" in caption
-    assert "Ｄｅｅｐ Ｗｏｕｎｄｓ" in caption
-    assert "🎤 TBANKZZ" in caption
+    assert "𝔻𝔼𝕍𝕆ℕ 𝕄𝕌𝕊𝕀ℂ 𝔼ℕ𝔾𝕀ℕ𝔼" in caption
+    assert "𝒟ℯℯ𝓅 𝒲ℴ𝓊𝓃𝒹𝓈" in caption
+    assert "🎤 𝒯ℬ𝒜𝒩𝒦𝒵𝒵" in caption
     assert "Powered by peacethefirst" in caption
 
 
@@ -286,9 +286,9 @@ def test_trying_edit_carries_the_card_between_candidates():
     edits = [t for _m, t in rt.gateway.edits]
     trying = [t for t in edits if "trying" in t]
     assert trying, f"no per-candidate note recorded: {edits!r}"
-    assert "Devon music engine 💥" in trying[0]
-    assert "Ｄｅｅｐ Ｗｏｕｎｄｓ" in trying[0]
-    assert "🎤 TBANKZZ" in trying[0]
+    assert "𝔻𝔼𝕍𝕆ℕ 𝕄𝕌𝕊𝕀ℂ 𝔼ℕ𝔾𝕀ℕ𝔼" in trying[0]
+    assert "𝒟ℯℯ𝓅 𝒲ℴ𝓊𝓃𝒹𝓈" in trying[0]
+    assert "🎤 𝒯ℬ𝒜𝒩𝒦𝒵𝒵" in trying[0]
 
 
 def test_failure_edit_carries_the_card_not_plain_text():
@@ -308,9 +308,9 @@ def test_failure_edit_carries_the_card_not_plain_text():
     assert rt.gateway.files == []
     assert len(rt.gateway.edits) == 1
     edit = rt.gateway.edits[0][1]
-    assert "Devon music engine 💥" in edit
-    assert "Ｄｅｅｐ Ｗｏｕｎｄｓ" in edit
-    assert "🎤 TBANKZZ" in edit
+    assert "𝔻𝔼𝕍𝕆ℕ 𝕄𝕌𝕊𝕀ℂ 𝔼ℕ𝔾𝕀ℕ𝔼" in edit
+    assert "𝒟ℯℯ𝓅 𝒲ℴ𝓊𝓃𝒹𝓈" in edit
+    assert "🎤 𝒯ℬ𝒜𝒩𝒦𝒵𝒵" in edit
     assert "couldn't download" in edit
     assert rt.gateway.deletes == []  # no delete on a failure
 
@@ -342,9 +342,9 @@ def test_progress_renders_show_resolved_title_and_artist():
     edits = [t for _m, t in rt.gateway.edits]
     assert len(edits) == 2, f"expected progress + failure edits: {edits}"
     for text in edits:
-        assert "Devon music engine 💥" in text
-        assert "Ｄｅｅｐ Ｗｏｕｎｄｓ" in text
-        assert "🎤 TBANKZZ" in text
+        assert "𝔻𝔼𝕍𝕆ℕ 𝕄𝕌𝕊𝕀ℂ 𝔼ℕ𝔾𝕀ℕ𝔼" in text
+        assert "𝒟ℯℯ𝓅 𝒲ℴ𝓊𝓃𝒹𝓈" in text
+        assert "🎤 𝒯ℬ𝒜𝒩𝒦𝒵𝒵" in text
     assert "Downloading" in edits[0]
     assert "couldn't download" in edits[1]
 
@@ -357,10 +357,10 @@ def test_header_is_devon_footer_stays_peacethefirst():
 
     assert BRAND_LINE == "Devon music engine"
     card = render_music_text_card("Deep Wounds", "TBANKZZ")
-    assert "Devon music engine 💥" in card
+    assert "𝔻𝔼𝕍𝕆ℕ 𝕄𝕌𝕊𝕀ℂ 𝔼ℕ𝔾𝕀ℕ𝔼" in card
     assert "Peacethefirst music engine" not in card
     caption = render_music_caption("Deep Wounds", "TBANKZZ")
-    assert "Devon music engine 💥" in caption
+    assert "𝔻𝔼𝕍𝕆ℕ 𝕄𝕌𝕊𝕀ℂ 𝔼ℕ𝔾𝕀ℕ𝔼" in caption
     assert caption.rstrip().endswith("Powered by peacethefirst")
 
 
