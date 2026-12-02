@@ -232,27 +232,40 @@ def test_apply_tone_keeps_order_and_timing():
 # ── listen-back ─────────────────────────────────────────────────────
 
 def test_listen_back_passes_a_good_mix(tmp_path):
+    # The good mix's bed is a REAL produced beat (BeatProducer on the
+    # SHORT_DRAFT spec: verse 2 bars, chorus 2 bars at 102 BPM) — the
+    # label path produces its beats now, so a good mix is judged with
+    # one. An earlier shape used a 110 Hz sine drone as the bed; the
+    # ears judge the beat too now, and a drone is not a good mix
+    # (no lift, no groove — it fails both beat axes).
     tempo = 102.0
     eighth = 60.0 / tempo / 2
+    bar = 4 * 2 * eighth  # one bar = 8 eighths ≈ 2.35 s at 102 BPM
+    from nomorals.media.beat_producer import BeatProducer
+    from nomorals.media.musicgen_chain import _mix_stereo_wavs
+    draft = SongDraft.from_dict(SHORT_DRAFT)
+    spec = _spec_from_draft(draft, style="afrobeats", seed=7)
+    beat = BeatProducer().produce(spec, seed=7,
+                                  workdir=str(tmp_path / "beat"))
+    assert beat["ok"], beat.get("reason", "?")
+    bed = beat["path"]
     # staccato bursts on the 8th-note grid — each note sounds for
     # half an 8th and rests for half, so the median window sits well
     # below the burst peaks and the onsets cross the detector's
     # threshold; the bursts land exactly on grid positions.
-    freqs = [261.6, 293.7, 329.6, 392.0, 261.6, 293.7, 329.6, 392.0]
+    freqs = [261.6, 293.7, 329.6, 392.0] * 8
     vocal = _sine_burst_note(tmp_path / "vocal.wav", freqs=freqs,
                              note_s=eighth / 2, gap_s=eighth / 2)
-    bed = tmp_path / "bed.wav"
-    _write_wav(bed, array("h", [int(0.05 * 32767
-                                    * math.sin(2 * math.pi * 110 * i / 44100))
-                                for i in range(int(8 * eighth * 44100))]))
-    from nomorals.media.musicgen_chain import _mix_wavs
     mixed = str(tmp_path / "mixed.wav")
-    _mix_wavs(str(bed), vocal, mixed)
-    spans = [{"name": "verse", "start_s": 0.0, "end_s": 4 * eighth,
+    _mix_stereo_wavs(bed, vocal, mixed)
+    # the draft is verse 2 bars, chorus 2 bars — the spans follow
+    # the arrangement, not the vocal: a span that lands inside the
+    # verse would judge the verse as the chorus.
+    spans = [{"name": "verse", "start_s": 0.0, "end_s": 2 * bar,
               "sung": True},
-             {"name": "chorus", "start_s": 4 * eighth, "end_s": 8 * eighth,
+             {"name": "chorus", "start_s": 2 * bar, "end_s": 4 * bar,
               "sung": True}]
-    lb = listen_back(mixed, vocal, str(bed), tempo, spans)
+    lb = listen_back(mixed, vocal, bed, tempo, spans)
     assert lb.ok, [(f.axis, f.detail) for f in lb.findings]
     assert lb.send_back == ""
 

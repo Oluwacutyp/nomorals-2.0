@@ -125,10 +125,18 @@ class BedResult:
 # ───────────────────────── style → tags ─────────────────────────────────────
 
 
-def tags_for_style(spec: Any) -> str:
+def tags_for_style(spec: Any, groove: dict[str, Any] | None = None) -> str:
     """Map a StyleSpec onto ACE-Step conditioning tags.
 
     e.g. afrobeats → "afrobeats, 105bpm, major, log drums, shakers, ...".
+
+    ``groove`` is the song's own groove spec (a GrooveSpec, or the
+    dict the beat producer builds from one: feel/swing/kick_style/
+    snare_style/hat_style/percussion). The bed used to be conditioned
+    on a genre tag alone — the SongSpec's groove never reached
+    ACE-Step. With a groove, the tags name the kick, the snare, the
+    hats and the swing, so the neural bed is built to THIS song's
+    pocket, not to the genre's average one.
     """
     bpm = (spec.tempo[0] + spec.tempo[1]) // 2
     tags: list[str] = [spec.name.replace("_", " "), f"{bpm}bpm", spec.mode]
@@ -137,6 +145,27 @@ def tags_for_style(spec: Any) -> str:
     tags.extend(spec.palette[:3])
     if getattr(spec, "drum_pattern", ""):
         tags.append(f"{spec.drum_pattern} drums")
+    if groove:
+        get = (groove.get if isinstance(groove, dict)
+               else lambda k, d="": getattr(groove, k, d) or d)
+        kick = str(get("kick_style", "") or "").strip()
+        snare = str(get("snare_style", "") or "").strip()
+        hats = str(get("hat_style", "") or "").strip()
+        perc = str(get("percussion", "") or "").strip()
+        try:
+            swing = float(get("swing", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            swing = 0.0
+        if kick:
+            tags.append(f"{kick} kick")
+        if snare:
+            tags.append(f"{snare} snare")
+        if hats:
+            tags.append(f"{hats} hats")
+        if perc:
+            tags.append(perc)
+        if swing > 0:
+            tags.append(f"swing {swing:.2f}")
     # dedupe, keep order
     seen: set[str] = set()
     out: list[str] = []
@@ -503,8 +532,14 @@ class ACEStepBackend:
 
     def generate(self, lyrics: str, style: Any, *,
                  duration_s: int = 120, seed: int = 0,
-                 title: str = "", workdir: str = "music") -> BedResult:
-        """Generate an instrumental bed. Fails closed — never fake audio."""
+                 title: str = "", workdir: str = "music",
+                 groove: dict[str, Any] | None = None) -> BedResult:
+        """Generate an instrumental bed. Fails closed — never fake audio.
+
+        ``groove`` (the song's GrooveSpec as a dict) is folded into
+        the conditioning tags — the bed is built to this song's
+        pocket, not to the genre tag alone.
+        """
         probe = self.probe()
         if not probe.available:
             raise ACEModelUnavailable(
@@ -519,7 +554,7 @@ class ACEStepBackend:
 
         from ..media.music import resolve_style
         spec = style if hasattr(style, "tempo") else resolve_style(style)
-        tags = tags_for_style(spec)
+        tags = tags_for_style(spec, groove)
         adapter = self._resolve_adapter(probe.variant)
 
         slug = re.sub(r"[^a-z0-9]+", "-",
@@ -556,23 +591,36 @@ class ACEStepBackend:
 def make_bed(topic: str, *, style: str = "pop", duration_s: int = 120,
              seed: int = 0, context: Any = None, profile: str = "",
              backend: ACEStepBackend | None = None,
-             workdir: str = "music") -> BedResult:
+             workdir: str = "music",
+             groove: dict[str, Any] | None = None,
+             lyrics: str = "") -> BedResult:
     """Topic → lyrics (MusicCreator's real engine) → ACE-Step bed.
 
     Raises ACEModelUnavailable when the model can't run here.
+
+    ``groove`` is the song's own groove spec — it is folded into the
+    conditioning tags (the bed is built to this song's pocket). ``lyrics``
+    overrides the composed lyrics (the label passes the draft's own
+    lyrics, so the bed is built under the song's words, not a fresh
+    template's).
     """
     from ..media.music import MusicCreator, resolve_style
     spec = resolve_style(style)
-    creator = MusicCreator(context)
-    song = creator.compose(topic, style=spec.name, with_midi=False,
-                           with_audio=False, with_score=False)
-    lyrics = format_lyrics_for_acestep(song)
-    if not lyrics.strip():
+    if lyrics.strip():
+        lyrics_text = lyrics
+        title = topic
+    else:
+        creator = MusicCreator(context)
+        song = creator.compose(topic, style=spec.name, with_midi=False,
+                               with_audio=False, with_score=False)
+        lyrics_text = format_lyrics_for_acestep(song)
+        title = song.title
+    if not lyrics_text.strip():
         raise ACEModelUnavailable("lyric engine produced no lyrics.")
     be = backend or ACEStepBackend(profile=profile)
-    result = be.generate(lyrics, spec, duration_s=duration_s, seed=seed,
-                         title=song.title, workdir=workdir)
-    result.lyrics = lyrics
+    result = be.generate(lyrics_text, spec, duration_s=duration_s, seed=seed,
+                         title=title, workdir=workdir, groove=groove)
+    result.lyrics = lyrics_text
     return result
 
 

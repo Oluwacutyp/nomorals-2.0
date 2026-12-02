@@ -669,14 +669,17 @@ def _scale_wav(src: str, gain: float, out: str) -> str:
 
 def _remaster(src: str, out: str, *, target_peak: float) -> str:
     """Re-run the real mastering chain at a lower ceiling (the
-    clipping send-back)."""
+    clipping send-back). Stereo stays stereo."""
     import os
     import wave
 
-    from ..media.musicgen_chain import _read_wav
-    from ..voice.mastering import master as _master
+    from ..media.musicgen_chain import _master_stereo_wav, _read_wav
 
     sr, ch, _sw, samples = _read_wav(src)
+    if ch == 2:
+        return _master_stereo_wav(src, out, target_peak=target_peak)
+    from ..voice.mastering import master as _master
+
     out_samples, _stages = _master(samples, sr, target_peak=target_peak,
                                    fade_ms=25.0)
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
@@ -686,6 +689,72 @@ def _remaster(src: str, out: str, *, target_peak: float) -> str:
         w.setframerate(sr)
         w.writeframes(out_samples.tobytes())
     return out
+
+
+def _wav_channels(path: str) -> tuple[int, int]:
+    """(channels, sample rate) of a WAV — the label mixes in stereo
+    when the bed is stereo, mono when it is not."""
+    import wave
+
+    with wave.open(path, "rb") as w:
+        return w.getnchannels(), w.getframerate()
+
+
+def _produce_beat(ctx: Any, spec: Any, seed: int, workdir: str,
+                  *, sparse: bool = False) -> dict[str, Any]:
+    """The label's beat stage: the beat producer first, the old
+    Producer synth bed only as a fallback rung.
+
+    Returns {"ok", "path", "engine", "engine_detail", "stems",
+    "measured", "groove", "sections"} — the same shape whether the
+    beat came from the producer or the fallback, so the manifest can
+    say which rung rendered it. A failure of BOTH is {"ok": False,
+    "reason"} naming both failures.
+    """
+    from ..media.beat_producer import BeatProducer
+
+    try:
+        res = BeatProducer(ctx).produce(spec, seed=seed, workdir=workdir,
+                                        sparse=sparse)
+    except Exception as exc:  # noqa: BLE001 — fallback, recorded
+        res = {"ok": False, "reason": str(exc)}
+    if res.get("ok"):
+        return res
+    beat_reason = str(res.get("reason", "beat producer failed"))
+    from ..media.producer import Producer
+    if sparse:
+        from dataclasses import replace as _replace
+
+        from ..media.songspec import GrooveSpec
+        spec = _replace(
+            spec, groove=GrooveSpec(
+                feel=spec.groove.feel, swing=spec.groove.swing,
+                kick_style="four on the floor",
+                snare_style="backbeat", hat_style="8th hats",
+                percussion=""))
+    fb = Producer(ctx).produce_from_spec(spec, seed=seed, workdir=workdir)
+    if not fb.get("ok"):
+        return {"ok": False,
+                "reason": "beat failed: " + beat_reason +
+                " (fallback also failed: " +
+                str(fb.get("reason", "producer refused")) + ")"}
+    measured: dict[str, Any] = {}
+    try:
+        measured = BeatProducer._measure(str(fb["path"]), spec)
+    except Exception:  # noqa: BLE001 — measurement is best-effort
+        measured = {}
+    return {"ok": True, "path": str(fb["path"]), "stems": {},
+            "engine": "producer-synth-fallback",
+            "engine_detail": "beat producer failed (" + beat_reason +
+            ") — fell back to the Producer synth bed",
+            "groove": {"genre": spec.style, "swing": spec.groove.swing,
+                       "tempo": spec.tempo, "key": spec.key,
+                       "mode": spec.mode},
+            "sections": [{"name": s.name, "role": s.name,
+                          "start_s": 0.0, "end_s": 0.0,
+                          "energy": s.energy, "gain": 1.0}
+                         for s in spec.sections],
+            "measured": measured, "sparse": sparse}
 
 
 def _write_manifest(workdir: Any, slug: str, manifest: dict[str, Any]) -> str:
@@ -744,6 +813,8 @@ def run_label(topic: str, *, style: str = "afrobeats", ctx: Any = None,
     wd.mkdir(parents=True, exist_ok=True)
     direction = "beat-first" if beat_first else "song-first"
     stages: list[dict[str, str]] = []
+    beat_info: dict[str, Any] = {}  # the beat stage's record (engine,
+    # stems, measured facts) — filled by whichever direction runs first
 
     try:
         # ── 1. the song, then the beat — or the beat, then the song ──
@@ -752,17 +823,18 @@ def run_label(topic: str, *, style: str = "afrobeats", ctx: Any = None,
             beat_spec = _beat_brief_spec(
                 style=style, key=beat_key, tempo=beat_tempo,
                 groove=beat_groove, seed=seed)
-            from ..media.producer import Producer
-            bed_res = Producer(ctx).produce_from_spec(
-                beat_spec, seed=seed,
+            bed_res = _produce_beat(
+                ctx, beat_spec, seed,
                 workdir=f"music-label/{slug}/produced-beat")
             if not bed_res.get("ok"):
                 return {"ok": False, "reason": "beat failed: " + str(
                     bed_res.get("reason", "producer refused"))}
             bed_path = str(bed_res["path"])
+            beat_info = bed_res
             stages.append({"name": "beat", "status": "real", "path": bed_path,
                            "detail": f"{beat_spec.key} {beat_spec.mode}, "
-                           f"{beat_spec.tempo:.0f} BPM"})
+                           f"{beat_spec.tempo:.0f} BPM, "
+                           f"{bed_res.get('engine', '?')}"})
             draft = draft_call(topic, style=style,
                                tempo=int(beat_spec.tempo),
                                key=f"{beat_spec.key} {beat_spec.mode}",
@@ -835,22 +907,43 @@ def run_label(topic: str, *, style: str = "afrobeats", ctx: Any = None,
                        f"{vocal_res.get('sample_rate', 0)} Hz"})
         # ── 5. the beat (song-first) ──
         if not beat_first:
-            from ..media.producer import Producer
-            bed_res = Producer(ctx).produce_from_spec(
-                spec, seed=seed,
+            bed_res = _produce_beat(
+                ctx, spec, seed,
                 workdir=f"music-label/{slug}/produced")
             if not bed_res.get("ok"):
                 return {"ok": False, "reason": "beat failed: " + str(
                     bed_res.get("reason", "producer refused"))}
             bed_path = str(bed_res["path"])
+            beat_info = bed_res
             stages.append({"name": "beat", "status": "real", "path": bed_path,
                            "detail": f"{spec.key} {spec.mode}, "
-                           f"{spec.tempo:.0f} BPM"})
+                           f"{spec.tempo:.0f} BPM, "
+                           f"{bed_res.get('engine', '?')}"})
         bed_stem = str(wd / "bed.wav")
         shutil.copy2(bed_path, bed_stem)
         # ── 6. mix + master ──
         from ..media.listen_back import send_back_targets
-        from ..media.musicgen_chain import _master_wav, _mix_wavs
+        from ..media.musicgen_chain import (
+            _master_stereo_wav,
+            _master_wav,
+            _mix_stereo_wavs,
+            _mix_wavs,
+        )
+
+        def _mix_and_master() -> None:
+            """Bed + vocal → mixed → mastered, in stereo when the bed
+            is stereo (the beat producer's bed), mono when it is not
+            (the fallback synth bed). One helper, used by the first
+            mix and every send-back re-mix, so they can never drift
+            apart."""
+            ch, _sr = _wav_channels(bed_path)
+            if ch == 2:
+                _mix_stereo_wavs(bed_path, vocal_path, mixed_path)
+                _master_stereo_wav(mixed_path, final_path)
+            else:
+                _mix_wavs(bed_path, vocal_path, mixed_path)
+                _master_wav(mixed_path, final_path)
+
         spans = _section_spans(draft)
         tempo_v = float(getattr(draft, "tempo", 0) or spec.tempo or 100)
         starts = _note_spans(notes)
@@ -867,8 +960,7 @@ def run_label(topic: str, *, style: str = "afrobeats", ctx: Any = None,
                            "above the bed"})
         mixed_path = str(wd / "mixed.wav")
         final_path = str(wd / f"{slug}-master.wav")
-        _mix_wavs(bed_path, vocal_path, mixed_path)
-        _master_wav(mixed_path, final_path)
+        _mix_and_master()
         stages.append({"name": "master", "status": "real", "path": final_path,
                        "detail": "mixed + mastered"})
         # ── 7. listen-back: ears on the finished mix, max 2 send-backs ──
@@ -918,8 +1010,7 @@ def run_label(topic: str, *, style: str = "afrobeats", ctx: Any = None,
                                         ridden_path)
                 vocal_path = (ridden_path if ride_gain > 1.0
                               else vocal_raw)
-                _mix_wavs(bed_path, vocal_path, mixed_path)
-                _master_wav(mixed_path, final_path)
+                _mix_and_master()
                 send_backs.append("vocal: re-sung at 40 steps")
             elif action == "beat-quiet":
                 # the beat fights the vocal — first, a quieter bed
@@ -927,34 +1018,25 @@ def run_label(topic: str, *, style: str = "afrobeats", ctx: Any = None,
                 _scale_wav(bed_path, 0.7, quiet_bed)
                 bed_path = quiet_bed
                 shutil.copy2(bed_path, bed_stem)
-                _mix_wavs(bed_path, vocal_path, mixed_path)
-                _master_wav(mixed_path, final_path)
+                _mix_and_master()
                 send_backs.append("beat: bed -3dB in the mix")
             elif action == "beat-sparse":
-                # then, a sparser beat altogether
-                from dataclasses import replace as _replace
-
-                from ..media.producer import Producer
-                from ..media.songspec import GrooveSpec
-                sparse = _replace(
-                    spec, groove=GrooveSpec(
-                        feel=spec.groove.feel,
-                        swing=spec.groove.swing,
-                        kick_style="four on the floor",
-                        snare_style="backbeat",
-                        hat_style="8th hats", percussion=""))
-                bed_res = Producer(ctx).produce_from_spec(
-                    sparse, seed=seed,
-                    workdir=f"music-label/{slug}/produced-sparse")
-                if not bed_res.get("ok"):
+                # then, a sparser beat altogether — the beat producer
+                # re-produces thin (fewer layers); the fallback is
+                # the old stripped-groove synth bed
+                sparse_res = _produce_beat(
+                    ctx, spec, seed,
+                    workdir=f"music-label/{slug}/produced-sparse",
+                    sparse=True)
+                if not sparse_res.get("ok"):
                     return {"ok": False,
                             "reason": "listen-back sent the beat back "
                             "and the sparse re-produce failed: " +
-                            str(bed_res.get("reason", ""))}
-                bed_path = str(bed_res["path"])
+                            str(sparse_res.get("reason", ""))}
+                bed_path = str(sparse_res["path"])
+                beat_info = sparse_res
                 shutil.copy2(bed_path, bed_stem)
-                _mix_wavs(bed_path, vocal_path, mixed_path)
-                _master_wav(mixed_path, final_path)
+                _mix_and_master()
                 send_backs.append("beat: re-produced sparse")
             elif action == "mix-remaster":
                 # clipping — the same mix, mastered under a lower ceiling
@@ -988,9 +1070,17 @@ def run_label(topic: str, *, style: str = "afrobeats", ctx: Any = None,
             "direction": direction, "style": style,
             "key": f"{spec.key} {spec.mode}", "tempo": spec.tempo,
             "stages": stages,
-            "stems": {"vocals": vocal_path, "bed": bed_stem},
+            "beat": {"engine": beat_info.get("engine", "?"),
+                     "detail": beat_info.get("engine_detail", ""),
+                     "groove": beat_info.get("groove", {}),
+                     "measured": beat_info.get("measured", {}),
+                     "bible": beat_info.get("bible"),
+                     "sections": beat_info.get("sections", [])},
+            "stems": {"vocals": vocal_path, "bed": bed_stem,
+                      "beat_stems": dict(beat_info.get("stems", {}))},
             "models_used": [tone.voice or "default DiffSinger bank",
-                            "producer-synth", "mastering"],
+                            f"beat-producer-{beat_info.get('engine', '?')}",
+                            "mastering"],
             "tone": {"tone": tone.tone, "why": tone.why,
                      "voice": tone.voice, "source": tone.source,
                      "rvc_model": tone.rvc_model or ""},
@@ -1014,7 +1104,8 @@ def run_label(topic: str, *, style: str = "afrobeats", ctx: Any = None,
                 "path": final_path, "vocal_path": vocal_path,
                 "bed_path": bed_path, "manifest_path": manifest_path,
                 "card": card, "tone": tone, "listen_back": lb,
-                "send_backs": send_backs, "spec": spec, "draft": draft}
+                "send_backs": send_backs, "spec": spec, "draft": draft,
+                "beat": beat_info}
     except Exception as exc:  # noqa: BLE001 — the label never crashes the chat
         log.error("label failed for %r: %s", topic, exc)
         return {"ok": False, "reason": f"label failed: {exc}"}

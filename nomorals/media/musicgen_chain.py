@@ -270,6 +270,46 @@ def _mix_wavs(bed_path: str, vocal_path: str, out_path: str) -> str:
     return out_path
 
 
+def _mix_stereo_wavs(bed_path: str, vocal_path: str, out_path: str) -> str:
+    """Mix a stereo bed + a (mono or stereo) vocal to one stereo WAV.
+
+    The vocal sits centred (the same vocal in both channels); the
+    bed keeps its stereo image. The vocal is linearly resampled to
+    the bed's rate, per channel when it is stereo. The mono helper
+    above is untouched — pipeline B and the old label path still use
+    it; the beat-producer label path uses this one when its bed is
+    stereo (44.1 kHz), so the finished track is stereo, not a mono
+    fold-down of a stereo beat.
+    """
+    sr_b, ch_b, _, bed = _read_wav(bed_path)
+    sr_v, ch_v, _, voc = _read_wav(vocal_path)
+    if ch_v == 2:
+        voc_l = _resample(array("h", voc[0::2]), sr_v, sr_b)
+        voc_r = _resample(array("h", voc[1::2]), sr_v, sr_b)
+    else:
+        voc_l = voc_r = _resample(voc, sr_v, sr_b)
+    if ch_b == 2:
+        bed_l, bed_r = bed[0::2], bed[1::2]
+    else:
+        bed_l = bed_r = bed
+    n = max(len(bed_l), len(voc_l))
+    mixed = array("h")
+    for i in range(n):
+        b_l = bed_l[i] if i < len(bed_l) else 0
+        b_r = bed_r[i] if i < len(bed_r) else 0
+        v_l = voc_l[i] if i < len(voc_l) else 0
+        v_r = voc_r[i] if i < len(voc_r) else 0
+        mixed.append(int(max(-32767, min(32767, b_l * 0.7 + v_l * 0.7))))
+        mixed.append(int(max(-32767, min(32767, b_r * 0.7 + v_r * 0.7))))
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    with wave.open(out_path, "wb") as w:
+        w.setnchannels(2)
+        w.setsampwidth(2)
+        w.setframerate(sr_b)
+        w.writeframes(mixed.tobytes())
+    return out_path
+
+
 def _master_wav(src_path: str, out_path: str) -> str:
     """Master one WAV through the real mastering chain (stdlib DSP)."""
     from ..voice.mastering import master as _master
@@ -281,6 +321,47 @@ def _master_wav(src_path: str, out_path: str) -> str:
         w.setsampwidth(2)
         w.setframerate(sr)
         w.writeframes(out_samples.tobytes())
+    return out_path
+
+
+def _master_stereo_wav(src_path: str, out_path: str, *,
+                       target_peak: float = 0.89) -> str:
+    """Master one stereo WAV: the same chain, per channel.
+
+    The mastering chain is mono (one array in, one array out), so a
+    stereo track is mastered channel by channel with the same
+    settings — the image stays intact, the loudness matches. A mono
+    source masters exactly like ``_master_wav``.
+    """
+    from ..voice.mastering import master as _master
+    sr, ch, _, samples = _read_wav(src_path)
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    if ch != 2:
+        if target_peak == 0.89:
+            return _master_wav(src_path, out_path)
+        out_samples, _stages = _master(samples, sr,
+                                       target_peak=target_peak,
+                                       fade_ms=25.0)
+        with wave.open(out_path, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(sr)
+            w.writeframes(out_samples.tobytes())
+        return out_path
+    left, _stages = _master(array("h", samples[0::2]), sr,
+                            target_peak=target_peak, fade_ms=25.0)
+    right, _stages = _master(array("h", samples[1::2]), sr,
+                             target_peak=target_peak, fade_ms=25.0)
+    n = max(len(left), len(right))
+    out = array("h")
+    for i in range(n):
+        out.append(left[i] if i < len(left) else 0)
+        out.append(right[i] if i < len(right) else 0)
+    with wave.open(out_path, "wb") as w:
+        w.setnchannels(2)
+        w.setsampwidth(2)
+        w.setframerate(sr)
+        w.writeframes(out.tobytes())
     return out_path
 
 

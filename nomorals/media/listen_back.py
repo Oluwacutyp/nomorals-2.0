@@ -11,7 +11,12 @@ engineer would check before a track ships:
   does the voice drift against the drums?),
 - clipping (any sample at full scale in the finished mix?),
 - vocal-vs-beat balance (does the chorus vocal sit above the bed, or
-  does the beat bury it?).
+  does the beat bury it?),
+- the BEAT itself (slice 2): section lift (does the chorus actually
+  lift above the verse on the bed?) and groove (is the bed a
+  programmed groove — dense with drum hits — or a flat drone?). A
+  bed with no lift and no groove fails to the beat department, the
+  way a flat vocal fails to the vocal department.
 
 Every finding carries its number. A failure sends the track back to
 the department that owns the fault — never a silent pass. The caller
@@ -318,6 +323,165 @@ def _check_balance(mixed: array, sr_m: int, bed: array, sr_b: int,
     return out
 
 
+def _check_section_lift(bed: array, sr_b: int,
+                        sections: list[dict[str, Any]]) -> Finding | None:
+    """Does the chorus actually lift above the verse — on the BED?
+
+    A produced beat builds: the chorus is louder than the verse by
+    arrangement (more layers, higher gain). A flat drone measures the
+    same in every section. The slice-1 bed measured 1.07; the bar is
+    1.15. No verse or no chorus in the spans → no finding (the axis
+    only judges an arrangement that has both).
+    """
+    verse = [s for s in sections
+             if "verse" in (s.get("name", "") or "").lower()]
+    chorus = [s for s in sections
+              if "chorus" in (s.get("name", "") or "").lower()]
+    if not verse or not chorus:
+        return None
+    v_rms = max((_section_rms(bed, sr_b, s["start_s"], s["end_s"])
+                 for s in verse), default=0.0)
+    c_rms = max((_section_rms(bed, sr_b, s["start_s"], s["end_s"])
+                 for s in chorus), default=0.0)
+    if v_rms <= 0:
+        return Finding("section_lift", False, 0.0,
+                       "bed is silent in the verse — nothing to lift from")
+    ratio = c_rms / v_rms
+    ok = ratio >= 1.15
+    return Finding(
+        "section_lift", ok, ratio,
+        (f"bed RMS chorus {c_rms:.0f} vs verse {v_rms:.0f} "
+         f"(ratio {ratio:.2f}, needs ≥ 1.15 — the chorus must lift)"))
+
+
+def _onsets_hf(samples: array, sr: int) -> list[float]:
+    """Drum onsets: peaks of the HIGH-FREQUENCY flux.
+
+    The full-band RMS envelope (``_onsets``) was built for vocals —
+    on a produced bed the pad and bass hold the envelope up, so only
+    the loudest kicks cross its threshold and the hats never count
+    (a 160-hit groove measured 23 onsets). Drums live in the
+    transients: a first difference is a high-pass, and the pad
+    (lowpassed at 900 Hz) and the bass (sines) almost vanish from it
+    while every kick click, snare crack and hat tick stands out.
+
+    The peaks are picked on the FLUX (the envelope's positive
+    rises), not on threshold crossings: a loud dense chorus holds a
+    crossing detector's envelope above its threshold, so it counts
+    FEWER onsets in the chorus than in the quieter verse — the
+    measurement then contradicts the plan (the chorus has MORE hits
+    by construction). Flux peaks are countable in every section
+    because the flux drops between hits even when the level stays
+    high. A flat drone has no HF flux peaks at all.
+    """
+    if len(samples) < 5:
+        return []
+    diff = array("h", [0] * len(samples))
+    for i in range(1, len(samples)):
+        v = int(samples[i]) - int(samples[i - 1])
+        diff[i] = max(-32768, min(32767, v))
+    wins = _win_rms(diff, sr, 0.02)
+    if len(wins) < 5:
+        return []
+    flux = [0.0] * len(wins)
+    for i in range(1, len(wins)):
+        flux[i] = max(0.0, wins[i] - wins[i - 1])
+    peak = max(flux)
+    if peak <= 0:
+        return []
+    ordered = sorted(flux)
+    med = ordered[len(ordered) // 2]
+    thresh = max(med * 3.0, peak * 0.15, 60.0)
+    refractory = max(1, int(0.08 / 0.02))
+    out: list[float] = []
+    last = -refractory
+    for i in range(1, len(wins) - 1):
+        if (flux[i] > thresh and flux[i] >= flux[i - 1]
+                and flux[i] >= flux[i + 1] and i - last >= refractory):
+            out.append(i * 0.02)
+            last = i
+    return out
+
+
+def _crest(samples: array, sr: int, a: float, b: float) -> float:
+    """Peak / RMS of a span — how punchy it is.
+
+    A bed with real drum transients (kick thump, hat tick) peaks far
+    above its own RMS; a drone sits near its RMS the whole time.
+    A pure sine has a crest of 1.41. Measured on the beds:
+    slice-1 flagship chorus 4.62, beat-producer chorus 8.44.
+    """
+    lo = max(0, int(a * sr))
+    hi = min(len(samples), int(b * sr))
+    if hi - lo < 100:
+        return 0.0
+    seg = [abs(int(v)) for v in samples[lo:hi]]
+    rms = math.sqrt(sum(v * v for v in seg) / len(seg))
+    if rms <= 0:
+        return 0.0
+    return max(seg) / rms
+
+
+def _check_groove(bed: array, sr_b: int,
+                  sections: list[dict[str, Any]]) -> Finding | None:
+    """Is the bed a programmed groove, or a flat drone?
+
+    Two measures, both on the bed alone (the vocal never hides a
+    flat bed):
+    * flux onset density in the chorus — HF flux peaks per second.
+      A flat drone has none (0/s). Bar: chorus >= 3.0/s.
+    * crest factor in the chorus — peak / RMS. A drone's pad and
+      bass hold the RMS up, so its crest stays low even when its
+      hats tick; a produced beat's kicks and hats peak far above
+      the bed's own RMS. Bar: chorus crest >= 6.0. Measured:
+      slice-1 flagship bed 4.62 (its hats tick — density 5.16/s —
+      but they are buried under the drone, so the groove fails),
+      beat-producer bed 8.44 (density 5.90/s), flat drone ~1.4.
+
+    An earlier shape compared the chorus density to the verse
+    density (chorus must be denser). That measured the detector,
+    not the arrangement: the verse is already hat-dense by design
+    (16th hats), so a produced bed scored verse 5.64/s vs chorus
+    5.90/s and failed the ratio while a flat bed scored 5.48 vs
+    5.16 — the ratio separates nothing. Section change is the
+    lift axis's job (chorus RMS vs verse RMS); the groove axis
+    proves the drums are there and audible. No verse or no
+    chorus → no finding.
+    """
+    verse = [s for s in sections
+             if "verse" in (s.get("name", "") or "").lower()]
+    chorus = [s for s in sections
+              if "chorus" in (s.get("name", "") or "").lower()]
+    if not verse or not chorus:
+        return None
+    all_onsets = _onsets_hf(bed, sr_b)
+    if not all_onsets:
+        return Finding("groove", False, 0.0,
+                       "no drum onsets heard in the bed at all")
+    def density(spans: list[dict[str, Any]]) -> float:
+        total_s = sum(s["end_s"] - s["start_s"] for s in spans)
+        if total_s <= 0:
+            return 0.0
+        hits = sum(1 for t in all_onsets
+                   if any(s["start_s"] - 0.05 <= t <= s["end_s"] + 0.05
+                          for s in spans))
+        return hits / total_s
+    c_den = density(chorus)
+    c = chorus[0]
+    crest = _crest(bed, sr_b, float(c["start_s"]), float(c["end_s"]))
+    if c_den < 3.0:
+        return Finding("groove", False, c_den,
+                       f"bed onsets chorus {c_den:.2f}/s (needs >= 3.0/s "
+                       f"— a flat bed is a drone, not a groove)")
+    if crest < 6.0:
+        return Finding("groove", False, crest,
+                       f"bed crest chorus {crest:.2f} (needs >= 6.0 — "
+                       f"the drums are buried under the bed; density "
+                       f"{c_den:.2f}/s but no punch)")
+    return Finding("groove", True, c_den,
+                   f"bed onsets chorus {c_den:.2f}/s, crest {crest:.2f}")
+
+
 # ── entry ───────────────────────────────────────────────────────────────
 
 def listen_back(mixed_path: str, vocal_path: str = "",
@@ -374,6 +538,12 @@ def listen_back(mixed_path: str, vocal_path: str = "",
             sr_b, bed = _read_wav_mono(bed_path)
             findings.extend(_check_balance(mixed, sr_m, bed, sr_b,
                                            sections, vocal, sr_v))
+            lift = _check_section_lift(bed, sr_b, sections)
+            if lift is not None:
+                findings.append(lift)
+            groove = _check_groove(bed, sr_b, sections)
+            if groove is not None:
+                findings.append(groove)
         except Exception as exc:  # noqa: BLE001 — missing bed fails
             findings.append(Finding(
                 "balance", False, 0.0, f"bed unreadable: {exc}"))
@@ -388,13 +558,14 @@ def send_back_target(findings: list[Finding]) -> str:
 
     Vocal presence/on-beat → the vocal (re-sing; if the stem is fine
     but the mix buries it, the balance finding says beat). Clipping →
-    the mix. Balance → the beat (re-produce: sparser groove, lower
-    bed). Nothing failed → "".
+    the mix. Balance, section lift, groove → the beat (re-produce:
+    sparser groove, lower bed, or a beat that actually lifts).
+    Nothing failed → "".
     """
     axes = {f.axis for f in findings if not f.ok}
     if "presence" in axes or "on_beat" in axes:
         return "vocal"
-    if "balance" in axes:
+    if "balance" in axes or "section_lift" in axes or "groove" in axes:
         return "beat"
     if "clipping" in axes:
         return "mix"
@@ -408,7 +579,7 @@ def send_back_targets(findings: list[Finding]) -> list[str]:
     out: list[str] = []
     if "presence" in axes or "on_beat" in axes:
         out.append("vocal")
-    if "balance" in axes:
+    if "balance" in axes or "section_lift" in axes or "groove" in axes:
         out.append("beat")
     if "clipping" in axes:
         out.append("mix")
