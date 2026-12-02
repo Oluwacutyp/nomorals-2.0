@@ -22,9 +22,16 @@ Guarantees, in order:
 
 The fetch goes through the repo's normal HTTP path
 (``core.http.HttpClient``) against the same fetched copy the seed
-used — no key, no new client. The CSV itself is data, not code
-(gitignored by the bare ``data/`` rule); this lane ships the job +
-generator, the table refreshes on EC2.
+used — no key, no new client. The refreshed table lives in the
+DATA HOME (``NM_HOME`` else ``~/.nomorals`` — see
+``airports.refreshed_table_path``), OUTSIDE the repo: the CSVs next
+to the travel modules are the SEEDS the repo ships, and the loaders
+prefer a home table when one exists. The refresh NEVER writes the
+seed — the old shape did (atomic replace onto the tracked file),
+and every monthly refresh dirtied the working tree, so the
+self-update gate (``os/verifiers.py`` ``GitCleanVerifier``) refused
+every update afterwards. A refresh that touches the tree is the
+defect; this module's defaults are home paths for that reason.
 """
 
 from __future__ import annotations
@@ -41,7 +48,8 @@ from typing import Any
 
 from ..core.http import HttpClient
 from ..core.logging_setup import get_logger
-from .airports import AIRPORTS_DATA_PATH
+from .airports import MAPPING_FILENAME, refreshed_table_path
+from .tracking import COORDS_FILENAME
 
 _log = get_logger(__name__)
 
@@ -73,13 +81,19 @@ AIRPORTS_SOURCE_URL = (
     "ourairports-data/main/airports.csv"
 )
 
-#: The table this job refreshes. Tests point it at a temp file.
-DATA_PATH = AIRPORTS_DATA_PATH
+#: The table this job refreshes — the DATA HOME copy, not the
+#: shipped seed. Tests point it at a temp file; callers that pass
+#: an explicit ``data_path`` override it. The seed next to
+#: ``airports.py`` is read-only for this job: writing it would
+#: dirty the working tree and the self-update gate would refuse
+#: every update afterwards.
+DATA_PATH = refreshed_table_path(MAPPING_FILENAME)
 
 #: The airport coordinates table (``travel/tracking.py`` — the live
-#: flight-tracking organ) — rebuilt from the same fetched dump
-#: beside the country table whenever a coords path is given.
-COORDS_PATH = Path(__file__).parent / "data" / "airports_coords.csv"
+#: flight-tracking organ) — the DATA HOME copy, rebuilt from the
+#: same fetched dump beside the country table whenever a coords
+#: path is given. Same rule as DATA_PATH: the seed is never written.
+COORDS_PATH = refreshed_table_path(COORDS_FILENAME)
 
 AIRPORTS_REFRESH_JOB = "airport dataset refresh"
 AIRPORTS_REFRESH_TOOL = "__airport_refresh_tick__"
@@ -333,13 +347,17 @@ def refresh_airports(
         coords_path: str | Path | None = None,
         state_path: str | Path | None = None,
         now: float | None = None) -> dict[str, Any]:
-    """Fetch, build, validate, atomically replace the airport table.
+    """Fetch, build, validate, atomically replace the airport table
+    in the data home.
 
     Never raises. A failed fetch or a failed validation returns
     ``ok: False`` with the reason — and the old file is byte-identical
     afterwards, because nothing is written until validation passes.
     On success the ``airports`` module cache is invalidated so the
-    running process serves the new table at once.
+    running process serves the new table at once. The replacement
+    lands in the data home, never in the repo: the tracked seed is
+    read-only for this job, so a refresh can never dirty the working
+    tree or trip the self-update gate.
 
     When ``coords_path`` is given, the same fetched dump also
     rebuilds the coordinates table (``travel/tracking.py``) under

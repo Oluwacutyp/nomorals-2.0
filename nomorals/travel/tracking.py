@@ -64,12 +64,14 @@ from typing import Any
 
 from ..core.http import HttpClient
 from ..core.logging_setup import get_logger
+from .airports import refreshed_table_path
 
 _log = get_logger(__name__)
 
 __all__ = [
     "AIRLINE_ICAO",
     "AIRPORTS_COORDS_PATH",
+    "COORDS_FILENAME",
     "AREA_PRESETS",
     "FLIGHT_TRACK_JOB",
     "FLIGHT_TRACK_SPEC",
@@ -154,11 +156,18 @@ AIRLINE_ICAO = {
 }
 
 #: The airport coordinates table, next to this module (same pattern
-#: as ``travel/airports.py`` — generated from the OurAirports dump,
-#: gitignored by the bare ``data/`` rule, committed with ``git add
-#: -f`` like the country table).
+#: as ``travel/airports.py``). This is the SEED the repo ships —
+#: the refresh never writes it; the refreshed table lives in the
+#: data home (see ``refreshed_table_path``) and the loader below
+#: prefers it, falling back to this seed. A refresh that wrote the
+#: seed would dirty the working tree and the self-update gate would
+#: refuse every update afterwards.
 AIRPORTS_COORDS_PATH = (
     Path(__file__).parent / "data" / "airports_coords.csv")
+
+#: The refreshed coordinates table's filename in the data home —
+#: the same name as the seed, so the loader can prefer it by name.
+COORDS_FILENAME = "airports_coords.csv"
 
 _FLIGHT_RE = re.compile(r"^([A-Z0-9]{2})(\d{1,4})$")
 _CALLSIGN_RE = re.compile(r"^([A-Z]{3})(\d{1,4})$")
@@ -446,16 +455,13 @@ def aircraft_in_area(
 _coords_cache: dict[str, tuple[float, float, str, str, str]] | None = None
 
 
-def _load_coords() -> dict[str, tuple[float, float, str, str, str]]:
-    """IATA → (lat, lon, name, municipality, country). Empty on any
-    failure — unknown airports degrade to 'unknown', never raise."""
-    global _coords_cache
-    if _coords_cache is not None:
-        return _coords_cache
+def _read_coords(
+        path: Path) -> dict[str, tuple[float, float, str, str, str]]:
+    """Read one coordinates CSV. Empty on any failure — unknown
+    airports degrade to 'unknown', never raise."""
     table: dict[str, tuple[float, float, str, str, str]] = {}
     try:
-        with open(AIRPORTS_COORDS_PATH, newline="",
-                  encoding="utf-8") as fh:
+        with open(path, newline="", encoding="utf-8") as fh:
             for row in csv.DictReader(fh):
                 code = (row.get("iata") or "").strip().upper()
                 try:
@@ -472,6 +478,21 @@ def _load_coords() -> dict[str, tuple[float, float, str, str, str]]:
                     (row.get("iso_country") or "").strip().upper()))
     except Exception:  # noqa: BLE001 - data problems degrade, never raise
         _log.debug("airport coordinates unavailable", exc_info=True)
+    return table
+
+
+def _load_coords() -> dict[str, tuple[float, float, str, str, str]]:
+    """IATA → (lat, lon, name, municipality, country). The refreshed
+    home table wins when one exists; a missing or empty home table
+    falls back to the shipped seed — the refresh writes complete
+    validated tables, so a non-empty home table supersedes the seed
+    whole, never merged."""
+    global _coords_cache
+    if _coords_cache is not None:
+        return _coords_cache
+    table = _read_coords(refreshed_table_path(COORDS_FILENAME))
+    if not table:
+        table = _read_coords(AIRPORTS_COORDS_PATH)
     _coords_cache = table
     return table
 

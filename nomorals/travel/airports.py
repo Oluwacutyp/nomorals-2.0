@@ -15,9 +15,17 @@ of accuracy or fitness for use", https://ourairports.com/data/).
   → 239 countries, 0 rows dropped, 0 conflicting codes.
 - Regeneration: ``travel/refresh.py`` — the monthly
   ``airport dataset refresh`` job fetches the canonical dump, rebuilds
-  with the same rules, validates, atomically replaces the CSV, and
+  with the same rules, validates, atomically replaces the table, and
   invalidates the module cache; a failed fetch or validation leaves
   the old table in place. ``nm airports refresh`` runs it on demand.
+  The refreshed table lives in the DATA HOME (``NM_HOME`` else
+  ``~/.nomorals``), NOT next to this module: the CSV next to this
+  module is the SEED the repo ships, and the loader below prefers
+  the home table when one exists, falling back to the seed. A
+  refresh that wrote the seed would dirty the working tree and the
+  self-update gate (``os/verifiers.py`` ``GitCleanVerifier``) would
+  refuse every update afterwards — that is the defect this split
+  exists to prevent.
 - Regeneration: ``generate_mapping.py`` in the lane verify dir
   (~/workspace/airportmap-verify/) — re-run it against a fresh dump
   and replace the CSV; every row stays traceable to a dataset row by
@@ -37,6 +45,7 @@ caller must report that as unknown, never invent a country.
 from __future__ import annotations
 
 import csv
+import os
 from pathlib import Path
 from typing import Any
 
@@ -46,17 +55,41 @@ _log = get_logger(__name__)
 
 __all__ = [
     "AIRPORTS_DATA_PATH",
+    "MAPPING_FILENAME",
     "airport_countries_count",
     "airport_country_count",
     "countries_for_route",
     "country_for_iata",
     "invalidate_cache",
     "lookup_iata",
+    "refreshed_table_path",
 ]
 
 #: The generated mapping, next to this module (same pattern as
-#: ``nomorals/wisdom/data/manifest.json``).
+#: ``nomorals/wisdom/data/manifest.json``). This is the SEED the repo
+#: ships — the refresh never writes it (see ``refreshed_table_path``).
 AIRPORTS_DATA_PATH = Path(__file__).parent / "data" / "airports_iata_country.csv"
+
+#: The refreshed table's filename in the data home — the same name
+#: as the seed, so the loader can prefer it by name.
+MAPPING_FILENAME = "airports_iata_country.csv"
+
+
+def _data_home() -> Path:
+    """Data home, context-free: ``NM_HOME`` else ``~/.nomorals`` —
+    the ``Settings.home`` default (the ``core/failure_store.py``
+    idiom). No context is needed because the loaders run without
+    one; on the owner's box this is his ``.nomorals`` home."""
+    raw = os.environ.get("NM_HOME") or "~/.nomorals"
+    return Path(raw).expanduser()
+
+
+def refreshed_table_path(filename: str) -> Path:
+    """Where a refreshed table lives: the data home, OUTSIDE the
+    repo — never the tracked seed next to this module. A refresh
+    that wrote the seed would dirty the working tree and the
+    self-update gate would refuse every update afterwards."""
+    return _data_home() / "data" / filename
 
 _UNKNOWN_REASON = (
     "no airport with IATA code {code!r} in the airports data — "
@@ -66,15 +99,13 @@ _UNKNOWN_REASON = (
 _cache: dict[str, str] | None = None
 
 
-def _load() -> dict[str, str]:
-    """Load the IATA→country mapping once. Empty on any failure —
-    a missing file degrades to 'unknown for everything', never raises."""
-    global _cache
-    if _cache is not None:
-        return _cache
+def _read_table(path: Path) -> dict[str, str]:
+    """Read one mapping CSV. Empty on any failure — a missing or
+    unreadable file degrades to 'unknown for everything', never
+    raises."""
     mapping: dict[str, str] = {}
     try:
-        with open(AIRPORTS_DATA_PATH, newline="", encoding="utf-8") as fh:
+        with open(path, newline="", encoding="utf-8") as fh:
             for row in csv.DictReader(fh):
                 code = (row.get("iata_code") or "").strip().upper()
                 country = (row.get("iso_country") or "").strip().upper()
@@ -83,6 +114,22 @@ def _load() -> dict[str, str]:
                     mapping.setdefault(code, country)
     except Exception:  # noqa: BLE001 — data problems degrade, never raise
         _log.debug("airport country mapping unavailable", exc_info=True)
+    return mapping
+
+
+def _load() -> dict[str, str]:
+    """Load the IATA→country mapping once. The refreshed home table
+    wins when one exists; a missing or empty home table falls back
+    to the shipped seed — the refresh writes complete validated
+    tables, so a non-empty home table supersedes the seed whole,
+    never merged (a merged seed could resurrect codes the refresh
+    dropped)."""
+    global _cache
+    if _cache is not None:
+        return _cache
+    mapping = _read_table(refreshed_table_path(MAPPING_FILENAME))
+    if not mapping:
+        mapping = _read_table(AIRPORTS_DATA_PATH)
     _cache = mapping
     return mapping
 
