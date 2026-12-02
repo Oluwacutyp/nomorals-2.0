@@ -103,6 +103,7 @@ from .baileys_guard import (
     WarningDetector)
 from .platform_limits import for_platform
 from .failures import record_failure
+from .live_edit import LiveEditQueue
 
 __all__ = ["WhatsAppAdapter", "Outbox", "GROUP_CAPABILITIES"]
 
@@ -689,6 +690,13 @@ class WhatsAppAdapter(ChatAdapter):
         # change only.
         from .progress_throttle import ProgressThrottler
         self._progress = ProgressThrottler()
+        # Live-edit queue (gapfix151 follow-up): the ticker used to
+        # block on the synchronous bridge edit, so the observed
+        # cadence was tick_s + edit round-trip (1s, 5s, 9s on the
+        # owner's box). Edits now queue and the ticker never waits
+        # on the wire; the per-message 1s throttle lives in the
+        # queue, not in the one shared ProgressThrottler.
+        self._live_edit = LiveEditQueue(self._send_live_edit)
         # last QR login code, so the owner/app can surface it without
         # watching stdout (the bridge re-emits a QR whenever the session
         # needs re-linking)
@@ -2681,27 +2689,53 @@ class WhatsAppAdapter(ChatAdapter):
 
     def edit_progress(self, chat: ChatRef, message_id: str,
                       new_text: str) -> dict[str, Any] | None:
-        """Edit one of this account's OWN sent messages in place —
-        the progressive-display seam (register #31), same contract
-        as the Telegram bot adapter's ``edit_progress``:
-        ``ProgressReporter`` flows bind this as their emit.
+        """Queue a live progress edit; never blocks on the network.
 
         WhatsApp edits are real but narrow: the Go bridge sends a
         protocol edit (whatsmeow BuildEdit) for a message this
         bridge itself sent, inside WhatsApp's edit window; the
         server refuses anything else (someone else's message, a
         window-expired message) and the refusal comes back by
-        name. Returns the bridge's verdict dict on success, None
-        when the edit was throttled (unchanged / too soon) or
-        refused — refusals are logged, never hidden, and a None
-        here never blocks the caller's real result. Never raises.
+        name. Returns the queued-accept dict, or the bridge's
+        verdict dict when the queue is stopped and the synchronous
+        fallback ran, or None when throttled (unchanged / too
+        soon) or refused — refusals are logged, never hidden, and
+        a None here never blocks the caller's real result. Never
+        raises.
         """
         if not self.connected.is_set():
             return None
         if not message_id:
             return None
+        try:
+            if self._live_edit.submit(str(chat.chat_id),
+                                      str(message_id), new_text,
+                                      context=chat):
+                return {"ok": True, "queued": True}
+        except Exception as exc:  # noqa: BLE001 - fall through
+            record_failure("whatsapp.WhatsAppAdapter.edit_progress", exc)
+        # Queue unavailable (stopped): the old synchronous path,
+        # gated as before.
         if not self._progress.should_edit(new_text):
             return None
+        return self._edit_progress_sync(chat, message_id, new_text)
+
+    def _send_live_edit(self, chat_id: str, message_id: str,
+                        item) -> bool:
+        """The live-edit queue's send_fn: one bridge edit. Returns
+        True only when the edit landed."""
+        chat = item.context
+        if chat is None or not self.connected.is_set():
+            return False
+        return self._edit_progress_sync(
+            chat, message_id, item.text) is not None
+
+    def _edit_progress_sync(self, chat: ChatRef, message_id: str,
+                            new_text: str) -> dict[str, Any] | None:
+        """One synchronous bridge edit — the old ``edit_progress``
+        body minus the global gate (the queue throttles per
+        message instead). Returns the bridge's verdict dict on
+        success, None on refusal/failure. Never raises."""
         try:
             from .platforms import format_for_platform
             wire = format_for_platform(new_text or "", "whatsapp")
@@ -2723,6 +2757,18 @@ class WhatsAppAdapter(ChatAdapter):
                        response.get("error") or "bridge error")
             return None
         return response
+
+    def queue_live_edit(self, chat: ChatRef, message_id: str,
+                        text: str, **kwargs: Any) -> bool:
+        """The countdown's queued verb: prefer this over the
+        synchronous live-session edit — the countdown thread must
+        never wait on the network either. Returns True when the
+        edit was accepted by the queue."""
+        try:
+            return bool(self._live_edit.submit(
+                str(chat.chat_id), str(message_id), text, context=chat))
+        except Exception:  # noqa: BLE001
+            return False
 
     def send_media(self, chat: ChatRef, media: MediaRef, *,
                    caption: str = "", parse_mode: str = "",

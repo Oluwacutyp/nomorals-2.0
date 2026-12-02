@@ -89,27 +89,55 @@ def test_reporter_ticks_every_second() -> None:
 
 
 def test_double_gate_still_ticks_every_second() -> None:
-    """Reporter gate + adapter gate, both at the default: no second lost."""
+    """Two displays through ONE live-edit queue, both at the
+    default: no second lost.
+
+    REWRITTEN (gapfix151 follow-up): the old version modelled the
+    reporter gate + the adapter's shared ProgressThrottler — and
+    that shared gate IS the second bug the owner reported
+    (2026-12-02): with two ticking displays one monopolised the
+    slot and the other got 0–1 edits in 12s. The gate now lives
+    per message inside LiveEditQueue, so two displays sharing one
+    queue each show every second. The ProgressThrottler class
+    itself is unchanged (test_adapter_gate_allows_one_edit_per_
+    second still pins it); it is just no longer the adapter's
+    shared live-edit gate."""
+    from nomorals.social.chat.live_edit import LiveEditQueue
+
     clock = _Clock()
-    adapter_gate = ProgressThrottler(clock=clock)
+    record: list[tuple[str, str]] = []
 
-    def emit(text: str) -> None:
-        if adapter_gate.should_edit(text):
-            seen.append(text)
+    def send(chat_id, message_id, item):
+        record.append((message_id, item.text))
+        return True
 
-    seen: list[str] = []
-    rep = ProgressReporter(emit, title="🌐 Proxy lab",
-                           clock=clock, tick_s=LIVE_TICK_S)
-    clock.now = 1.0
-    rep.milestone("scraping free lists…")
-    for t in (2.0, 3.0, 4.0, 5.0, 6.0):
-        clock.now = t
-        rep.tick()
-    shown = _shown_elapsed(seen)
-    assert shown == ["0s", "1s", "2s", "3s", "4s", "5s"]
-    # No gap bigger than one second between consecutive shown values.
-    values = [int(v[:-1]) for v in shown]
-    assert all(b - a == 1 for a, b in pairwise(values))
+    queue = LiveEditQueue(send, min_interval_s=0.05)
+    try:
+        reps = {}
+        for name in ("A", "B"):
+            def emit(text, _n=name):
+                queue.submit("c", _n, text)
+            reps[name] = ProgressReporter(
+                emit, title=f"job-{name}", clock=clock,
+                tick_s=LIVE_TICK_S)
+        clock.now = 1.0
+        for rep in reps.values():
+            rep.milestone("working")
+        time.sleep(0.12)
+        for t in (2.0, 3.0, 4.0, 5.0, 6.0):
+            clock.now = t
+            for rep in reps.values():
+                rep.tick()
+            time.sleep(0.12)
+        assert queue.flush(timeout=3.0) is True
+        for name in ("A", "B"):
+            shown = _shown_elapsed(
+                [text for mid, text in record if mid == name])
+            assert shown == ["0s", "1s", "2s", "3s", "4s", "5s"], name
+            values = [int(v[:-1]) for v in shown]
+            assert all(b - a == 1 for a, b in pairwise(values))
+    finally:
+        queue.stop()
 
 
 def test_ticker_thread_runs_at_live_tick() -> None:

@@ -28,21 +28,27 @@ import asyncio
 import contextlib
 import hashlib
 import hmac
+import http.client
 import json
 import os
 import re
+import ssl
+import threading
 import time
+import urllib.parse
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
 from ...core.errors import ValidationError
+from ...core.http import tls_cafile
 from ...core.logging_setup import get_logger
 from ...core.text import safe_filename
 from .action_schema import BUTTON_STYLES
 from .base import ChatAdapter, ChatKind, ChatMessage, ChatRef, IncomingHandler, MediaRef, SendResult, contact_shape_error, location_shape_error, search_shape_error
 from .platform_limits import for_platform
 from .failures import record_failure
+from .live_edit import LiveEditQueue
 
 
 def _is_entity_parse_error(exc: BaseException) -> bool:
@@ -6481,6 +6487,20 @@ class TelegramBotAdapter(ChatAdapter):
         # Progress-edit throttle (edit-in-place ~1/s, only on change).
         from .progress_throttle import ProgressThrottler
         self._progress = ProgressThrottler()
+        # Live-edit queue (gapfix151 follow-up): the ticker used to
+        # block on the synchronous network edit, so the observed
+        # cadence was tick_s + edit round-trip (1s, 5s, 9s on the
+        # owner's box). Edits now queue and the ticker never waits
+        # on the wire; the per-message 1s throttle lives in the
+        # queue, not in the one shared ProgressThrottler — displays
+        # sharing this adapter no longer starve each other.
+        self._live_edit = LiveEditQueue(self._send_live_edit)
+        # Persistent Bot API connection for short posts (keep-alive):
+        # a fresh TLS handshake per edit costs ~2.75x a reused one
+        # on the same path. getUpdates never rides it — a 30s
+        # long-poll must not hold the shared connection.
+        self._api_conn: http.client.HTTPSConnection | None = None
+        self._api_conn_lock = threading.Lock()
         # ── in-text custom-emoji weaving (F4, 2026-11-11) ──
         # The provider of her custom-emoji glyph map
         # (glyph → {"id", "format", "name"} — see
@@ -6561,11 +6581,7 @@ class TelegramBotAdapter(ChatAdapter):
     def _api(self, method: str, **params: Any) -> Any:
         url = _BOT_API.format(token=self.token, method=method)
         for attempt_429 in range(self._API_429_MAX_RETRIES + 1):
-            resp = self._sess().post_json(url, params, timeout=self.poll_timeout + 10)
-            try:
-                data = resp.json()
-            except ValueError:
-                raise ValidationError(f"telegram bot api: non-JSON reply from {method}")
+            data = self._api_post_json(url, params, method=method)
             if data.get("ok"):
                 return data["result"]
             # Production behavior (Telegram Bot API): on 429 the response
@@ -6591,6 +6607,106 @@ class TelegramBotAdapter(ChatAdapter):
             )
         # unreachable — the loop either returns or raises
         raise ValidationError(f"telegram bot api: {method} failed: rate limited")
+
+    def _api_post_json(self, url: str, params: dict, *,
+                       method: str) -> dict:
+        """One Bot API POST, parsed to a dict. Short calls ride one
+        persistent keep-alive connection: a fresh TLS handshake per
+        edit costs ~2.75x a reused one on the same path, and that
+        setup cost is part of the 1s, 5s, 9s lapse the owner sees.
+        getUpdates stays on HttpClient — a 30s long-poll must never
+        hold the shared connection. A keep-alive transport failure
+        falls back to HttpClient (today's path): a dead connection
+        degrades, never fails the call."""
+        if method == "getUpdates":
+            return self._api_post_httpclient(url, params, method=method)
+        try:
+            return self._api_post_keepalive(url, params)
+        except (http.client.HTTPException, OSError, ssl.SSLError) as exc:
+            _log.debug("telegram bot api: keep-alive post failed (%s); "
+                       "falling back to HttpClient", exc)
+            self._drop_api_conn()
+            return self._api_post_httpclient(url, params, method=method)
+
+    def _api_post_httpclient(self, url: str, params: dict, *,
+                             method: str) -> dict:
+        """The pre-keep-alive POST path (one fresh connection per
+        call, via the core HttpClient): the fallback, and the only
+        path getUpdates ever takes."""
+        resp = self._sess().post_json(
+            url, params, timeout=self.poll_timeout + 10)
+        try:
+            data = resp.json()
+        except ValueError:
+            raise ValidationError(
+                f"telegram bot api: non-JSON reply from {method}") from None
+        if not isinstance(data, dict):
+            raise ValidationError(
+                f"telegram bot api: non-JSON reply from {method}")
+        return data
+
+    def _api_post_keepalive(self, url: str, params: dict) -> dict:
+        """POST one short Bot API call over the persistent
+        connection. One retry on a stale connection (the server
+        closed it while idle — the request never went out);
+        anything else raises and the caller falls back to
+        HttpClient. The whole request + response holds the
+        connection lock: one HTTPSConnection cannot serve two
+        concurrent requests without interleaving them."""
+        body = json.dumps(params).encode("utf-8")
+        parsed = urllib.parse.urlparse(url)
+        with self._api_conn_lock:
+            for attempt in range(2):
+                conn = self._api_conn_for(parsed.netloc)
+                try:
+                    conn.request("POST", parsed.path, body=body,
+                                 headers={"Content-Type":
+                                          "application/json"})
+                    raw = conn.getresponse().read()
+                except (http.client.RemoteDisconnected,
+                        http.client.CannotSendRequest):
+                    self._drop_api_conn_locked()
+                    if attempt == 0:
+                        continue
+                    raise
+                try:
+                    data = json.loads(raw.decode("utf-8"))
+                except ValueError:
+                    raise ValidationError(
+                        "telegram bot api: non-JSON reply") from None
+                if not isinstance(data, dict):
+                    raise ValidationError(
+                        "telegram bot api: non-JSON reply")
+                return data
+        raise ValidationError("telegram bot api: keep-alive post failed")
+
+    def _api_conn_for(self, host: str) -> http.client.HTTPSConnection:
+        """The one persistent Bot API connection, built on first
+        use. The TLS context is built the same way the core
+        HttpClient builds its own (explicit CA bundle via
+        ``tls_cafile``) — a bare HTTPSConnection must not fall back
+        to a stale system store on the owner's Windows box.
+        Caller holds ``_api_conn_lock``."""
+        conn = self._api_conn
+        if conn is None:
+            context = ssl.create_default_context(cafile=tls_cafile())
+            conn = http.client.HTTPSConnection(
+                host, timeout=self.poll_timeout + 10, context=context)
+            self._api_conn = conn
+        return conn
+
+    def _drop_api_conn_locked(self) -> None:
+        """Close and forget the persistent connection. Caller holds
+        ``_api_conn_lock``."""
+        conn, self._api_conn = self._api_conn, None
+        if conn is not None:
+            with contextlib.suppress(Exception):
+                conn.close()
+
+    def _drop_api_conn(self) -> None:
+        """Close and forget the persistent connection."""
+        with self._api_conn_lock:
+            self._drop_api_conn_locked()
 
     def get_chat(self, ref: Any) -> dict[str, Any] | None:
         """Bot API getChat: the bot's own read of one chat.
@@ -7806,11 +7922,27 @@ class TelegramBotAdapter(ChatAdapter):
                 record_failure("telegram.send_long", exc)
 
     def edit_progress(self, chat: ChatRef, message_id: str, new_text: str) -> dict[str, Any] | None:
-        """Edit a progress message in place — throttled (~1/s, on change).
+        """Queue a live progress edit; never blocks on the network.
 
-        Returns the API result, or None when the edit was suppressed
-        (unchanged text / too soon) or failed. Never raises.
+        The ticker used to block here on the synchronous edit, so
+        the observed cadence was tick_s + the edit round-trip
+        (1s, 5s, 9s on the owner's box). The queue takes the latest
+        text per message and sends at most one edit per second per
+        message — the per-message throttle that used to live in the
+        one shared ProgressThrottler is now per message, so
+        concurrent displays no longer starve each other. Returns
+        the queued-accept dict, or None when the queue is stopped
+        and the synchronous fallback also failed. Never raises.
         """
+        try:
+            if self._live_edit.submit(str(chat.chat_id),
+                                      str(message_id), new_text):
+                return {"ok": True, "queued": True}
+        except Exception:  # noqa: BLE001 - fall through to sync path
+            _log.debug("telegram-bot: live-edit queue submit failed",
+                       exc_info=True)
+        # Queue unavailable (stopped): the old synchronous path,
+        # gated as before.
         if not self._progress.should_edit(new_text):
             return None
         try:
@@ -7820,6 +7952,39 @@ class TelegramBotAdapter(ChatAdapter):
         except Exception as exc:  # noqa: BLE001 - progress edits are best-effort
             _log.debug("telegram-bot: edit_progress failed: %s", exc)
             return None
+
+    def _send_live_edit(self, chat_id: str, message_id: str,
+                        item) -> bool:
+        """The live-edit queue's send_fn: one editMessageText.
+        Returns True only when the edit landed (Telegram 400
+        \"message is not modified\" counts as landed — the text IS
+        showing). The queue drops a message after three consecutive
+        failures, so a dead message never retries forever."""
+        try:
+            self._api("editMessageText", chat_id=int(chat_id),
+                      message_id=int(message_id), text=item.text)
+        except ValidationError as exc:
+            if "message is not modified" in str(exc):
+                return True
+            _log.debug("telegram-bot: live-edit send failed: %s", exc)
+            return False
+        except Exception:  # noqa: BLE001 - the queue must not die
+            _log.debug("telegram-bot: live-edit send failed",
+                       exc_info=True)
+            return False
+        return True
+
+    def queue_live_edit(self, chat: ChatRef, message_id: str,
+                        text: str, **kwargs: Any) -> bool:
+        """The countdown's queued verb: prefer this over the
+        synchronous live-session edit — the countdown thread must
+        never wait on the network either. Returns True when the
+        edit was accepted by the queue."""
+        try:
+            return bool(self._live_edit.submit(
+                str(chat.chat_id), str(message_id), text))
+        except Exception:  # noqa: BLE001
+            return False
 
     def edit_message(self, chat: ChatRef, message_id: str, text: str,
                      *, origin_command: str = "",

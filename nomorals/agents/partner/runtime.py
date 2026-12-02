@@ -9613,16 +9613,26 @@ class PartnerRuntime(
     def _edit_confirm_live(self, entry: dict, text: str,  # type: ignore[no-untyped-def]
                            buttons) -> bool:
         """One countdown/settled edit through the surface's own
-        edit verb (the live-session seam). True only when the
-        edit landed."""
+        edit verb. True only when the edit landed. Prefers the
+        adapter's queued verb when it exposes one (gapfix151
+        follow-up): the countdown thread used to block here on
+        the synchronous edit, so the tick cadence was tick_s +
+        the edit round-trip — the same 1s, 5s, 9s lapse. An
+        accepted queue submit counts as landed: the queue owns
+        delivery from there, and the tick advances its stored
+        text; the entry's expiry still bounds a dead message."""
         try:
-            from ...social.chat.live_session import edit_session_message
-
             chat = entry["chat"]
             adapter = (getattr(self.gateway, "adapters", {})
                        or {}).get(getattr(chat, "platform", ""))
             if adapter is None:
                 return False
+            queue_live_edit = getattr(adapter, "queue_live_edit", None)
+            if callable(queue_live_edit):
+                return bool(queue_live_edit(
+                    chat, entry["message_id"], text))
+            from ...social.chat.live_session import edit_session_message
+
             return bool(edit_session_message(
                 adapter, chat, entry["message_id"], text,
                 buttons=buttons))
