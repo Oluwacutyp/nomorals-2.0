@@ -685,7 +685,7 @@ class WhatsAppAdapter(ChatAdapter):
         # (register #29: /stats answered "unknown's attributes").
         self.user_name: str = ""
         # Progressive-display edit throttle (same seam as the
-        # Telegram bot adapter's edit_progress): ~1 edit / 3s, on
+        # Telegram bot adapter's edit_progress): ~1 edit / 1s, on
         # change only.
         from .progress_throttle import ProgressThrottler
         self._progress = ProgressThrottler()

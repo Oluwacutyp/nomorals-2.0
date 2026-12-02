@@ -470,7 +470,7 @@ class ControlHubTests(unittest.TestCase):
     def test_proxy_run_flow_with_progress_and_file(self):
         self._patch_lab()
         # Zero-interval throttle: the fake lab finishes instantly, so
-        # the real 3s throttle would (correctly) suppress rapid
+        # the real 1s throttle would (correctly) suppress rapid
         # milestones; the test pins the milestone WIRING, not the
         # throttle (which ProgressTests covers separately).
         import nomorals.social.chat.progress as progress_mod

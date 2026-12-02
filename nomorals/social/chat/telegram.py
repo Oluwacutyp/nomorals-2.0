@@ -6478,7 +6478,7 @@ class TelegramBotAdapter(ChatAdapter):
         # printing a new message. Single-use + 5-minute expiry, so a
         # stale tap can never redirect a later unrelated send.
         self._nav_edit: dict[str, tuple[str, str, float]] = {}
-        # Progress-edit throttle (edit-in-place ~1/3s, only on change).
+        # Progress-edit throttle (edit-in-place ~1/s, only on change).
         from .progress_throttle import ProgressThrottler
         self._progress = ProgressThrottler()
         # ── in-text custom-emoji weaving (F4, 2026-11-11) ──
@@ -7806,7 +7806,7 @@ class TelegramBotAdapter(ChatAdapter):
                 record_failure("telegram.send_long", exc)
 
     def edit_progress(self, chat: ChatRef, message_id: str, new_text: str) -> dict[str, Any] | None:
-        """Edit a progress message in place — throttled (~1/3s, on change).
+        """Edit a progress message in place — throttled (~1/s, on change).
 
         Returns the API result, or None when the edit was suppressed
         (unchanged text / too soon) or failed. Never raises.

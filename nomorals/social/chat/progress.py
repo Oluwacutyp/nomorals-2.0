@@ -57,6 +57,7 @@ __all__ = [
     "GLYPH_FAILED",
     "SPIN_FRAMES",
     "MAX_TRACE_STEPS",
+    "LIVE_TICK_S",
 ]
 
 #: Terminal glyphs — the grammar's only success/failure marks.
@@ -72,6 +73,15 @@ SPIN_FRAMES = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "�
 #: fold into one elision line (the present layer's "… (+N more)"
 #: shape) — one message, never a split dump.
 MAX_TRACE_STEPS = 12
+
+#: Live-ticker cadence for titled reporters: the ticker thread calls
+#: :meth:`ProgressReporter.tick` this often so the elapsed readout
+#: moves. 1s is the finest the edit gate allows (Telegram ~1 edit/s
+#: per message, enforced by ``DEFAULT_EDIT_INTERVAL_S``), so ticker
+#: and gate move together — a 5s ticker skipped seconds (the timer
+#: showed 1s, then jumped to 6s). Call sites use this, never a
+#: literal, so the cadence stays one number.
+LIVE_TICK_S = 1.0
 
 
 def render_bar(done: int, total: int, *, width: int = 10) -> str:

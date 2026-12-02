@@ -1674,7 +1674,7 @@ class RuntimeSystemMixin:
         refresh, no working proxies, success) → proxy_result.
         """
         from ...social.chat.hub import PROXY_COOLDOWN_S, CooldownStore, proxy_intro_text
-        from ...social.chat.progress import ProgressReporter
+        from ...social.chat.progress import LIVE_TICK_S, ProgressReporter
         from ...tools.proxylab import ProxyLab
 
         store = CooldownStore(self._hub_home() / "hub" / "cooldowns.json")
@@ -1707,7 +1707,7 @@ class RuntimeSystemMixin:
                 # end; steps below are bare step labels, the
                 # reporter owns the title + glyph + elapsed.
                 progress = ProgressReporter(
-                    _emit, title="🌐 Proxy lab", tick_s=5.0)
+                    _emit, title="🌐 Proxy lab", tick_s=LIVE_TICK_S)
         except Exception as exc:  # noqa: BLE001 - progress best-effort
             record_failure("runtime_system._hub_proxy_flow", exc)
             progress = None

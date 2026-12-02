@@ -8342,7 +8342,7 @@ class RuntimeGroupMixin:
                 return state["reporter"]
             state["tried"] = True
             try:
-                from ...social.chat.progress import ProgressReporter
+                from ...social.chat.progress import LIVE_TICK_S, ProgressReporter
 
                 chat = self._ref_from_key(str(message.chat.key))
                 sent = self.gateway.send(
@@ -8357,7 +8357,7 @@ class RuntimeGroupMixin:
                     _a.edit_progress(_c, _m, text)
 
                 state["reporter"] = ProgressReporter(
-                    _emit, title=label, tick_s=5.0)
+                    _emit, title=label, tick_s=LIVE_TICK_S)
             except Exception:  # noqa: BLE001 - progress never
                 _log.debug("nav progress unavailable",
                            exc_info=True)

@@ -4,7 +4,7 @@ Two behaviours that used to spam chats:
 
 * Progress edits: a long job edited its message on every tick, hammering
   ``editMessageText`` (and Telegram's rate limits). The throttle allows
-  an edit at most once per ``min_interval_s`` (default ~3s) and only
+  an edit at most once per ``min_interval_s`` (default ~1s) and only
   when the text actually changed — a repeated identical edit is never
   sent.
 * Long output: a 40-chunk reply is unreadable and eats the chat. Output
@@ -32,8 +32,12 @@ __all__ = [
     "DOCUMENT_SUFFIX",
 ]
 
-#: Edit-in-place cadence: ~1 edit per 3 seconds, only on change.
-DEFAULT_EDIT_INTERVAL_S = 3.0
+#: Edit-in-place cadence: ~1 edit per second, only on change. One
+#: second is the finest the gate allows because Telegram allows about
+#: one edit per second per message — the gate enforces >=1s spacing,
+#: so no burst can exceed it, and the live elapsed readout needs 1s
+#: steps (a 3s gate + 5s ticker showed 1s, then jumped to 6s).
+DEFAULT_EDIT_INTERVAL_S = 1.0
 #: Past this many 4096-char chunks, the output goes out as a document.
 DEFAULT_MAX_CHUNKS = 10
 #: Document suffix for long output.

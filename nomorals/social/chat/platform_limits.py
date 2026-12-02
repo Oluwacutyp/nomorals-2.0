@@ -97,7 +97,7 @@ _LIMITS: dict[str, PlatformLimits] = {
         utf16_lengths=True,
         supports_text_edit=True,
         text_edit_scope=("own messages via editMessageText; progress "
-                         "edits throttled (~1/3s, on change only)"),
+                         "edits throttled (~1/s, on change only)"),
     ),
     # Second BotFather bot (personal, owner-only). Same Bot API limits
     # as the gated bot — a separate row so chunking/gateway routing
@@ -111,7 +111,7 @@ _LIMITS: dict[str, PlatformLimits] = {
         utf16_lengths=True,
         supports_text_edit=True,
         text_edit_scope=("own messages via editMessageText; progress "
-                         "edits throttled (~1/3s, on change only)"),
+                         "edits throttled (~1/s, on change only)"),
     ),
     # WhatsApp via the local bridges. max_text is the protocol cap:
     # WhatsApp text messages allow 65,536 characters, and neither

@@ -52,9 +52,11 @@ COUNTDOWN_GLYPH = "⏳"
 EXPIRED_GLYPH = "⌛"
 
 #: Countdown ticker cadence: the displayed remaining time is the
-#: true remaining time at the moment of the edit; a 5s cadence
-#: bounds a 300s window to ~60 edits of one message.
-DEFAULT_TICK_S = 5.0
+#: true remaining time at the moment of the edit; a 1s cadence
+#: ticks every second, matching the one-edit-per-second platform
+#: bound, so the number on screen never lags the true remaining
+#: time by more than a second.
+DEFAULT_TICK_S = 1.0
 
 _PROMPT_RE = re.compile(r"⚠️ confirm: /([a-z0-9_]+)")
 

@@ -145,12 +145,15 @@ class ProgressTracker:
     source and terminal changes render immediately; byte updates
     render at most once per ``min_render_interval_s`` — stale updates
     coalesce instead of flooding the surface.
+    The default is 1.0s: the download display's own cadence, one
+    render per second, matching the one-edit-per-second platform
+    bound the adapter gate enforces below it.
     """
 
     def __init__(self, op_id: str, *, title: str = "",
                  on_event: Callable[[ProgressEvent], None] | None = None,
                  clock: Callable[[], float] | None = None,
-                 min_render_interval_s: float = 2.0,
+                 min_render_interval_s: float = 1.0,
                  stall_after_s: float = 20.0,
                  speed_window_s: float = 10.0) -> None:
         self.op_id = str(op_id)
