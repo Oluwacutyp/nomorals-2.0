@@ -1166,12 +1166,19 @@ class RuntimeGamesMixin:
                 return "learning failed — coins refunded."
             # the legacy recognizes its heir
             title_note = ""
+            title_id = ""
+            title_name = ""
             if defn.slug == "slaying_force":
                 try:
-                    from ...games.titles import TitleStore
+                    from ...games.titles import TITLE_CATALOG, TitleStore
                     if TitleStore(engine.db).unlock(player.key,
                                                     "cutyps_heir"):
-                        title_note = " 👑 title unlocked: Cutyp's Heir!"
+                        title_id = "cutyps_heir"
+                        title_name = next(
+                            (t.name for t in TITLE_CATALOG
+                             if t.id == title_id),
+                            "Cutyp's Heir")
+                        title_note = f" 👑 title unlocked: {title_name}!"
                 except Exception as e:
                     record_failure("runtime_games.RuntimeGamesMixin._control_skills", e)
             up = (" ⬆️ upgradeable — /skill upgrade later"
@@ -1179,8 +1186,42 @@ class RuntimeGamesMixin:
             use = ("cast it in the arena with "
                    f"skill {defn.slug}." if defn.kind == "active"
                    else "it's passive — always on in the arena.")
-            return (f"🥋 learned {defn.name}! ({defn.school} school){up} — "
+            text = (f"🥋 learned {defn.name}! ({defn.school} school){up} — "
                     f"{new_balance}c left. {use}{title_note}")
+            # The learned message carries its OWN next-actions — the
+            # buttons the message itself names — never the generic
+            # Rematch / Next / Leaderboard strip: a learn is not a
+            # fight, so "Rematch skill" means nothing here. Upgrade
+            # shows the next tier's cost on the button and fails
+            # honestly at the tap when the purse is short; Cast
+            # starts an arena fight with the skill ready to cast;
+            # the title button equips the title this learn just
+            # unlocked; My skills lists what the player knows.
+            # Buttons are (label, callback) pairs, every callback
+            # a real routable command — never a dead button.
+            rows: list[list[tuple[str, str]]] = []
+            first: list[tuple[str, str]] = []
+            if max_tier(defn) > 1:
+                nxt = defn.tiers[0]
+                first.append((f"⬆️ Upgrade {defn.name} ({nxt.cost}c)",
+                              f"skill upgrade {defn.slug}"))
+            if defn.kind == "active":
+                first.append(("⚔️ Cast in Arena", "game arena"))
+            if first:
+                rows.append(first)
+            second: list[tuple[str, str]] = []
+            if title_id:
+                second.append((f"👑 {title_name}",
+                               f"title set {title_id}"))
+            second.append(("🥋 My skills", "skill"))
+            rows.append(second)
+            try:
+                from ...social.chat.tgbot_buttons import actionable
+                return actionable(text, rows)
+            except ValueError:
+                # A callback over the budget must never eat the
+                # reply — the text lands, keyboardless.
+                return text
         # ── upgrade ──
         if defn.slug not in learned:
             return (f"you haven't learned {defn.name} yet — "

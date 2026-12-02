@@ -169,10 +169,36 @@ def _search_buttons(payload: dict[str, Any] | None) -> Keyboard | None:
 def _game_buttons(payload: dict[str, Any] | None) -> Keyboard | None:
     """Buttons for a game output: actions for THAT game.
 
-    The label names the game (``Rematch trivia``), so the keyboard
-    visibly adapts to the output — the same Rematch/Next/Leaderboard
-    shape, but for this game, not a generic set.
+    A payload that declares its own ``actions`` — a list of
+    (label, callback) pairs — renders those, two per row: the
+    message's action list drives the keyboard, so any game message
+    can carry its own actions (a skill-learned message its
+    Upgrade / Cast / Title / My-skills; a fight result its
+    rematch).  A declared action whose callback exceeds the
+    budget is dropped, never truncated; when actions were
+    declared but none survive, the reply ships NO buttons —
+    falling back to the rematch strip would paste the wrong
+    actions on a message that is not a fight.  A payload with
+    no actions keeps the Rematch / Next / Leaderboard shape,
+    the label naming the game (``Rematch trivia``), so the
+    keyboard visibly adapts to the output.
     """
+    if isinstance(payload, dict):
+        declared = payload.get("actions") or None
+        if declared:
+            pairs: list[tuple[str, str]] = []
+            for item in declared:
+                try:
+                    label, data = item
+                except (TypeError, ValueError):
+                    continue
+                pairs.append((str(label), str(data)))
+            rows = [_row(*pairs[i:i + 2])
+                    for i in range(0, len(pairs), 2)]
+            rows = [r for r in rows if r]
+            if rows:
+                return grid_layout(rows)
+            return None
     game = ""
     if isinstance(payload, dict):
         game = str(payload.get("game") or payload.get("name") or "").strip()
