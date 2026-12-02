@@ -18,9 +18,11 @@
 > ```
 
 Verified against the actual code on branch `main` (AST scan of all
-628 files under `nomorals/`, plus `pyproject.toml`, the `compat.py` feature
-table, and the `bridge/package.json`). Every pip package below is imported
-somewhere in `nomorals/` — nothing is listed on guesswork.
+5,280 Python files in the repo — 2,970 under `nomorals/` — plus
+`pyproject.toml`, the `compat.py` feature table, and the
+`bridge/package.json`). Every pip package below is imported somewhere in
+`nomorals/` — nothing is listed on guesswork. Re-verified 2026-12-02
+at main `5d719499`.
 
 ## Quick install
 
@@ -241,6 +243,7 @@ provide them.
 | `espeak-ng` / `pico2wave` | `nomorals/tools/audio.py` offline TTS fallback | `sudo apt install espeak-ng` / `libttspico-utils` | `say` is built in |
 | PortAudio (`libportaudio2`) | `sounddevice` mic I/O (`voice/session.py`) | `sudo apt install libportaudio2` (`portaudio19-dev` if building) | `brew install portaudio` |
 | `node` ≥ 18 + `npm` | `bridge/whatsapp-bridge.mjs` (WhatsApp Node rung; the default Go rung needs neither) | [nodejs.org](https://nodejs.org) or `sudo apt install nodejs npm` | `brew install node` |
+| `node` (no npm deps) | `nomorals/browser/takeover-node/server.js` — the browser-takeover frame server (stdlib only: `node:http` + the global WebSocket client); Node is the transport, grants stay in Python | `sudo apt install nodejs` | `brew install node` |
 | `whisper.cpp` binary (optional) | Local STT alternative; paths via `NM_WHISPER_CPP_BIN` / `NM_WHISPER_CPP_MODEL` | [whisper.cpp releases](https://github.com/ggerganov/whisper.cpp/releases) | same |
 
 ## API keys / env vars

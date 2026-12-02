@@ -4,12 +4,13 @@ A self-hosted, self-evolving personal AI substrate. Multi-agent orchestration,
 long-term memory, model training, and real tool access — running on your own
 hardware, with no vendor filter between you and your own models.
 
-**Zero mandatory dependencies.** Pure Python 3.11+ and the standard library.
-Everything else is optional and degrades to a working pure-Python fallback.
+**Zero mandatory dependencies.** Python 3.11+ at the core, stdlib-first —
+and other languages where they fit the component: Node for the
+browser-takeover frame server, Go for the WhatsApp bridge. No forced Python.
 
 ```
 python3 -m nomorals doctor     # what can this machine actually do?
-python3 -m nomorals tools      # 465 tools, each capability-gated (measured 2026-10-14; regenerate: scripts/count_claims.py)
+python3 -m nomorals tools      # 814 tools, each capability-gated (census 2026-11-29; regenerate: scripts/count_claims.py)
 python3 -m nomorals ask "hi"   # chat with the active model
 python3 -m nomorals run "research X and write a report"
 python3 -m nomorals missions --start "long goal" --budget-wall 3600
@@ -35,32 +36,89 @@ operations. See [`ARCHITECTURE.md` §10](ARCHITECTURE.md).
 | Layer | Contents | Status |
 |-------|----------|--------|
 | L1 Core | config, errors, retry, rate limits, policy, events, logging, HTTP | ✅ tested |
-| L2 Storage | SQLite, 167 tables (schema v86), migrations, FTS5, vectors, blobs, queue, backups | ✅ tested |
+| L2 Storage | SQLite, 125 tables (schema v90), 90 migrations, FTS5, vectors, blobs, queue, backups | ✅ tested |
 | L3 Cognition | memory, embeddings, LLM router, model registry, HF download, **training pipeline** | ✅ tested |
-| L4 Capability | filesystem, sandboxed shell, web, parsers, vision, media, **social** | ✅ tested |
-| L5 Agents | task DAG, thread/process/async runtime, budgets, supervisor, orchestrator | ✅ tested |
+| L4 Capability | filesystem, sandboxed shell, web, parsers, vision, media, **social/chat, games, music** | ✅ tested |
+| L5 Agents | task DAG, thread/process/async runtime, budgets, supervisor, orchestrator, **partner runtime (brain dispatch, DevonAgent)** | ✅ tested |
 | L6 Missions | crash-resumable long-running goals, checkpoints, reflection | ✅ tested |
 | L7 Surface | CLI · HTTP API · TUI | ✅ tested |
 
-**~35,200 tests across 1,727 test files.** `python3 -m unittest discover -s tests -t .` — the suite runs offline by default (network calls are mocked); see `tests/taxonomy.py` for the unit/integration/live tier map and the `NM_RUN_INTEGRATION=1` gate for live tests.
+**47,958 test functions across 2,287 test files.** `python3 -m pytest tests`
+— the suite runs offline by default (network calls are mocked); see `tests/taxonomy.py` for the unit/integration/live tier map and the `NM_RUN_INTEGRATION=1` gate for live tests. Suite shape is recorded in [`docs/SUITE_RUNTIME.md`](docs/SUITE_RUNTIME.md).
+
+## The chat surface (Devon)
+
+The part the owner actually talks to. It lives in `nomorals/social/chat/` and
+`nomorals/agents/partner/`:
+
+- **Design system** (`social/chat/design.py`): one visual language for every
+  system text — headers double-struck, section headers monospace, names
+  script, key numbers double-struck digits, story italic serif, labels
+  plain. Text art in the message, never an image. The footer
+  (`Powered by peacethefirst`) is stamped exactly as-is and never styled.
+  Scope: ALL system texts; never normal free-conversation chats, never the
+  as-him voice.
+- **Tagging** (`social/chat/mentions.py`): one shared mention renderer. A tag
+  is a REAL platform mention — Telegram `@username` else a `tg://user?id=`
+  link, WhatsApp `@<local>` plus the `[jid]` ping list, Discord `<@id>`.
+  No id and no username means a plain name, honestly flagged, never a fake tag.
+- **Live edits** (`social/chat/live_edit.py`): `LiveEditQueue` — the ticker
+  never waits on the network. Submits record the latest text per message and
+  return at once; one sender thread drains at most one edit per second per
+  message. Short Bot API posts ride one persistent keep-alive connection
+  (`social/chat/telegram.py`, `_api`).
+- **Music** (`media/lyrics.py`, `music_sources/registry.py`, `tools/music.py`):
+  lyrics from six real sources, first hit wins — lrclib → lyrics.ovh →
+  Genius → Musixmatch → Vagalume → notjustok (keyed rungs read
+  `NM_<SERVICE>_API_KEY`, missing key skips honestly). The sources registry
+  validates every row at import; volatility is
+  institutional / commercial / indie / platform_api / platform_scrape, with
+  health-check hours 720 / 168 / 24 / 6 / 6. The record label
+  (`/music label <topic> [style]`) runs draft → beat → tone → vocal →
+  listen-back → master, with a real beat producer (`media/beat_producer.py`:
+  per-genre pattern libraries, chord-following bass, arrangement, mix).
+- **Browser takeover** (`browser/takeover-node/server.js`): a Node frame
+  server (stdlib only, no npm deps). Frames come from CDP screencast — a
+  real video stream, no polling, no per-second screenshots. Node is the
+  transport only: grants live in Python and every request is validated
+  fresh against Python's loopback control endpoint.
 
 ## Architecture
 
 Seven layers with a hard rule: **a module may import only from strictly lower
 layers.** Enforced by [`tests/test_layering.py`](tests/test_layering.py), not by
-convention.
+convention. The layers are language-agnostic in practice: Python owns the
+core, Node owns the takeover stream, Go owns the WhatsApp bridge. The
+layering test enforces the import direction for Python; the Node and Go
+pieces are transports that validate every request against Python.
 
 ```
 L7 SURFACE     cli.py · api/server.py
 L6 MISSIONS    long-running autonomous goals
-L5 AGENTS      tasks.py · runtime.py · supervisor.py · orchestrator.py · roles/
-L4 CAPABILITY  tools/ (filesystem, shell, web, parsers, vision, media)
+L5 AGENTS      tasks.py · runtime.py · supervisor.py · orchestrator.py · roles/ · agents/partner/ (brain dispatch, DevonAgent)
+L4 CAPABILITY  tools/ (filesystem, shell, web, parsers, vision, media) · social/chat/ · games/ · media/ · music_sources/
 L3 COGNITION   memory/ · llm/ · training/
 L2 STORAGE     storage/ (db, migrations, fts, vectors, blob, queue, backup)
 L1 CORE        core/ (config, errors, policy, retry, events, http, …)
 ```
 
 Full design: [`ARCHITECTURE.md`](ARCHITECTURE.md).
+
+## Brain directs, agents do
+
+The brain is the directing layer, never an agent. Every slash command passes
+through one gate (`agents/partner/brain_dispatch.py`, in front of the
+446-branch dispatch chain in `agents/partner/runtime.py`) that classifies the
+command from the live code — a handler needs the brain when it makes a direct
+model call, uses a model-backed organ, or invokes a needs-brain tool (72 of
+the 814 tools). The gate never consults a pasted table; the classification
+is derived from the dispatch chain's own source and the live implementation.
+
+Agents are the `Agent` shape (`agents/base.py`): plan → run tools → persist
+each step → digest → reply. `DevonAgent` (`agents/devon.py`) is the fixed
+specialist that works a goal; the brain directs, the agents do the work.
+With no model up, a solicited needs-brain command answers with the
+deterministic part plus an honest note — never silence, never a faked answer.
 
 ## Parallelism
 
@@ -150,6 +208,12 @@ Everything has a fallback. `python3 -m nomorals doctor` prints what is present:
 | `huggingface-hub` | cached resumable downloads | raw HTTP range requests |
 | `pillow` | rich image decoding | built-in PNG/JPEG/GIF/BMP header parser |
 
+Non-Python runtimes are the same shape — install the runtime for what you
+use, nothing else: Node for the takeover frame server
+(`browser/takeover-node/server.js`, stdlib only, no npm deps) and the
+WhatsApp Node rung; Go for the WhatsApp bridge (default rung). See
+[`docs/DEPENDENCIES.md`](docs/DEPENDENCIES.md).
+
 ## Portability
 
 `ARCHITECTURE.md` §11 defines three profiles. `termux` forces process pools off
@@ -159,14 +223,17 @@ backups.
 ## Honest status
 
 This is a working, tested system — past the 100,000-line target it was designed
-around. Roughly 1,043,900 lines of Python across 2000+ modules, with ~35,200 tests
-in 1,727 test files.
+around. 2,381,223 lines of Python across 5,280 files (1,509,453 lines in
+`nomorals/` across 2,970 files), with 47,958 test functions in 2,287 test
+files. Measured 2026-12-02 at main `5d719499`.
 The count is reported as measured (blank lines and comments included); no filler
 was ever added to hit a number — the tree grew because the feature list did:
 agent swarm, self-improvement engine, watchers, project rooms, morning briefing,
 universal media editing, voice loop with an expressive clone engine, vision,
 cross-platform chat (Telegram bot + userbot, WhatsApp bridge), finance brain
-with free market-data endpoints, and a full coding-agent toolchain.
+with free market-data endpoints, a full coding-agent toolchain, the chat
+design system, live-edited displays, the music label with a real beat
+producer, six-source lyrics, and browser takeover over a live Node stream.
 
 Everything in ARCHITECTURE.md is implemented. Live integrations (Hugging Face
 model fetches, market-data endpoints, news/proxy/weather feeds) are verified
@@ -178,7 +245,7 @@ See [`ROADMAP.md`](ROADMAP.md).
 ## Development
 
 ```bash
-python3 -m pytest tests            # ~35,200 tests
+python3 -m pytest tests            # 47,958 test functions (measured 2026-12-02)
 python3 -m nomorals doctor                   # environment report
 ```
 

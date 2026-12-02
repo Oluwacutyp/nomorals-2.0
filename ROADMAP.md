@@ -3,20 +3,20 @@
 Status as of the current commit. Verified means covered by a test that runs
 offline in CI, or executed by hand with the result recorded here.
 
-## Verified live counts (2026-11-10, HEAD 4b44e54)
+## Verified live counts (2026-12-02, HEAD 5d719499)
 
 Correction: stale v7/52 claim corrected — the L2 section below previously
 said "7 migrations to 52 tables"; the live numbers are:
 
-packages: 94
-schema version: 88
+packages: 105
+schema version: 90
 tables: 125 real (152 incl. FTS shadow tables)
 
 How counted: `packages` = sub-directories of `nomorals/` excluding
-`__pycache__` (94) plus 16 top-level `.py` modules = 110 entries total;
+`__pycache__` (105) plus 16 top-level `.py` modules = 121 entries total;
 `schema version` = `max(version)` in `nomorals/storage/migrations.py`
-(`MIGRATIONS`, 88 entries) and a freshly migrated database's
-`schema_migrations` table (88 rows, `integrity_check()` = ok);
+(`MIGRATIONS`, 90 entries) and a freshly migrated database's
+`schema_migrations` table (90 rows, `integrity_check()` = ok);
 `tables` = tables of a database migrated from empty through the
 production migration path, excluding FTS5 shadow tables
 (`*_fts`, `*_fts_config`, `*_fts_content`, `*_fts_data`, `*_fts_docsize`,

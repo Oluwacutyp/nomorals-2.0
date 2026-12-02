@@ -1,7 +1,9 @@
 # NoMorals Core — Architecture
 
 **Codename:** NMC (NoMorals Core)
-**Primary language:** Python 3.11+ (stdlib-first, optional accelerators)
+**Primary language:** Python 3.11+ at the core (stdlib-first, optional accelerators) —
+and other languages where they fit the component: Node for the browser-takeover
+frame server, Go for the WhatsApp bridge. No forced Python.
 **Design target:** a self-hosted, self-improving, multi-agent personal AI substrate that runs
 anywhere from a phone (Termux) to a multi-GPU workstation, with no hard dependency on any
 single model vendor.
@@ -19,6 +21,8 @@ single model vendor.
 | Understand the model pipeline      | §7, §8                     |
 | Understand capability governance   | §10                        |
 | See what exists today vs. planned  | §12 (Build status)         |
+| See the chat surface systems       | §2 (social/chat, partner) + §12 |
+| See the brain / agent split        | §1, §5 (Agents) in README  |
 
 ---
 
@@ -36,8 +40,13 @@ Strictly layered. Lower layers never import higher layers. Dependencies point do
 ├───────────────────────────────────────────────────────────────────────────┤
 │ L5  AGENTS         orchestrator · supervisor · runtime · roles · spawn    │
 │                    blackboard · tasks (DAG) · budgets · comms             │
+│                    partner/ (brain dispatch, DevonAgent — brain directs, │
+│                    agents do; see README "Brain directs, agents do")     │
 ├───────────────────────────────────────────────────────────────────────────┤
 │ L4  CAPABILITIES   tools/* (vision, media, web, fs, shell, parsers, social)│
+│                    social/chat/* (design, mentions, live_edit, telegram, │
+│                    whatsapp) · games/* (engine, economy) · media/*       │
+│                    (lyrics, beat producer, label) · music_sources/*      │
 ├───────────────────────────────────────────────────────────────────────────┤
 │ L3  COGNITION      memory/manager.py (episodic, semantic, working, consol.)│
 │                    llm/* (providers, router, registry, sampling)          │
@@ -151,14 +160,67 @@ No-morals-ai/
 │   │   └── index.py           inverted-index search over parsed documents
 │   │
 │   ├── browser/               L4 — browser service (Wave K)
-│   │   └── service.py         sessions + tabs over tools/browser, downloads and
-│   │                          screenshots as first-class artifacts, persistence
+│   │   ├── service.py         sessions + tabs over tools/browser, downloads and
+│   │   │                      screenshots as first-class artifacts, persistence
+│   │   ├── agent.py           observe→decide→act→verify loop + snapshot receipts
+│   │   └── takeover-node/
+│   │       └── server.js      Node frame server (stdlib only): CDP screencast
+│   │                          stream, no polling; grants stay in Python, every
+│   │                          request validated fresh against the loopback
+│   │                          control endpoint
 │   │
 │   ├── social/                L4
 │   │   ├── base.py            SocialPlatform protocol, post shape, audit log
 │   │   ├── queue.py           content queue, scheduling, retry, per-platform budget
 │   │   ├── platforms/         mastodon · bluesky · telegram · discord · x · reddit
-│   │   └── analytics.py       engagement metrics → feedback into memory
+│   │   ├── analytics.py       engagement metrics → feedback into memory
+│   │   └── chat/              the chat surface (Devon) — Telegram / WhatsApp /
+│   │                          Discord adapters + the shared systems:
+│   │       ├── design.py      one visual language for every system text
+│   │       │                  (settled font map; footer never styled)
+│   │       ├── mentions.py    one shared mention renderer — real platform
+│   │       │                  mentions, never a fake tag
+│   │       ├── live_edit.py   LiveEditQueue: the ticker never waits on the
+│   │       │                  network; one edit/sec per message
+│   │       ├── telegram.py    Bot API adapter (keep-alive posts in _api)
+│   │       ├── whatsapp.py    Baileys-bridge adapter
+│   │       ├── adaptive_buttons.py  per-moment action buttons (declared
+│   │       │                  actions win over the generic game strip)
+│   │       └── tgbot_buttons.py     text-pattern button fallbacks
+│   │
+│   ├── games/                 L4 — arena, economy, moderation in chat
+│   │   ├── engine.py          game engine: turns, stalls, forfeit, settle
+│   │   ├── economy.py         coins, points, wallet, bank, shop
+│   │   └── combat.py          arena combat, skills, damage
+│   │
+│   ├── media/                 L4 — song, video, image pipelines
+│   │   ├── lyrics.py          six real lyric sources, first hit wins
+│   │   │                      (lrclib → lyrics.ovh → Genius → Musixmatch →
+│   │   │                      Vagalume → notjustok; never generated)
+│   │   ├── beat_producer.py   real beat producer: genre patterns, chord-
+│   │   │                      following bass, arrangement, mix, stems
+│   │   ├── tone.py            the tone department (soft/raw/powerful/smooth)
+│   │   ├── listen_back.py     ears on the finished audio: presence, grid,
+│   │   │                      clipping, balance, beat lift + groove
+│   │   ├── resolver.py        music search sweep + pick fall-through
+│   │   ├── sources.py         Audiomack, LoadedHitz and the other search
+│   │   │                      sources (per-source cap keeps the list diverse)
+│   │   └── videogen/
+│   │       └── registry.py    video backends: ltx · wan · code ·
+│   │                          stableanimator (+ Kaggle off-box render)
+│   │
+│   ├── music_sources/         L4 — the music-source registry
+│   │   └── registry.py        MusicSource rows validated at import;
+│   │                          volatility institutional / commercial / indie /
+│   │                          platform_api / platform_scrape (health hours
+│   │                          720 / 168 / 24 / 6 / 6)
+│   │
+│   ├── voice/                 L4 — voice + singing
+│   │   └── singing.py         DiffSingerBackend (score-driven singing)
+│   │
+│   ├── characters/            L4 — character store (voice, RVC, persona)
+│   ├── travel/                L4 — trips, airports, refresh (data home)
+│   ├── finance/               L4 — market data, Sentinel finance brain
 │   │
 │   ├── agents/                L5
 │   │   ├── base.py            Agent ABC, lifecycle, capability declaration
@@ -170,10 +232,25 @@ No-morals-ai/
 │   │   ├── spawn.py           dynamic sub-agent spawning + lineage tree
 │   │   ├── comms.py           agent↔agent mailbox, broadcast, request/reply
 │   │   ├── orchestrator.py    Master Orchestrator: plan→decompose→run→aggregate
-│   │   └── roles/             planner · critic · research · coding · vision
-│   │                          data_collection · training · memory · execution
-│   │                          social · reflection
-│   │
+│   ├── devon.py           DevonAgent: plan → run tools → persist each step →
+│   │                      digest → reply (brain optional; gateway optional)
+│   ├── partner/           the partner runtime — the chat brain's home:
+│   │   ├── runtime.py     the 446-branch slash-command dispatch chain
+│   │   ├── brain.py       PartnerBrain (generate_with_tools — the tool loop)
+│   │   ├── brain_dispatch.py  brain-in-front-of-dispatch: classifies every
+│   │   │                  command from the live code; 72 of 814 tools need
+│   │   │                  the brain; no pasted table, derivation only
+│   │   ├── tool_loop.py   the tool loop (bounded listing; media turns carry
+│   │   │                  media_notes as the goal when there is no text)
+│   │   ├── runtime_group.py   group surface: 120 _control_* handlers
+│   │   │                  (economy, quests, shop, property, moderation)
+│   │   ├── runtime_games.py   /game verbs (arena, profile, shop, board)
+│   │   ├── runtime_media.py   /play, /music label, downloads, stages
+│   │   └── runtime_wisdom.py  /wisdom (guided breathing, journaling)
+│   └── roles/             planner · critic · research · coding · vision
+│                          data_collection · training · memory · execution
+│                          social · reflection
+│
 │   ├── missions/              L6
 │   │   ├── mission.py         Mission spec, state machine, checkpoints
 │   │   ├── planner.py         goal decomposition, dependency discovery
@@ -190,7 +267,9 @@ No-morals-ai/
 │       ├── server.py          ThreadingHTTPServer + routing + auth + SSE
 │       └── routes.py          REST surface over the whole system
 │
-├── tests/                     ← stdlib unittest, runs with zero installs
+├── tests/                     ← pytest is the canonical runner (see
+│   │                          docs/SUITE_RUNTIME.md); stdlib unittest
+│   │                          classes run under pytest too
 │   ├── test_layering.py       architecture enforcement
 │   ├── test_core_*.py
 │   ├── test_storage_*.py
@@ -201,6 +280,23 @@ No-morals-ai/
 ├── scripts/                   bootstrap.sh · termux_setup.sh · backup_now.py
 └── docs/                      deployment, termux, models, security
 ```
+
+`nomorals/` holds 105 packages (measured 2026-12-02; `tests/test_ten_packages_expose.py`
+re-asserts the count against `ROADMAP.md` on every run). The tree above shows the
+load-bearing ones; the rest — `accounts/`, `agency/`, `anime/`, `audio/`,
+`autonomy/`, `books/`, `builders/`, `characters/`, `commerce/`, `community/`,
+`craft/`, `datasci/`, `documents/`, `family/`, `finance/`, `focus/`, `goals/`,
+`health/`, `household/`, `hub/`, `i18n/`, `identity/`, `integrations/`, `learn/`,
+`legal/`, `life/`, `location/`, `maps/`, `marketing/`, `matching/`,
+`missions/`, `native/`, `offline/`, `os/`, `people/`, `planning/`,
+`plugins/`, `property/`, `pulses/`, `recruitment/`, `research/`, `reviews/`,
+`scam/`, `scheduler/`, `search/`, `security/`, `shows/`, `skills/`, `sources/`,
+`stream/`, `studio/`, `sync/`, `ta/`, `travel/`, `triage/`, `triggers/`,
+`tui/`, `vision/`, `visuals/`, `web/`, `webgames/`, `wiki/`, `wisdom/`,
+`workspace/` and more — are single-purpose organs under the same layering
+rule. Unmapped top-level packages fall to `SHARED_LAYER` (0) in
+`tests/test_layering.py`, which exempts them from the import-direction check;
+a new organ earns a layer entry when it grows imports worth enforcing.
 
 ---
 
@@ -450,12 +546,17 @@ verified · ⬜ designed, not yet written.
 | L3    | training/*          | 🟡 native loop ✅, GPU backends generate-and-handoff |
 | L4    | tools/*             | ✅ (media needs yt-dlp at runtime) |
 | L4    | documents/*         | ✅     |
-| L4    | browser/*           | ✅ (screenshots need playwright at runtime) |
-| L4    | social/*            | 🟡 adapter code written; needs live platform credentials |
+| L4    | browser/*           | ✅ (takeover over a live Node stream; screenshots still via playwright) |
+| L4    | social/*            | ✅ live on Telegram + WhatsApp (bot + userbot, bridge) |
+| L4    | social/chat/*       | ✅ design system, tagging, live edits, buttons (shipped 2026-12-02) |
+| L4    | games/* + economy   | ✅ arena, economy, quests, shop, property (group surface) |
+| L4    | media/* + music     | ✅ six-source lyrics, sources registry, label + BeatProducer |
+| L4    | voice/*             | ✅ DiffSinger singing (bank provisioned per machine) |
 | L5    | agents/*            | ✅     |
+| L5    | agents/partner/*    | ✅ brain dispatch, DevonAgent, 446-branch chain, 72 needs-brain |
 | L5    | codews/*            | ✅     |
 | L6    | missions/*          | 🟡     |
-| L7    | cli, api            | ✅     |
+| L7    | cli, api            | ✅ (`POST /chat`, `POST /tools/call`, `POST /agents/run`, `GET /stream` SSE) |
 
 ---
 

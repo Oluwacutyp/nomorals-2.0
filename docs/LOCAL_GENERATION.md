@@ -10,6 +10,13 @@
 > runs locally with no key, and the default stack deliberately avoids
 > anything that needs ≥16 GB VRAM.
 
+> **Status note (2026-12-02, main `5d719499`): the video path has moved
+> since this research.** Video generation now runs through
+> `nomorals/media/videogen/registry.py` — `BACKENDS = ("ltx", "wan",
+> "code", "stableanimator")` — with off-box render via Kaggle when the
+> box has no GPU. The research below is historical: it is kept for its
+> model comparisons, not as the current wiring.
+
 ---
 
 ## 1. Current state (gap analysis)

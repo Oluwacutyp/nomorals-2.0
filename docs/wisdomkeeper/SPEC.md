@@ -1,6 +1,8 @@
 # WisdomKeeper — Design Spec
 
-**Status:** design (not yet built)
+**Status:** built (2026-10-03) — `/wisdom` is live (guided breathing,
+journaling) in `nomorals/wisdom/` + `nomorals/agents/partner/runtime_wisdom.py`;
+this spec is the design record, not a build plan.
 **Author:** Muse (subagent design pass), 2026-10-02
 **For:** Devon / nomorals-2.0, at the owner's request
 
