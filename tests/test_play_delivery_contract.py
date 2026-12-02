@@ -32,11 +32,23 @@ from nomorals.media.picklist import (
     PickCache, is_confident_match, match_confidence)
 from nomorals.media.resolver import ResolvedAudio
 
-# The delivered line since the version-buttons pass: the song line plus
-# the typed-fallback hint (tap below, or type).
-_LIFESTYLE_LINE = ("🎵 Lifestyle (YA MAN) — Ayo Maff\n🎛 Versions: Reverb "
-                   "· Nightcore · Slowed · Sped up — tap below, or type "
-                   "/play Lifestyle (YA MAN) reverb")
+# The delivered caption since the one-card fix (2026-12-01): the
+# designed card + the typed-fallback hint + the lyrics hint + the
+# house footer. Pinned literally — this is what the owner sees on
+# the file message.
+_LIFESTYLE_LINE = (
+    "✦•┈๑⋅⋯ ⋯⋅๑┈•✦\n"
+    "💥 Devon music engine 💥\n"
+    "✦•┈๑⋅⋯ ⋯⋅๑┈•✦\n"
+    "♪ Ｌｉｆｅｓｔｙｌｅ （ＹＡ ＭＡＮ） ♫\n"
+    "🎤 Ayo Maff\n"
+    "(^～^;ゞ ♪\n"
+    "✦•┈๑⋅⋯ ⋯⋅๑┈•✦\n"
+    "\n"
+    "🎛 Versions: Reverb · Nightcore · Slowed · Sped up — tap below, "
+    "or type /play Lifestyle (YA MAN) reverb\n"
+    "📜 Lyrics: tap below, or type /play lyrics Lifestyle (YA MAN)\n"
+    "Powered by peacethefirst")
 
 
 # ── fixtures / helpers ────────────────────────────────────────────────

@@ -896,11 +896,18 @@ class RuntimeMediaMixin:
                             exc, chat)
                     if chat is not None and added:
                         yt_title = str(added[0].get("title") or "audio")
+                        yt_artist = str(
+                            added[0].get("artist") or "")
+                        from ...media.music_card import render_music_stage
+
                         return self._play_download_bg(
-                            chat, chat_key, f"⏳ {yt_title}",
+                            chat, chat_key, render_music_stage(
+                                yt_title, yt_artist,
+                                "⏳ downloading from YouTube…"),
                             lambda: self._play_send_in_chat_result(
                                 engine, added[0], chat),
-                            title=yt_title, claim_key=claim_key)
+                            title=yt_title, artist=yt_artist,
+                            claim_key=claim_key)
                     # CLI: play the item _add_youtube just enqueued.
                     # Do NOT call engine.play_youtube(rest) — it
                     # re-adds the same video, double-enqueuing it.
@@ -999,15 +1006,20 @@ class RuntimeMediaMixin:
                     # action and the CLI path keep the synchronous
                     # flow below — they need the queue receipt, not a
                     # download.
+                    from ...media.music_card import render_music_stage
+
                     return self._play_download_bg(
-                        chat, chat_key, f"⏳ {rest}",
+                        chat, chat_key, render_music_stage(
+                            title_q or rest, artist_q,
+                            "⏳ looking for the track…"),
                         lambda: self._play_resolve_and_send(
                             engine, search_q, rest, title_q, artist_q,
                             chat,
                             sweep=(not _is_urlish and not _is_pathish),
                             version=version,
                             versions_after=versions_after),
-                        title=rest, tracker=_play_tracker,
+                        title=rest, artist=artist_q,
+                        tracker=_play_tracker,
                         claim_key=claim_key)
                 resolution = SourceResolver(self.context).resolve(search_q)
                 if not resolution.ok:
@@ -1199,10 +1211,13 @@ class RuntimeMediaMixin:
             return summary
         tracker = ProgressTracker(op_id=new_short_id("dl"), title=artist)
         tracker.set_stage(SEARCHING, note="finding a random album")
+        from ...media.music_card import render_music_stage
+
         return self._play_download_bg(
-            chat, chat_key, f"⏳ {artist} — finding a random album…",
+            chat, chat_key, render_music_stage(
+                artist, "", "⏳ finding a random album…"),
             lambda: self._play_album_send(engine, artist, chat),
-            title=f"album: {artist}", tracker=tracker,
+            title=f"album: {artist}", artist=artist, tracker=tracker,
             claim_key=claim_key)
 
     def _play_album_send(self, engine: Any, artist: str,
@@ -1421,12 +1436,17 @@ class RuntimeMediaMixin:
             # when the file actually went out (on_sent) — a failed
             # download leaves the list alive for another try, exactly
             # like the old synchronous peek-don't-consume rule.
+            from ...media.music_card import render_music_stage
+
             return self._play_download_bg(
-                chat, chat_key, f"⏳ {cand.title}",
+                chat, chat_key, render_music_stage(
+                    str(cand.title or ""), str(cand.artist or ""),
+                    "⏳ downloading…"),
                 lambda: self._play_send_in_chat_result(
                     engine, item, chat),
                 on_sent=lambda: PickCache.consume(token),
-                title=str(cand.title or ""))
+                title=str(cand.title or ""),
+                artist=str(cand.artist or ""))
         try:
             st = engine.play()
             if st.get("status") == "playing":
@@ -1572,10 +1592,13 @@ class RuntimeMediaMixin:
                 emit_stage(UPLOADING, note="sending the file")
                 # A delivered SONG carries the version buttons, like a
                 # /play delivery — same record, same keyboard, same
-                # typed fallback. Video/image/gif carry none.
+                # typed fallback — and the same designed caption.
+                # Video/image/gif carry none of that.
                 send_kw: dict[str, Any] = {}
                 line = f"{emoji} {title}"
                 if kind == "audio":
+                    from ...media.music_card import render_music_caption
+
                     # The query is the TITLE, not the pasted URL — a
                     # URL as a search query finds no version upload,
                     # and the render fallback needs the title too.
@@ -1585,7 +1608,9 @@ class RuntimeMediaMixin:
                     if token:
                         send_kw["buttons"] = (
                             self._play_version_keyboard(token))
-                    line += self._play_version_hint(title)
+                    line = render_music_caption(
+                        title, "",
+                        extra=self._play_version_hint(title).strip("\n"))
                 self.gateway.send_file(
                     chat.platform, f"{chat.platform}:{chat.chat_id}",
                     path, caption=line[:1024],
@@ -1714,19 +1739,27 @@ class RuntimeMediaMixin:
                          and quality == "best")
         chat = self._ref_from_key(chat_key) if chat_key else None
         if chat is not None:
+            # Every download ack carries the designed card, like
+            # every other stage message — never plain text.
+            from ...media.music_card import render_music_stage
+
             if _platform == "tiktok" and plain_request:
                 return self._play_download_bg(
-                    chat, chat_key, "⏳ fetching that TikTok…",
+                    chat, chat_key, render_music_stage(
+                        "TikTok", "", "⏳ fetching that TikTok…"),
                     lambda: self._tiktok_produce(url, audio_only, chat),
                     title=url[:80])
             if _platform == "instagram" and want == "video" \
                     and quality == "best":
                 return self._play_download_bg(
-                    chat, chat_key, "⏳ fetching that Instagram post…",
+                    chat, chat_key, render_music_stage(
+                        "Instagram", "",
+                        "⏳ fetching that Instagram post…"),
                     lambda: self._instagram_produce(url, chat),
                     title=url[:80])
             return self._play_download_bg(
-                chat, chat_key, f"⏳ {url[:60]}",
+                chat, chat_key, render_music_stage(
+                    url[:60], "", "⏳ downloading…"),
                 lambda: self._download_produce(url, audio_only, chat,
                                                swarm=swarm, want=want,
                                                quality=quality),
@@ -2104,8 +2137,11 @@ class RuntimeMediaMixin:
                     "/download takes any link; /tiktok is TikTok-only.")
         chat = self._ref_from_key(chat_key) if chat_key else None
         if chat is not None:
+            from ...media.music_card import render_music_stage
+
             return self._play_download_bg(
-                chat, chat_key, "⏳ fetching that TikTok…",
+                chat, chat_key, render_music_stage(
+                    "TikTok", "", "⏳ fetching that TikTok…"),
                 lambda: self._tiktok_produce(url, audio_only, chat),
                 title=url[:80])
         text, _sent = self._tiktok_produce(url, audio_only, None)
@@ -2152,8 +2188,11 @@ class RuntimeMediaMixin:
                     "Instagram-only.")
         chat = self._ref_from_key(chat_key) if chat_key else None
         if chat is not None:
+            from ...media.music_card import render_music_stage
+
             return self._play_download_bg(
-                chat, chat_key, "⏳ fetching that Instagram post…",
+                chat, chat_key, render_music_stage(
+                    "Instagram", "", "⏳ fetching that Instagram post…"),
                 lambda: self._instagram_produce(url, chat),
                 title=url[:80])
         text, _sent = self._instagram_produce(url, None)
@@ -2228,13 +2267,17 @@ class RuntimeMediaMixin:
             item["path"], item["kind"], item["title"],
             artist=item["artist"], duration=item["duration"])
         if chat is not None:
+            from ...media.music_card import render_music_stage
+
             return self._play_download_bg(
-                chat, chat_key, f"⏳ {name}",
+                chat, chat_key, render_music_stage(
+                    name, artist, "⏳ downloading…"),
                 lambda: self._play_send_in_chat_result(
                     engine, added, chat,
                     note=(f"matched via {label} — Spotify itself "
                           "serves only previews")),
-                title=str(added.get("title") or "audio"))
+                title=str(added.get("title") or "audio"),
+                artist=artist)
         out = (f"{head}\nSpotify itself serves only previews — the "
                f"full track was matched via {label}.")
         st = engine.play()
@@ -2308,9 +2351,12 @@ class RuntimeMediaMixin:
         if chat is not None:
             if not added_items:
                 return summary
+            from ...media.music_card import render_music_stage
+
             return self._play_download_bg(
-                chat, chat_key,
-                f"⏳ {meta.name or 'Spotify collection'}",
+                chat, chat_key, render_music_stage(
+                    meta.name or "Spotify collection", "",
+                    "⏳ downloading…"),
                 lambda: self._spotify_send_many(
                     engine, added_items, summary, chat),
                 title=meta.name or "spotify collection")
@@ -2529,6 +2575,42 @@ class RuntimeMediaMixin:
                 return True
         return False
 
+    def _delete_chat_message(self, chat: Any, message_id: str) -> bool:
+        """Delete one of Devon's own messages in *chat*, in place.
+
+        Verb ladder: ``delete_message`` (Bot API deleteMessage /
+        the MTProto adapter's revoke) → ``revoke_message`` (the
+        MTProto spelling, for adapters that only carry that name).
+        The play card's ack goes away once the file lands, so the
+        chat holds ONE card instead of the ack edited into a copy
+        of the caption. Surfaces without a delete verb return
+        False — the caller falls back to the ack edit, never to a
+        crash. Never raises.
+        """
+        if not message_id:
+            return False
+        adapter = self._chat_adapter(chat.platform)
+        if adapter is None:
+            return False
+        for name in ("delete_message", "revoke_message"):
+            verb = getattr(adapter, name, None)
+            if not callable(verb):
+                continue
+            try:
+                out = verb(chat, str(message_id))
+            except Exception as e:  # noqa: BLE001 - best-effort delete
+                record_failure(
+                    "runtime_media.RuntimeMediaMixin._delete_chat_message",
+                    e)
+                continue
+            if isinstance(out, dict):
+                if out.get("ok") is False:
+                    continue  # a named refusal — try the next verb
+                return True
+            if out is not None:
+                return True
+        return False
+
     def _job_ack_progress(self, text: str) -> None:
         """Mid-job milestone edit of the running job's ack message.
 
@@ -2553,6 +2635,7 @@ class RuntimeMediaMixin:
     def _play_download_bg(self, chat: Any, chat_key: str,
                           ack: str, produce: Any, *,
                           on_sent: Any = None, title: str = "",
+                          artist: str = "",
                           tracker: Any = None,
                           claim_key: str = "") -> str:
         """Start a chat download+send as a background job behind ONE
@@ -2563,17 +2646,19 @@ class RuntimeMediaMixin:
         the job's worker thread — sends the FILE itself and returns
         ``(text, sent)``: the outcome line (final state, no ack
         prefix) plus whether the item went out.  When the body
-        finishes, the ack is EDITED to that outcome — the delivered
-        item's line on success, the honest failure/offer on failure —
-        and a successful delivery fires the expression organ's
-        celebration moment.  Only when the edit is impossible (no
-        edit verb on the surface, edit refused) does a failure post
-        as one fallback message; a success never posts a receipt.
-        ``on_sent`` runs on the worker thread only when the file
-        actually went out (e.g. consuming a pick-list).  The result
-        dict records ``delivered`` + ``ack_id`` so
-        :meth:`_harvest_play_downloads` never double-reports an
-        outcome and can still edit the ack after a restart.
+        finishes, a SUCCESS removes the ack (the file message IS
+        the card now — one card, not the ack edited into a copy of
+        the caption); a failure edits the ack to the honest
+        failure/offer — and a successful delivery fires the
+        expression organ's celebration moment.  Only when the edit
+        is impossible (no edit verb on the surface, edit refused)
+        does a failure post as one fallback message; a success
+        never posts a receipt.  ``on_sent`` runs on the worker
+        thread only when the file actually went out (e.g. consuming
+        a pick-list).  The result dict records ``delivered`` +
+        ``ack_id`` so :meth:`_harvest_play_downloads` never
+        double-reports an outcome and can still edit the ack after
+        a restart.
 
         If the registry itself refuses the job, fall back to running
         the body synchronously rather than dropping the download.
@@ -2581,6 +2666,28 @@ class RuntimeMediaMixin:
         MEDIA_DELIVERED).  Never raises.
         """
         from ...core.jobs import current_job, report_progress, shared_registry
+
+        def _display_title_artist() -> tuple[str, str]:
+            """The track as the card names it right now.
+
+            Before the worker resolves, the caller's title/artist
+            (the ack-first query as typed).  After the resolve the
+            worker relabels the running job with the resolved title
+            + artist (:meth:`_play_dl_relabel_current_job`), and the
+            renders read the labels — so a stage that fires mid-
+            download names the resolved track WITH its artist, never
+            the raw query without one.  Best-effort, never raises.
+            """
+            try:
+                job_now = current_job()
+                if job_now is not None:
+                    labels = job_now.labels or {}
+                    shown_title = str(labels.get("title") or "") or title
+                    shown_artist = str(labels.get("artist") or "") or artist
+                    return shown_title, shown_artist
+            except Exception:
+                pass
+            return title, artist
 
         # Measured progress (Play & Downloads P1): ONE tracker per
         # download operation.  Its renders ride the EXISTING ack
@@ -2635,7 +2742,30 @@ class RuntimeMediaMixin:
                 snap = _tracker.snapshot()
                 if snap["stage"] or snap["bytes_received"] \
                         or snap["source_index"] > 1:
-                    self._job_ack_progress(text)
+                    # The stage rides the designed card, never plain
+                    # text: the tracker's head line ("⏳ Downloading
+                    # — <title>") loses its title suffix — the card
+                    # already names the track, with the artist — and
+                    # the measurement lines stay as the stage body.
+                    from ...media.music_card import render_music_stage
+
+                    _lines = (text or "").splitlines()
+                    _head = _lines[0] if _lines else ""
+                    # The head line embeds the TRACKER's title (fixed
+                    # at construction — the raw query for the ack-first
+                    # path), so the suffix strip uses the closure
+                    # title, not the display title.  The card itself
+                    # names the resolved track + artist when known.
+                    _suffix = f" — {title}" if title else ""
+                    if _suffix and _head.endswith(_suffix):
+                        _head = _head[: -len(_suffix)]
+                    _stage = _head + (
+                        "\n" + "\n".join(_lines[1:])
+                        if len(_lines) > 1 else "")
+                    _shown_title, _shown_artist = _display_title_artist()
+                    self._job_ack_progress(
+                        render_music_stage(_shown_title, _shown_artist,
+                                           _stage))
             try:
                 report_progress(text)
             except Exception as e:  # noqa: BLE001 - a mirror, not a gate
@@ -2646,10 +2776,11 @@ class RuntimeMediaMixin:
         tracker.on_event = _render_progress
 
         # Duplicate guard: the same chat asking for the same title
-        # while it is already downloading is told so in plain words —
-        # never a second download of the same file (and never the
-        # file sent twice).  Internal ids never print (owner law), so
-        # /download cancel resolves the job by title.
+        # while it is already downloading is told so — never a second
+        # download of the same file (and never the file sent twice).
+        # Internal ids never print (owner law), so /download cancel
+        # resolves the job by title. The notice carries the designed
+        # card like every other stage message.
         try:
             for snap in shared_registry().list():
                 labels = snap.get("labels") or {}
@@ -2657,7 +2788,10 @@ class RuntimeMediaMixin:
                         and labels.get("owner") == self._PLAY_DL_JOB_OWNER
                         and labels.get("chat") == (chat_key or "")
                         and labels.get("title") == (title or "")[:80]):
-                    return (
+                    from ...media.music_card import render_music_stage
+
+                    return render_music_stage(
+                        title, artist,
                         f"⏳ “{(title or 'that download')[:60]}” is "
                         "already on its way — it lands here when it's "
                         "ready. "
@@ -2780,28 +2914,58 @@ class RuntimeMediaMixin:
                 final = ("⏳ that download finished late — the quiet "
                          "stretch was it still working, not a drop:\n"
                          + final)
-            # The finished state REPLACES the ack.  A success with no
-            # outcome line keeps the ack's own line as the final
-            # state; a failure always lands — edited in when
-            # possible, posted once when not.
+            # The finished state REPLACES the ack — on a failure, the
+            # ack is edited to the honest failure/offer (posted once
+            # when no edit is possible). On a SUCCESS the file
+            # message IS the card (audio inside it, designed caption,
+            # buttons), so the ack is DELETED instead of edited into
+            # a copy of the caption — one card in the chat, not two.
+            # A surface without a delete verb falls back to the edit
+            # (today's behaviour there — no regression, just the
+            # duplicate card the delete would have removed).
+            deleted = False
             edited = False
-            if ack_id and final:
+            if sent and ack_id:
+                deleted = self._delete_chat_message(chat, ack_id)
+            if not deleted and ack_id and final:
                 # A pick-list offer is a LIVE choice surface, not a
                 # settled render: the ack-edit must carry the derived
                 # keyboard (the ListMessage rows on WhatsApp) instead
                 # of the clearing edit — the buttons were never sent
                 # on this path, so the owner saw plain text
                 # (2026-11-12 /play pick-list). Every other final
-                # keeps the settled-render clear.
+                # keeps the settled-render clear. A failure final
+                # rides the designed card like every other stage
+                # message, never plain text.
                 from ...media.picklist import PICK_MARKER_RE
 
                 if PICK_MARKER_RE.search(final):
                     edited = self._edit_chat_message(
                         chat, ack_id, final, buttons=None)
+                elif not sent:
+                    # A failure final rides the designed card like
+                    # every other stage message, never plain text.
+                    # The card names the resolved track + artist
+                    # when the worker learned them, else the query.
+                    from ...media.music_card import render_music_stage
+
+                    _shown_title, _shown_artist = (
+                        _display_title_artist())
+                    edited = self._edit_chat_message(
+                        chat, ack_id,
+                        render_music_stage(_shown_title,
+                                           _shown_artist, final))
                 else:
-                    edited = self._edit_chat_message(chat, ack_id, final)
+                    # Success but the ack could not be deleted
+                    # (no delete verb on the surface): the raw
+                    # caption is the edit — today's behaviour,
+                    # the duplicate card the delete would have
+                    # removed. Dressing it would wrap the card
+                    # in a second card.
+                    edited = self._edit_chat_message(
+                        chat, ack_id, final)
             delivered = False
-            if edited:
+            if deleted or edited:
                 delivered = True
             elif final and not sent:
                 try:
@@ -2824,7 +2988,8 @@ class RuntimeMediaMixin:
             self._play_dl_mark_finished(holder)
             return {"ok": True, "delivered": delivered,
                     "sent": bool(sent), "title": title, "text": final,
-                    "ack_id": ack_id, "late": late}
+                    "ack_id": ack_id, "ack_deleted": deleted,
+                    "late": late}
 
         try:
             job = shared_registry().submit(
@@ -3271,21 +3436,23 @@ class RuntimeMediaMixin:
         UNVERIFIED verdict is labelled on the delivered line, never
         passed off as proof.  Never raises.
         """
-        from ...media.music_card import render_music_text_card
+        from ...media.music_card import render_music_caption
 
         path = str(payload.get("path") or "")
         title = str(payload.get("title") or result.query or "audio")
         artist = str(payload.get("artist") or "")
         # The dressed text rides the same message as the audio: the
         # text-art card (owner correction 2026-11-30 — the card is
-        # design art in the message text, never an image).
-        line = render_music_text_card(title, artist)
-        line += (f"\nvia {result.source_name} · licence: {result.licence}"
-                 f" · fetched via "
-                 f"{payload.get('served_via') or 'a wired source'}")
+        # design art in the message text, never an image) + the
+        # source/licence lines + the house footer.
+        extra_bits = [
+            f"via {result.source_name} · licence: {result.licence}"
+            f" · fetched via "
+            f"{payload.get('served_via') or 'a wired source'}"]
         if payload.get("verify_state") == "unverified":
-            line += (f"\n(full-track length unverified — "
-                     f"{payload.get('verify_why') or 'not probed'})")
+            extra_bits.append(
+                f"(full-track length unverified — "
+                f"{payload.get('verify_why') or 'not probed'})")
         send_path = self._delivery_path(path, title, artist)
         send_path = self._tag_delivery_copy(send_path, title, artist)
         # Version buttons ride the delivered song, like every other
@@ -3294,7 +3461,9 @@ class RuntimeMediaMixin:
             title, artist, str(result.query or title), "file",
             send_path, float(payload.get("duration_s") or 0.0))
         keyboard = (self._play_version_keyboard(token) if token else None)
-        line += self._play_version_hint(title)
+        extra_bits.append(self._play_version_hint(title).strip("\n"))
+        line = render_music_caption(title, artist,
+                                    extra="\n".join(extra_bits))
         try:
             from ...core.progress_events import UPLOADING, emit_stage
             emit_stage(UPLOADING, note="sending the file")
@@ -3316,15 +3485,19 @@ class RuntimeMediaMixin:
             return (f"had the file but couldn't send it: {exc} "
                     f"(it's saved on the server at {path})")
 
-    def _play_dl_relabel_current_job(self, title: str) -> None:
+    def _play_dl_relabel_current_job(self, title: str,
+                                     artist: str = "") -> None:
         """Relabel the running play-download job with the resolved title.
 
         The ack-first branch (2026-11-21 wedge) registers the job
         under the raw query — the resolved title is unknown until the
         worker resolves.  The duplicate guard, ``/download cancel``,
         the harvester and job lookups all key on the title label, so
-        the worker relabels its own job once the resolve lands.
-        Best-effort: never raises, no-op outside a job.
+        the worker relabels its own job once the resolve lands.  The
+        artist rides the same label so every stage render after the
+        resolve names the track WITH its artist (owner, 2026-12-01:
+        "when downloading, the artist name should show with the
+        name").  Best-effort: never raises, no-op outside a job.
         """
         try:
             from ...core.jobs import current_job
@@ -3334,6 +3507,8 @@ class RuntimeMediaMixin:
                 return
             with job.lock:
                 job.labels["title"] = (title or "")[:80]
+                if artist:
+                    job.labels["artist"] = (artist or "")[:80]
         except Exception:
             pass
 
@@ -3389,7 +3564,8 @@ class RuntimeMediaMixin:
             return msg, False
         # The job was registered under the raw query; the lookups key
         # on the resolved title — relabel now that it is known.
-        self._play_dl_relabel_current_job(resolution.title or rest)
+        self._play_dl_relabel_current_job(
+            resolution.title or rest, resolution.artist or artist_q)
         # A Spotify link resolves ok but not downloadable — route it
         # through the identify-and-match ladder instead of the
         # download that hard-refuses it (DRM).
@@ -3481,7 +3657,8 @@ class RuntimeMediaMixin:
         # carry the raw query as its "title") — relabel again so the
         # job, the cancel verb and the harvester all name the track.
         self._play_dl_relabel_current_job(
-            str(first_item.get("title") or rest))
+            str(first_item.get("title") or rest),
+            str(first_item.get("artist") or artist_q))
         # ── preview gate ────────────────────────────────────────
         # The best every source has is a 30s preview and no
         # full-track candidate exists: do NOT queue a download job
@@ -3589,14 +3766,15 @@ class RuntimeMediaMixin:
         artist = str(dl.get("artist") or item.get("artist", "") or "")
         send_path = self._delivery_path(path, title, artist)
         send_path = self._tag_delivery_copy(send_path, title, artist)
-        from ...media.music_card import render_music_text_card
+        from ...media.music_card import render_music_caption
 
         # The dressed text rides the same message as the audio: the
         # text-art card (owner correction 2026-11-30 — the card is
-        # design art in the message text, never an image).
-        line = render_music_text_card(title, artist)
+        # design art in the message text, never an image) + the
+        # extra lines + the house footer.
+        extra_bits: list[str] = []
         if note:
-            line += f"\n{note}"
+            extra_bits.append(note)
         # Version buttons ride the delivered song: store the record
         # the tap resolves to, build the keyboard, name the typed
         # grammar for surfaces without buttons. The buttons kwarg is
@@ -3611,7 +3789,9 @@ class RuntimeMediaMixin:
                 float(item.get("duration") or 0.0))
             if token:
                 keyboard = self._play_version_keyboard(token)
-            line += self._play_version_hint(title)
+            extra_bits.append(self._play_version_hint(title).strip("\n"))
+        line = render_music_caption(title, artist,
+                                    extra="\n".join(extra_bits))
         try:
             from ...core.progress_events import UPLOADING, emit_stage
             emit_stage(UPLOADING, note="sending the file")
@@ -3918,10 +4098,13 @@ class RuntimeMediaMixin:
             if spec is None:
                 continue
             # Progress is best-effort — a failed milestone edit never
-            # costs a version.
+            # costs a version. The stage rides the designed card.
+            from ...media.music_card import render_music_stage
+
             with contextlib.suppress(Exception):
-                self._job_ack_progress(
-                    f"⏳ {rest} — fetching the {spec['label']} version…")
+                self._job_ack_progress(render_music_stage(
+                    title_q or rest, artist_q,
+                    f"⏳ fetching the {spec['label']} version…"))
             try:
                 _text, ok = self._play_version_send(
                     engine, version, search_q, rest, title_q, artist_q,
@@ -3982,23 +4165,27 @@ class RuntimeMediaMixin:
             title=title, artist=artist,
             duration=float(record.get("duration") or 0.0),
             attempts=[])
+        from ...media.music_card import render_music_stage
+
         return self._play_download_bg(
-            chat, chat_key,
-            f"⏳ {title or search_q} ({label} version)",
+            chat, chat_key, render_music_stage(
+                title, artist,
+                f"⏳ fetching the {label} version…"),
             lambda: self._play_version_send(
                 engine, version, search_q, title, title, artist, chat,
                 resolution),
-            title=f"{title} ({label} version)",
+            title=f"{title} ({label} version)", artist=artist,
             claim_key=claim_key)
 
     def _play_lyrics_text(self, title: str, artist: str) -> str:
         """The lyrics for a song, dressed in the text-art card.
 
-        lrclib (free, no key) is the source. An instrumental track
-        says so; a track lrclib has never heard of says so; a dead
-        network says so — never placeholder lyrics, never silence.
-        Returns the full dressed text (the caller chunks it for
-        chat). Never raises.
+        lrclib first, then lyrics.ovh (both free, no key) — lyrics
+        come only from real sources, never generated. An
+        instrumental track says so; a track no source has heard of
+        says so; a dead network says so — never placeholder lyrics,
+        never silence. Returns the full dressed text (the caller
+        chunks it for chat). Never raises.
         """
         from ...media.lyrics import fetch_lyrics
         from ...media.music_card import render_music_text_card
@@ -4016,11 +4203,11 @@ class RuntimeMediaMixin:
         if not body.strip():
             return (f"{card}\n\nno lyrics found for "
                     f"{title!r}" + (f" by {artist!r}" if artist else "")
-                    + " — lrclib has the track but no lyric text.")
+                    + f" — {result.source} has the track but no lyric text.")
         head = f"{card}\n\n📜 Lyrics — {title}"
         if artist:
             head += f" — {artist}"
-        head += f" (lrclib{', synced' if result.synced else ''})"
+        head += f" ({result.source}{', synced' if result.synced else ''})"
         return f"{head}\n\n{body}"
 
     def _play_send_lyrics(self, title: str, artist: str,
@@ -4164,12 +4351,14 @@ class RuntimeMediaMixin:
         if chat is None:
             return (f"type /play {title} to fetch it again, then tap "
                     "🎬 Lyric video.")
+        from ...media.music_card import render_music_stage
+
         return self._play_download_bg(
-            chat, chat_key,
-            f"⏳ {title} — making your lyric video…",
+            chat, chat_key, render_music_stage(
+                title, artist, "⏳ making your lyric video…"),
             lambda: self._play_lyric_video_send(
                 title, artist, path, chat),
-            title=f"{title} (lyric video)",
+            title=f"{title} (lyric video)", artist=artist,
             claim_key=claim_key)
 
     def _play_lyric_video_send(self, title: str, artist: str,
@@ -4182,7 +4371,6 @@ class RuntimeMediaMixin:
         named honestly, never reported as delivered. Never raises.
         """
         from ...media.lyrics import build_lyric_video
-        from ...media.music_card import render_music_text_card
 
         try:
             video_path, record = build_lyric_video(
@@ -4192,11 +4380,15 @@ class RuntimeMediaMixin:
         except Exception as exc:  # noqa: BLE001
             return f"couldn't make the lyric video: {exc}"
         timing = record.get("timing") or "estimated"
-        caption = (f"{render_music_text_card(title, artist)}\n\n"
-                   f"🎬 lyric video — {title}"
+        from ...media.music_card import render_music_caption
+
+        caption = render_music_caption(
+            title, artist,
+            extra=(f"🎬 lyric video — {title}"
                    + (f" — {artist}" if artist else "")
-                   + (" (synced lyrics, lrclib)" if timing == "lrclib-synced"
-                      else " (lyrics on screen, timings estimated)"))
+                   + (" (synced lyrics, lrclib)"
+                      if timing == "lrclib-synced"
+                      else " (lyrics on screen, timings estimated)")))
         try:
             res = self.gateway.send_file(
                 chat.platform, f"{chat.platform}:{chat.chat_id}",
@@ -5256,9 +5448,15 @@ class RuntimeMediaMixin:
                 continue
             report_progress(
                 f"trying {name} ({cand_no} of {len(attempt_items)})")
-            self._job_ack_progress(
-                f"⏳ {title} — trying "
-                f"{name.removesuffix('-search')}…")
+            # The stage rides the designed card (header + song +
+            # artist), never plain text — the artist shows WITH the
+            # song while each source is tried.
+            from ...media.music_card import render_music_stage
+
+            self._job_ack_progress(render_music_stage(
+                str(item.get("title") or title),
+                str(item.get("artist") or ""),
+                f"⏳ trying {name.removesuffix('-search')}…"))
             # A new source takes over the measurement (P1): attempt
             # restarts at 1 and the previous source's percentage is
             # gone — it never described this transfer.
@@ -5333,10 +5531,6 @@ class RuntimeMediaMixin:
                     send_path = self._tag_delivery_copy(
                         send_path, tag_title, req_artist,
                         comment=comment)
-                    line = (f"🎵 {req_title}"
-                            + (f" — {req_artist}" if req_artist else "")
-                            + f" · {marker} edit — the original "
-                              "wasn't obtainable")
                 else:
                     win_artist = str(dl.get("artist")
                                      or item.get("artist", "") or "")
@@ -5345,12 +5539,24 @@ class RuntimeMediaMixin:
                     send_path = self._tag_delivery_copy(
                         send_path, str(dl_title), win_artist,
                         comment=str(note or ""))
-                    line = f"🎵 {dl_title}"
-                    if win_artist and win_artist.lower() \
-                            not in str(dl_title).lower():
-                        line += f" — {win_artist}"
+                # The delivered song's caption is the designed card
+                # (owner correction 2026-11-30 — the card is design
+                # art in the message text, never an image) + the
+                # extra lines + the house footer.
+                from ...media.music_card import render_music_caption
+
+                if marker:
+                    card_title = f"{req_title} ({marker} edit)"
+                    card_artist = req_artist
+                    extra_bits = [
+                        f"this copy is a {marker} edit of “{req_title}”"
+                        " — the original recording wasn't obtainable"]
+                else:
+                    card_title = str(dl_title)
+                    card_artist = win_artist
+                    extra_bits = []
                 if note:
-                    line += f"\n({note})"
+                    extra_bits.append(f"({note})")
                 # Version buttons ride the delivered song, as in
                 # _play_send_in_chat_result: the record is the
                 # DELIVERED identity (for an edit-marked winner, the
@@ -5370,7 +5576,11 @@ class RuntimeMediaMixin:
                         float(item.get("duration") or 0.0))
                     if token:
                         keyboard = self._play_version_keyboard(token)
-                    line += self._play_version_hint(rec_title)
+                    extra_bits.append(
+                        self._play_version_hint(rec_title).strip("\n"))
+                line = render_music_caption(
+                    card_title, card_artist,
+                    extra="\n".join(extra_bits))
                 try:
                     from ...core.progress_events import UPLOADING, emit_stage
                     emit_stage(UPLOADING, note="sending the file")

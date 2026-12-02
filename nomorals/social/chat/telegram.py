@@ -4319,6 +4319,14 @@ class TelegramAdapter(ChatAdapter):
         return self._admin(
             self._revoke_coro(chat, message_id), "revoke_message")
 
+    def delete_message(self, chat: ChatRef,
+                       message_id: str) -> dict[str, Any]:
+        """Delete one message — the uniform verb the play card's ack
+        removal uses (the Bot API adapter spells it the same way).
+        MTProto deletes via :meth:`revoke_message` (revoke=True).
+        """
+        return self.revoke_message(chat, message_id)
+
     async def _archive_coro(self, chat: ChatRef,
                             archived: bool) -> None:
         from telethon.tl import functions
@@ -7918,6 +7926,25 @@ class TelegramBotAdapter(ChatAdapter):
                 _log.debug("telegram-bot: edit_message failed: %s", exc)
                 return None
         return None
+
+    def delete_message(self, chat: ChatRef,
+                       message_id: str) -> dict[str, Any] | None:
+        """Delete one of the bot's own messages (Bot API deleteMessage).
+
+        The play card's ack goes away once the file lands, so the chat
+        holds ONE card — the file message with the designed caption —
+        instead of the ack edited into a copy of it. Returns
+        ``{"ok": True}`` on success, None on any failure (message
+        already gone, too old, no rights) — the caller falls back to
+        the ack edit, never to a crash. Never raises.
+        """
+        try:
+            self._api("deleteMessage", chat_id=int(chat.chat_id),
+                      message_id=int(message_id))
+            return {"ok": True}
+        except Exception as exc:  # noqa: BLE001 - best-effort delete
+            _log.debug("telegram-bot: delete_message failed: %s", exc)
+            return None
 
     def _public_rich_buttons(self, text: str,
                              fresh_origin: str) -> Any:

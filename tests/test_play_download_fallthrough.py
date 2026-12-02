@@ -53,8 +53,23 @@ def _isolated_download_failure_home(tmp_path, monkeypatch):
     yield
     _df.clear_failures()
 
-# The delivered line for the Lifestyle track since the version-buttons pass: the song line plus the typed-fallback hint.
-_LIFESTYLE_LINE = ("🎵 Lifestyle (YA MAN) — Ayo Maff\n🎛 Versions: Reverb · Nightcore · Slowed · Sped up — tap below, or type /play Lifestyle (YA MAN) reverb")
+# The delivered caption for the Lifestyle track since the one-card fix
+# (2026-12-01): the designed card + the typed-fallback hint + the
+# lyrics hint + the house footer. Pinned literally — this is what
+# the owner sees on the file message.
+_LIFESTYLE_LINE = (
+    "✦•┈๑⋅⋯ ⋯⋅๑┈•✦\n"
+    "💥 Devon music engine 💥\n"
+    "✦•┈๑⋅⋯ ⋯⋅๑┈•✦\n"
+    "♪ Ｌｉｆｅｓｔｙｌｅ （ＹＡ ＭＡＮ） ♫\n"
+    "🎤 Ayo Maff\n"
+    "(^～^;ゞ ♪\n"
+    "✦•┈๑⋅⋯ ⋯⋅๑┈•✦\n"
+    "\n"
+    "🎛 Versions: Reverb · Nightcore · Slowed · Sped up — tap below, "
+    "or type /play Lifestyle (YA MAN) reverb\n"
+    "📜 Lyrics: tap below, or type /play lyrics Lifestyle (YA MAN)\n"
+    "Powered by peacethefirst")
 
 
 class _FakeGateway:
@@ -64,6 +79,7 @@ class _FakeGateway:
         self.sent = []
         self.files = []
         self.edits = []
+        self.deletes = []  # (message_id,) — the one-card ack removal
         self._n = 0
 
     def send(self, platform, chat, text, **kw):
@@ -87,6 +103,10 @@ class _FakeGateway:
 
     def edit_message(self, chat, message_id, text, *, buttons=None):
         self.edits.append((str(message_id), text))
+        return {"ok": True}
+
+    def delete_message(self, chat, message_id):
+        self.deletes.append(str(message_id))
         return {"ok": True}
 
     def edit_progress(self, chat, message_id, text):
@@ -206,7 +226,9 @@ def test_fallthrough_tries_all_candidates_in_order():
         engine, SC_ITEM, [BC_ITEM, arc], SEARCH_ATTEMPTS, chat)
     assert engine.download.call_count == 3
     assert sent is True
-    assert out.startswith("🎵")
+    assert out.startswith("✦")
+    assert "Devon music engine 💥" in out
+    assert "Ｌｉｆｅｓｔｙｌｅ （ＹＡ ＭＡＮ）" in out
     assert len(rt.gateway.files) == 1
 
 
@@ -516,15 +538,19 @@ def test_control_play_chat_falls_through_to_youtube():
     assert engine.download.call_count == 2
     assert len(rt.gateway.files) == 1
     assert "/tmp/yt-song.mp3" in rt.gateway.files[0]
-    # The whole surface: one ack send, the file, ack edits.  No
-    # tried-list, no receipt, no queue counts anywhere.
+    # The whole surface: one ack send (the designed card), the file,
+    # ack edits, then the ack deleted.  No tried-list, no receipt,
+    # no queue counts anywhere.
     surface = [t for _p, _c, t in rt.gateway.sent]
     surface += [t for _m, t in rt.gateway.edits]
     surface += [c for _p, _t, _path, c in rt.gateway.files]
-    assert surface[0].startswith("⏳")
+    assert surface[0].startswith("✦")
+    assert "⏳ looking for the track…" in surface[0]
     for text in surface:
         assert "sources tried" not in text
         assert "to this chat" not in text
         assert "[job " not in text
-    # The final state is the delivered item's line, edited in.
-    assert rt.gateway.edits[-1][1] == _LIFESTYLE_LINE
+    # One card: the delivered caption rides the file message, and
+    # the ack is deleted — no second copy of the caption edited in.
+    assert rt.gateway.files[0][3] == _LIFESTYLE_LINE
+    assert rt.gateway.deletes == ["m1"]

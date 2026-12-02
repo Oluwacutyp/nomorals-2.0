@@ -1,17 +1,28 @@
-"""Lyrics for played tracks — fetched live from lrclib (free, no key).
+"""Lyrics for played tracks — fetched live, never generated.
 
-lrclib (https://lrclib.net) is the open synced-lyrics service: one
-``GET /api/get?artist_name=…&track_name=…`` returns the track's plain
-lyrics AND its synced lyrics (``[mm:ss.xx]`` line timestamps) in a
-single JSON record. No key, no auth, no account. The registry lists
-it as metadata-only (`nomorals/music_sources/registry.py:582`) — the
-fetch itself lives here, because nothing in the repo fetched lyrics
-for a played track before this module.
+Sources, in order (first hit wins):
+
+* lrclib (https://lrclib.net) — the open synced-lyrics service: one
+  ``GET /api/get?artist_name=…&track_name=…`` returns the track's
+  plain lyrics AND its synced lyrics (``[mm:ss.xx]`` line
+  timestamps) in a single JSON record. No key, no auth, no account.
+* lyrics.ovh (https://api.lyrics.ovh) — ``GET /v1/{artist}/{title}``
+  returns ``{"lyrics": "..."}`` for the track. No key, no auth.
+  Plain lyrics only (no synced lines) — the lyric video falls back
+  to estimated, beat-snapped timings for these, labelled as such.
+
+The registry lists lrclib as metadata-only
+(`nomorals/music_sources/registry.py:582`) — the fetch itself lives
+here, because nothing in the repo fetched lyrics for a played track
+before this module.
 
 ``fetch_lyrics`` never raises: a dead network, a 404, or an
 instrumental track all come back as an honest ``LyricsResult`` with
 ``ok=False`` and the reason, never a crash and never placeholder
-lyrics. Synced lines convert to timed word dicts
+lyrics. Lyrics come ONLY from these real sources — never invented:
+the owner requires zero mistakes across languages, and generation
+cannot guarantee that. When no source has them, the answer says so.
+Synced lines convert to timed word dicts
 (:func:`synced_words`) for the motion-studio lyric renderer — each
 word splits its line's synced window evenly, and the words carry
 ``timing_source="lrclib-synced"`` so the provenance is visible in
@@ -30,7 +41,8 @@ import urllib.request
 from dataclasses import dataclass, field
 
 LRCLIB_BASE = "https://lrclib.net/api"
-_USER_AGENT = "Devon/peacethefirst-music-engine (lrclib lyrics lookup)"
+LYRICS_OVH_BASE = "https://api.lyrics.ovh/v1"
+_USER_AGENT = "Devon/devon-music-engine (lyrics lookup)"
 _TIMEOUT_S = 15.0
 _CACHE_TTL_S = 3600.0
 _CACHE_MAX = 200
@@ -124,12 +136,77 @@ def _result_from_record(record: dict, title: str, artist: str) -> LyricsResult:
         reason="")
 
 
+def _lrclib_attempt(title: str, artist: str) -> LyricsResult | None:
+    """One lrclib round (exact get, then search) → result or None.
+
+    None is a miss for THIS source, never a verdict: the caller
+    tries the next source. A non-404 HTTP answer is a miss too —
+    a 500 on one source must not veto the others.
+    """
+    query = urllib.parse.urlencode(
+        {"artist_name": artist, "track_name": title})
+    status, data = _get_json(f"{LRCLIB_BASE}/get?{query}")
+    if status == 200 and isinstance(data, dict):
+        result = _result_from_record(data, title, artist)
+        return result if result.ok else None
+    if status not in (404, 0):
+        return None
+    search_q = urllib.parse.urlencode(
+        {"track_name": title, "artist_name": artist})
+    status, data = _get_json(f"{LRCLIB_BASE}/search?{search_q}")
+    if status != 200 or not isinstance(data, list) or not data:
+        return None
+    best: dict | None = None
+    for record in data:
+        if not isinstance(record, dict):
+            continue
+        if (str(record.get("trackName") or "").casefold() == title.casefold()
+                and (not artist or str(record.get("artistName") or "")
+                     .casefold() == artist.casefold())):
+            best = record
+            break
+    if best is None:
+        best = data[0] if isinstance(data[0], dict) else None
+    if best is None:
+        return None
+    result = _result_from_record(best, title, artist)
+    return result if result.ok else None
+
+
+def _lyrics_ovh_attempt(title: str, artist: str) -> LyricsResult | None:
+    """One lyrics.ovh round → result or None.
+
+    ``GET /v1/{artist}/{title}`` returns ``{"lyrics": "..."}``.
+    Plain lyrics only — no synced lines, so a lyric video built
+    from these falls back to estimated timings, labelled as such.
+    Without an artist the path has no second segment and cannot
+    answer, so the attempt is skipped (lrclib-only for that
+    track). A 404 body (``{"error": "No lyrics found"}``) is a
+    miss, never an error.
+    """
+    artist = (artist or "").strip()
+    if not artist:
+        return None
+    url = (f"{LYRICS_OVH_BASE}/"
+           f"{urllib.parse.quote(artist)}/{urllib.parse.quote(title)}")
+    status, data = _get_json(url)
+    if status != 200 or not isinstance(data, dict):
+        return None
+    text = str(data.get("lyrics") or "").strip()
+    if not text:
+        return None
+    return LyricsResult(ok=True, title=title, artist=artist,
+                        plain_lines=text.splitlines(),
+                        source="lyrics.ovh")
+
+
 def fetch_lyrics(title: str, artist: str) -> LyricsResult:
-    """Fetch lyrics for a track from lrclib.
+    """Fetch lyrics for a track — lrclib first, then lyrics.ovh.
 
     Exact ``/api/get`` first; on a 404, ``/api/search`` and the first
     result whose title and artist match (case-insensitive), else the
-    first result at all. Results are cached in-process for an hour.
+    first result at all. When lrclib has nothing, lyrics.ovh gets
+    the same question. Results are cached in-process for an hour.
     Never raises — every failure is an honest ``LyricsResult``.
     """
     title = (title or "").strip()
@@ -147,38 +224,14 @@ def fetch_lyrics(title: str, artist: str) -> LyricsResult:
         _cache[key] = (time.monotonic(), result)
         return result
 
-    query = urllib.parse.urlencode(
-        {"artist_name": artist, "track_name": title})
-    status, data = _get_json(f"{LRCLIB_BASE}/get?{query}")
-    if status == 200 and isinstance(data, dict):
-        return _store(_result_from_record(data, title, artist))
-    if status not in (404, 0):
-        return _store(LyricsResult(
-            ok=False, title=title, artist=artist,
-            reason=f"lrclib answered HTTP {status}"))
-    search_q = urllib.parse.urlencode(
-        {"track_name": title, "artist_name": artist})
-    status, data = _get_json(f"{LRCLIB_BASE}/search?{search_q}")
-    if status != 200 or not isinstance(data, list) or not data:
-        return _store(LyricsResult(
-            ok=False, title=title, artist=artist,
-            reason=("no lyrics found on lrclib for "
-                    f"{title!r}" + (f" by {artist!r}" if artist else ""))))
-    best: dict | None = None
-    for record in data:
-        if not isinstance(record, dict):
-            continue
-        if (str(record.get("trackName") or "").casefold() == title.casefold()
-                and (not artist or str(record.get("artistName") or "")
-                     .casefold() == artist.casefold())):
-            best = record
-            break
-    if best is None:
-        best = data[0] if isinstance(data[0], dict) else None
-    if best is None:
-        return _store(LyricsResult(ok=False, title=title, artist=artist,
-                                   reason="lrclib search returned no usable record"))
-    return _store(_result_from_record(best, title, artist))
+    result = (_lrclib_attempt(title, artist)
+              or _lyrics_ovh_attempt(title, artist))
+    if result is not None:
+        return _store(result)
+    return _store(LyricsResult(
+        ok=False, title=title, artist=artist,
+        reason=("no lyrics found on lrclib or lyrics.ovh for "
+                f"{title!r}" + (f" by {artist!r}" if artist else ""))))
 
 
 def synced_words(synced_lines: list[tuple[float, str]],

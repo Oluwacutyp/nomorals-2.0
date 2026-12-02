@@ -2,7 +2,7 @@
 
 Owner correction 2026-11-30 14:27 MST: the "card" is TEXT ART in the
 message (cool design arts in text and emoticons/kaomoji, headed
-"Peacethefirst music engine 💥") — NOT an image. And: "a lyrics
+"Devon music engine 💥") — NOT an image. And: "a lyrics
 renderer too sounds solid can come in different forms with button
 to have lyrics or downloaded audios, the best will be videos style
 like edits."
@@ -83,7 +83,7 @@ class TestTextArtCard:
 
         card = render_music_text_card("Lucid Dreams", "Juice WRLD")
         lines = card.splitlines()
-        assert lines[1] == "💥 Peacethefirst music engine 💥"
+        assert lines[1] == "💥 Devon music engine 💥"
         assert "Ｌｕｃｉｄ Ｄｒｅａｍｓ" in card
         assert "Juice WRLD" in card
         assert "(^～^;ゞ" in card
@@ -105,8 +105,8 @@ class TestTextArtCard:
         assert len(card) < 1024
         empty = render_music_text_card("", "")
         assert "ａｕｄｉｏ" in empty  # the fallback title, in fullwidth
-        assert "Peacethefirst music engine 💥" in empty
-        assert "✧" not in empty  # no artist line when there is no artist
+        assert "Devon music engine 💥" in empty
+        assert "🎤" not in empty  # no artist line when there is no artist
 
     def test_card_never_raises(self):
         from nomorals.media.music_card import render_music_text_card
@@ -248,7 +248,7 @@ class TestLyricsButton:
         rt = _handler()
         token = _store_record(rt)
         reply = rt._play_lyrics_button(token, "telegram:12345")
-        assert "Peacethefirst music engine 💥" in reply
+        assert "Devon music engine 💥" in reply
         assert "📜 Lyrics — Lucid Dreams — Juice WRLD" in reply
         assert "I still see your shadows in my room" in reply
         assert "lrclib, synced" in reply
@@ -320,7 +320,7 @@ class TestDownloadButton:
         assert calls[0].args[2] == "/tmp/lucid-dreams.mp3"
         assert calls[0].kwargs.get("kind") == "audio"
         assert "thumb" not in calls[0].kwargs
-        assert "Peacethefirst music engine 💥" in line
+        assert "Devon music engine 💥" in line
 
     def test_download_tap_expired_token_is_honest(self):
         rt = _handler()
@@ -357,7 +357,7 @@ class TestLyricVideo:
         caption = calls[0].kwargs.get("caption") or ""
         assert "🎬 lyric video" in caption
         assert "synced lyrics, lrclib" in caption
-        assert "Peacethefirst music engine 💥" in caption
+        assert "Devon music engine 💥" in caption
 
     def test_video_tap_expired_token_is_honest(self):
         rt = _handler()

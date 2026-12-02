@@ -13,7 +13,7 @@ Owner orders (2026-11-29 20:02 MST):
 
 Owner correction 2026-11-30 14:27 MST: the M1 card is TEXT ART
 in the message (cool design arts in text and emoticons/kaomoji,
-headed "Peacethefirst music engine 💥") — NOT an image. The v1/v2
+headed "Devon music engine 💥") — NOT an image. The v1/v2
 image card (render_music_card / render_music_thumb / the thumb
 plumbing) was the wrong read and is gone; the tests below pin the
 text-art card instead. The v1/v2 thumb tests were deleted with
@@ -174,7 +174,7 @@ class TestMusicCard:
         from nomorals.media.music_card import render_music_text_card
 
         card = render_music_text_card("Midnight City", "M83")
-        assert "Peacethefirst music engine 💥" in card
+        assert "Devon music engine 💥" in card
         assert "Ｍｉｄｎｉｇｈｔ Ｃｉｔｙ" in card
         assert "M83" in card
         assert "(^～^;ゞ" in card
@@ -195,7 +195,7 @@ class TestMusicCard:
         assert len(card) < 1024
         card2 = render_music_text_card("", "")
         assert "ａｕｄｉｏ" in card2  # the fallback, in fullwidth
-        assert "Peacethefirst music engine 💥" in card2
+        assert "Devon music engine 💥" in card2
 
     def test_play_delivery_is_one_message_with_text_card(self, tmp_path):
         # Owner correction 2026-11-30: one message carries the /play
@@ -216,10 +216,10 @@ class TestMusicCard:
         assert calls[0].kwargs.get("kind") == "audio"
         assert "thumb" not in calls[0].kwargs
         caption = calls[0].kwargs.get("caption") or ""
-        assert "Peacethefirst music engine 💥" in caption
+        assert "Devon music engine 💥" in caption
         assert "Ｍｉｄｎｉｇｈｔ Ｃｉｔｙ" in caption
         assert "Midnight City" in line
-        assert "Peacethefirst music engine" in line
+        assert "Devon music engine" in line
 
     def test_registry_delivery_is_one_message_with_text_card(self):
         # Owner correction 2026-11-30: the registry path is one
@@ -237,10 +237,10 @@ class TestMusicCard:
         assert calls[0].kwargs.get("kind") == "audio"
         assert "thumb" not in calls[0].kwargs
         caption = calls[0].kwargs.get("caption") or ""
-        assert "Peacethefirst music engine 💥" in caption
+        assert "Devon music engine 💥" in caption
         assert "Ｍｉｄｎｉｇｈｔ Ｃｉｔｙ" in caption
         assert "Midnight City" in line
-        assert "Peacethefirst music engine" in line
+        assert "Devon music engine" in line
 
 
 # ── M2: one shared progress mechanism ──────────────────────────────

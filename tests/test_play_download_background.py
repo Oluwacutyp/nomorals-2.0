@@ -14,11 +14,19 @@ exactly once, honest UNKNOWN, never a fake failure.
 Presentation overhaul (owner, 2026-11-05): the message flow is ONE
 message edited in place.  ``_play_download_bg`` sends the ack
 itself (no queue counts, no "[job …]" id), the worker edits that
-same message to the final state — the delivered item's line on
-success, the honest failure on failure — and a success posts NO
-follow-up text at all.  The handler returns "" (the kind family is
-MEDIA_DELIVERED: the ack already posted).  Jobs are found by their
-labels now — the ack no longer carries an id to parse.
+same message to the final state — the honest failure on failure —
+and a success posts NO follow-up text at all.  The handler returns
+"" (the kind family is MEDIA_DELIVERED: the ack already posted).
+Jobs are found by their labels now — the ack no longer carries an
+id to parse.
+
+One-card fix (owner, 2026-12-01): on SUCCESS the ack is DELETED,
+not edited — the file message IS the card (audio inside it, the
+designed caption, the buttons), so editing the ack to the same
+caption would put a second copy of the card in the chat.  A
+surface without a delete verb falls back to the edit (today's
+behaviour there — no regression, just the duplicate card the
+delete would have removed).
 """
 
 import threading
@@ -28,10 +36,68 @@ from unittest import mock
 
 import pytest
 
-# The delivered line for "Song — A" since the version-buttons pass:
-# the song line plus the typed-fallback hint (tap below, or type).
-_SONG_LINE = ("🎵 Song — A\n🎛 Versions: Reverb · Nightcore · Slowed "
-              "· Sped up — tap below, or type /play Song reverb")
+from nomorals.media.music_card import render_music_stage
+
+
+@pytest.fixture(autouse=True)
+def _isolated_download_failure_home(tmp_path, monkeypatch):
+    # The fall-through consults the durable download-failure memory,
+    # so tests reusing fixture URLs must not share one home — a URL
+    # recorded dead by an earlier test would otherwise be skipped by
+    # the next (the fallthrough file's fixture, same reason).
+    from nomorals.media import download_failures as _df
+
+    monkeypatch.setenv("NM_HOME", str(tmp_path / "home"))
+    _df.clear_failures()
+    yield
+    _df.clear_failures()
+
+# The delivered caption for "Song — A" since the one-card fix
+# (2026-12-01): the designed card + the typed-fallback hint + the
+# house footer.  Pinned literally — this is what the owner sees
+# on the file message; the card module's own tests pin the card's
+# shape, this pins the whole caption end to end.
+_SONG_LINE = (
+    "✦•┈๑⋅⋯ ⋯⋅๑┈•✦\n"
+    "💥 Devon music engine 💥\n"
+    "✦•┈๑⋅⋯ ⋯⋅๑┈•✦\n"
+    "♪ Ｓｏｎｇ ♫\n"
+    "🎤 A\n"
+    "(^～^;ゞ ♪\n"
+    "✦•┈๑⋅⋯ ⋯⋅๑┈•✦\n"
+    "\n"
+    "🎛 Versions: Reverb · Nightcore · Slowed · Sped up — tap below, "
+    "or type /play Song reverb\n"
+    "📜 Lyrics: tap below, or type /play lyrics Song\n"
+    "Powered by peacethefirst")
+
+# The dressed stage edits for "Song" (no artist: these tests drive
+# _play_download_bg without one, so the card carries no artist
+# line — the live paths pass the artist explicitly or via the
+# resolve relabel). The tracker lines stay literal pins (the
+# measured renders), the card comes from the module (pinned
+# literally in the card tests).
+_STAGE_VERIFYING = render_music_stage(
+    "Song", "",
+    "🔍 Verifying\nchecking the landed file\n"
+    "source 1 · attempt 1 — Song")
+_STAGE_UPLOADING = render_music_stage(
+    "Song", "",
+    "⬆️ Uploading\nsending the file — no live count on this route\n"
+    "source 1 · attempt 1 — Song")
+_STAGE_FAILURE = render_music_stage(
+    "Song", "",
+    "couldn't download the audio: This video is DRM protected")
+# The /download ack for a URL title: the card keeps the URL as-is
+# (never fullwidth), the stage line is the downloading line.
+_DL_ACK = render_music_stage(
+    "https://example.com/clip.mp3", "", "⏳ downloading…")
+_DL_VERIFYING = render_music_stage(
+    "https://example.com/clip.mp3", "",
+    "🔍 Verifying\nchecking the landed file")
+_DL_UPLOADING = render_music_stage(
+    "https://example.com/clip.mp3", "",
+    "⬆️ Uploading\nsending the file — no live count on this route")
 
 
 class _FakeGateway:
@@ -41,6 +107,7 @@ class _FakeGateway:
         self.sent = []    # (platform, chat, text)
         self.files = []   # (platform, target, path, caption)
         self.edits = []   # (message_id, text)
+        self.deletes = []  # (message_id,) — the one-card ack removal
         self._n = 0
 
     def send(self, platform, chat, text, **kw):
@@ -66,6 +133,10 @@ class _FakeGateway:
 
     def edit_message(self, chat, message_id, text, *, buttons=None):
         self.edits.append((str(message_id), text))
+        return {"ok": True}
+
+    def delete_message(self, chat, message_id):
+        self.deletes.append(str(message_id))
         return {"ok": True}
 
     def edit_progress(self, chat, message_id, text):
@@ -151,22 +222,18 @@ def test_handler_returns_immediately_while_download_blocks():
     assert res["ack_id"] == "m1"
     assert rt.gateway.files == [
         ("telegram", "telegram:bg-1", "/tmp/song.mp3", _SONG_LINE)]
-    # The ack was edited to the final state — the delivered line.
-    # Play & Downloads P1 (b8f4ef64): the measured progress stream
-    # renders its stages onto the ack (Verifying, Uploading) and the
-    # outcome edit owns the final state, promptly and exactly once —
-    # so the ack carries the stages plus the delivered line, not
-    # the delivered line alone.
+    # One card: on success the ack is DELETED (the file message IS
+    # the card), never edited to a copy of the caption. The ack
+    # carries the dressed P1 progress stages (Verifying, Uploading)
+    # before the delete — the stages, not the delivered line.
+    assert res["ack_deleted"] is True
     assert rt.gateway.edits == [
-        ("m1", "🔍 Verifying — Song\nchecking the landed file\n"
-               "source 1 · attempt 1 — Song"),
-        ("m1", "⬆️ Uploading — Song\n"
-               "sending the file — no live count on this route\n"
-               "source 1 · attempt 1 — Song"),
-        ("m1", _SONG_LINE)]
+        ("m1", _STAGE_VERIFYING),
+        ("m1", _STAGE_UPLOADING)]
+    assert rt.gateway.deletes == ["m1"]
 
 
-# ── 2: completion: file + ack edit to the right chat, no follow-up ────
+# ── 2: completion: file + ack deleted, no follow-up ───────────────────
 
 
 def test_completed_job_sends_file_and_edits_ack():
@@ -186,17 +253,15 @@ def test_completed_job_sends_file_and_edits_ack():
     assert rt.gateway.files == [
         ("telegram", "telegram:bg-2", "/tmp/song.mp3", _SONG_LINE)]
     # No meta-narration: after the ack, NO further text is SENT —
-    # the completion is the ack's edit plus the file landing.  The
-    # ack carries the P1 progress stages (Verifying, Uploading)
-    # before the final delivered line — see test 1.
+    # the completion is the ack's delete plus the file landing.  The
+    # ack carries the dressed P1 progress stages (Verifying,
+    # Uploading) before the delete — see test 1.
     assert _sent_texts(rt) == ["⏳ Song"]
+    assert job.result["ack_deleted"] is True
     assert rt.gateway.edits == [
-        ("m1", "🔍 Verifying — Song\nchecking the landed file\n"
-               "source 1 · attempt 1 — Song"),
-        ("m1", "⬆️ Uploading — Song\n"
-               "sending the file — no live count on this route\n"
-               "source 1 · attempt 1 — Song"),
-        ("m1", _SONG_LINE)]
+        ("m1", _STAGE_VERIFYING),
+        ("m1", _STAGE_UPLOADING)]
+    assert rt.gateway.deletes == ["m1"]
 
 
 # ── 3: honest failure — wording + queue hygiene preserved in the job ──
@@ -221,9 +286,12 @@ def test_failed_download_reports_honestly_and_drops_queue_row():
     job = _collect(chat.key)
     assert job.result["sent"] is False
     assert rt.gateway.files == []
-    # The failure lands as the ack's edit — once, honestly worded.
+    # The failure lands as the ack's edit — once, honestly worded,
+    # dressed in the designed card like every other stage message.
+    # No delete on a failure: the ack stays, carrying the failure.
     assert _sent_texts(rt) == ["⏳ Song"]
-    assert len(rt.gateway.edits) == 1
+    assert rt.gateway.edits == [("m1", _STAGE_FAILURE)]
+    assert rt.gateway.deletes == []
     edit_text = rt.gateway.edits[0][1]
     assert "couldn't download" in edit_text
     assert "couldn't send" not in edit_text
@@ -429,23 +497,20 @@ def test_control_download_returns_ack_and_sends_when_done(tmp_path):
         out = rt._control_download(
             "https://example.com/clip.mp3 audio", chat_key=chat.key)
     assert out == ""
-    assert _sent_texts(rt) == ["⏳ https://example.com/clip.mp3"]
+    assert _sent_texts(rt) == [_DL_ACK]
     job = _collect(chat.key, title="https://example.com/clip.mp3")
     assert job.result["delivered"] is True
     assert len(rt.gateway.files) == 1
     assert rt.gateway.files[0][2] == str(target)
-    # Final state replaces the ack: the item's own line — no size
-    # receipt, no "sent to this chat".  The ack carries the P1
-    # progress stages (Verifying, Uploading) before the final line —
-    # see test 1.  No source line here: the /download path never
-    # begins a source, so the renders carry no source/attempt line.
+    # One card: the ack carries the P1 progress stages (Verifying,
+    # Uploading) and is then DELETED — the file message is the card,
+    # no final edit to a copy of the caption.  No source line here:
+    # the /download path never begins a source, so the renders carry
+    # no source/attempt line.
     assert rt.gateway.edits == [
-        ("m1", "🔍 Verifying — https://example.com/clip.mp3\n"
-               "checking the landed file"),
-        ("m1", "⬆️ Uploading — https://example.com/clip.mp3\n"
-               "sending the file — no live count on this route"),
-        ("m1", "🎵 Clip\n🎛 Versions: Reverb · Nightcore · Slowed "
-               "· Sped up — tap below, or type /play Clip reverb")]
+        ("m1", _DL_VERIFYING),
+        ("m1", _DL_UPLOADING)]
+    assert rt.gateway.deletes == ["m1"]
     surface = _sent_texts(rt) + [t for _m, t in rt.gateway.edits]
     assert all("sent to this chat" not in t for t in surface)
 

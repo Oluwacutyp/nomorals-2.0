@@ -22,6 +22,22 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _isolated_download_failure_home(tmp_path, monkeypatch):
+    # The fall-through consults the durable download-failure memory,
+    # so tests reusing fixture URLs must not share one home — a URL
+    # recorded dead by an earlier test would otherwise be skipped by
+    # the next (the fallthrough file's fixture, same reason).
+    from nomorals.media import download_failures as _df
+
+    monkeypatch.setenv("NM_HOME", str(tmp_path / "home"))
+    _df.clear_failures()
+    yield
+    _df.clear_failures()
+
 # A stream of plausible MP3 frame headers (8192 bytes total).
 _FRAME = b"\xff\xfb\x90\x00"
 GOOD_BODY = _FRAME * 2048
@@ -70,6 +86,7 @@ class _FakeGateway:
         self.sent = []
         self.files = []
         self.edits = []
+        self.deletes = []  # (message_id,) — the one-card ack removal
         self._n = 0
 
     def send(self, platform, chat, text, **kw):
@@ -89,6 +106,10 @@ class _FakeGateway:
 
     def edit_message(self, chat, message_id, text, *, buttons=None):
         self.edits.append((str(message_id), text))
+        return {"ok": True}
+
+    def delete_message(self, chat, message_id):
+        self.deletes.append(str(message_id))
         return {"ok": True}
 
     def edit_progress(self, chat, message_id, text):
@@ -203,8 +224,15 @@ def test_song_journey_shows_measured_stages_and_honest_retry(tmp_path):
     i_vf = _first(lambda t: "Verifying" in t, i_dl + 1)
     i_up = _first(lambda t: "Uploading" in t, i_vf + 1)
     assert 0 <= i_dl < i_vf < i_up, f"stage order wrong: {texts}"
-    # The final ack state is the delivered item's own line.
-    assert texts[-1].startswith("🎵")
+    # One card (2026-12-01): the final state is the FILE message —
+    # the ack is deleted, never edited to a copy of the caption.
+    # The file's caption is the designed card for the track.
+    caption = rt.gateway.files[0][3]
+    assert caption.startswith("✦")
+    assert "Devon music engine 💥" in caption
+    assert "Ｓｏｎｇ" in caption
+    assert "Powered by peacethefirst" in caption
+    assert rt.gateway.deletes == ["m1"]
 
 
 def test_unknown_length_journey_never_shows_a_percentage(tmp_path):

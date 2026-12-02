@@ -2,7 +2,7 @@
 
 Owner correction 2026-11-30 14:27 MST: the "card" is TEXT ART in the
 message (cool design arts in text and emoticons/kaomoji, headed
-"Peacethefirst music engine 💥") — NOT an image. The v1/v2 image
+"Devon music engine 💥") — NOT an image. The v1/v2 image
 card (render_music_card / render_music_thumb / the thumb plumbing)
 was the wrong read and is gone by the owner's order. The thumb
 tests below were deleted with that machinery, each deletion
@@ -32,11 +32,12 @@ from nomorals.social.chat.base import ChatKind, ChatRef, MediaRef
 # The text-art card for Midnight City / M83, exactly as
 # render_music_text_card renders it.
 CAPTION = ("✦•┈๑⋅⋯ ⋯⋅๑┈•✦\n"
-           "💥 Peacethefirst music engine 💥\n"
+           "💥 Devon music engine 💥\n"
            "✦•┈๑⋅⋯ ⋯⋅๑┈•✦\n"
-           "♪ Ｍｉｄｎｉｇｈｔ Ｃｉｔｙ\n"
-           "✧ M83\n"
-           "(^～^;ゞ ♪")
+           "♪ Ｍｉｄｎｉｇｈｔ Ｃｉｔｙ ♫\n"
+           "🎤 M83\n"
+           "(^～^;ゞ ♪\n"
+           "✦•┈๑⋅⋯ ⋯⋅๑┈•✦")
 
 
 class _FakeBridge:
@@ -184,14 +185,14 @@ class TestOneMessageDelivery:
         assert calls[0].kwargs.get("kind") == "audio"
         assert "thumb" not in calls[0].kwargs
         caption = calls[0].kwargs.get("caption") or ""
-        assert "Peacethefirst music engine 💥" in caption
+        assert "Devon music engine 💥" in caption
         assert "Ｍｉｄｎｉｇｈｔ Ｃｉｔｙ" in caption
         # A version carries no buttons of its own (a tap can never
         # recurse) — the card is the whole message.
         assert "buttons" not in calls[0].kwargs
         # The version rides in the fullwidth title line.
         assert "Ｒｅｖｅｒｂ ｖｅｒｓｉｏｎ" in line
-        assert "Peacethefirst music engine" in line
+        assert "Devon music engine" in line
 
     def test_text_card_never_blocks_audio(self):
         # The text-art card is pure text — there is no render to
@@ -209,7 +210,7 @@ class TestOneMessageDelivery:
         assert len(calls) == 1, calls
         assert calls[0].kwargs.get("kind") == "audio"
         assert "thumb" not in calls[0].kwargs
-        assert "Peacethefirst music engine" in line
+        assert "Devon music engine" in line
 
 
 # ── Telegram: Bot API audio carries the dressed caption ────────────

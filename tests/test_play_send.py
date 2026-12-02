@@ -168,7 +168,12 @@ class ChatSendTests(unittest.TestCase):
                                          chat)
         # The delivered item's own line — no "sent …" receipt — plus
         # the version-buttons hint line naming the typed grammar.
-        self.assertTrue(result.startswith("🎵 Test Track"))
+        # Since the one-card fix the line is the designed card
+        # (header + fullwidth title + footer), not a plain song line.
+        self.assertTrue(result.startswith("✦"))
+        self.assertIn("Devon music engine 💥", result)
+        self.assertIn("Ｔｅｓｔ Ｔｒａｃｋ", result)
+        self.assertIn("Powered by peacethefirst", result)
         self.assertIn("Versions:", result)
         self.assertIn("reverb", result.lower())
         self.assertNotIn("sent", result)

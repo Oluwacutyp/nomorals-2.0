@@ -1,25 +1,47 @@
-"""The peacethefirst music engine card — TEXT ART, not an image.
+"""The Devon music engine card — TEXT ART, not an image.
 
 A /play download lands WITH the audio in one message, dressed in the
 message text itself: the card is cool design art in text and
 emoticons/kaomoji — a header, dividers, the title in fullwidth flash,
-the artist line, a kaomoji — headed ``Peacethefirst music engine 💥``.
+the artist line, a kaomoji — headed ``Devon music engine 💥``.
 
 (Owner correction 2026-11-30: "card" meant text art in the message,
 never an image. The v1/v2 image card — ``render_music_card`` /
 ``render_music_thumb`` and the thumbnail plumbing — was the wrong
 read and is gone; this module is the card now.)
 
+(Owner rename 2026-12-01: the header is "Devon music engine", not
+"Peacethefirst music engine". The FOOTER stays "Powered by
+peacethefirst" exactly — that mark is the house stamp, unchanged.)
+
 ``render_music_text_card`` returns a plain string: no platform-only
 markup, so it reads on Telegram and WhatsApp alike. Pure text,
 deterministic, never raises.
+
+Two compositions ride on the card:
+
+* ``render_music_caption`` — a delivered song's media caption: the
+  card + the caller's extra lines (version hint, source note) + the
+  house footer. Media captions are never gateway-stamped, so the
+  caption carries the footer itself.
+* ``render_music_stage`` — a status message (attempting sources,
+  downloading, fetching a version): the card + one stage line, so
+  every stage of a play shows the design, never plain text.
 """
 
 from __future__ import annotations
 
-BRAND_LINE = "Peacethefirst music engine"
+from ..core.branding import BRAND_TEXT
 
-__all__ = ["BRAND_LINE", "render_music_text_card", "to_fullwidth"]
+BRAND_LINE = "Devon music engine"
+
+__all__ = [
+    "BRAND_LINE",
+    "render_music_text_card",
+    "render_music_caption",
+    "render_music_stage",
+    "to_fullwidth",
+]
 
 _DIVIDER = "✦•┈๑⋅⋯ ⋯⋅๑┈•✦"
 _KAOMOJI = "(^～^;ゞ"
@@ -61,23 +83,60 @@ def to_fullwidth(text: str) -> str:
 def render_music_text_card(title: str, artist: str) -> str:
     """The text-art card for one delivered song → the dressed text.
 
-    Header, dividers, the title in fullwidth flash, the artist line,
-    a kaomoji. An empty title falls back to "audio"; an empty artist
-    drops the artist line. The block is short by design (~200 chars)
-    so it fits the 1024-char media-caption cap with room for the
-    source/licence lines the send sites append after it.
+    Header, dividers, the title in fullwidth flash with music notes,
+    the artist line, a kaomoji, a closing divider. An empty title
+    falls back to "audio"; an empty artist drops the artist line.
+    The block is short by design (~250 chars) so it fits the
+    1024-char media-caption cap with room for the hint and footer
+    the send sites append after it.
     """
     name = (title or "").strip() or "audio"
     if len(name) > _TITLE_MAX:
         name = name[:_TITLE_MAX - 1] + "…"
+    # A URL title (a /download ack) is left as-is — fullwidth would
+    # mangle the address into unreadable characters.
+    shown = name if name.startswith(("http://", "https://")) \
+        else to_fullwidth(name)
     lines = [
         _DIVIDER,
         f"💥 {BRAND_LINE} 💥",
         _DIVIDER,
-        f"♪ {to_fullwidth(name)}",
+        f"♪ {shown} ♫",
     ]
     who = (artist or "").strip()
     if who:
-        lines.append(f"✧ {who}")
+        lines.append(f"🎤 {who}")
     lines.append(f"{_KAOMOJI} ♪")
+    lines.append(_DIVIDER)
     return "\n".join(lines)
+
+
+def render_music_caption(title: str, artist: str, *, extra: str = "") -> str:
+    """A delivered song's media caption: the card + extra + footer.
+
+    ``extra`` is the caller's lines under the card (the version
+    hint, a source/substitution note) — joined after a blank line
+    so the card reads as a card. The house footer
+    (``Powered by peacethefirst``) closes it: media captions are
+    never gateway-stamped, so the caption carries the mark itself.
+    Text replies (lyrics) get the stamp from the gateway instead,
+    so they use the bare card, never this.
+    """
+    text = render_music_text_card(title, artist)
+    extra = (extra or "").strip("\n")
+    if extra:
+        text += "\n\n" + extra
+    text += "\n" + BRAND_TEXT
+    return text
+
+
+def render_music_stage(title: str, artist: str, stage: str) -> str:
+    """A status message: the text-art card + one stage line.
+
+    Attempting sources, downloading, fetching a version — every
+    stage of a play carries the design (header + song + artist),
+    never plain text. An empty stage returns the bare card.
+    """
+    card = render_music_text_card(title, artist)
+    line = (stage or "").strip()
+    return f"{card}\n{line}" if line else card

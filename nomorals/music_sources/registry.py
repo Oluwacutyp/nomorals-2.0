@@ -583,7 +583,18 @@ MUSIC_REGISTRY: List[MusicSource] = [
        formats=[], quality_ceiling="metadata only",
        licence="Open (MIT-style)", volatility="platform_api",
        bulk=False, api=True, bot_wall=False, etiquette=API_POLITE,
-       notes="Open synced-lyrics service; community contributions."),
+       notes="Open synced-lyrics service; community contributions. "
+             "First lyrics source in nomorals/media/lyrics.py "
+             "(fetch_lyrics tries lrclib, then lyrics.ovh)."),
+    _M(id="lyrics_ovh", name="Lyrics.ovh", source_class="metadata",
+       auth="none", formats=[], quality_ceiling="metadata only",
+       licence="Open", volatility="platform_api",
+       bulk=False, api=True, bot_wall=False, etiquette=API_POLITE,
+       notes="Open lyrics API (api.lyrics.ovh/v1/{artist}/{title}); "
+             "no key. Second lyrics source in "
+             "nomorals/media/lyrics.py — plain lyrics only, no "
+             "synced lines (verified live 2026-12-01: Coldplay "
+             "\"Yellow\" returns the real lyrics)."),
     _M(id="cover_art_archive", name="Cover Art Archive",
        source_class="metadata", auth="none", formats=["JPEG", "PNG"],
        quality_ceiling="full artwork", licence="Open (CC0)",
