@@ -313,8 +313,28 @@ class GroupedListingConsumerTests(unittest.TestCase):
         return reg
 
     def test_tool_loop_full_listing_comes_from_grouped_listing(self):
-        loop = ToolCallingLoop(None, self._registry())
-        listing = loop._tool_listing()
+        # The grouped listing is the fallback when ranking is
+        # unavailable — NOT the empty-query default. An empty query
+        # used to dump the full grouped set here (~315k chars vs the
+        # 8192-token window; the input_size guardrail blocked the
+        # call on iteration 1 — live defect 2026-12-02, /trendops
+        # apply roadster + a 1s video), so the loop now ranks the
+        # neutral core for empty queries instead. This pins the
+        # fallback itself: ranking yields nothing, the full listing
+        # still comes from grouped_listing.
+        class Unranked:
+            def __init__(self, reg):
+                self._reg = reg
+
+            def ranked_listing(self, query, capabilities=None, limit=40):
+                return ""
+
+            def grouped_listing(self, capabilities=None):
+                return self._reg.grouped_listing(
+                    capabilities=capabilities)
+
+        loop = ToolCallingLoop(None, Unranked(self._registry()))
+        listing = loop._tool_listing(query="something")
         self.assertIn("grouped by state", listing)
         self.assertIn("## requires resource/lease (1)", listing)
         self.assertIn("[leases: gpu]", listing)

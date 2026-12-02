@@ -985,6 +985,7 @@ class PartnerBrain:
         history: list[Any] | tuple[Any, ...] = (),
         gate_mode: str = "open",
         is_owner: bool = True,
+        media_notes: list[str] | tuple[str, ...] = (),
     ) -> Any:
         """Generate a reply via the tool-calling loop.
 
@@ -992,6 +993,17 @@ class PartnerBrain:
         from plain language — no hardcoded intent routing. Gating is
         enforced at execution: restricted actors get a filtered tool list
         AND capability denial at call time.
+
+        ``media_notes`` are the notes :meth:`_media_notes` already
+        computed for this message (vision descriptions, video/audio
+        notes, document digests). They ride the loop's context lines
+        so the model sees what arrived — the loop previously never
+        received them, so a photo/video turn was blind to its own
+        media — and when the message has no text they ARE the goal:
+        a textless turn otherwise ranks by an empty query and the
+        listing falls through to the full 814-tool dump, which blows
+        the serving window and blocks on iteration 1 (live defect
+        2026-12-02: ``/trendops apply roadster`` + 1s video).
 
         Returns the raw ``ToolLoopResult`` — the caller converts it to
         parts with :func:`_parts_from_tool_loop_result` and reads its
@@ -1018,6 +1030,13 @@ class PartnerBrain:
             except Exception as e:
                 record_failure("brain.PartnerBrain.generate_with_tools", e)
                 capabilities = None
+        notes = [str(n) for n in (media_notes or ()) if str(n).strip()]
+        goal = message.text or ""
+        if not goal.strip() and notes:
+            # Textless turn: the media notes are the turn. They give
+            # the tool ranking a real query ("video: ..." ranks video
+            # tools) and the model something to answer about.
+            goal = " ".join(notes)
         loop_ctx = {
             "platform": getattr(chat, "platform", ""),
             "chat_key": getattr(chat, "key", ""),
@@ -1038,8 +1057,8 @@ class PartnerBrain:
             "turn_text": message.text or "",
         }
         result = loop.run(
-            message.text or "",
-            context_lines=context_lines,
+            goal,
+            context_lines=(list(context_lines) + notes),
             history=history,
             actor=actor,
             capabilities=capabilities,
@@ -1429,6 +1448,7 @@ class PartnerBrain:
                     history=list(history),
                     gate_mode=gate_mode,
                     is_owner=True,
+                    media_notes=media_notes,
                 )
                 tool_loop_parts = _parts_from_tool_loop_result(
                     tool_loop_result, is_owner=True)

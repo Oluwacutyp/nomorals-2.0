@@ -10345,7 +10345,23 @@ class RuntimeMediaMixin:
         if not footage:
             return None
         store.pop(chat_key, None)
-        result = self._trendops_apply(ask.get("format") or "", [footage])
+        try:
+            result = self._trendops_apply(ask.get("format") or "", [footage])
+        except Exception as exc:  # noqa: BLE001 - a named cut failure answers
+            # A failed cut answers honestly instead of vanishing: the
+            # armed-ask chain swallows any exception here and the turn
+            # falls through to the brain — which is how a beatless
+            # 1s clip died on the input_size block instead of hearing
+            # why the cut couldn't happen (live defect 2026-12-02).
+            # Only the cut's own named errors are answered here;
+            # anything else still propagates to the chain guard.
+            from ...media_edit.videos import MediaEditError
+
+            if not isinstance(exc, MediaEditError):
+                raise
+            fmt = ask.get("format") or ""
+            return (f"🎬 couldn't cut that: {exc} — send footage with "
+                    f"a clear beat, or run /trendops apply {fmt} again.")
         return result.text if hasattr(result, "text") else str(result)
 
     def _trendops_apply(self, fmt_name: str, footage: list[str], *,

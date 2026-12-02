@@ -464,7 +464,20 @@ class ToolCallingLoop:
         declarations on the line, so what a spec declares is what the
         brain sees. Falls back to the flat listing when grouping is
         unavailable.
+
+        A textless turn (a photo/video sent on its own) carries no
+        ranking query — and the full grouped listing does NOT fit the
+        serving window: 814 tools run to ~315k chars (~78k tokens
+        against the 8192-token default window, measured 2026-12-02).
+        The fit cannot drop the system prompt ("sacred"), so the
+        input_size guardrail blocks the call on iteration 1 — the
+        live ``/trendops apply roadster`` + 1s-video failure. An
+        empty query therefore ranks the neutral core instead of
+        dumping the full set: bounded, core tools always visible,
+        and the model asks ``tools_list`` for the rest.
         """
+        if not query or not query.strip():
+            query = "general"
         if query:
             try:
                 ranked = self.registry.ranked_listing(
