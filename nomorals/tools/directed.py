@@ -449,7 +449,11 @@ def register(registry: Any) -> None:
             "character's voice). diffusion: auto (Wan, then LTX) | wan "
             "| ltx | none — a diffusion establishing clip renders when "
             "a GPU backend is available and is refused honestly "
-            "otherwise; the talking head still delivers. Returns the "
+            "otherwise; the talking head still delivers. realism: auto "
+            "| space | none — the full-frame realistic render on free "
+            "GPU Spaces (Wan motion + LatentSync lip-sync); when no "
+            "free GPU answers it refuses honestly and the CPU talking "
+            "head delivers as the fallback. Returns the "
             "MP4 path, the backends that actually rendered, and the "
             "honest note."
         ),
@@ -458,6 +462,7 @@ def register(registry: Any) -> None:
     def character_video(character: str, script: str, *, face: str = "",
                         voice: str = "", diffusion: str = "auto",
                         diffusion_prompt: str = "",
+                        realism: str = "auto",
                         workdir: str | None = None) -> dict[str, Any]:
         # lazy import (the directed tools import their organs inside
         # the function, at the top of the body — isort flags a
@@ -467,6 +472,7 @@ def register(registry: Any) -> None:
             res = _chain(character, script, face=face, voice=voice,
                          diffusion=diffusion,
                          diffusion_prompt=diffusion_prompt,
+                         realism=realism,
                          workdir=workdir)
         except Exception as exc:  # noqa: BLE001 - includes ImportError
             # and ModelUnavailable (both surface as an honest error);
@@ -479,6 +485,9 @@ def register(registry: Any) -> None:
                 "rvc_applied": res.rvc_applied,
                 "diffusion_backend": res.diffusion_backend,
                 "diffusion_refused": res.diffusion_refused,
+                "realistic": res.realistic,
+                "realism_backend": res.realism_backend,
+                "realism_refused": res.realism_refused,
                 "duration_s": res.duration_s, "note": res.note}
 
     @registry.register(

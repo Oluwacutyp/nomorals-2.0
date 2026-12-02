@@ -12,6 +12,11 @@ Rungs (best available, never faked):
   latentsync -> wav2lip -> warp). On a CPU box Wav2Lip is the rung
   that renders. A photo becomes a still video first; a video face
   is used directly.
+- realism (gapfix193): before the CPU talking head, the chain tries
+  the full-frame diffusion render on free GPU Spaces (Wan 2.2
+  motion clip -> LatentSync lip-sync, :mod:`realism`). When no free
+  GPU answers it refuses honestly and the CPU path delivers,
+  saying it is the fallback.
 - diffusion clip: Wan first (quality), then LTX (reach); when
   neither is available the refusal is recorded in the result and
   the talking head alone is the final video — the chain still
@@ -70,6 +75,10 @@ class CharacterVideoResult:
     diffusion_path: str = ""
     diffusion_refused: str = ""
     duration_s: float = 0.0
+    # realism rung (gapfix193): full-frame diffusion on a free GPU.
+    realistic: bool = False
+    realism_backend: str = ""
+    realism_refused: str = ""
 
     def message(self) -> str:
         return (f"🎞️ {self.path}\n"
@@ -354,6 +363,7 @@ def character_video(character: Any, script: str, *, face: str = "",
                     voice: str = "", diffusion: str = "auto",
                     diffusion_prompt: str = "",
                     duration_s: float = 5.0,
+                    realism: str = "auto",
                     workdir: str | None = None,
                     out_path: str | None = None,
                     face_box: tuple[float, float, float, float] | None = None,
@@ -368,6 +378,12 @@ def character_video(character: Any, script: str, *, face: str = "",
     "auto" (Wan, then LTX) | "wan" | "ltx" | "none" — a diffusion
     clip is rendered when a backend is available and refused
     honestly otherwise; the talking head still delivers.
+    ``realism``: "auto" | "space" | "none" — the realistic rung
+    (photo -> Wan 2.2 motion clip on a free GPU Space -> LatentSync
+    full-frame lip-sync on a free GPU Space). When it renders, the
+    talking head IS the realistic clip; when no free GPU answers it
+    refuses honestly and the CPU path below delivers instead, saying
+    so in the result.
 
     Raises ``ValueError`` for a missing character/face/script and
     ``ModelUnavailable`` when no lip-sync backend can render.
@@ -396,28 +412,64 @@ def character_video(character: Any, script: str, *, face: str = "",
     audio_path = spoken["path"]
     audio_len = _wav_duration(audio_path)
 
-    # 2 — talking head: photo -> still video -> lip sync.
+    # 2 — talking head. The realism rung first (photo only): a
+    # full-frame diffusion render on a free GPU Space. When it
+    # refuses, the CPU path below delivers and says it is the
+    # fallback — never a fake, never silence.
     ext = Path(face_path).suffix.lower()
-    if ext in _IMAGE_EXTS:
-        still = _still_video(face_path, audio_len + 0.5,
-                             str(wd / "still.mp4"))
-        face_video = still
-    else:
-        face_video = face_path
-    try:
-        synced = lip_sync(face_video, audio_path, face_box=face_box,
-                          prefer="auto", workdir=str(wd))
-    except ModelUnavailable:
-        raise
-    head_path = synced.path
-    head_backend = synced.backend
+    realistic = False
+    realism_backend = ""
+    realism_refused = ""
+    head_path = ""
+    head_backend = ""
+    realism_mode = (realism or "auto").strip().lower()
+    if ext in _IMAGE_EXTS and realism_mode != "none":
+        from .realism import realistic_video
 
-    # 3 — optional diffusion clip (establishing shot).
+        motion_prompt = (f"{spec['name'] or 'A person'} speaking to "
+                         f"camera, natural subtle head movement and "
+                         f"blinking, same face, same lighting. {text[:120]}")
+        real = realistic_video(face_path, audio_path, motion_prompt,
+                               audio_len_s=audio_len, workdir=str(wd))
+        if real["ok"]:
+            realistic = True
+            head_path = real["path"]
+            head_backend = (real["i2v_backend"] + "+" +
+                            real["lipsync_backend"])
+            realism_backend = head_backend
+        else:
+            realism_refused = str(real["reason"])
+            _log.info("character_video: realistic render refused (%s) — "
+                      "CPU fallback", realism_refused)
+    if not head_path:
+        if ext in _IMAGE_EXTS:
+            still = _still_video(face_path, audio_len + 0.5,
+                                 str(wd / "still.mp4"))
+            face_video = still
+        else:
+            face_video = face_path
+        try:
+            synced = lip_sync(face_video, audio_path, face_box=face_box,
+                              prefer="auto", workdir=str(wd))
+        except ModelUnavailable:
+            raise
+        head_path = synced.path
+        head_backend = synced.backend
+
+    # 3 — optional diffusion clip (establishing shot). Skipped when
+    # the realistic rung rendered: the motion clip is already inside
+    # the talking head, and a second diffusion clip would only repeat
+    # it. The local clip still runs for the CPU fallback path.
     diff_backend = ""
     diff_path = ""
     diff_refused = ""
     diff_mode = (diffusion or "auto").strip().lower()
-    if diff_mode != "none":
+    if realistic:
+        # the motion clip is already inside the talking head — no
+        # second clip is prepended (diff_path stays empty so the
+        # assembly does not repeat it silently).
+        diff_backend = "wan-space"
+    elif diff_mode != "none":
         prompt = (diffusion_prompt or "").strip() or (
             f"{spec['name'] or 'A person'} speaking to camera. "
             f"{text[:120]}")
@@ -453,6 +505,12 @@ def character_video(character: Any, script: str, *, face: str = "",
     note_parts = [f"{spec['name'] or 'character'} speaks: "
                   f"{spoken['note']}; talking head via "
                   f"{head_backend}"]
+    if realistic:
+        note_parts.append("realistic full-frame render "
+                          f"({realism_backend})")
+    elif realism_refused:
+        note_parts.append("realistic render refused — "
+                          f"{realism_refused}; CPU fallback")
     if diff_path:
         note_parts.append(f"diffusion establishing clip via "
                           f"{diff_backend}")
@@ -466,7 +524,10 @@ def character_video(character: Any, script: str, *, face: str = "",
             "voice": spoken["voice"],
             "lipsync_backend": head_backend,
             "diffusion_backend": diff_backend,
-            "diffusion_refused": diff_refused}
+            "diffusion_refused": diff_refused,
+            "realistic": realistic,
+            "realism_backend": realism_backend,
+            "realism_refused": realism_refused}
     return CharacterVideoResult(
         path=final, note=note, prompt=text, meta=meta,
         voice=spoken["voice"], voice_backend=spoken["backend"],
@@ -475,4 +536,7 @@ def character_video(character: Any, script: str, *, face: str = "",
         diffusion_backend=diff_backend,
         diffusion_path=diff_path,
         diffusion_refused=diff_refused,
-        duration_s=total)
+        duration_s=total,
+        realistic=realistic,
+        realism_backend=realism_backend,
+        realism_refused=realism_refused)

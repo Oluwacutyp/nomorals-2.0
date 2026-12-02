@@ -5,6 +5,12 @@ character_chain.py this file fails at collection (one
 ModuleNotFoundError). On the lane tree it runs green; the real
 Wav2Lip render test runs only when the backend is actually
 provisioned and skips honestly otherwise.
+
+The chain calls below pin realism="none": these are the CPU-path
+tests. The realism rung (free-GPU Space) has its own file,
+test_gapfix_human_realism.py, where its success and refusal paths
+are stubbed; pinning it off here keeps this battery offline-fast
+instead of burning a Space call (and its quota) per test.
 """
 
 from __future__ import annotations
@@ -121,7 +127,7 @@ def test_chain_stubbed_talking_head_photo(tmp_path, monkeypatch):
     monkeypatch.setattr(cc, "lip_sync", _stub_lip_sync(tmp_path))
     res = cc.character_video(
         {"name": "Ana", "face_ref": face}, "hello there",
-        diffusion="auto", tts_fn=_tts_fn(tmp_path),
+        diffusion="auto", realism="none", tts_fn=_tts_fn(tmp_path),
         workdir=str(tmp_path / "wd"),
         out_path=str(tmp_path / "out.mp4"))
     assert os.path.isfile(res.path)
@@ -149,7 +155,7 @@ def test_chain_diffusion_none_skips_clip(tmp_path, monkeypatch):
     monkeypatch.setattr(cc, "lip_sync", _stub_lip_sync(tmp_path))
     res = cc.character_video(
         {"name": "Ana", "face_ref": face}, "hello there",
-        diffusion="none", tts_fn=_tts_fn(tmp_path),
+        diffusion="none", realism="none", tts_fn=_tts_fn(tmp_path),
         workdir=str(tmp_path / "wd2"),
         out_path=str(tmp_path / "out2.mp4"))
     assert os.path.isfile(res.path)
@@ -161,7 +167,7 @@ def test_chain_video_face_used_directly(tmp_path, monkeypatch):
     monkeypatch.setattr(cc, "lip_sync", _stub_lip_sync(tmp_path))
     res = cc.character_video(
         {"name": "Ana", "face_ref": FACE_VIDEO}, "hello there",
-        diffusion="none", tts_fn=_tts_fn(tmp_path),
+        diffusion="none", realism="none", tts_fn=_tts_fn(tmp_path),
         workdir=str(tmp_path / "wd3"),
         out_path=str(tmp_path / "out3.mp4"))
     assert os.path.isfile(res.path)
@@ -173,7 +179,7 @@ def test_chain_rvc_unavailable_falls_back(tmp_path, monkeypatch):
     monkeypatch.setattr(cc, "lip_sync", _stub_lip_sync(tmp_path))
     res = cc.character_video(
         {"name": "Ana", "face_ref": face, "rvc_model": "no-such-model"},
-        "hello there", diffusion="none", tts_fn=_tts_fn(tmp_path),
+        "hello there", diffusion="none", realism="none", tts_fn=_tts_fn(tmp_path),
         workdir=str(tmp_path / "wd4"),
         out_path=str(tmp_path / "out4.mp4"))
     assert os.path.isfile(res.path)
@@ -237,7 +243,7 @@ def test_real_wav2lip_talking_head(tmp_path, monkeypatch):
     out = str(tmp_path / "real.mp4")
     res = cc.character_video(
         {"name": "Ana", "face_ref": face}, SCRIPT,
-        diffusion="none", tts_fn=real_tts,
+        diffusion="none", realism="none", tts_fn=real_tts,
         workdir=str(tmp_path / "wd-real"), out_path=out)
     assert os.path.isfile(res.path)
     assert res.lipsync_backend == "wav2lip"
