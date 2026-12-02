@@ -60,6 +60,14 @@ VALID_VOLATILITIES = {
     "commercial",
     "indie",
     "platform_api",
+    # A scraped page, not an API: layout changes and bot walls move
+    # it at least as fast as an API. Added 2026-12-02 — the lyrics
+    # ship registered notjustok as platform_scrape, the taxonomy had
+    # no such value, and the import-time ValueError took the whole
+    # music_sources package (and the radio + focus_mix tool modules)
+    # down at boot. Do NOT relabel a scrape as platform_api: the
+    # distinction (api=False) is real.
+    "platform_scrape",
 }
 
 # Health-check cadence in hours, derived from volatility.
@@ -68,6 +76,8 @@ VOLATILITY_HEALTH_HOURS = {
     "commercial": 168,
     "indie": 24,
     "platform_api": 6,
+    # Same as platform_api: a page can change without notice.
+    "platform_scrape": 6,
 }
 
 DEFAULT_PACK: Dict[str, str] = {"nation": "*", "language": "*"}

@@ -173,13 +173,18 @@ class TestLookups:
 
 class TestHealthDue:
     def test_health_hours_by_volatility(self):
+        # platform_scrape: 6h, same as platform_api — added 2026-12-02
+        # when the lyrics ship registered notjustok as a scrape and the
+        # missing taxonomy value broke the boot (radio + focus_mix down).
         assert VOLATILITY_HEALTH_HOURS == {
             "institutional": 720,
             "commercial": 168,
             "indie": 24,
             "platform_api": 6,
+            "platform_scrape": 6,
         }
         assert _make_source("platform_api").health_check_hours == 6
+        assert _make_source("platform_scrape").health_check_hours == 6
         assert _make_source("indie").health_check_hours == 24
         assert _make_source("commercial").health_check_hours == 168
         assert _make_source("institutional").health_check_hours == 720
