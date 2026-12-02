@@ -3286,6 +3286,7 @@ class GroupSurface:
                 " (content not in the live cache)"
             callouts.append({
                 "to": cfg.antidelete_callout_to,
+                "user_id": author,
                 "text": f"🗑 {who} deleted a message:{shown}"})
         return {"callouts": callouts, "cached": bool(cached)}
 
@@ -3319,6 +3320,7 @@ class GroupSurface:
                 if author else "Someone"
             callouts.append({
                 "to": cfg.antiedit_callout_to,
+                "user_id": author,
                 "text": f"✏️ {who} edited a message: "
                         f"“{old[:120]}” → “{(new_text or '')[:120]}”"})
         return {"callouts": callouts, "cached": bool(cached)}

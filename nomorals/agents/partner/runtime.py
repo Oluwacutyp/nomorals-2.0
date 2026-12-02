@@ -10213,9 +10213,35 @@ class PartnerRuntime(
                 fresh=True, reply_to=reply_to)
             self._note_control_answer(message, _pointer)
             return _pointer
+        # Tagging, generalized (owner 2026-12-02): a control
+        # reply in a group tags its addressee -- the sender,
+        # unless the reply already carries authored mentions
+        # (the claim case) -- so the room sees who the answer
+        # is for and the user is actually told. DMs and
+        # channels tag nobody; a reply that already tags keeps
+        # its own tag. Tagging never eats an answer.
+        try:
+            from ...social.chat.mentions import tag_for_reply
+
+            text, _tagged_pings, _tagged_real = tag_for_reply(
+                str(message.chat.platform or ""),
+                str(getattr(message.chat, "kind", "") or ""),
+                str(getattr(message, "sender_id", "") or ""),
+                sender_username=str(
+                    getattr(message, "sender_username", "") or ""),
+                sender_name=str(getattr(message, "sender", "") or ""),
+                body=text,
+                existing_mentions=mentions or None)
+            if _tagged_pings:
+                mentions = list(dict.fromkeys(
+                    list(mentions) + list(_tagged_pings)))
+        except Exception as e:  # noqa: BLE001 - tagging never eats a reply
+            record_failure(
+                "runtime.PartnerRuntime._send_control_reply.tag", e)
         self._typing_for(message.chat, text)
         parse_mode = "HTML" if ("<b>" in text or "<code>" in text
-                                or "<i>" in text) else ""
+                                or "<i>" in text or "<a " in text
+                                or "<a>" in text) else ""
         if session:
             _was_media = self._live_session_registry().is_media(
                 str(message.chat.key or ""), session)
@@ -10266,7 +10292,8 @@ class PartnerRuntime(
                     _body = _body[: -len(_form)]
                     break
             if not any(tag in _body
-                       for tag in ("<b>", "<code>", "<i>")):
+                       for tag in ("<b>", "<code>", "<i>",
+                                   "<a ", "<a>")):
                 _note = self._send_long_checked(
                     message.chat.platform, message.chat, text,
                     title="control reply")

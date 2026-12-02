@@ -406,7 +406,7 @@ class RuntimeGroupMixin:
                 caption="✉️ disclosure draft — sending is your call")
 
     def _send(self, chat, text: str, *, buttons=None,  # type: ignore[no-untyped-def]
-              parse_mode: str = ""):
+              parse_mode: str = "", mentions=None, tag_user_id: str = ""):
         """The mixin's own outbound channel (welcomes, goodbyes,
         notices).  This method was CALLED by every welcome path
         since P1 but defined NOWHERE on PartnerRuntime — the live
@@ -423,10 +423,35 @@ class RuntimeGroupMixin:
         standing designation of the bot as the room's system
         sender (§33 gate) — action type "post", authority
         "owner-designated".  Logging never breaks the send.
+
+        ``tag_user_id`` names the member the send is ABOUT
+        (a welcome's joiner, a captcha's member): in a group
+        their real tag leads the text and the ping list rides
+        the gateway send -- the same shared renderer as the
+        control replies, never hand-rolled per call site.
+        ``mentions`` is a ready ping list for callers that
+        already rendered one. A tag never changes the words
+        themselves, only who they reach.
         """
-        result = self.gateway.send(chat.platform, chat, str(text),
+        pings = [str(m) for m in (mentions or []) if m]
+        body = str(text)
+        if tag_user_id and str(
+                getattr(chat, "kind", "") or "") == "group":
+            frag, tp = self._mention_for_member(
+                chat, tag_user_id,
+                allow_html=parse_mode in ("", "HTML"))
+            if frag:
+                body = f"{frag} {body}" if body.strip() else frag
+                pings = list(dict.fromkeys(
+                    pings + [str(x) for x in tp if x]))
+            if (not parse_mode and frag.startswith("<a ")
+                    and str(getattr(chat, "platform", "") or "")
+                    .startswith("telegram")):
+                parse_mode = "HTML"
+        result = self.gateway.send(chat.platform, chat, body,
                                    buttons=buttons,
-                                   parse_mode=parse_mode)
+                                   parse_mode=parse_mode,
+                                   mentions=pings or None)
         try:
             from ...cognition.representation import (
                 log_representation_action,
@@ -907,13 +932,19 @@ class RuntimeGroupMixin:
                 record, settings=surface.store.settings(key))
         else:
             body, buttons = text, None
+        # The notice is ABOUT its recorded member (a warned /
+        # muted / banned user, a drop's funder): their real tag
+        # leads it, so the room sees who it concerns and the
+        # member is actually told -- never just "Name [id]".
+        notice_uid = str((record or {}).get("user_id") or "")
         if not self._claim_system_send(
                 message.chat, "action_notice", body,
                 surface=surface, group_key=key):
             return
         result = self._send(
             message.chat, body, buttons=buttons,
-            parse_mode=self._rendered_mode(message, body))
+            parse_mode=self._rendered_mode(message, body),
+            tag_user_id=notice_uid or "")
         if record is not None:
             mid = getattr(result, "message_id", "") or ""
             if mid:
@@ -938,7 +969,7 @@ class RuntimeGroupMixin:
             return "HTML"
         return ""
 
-    def _card(self, message, card, buttons=None, *, xmd_frame: bool = False, session: str = "", session_edit: bool = False):  # type: ignore[no-untyped-def]
+    def _card(self, message, card, buttons=None, *, xmd_frame: bool = False, session: str = "", session_edit: bool = False, tag_user_id: str = ""):  # type: ignore[no-untyped-def]
         """Render a typography Card (§27) for this message's
         platform under the group's presentation settings, and
         bundle the buttons the handler authored from the same
@@ -970,45 +1001,97 @@ class RuntimeGroupMixin:
             rendered = render_card(
                 card, platform=platform,
                 settings=surface.store.settings(key))
+        if tag_user_id:
+            # The card is about someone other than the sender
+            # (a /pay recipient): their real tag leads the card
+            # and the ping list rides the ActionableMessage, so
+            # the shared control-reply path never re-tags the
+            # sender over it.
+            mention, pings = self._mention_for(message, tag_user_id)
+            body = str(rendered.text or "").strip()
+            text = f"{mention} {body}" if body else mention
+            return actionable(text, buttons, session=session,
+                              session_edit=session_edit,
+                              mentions=pings or None)
         if buttons is not None:
             return actionable(rendered.text, buttons,
                               session=session,
                               session_edit=session_edit)
         return rendered.text
 
-    def _mention_for(self, message, user_id):  # type: ignore[no-untyped-def]
+    def _mention_for(self, message, user_id, *, allow_html: bool = True):  # type: ignore[no-untyped-def]
         """The reply's ping for one member: ``(text, mentions)``.
 
+        One shared renderer (``social.chat.mentions``) decides the
+        form per platform -- never hand-rolled per call site:
+
         WhatsApp: the sender id IS the JID, so the text is
-        ``@<local>`` and the payload is ``[jid]`` — the same
+        ``@<local>`` and the payload is ``[jid]`` -- the same
         shape /tagall uses, and the only form that actually
         pings (a printed "@name" without the payload does
         not). Telegram: the member's username is the native
-        tag (``@username`` text, no payload — the Bot API
-        needs none); a member with no username gets their
-        name and no ping, honestly. Anything else: the name.
+        tag (``@username`` text, no payload -- the Bot API
+        needs none); a member with no username gets a
+        ``tg://user?id=`` link instead -- still a real tag.
+        Discord: ``<@id>`` text. Anything else, or no id and
+        no username: the plain name, honestly not a tag.
+
+        The sender's own username is used ONLY when the member
+        being tagged IS the sender -- a target's tag never wears
+        the admin's handle.
         """
+        from ...social.chat.mentions import render_mention
+
         uid = str(user_id or "")
         platform = str(
             getattr(message.chat, "platform", "") or "").strip().lower()
-        if platform in ("whatsapp", "wa") and uid:
-            return f"@{uid.split('@')[0]}", [uid]
-        if platform.startswith("telegram") or platform in (
-                "tg", "tgbot", "tgpersonal"):
+        sender_id = str(getattr(message, "sender_id", "") or "")
+        if uid and uid == sender_id:
             username = str(
                 getattr(message, "sender_username", "") or "")
+            name = str(getattr(message, "sender", "") or "")
+        else:
+            username = ""
+            name = ""
+        if not username and (platform.startswith("telegram")
+                             or platform in ("tg", "tgbot",
+                                            "tgpersonal")):
+            try:
+                member = self._group_surface().member(
+                    message.chat.key, uid) or {}
+            except Exception:  # noqa: BLE001 - name fallback
+                member = {}
+            username = str(member.get("username") or "")
             if not username:
-                try:
-                    member = self._group_surface().member(
-                        message.chat.key, uid) or {}
-                except Exception:  # noqa: BLE001 - name fallback
-                    member = {}
-                username = str(member.get("username") or "")
-                if not username:
-                    return str(member.get("name")
-                               or message.sender or uid), []
-            return f"@{username}", []
-        return str(message.sender or uid), []
+                name = str(member.get("name") or "") or name
+        mention = render_mention(platform, uid, username=username,
+                                 display_name=name or uid,
+                                 allow_html=allow_html)
+        return mention.text, mention.pings
+
+    def _mention_for_member(self, chat, user_id, *, allow_html: bool = True):  # type: ignore[no-untyped-def]
+        """``(text, mentions)`` for one member id in a chat, via
+        the surface member record for their username/name -- the
+        ``_send`` channel's form of :meth:`_mention_for`, for
+        sends that carry a chat ref instead of an inbound message.
+        """
+        from ...social.chat.mentions import render_mention
+
+        uid = str(user_id or "")
+        platform = str(getattr(chat, "platform", "") or "")
+        username = ""
+        name = ""
+        try:
+            member = self._group_surface().member(
+                getattr(chat, "key", ""), uid) or {}
+            username = str(member.get("username") or "")
+            name = str(member.get("name") or "")
+        except Exception:  # noqa: BLE001 - name fallback
+            pass
+        mention = render_mention(platform, uid, username=username,
+                                 display_name=name or uid,
+                                 allow_html=allow_html)
+        return mention.text, mention.pings
 
     def _tagged_reply(self, message, text, user_id):  # type: ignore[no-untyped-def]
         """A control reply that tags its addressee: the mention
@@ -1150,7 +1233,8 @@ class RuntimeGroupMixin:
     def _send_acceptance_note(self, surface, key, message,  # type: ignore[no-untyped-def]
                               label: str, reasons: list, *,
                               grace_minutes: int | None = None,
-                              pending_kick: bool = False) -> None:
+                              pending_kick: bool = False,
+                              user_id: str = "") -> None:
         """The restricted member's one message (§28): what to
         fix + the “check me again” button, through the
         typography organ like every presented surface."""
@@ -1173,7 +1257,8 @@ class RuntimeGroupMixin:
                    buttons=buttons_from_spec(
                        [[("check", "Check me again", "recheck")]],
                        settings=surface.store.settings(key)),
-                   parse_mode=self._rendered_mode(message, text))
+                   parse_mode=self._rendered_mode(message, text),
+                   tag_user_id=user_id)
 
     def _captcha_hold_member(self, surface, key, message, user_id,
                              facts) -> bool:  # type: ignore[no-untyped-def]
@@ -1234,7 +1319,8 @@ class RuntimeGroupMixin:
         try:
             result = self._send(
                 message.chat, challenge, buttons=buttons,
-                parse_mode=self._rendered_mode(message, challenge))
+                parse_mode=self._rendered_mode(message, challenge),
+                tag_user_id=str(user_id))
             mid = getattr(result, "message_id", "") or ""
             if mid:
                 entry = surface.store.group(key)
@@ -1302,7 +1388,8 @@ class RuntimeGroupMixin:
                or "you")
         self._send(message.chat,
                    f"{who} — too many wrong answers. A moderator "
-                   "will review you; hang on.")
+                   "will review you; hang on.",
+                   tag_user_id=str(user_id))
 
     def _captcha_intercept_message(self, surface, key, message,
                                    user_id) -> bool:  # type: ignore[no-untyped-def]
@@ -1347,7 +1434,8 @@ class RuntimeGroupMixin:
                         message.chat, welcome,
                         buttons=self._welcome_buttons(surface, key),
                         parse_mode=self._rendered_mode(
-                            message, welcome))
+                            message, welcome),
+                        tag_user_id=str(user_id))
                 return True
             self._execute_group_action(
                 surface, key, adapter, message,
@@ -1410,7 +1498,8 @@ class RuntimeGroupMixin:
              ("decline", "Decline", f"joinq decline {rid}")],
             [("queue", "The queue", "joinq")]],
             settings=surface.store.settings(key)),
-            parse_mode=self._rendered_mode(message, text))
+            parse_mode=self._rendered_mode(message, text),
+            tag_user_id=str(record.get("user_id") or ""))
 
     def _group_adapter(self, platform: str):  # type: ignore[no-untyped-def]
         gateway = getattr(self, "gateway", None)
@@ -1515,7 +1604,8 @@ class RuntimeGroupMixin:
                       "warning here")
         self._send(message.chat, surface._card_render(
             key, card), buttons=buttons,
-            parse_mode="Markdown")
+            parse_mode="Markdown",
+            tag_user_id=str(user_id))
         surface.reputation_note_warned(
             key, rid, user_id=user_id, mode=mode)
 
@@ -1704,7 +1794,7 @@ class RuntimeGroupMixin:
                         # the challenge is the only reply.
                         continue
                     if text:
-                        welcomed.append(text)
+                        welcomed.append((text, user_id))
                     self._reputation_join_hook(
                         surface, key, message, user_id=user_id,
                         username=str(member.get("username") or ""),
@@ -1742,7 +1832,7 @@ class RuntimeGroupMixin:
                         username=facts["username"],
                         group_name=str(message.chat.title or ""))
                     if text:
-                        welcomed.append(text)
+                        welcomed.append((text, user_id))
                 elif out.get("verdict") == "restricted":
                     label = (facts["name"]
                              or (f"@{facts['username']}"
@@ -1752,7 +1842,8 @@ class RuntimeGroupMixin:
                         surface, key, message, label,
                         out.get("reasons") or [],
                         grace_minutes=out.get("grace_minutes"),
-                        pending_kick=bool(out.get("pending_kick")))
+                        pending_kick=bool(out.get("pending_kick")),
+                        user_id=user_id)
                 elif out.get("verdict") == "captcha":
                     # Raid posture with raid_action captcha, or
                     # a clean admit the captcha owns: hold them
@@ -1791,17 +1882,20 @@ class RuntimeGroupMixin:
                 if surface.rhythm_silent(key):
                     # Welcomes are system output: during silent
                     # hours they wait for the morning digest.
-                    for text in welcomed:
+                    # The pair unpacks: the held text is the
+                    # welcome itself, never the tuple's repr.
+                    for text, _joiner_id in welcomed:
                         surface.rhythm_hold(key, "welcome",
                                             text)
                 else:
-                    for text in welcomed:
+                    for text, joiner_id in welcomed:
                         self._send(
                             message.chat, text,
                             buttons=self._welcome_buttons(
                                 surface, key),
                             parse_mode=self._rendered_mode(
-                                message, text))
+                                message, text),
+                            tag_user_id=joiner_id)
                     # The welcome moment (§21): a GIF/sticker
                     # rides the welcome where the group's
                     # expression settings allow — same gate,
@@ -1866,7 +1960,8 @@ class RuntimeGroupMixin:
                                 surface, key, message, label,
                                 admitted.get("reasons") or [],
                                 grace_minutes=admitted.get(
-                                    "grace_minutes"))
+                                    "grace_minutes"),
+                                user_id=user_id)
                         elif admitted.get("welcome"):
                             text = surface.welcome_text_for(
                                 key, name=facts["name"],
@@ -1886,7 +1981,8 @@ class RuntimeGroupMixin:
                                                 surface, key)),
                                         parse_mode=(
                                             self._rendered_mode(
-                                                message, text)))
+                                                message, text)),
+                                        tag_user_id=user_id)
                                     fire = getattr(
                                         self, "_fire_expression",
                                         None)
@@ -1972,8 +2068,11 @@ class RuntimeGroupMixin:
                             and self._system_send_ok(
                                 surface, key, message,
                                 "antidelete_callout"):
-                        self._send(message.chat,
-                                   str(callout.get("text") or ""))
+                        self._send(
+                            message.chat,
+                            str(callout.get("text") or ""),
+                            tag_user_id=str(
+                                callout.get("user_id") or ""))
             return True
 
         user_id = str(message.sender_id or message.sender or "")
@@ -2124,7 +2223,8 @@ class RuntimeGroupMixin:
                 if ask_reply and self._claim_system_send(
                         message.chat, "ask", ask_reply,
                         surface=surface, group_key=key):
-                    self._send(message.chat, ask_reply)
+                    self._send(message.chat, ask_reply,
+                               tag_user_id=user_id)
             elif self._claim_system_send(
                     message.chat, "ask", ask_reply.text,
                     surface=surface, group_key=key):
@@ -2132,7 +2232,8 @@ class RuntimeGroupMixin:
                     message.chat, ask_reply.text,
                     buttons=ask_reply.buttons,
                     parse_mode=self._rendered_mode(
-                        message, ask_reply.text))
+                        message, ask_reply.text),
+                    tag_user_id=user_id)
             return True
         # Community mirroring (audit gap R2-26 follow-up): a plain
         # inbound message in an armed community mirrors to the
@@ -2168,12 +2269,11 @@ class RuntimeGroupMixin:
             elif kind == "warn" and executed \
                     and self._system_send_ok(
                         surface, key, message, "warning"):
-                who = (message.sender_username
-                       and f"@{message.sender_username}") \
-                    or message.sender or "there"
+                who = str(message.sender or user_id or "there")
                 self._send(
                     message.chat,
-                    f"⚠️ {who} — {action.get('reason') or 'warning'}")
+                    f"⚠️ {who} — {action.get('reason') or 'warning'}",
+                    tag_user_id=user_id)
             if kind == "ban" and executed:
                 # §32: a defense sensor's ban PROPOSES a flag
                 # into this group's queue — an admin confirms or
@@ -3215,7 +3315,8 @@ class RuntimeGroupMixin:
                     result = self._send(
                         message.chat, text, buttons=buttons,
                         parse_mode=self._rendered_mode(
-                            message, text))
+                            message, text),
+                        tag_user_id=str(drop.get("funder") or ""))
                     mid = getattr(result, "message_id", "") \
                         or ""
                     if mid:
@@ -3255,7 +3356,8 @@ class RuntimeGroupMixin:
                     continue
                 result = self._send(
                     message.chat, text, buttons=buttons,
-                    parse_mode=self._rendered_mode(message, text))
+                    parse_mode=self._rendered_mode(message, text),
+                    tag_user_id=str(item.get("recipient") or ""))
                 mid = getattr(result, "message_id", "") or ""
                 if mid:
                     msgs = dict(extras.get("proposal_msgs") or {})
@@ -14452,7 +14554,8 @@ class RuntimeGroupMixin:
                 self._send_acceptance_note(
                     surface, key, message, label,
                     admitted.get("reasons") or [],
-                    grace_minutes=admitted.get("grace_minutes"))
+                    grace_minutes=admitted.get("grace_minutes"),
+                    user_id=user_id)
                 return (f"✅ {label} approved — in, restricted "
                         "until they fix: "
                         f"{'; '.join(admitted.get('reasons') or [])}")
@@ -14467,7 +14570,8 @@ class RuntimeGroupMixin:
                         message.chat, text,
                         buttons=self._welcome_buttons(surface, key),
                         parse_mode=self._rendered_mode(message,
-                                                       text))
+                                                       text),
+                        tag_user_id=user_id)
             return f"✅ {label} approved — they're in."
         if execute == "release":
             done = self._execute_group_action(
@@ -14485,7 +14589,8 @@ class RuntimeGroupMixin:
                         message.chat, text,
                         buttons=self._welcome_buttons(surface, key),
                         parse_mode=self._rendered_mode(message,
-                                                       text))
+                                                       text),
+                        tag_user_id=user_id)
             return (f"✅ {label} released — full member."
                     if done else
                     f"{label} released on the books — the "
@@ -14507,7 +14612,8 @@ class RuntimeGroupMixin:
                         message.chat, text,
                         buttons=self._welcome_buttons(surface, key),
                         parse_mode=self._rendered_mode(message,
-                                                       text))
+                                                       text),
+                        tag_user_id=user_id)
             return f"✅ {label} admitted — they're in."
         if execute == "kick":
             done = self._execute_group_action(
@@ -16418,17 +16524,43 @@ class RuntimeGroupMixin:
         return text
 
     def _admin_reply(self, message, moment: str,
-                     text: str) -> str:  # type: ignore[no-untyped-def]
+                     text: str, *, tag_user_id: str = ""):  # type: ignore[no-untyped-def]
         """One admin act's reply WITH its media (audit N2):
         the moment's captioned animation IS the reply (the
         handler returns ""), or the text returns whole with the
         missing visual named where the media cannot land.  A
         host with no expression mixin (bare group rigs) gets
-        the plain text — the act itself never depends on the
-        theatre."""
+        the plain text -- the act itself never depends on the
+        theatre.
+
+        ``tag_user_id`` names the member the act is ABOUT (a
+        warned/muted/kicked/banned user): their real tag leads
+        the text BEFORE the theatre fires, so the media caption
+        carries it too, and the plain-text return rides an
+        ActionableMessage carrying the ping list -- so the
+        shared control-reply path never re-tags the admin over
+        it. Without a target the reply is exactly as before.
+        """
+        pings: list[str] = []
+        if tag_user_id:
+            # The tag may ride a media caption (no parse mode),
+            # so no HTML anchor: @username when known, else the
+            # plain name, honestly.
+            mention, pings = self._mention_for(
+                message, tag_user_id, allow_html=False)
+            body = str(text or "").strip()
+            text = f"{mention} {body}" if body else mention
         theatre = getattr(self, "_admin_theatre", None)
         if theatre is not None:
-            return theatre(message, moment, text)
+            reply = theatre(message, moment, text)
+            if not reply:
+                return ""
+            if tag_user_id:
+                from ...social.chat.tgbot_buttons import actionable
+
+                return actionable(reply, None,
+                                  mentions=pings or None)
+            return reply
         # No expression mixin on this host — but a bare rig (or
         # an older caller) may still stub _fire_expression
         # directly: fire-and-forget the moment the old way and
@@ -16440,6 +16572,11 @@ class RuntimeGroupMixin:
                 fire(message, moment)
             except Exception:  # noqa: BLE001 - theatre never eats a verdict
                 _log.debug("admin theatre fire failed", exc_info=True)
+        if tag_user_id:
+            from ...social.chat.tgbot_buttons import actionable
+
+            return actionable(str(text or ""), None,
+                              mentions=pings or None)
         return str(text or "")
 
     def _control_bansender(self, tail, message, *, unban=False) -> str:  # type: ignore[no-untyped-def]
@@ -16526,7 +16663,8 @@ class RuntimeGroupMixin:
         return self._admin_reply(
             message, "reactwipe",
             f"🧹 wiped {label}'s recent reactions here "
-            "(Telegram clears up to 10,000).")
+            "(Telegram clears up to 10,000).",
+            tag_user_id=user_id)
 
     def _control_boosters(self, tail, message) -> str:  # type: ignore[no-untyped-def]
         """§16 boost intel: the room's boost board from the
@@ -16923,7 +17061,8 @@ class RuntimeGroupMixin:
                             buttons=self._welcome_buttons(
                                 surface, key),
                             parse_mode=self._rendered_mode(
-                                message, text))
+                                message, text),
+                            tag_user_id=user_id)
                         fire = getattr(self, "_fire_expression",
                                        None)
                         if fire is not None:
@@ -17296,7 +17435,8 @@ class RuntimeGroupMixin:
         return self._admin_reply(
             message, "mute",
             f"🔇 {label} muted {span}"
-            + (f" — {reason}" if reason else ""))
+            + (f" — {reason}" if reason else ""),
+            tag_user_id=user_id)
 
     def _control_unmute(self, tail, message) -> str:  # type: ignore[no-untyped-def]
         key, err = self._mod_gate(message)
@@ -17321,7 +17461,8 @@ class RuntimeGroupMixin:
                              user_id, call):
             return "the unmute didn't go through — the platform refused it (it's in " + cmd("/glog") + ")."
         return self._admin_reply(
-            message, "unmute", f"🔊 {label} can speak again.")
+            message, "unmute", f"🔊 {label} can speak again.",
+            tag_user_id=user_id)
 
     # ---- slow mode (DESIGN §4/§16) --------------------------------
     # The Bot API cannot set slow mode — only the MTProto userbot
@@ -17504,7 +17645,8 @@ class RuntimeGroupMixin:
         return self._admin_reply(
             message, "ban",
             f"🔨 {label} is banned"
-            + (f" — {rest}" if rest.strip() else ""))
+            + (f" — {rest}" if rest.strip() else ""),
+            tag_user_id=user_id)
 
     def _control_unban(self, tail, message) -> str:  # type: ignore[no-untyped-def]
         key, err = self._mod_gate(message)
@@ -17538,7 +17680,8 @@ class RuntimeGroupMixin:
                 surface.bans.lift(ban.id, by=actor)
         return self._admin_reply(
             message, "unban",
-            f"{label} is unbanned — they can rejoin.")
+            f"{label} is unbanned — they can rejoin.",
+            tag_user_id=user_id)
 
     def _control_kick(self, tail, message) -> str:  # type: ignore[no-untyped-def]
         key, err = self._mod_gate(message)
@@ -17576,7 +17719,8 @@ class RuntimeGroupMixin:
             message, "kick",
             f"👢 {label} is out"
             + (f" — {rest}" if rest.strip() else "")
-            + " (they can rejoin).")
+            + " (they can rejoin).",
+            tag_user_id=user_id)
 
     def _control_warn(self, tail, message) -> str:  # type: ignore[no-untyped-def]
         key, err = self._mod_gate(message)
@@ -17617,7 +17761,8 @@ class RuntimeGroupMixin:
             return self._admin_reply(
                 message, "warn",
                 f"⚠️ {label} — warning {count}/{denom}"
-                + (f": {reason}" if reason else ""))
+                + (f": {reason}" if reason else ""),
+                tag_user_id=user_id)
         ok, phrase, paid = self._fire_warn_step(
             surface, key, message, user_id, step)
         is_final = count >= esc.warn_limit and \
@@ -17634,7 +17779,8 @@ class RuntimeGroupMixin:
                 message, "warn",
                 f"⚠️ {label}: warning {count}/{denom} — "
                 f"that's the step ({phrase}), but it was "
-                + "refused (see " + cmd("/glog") + ").")
+                + "refused (see " + cmd("/glog") + ").",
+                tag_user_id=user_id)
         if is_final:
             tail_note = f" — that's the limit: {phrase}, " \
                         "warns reset."
@@ -17648,7 +17794,8 @@ class RuntimeGroupMixin:
                            str(step.get("action") or ""), "warn")
         return self._admin_reply(
             message, step_moment,
-            f"⚠️ {label}: warning {count}/{denom}{tail_note}")
+            f"⚠️ {label}: warning {count}/{denom}{tail_note}",
+            tag_user_id=user_id)
 
     # ---- temp-ban + resetwarns (Rose build 3, Phase 3) --------
 
@@ -17697,7 +17844,8 @@ class RuntimeGroupMixin:
             message, "ban",
             f"🔨 {label} is banned for {_duration_text(seconds)}"
             + (f" — {reason}" if reason.strip() else "")
-            + " (lifts itself when the time is up).")
+            + " (lifts itself when the time is up).",
+            tag_user_id=user_id)
 
     def _control_resetwarns(self, tail, message) -> str:  # type: ignore[no-untyped-def]
         """ /resetwarns @member — clear a member's warns AND
@@ -17928,7 +18076,8 @@ class RuntimeGroupMixin:
             text += (f" ({len(refused)} refused: "
                      + ", ".join(refused) + ")")
         text += " — appeal with " + cmd("/appeal") + ", the record carries it."
-        return self._admin_reply(message, "ban", text)
+        return self._admin_reply(message, "ban", text,
+                                   tag_user_id=user_id)
 
     def _control_funban(self, tail, message) -> str:  # type: ignore[no-untyped-def]
         """ /funban <fed-id> @member — lift a fed ban (fed
@@ -17971,7 +18120,8 @@ class RuntimeGroupMixin:
         if refused:
             text += (f" ({len(refused)} refused: "
                      + ", ".join(refused) + ")")
-        return self._admin_reply(message, "unban", text)
+        return self._admin_reply(message, "unban", text,
+                                   tag_user_id=user_id)
 
     def _control_myfeds(self, tail, message) -> str:  # type: ignore[no-untyped-def]
         """ /myfeds — the federations you run, and the ones
@@ -19265,7 +19415,8 @@ class RuntimeGroupMixin:
                             sparks(result["fee"]), True))
         card.stats(rows)
         return self._card(message, card,
-                          [[("🪙 My balance", "balance")]])
+                          [[("🪙 My balance", "balance")]],
+                          tag_user_id=recipient)
 
     def _control_gshop(self, tail, message) -> str:  # type: ignore[no-untyped-def]
         key, err = self._economy_gate(message)
