@@ -251,7 +251,8 @@ class GameEngine:
     def __init__(self, context: Any, *, send: SendFn | None = None,
                  suggest: Callable[[str], str] | None = None,
                  dm_suggest: Callable[[str], str] | None = None,
-                 blocked: Callable[[str], bool] | None = None
+                 blocked: Callable[[str], bool] | None = None,
+                 send_blocked: Callable[[str], bool] | None = None
                  ) -> None:
         self.context = context
         self.db = getattr(context, "db", None)
@@ -272,6 +273,15 @@ class GameEngine:
         #: and the sweep reaps the room instead of ticking it —
         #: the gate is command-path-only no longer.
         self._blocked = blocked
+        #: Optional send-health gate: callable(chat_key) -> True when
+        #: the bot cannot SEND into the chat (e.g. Telegram 400 "not
+        #: enough rights"). Installed by the runtime; None = no gate.
+        #: A send-blocked room is never stalled or forfeited for the
+        #: bot's own silence, and its autonomous emissions are
+        #: suppressed at _emit — the game pauses, it does not punish.
+        #: Idle expiry still applies (a genuinely abandoned table
+        #: closes), and a successful send clears the block.
+        self._send_blocked = send_blocked
         #: Optional group-economy bridge: callable(chat_key, player,
         #: coins, game) invoked when a human wins coins in a group
         #: room.  Installed by the runtime; None = no bridge.
@@ -549,6 +559,14 @@ class GameEngine:
                     continue
                 if (game is None or game.move_timeout <= 0):
                     continue
+                # A room the bot cannot SEND into never ticks its
+                # turn clock — the bot's own silence must never
+                # stall or forfeit the player. Idle expiry above
+                # still applies, so a genuinely abandoned table
+                # closes; the clock simply does not run while the
+                # bot cannot speak. A successful send clears it.
+                if self._is_send_blocked(room.chat_key):
+                    continue
                 cur = room.current
                 if (cur is not None and not cur.is_ai
                         and now - room.turn_started > game.move_timeout):
@@ -657,6 +675,19 @@ class GameEngine:
         except Exception:  # noqa: BLE001 - never break games
             return False
 
+    def _is_send_blocked(self, chat_key: str) -> bool:
+        """True when the bot cannot SEND into the chat right now
+        (e.g. Telegram 400 "not enough rights"). Never raises:
+        a dead gate must not stall a game — it only ever pauses
+        stalls, never creates them."""
+        blocked = self._send_blocked
+        if blocked is None or not chat_key:
+            return False
+        try:
+            return bool(blocked(chat_key))
+        except Exception:  # noqa: BLE001 - never break games
+            return False
+
     # ── sending ────────────────────────────────────────────────────────────
     def _emit(self, room: Room, *texts: str) -> None:
         if self._is_blocked(room.chat_key):
@@ -665,6 +696,12 @@ class GameEngine:
             # a stall, not a house move, not a board re-render.
             # The room is reaped by the sweep; the transcript
             # keeps no unsent lines as if they had landed.
+            return
+        if self._is_send_blocked(room.chat_key):
+            # The bot cannot speak in this chat right now — the
+            # emissions would only ever fail at the gateway, so
+            # they are dropped here instead of queued as if sent.
+            # A successful game send clears the block.
             return
         for text in texts:
             if not text:
@@ -1631,6 +1668,15 @@ class GameEngine:
             game = self.games.get(room.game)
             cur = room.current
             if game is None or cur is None or cur.is_ai:
+                return
+            # Re-validate the deadline under the guard: the sweep
+            # selects due rooms under the global lock, then this runs
+            # later — a valid move landing between the two resets
+            # turn_started, and the stale selection must NOT stall
+            # the player whose new turn only just began.
+            if game.move_timeout <= 0:
+                return
+            if time.time() - room.turn_started <= game.move_timeout:
                 return
             self._journal_clock(room, "timeout", cur)
             # §34 turn-clock law: games riding the DEFAULT on_timeout

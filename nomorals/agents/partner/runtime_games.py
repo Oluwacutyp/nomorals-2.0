@@ -5,13 +5,15 @@ from __future__ import annotations
 import os
 import time
 from collections.abc import Callable
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 from typing import Any
 
 from ...core.logging_setup import get_logger
 from ...llm.brain import brain_for
 from ...social.chat.base import ChatKind, ChatRef
+from ..notifier import Notifier
 from .failures import record_failure
+from .reply_claims import reply_content_key
 
 _log = get_logger(__name__)
 
@@ -1834,6 +1836,31 @@ class RuntimeGamesMixin:
                 if (room.kind == "group" and room.player(player.key) is None
                         and not is_engine_command):
                     msgs.extend(engine.join(chat_key, player))
+                # Delivery-based dedupe: a typed move whose reply never
+                # reached the chat (a send failure) is re-typed by the
+                # player — return the stored reply instead of playing
+                # the turn twice. Text moves carry no tap identity, so
+                # delivery status is the only reliable distinguisher.
+                # A legit next-turn identical move after a DELIVERED
+                # reply plays normally. Engine commands never dedupe
+                # (a repeated /status wants a fresh answer).
+                if not is_engine_command:
+                    folded = self._game_fold_move(text)
+                    last = self._game_last_move(chat_key)
+                    if (last is not None
+                            and last.get("delivered") is False
+                            and last.get("sender") == player.key
+                            and last.get("text") == folded
+                            and last.get("room") == getattr(room, "id", None)):
+                        # The replayed reply is in flight again — its
+                        # delivery note must land on this record, so
+                        # it goes pending (delivered None) now.
+                        self._game_store_last_move(
+                            chat_key, sender=last["sender"],
+                            text=last["text"],
+                            reply=last.get("reply") or "",
+                            room=last.get("room"))
+                        return last.get("reply")
                 # A live room OWNS this message. If the engine crashes on
                 # it, the player gets an honest error — the message must
                 # NEVER silently fall through to the general brain, or a
@@ -1848,6 +1875,11 @@ class RuntimeGamesMixin:
                             f"({detail or 'unknown error'}) — the table is "
                             f"still open, try again or /game quit to walk "
                             f"away.")
+                if not is_engine_command:
+                    self._game_store_last_move(
+                        chat_key, sender=player.key, text=folded,
+                        reply="\n".join(msgs) or "",
+                        room=getattr(room, "id", None))
                 return "\n".join(msgs) or None
             return None
         except Exception:  # noqa: BLE001 - a game bug must never eat the chat
@@ -2781,6 +2813,11 @@ class RuntimeGamesMixin:
                 # rooms are reaped by the sweep — the tick can no
                 # longer play in a group the commands refuse.
                 blocked=self._group_system_blocked,
+                # Send-health gate: a chat the bot cannot SEND into
+                # never has its turn clock ticked and never emits —
+                # the game pauses instead of forfeiting a player
+                # for the bot's own silence.
+                send_blocked=self._is_send_blocked,
             )
             # Group economy bridge (P2): in-group game coins land
             # in the group's purse too — one purse for group play.
@@ -2985,6 +3022,136 @@ class RuntimeGamesMixin:
                       brain=brain_for(self.context))
         return res.suggest
 
+    #: Gateway errors that mean the bot has lost the right to SEND
+    #: into the chat (Telegram 400/403). A rights failure is not a
+    #: transient blip: it pages the owner and marks the chat
+    #: send-blocked until a send succeeds again. Anything else is
+    #: a WARN only — the game keeps ticking.
+    _SEND_RIGHTS_MARKERS = ("not enough rights", "bot was blocked",
+                            "bot was kicked")
+
+    def _game_send_blocked(self) -> dict[str, dict[str, Any]]:
+        """Per-chat send-blocked registry (chat_key -> error + ts).
+
+        Lives on the instance dict under a DIFFERENT key than this
+        accessor's name (storing it under ``_game_send_blocked``
+        would shadow the method with the dict); never raises.
+        """
+        store = self.__dict__.get("_game_send_blocked_chats")
+        if not isinstance(store, dict):
+            store = self.__dict__["_game_send_blocked_chats"] = {}
+        return store
+
+    def _is_send_blocked(self, chat_key: str) -> bool:
+        """True when a rights failure marked this chat send-blocked."""
+        try:
+            return bool(chat_key) and chat_key in self._game_send_blocked()
+        except Exception:  # noqa: BLE001 - a dead gate must not stall a game
+            return False
+
+    def _mark_send_blocked(self, chat_key: str, error: str) -> None:
+        # Never breaks a send.
+        with suppress(Exception):
+            self._game_send_blocked()[chat_key] = {
+                "error": error or "", "at": time.time()}
+
+    def _clear_send_blocked(self, chat_key: str) -> None:
+        # Never breaks a send.
+        with suppress(Exception):
+            self._game_send_blocked().pop(chat_key, None)
+
+    @staticmethod
+    def _is_send_rights_error(error: str) -> bool:
+        """True when a gateway error names a lost send right."""
+        lowered = (error or "").lower()
+        return any(m in lowered for m in
+                   RuntimeGamesMixin._SEND_RIGHTS_MARKERS)
+
+    def _game_send_failed(self, chat_key: str, error: str, *,
+                          message: Any = None) -> None:
+        """One shared handler for every failed game send. Never raises.
+
+        The failure is always logged (the existing WARN line stays
+        byte-identical, so box logs keep matching). A rights error
+        additionally marks the chat send-blocked — the engine's
+        turn clock stops for that chat — and pages the owner with
+        the chat and the missing right named (the notifier dedupes
+        repeats by subject). When the failed send was answering a
+        typed message, its conversation claim is released, so the
+        sender's re-type is a fresh turn instead of a duplicate
+        the ledger holds as "already answered".
+        """
+        _log.warning("game send failed in %s: %s", chat_key, error)
+        if message is not None:
+            try:
+                key = reply_content_key(message)
+                ledger = self._shared_conversation_claims()  # type: ignore[attr-defined]
+                if key and ledger is not None:
+                    ledger.release(key)
+            except Exception:  # noqa: BLE001 - never breaks a reply
+                pass
+        if not self._is_send_rights_error(error):
+            return
+        self._mark_send_blocked(chat_key, error)
+        try:
+            Notifier(self.context, self.gateway).publish(
+                "game",
+                title=f"❌ game reply could not be sent in {chat_key}",
+                body=("Devon tried to send a game reply into this chat "
+                      "and the platform refused it: "
+                      f"{error}. The game there is paused — nobody is "
+                      "stalled or forfeited while the bot cannot speak. "
+                      "Give the bot the right to send messages in that "
+                      "chat and the game resumes on the next move."),
+                alert_subject=chat_key)
+        except Exception:  # noqa: BLE001 - the page never breaks a game
+            _log.debug("game send failure page failed for %s",
+                       chat_key, exc_info=True)
+
+    def _game_last_move(self, chat_key: str) -> dict[str, Any] | None:
+        """The last routed move in this chat, delivery-tracked."""
+        try:
+            store = self.__dict__.get("_game_last_moves")
+            if not isinstance(store, dict):
+                return None
+            rec = store.get(chat_key)
+            return dict(rec) if isinstance(rec, dict) else None
+        except Exception:  # noqa: BLE001 - never breaks a move
+            return None
+
+    def _game_store_last_move(self, chat_key: str, *, sender: str,
+                              text: str, reply: str, room: Any) -> None:
+        """Remember a routed move until its delivery is known."""
+        try:
+            store = self.__dict__.get("_game_last_moves")
+            if not isinstance(store, dict):
+                store = self.__dict__["_game_last_moves"] = {}
+            store[chat_key] = {"sender": sender, "text": text,
+                               "reply": reply, "room": room,
+                               "delivered": None}
+        except Exception:  # noqa: BLE001 - never breaks a move
+            pass
+
+    def _game_note_move_delivered(self, chat_key: str, ok: bool) -> None:
+        """Record whether the last routed move's reply reached the
+        chat. Only a pending record (delivered None) is updated — a
+        note arriving after a newer move must not stamp the newer
+        move."""
+        try:
+            store = self.__dict__.get("_game_last_moves")
+            if not isinstance(store, dict):
+                return
+            rec = store.get(chat_key)
+            if isinstance(rec, dict) and rec.get("delivered") is None:
+                rec["delivered"] = bool(ok)
+        except Exception:  # noqa: BLE001 - never breaks a move
+            pass
+
+    @staticmethod
+    def _game_fold_move(text: str) -> str:
+        """Fold a typed move for comparison: case + whitespace."""
+        return " ".join(str(text or "").split()).casefold()
+
     def _game_send(self, chat_key: str, text: str) -> None:
         """Engine output → the same chat it came from, on any platform.
 
@@ -3015,10 +3182,15 @@ class RuntimeGamesMixin:
             try:
                 result = self.gateway.send(ref.platform, ref, chunk)
                 if not result.ok:
-                    _log.warning("game send failed in %s: %s",
-                                 chat_key, result.error)
+                    self._game_send_failed(chat_key, result.error or "")
+                else:
+                    self._clear_send_blocked(chat_key)
             except Exception:  # noqa: BLE001
+                # Keep the traceback (the old behaviour) AND run the
+                # shared handler, so an exception-shaped failure gets
+                # the same rights detection / send-blocked marking.
                 _log.exception("game send failed in %s", chat_key)
+                self._game_send_failed(chat_key, "send raised")
 
     @staticmethod
     def _game_chunks(text: str, limit: int = 3800) -> list[str]:

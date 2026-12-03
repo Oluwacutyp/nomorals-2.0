@@ -1084,6 +1084,27 @@ class DurableConversationClaimLedger:
                              exc_info=True)
                 return True
 
+    def release(self, key: str) -> None:
+        """Drop the claim row for ``key`` (the turn is over).
+
+        The turn is owed its answer: when the reply that claimed
+        the turn never reached the chat (a send failure), the claim
+        is released so the sender's re-type is a fresh turn, not a
+        duplicate the ledger holds as "already answered". Never
+        raises — a release failure must not break the reply path.
+        """
+        key = str(key or "")
+        if not key or self._broken:
+            return
+        with self._lock:
+            try:
+                self._db.execute(
+                    "DELETE FROM conversation_claims WHERE claim_key = ?",
+                    (key,))
+            except Exception:  # noqa: BLE001 - never breaks a reply
+                _log.debug("conversation claims: release failed for %s",
+                           key, exc_info=True)
+
     def claimed_by(self, key: str, *,
                    now: float | None = None) -> str:
         """The surface holding a live claim on ``key``, or \"\"."""

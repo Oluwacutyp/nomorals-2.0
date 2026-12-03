@@ -1001,7 +1001,13 @@ class BattleArenaGame(MultiGame):
     min_players = 1
     max_players = 1
     ai_seats = 1
-    move_timeout = 60
+    move_timeout = 120  # §34 turn clock: the clock starts at
+    # advance_turn — before the reply is even sent, let alone read —
+    # so a human reading a long arena board needs the longer clock
+    # (matches PoliticalGame's 120). A player who just moved is
+    # never stalled for that turn (the engine re-validates the
+    # deadline at _handle_timeout), but the clock itself must
+    # leave room for the round trip.
     #: the DM narrates the kill
     dm_finale = True
     rules = ("You vs the house: 50 HP each (your level adds more). attack (deal atk − their "

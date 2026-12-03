@@ -2129,10 +2129,29 @@ class PartnerRuntime(
                 # None from the router and flow to normal chat below.
                 if _chat_modes_is_games_disabled(message.chat.key):
                     move_reply = _chat_modes_disabled_reply("games")
+                # A game move's reply is owed its delivery: a failed
+                # send used to vanish — the gateway returns a result,
+                # never raises, and nobody checked result.ok. Check
+                # it: on failure run the shared handler (WARN + rights
+                # page + send-blocked marking + conversation-claim
+                # release) and mark the move undelivered, so a
+                # re-typed move replays the stored reply instead of
+                # playing twice. On success mark it delivered.
                 try:
-                    self.gateway.send(message.chat.platform, message.chat, move_reply)
-                except Exception:  # noqa: BLE001
+                    result = self.gateway.send(message.chat.platform,
+                                               message.chat, move_reply)
+                    ok = bool(getattr(result, "ok", False))
+                    if not ok:
+                        self._game_send_failed(
+                            message.chat.key,
+                            getattr(result, "error", "") or "send failed",
+                            message=message)
+                    self._game_note_move_delivered(message.chat.key, ok)
+                except Exception:  # noqa: BLE001 - a failed reply must not kill the turn
                     _log.exception("game reply send failed")
+                    self._game_send_failed(message.chat.key, "send raised",
+                                           message=message)
+                    self._game_note_move_delivered(message.chat.key, False)
                 return
         # Per-chat games-only mode: this chat stays silent for normal
         # chat, but game commands and owner control commands still work
