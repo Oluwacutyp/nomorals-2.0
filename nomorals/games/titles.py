@@ -19,7 +19,8 @@ from ..core.logging_setup import get_logger
 
 __all__ = [
     "Title", "TITLE_CATALOG", "TitleStore",
-    "active_title", "display_name",
+    "active_title", "display_name", "title_block",
+    "title_effect_line",
     "title_battle_effects", "describe_title_effects",
 ]
 
@@ -317,7 +318,59 @@ def describe_title_effects(title_name: str) -> str:
     return ", ".join(bits)
 
 
+def title_block(title: str, name: str, width: int = 36) -> str:
+    """A title + name as a centered two-line block: the title
+    BOLD on its own line, the player name directly under it in
+    script (per the font map), both centered — the title never
+    reads like part of the name again. No title renders just
+    the centered name. Pure function of its inputs; never
+    raises — on any failure it returns the plain name.
+    """
+    try:
+        from ..social.chat.design import bold as _bold
+        from ..social.chat.design import centered as _centered
+        from ..social.chat.design import name as _dname
+        lines: list[str] = []
+        t = (title or "").strip()
+        if t:
+            lines.append(_centered(_bold(t), width))
+        lines.append(_centered(_dname(name), width))
+        return "\n".join(lines)
+    except Exception:  # noqa: BLE001 - styling never eats a message
+        return str(name or "")
+
+
+def title_effect_line(title_name: str) -> str:
+    """What a title does when equipped, as one styled line —
+    ``⚔️ when equipped: +𝟙𝟘% dual-cast`` — the numbers in
+    double-struck per the font map. The effect is the real
+    catalog effect (:func:`describe_title_effects`), never
+    invented. A title with no battle effect says so plainly
+    instead of faking one: ``⚔️ collection only — no battle
+    effect``. Unknown or empty title: ``""`` — no line at all.
+    Never raises.
+    """
+    try:
+        from ..social.chat.design import digits as _digits
+        name = (title_name or "").strip()
+        if not name:
+            return ""
+        known = any(t.name.lower() == name.lower()
+                    or t.id == name.lower() for t in TITLE_CATALOG)
+        if not known:
+            return ""
+        fx = describe_title_effects(name)
+        if fx:
+            return f"⚔️ when equipped: {_digits(fx)}"
+        return "⚔️ collection only — no battle effect"
+    except Exception:  # noqa: BLE001 - styling never eats a message
+        return ""
+
+
 def display_name(db: Any, player_key: str, name: str) -> str:
-    """``name`` with the active title prepended, if any."""
-    title = active_title(db, player_key)
-    return f"{title} {name}" if title else name
+    """``name`` with the active title, as the centered block:
+    the title BOLD on its own line, the name directly under
+    it. The old single-line ``"Title Name"`` is gone — the
+    title never reads like part of the name.
+    """
+    return title_block(active_title(db, player_key), name)

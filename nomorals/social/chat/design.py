@@ -46,6 +46,10 @@ __all__ = [
     "number",
     "amount",
     "story",
+    "bold",
+    "centered",
+    "plain",
+    "digits",
     "divider",
     "progress_bar",
     "stat_block",
@@ -121,6 +125,83 @@ def story(text: str) -> str:
     alphabet carries none)."""
     # Catalogue name "italic": the serif-italic alphabet.
     return _styled(text, "italic")
+
+
+def bold(text: str) -> str:
+    """A name in mathematical bold: ``Perfect Weave`` →
+    ``𝐏𝐞𝐫𝐟𝐞𝐜𝐭 𝐖𝐞𝐚𝐯𝐞``. Bold is the owner's word for titles:
+    the title rides bold on its own line, never plain text
+    prepended to a name. Digits and characters the bold
+    alphabet does not carry pass through unchanged. Never raises.
+    """
+    return _styled(text, "bold")
+
+
+def centered(line: str, width: int = 36) -> str:
+    """One line centered in a ``width``-wide field, left-padded
+    only. Telegram has no text-align and may trim trailing
+    spaces, so the line's MIDPOINT is what sits at the middle:
+    left pad = (width − visible length) // 2 puts the midpoint
+    at width / 2. Lines at or over the width pass through
+    untouched — never truncated, never wrapped. Visible length
+    is the character count: styled alphabets map one-to-one, so
+    a bold or script line measures exactly as long as it reads.
+    Never raises.
+    """
+    try:
+        text = str(line or "")
+        w = max(1, int(width))
+        n = len(text)
+        if n >= w:
+            return text
+        return " " * ((w - n) // 2) + text
+    except Exception:  # noqa: BLE001 - styling never eats a message
+        return str(line or "")
+
+
+#: Base maps :func:`plain` inverts — exactly the alphabets this
+#: module styles with, so a styled word maps back to the word it
+#: was styled from. Built once, lazily.
+_PLAIN_BASES = ("serif_bold", "double_struck", "script",
+                "monospace", "serif_italic")
+_PLAIN_MAP: dict[str, str] | None = None
+
+
+def plain(text: str) -> str:
+    """Styled text back to plain ASCII: ``𝐚𝐫𝐞𝐧𝐚`` → ``arena``,
+    ``𝒜𝒹𝒶`` → ``Ada``, ``𝟚𝟠`` → ``28``. Characters no styled
+    alphabet carries pass through unchanged. This is the
+    derivation-side half of styling: button derivation reads
+    the game and title names back out of styled renders, so a
+    styled head still derives the right buttons. Never raises.
+    """
+    global _PLAIN_MAP
+    try:
+        if _PLAIN_MAP is None:
+            rev: dict[str, str] = {}
+            for key in _PLAIN_BASES:
+                for plain_ch, styled_ch in (base_map(key) or {}).items():
+                    rev.setdefault(styled_ch, plain_ch)
+            _PLAIN_MAP = rev
+        return "".join(_PLAIN_MAP.get(ch, ch) for ch in str(text or ""))
+    except Exception:  # noqa: BLE001 - styling never eats a message
+        return str(text or "")
+
+
+def digits(text: str) -> str:
+    """Digit runs in ``text`` in double-struck, everything else
+    untouched: ``+10% dual-cast`` → ``+𝟙𝟘% dual-cast``. For
+    effect and unlock-condition lines, where the numbers ride
+    inside plain words and the font map still wants the
+    double-struck digits. Never raises.
+    """
+    try:
+        import re as _re
+        return _re.sub(r"[0-9]+",
+                       lambda m: number(int(m.group(0))),
+                       str(text or ""))
+    except Exception:  # noqa: BLE001 - styling never eats a message
+        return str(text or "")
 
 
 def divider() -> str:

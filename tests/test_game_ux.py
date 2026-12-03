@@ -31,6 +31,7 @@ from nomorals.games.players import Player
 from nomorals.games.skills import SkillStore
 from nomorals.games.stats import StatStore
 from nomorals.games.titles import TitleStore
+from nomorals.social.chat.design import bold as styled_bold
 from nomorals.social.chat.design import name as styled_name
 from nomorals.social.chat.design import number as styled_number
 from nomorals.social.chat.tgbot_buttons import buttons_for_text
@@ -156,7 +157,8 @@ def _play_to_weave_win(engine, player, max_attempts=12):
         assert self_live is None, "arena did not finish"
         text = "\n".join(out)
         won = engine.store.get_for(player).wins > wins_before
-        if won and "unlocked the title \u201cPerfect Weave\u201d" in text:
+        if won and ("unlocked the title \u201c"
+                    + styled_bold("Perfect Weave") + "\u201d") in text:
             return text, attempt
     raise AssertionError(
         f"no weave-win in {max_attempts} attempts")
@@ -229,9 +231,12 @@ class GameUxTests(unittest.TestCase):
         engine, db, stub = _make()
         p = _setup_player(engine, stub)
         settle, _attempts = _play_to_weave_win(engine, p)
-        # the unlock line rides the settle message itself
-        self.assertIn("unlocked the title \u201cPerfect Weave\u201d",
+        # the unlock line rides the settle message itself — the
+        # title in bold, with its effect on the line under it
+        self.assertIn("unlocked the title \u201c"
+                      + styled_bold("Perfect Weave") + "\u201d",
                       settle)
+        self.assertIn("⚔️ when equipped: +𝟙𝟘% dual-cast", settle)
         self.assertIn("perfect_weave",
                       TitleStore(db).unlocked(p.key))
         # the final's buttons: View + Equip for the title, and the
@@ -247,13 +252,19 @@ class GameUxTests(unittest.TestCase):
         self.assertTrue(any(label.startswith("🔁 Rematch")
                             for label, _ in flat))
         # equip through the handler the button calls — the title
-        # state itself must change
+        # state itself must change. The equip reply opens with the
+        # centered block (title BOLD on its own line, name under
+        # it) and names the title bold — never the old joined
+        # "you now fight as Perfect Weave Ada" shape.
         self.assertNotEqual(TitleStore(db).active(p.key),
                             "Perfect Weave")
         reply = RuntimeGamesMixin._control_titles(
             stub, "set perfect_weave", player=p)
-        self.assertIn("you now fight as Perfect Weave",
-                      _text(reply))
+        reply_text = _text(reply)
+        self.assertIn(styled_bold("Perfect Weave"), reply_text)
+        self.assertIn(styled_name("Ada"), reply_text)
+        self.assertIn("you now fight as", reply_text)
+        self.assertNotIn("Perfect Weave Ada", reply_text)
         self.assertEqual(TitleStore(db).active(p.key), "Perfect Weave")
 
     def test_arena_final_carries_profile(self):

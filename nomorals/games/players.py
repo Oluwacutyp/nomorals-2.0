@@ -1505,11 +1505,18 @@ class Leaderboard:
         return "\n".join(lines)
 
 
-def render_full_profile(prof: "Profile", display_name: str = "") -> str:
+def render_full_profile(prof: "Profile", display_name: str = "",
+                        title: str = "") -> str:
     """The combined game profile: level, character sheet, record, per-game.
 
     One view showing everything — the character's stats (with level
     bonuses visible), overall record, wallet, and per-game breakdown.
+
+    ``title`` is the player's active title: when given, the profile
+    opens with the centered block — the title BOLD on its own line,
+    the name directly under it — and the head line carries the
+    level without repeating the name. Without a title the head
+    keeps the name inline, exactly as before.
     """
     from .progression import level_for_xp, level_stat_bonus, xp_bar, xp_for_level
     name = (display_name or "").strip() or prof.name or prof.key
@@ -1530,8 +1537,17 @@ def render_full_profile(prof: "Profile", display_name: str = "") -> str:
     from ..social.chat.design import number as _number
     from ..social.chat.design import section as _section
     from ..social.chat.design import stat_block as _stat_block
-    lines = [f"🥷 {_header('PROFILE')} — {_dname(name)} · "
-             f"Level {_number(level)}"]
+    lines: list[str] = []
+    if (title or "").strip():
+        from .titles import title_block, title_effect_line
+        lines.append(title_block(title, name))
+        _fx = title_effect_line(title)
+        if _fx:
+            lines.append(_fx)
+        lines.append(f"🥷 {_header('PROFILE')} · Level {_number(level)}")
+    else:
+        lines.append(f"🥷 {_header('PROFILE')} — {_dname(name)} · "
+                     f"Level {_number(level)}")
     lines.append(_divider())
     lines.append(f"⭐ {_number(f'{prof.xp:,}')} XP {xp_bar(prof.xp)} · "
                  f"{_number(f'{to_go:,}')} to L{_number(level + 1)}")

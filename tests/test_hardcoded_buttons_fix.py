@@ -511,10 +511,25 @@ class GameMomentTests(unittest.TestCase):
         out = self._game("ratings")
         self.assertEqual(_cmds(out), [("🎮 Play", "game list")])
 
-    # row 19 — quit: Play + My stats
-    def test_quit_offers_play_and_stats(self):
+    # row 19 — quit: the final comes back as plain text, and the
+    # funnel derives the full strip from it (title-display lane,
+    # 2026-12-03: a quit that settles a live table used to hard-code
+    # Play + My stats, so it could never show Rematch / Leaderboard
+    # / Profile — the owner's arena quit showed exactly that).
+    def test_quit_settled_offers_full_strip(self):
         engine = _engine(self.stub)
         engine.start(self.chat, "trivia", self.alice, kind="dm")
+        out = self._game("quit")
+        self.assertNotIsInstance(out, ActionableMessage)
+        kb = buttons_for_text(out)
+        self.assertIsNotNone(kb)
+        flat = [pair for row in kb for pair in row]
+        self.assertIn(("🔁 Rematch trivia", "game rematch"), flat)
+        self.assertIn(("🏆 Leaderboard", "game leaderboard"), flat)
+        self.assertIn(("👤 Profile", "game profile"), flat)
+
+    # row 19b — quit with no game live keeps the fallback
+    def test_quit_with_no_game_live_offers_play_and_stats(self):
         out = self._game("quit")
         self.assertEqual(_cmds(out), [("🎮 Play", "game list"),
                                       ("📊 My stats", "game stats")])

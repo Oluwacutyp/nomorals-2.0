@@ -162,10 +162,26 @@ def build_analysis(db: Any, player_key: str,
         from ..social.chat.design import stat_block as _stat_block
 
         name = (display_name or "").strip() or player_key
-        lines: list[str] = [
-            f"📊 {_header('GAME ANALYSIS')} — {_name(name)}",
-            _divider(),
-        ]
+        lines: list[str] = []
+        # the player wears the title: BOLD on its own line, the name
+        # directly under it, both centered, above the head — the head
+        # then carries no inline name. Without a title the head keeps
+        # the name, exactly as before. A dead title store never
+        # breaks the analysis.
+        try:
+            from .titles import TitleStore, title_block, title_effect_line
+            atitle = TitleStore(db).active(player_key)
+        except Exception:  # noqa: BLE001
+            atitle = ""
+        if atitle:
+            lines.append(title_block(atitle, name))
+            _fx = title_effect_line(atitle)
+            if _fx:
+                lines.append(_fx)
+            lines.append(f"📊 {_header('GAME ANALYSIS')}")
+        else:
+            lines.append(f"📊 {_header('GAME ANALYSIS')} — {_name(name)}")
+        lines.append(_divider())
         # ── career: the permanent ledger ──
         prof = None
         try:

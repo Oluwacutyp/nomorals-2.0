@@ -11,9 +11,11 @@ Two load-bearing contracts are pinned here, not just the look:
 * the pick-list's row numbers stay ASCII ``1.`` and the
   ``pick:<token>`` line stays plain — the adapters derive the
   tappable buttons from exactly those shapes;
-* the game-over card's head stays ``🏁 **<game>** — final`` —
-  the button derivation keys the Rematch strip on those
-  substrings.
+* the game-over card's head stays ``🏁 𝐬𝐥𝐨𝐭𝐬 — final`` (the
+  game name in Unicode bold, never ``**`` markers — the final
+  is sent without Markdown parsing, so markers would leak as
+  raw text) — the button derivation keys the Rematch strip on
+  the head and matches the old ``**`` form too.
 
 Free-conversation chats and the as-him voice are NEVER styled:
 that boundary lives at the call sites (only system-message
@@ -189,7 +191,8 @@ class GameResultDesignTests(unittest.TestCase):
 
     def test_card_head_stays_load_bearing(self):
         card = self._card()
-        self.assertIn("🏁 **slots** — final", card)
+        self.assertIn("🏁 𝐬𝐥𝐨𝐭𝐬 — final", card)
+        self.assertNotIn("**", card)
         self.assertIn("🏆 𝕎𝕀ℕ · 𝒫ℯ𝒶𝒸ℯ𝓉𝒽ℯ𝒻𝒾𝓇𝓈𝓉", card)
         # coin amounts wear 🪙 (owner order 2026-12-03) — the
         # "𝟙𝟚𝟝𝟘c" form is the replaced state.
@@ -213,7 +216,8 @@ class GameResultDesignTests(unittest.TestCase):
         card = render_game_over_card(
             "slots", [p1], {p1.key: 100}, balances={p1.key: 50})
         self.assertNotIn("𝕎𝕀ℕ", card)
-        self.assertIn("🏁 **slots** — final", card)
+        self.assertIn("🏁 𝐬𝐥𝐨𝐭𝐬 — final", card)
+        self.assertNotIn("**", card)
 
 
 class LeaderboardDesignTests(unittest.TestCase):

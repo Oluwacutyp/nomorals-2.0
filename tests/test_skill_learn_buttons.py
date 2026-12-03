@@ -149,7 +149,12 @@ class SkillLearnButtonFlowTests(unittest.TestCase):
         p, _ = _learn(stub, engine, "slaying_force", 5375, 2700)
         out = RuntimeGamesMixin._control_titles(
             stub, "set cutyps_heir", player=p)
-        self.assertIn("Cutyp's Heir", str(out))
+        # the equip reply opens with the centered block — the title
+        # BOLD on its own line — so the assertion reads the bold
+        # form from the full text, not the truncated repr.
+        from nomorals.social.chat.design import bold as _bold
+        text = out.text if hasattr(out, "text") else str(out)
+        self.assertIn(_bold("Cutyp's Heir"), text)
         self.assertEqual(TitleStore(engine.db).active(p.key),
                          "Cutyp's Heir")
 

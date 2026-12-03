@@ -243,31 +243,41 @@ def buttons_for_text(text: str) -> Keyboard | None:
         return [[("🚪 Leave", "game quit"), ("📊 Stats", "game stats")]]
 
     # ── game results ──
-    # The game-over card's head ("🏁 **<game>** — final") is a
-    # results shape too (markup integrity, 2026-11-06): the card
-    # no longer prints "/game rematch" as text, so a settle whose
-    # only results text is the card must still earn the Rematch
-    # action here. The rematch names the game that settled —
-    # parsed from the card head, verbatim as the card spells it
-    # ("Rematch trivia", never a hardcoded Arena or Expert):
-    # Next / Arena / Expert were filler on a moment whose next
-    # steps are Rematch and the leaderboard, plus the fairness
-    # proof for games that play provably fair. A settle with no
-    # card head ("The House wins" alone) earns a plain Rematch.
+    # The game-over card's head is a results shape too (markup
+    # integrity, 2026-11-06): the card no longer prints
+    # "/game rematch" as text, so a settle whose only results
+    # text is the card must still earn the Rematch action here.
+    # The rematch names the game that settled — parsed from the
+    # card head, verbatim as the card spells it ("Rematch
+    # trivia", never a hardcoded Arena or Expert): Next / Arena
+    # / Expert were filler on a moment whose next steps are
+    # Rematch and the leaderboard, plus the fairness proof for
+    # games that play provably fair. A settle with no card head
+    # ("The House wins" alone) earns a plain Rematch.
+    # The head's game name rides Unicode bold now (2026-12-03:
+    # ``**`` markers leaked as raw text because the final is
+    # sent without Markdown parsing) — the derivation reads it
+    # back with :func:`design.plain` and still matches the old
+    # ``**`` form, so older messages keep deriving. A quoted
+    # game name (``"arena"``) is stripped to the bare name:
+    # a quoted name can never again kill the strip.
     # Every final also carries Profile (the player's own record)
     # and, when the settle unlocked a title, View + Equip for
     # that title — the equip button runs the real title command,
     # so it lands in the player's title state.
     if ("The House wins" in t or "points and coins credited" in t
             or "points credited · wagers settled in the purse" in t
-            or ("🏁 **" in t and "** — final" in t)):
+            or ("🏁 " in t and " — final" in t)):
         import re as _re
 
         from ...games.fairness import FAIR_GAMES
+        from ...social.chat.design import plain as _plain
         game = ""
-        m = _re.search(r"🏁 \*\*([^*]+)\*\* — final", t)
+        m = _re.search(r"🏁 (.+?) — final", t)
         if m:
-            game = m.group(1).strip()
+            raw = m.group(1).strip().strip("*").strip()
+            raw = raw.strip("\"“”'").strip()
+            game = _plain(raw)
         label = f"🔁 Rematch {game}" if game else "🔁 Rematch"
         rows = [[(label, "game rematch"),
                  ("🏆 Leaderboard", "game leaderboard")]]
@@ -275,11 +285,13 @@ def buttons_for_text(text: str) -> Keyboard | None:
         # one fight can unlock several (first win + the weave), and
         # the last line is the fight's headline title; View covers
         # the rest. search() would take the first (Gladiator).
+        # The title in the line rides bold now — plain() it back
+        # before the catalog lookup, or no title ever matches.
         m_titles = _re.findall(r"unlocked the title “([^”]+)”", t)
         m_title = m_titles[-1] if m_titles else None
         if m_title:
             from ...games.titles import TITLE_CATALOG
-            tname = m_title
+            tname = _plain(m_title.strip())
             match = next((x for x in TITLE_CATALOG if x.name == tname),
                          None)
             if match is not None:

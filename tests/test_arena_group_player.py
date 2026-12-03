@@ -118,7 +118,13 @@ class ArenaGroupSeatTests(unittest.TestCase):
         # The clock waits on the human, never on the chat id.
         self.assertEqual(room.current.key, OWNER.key)
         intro = "\n".join(msgs)
-        self.assertIn("Peacethefirst", intro)
+        # the champion's entrance wears the title block: the title
+        # BOLD on its own line, the name in script directly under
+        # it, both centered — never "Title Name" as one plain
+        # string. This player holds no title, so the block is the
+        # centered script name alone.
+        self.assertIn("𝒫ℯ𝒶𝒸ℯ𝓉𝒽ℯ𝒻𝒾𝓇𝓈𝓉", intro)
+        self.assertNotIn("Peacethefirst", intro)
         self.assertNotIn(GROUP_CHAT_ID, intro)
 
 

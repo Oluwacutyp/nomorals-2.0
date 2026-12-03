@@ -1096,17 +1096,23 @@ class BattleArenaGame(MultiGame):
                     + (f" they know {len(foe_skills)} "
                        f"{'skill' if len(foe_skills) == 1 else 'skills'}."
                        if foe_skills else ""))
-        # the champion's entrance: wear your earned title
-        who = ""
+        # the champion's entrance: the earned title BOLD on its own
+        # line, the name directly under it, both centered — never
+        # "Title Name" as one plain string — and what the title does
+        # when equipped, right under the block.
+        from ..titles import title_block, title_effect_line
+        who_block = ""
+        fx_line = ""
         for p in room.humans:
             title = s.get("titles", {}).get(p.key, "")
             pname = getattr(p, "name", "") or "you"
-            who = f"{title} {pname}".strip() if title else pname
+            who_block = title_block(title, pname)
+            fx_line = title_effect_line(title)
             break
-        intro_name = f"{who} enters" if who else "you enter"
-        return ("⚔️ battle arena — "
-                f"{intro_name}: "
-                f"{s['you']['max_hp']} HP, {s['you']['atk']} atk, "
+        return ("⚔️ battle arena — the champion enters:\n"
+                + (who_block + "\n" if who_block else "")
+                + (fx_line + "\n" if fx_line else "")
+                + f"{s['you']['max_hp']} HP, {s['you']['atk']} atk, "
                 f"{s['you']['def']} def, 1 potion.\n"
                 + (lvl_note if lvl_note else "")
                 + (skill_note + "\n" if skill_note else "")

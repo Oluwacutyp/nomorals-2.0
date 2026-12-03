@@ -86,6 +86,7 @@ def render_game_over_card(game_name: str, players: list[Player],
     that actually moved.
     """
     try:
+        from ..social.chat.design import bold as styled_bold
         from ..social.chat.design import divider as _design_divider
         from ..social.chat.design import name as styled_name
         from ..social.chat.design import number as styled_number
@@ -98,15 +99,32 @@ def render_game_over_card(game_name: str, players: list[Player],
         # The head is load-bearing for the button derivation
         # (``tgbot_buttons.buttons_for_text`` parses the game
         # from it for the Rematch {game} / Leaderboard strip,
-        # plus Fairness on fair games)
-        # — it stays byte-identical except the winner's name, which
-        # is a name in script. The designed result banner rides
-        # ABOVE it when there is a winner (a banner must never
-        # manufacture a win: no winner, no banner).
-        title = f"🏁 **{game_name}** — final"
+        # plus Fairness on fair games) — the game name rides
+        # Unicode bold, never ``**`` markers: the final is sent
+        # without Markdown parsing, so markers would leak as raw
+        # text. The derivation matches this form (and the old
+        # ``**`` form, for older messages).
+        title = f"🏁 {styled_bold(game_name)} — final"
         if winner_label:
             title += f" · 👑 {styled_name(winner_label)}"
         lines = []
+        # the winner wears the title: BOLD on its own line, the
+        # name directly under it, both centered, above the banner —
+        # and what it does when equipped, right under the block.
+        if winner_label and db is not None:
+            try:
+                from .titles import TitleStore, title_block, title_effect_line
+                winner = next(
+                    (p for p in players if p.name == winner_label), None)
+                wtitle = (TitleStore(db).active(winner.key)
+                          if winner is not None else "")
+                if wtitle:
+                    lines.append(title_block(wtitle, winner_label))
+                    _fx = title_effect_line(wtitle)
+                    if _fx:
+                        lines.append(_fx)
+            except Exception as e:  # noqa: BLE001
+                record_failure("render_game_over_card:winner_title", e)
         if winner_label:
             lines.append(result_banner("win", winner_label))
         lines.append(title)
@@ -2174,6 +2192,8 @@ class GameEngine:
                         _log.debug("history save failed", exc_info=True)
                     # award achievements
                     try:
+                        from ..social.chat.design import bold as _bold
+                        from .titles import title_effect_line
                         new_ach, new_titles = self._award_achievements(
                             room, game, p, won, score)
                         for ach_name in new_ach:
@@ -2182,7 +2202,10 @@ class GameEngine:
                         for tname in new_titles:
                             msgs.append(
                                 f"👑 {p.name} unlocked the title "
-                                f"“{tname}”!")
+                                f"“{_bold(tname)}”!")
+                            _fx = title_effect_line(tname)
+                            if _fx:
+                                msgs.append(f"   {_fx}")
                     except Exception:  # noqa: BLE001
                         _log.debug("achievement award failed", exc_info=True)
                     # titles the achievements just earned: a title
@@ -2191,12 +2214,15 @@ class GameEngine:
                     # settlement replay grants nothing twice.
                     if self.db is not None:
                         try:
-                            from .titles import TitleStore
+                            from .titles import TitleStore, title_effect_line
                             for tname in TitleStore(
                                     self.db).check_unlocks(p.key):
                                 msgs.append(
                                     f"👑 {p.name} unlocked the title "
-                                    f"“{tname}”!")
+                                    f"“{_bold(tname)}”!")
+                                _fx = title_effect_line(tname)
+                                if _fx:
+                                    msgs.append(f"   {_fx}")
                         except Exception:  # noqa: BLE001
                             _log.debug("title unlock failed", exc_info=True)
                     # persistent progression: XP for every finished game,

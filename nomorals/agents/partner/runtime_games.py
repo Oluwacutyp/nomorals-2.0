@@ -497,8 +497,20 @@ class RuntimeGamesMixin:
                            f"game accept {rematch.code}")]])
                 self._relay_send(doomed.other_chat(chat_key), msg,
                                  buttons=relay_buttons)
+            # A quit that settled a live table leaves a final card
+            # in the output: return it as plain text, exactly like
+            # the move path, so the funnel derives the full strip
+            # (Rematch / Leaderboard / View titles / Equip /
+            # Profile) from the card head instead of this verb's
+            # Play + My stats fallback. A quit with no game live
+            # ("no game is live here") derives nothing and keeps
+            # the fallback.
+            text = "\n".join(out)
+            from ...social.chat.tgbot_buttons import buttons_for_text
+            if buttons_for_text(text) is not None:
+                return text
             return _actionable_or_text(
-                "\n".join(out),
+                text,
                 [[("🎮 Play", "game list"),
                   ("📊 My stats", "game stats")]])
         if verb == "move":
@@ -620,6 +632,7 @@ class RuntimeGamesMixin:
                   ("📊 My stats", "game stats")]])
         if verb == "profile":
             from ...games.players import render_full_profile
+            from ...games.titles import TitleStore
             # The profile is the stats flow's second view: reached
             # from the stats sheet's Profile button, it EDITS that
             # same live message on Telegram (one message for the
@@ -639,7 +652,10 @@ class RuntimeGamesMixin:
                 for prof in engine.store.all():
                     if want in prof.key.lower() or want in prof.name.lower():
                         return _actionable_or_text(
-                            render_full_profile(prof),
+                            render_full_profile(
+                                prof,
+                                title=TitleStore(engine.db).active(
+                                    prof.key)),
                             _profile_rows,
                             session=_profile_session,
                             session_edit=bool(_profile_session))
@@ -649,6 +665,7 @@ class RuntimeGamesMixin:
                     render_full_profile(
                         engine.store.get_for(player),
                         display_name=getattr(player, "name", ""),
+                        title=TitleStore(engine.db).active(player.key),
                     ),
                     _profile_rows,
                     session=_profile_session,
@@ -1400,6 +1417,9 @@ class RuntimeGamesMixin:
         # stay plain ASCII — they are typed back, and a styled
         # command is an untypable command.
         from ...social.chat.design import (
+            bold as _design_bold,
+        )
+        from ...social.chat.design import (
             header as _design_header,
         )
         from ...social.chat.design import (
@@ -1627,7 +1647,7 @@ class RuntimeGamesMixin:
                              if t.id == title_id),
                             "Cutyp's Heir")
                         title_note = (f" 👑 title unlocked: "
-                                      f"{_design_name(title_name)}!")
+                                      f"{_design_bold(title_name)}!")
                 except Exception as e:
                     record_failure("runtime_games.RuntimeGamesMixin._control_skills", e)
             up = (" ⬆️ upgradeable — /skill upgrade later"
@@ -1729,7 +1749,13 @@ class RuntimeGamesMixin:
             return "games are off. /features games on"
         if player is None:
             return "no player here — run this from the chat where you play."
-        from ...games.titles import TITLE_CATALOG, TitleStore
+        from ...games.titles import TITLE_CATALOG, TitleStore, title_effect_line
+        from ...social.chat.design import bold as _bold
+        from ...social.chat.design import digits as _digits
+        from ...social.chat.design import divider as _divider
+        from ...social.chat.design import header as _header
+        from ...social.chat.design import name as _dname
+        from ...social.chat.design import section as _section
         engine = self._game_engine()
         store = TitleStore(engine.db)
         # refresh unlocks — achievements earned since last check
@@ -1737,23 +1763,50 @@ class RuntimeGamesMixin:
         tail = (tail or "").strip()
         lines: list[str] = []
         for name in new:
-            lines.append(f"👑 new title unlocked: {name}!")
+            lines.append(f"👑 new title unlocked: {_bold(name)}!")
+            _fx = title_effect_line(name)
+            if _fx:
+                lines.append(f"   {_fx}")
         if not tail or tail.lower() in ("list", "show"):
             cmap = {t.id: t for t in TITLE_CATALOG}
             unlocked = store.unlocked(player.key)
             active = store.active(player.key)
-            lines.append(f"👑 {player.name}'s titles")
+            # the list opens with the centered block for the active
+            # title — BOLD on its own line, the name under it — and
+            # what it does when equipped, so the worn title is never
+            # one plain string next to a name and its effect is never
+            # a mystery. Every listed title carries its real effect
+            # (or the honest no-effect line) under its own line.
+            if active:
+                from ...games.titles import title_block
+                lines.append(title_block(active, player.name))
+                _fx = title_effect_line(active)
+                if _fx:
+                    lines.append(_fx)
+            lines.append(f"👑 {_header('TITLES')} — {_dname(player.name)}")
+            lines.append(_divider())
+            lines.append(_section("UNLOCKED"))
             for tid in unlocked:
                 t = cmap.get(tid)
                 if not t:
                     continue
                 mark = " ⭐ active" if t.name == active else ""
-                lines.append(f"  ✅ {t.name}{mark} — {t.desc}")
+                lines.append(f"  ✅ {_bold(t.name)}{mark}")
+                lines.append(f"     {_digits(t.desc)}")
+                _fx = title_effect_line(t.name)
+                if _fx:
+                    lines.append(f"     {_fx}")
             locked = [t for t in TITLE_CATALOG if t.id not in unlocked]
             if locked:
-                lines.append("still to earn:")
+                lines.append(_divider())
+                lines.append(_section("STILL TO EARN"))
                 for t in locked:
-                    lines.append(f"  🔒 {t.name} — {t.desc}")
+                    lines.append(f"  🔒 {_bold(t.name)}")
+                    lines.append(f"     {_digits(t.desc)}")
+                    _fx = title_effect_line(t.name)
+                    if _fx:
+                        lines.append(f"     {_fx}")
+            lines.append(_divider())
             lines.append("wear one: /title set <name>")
             pairs = [(f"👑 {t.name}", f"title set {t.id}")
                      for tid in unlocked
@@ -1776,8 +1829,19 @@ class RuntimeGamesMixin:
             return f"no such title {parts[1]!r} — /title lists them."
         if not store.set_active(player.key, match.id):
             return (f"{match.name} isn't unlocked yet — {match.desc}")
+        # the equip reply opens with the centered block — the title
+        # BOLD on its own line, the name directly under it — and
+        # the sentence names the title bold, never as one plain
+        # string next to the name. The effect rides with it, so the
+        # moment you equip is the moment you learn what it does.
+        from ...games.titles import title_block, title_effect_line
+        from ...social.chat.design import bold as _bold
+        block = title_block(match.name, player.name)
+        fx_line = title_effect_line(match.name)
         return _actionable_or_text(
-            f"👑 you now fight as {match.name} {player.name}.",
+            f"{block}\n" + (f"{fx_line}\n" if fx_line else "") +
+            f"👑 you now fight as {_bold(match.name)} — "
+            f"its effects apply in every fight.",
             [[("👑 My titles", "title")]])
 
     def _control_stats(self, tail: str, *, player: Any = None) -> str:
