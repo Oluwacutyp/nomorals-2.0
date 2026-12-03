@@ -2438,6 +2438,7 @@ class PartnerRuntime(
                     elif command.kind == "skill":
                         reply = self._control_skills(
                             command.tail or command.arg,
+                            chat_key=str(message.chat.key or ""),
                             player=self._game_player(message))
                     elif command.kind == "title":
                         reply = self._control_titles(
@@ -13165,6 +13166,7 @@ class PartnerRuntime(
         if kind == "skill":
             return self._control_skills(
                 command.tail or arg,
+                chat_key=chat_key,
                 player=self._game_player_for_command(message, chat_key))
         # ── titles ───────────────────────────────────────────────────────────
         if kind == "title":

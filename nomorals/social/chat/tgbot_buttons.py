@@ -247,17 +247,29 @@ def buttons_for_text(text: str) -> Keyboard | None:
     # results shape too (markup integrity, 2026-11-06): the card
     # no longer prints "/game rematch" as text, so a settle whose
     # only results text is the card must still earn the Rematch
-    # action here.
+    # action here. The rematch names the game that settled —
+    # parsed from the card head, verbatim as the card spells it
+    # ("Rematch trivia", never a hardcoded Arena or Expert):
+    # Next / Arena / Expert were filler on a moment whose next
+    # steps are Rematch and the leaderboard, plus the fairness
+    # proof for games that play provably fair. A settle with no
+    # card head ("The House wins" alone) earns a plain Rematch.
     if ("The House wins" in t or "points and coins credited" in t
+            or "points credited · wagers settled in the purse" in t
             or ("🏁 **" in t and "** — final" in t)):
-        # Rematch runs it back; Next opens the game list; Arena goes to
-        # the self-improvement arena (public bot: the public-bot gate
-        # redirects it with a friendly message; owner chat: it runs);
-        # Expert rematches at expert difficulty.
-        return [[("🔁 Rematch", "game rematch"),
-                 ("⏭️ Next", "game list")],
-                [("🏟️ Arena", "arena"),
-                 ("💀 Expert", "game rematch expert")]]
+        import re as _re
+
+        from ...games.fairness import FAIR_GAMES
+        game = ""
+        m = _re.search(r"🏁 \*\*([^*]+)\*\* — final", t)
+        if m:
+            game = m.group(1).strip()
+        label = f"🔁 Rematch {game}" if game else "🔁 Rematch"
+        rows = [[(label, "game rematch"),
+                 ("🏆 Leaderboard", "game leaderboard")]]
+        if game.lower() in FAIR_GAMES:
+            rows.append([("🔒 Fairness", "game fair")])
+        return rows
 
     # ── gift flow ──
     if t.startswith("🎁 gifting") or "\n🎁 gifting" in t:

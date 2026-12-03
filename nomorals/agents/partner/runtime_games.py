@@ -46,6 +46,98 @@ def _pop_opt(toks: list, *names: str) -> tuple:
     return val, out
 
 
+def _fit_buttons(rows: list) -> list:
+    """Drop (label, callback) pairs whose callback exceeds the
+    47-byte budget, row by row. A dropped button is never sent
+    truncated — a truncated query would run the wrong query.
+    Rows left empty are dropped whole."""
+    from ...social.chat.tgbot_buttons import check_callback_data
+
+    out: list = []
+    for row in rows or []:
+        kept = []
+        for label, data in row:
+            try:
+                check_callback_data(data)
+            except ValueError:
+                continue
+            kept.append((label, data))
+        if kept:
+            out.append(kept)
+    return out
+
+
+def _game_start_rows(body: str) -> list:
+    """Buttons for a game-start reply: Join when the start text
+    invites it ("/game join" in the game's howto — mafia's
+    table, the PvP lobby, the raid boss), Quit always. A solo
+    start offers Quit only — there is no table to join."""
+    rows: list = []
+    if "/game join" in (body or ""):
+        rows.append([("🎮 Join", "game join")])
+    rows.append([("🚪 Quit", "game quit")])
+    return rows
+
+
+def _game_live_move_rows(engine: Any, chat_key: str,
+                        player: Any = None, *,
+                        exit_cmd: str = "game quit",
+                        exit_label: str = "🚪 Quit") -> list | None:
+    """Buttons for a live-table reply — the table card's own
+    convention (``games.table.build_table_card``): the current
+    options (at most 6) as ``game move <rev> <opt>``, Pass when
+    the game doesn't list one, and the exit action. Options are
+    offered only to the player whose turn it is — anyone else
+    gets the exit alone. A room that is waiting (not yet active)
+    offers the exit alone; no room at all earns None (plain
+    text, so the settle patterns can claim the reply).
+
+    Module-level, not a mixin method, so the small stubs the
+    game tests build (a SimpleNamespace with just
+    ``_game_engine``) can drive the handlers that use it.
+    """
+    room = engine.live(chat_key)
+    if room is None:
+        return None
+    exit_row = [(exit_label, exit_cmd)]
+    if room.status != "active":
+        return [exit_row]
+    cur = getattr(room, "current", None)
+    if cur is None or getattr(cur, "is_ai", False):
+        return [exit_row]
+    viewer = getattr(player, "key", None)
+    if viewer is not None and cur.key != viewer:
+        return [exit_row]
+    game = engine.games.get(room.game)
+    options: list[str] = []
+    if game is not None:
+        try:
+            options = list(game.describe_options(room) or [])
+        except Exception:  # noqa: BLE001 - the fence,
+            options = []  # not the list, is the guard
+    pairs = [(str(opt), f"game move {room.revision} {opt}")
+             for opt in options[:6]]
+    if not any(o.strip().lower() in ("pass", "/pass")
+               for o in options):
+        pairs.append(("Pass", f"game move {room.revision} /pass"))
+    rows = [pairs[i:i + 2] for i in range(0, len(pairs), 2)]
+    rows.append(exit_row)
+    return rows
+
+
+def _actionable_or_text(text: str, rows: list) -> Any:
+    """``actionable(text, rows)`` with over-budget pairs dropped;
+    plain ``text`` when none survive — the reply then falls
+    through to the content patterns (a settle still earns its
+    rematch) instead of shipping the wrong strip."""
+    from ...social.chat.tgbot_buttons import actionable
+
+    fitted = _fit_buttons(rows)
+    if not fitted:
+        return text
+    return actionable(text, fitted)
+
+
 def _charagent_graph(store: Any) -> Any:
     """Load the shared character RelationshipGraph (the
     ``_relationships.json`` sidecar next to the character files).
@@ -319,7 +411,10 @@ class RuntimeGamesMixin:
                            f"game accept {rematch.code}")]])
                 self._relay_send(doomed.other_chat(chat_key), msg,
                                  buttons=relay_buttons)
-            return "\n".join(out)
+            return _actionable_or_text(
+                "\n".join(out),
+                [[("🎮 Play", "game list"),
+                  ("📊 My stats", "game stats")]])
         if verb == "move":
             # /game move <revision> <text…> — the fenced action path
             # the live table's buttons release (cardtap → this
@@ -341,7 +436,11 @@ class RuntimeGamesMixin:
             out = engine.move_fenced(chat_key, " ".join(parts[2:]),
                                      mover, revision=revision,
                                      kind=kind)
-            return "\n".join(out.messages) or "…"
+            text = "\n".join(out.messages) or "…"
+            rows = _game_live_move_rows(engine, chat_key, mover)
+            if rows is None:
+                return text
+            return _actionable_or_text(text, rows)
         if verb == "resign":
             # /game resign — an explicit, recorded loss (the engine
             # also takes /resign as an in-game command).
@@ -351,8 +450,12 @@ class RuntimeGamesMixin:
             if resigner is None:
                 return ("i couldn't tell who you are in this chat, "
                         "so the resignation didn't register.")
-            return "\n".join(engine.move(
+            text = "\n".join(engine.move(
                 chat_key, "/resign", resigner, kind=kind)) or "…"
+            rows = _game_live_move_rows(engine, chat_key, resigner)
+            if rows is None:
+                return text
+            return _actionable_or_text(text, rows)
         if verb == "replay":
             # the last finished game here, replayed from its real
             # event record — never a regenerated story.
@@ -367,7 +470,17 @@ class RuntimeGamesMixin:
             from ...social.chat.living_cards import render_card
 
             card = build_table_card(engine, live)
-            return render_card(card, live.platform).text
+            text = render_card(card, live.platform).text
+            # The table render declares the table's own rows —
+            # the card's convention, Resign included, no viewer
+            # gate: the card is the shared table, anyone at it
+            # may tap.
+            rows = _game_live_move_rows(
+                engine, chat_key, exit_cmd="game resign",
+                exit_label="Resign")
+            if rows is None:
+                return text
+            return _actionable_or_text(text, rows)
         if verb == "rematch":
             # /game rematch [easy|normal|hard|expert] — same difficulty
             # words as the start path, default "normal" (unchanged).
@@ -400,7 +513,11 @@ class RuntimeGamesMixin:
 
                 return actionable("\n".join(msgs), [], session="slots",
                                   session_edit=True)
-            return "\n".join(msgs)
+            text = "\n".join(msgs)
+            if room is None:
+                return text
+            return _actionable_or_text(
+                text, _game_start_rows(text))
         if verb in {"leaderboard", "board", "ranks"}:
             game = parts[1].lower() if len(parts) > 1 else ""
             # Prefer the live sender name over the stale stored DB name for
@@ -410,62 +527,93 @@ class RuntimeGamesMixin:
                 live = (getattr(player, "name", "") or "").strip()
                 if live:
                     overrides[player.key] = live
-            return engine.board.render(10, game=game, name_overrides=overrides)
+            return _actionable_or_text(
+                engine.board.render(10, game=game,
+                                    name_overrides=overrides),
+                [[("🎮 Play", "game list"),
+                  ("📊 My stats", "game stats")]])
         if verb == "profile":
             from ...games.players import render_full_profile
             want = " ".join(parts[1:]).strip().lower()
             if want:
                 for prof in engine.store.all():
                     if want in prof.key.lower() or want in prof.name.lower():
-                        return render_full_profile(prof)
+                        return _actionable_or_text(
+                            render_full_profile(prof),
+                            [[("⚔️ Arena", "game arena"),
+                              ("🛒 Shop", "game shop"),
+                              ("🏆 Leaderboard", "game leaderboard")]])
                 return f"no player found matching {want!r}."
             if player is not None:
-                return render_full_profile(
-                    engine.store.get_for(player),
-                    display_name=getattr(player, "name", ""),
-                )
+                return _actionable_or_text(
+                    render_full_profile(
+                        engine.store.get_for(player),
+                        display_name=getattr(player, "name", ""),
+                    ),
+                    [[("⚔️ Arena", "game arena"),
+                      ("🛒 Shop", "game shop"),
+                      ("🏆 Leaderboard", "game leaderboard")]])
             return "usage: /game profile [name]"
         if verb == "stats":
             want = " ".join(parts[1:]).strip().lower()
             if want:
                 for prof in engine.store.all():
                     if want in prof.key.lower() or want in prof.name.lower():
-                        return self._profile_line(prof)
+                        return _actionable_or_text(
+                            self._profile_line(prof),
+                            [[("🎮 Play", "game list"),
+                              ("🏆 Leaderboard", "game leaderboard")]])
                 return f"no player found matching {want!r}."
             if player is not None:
-                return self._profile_line(
-                    engine.store.get_for(player),
-                    display_name=getattr(player, "name", ""),
-                )
+                return _actionable_or_text(
+                    self._profile_line(
+                        engine.store.get_for(player),
+                        display_name=getattr(player, "name", ""),
+                    ),
+                    [[("🎮 Play", "game list"),
+                      ("🏆 Leaderboard", "game leaderboard")]])
             return "usage: /game stats [name]"
         if verb == "balance":
             if player is None:
                 return "balance needs a chat sender — run it where you play."
             prof = engine.store.get_for(player)
             items = ", ".join(f"{k}×{v}" for k, v in (prof.items or {}).items()) or "none"
-            return f"🪙 {prof.coins} coins · {prof.points} points · items: {items}"
+            return _actionable_or_text(
+                f"🪙 {prof.coins} coins · {prof.points} points · items: {items}",
+                [[("🎮 Play", "game list")]])
         if verb == "shop":
             rest = " ".join(parts[1:]).strip()
             if rest.startswith("buy ") and player is not None:
                 ok, msg = engine.economy.purchase(player, rest[4:].strip())
-                return msg
-            return engine.economy.catalog_text("", player)
+                return _actionable_or_text(
+                    msg,
+                    [[("🛒 Shop", "game shop"),
+                      ("🎒 Inventory", "inventory")]])
+            text = engine.economy.catalog_text("", player)
+            items = [i for i in engine.economy.catalog("")
+                     if i.slug not in ("gear_sword", "gear_armor")]
+            rows = [[(f"🛒 Buy {i.name}", f"game shop buy {i.slug}")
+                     for i in items]]
+            return _actionable_or_text(text, rows)
         if verb == "fair":
             # provable-fairness status for the live table in this chat
             from ...games.fairness import FAIR_GAMES, verify
+            seed_rows = [[("🔒 My seed", "game seed")]]
             if live is None or live.game not in FAIR_GAMES:
                 # no live fair table: the last finished one's reveal
                 # is served on demand (it is never blasted at settle).
                 reveal = engine.last_fair_reveal(chat_key)
                 if reveal:
-                    return reveal
-                return ("🔒 provably-fair tables: "
-                        + ", ".join(FAIR_GAMES) + "\n"
-                        "start one and the house publishes a sha256 "
-                        "commitment before the first draw — after the "
-                        "game, /game fair shows the seed so you can "
-                        "verify every draw.\n"
-                        "/game seed <word> — set your own entropy.")
+                    return _actionable_or_text(reveal, seed_rows)
+                return _actionable_or_text(
+                    ("🔒 provably-fair tables: "
+                     + ", ".join(FAIR_GAMES) + "\n"
+                     "start one and the house publishes a sha256 "
+                     "commitment before the first draw — after the "
+                     "game, /game fair shows the seed so you can "
+                     "verify every draw.\n"
+                     "/game seed <word> — set your own entropy."),
+                    seed_rows)
             fair = (live.state or {}).get("fair") or {}
             commit = str(fair.get("commit") or "")
             draws = int(fair.get("draws") or 0)
@@ -482,7 +630,7 @@ class RuntimeGamesMixin:
                              + ("✓ checks out" if ok else "✗ MISMATCH"))
             else:
                 lines.append("   seed revealed when the game ends.")
-            return "\n".join(lines)
+            return _actionable_or_text("\n".join(lines), seed_rows)
         if verb == "seed":
             if player is None:
                 return "seed needs a chat sender — run it where you play."
@@ -498,11 +646,15 @@ class RuntimeGamesMixin:
                 seed = set_client_seed(engine.db, player.key, word)
             except ValueError as exc:
                 return str(exc)
-            return (f"🎲 your fair seed is now {seed!r} — every future "
-                    f"fair table mixes it into the draws.")
+            return _actionable_or_text(
+                (f"🎲 your fair seed is now {seed!r} — every future "
+                 f"fair table mixes it into the draws."),
+                [[("🎮 Play", "game list")]])
         if verb == "events":
             from ...games.seasons import describe_seasons
-            return describe_seasons(engine.db)
+            return _actionable_or_text(
+                describe_seasons(engine.db),
+                [[("🎮 Play", "game list")]])
         if verb == "season":
             # the quarterly group season (AA-16): every finished
             # group game folds its points into this board; at the
@@ -523,18 +675,29 @@ class RuntimeGamesMixin:
             else:
                 lines.append("no results yet — finish any group game "
                              "to open the board.")
-            return "\n".join(lines)
+            return _actionable_or_text(
+                "\n".join(lines), [[("🎮 Play", "game list")]])
         if verb == "queue":
             if player is None:
                 return "queue needs a chat sender — run it where you play."
             from ...games.matchmaking import QUEUE_GAMES, match_status
             rest = " ".join(parts[1:]).strip().lower()
+            leave_rows = [[("🚪 Leave queue", "game dequeue")]]
             if not rest:
                 status = match_status(engine.db, player.key)
-                return (status or
-                        "not queued. /game queue <game> — get matched.\n"
-                        "queueable: " + ", ".join(QUEUE_GAMES))
-            return engine.matchmaker.enqueue(player, chat_key, rest)
+                if status:
+                    return _actionable_or_text(status, leave_rows)
+                return _actionable_or_text(
+                    "not queued. /game queue <game> — get matched.\n"
+                    "queueable: " + ", ".join(QUEUE_GAMES),
+                    [[(f"⚔️ Queue {g}", f"game queue {g}")
+                      for g in QUEUE_GAMES]])
+            result = engine.matchmaker.enqueue(player, chat_key, rest)
+            # Leave queue only when the enqueue actually queued —
+            # a refusal (unknown game, already queued) stays plain.
+            if match_status(engine.db, player.key):
+                return _actionable_or_text(result, leave_rows)
+            return result
         if verb in ("dequeue", "unqueue", "leavequeue"):
             if player is None:
                 return "dequeue needs a chat sender."
@@ -544,11 +707,20 @@ class RuntimeGamesMixin:
                 return "ratings needs a chat sender — run it where you play."
             from ...games.matchmaking import render_ratings
             game = parts[1].lower() if len(parts) > 1 else ""
-            return render_ratings(engine.db, game)
+            text = render_ratings(engine.db, game)
+            if game:
+                return _actionable_or_text(
+                    text, [[(f"🎮 Play {game}", f"game {game}")]])
+            return _actionable_or_text(
+                text, [[("🎮 Play", "game list")]])
         if verb == "join":
             if player is None:
                 return "join needs a chat sender — say it where the game is live."
-            return "\n".join(engine.join(chat_key, player)) or "joined."
+            text = "\n".join(engine.join(chat_key, player)) or "joined."
+            rows = _game_live_move_rows(engine, chat_key, player)
+            if rows is None:
+                return text
+            return _actionable_or_text(text, rows)
         if verb == "invite":
             if player is None:
                 return "invite needs a chat sender — say it where the game is live."
@@ -584,10 +756,12 @@ class RuntimeGamesMixin:
                     f"🎮 {player.name} accepted your "
                     f"{relay_room.game_name} invite — game on! play in "
                     f"your DM, moves are relayed.")
-                return (f"🎮 connected! {relay_room.game_name} vs "
-                        f"{relay_room.player_a.name} — play here in this "
-                        f"chat, your moves are relayed to them.\n"
-                        f"/game relay shows the connection status anytime.")
+                return _actionable_or_text(
+                    (f"🎮 connected! {relay_room.game_name} vs "
+                     f"{relay_room.player_a.name} — play here in this "
+                     f"chat, your moves are relayed to them.\n"
+                     f"/game relay shows the connection status anytime."),
+                    [[("🚪 Quit", "game quit")]])
             except ValueError as exc:
                 return str(exc)
         if verb == "relay":
@@ -669,7 +843,9 @@ class RuntimeGamesMixin:
             except Exception as e:
                 record_failure("runtime_games.RuntimeGamesMixin._control_game", e)
             body = "\n".join(msgs) or engine.describe(room)
-            return f"{diff_line}\n{body}"
+            text = f"{diff_line}\n{body}"
+            return _actionable_or_text(
+                text, _game_start_rows(body))
         if verb == "delete":
             if player is None:
                 return "delete needs a chat sender — run it where you play."
@@ -930,24 +1106,49 @@ class RuntimeGamesMixin:
             consumables = ", ".join(
                 f"{k}×{v}" for k, v in prof.items.items()) or "none"
             lines.append(f"consumables: {consumables}")
-            return "\n".join(lines)
+            # The kit's own actions: Equip what sits in the closet,
+            # Unequip what's worn, Repair what's broken — and the
+            # shop when the kit is empty.
+            pairs: list[tuple[str, str]] = []
+            for slot in ("weapon", "armor", "trinket"):
+                inst = worn.get(slot)
+                if inst:
+                    if inst.broken:
+                        pairs.append((f"🔧 Repair {inst.display_name()}",
+                                      f"repair {inst.slug}"))
+                    pairs.append((f"📦 Unequip {inst.display_name()}",
+                                  f"unequip {inst.slug}"))
+            for inst in pieces:
+                if inst.broken:
+                    pairs.append((f"🔧 Repair {inst.display_name()}",
+                                  f"repair {inst.slug}"))
+                else:
+                    pairs.append((f"⚔️ Equip {inst.display_name()}",
+                                  f"equip {inst.slug}"))
+            if not worn and not pieces:
+                pairs.append(("🛒 Shop", "game shop"))
+            rows = [pairs[i:i + 2] for i in range(0, len(pairs), 2)]
+            return _actionable_or_text("\n".join(lines), rows)
 
         if cmd == "equip":
             if not ref:
                 return "equip what? /inventory lists your gear."
             ok, msg = gear.equip(player.key, ref)
-            return msg
+            return _actionable_or_text(
+                msg, [[("🎒 Inventory", "inventory")]])
 
         if cmd == "unequip":
             ok, msg = gear.unequip(player.key, ref)
-            return msg
+            return _actionable_or_text(
+                msg, [[("🎒 Inventory", "inventory")]])
 
         if cmd == "repair":
             if not ref:
                 return "repair what? /inventory lists your gear."
             ok, msg = gear.repair(player.key, ref)
             if not ok:
-                return msg
+                return _actionable_or_text(
+                    msg, [[("🎒 Inventory", "inventory")]])
             # msg is "DisplayName|cost" — deduct coins atomically, then apply.
             # spend_coins re-checks the balance inside its lock, so a stale
             # prof.coins read can't let two concurrent repairs overspend.
@@ -962,19 +1163,27 @@ class RuntimeGamesMixin:
             # re-verify the piece still needs repair (durability may have
             # changed since the cost was computed)
             if inst.durability >= inst.max_durability:
-                return f"{inst.display_name()} is already at full."
+                return _actionable_or_text(
+                    f"{inst.display_name()} is already at full.",
+                    [[("🎒 Inventory", "inventory")]])
             new_balance = store.spend_coins(player, cost,
                                             f"repair:{inst.slug}")
             if new_balance is None:
                 prof_now = store.get_for(player)
-                return (f"repairing {name} costs {cost}c — "
-                        f"you have {prof_now.coins}c.")
+                return _actionable_or_text(
+                    (f"repairing {name} costs {cost}c — "
+                     f"you have {prof_now.coins}c."),
+                    [[("🎒 Inventory", "inventory")]])
             if gear.apply_repair(inst.id):
-                return f"🔧 {name} — good as new, {cost}c."
+                return _actionable_or_text(
+                    f"🔧 {name} — good as new, {cost}c.",
+                    [[("🎒 Inventory", "inventory")]])
             # repair failed after taking coins — refund, never lose coins.
             # (False also means a concurrent repair already fixed it.)
             store.add_coins(player, cost, f"repair-refund:{inst.slug}")
-            return f"repair didn't go through — {cost}c refunded."
+            return _actionable_or_text(
+                f"repair didn't go through — {cost}c refunded.",
+                [[("🎒 Inventory", "inventory")]])
 
         return f"unknown gear command {cmd!r}."
 
@@ -1020,9 +1229,13 @@ class RuntimeGamesMixin:
             lines.append(
                 f"   {prof.games_played} games played · "
                 f"{prof.wins} wins · best streak {prof.best_streak}")
-        return "\n".join(lines)
+        return _actionable_or_text(
+            "\n".join(lines),
+            [[("🎮 Play", "game list"),
+              ("📊 My stats", "game stats")]])
 
-    def _control_skills(self, tail: str, *, player: Any = None) -> str:
+    def _control_skills(self, tail: str, *, chat_key: str = "",
+                        player: Any = None) -> str:
         """Learnable battle skills: /skill | /skill learn <name> |
         /skill upgrade <name> | /skill combos.
 
@@ -1139,7 +1352,26 @@ class RuntimeGamesMixin:
                 for defn in avail:
                     lines.append("  " + _skill_line(defn).replace("\n", "\n  "))
                 lines.append("learn one: /skill learn <name>")
-            return "\n".join(lines)
+            # The list's own actions: Learn what the school
+            # teaches, Upgrade what's learned and has a next
+            # tier (a tap that can't pay, or a level short, fails
+            # honestly — the same rule the learn reply ships).
+            pairs: list[tuple[str, str]] = []
+            for defn in avail:
+                pairs.append((f"📚 Learn {defn.name}",
+                              f"skill learn {defn.slug}"))
+            for slug in learned:
+                defn = SKILL_CATALOG.get(slug)
+                if defn is None:
+                    continue
+                tier = tiers.get(slug, 1)
+                if tier < max_tier(defn):
+                    nxt = defn.tiers[tier - 1]
+                    pairs.append(
+                        (f"⬆️ Upgrade {defn.name} ({nxt.cost}c)",
+                         f"skill upgrade {defn.slug}"))
+            rows = [pairs[i:i + 2] for i in range(0, len(pairs), 2)]
+            return _actionable_or_text("\n".join(lines), rows)
 
         parts = tail.split(None, 1)
         verb = parts[0].lower()
@@ -1160,7 +1392,33 @@ class RuntimeGamesMixin:
                     f"     {combo.desc}\n"
                     f"     costs: {costs}")
             lines.append("cast with: combo <first> + <second>")
-            return "\n".join(lines)
+            text = "\n".join(lines)
+            # Cast rides the live fight in THIS chat: only the
+            # combos the player knows AND the live game accepts
+            # as a move earn a button — a combo for a fight that
+            # isn't live, or a game that takes no combos, earns
+            # none. The revision fences the tap to this table.
+            pairs: list[tuple[str, str]] = []
+            room = engine.live(chat_key) if chat_key else None
+            if room is not None:
+                game = engine.games.get(room.game)
+                if game is not None:
+                    for (first, second), combo in sorted(
+                            COMBO_CATALOG.items(),
+                            key=lambda kv: kv[1].name):
+                        if first not in learned or second not in learned:
+                            continue
+                        move = f"combo {first} + {second}"
+                        try:
+                            accepts = bool(game.is_move_text(move))
+                        except Exception:  # noqa: BLE001 - a game
+                            accepts = False  # that can't answer takes none
+                        if accepts:
+                            pairs.append(
+                                (f"⚡ Cast {combo.name}",
+                                 f"game move {room.revision} {move}"))
+            rows = [pairs[i:i + 2] for i in range(0, len(pairs), 2)]
+            return _actionable_or_text(text, rows)
         if verb not in ("learn", "upgrade") or len(parts) < 2:
             return ("usage: /skill  ·  /skill learn <name>  ·  "
                     "/skill upgrade <name>  ·  /skill combos")
@@ -1272,9 +1530,25 @@ class RuntimeGamesMixin:
             return "the upgrade failed — coins refunded."
         more = (" — maxed out! 🏆" if cur + 1 >= top
                 else " — more power waits at the next tier.")
-        return (f"⬆️ {_design_name(defn.name)} → "
+        text = (f"⬆️ {_design_name(defn.name)} → "
                 f"{_design_name(nxt_name)}! {up.desc} "
                 f"({_design_number(new_balance)}c left){more}")
+        # The upgrade's own next steps: cast the stronger skill
+        # in the arena, forge the next tier while it waits, and
+        # the skill list.
+        rows: list = []
+        first: list[tuple[str, str]] = []
+        if defn.kind == "active":
+            first.append(("⚔️ Cast in Arena", "game arena"))
+        if cur + 1 < top:
+            nxt2 = defn.tiers[cur]
+            first.append(
+                (f"⬆️ Upgrade {tier_name(defn, cur + 2)} ({nxt2.cost}c)",
+                 f"skill upgrade {defn.slug}"))
+        if first:
+            rows.append(first)
+        rows.append([("🥋 My skills", "skill")])
+        return _actionable_or_text(text, rows)
 
     def _control_titles(self, tail: str, *, player: Any = None) -> str:
         """Earnable titles: /title | /title set <name>.
@@ -1313,7 +1587,12 @@ class RuntimeGamesMixin:
                 for t in locked:
                     lines.append(f"  🔒 {t.name} — {t.desc}")
             lines.append("wear one: /title set <name>")
-            return "\n".join(lines)
+            pairs = [(f"👑 {t.name}", f"title set {t.id}")
+                     for tid in unlocked
+                     if (t := cmap.get(tid)) is not None
+                     and t.name != active]
+            rows = [pairs[i:i + 2] for i in range(0, len(pairs), 2)]
+            return _actionable_or_text("\n".join(lines), rows)
         parts = tail.split(None, 1)
         if parts[0].lower() not in ("set", "wear", "use") or len(parts) < 2:
             return "usage: /title  ·  /title set <name>"
@@ -1329,7 +1608,9 @@ class RuntimeGamesMixin:
             return f"no such title {parts[1]!r} — /title lists them."
         if not store.set_active(player.key, match.id):
             return (f"{match.name} isn't unlocked yet — {match.desc}")
-        return f"👑 you now fight as {match.name} {player.name}."
+        return _actionable_or_text(
+            f"👑 you now fight as {match.name} {player.name}.",
+            [[("👑 My titles", "title")]])
 
     def _control_stats(self, tail: str, *, player: Any = None) -> str:
         """RPG attributes: /stats | /stats <attr> [points].
@@ -1365,12 +1646,25 @@ class RuntimeGamesMixin:
             lines.append(describe_stats(stats, gear_bonus))
             lines.append("spend: /stats <strength|stamina|mana|intelligence> "
                          "[points]")
-            return "\n".join(lines)
+            pairs: list[tuple[str, str]] = []
+            if stats.unspent > 0:
+                pairs = [(f"+{a}", f"stats {a} 1") for a in STAT_NAMES]
+            pairs.append(("👤 Profile", "game profile"))
+            rows = [pairs[i:i + 2] for i in range(0, len(pairs), 2)]
+            return _actionable_or_text("\n".join(lines), rows)
         parts = tail.split()
         attr = parts[0]
         pts = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 1
         ok, msg = store.spend(player.key, attr, pts, stats=stats)
-        return ("📊 " if ok else "") + msg
+        if not ok:
+            return msg
+        fresh = store.get(player.key)
+        pairs = []
+        if fresh.unspent > 0:
+            pairs = [(f"+{a}", f"stats {a} 1") for a in STAT_NAMES]
+        pairs.append(("👤 Profile", "game profile"))
+        rows = [pairs[i:i + 2] for i in range(0, len(pairs), 2)]
+        return _actionable_or_text("📊 " + msg, rows)
 
     def _control_gift(self, tail: str, *, player: Any = None) -> str:
         """Player-to-player gifting: /gift @name <coins|gear|item>.
@@ -1412,7 +1706,13 @@ class RuntimeGamesMixin:
                 lines.append(
                     f"\n⏳ pending: {pending.describe()} — "
                     f"/gift confirm or /gift cancel")
-            return "\n".join(lines)
+            text = "\n".join(lines)
+            if pending is not None:
+                return _actionable_or_text(
+                    text, [[("✅ Confirm", "gift confirm"),
+                            ("❌ Cancel", "gift cancel")]])
+            return _actionable_or_text(
+                text, [[("📜 History", "gift history")]])
 
         if low == "history":
             hist = store.history(player.key)
@@ -1437,14 +1737,18 @@ class RuntimeGamesMixin:
                         f"record write failed, so the gift is still "
                         f"pending. /gift confirm would still send it; "
                         f"otherwise it expires in 5 minutes.")
-            return f"cancelled: {dropped.describe()}. nothing moved."
+            return _actionable_or_text(
+                f"cancelled: {dropped.describe()}. nothing moved.",
+                [[("📜 History", "gift history")]])
 
         if low == "confirm":
             gift = store.pending_for(player.key)
             if gift is None:
                 return ("nothing pending (gifts expire after 5 minutes) — "
                         "/gift @name 100 to start one.")
-            return self._execute_gift(engine, store, gift, player)
+            return _actionable_or_text(
+                self._execute_gift(engine, store, gift, player),
+                [[("📜 History", "gift history")]])
 
         # /gift @name <what>
         parts = tail.split(None, 2)
@@ -1482,10 +1786,13 @@ class RuntimeGamesMixin:
             gift = store.create(player.key, player.name, recipient.key,
                                 recipient.name, "coins", str(amount),
                                 amount=amount)
-            return (f"🎁 preview: send {amount} coins to {recipient.name}?\n"
-                    f"you'll have {bal - amount} left.\n"
-                    f"/gift confirm to send · /gift cancel to drop "
-                    f"(expires in 5 min)")
+            return _actionable_or_text(
+                (f"🎁 preview: send {amount} coins to {recipient.name}?\n"
+                 f"you'll have {bal - amount} left.\n"
+                 f"/gift confirm to send · /gift cancel to drop "
+                 f"(expires in 5 min)"),
+                [[("✅ Confirm", "gift confirm"),
+                  ("❌ Cancel", "gift cancel")]])
 
         slug = what.lower()
         # gear?
@@ -1499,11 +1806,14 @@ class RuntimeGamesMixin:
                         f"your gear.")
             gift = store.create(player.key, player.name, recipient.key,
                                 recipient.name, "gear", inst.slug)
-            return (f"🎁 preview: send {inst.display_name()} "
-                    f"({inst.slug}) to {recipient.name}?\n"
-                    f"it will be unequipped and leave your inventory.\n"
-                    f"/gift confirm to send · /gift cancel to drop "
-                    f"(expires in 5 min)")
+            return _actionable_or_text(
+                (f"🎁 preview: send {inst.display_name()} "
+                 f"({inst.slug}) to {recipient.name}?\n"
+                 f"it will be unequipped and leave your inventory.\n"
+                 f"/gift confirm to send · /gift cancel to drop "
+                 f"(expires in 5 min)"),
+                [[("✅ Confirm", "gift confirm"),
+                  ("❌ Cancel", "gift cancel")]])
 
         # shop item?
         count = engine.economy.count(player, slug)
@@ -1512,10 +1822,13 @@ class RuntimeGamesMixin:
                                 recipient.name, "item", slug)
             item = engine.economy._items.get(slug)
             label = item.name if item else slug
-            return (f"🎁 preview: send {label} ×1 to {recipient.name}?\n"
-                    f"you'll have {count - 1} left.\n"
-                    f"/gift confirm to send · /gift cancel to drop "
-                    f"(expires in 5 min)")
+            return _actionable_or_text(
+                (f"🎁 preview: send {label} ×1 to {recipient.name}?\n"
+                 f"you'll have {count - 1} left.\n"
+                 f"/gift confirm to send · /gift cancel to drop "
+                 f"(expires in 5 min)"),
+                [[("✅ Confirm", "gift confirm"),
+                  ("❌ Cancel", "gift cancel")]])
 
         return (f"can't gift {what!r} — not coins, not gear you own, not "
                 f"an item you own. /inventory and /game balance to check.")
@@ -1625,9 +1938,15 @@ class RuntimeGamesMixin:
             return "games are off. /features games on"
         if player is None:
             return "no player here — run this from the chat where you play."
-        from ...games.daily import daily_hunt_status
+        from ...games.daily import daily_hunt_done, daily_hunt_status
         engine = self._game_engine()
-        return daily_hunt_status(engine.db, player.key)
+        text = daily_hunt_status(engine.db, player.key)
+        if daily_hunt_done(engine.db, player.key):
+            return text
+        return _actionable_or_text(
+            text,
+            [[("⚔️ Play today's hunt", "game arena"),
+              ("📊 My stats", "game stats")]])
 
     def _control_mastery(self, tail: str, *, player: Any = None) -> str:
         """Per-game mastery tiers: /mastery | /mastery <game>.
@@ -1651,8 +1970,13 @@ class RuntimeGamesMixin:
             if game is None:
                 return (f"no game {want!r} — /mastery alone lists your "
                         f"tiers.")
-            return describe_game_mastery(engine.db, player.key, game.name)
-        return describe_mastery(engine.db, player.key, player.name)
+            return _actionable_or_text(
+                describe_game_mastery(engine.db, player.key, game.name),
+                [[(f"🎮 Play {game.name}", f"game {game.name}"),
+                  ("🏆 Mastery", "mastery")]])
+        return _actionable_or_text(
+            describe_mastery(engine.db, player.key, player.name),
+            [[("🎮 Play", "game list")]])
 
     def _is_relay_move(self, relay_room: Any, text: str) -> bool:
         """Does this message belong to the relayed game?
@@ -3395,7 +3719,9 @@ class RuntimeGamesMixin:
             except ValueError as exc:
                 return str(exc)
             body = "\n".join(msgs) or engine.describe(room)
-            return f"🎮 {body}"
+            text = f"🎮 {body}"
+            return _actionable_or_text(
+                text, _game_start_rows(body))
         if verb == "accept":
             if not feature_enabled(self.context, "games"):
                 return "games are off. /features games on"
@@ -3413,8 +3739,10 @@ class RuntimeGamesMixin:
                     f"🎮 {player.name} accepted your "
                     f"{relay_room.game_name} invite — game on! play in "
                     f"your DM, moves are relayed.")
-                return ("game started! play here in this chat — your moves "
-                        "are relayed to your opponent.")
+                return _actionable_or_text(
+                    ("game started! play here in this chat — your moves "
+                     "are relayed to your opponent."),
+                    [[("🚪 Quit", "game quit")]])
             except ValueError as exc:
                 return str(exc)
         # ── self-improvement arena below ──────────────────────────────

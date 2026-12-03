@@ -197,7 +197,8 @@ class PersonalButtonsTests(unittest.TestCase):
 
     def test_game_result_falls_through_to_shared(self):
         # Personal has no game mapping: None here means the adapter falls
-        # through to the shared game-result buttons (Rematch/Next/…).
+        # through to the shared game-result buttons (Rematch {game} /
+        # Leaderboard, + Fairness on fair games).
         self.assertIsNone(personal_buttons_for(
             "The House wins this round. 120 points and coins credited.",
             "/game trivia"))

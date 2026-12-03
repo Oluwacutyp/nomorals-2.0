@@ -179,9 +179,12 @@ def _game_buttons(payload: dict[str, Any] | None) -> Keyboard | None:
     declared but none survive, the reply ships NO buttons —
     falling back to the rematch strip would paste the wrong
     actions on a message that is not a fight.  A payload with
-    no actions keeps the Rematch / Next / Leaderboard shape,
-    the label naming the game (``Rematch trivia``), so the
-    keyboard visibly adapts to the output.
+    no actions declares nothing either — the generic
+    Rematch / Next / Leaderboard strip is gone (it stamped
+    "Rematch skill" on a skill learn and "Rematch profile" on
+    a profile, actions that mean nothing there): the caller
+    returns None and the dispatcher falls through to the
+    content patterns, which know a settle from a profile.
     """
     if isinstance(payload, dict):
         declared = payload.get("actions") or None
@@ -199,15 +202,7 @@ def _game_buttons(payload: dict[str, Any] | None) -> Keyboard | None:
             if rows:
                 return grid_layout(rows)
             return None
-    game = ""
-    if isinstance(payload, dict):
-        game = str(payload.get("game") or payload.get("name") or "").strip()
-    rematch = button_label("rematch", f"Rematch {game}" if game else "Rematch")
-    rows = [
-        _row((rematch, "game rematch"), (button_label("next", "Next"), "game list")),
-        _row((button_label("leaderboard", "Leaderboard"), "game leaderboard")),
-    ]
-    return grid_layout([r for r in rows if r])
+    return None
 
 
 def _music_ask_buttons() -> Keyboard | None:
@@ -257,8 +252,12 @@ def adaptive_buttons_for(
     for the content-pattern fallback (game results, play pick-lists,
     confirm prompts, …) when no kind is given.
 
-    The kind handlers win over text patterns: a scheduled push whose
-    text happens to mention a game gets job buttons, not game buttons.
+    The kind handlers win over text patterns when they return a
+    keyboard: a scheduled push whose text happens to mention a
+    game gets job buttons, not game buttons. A kind handler
+    returning None does NOT suppress the patterns — it falls
+    through to them, so a game reply that declares no actions
+    still earns the settle rematch when its text IS a settle.
     """
     kind = (output_kind or "").strip().lower()
     if kind == "pulse":
@@ -270,7 +269,14 @@ def adaptive_buttons_for(
     if kind == "search":
         return _search_buttons(payload)
     if kind == "game":
-        return _game_buttons(payload)
+        # The game handler returns None when the payload declares
+        # no actions — fall through to the content patterns below
+        # (a settle's rematch, a start's Join) instead of
+        # returning None here: None from a kind handler means
+        # "no kind keyboard", not "no buttons at all".
+        kb = _game_buttons(payload)
+        if kb:
+            return kb
     if kind == "memory":
         return _memory_buttons()
     if kind == "music-ask":

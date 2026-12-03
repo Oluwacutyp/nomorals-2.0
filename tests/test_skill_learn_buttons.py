@@ -152,24 +152,31 @@ class SkillLearnButtonFlowTests(unittest.TestCase):
         engine, _, stub = _make()
         p, _ = _learn(stub, engine, "slaying_force", 5375, 2700)
         out = RuntimeGamesMixin._control_skills(stub, "", player=p)
-        self.assertIn("𝒮𝓁𝒶𝓎𝒾𝓃ℊ ℱℴ𝓇𝒸ℯ", str(out))
+        # The list reply is an ActionableMessage now (its Learn /
+        # Upgrade buttons ride it) — str() truncates its text to
+        # 40 chars, so read the full text, not the repr.
+        text = out.text if hasattr(out, "text") else out
+        self.assertIn("𝒮𝓁𝒶𝓎𝒾𝓃ℊ ℱℴ𝓇𝒸ℯ", text)
 
 
 class GameFallbackUnchangedTests(unittest.TestCase):
     def test_fight_result_keyboard_unchanged(self):
+        # Hardcoded-buttons S2 fix: the settle strip is Rematch /
+        # Leaderboard — Next / Arena / Expert were filler. No card
+        # head here, so the rematch is plain.
         kb = buttons_for_text(
             "The House wins! 50 points and coins credited.")
         self.assertEqual(kb, [[("🔁 Rematch", "game rematch"),
-                               ("⏭️ Next", "game list")],
-                              [("🏟️ Arena", "arena"),
-                               ("💀 Expert", "game rematch expert")]])
+                               ("🏆 Leaderboard", "game leaderboard")]])
 
-    def test_adaptive_game_fallback_still_rematch(self):
+    def test_adaptive_game_fallback_is_gone(self):
+        # Hardcoded-buttons S1 fix: the kind handler no longer
+        # stamps a Rematch {game} / Next / Leaderboard fallback —
+        # a payload with no declared actions earns None, and a
+        # settle's rematch comes from the text pattern instead.
         kb = adaptive_buttons_for(
             output_kind="game", payload={"game": "arena"})
-        self.assertEqual(kb, [[("🔁 Rematch arena", "game rematch"),
-                               ("⏭️ Next", "game list")],
-                              [("🏆 Leaderboard", "game leaderboard")]])
+        self.assertIsNone(kb)
 
     def test_adaptive_game_renders_declared_actions(self):
         kb = adaptive_buttons_for(

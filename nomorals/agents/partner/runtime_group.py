@@ -23808,8 +23808,12 @@ class RuntimeGroupMixin:
                 float(p.get("anchor") or 0) + 86400
                 for p in summary["properties"])
             wait_h = max(1, int((soonest - _time.time()) // 3600))
-            return ("no rent standing yet — the next full day "
-                    f"lands in ~{wait_h}h. Rent pays gems 💎.")
+            from ...social.chat.tgbot_buttons import actionable
+
+            return actionable(
+                ("no rent standing yet — the next full day "
+                 f"lands in ~{wait_h}h. Rent pays gems 💎."),
+                [[("🏘️ Property", "property")]])
         card = Card("economy", title="Rent collected", icon="💎")
         card.line(f"**+{result['gems']} 💎**")
         lines = []

@@ -101,15 +101,21 @@ class TestAdaptiveButtons(unittest.TestCase):
         self.assertIsNone(adaptive_buttons_for(output_kind="search",
                                                payload={}))
 
-    def test_game_button_label_names_the_game(self):
+    def test_game_without_declared_actions_gets_none(self):
+        # Hardcoded-buttons S1+S2 fix: a game payload that declares
+        # no actions earns NO keyboard from the kind handler — the
+        # old Rematch {game} / Next / Leaderboard fallback stamped
+        # "Rematch skill" on a skill learn and "Rematch profile"
+        # on a profile. The rematch naming now lives in the settle
+        # pattern (see test_text_game_result_via_patterns, and the
+        # named-game cases in test_hardcoded_buttons_fix).
         from nomorals.social.chat.adaptive_buttons import adaptive_buttons_for
 
-        kb = adaptive_buttons_for(output_kind="game",
-                                  payload={"game": "trivia"})
-        flat = {label: data for row in kb for label, data in row}
-        self.assertEqual(flat["🔁 Rematch trivia"], "game rematch")
-        self.assertEqual(flat["⏭️ Next"], "game list")
-        self._all_callbacks_valid(kb)
+        self.assertIsNone(adaptive_buttons_for(output_kind="game",
+                                               payload={"game": "trivia"}))
+        self.assertIsNone(adaptive_buttons_for(
+            output_kind="game", payload={"game": "trivia"},
+            text="Alice — level 1"))
 
     def test_command_result_gets_no_retry_strip(self):
         # Lane 4 (button audit F1): the retry-only origin fallback is

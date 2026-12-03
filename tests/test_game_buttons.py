@@ -1,7 +1,10 @@
 """Part 2e: game-results keyboard + rematch difficulty.
 
-* Game-results replies get Rematch / Next / Arena / Expert inline
-  buttons (game menu + live-game patterns unchanged).
+* Game-results replies get Rematch {game} / Leaderboard inline
+  buttons (+ Fairness on fair games) — the old Rematch / Next /
+  Arena / Expert strip is gone (hardcoded-buttons S1+S2 fix:
+  Next / Arena / Expert were filler on a settle, and the rematch
+  names the game that settled, parsed from the card head).
 * ``engine.rematch(chat_key, difficulty=...)`` passes difficulty to
   ``start`` (default "normal" — unchanged behavior).
 * ``/game rematch [easy|normal|hard|expert]`` parses the difficulty
@@ -35,13 +38,14 @@ def _make_engine():
 
 
 class GameResultsButtonsTests(unittest.TestCase):
-    def test_results_keyboard_has_four_actions(self):
+    def test_results_keyboard_has_rematch_and_leaderboard(self):
+        # No card head here, so the rematch is plain — the game is
+        # named only when the settle carries its card head (see
+        # test_hardcoded_buttons_fix for the named + fairness cases).
         kb = buttons_for_text(
             "The House wins! 50 points and coins credited.")
         self.assertEqual(kb, [[("🔁 Rematch", "game rematch"),
-                               ("⏭️ Next", "game list")],
-                              [("🏟️ Arena", "arena"),
-                               ("💀 Expert", "game rematch expert")]])
+                               ("🏆 Leaderboard", "game leaderboard")]])
 
     def test_menu_keyboard_unchanged(self):
         kb = buttons_for_text("modes & mastery\n/game <name> — start")

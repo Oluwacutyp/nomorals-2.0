@@ -95,8 +95,9 @@ def render_game_over_card(game_name: str, players: list[Player],
                       key=lambda p: (-scores.get(p.key, 0), p.name))
         medals = ("🥇", "🥈", "🥉")
         # The head is load-bearing for the button derivation
-        # (``tgbot_buttons.buttons_for_text`` keys the Rematch /
-        # Next / Arena / Expert strip on ``"🏁 **"`` + ``"** — final"``)
+        # (``tgbot_buttons.buttons_for_text`` parses the game
+        # from it for the Rematch {game} / Leaderboard strip,
+        # plus Fairness on fair games)
         # — it stays byte-identical except the winner's name, which
         # is a name in script. The designed result banner rides
         # ABOVE it when there is a winner (a banner must never

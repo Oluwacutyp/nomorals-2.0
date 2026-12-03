@@ -384,7 +384,14 @@ class TestSurfaceManifest:
         keyboards["adaptive:scheduled"] = adaptive_buttons_for(
             output_kind="scheduled", payload={"job": "memory-consolidation"})
         keyboards["adaptive:game"] = adaptive_buttons_for(
-            output_kind="game", payload={"game": "trivia"})
+            output_kind="game", payload={
+                "game": "trivia",
+                # The kind handler only renders DECLARED actions
+                # (hardcoded-buttons S1 fix — the generic fallback
+                # strip is gone); the probe carries some, so the
+                # keyboard exists and its payloads must resolve.
+                "actions": [("🔁 Rematch trivia", "game rematch"),
+                            ("🏆 Leaderboard", "game leaderboard")]})
         keyboards["adaptive:memory"] = adaptive_buttons_for(
             output_kind="memory")
         keyboards["adaptive:music-ask"] = adaptive_buttons_for(
