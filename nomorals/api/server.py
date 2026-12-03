@@ -136,6 +136,21 @@ CSP = (
     "frame-ancestors 'none'"
 )
 
+#: Content-Security-Policy for the live-tick page ONLY (the
+#: working message's self-ticking clock): the page IS a script
+#: — its clock ticks in inline JavaScript and polls its own
+#: state endpoint — so the global policy (script-src 'none')
+#: would silence it. Still tight: no external anything, the
+#: script and style are inline, the only network the page may
+#: make is a same-origin fetch of its state JSON. The page
+#: renders all state through textContent, never innerHTML.
+LIVE_TICK_CSP = (
+    "default-src 'none'; script-src 'unsafe-inline'; "
+    "style-src 'unsafe-inline'; connect-src 'self'; "
+    "img-src 'none'; font-src 'none'; object-src 'none'; "
+    "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+)
+
 
 @dataclass
 class Principal:
@@ -1852,6 +1867,63 @@ def _make_handler(server: APIServer) -> type[BaseHTTPRequestHandler]:
                 self.send_header("Content-Length", str(len(raw)))
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("Content-Security-Policy", CSP)
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Referrer-Policy", "no-referrer")
+                self.send_header("X-Frame-Options", "DENY")
+                request_id = getattr(self, "_request_id", "")
+                if request_id:
+                    self.send_header("X-Request-ID", request_id)
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+            if method == "GET" and parsed.path.startswith(
+                    "/live/tick/"):
+                # Live-tick page (the working message's self-ticking
+                # clock): GET /live/tick/<token> is the page, GET
+                # /live/tick/<token>/state is its 5s poll JSON.
+                # Public like the site pages above — the content is
+                # a command title, a start timestamp, a milestone
+                # and an outcome (no secrets, no chat content), and
+                # the token is the capability — so these paths skip
+                # bearer <redacted> entirely and never enter the JSON
+                # dispatch (HTML cannot ride it — the /pair
+                # precedent). Unknown, expired and malformed tokens
+                # all answer 404, identically — no oracle for
+                # guessing tokens. A broken store is a 503.
+                from ..social.chat import live_tick as _live_tick
+
+                settings = getattr(server.context, "settings", None)
+                home = _live_tick.home_dir(settings)
+                rest = parsed.path[len("/live/tick/"):]
+                state_path = rest.endswith("/state")
+                token = (rest[:-len("/state")] if state_path
+                         else rest).strip("/")
+                try:
+                    state = (_live_tick.read_state(home, token)
+                             if _live_tick.valid_token(token) else None)
+                except Exception:  # noqa: BLE001 - a broken store is a 503, not a 500
+                    _log.exception("live-tick read failed")
+                    self._send_error(503, "live view unavailable")
+                    return
+                if state is None:
+                    self._send_error(404, "no such page")
+                    return
+                if state_path:
+                    raw = json.dumps(
+                        _live_tick.state_json(state)).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header(
+                        "Content-Type",
+                        "application/json; charset=utf-8")
+                else:
+                    raw = _live_tick.render_page().encode("utf-8")
+                    self.send_response(200)
+                    self.send_header(
+                        "Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Security-Policy",
+                                 LIVE_TICK_CSP)
                 self.send_header("X-Content-Type-Options", "nosniff")
                 self.send_header("Referrer-Policy", "no-referrer")
                 self.send_header("X-Frame-Options", "DENY")

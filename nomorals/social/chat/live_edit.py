@@ -39,6 +39,12 @@ own render, content and ticker; only the emit goes through here):
   edit) is dropped after MAX_CONSECUTIVE_FAILURES with a log line;
   a later submit re-registers it. The countdown's expiry still
   bounds every entry, so nothing is tracked forever.
+* A rate-limited send (the surface's 429, raised by send_fn as
+  :class:`LiveEditRateLimited` with the surface's retry_after) is
+  NOT a failure: the message backs off until retry_after
+  elapses and is tried again — never dropped, never counted —
+  so a flood-control pause can never kill a working message or
+  break the command it belongs to.
 
 The queue never raises: submit() and the sender degrade to
 best-effort, exactly like progress edits already are.
@@ -58,6 +64,7 @@ _log = logging.getLogger(__name__)
 __all__ = [
     "LiveEditQueue",
     "LiveEditItem",
+    "LiveEditRateLimited",
     "MIN_EDIT_INTERVAL_S",
     "MAX_CONSECUTIVE_FAILURES",
 ]
@@ -71,6 +78,25 @@ MIN_EDIT_INTERVAL_S = 1.0
 #: drops it (the message is gone or the surface refuses it); a later
 #: submit re-registers it.
 MAX_CONSECUTIVE_FAILURES = 3
+
+
+class LiveEditRateLimited(Exception):
+    """A send_fn's signal that the surface rate-limited this edit.
+
+    Carries the surface's own ``retry_after`` (seconds, as reported
+    by the surface — Telegram's 429 ``parameters.retry_after``).
+    The queue backs this message off until then instead of counting
+    a failure: a 429 is a slow-down signal, not a dead message, so
+    it must never count toward the drop-after-N rule and must never
+    break the command whose working message it is. Raising it never
+    kills the sender loop. ``retry_after_s`` <= 0 means "back off
+    one minimum interval".
+    """
+
+    def __init__(self, retry_after_s: float = 0.0) -> None:
+        super().__init__(
+            f"rate limited, retry after {retry_after_s}s")
+        self.retry_after_s = max(0.0, float(retry_after_s or 0.0))
 
 
 @dataclass
@@ -113,6 +139,12 @@ class LiveEditQueue:
         # not): the per-message interval is measured attempt to
         # attempt, so a failing message is not hammered either.
         self._last_attempt: dict[tuple[str, str], float] = {}
+        # (chat_id, message_id) -> monotonic deadline before which
+        # no attempt is made (flood-control backoff: a
+        # LiveEditRateLimited sets this to now + the surface's
+        # retry_after; the item stays pending and its failure
+        # count is untouched — a 429 is not a failure).
+        self._backoff_until: dict[tuple[str, str], float] = {}
         self._failures: dict[tuple[str, str], int] = {}
         # Keys whose send_fn call is in flight right now (flush()
         # waits on these too — an empty pending dict does not mean
@@ -183,6 +215,21 @@ class LiveEditQueue:
                 self._cond.notify_all()
             try:
                 landed = bool(self._send_fn(key[0], key[1], item))
+            except LiveEditRateLimited as exc:
+                # Flood control: back this message off until the
+                # surface says it may be tried again. NOT a
+                # failure — the count is untouched and the item
+                # stays pending, so a rate-limited working message
+                # is never dropped and never breaks its command.
+                with self._cond:
+                    self._in_flight.discard(key)
+                    self._backoff_until[key] = (
+                        time.monotonic()
+                        + max(exc.retry_after_s,
+                              self._min_interval_s))
+                    self._pending[key] = item
+                    self._cond.notify_all()
+                continue
             except Exception:  # noqa: BLE001 - sender never dies
                 _log.debug("live-edit send failed for %s", key,
                            exc_info=True)
@@ -192,6 +239,7 @@ class LiveEditQueue:
                 if landed:
                     self._last_sent[key] = (time.monotonic(), item.text)
                     self._failures.pop(key, None)
+                    self._backoff_until.pop(key, None)
                 else:
                     fails = self._failures.get(key, 0) + 1
                     if fails >= MAX_CONSECUTIVE_FAILURES:
@@ -233,6 +281,13 @@ class LiveEditQueue:
                         continue
                     last_attempt = self._last_attempt.get(key, 0.0)
                     due_in = self._min_interval_s - (now - last_attempt)
+                    backoff_until = self._backoff_until.get(key, 0.0)
+                    if backoff_until > now:
+                        # Flood-control backoff: not due until the
+                        # surface's retry_after elapses, however
+                        # fresh the interval looks.
+                        backoff_in = backoff_until - now
+                        due_in = max(due_in, backoff_in)
                     if due_in <= 0:
                         # Earliest last attempt first: fairness across
                         # displays sharing this sender.

@@ -848,6 +848,13 @@ class APISettings:
     cors_origins: str = "*"
     max_body_mb: int = 64
     workers: int = 8
+    #: Public prefix for live-tick page links (the working
+    #: message's self-ticking clock) — a tunnel URL or
+    #: ``http://host:PORT`` for this API server, same pattern as
+    #: the takeover's base URL. Empty = the working message
+    #: carries no link (the text tick is the fallback, never a
+    #: dead loopback link). Env: NM_API_PUBLIC_BASE_URL.
+    public_base_url: str = ""
 
 
 
@@ -1445,6 +1452,7 @@ _ENV_MAP: dict[str, str] = {
     "NM_API_PORT": "api.port",
     "NM_API_TOKEN": "api.token",
     "NM_API_CORS_ORIGINS": "api.cors_origins",
+    "NM_API_PUBLIC_BASE_URL": "api.public_base_url",
     "NM_NEWS_TRANSLATION_ENABLED": "news.translation_enabled",
     "NM_NEWS_TRANSLATION_TARGET": "news.translation_target",
     "NM_NEWS_CATCHUP_MAX": "news.catchup_max",

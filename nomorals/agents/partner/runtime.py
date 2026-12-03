@@ -10157,6 +10157,8 @@ class PartnerRuntime(
                 _reporter = _progress_state.get("reporter")
                 if _reporter is not None:
                     _reporter.finish("")
+                self._live_tick_update(
+                    _progress_state, done=True, ok=True)
             return None
         # The proof (helpdup): a control reply quotes the command
         # it answers, on EVERY send path below — the sibling
@@ -10268,6 +10270,8 @@ class PartnerRuntime(
                         return _done
                     if _reporter is not None:
                         _reporter.finish("")
+                    self._live_tick_update(
+                        _progress_state, done=True, ok=True)
                     _progress_state = None
             elif not isinstance(_eph, dict):
                 _edited = self._edit_command_progress(
@@ -10296,6 +10300,8 @@ class PartnerRuntime(
                 else:
                     if _reporter is not None:
                         _reporter.finish("")
+                    self._live_tick_update(
+                        _progress_state, done=True, ok=True)
                     _progress_state = None
             else:
                 # The answer goes elsewhere (ephemeral DM): the
@@ -10303,6 +10309,8 @@ class PartnerRuntime(
                 # normal paths below own the answer.
                 if _reporter is not None:
                     _reporter.finish("")
+                self._live_tick_update(
+                    _progress_state, done=True, ok=True)
                 _progress_state = None
         # §16 ephemeral answers: handle_control stamps replies
         # of sensitive kinds in groups that opted in (p5
@@ -10654,7 +10662,10 @@ class PartnerRuntime(
                         from ...social.chat.live_session import (
                             edit_session_message,
                         )
-                        from ...social.chat.progress import ProgressReporter
+                        from ...social.chat.progress import (
+                            LIVE_TICK_S,
+                            ProgressReporter,
+                        )
 
                         adapter = (getattr(self.gateway, "adapters", {})
                                    or {}).get(getattr(chat, "platform", ""))
@@ -10688,11 +10699,71 @@ class PartnerRuntime(
                                     "runtime.PartnerRuntime._command_progress",
                                     exc)
 
+                        # The self-ticking page (live_tick): when a
+                        # public base is configured, this turn gets
+                        # a page whose clock counts on the phone
+                        # itself — the link rides the reporter's
+                        # running render. No base, no link: the
+                        # text tick is the whole story, never a
+                        # dead loopback URL. Best-effort throughout:
+                        # the live view is never worth breaking a
+                        # command over.
+                        live_url = ""
+                        try:
+                            from ...social.chat import live_tick as _lt
+
+                            _base = _lt.public_base_url(
+                                getattr(self, "settings", None))
+                            if _base:
+                                _home = _lt.home_dir(
+                                    getattr(self, "settings", None))
+                                if _home:
+                                    import time as _time
+
+                                    _token = _lt.mint_token()
+                                    _started_ms = int(
+                                        _time.time() * 1000)
+                                    _milestone = str(
+                                        state.get("latest") or "")
+                                    if _lt.write_state(_home, _token, {
+                                            "title": title,
+                                            "started_at_ms": _started_ms,
+                                            "milestone": _milestone,
+                                            "done": False, "ok": True,
+                                            "final": ""}):
+                                        state["live_tick_token"] = _token
+                                        live_url = _lt.page_url(
+                                            _base, _token, title=title,
+                                            started_at_ms=_started_ms,
+                                            milestone=_milestone)
+                        except Exception as exc:  # noqa: BLE001 - the live view never breaks the command
+                            record_failure(
+                                "runtime.PartnerRuntime._command_progress.live_tick",
+                                exc)
+                        # The ticker's cadence is LIVE_TICK_S (1s):
+                        # the finest the edit gate allows (Telegram
+                        # ~1 edit/s per message, enforced by the
+                        # throttler and the queue's per-message
+                        # interval) — a literal 2.0 here made the
+                        # live readout skip seconds the owner could
+                        # see. The queue, not the ticker, absorbs
+                        # the edit round-trip (measured ~0.44s on a
+                        # keep-alive connection), so 1s landings
+                        # have headroom and never queue up.
                         reporter = ProgressReporter(
-                            _emit, title=title, tick_s=2.0)
+                            _emit, title=title, tick_s=LIVE_TICK_S,
+                            live_url=live_url)
                         state["reporter"] = reporter
                         if state.get("latest"):
                             reporter.milestone(str(state["latest"]))
+                        else:
+                            # No milestone yet: start the clock
+                            # anyway — the elapsed readout IS the
+                            # live tick, and a slow command that
+                            # reports no milestones must still show
+                            # its seconds moving instead of a static
+                            # working message.
+                            reporter.start()
                 except Exception as exc:  # noqa: BLE001 - progress never breaks the command
                     record_failure(
                         "runtime.PartnerRuntime._command_progress_post",
@@ -10727,6 +10798,9 @@ class PartnerRuntime(
                 reporter.milestone(str(text))
             else:
                 state["latest"] = str(text)
+            # The live-tick page picks the milestone up on its
+            # next 5s poll; without a token this is a no-op.
+            self._live_tick_update(state, milestone=str(text))
         except Exception as exc:  # noqa: BLE001 - progress never breaks the command
             record_failure(
                 "runtime.PartnerRuntime._note_command_progress", exc)
@@ -10754,6 +10828,34 @@ class PartnerRuntime(
                 "runtime.PartnerRuntime._take_command_progress", exc)
             return None
 
+    def _live_tick_update(self, state, **fields):  # type: ignore[no-untyped-def]
+        """Merge fields into a turn's live-tick state file (the
+        page's 5s poll picks them up). No live-tick token, no
+        home, or a failed write all degrade to nothing — the
+        message is the answer, the page is only a view. Never
+        raises."""
+        try:
+            from ...social.chat.live_tick import (
+                home_dir,
+                read_state,
+                write_state,
+            )
+
+            if not isinstance(state, dict):
+                return
+            token = str(state.get("live_tick_token") or "")
+            if not token:
+                return
+            home = home_dir(getattr(self, "settings", None))
+            if not home:
+                return
+            current = read_state(home, token) or {}
+            current.update(fields)
+            write_state(home, token, current)
+        except Exception as exc:  # noqa: BLE001 - best-effort only
+            record_failure(
+                "runtime.PartnerRuntime._live_tick_update", exc)
+
     def _finish_command_progress(self, chat_key, *,  # type: ignore[no-untyped-def]
                                  ok: bool, summary: str = "") -> None:
         """Settle a turn's working message WITHOUT a final render
@@ -10771,6 +10873,10 @@ class PartnerRuntime(
                 reporter.finish(summary)
             else:
                 reporter.fail(summary)
+            # The live-tick page stops its clock on the outcome.
+            self._live_tick_update(
+                state, done=True, ok=bool(ok),
+                final=str(summary or "")[:200])
         except Exception as exc:  # noqa: BLE001 - progress never breaks the command
             record_failure(
                 "runtime.PartnerRuntime._finish_command_progress", exc)
@@ -10803,14 +10909,24 @@ class PartnerRuntime(
                 try:
                     if queued(message.chat, mid, text,
                               buttons=buttons, parse_mode=parse_mode):
+                        # The answer landed (or is queued to): the
+                        # live-tick page stops its clock on it.
+                        self._live_tick_update(
+                            state, done=True, ok=True,
+                            final=str(text or "")[:200])
                         return True
                 except Exception as exc:  # noqa: BLE001 - fall through to the sync edit
                     record_failure(
                         "runtime.PartnerRuntime._edit_command_progress.queue",
                         exc)
-            return bool(edit_session_message(
+            landed = bool(edit_session_message(
                 adapter, message.chat, mid, text,
                 buttons=buttons, parse_mode=parse_mode))
+            if landed:
+                self._live_tick_update(
+                    state, done=True, ok=True,
+                    final=str(text or "")[:200])
+            return landed
         except Exception as exc:  # noqa: BLE001 - degrade to the normal send
             record_failure(
                 "runtime.PartnerRuntime._edit_command_progress", exc)
@@ -10840,9 +10956,14 @@ class PartnerRuntime(
             result = fn(message.chat, mid)
             if result is None:
                 return False
-            if isinstance(result, dict):
-                return bool(result.get("ok", True))
-            return True
+            landed = bool(result.get("ok", True)) \
+                if isinstance(result, dict) else True
+            if landed:
+                # The media answer follows the delete: the
+                # live-tick page stops its clock here (no text
+                # final — the media IS the answer).
+                self._live_tick_update(state, done=True, ok=True)
+            return landed
         except Exception as exc:  # noqa: BLE001 - degrade to the edit path
             record_failure(
                 "runtime.PartnerRuntime._delete_command_progress", exc)

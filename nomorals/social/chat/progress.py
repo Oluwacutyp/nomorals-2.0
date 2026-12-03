@@ -156,13 +156,15 @@ class ProgressReporter:
                  throttler: ProgressThrottler | None = None,
                  title: str = "",
                  clock: Callable[[], float] | None = None,
-                 tick_s: float = 0.0) -> None:
+                 tick_s: float = 0.0,
+                 live_url: str = "") -> None:
         self._emit = emit
         self._clock = clock or time.monotonic
         if throttler is None and clock is not None:
             throttler = ProgressThrottler(clock=clock)
         self._throttler = throttler or ProgressThrottler()
         self._title = str(title or "")
+        self._live_url = str(live_url or "")
         self._tick_s = max(0.0, float(tick_s or 0.0))
         self._lock = threading.Lock()
         self._started = False
@@ -253,6 +255,34 @@ class ProgressReporter:
         """
         self._ticker_stop.set()
 
+    def start(self) -> None:
+        """Begin ticking the elapsed readout with no steps yet.
+
+        The header (title + elapsed) is itself live progress: a
+        slow command that reports no milestones still shows its
+        seconds moving, instead of a static working message. Adds
+        NO step — a step must be a REAL milestone, and this only
+        starts the clock. No-op when already started, untitled,
+        or finished.
+
+        The first render comes from the ticker (a second in), NOT
+        from here: the edit gate allows ~1 edit/s per message, so
+        a milestone arriving within the first second must be the
+        first edit — it supersedes the bare header, and rendering
+        the header first would hold it back a whole second (the
+        funnel's milestone test pins this). The one exception is
+        a reporter with no ticker (tick_s <= 0): nothing else
+        would ever render, so start() renders once itself.
+        """
+        with self._lock:
+            if self._finished or not self._title or self._started:
+                return
+            self._started = True
+            now = self._clock()
+            self._note_start(now)
+            if self._tick_s <= 0.0:
+                self._render(now)
+
     def tick(self) -> None:
         """Refresh the running render (spinner + elapsed readouts).
 
@@ -307,6 +337,13 @@ class ProgressReporter:
         if current is not None:
             step_elapsed = format_elapsed(now - current.since)
             lines.append(f"{frame} {current.text()} · {step_elapsed}")
+        if self._live_url:
+            # The self-ticking page (live_tick): the clock that
+            # counts on the phone itself. A line of the running
+            # render only — the terminal summary drops it (the
+            # answer is the render; the page shows the outcome to
+            # anyone who opens it later).
+            lines.append(f"live view: {self._live_url}")
         text = "\n".join(lines)
         if self._throttler.should_edit(text):
             self._emit(text)

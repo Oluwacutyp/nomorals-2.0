@@ -7965,7 +7965,17 @@ class TelegramBotAdapter(ChatAdapter):
         full edit instead — weave + keyboard — so the queued
         final render is byte-identical to the synchronous one it
         replaces. A tick (text only) rides the raw call, as
-        before."""
+        before.
+
+        The tick posts through :meth:`_api_post_json` directly —
+        the same keep-alive transport :meth:`_api` uses, but
+        WITHOUT its retry-sleep: a 429 must return to the queue
+        at once as :class:`LiveEditRateLimited` (the queue backs
+        the message off until the surface's retry_after), never
+        sleep the single sender thread for up to a minute while
+        every other display starves. A 429 here is a slow-down
+        signal, not a failure, so it is never counted toward the
+        drop-after-N rule."""
         if item.buttons is not None or item.parse_mode:
             chat = item.context
             if chat is not None:
@@ -7979,18 +7989,40 @@ class TelegramBotAdapter(ChatAdapter):
                                exc)
                     return False
         try:
-            self._api("editMessageText", chat_id=int(chat_id),
-                      message_id=int(message_id), text=item.text)
+            from .live_edit import LiveEditRateLimited
+
+            data = self._api_post_json(
+                _BOT_API.format(token=self.token,
+                                method="editMessageText"),
+                {"chat_id": int(chat_id),
+                 "message_id": int(message_id), "text": item.text},
+                method="editMessageText")
         except ValidationError as exc:
-            if "message is not modified" in str(exc):
-                return True
             _log.debug("telegram-bot: live-edit send failed: %s", exc)
             return False
         except Exception:  # noqa: BLE001 - the queue must not die
             _log.debug("telegram-bot: live-edit send failed",
                        exc_info=True)
             return False
-        return True
+        if not isinstance(data, dict):
+            return False
+        if data.get("ok"):
+            return True
+        if data.get("error_code") == 429:
+            retry_after = (data.get("parameters") or {}).get(
+                "retry_after", 1)
+            try:
+                retry_after = int(retry_after)
+            except (TypeError, ValueError):
+                retry_after = 1
+            raise LiveEditRateLimited(max(1, retry_after))
+        description = str(data.get("description") or "")
+        if data.get("error_code") == 400 \
+                and "message is not modified" in description:
+            return True
+        _log.debug("telegram-bot: live-edit send failed: %s",
+                   description or data.get("error_code"))
+        return False
 
     def queue_live_edit(self, chat: ChatRef, message_id: str,
                         text: str, **kwargs: Any) -> bool:

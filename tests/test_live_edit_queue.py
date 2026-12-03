@@ -348,3 +348,99 @@ def test_countdown_falls_back_without_queued_verb() -> None:
     finally:
         monkeypatch.undo()
     assert sync_calls == [("9", "new text")]
+
+
+def test_rate_limited_message_is_backed_off_not_dropped() -> None:
+    """A 429 stretches the interval instead of eating the message:
+    two rate-limits (retry_after 0.3s) then a success — the text
+    still lands, and the second attempt waits out the backoff
+    instead of retrying at once."""
+    from nomorals.social.chat.live_edit import LiveEditRateLimited
+
+    attempts: list = []
+
+    def limited_send(chat_id, message_id, item):
+        attempts.append((item.text, time.monotonic()))
+        if len(attempts) <= 2:
+            raise LiveEditRateLimited(retry_after_s=0.3)
+        return True
+
+    queue = LiveEditQueue(limited_send, min_interval_s=0.01)
+    try:
+        assert queue.submit("c", "m", "x") is True
+        assert queue.flush(timeout=5.0) is True
+        assert [t for t, _ in attempts] == ["x", "x", "x"]
+        # The backoff stretched the interval: attempt 2 waited
+        # out the 0.3s retry_after instead of firing at once.
+        assert attempts[1][1] - attempts[0][1] >= 0.25, attempts
+        assert attempts[2][1] - attempts[1][1] >= 0.25, attempts
+        assert queue.pending_count() == 0
+    finally:
+        queue.stop()
+
+
+def test_rate_limited_message_is_not_counted_as_failure() -> None:
+    """A message rate-limited forever is NEVER dropped: 429s do
+    not consume the 3-failure budget, so the item stays pending
+    past the point a plain-failing message would be gone."""
+    from nomorals.social.chat.live_edit import LiveEditRateLimited
+
+    attempts: list = []
+
+    def always_limited(chat_id, message_id, item):
+        attempts.append(time.monotonic())
+        raise LiveEditRateLimited(retry_after_s=0.1)
+
+    queue = LiveEditQueue(always_limited, min_interval_s=0.01)
+    try:
+        assert queue.submit("c", "m", "x") is True
+        deadline = time.monotonic() + 3.0
+        while len(attempts) < 4 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        # Four rate-limits — past the three-failure drop point —
+        # and the message is still pending, never dropped.
+        assert len(attempts) >= 4, attempts
+        assert queue.pending_count() == 1
+    finally:
+        queue.stop()
+
+
+def test_telegram_live_edit_raises_rate_limited_on_429() -> None:
+    """The raw-tick edit path raises LiveEditRateLimited (with
+    Telegram's retry_after) on a 429 instead of sleeping in the
+    sender thread like _api does — the queue owns the backoff."""
+    from nomorals.social.chat.live_edit import LiveEditRateLimited
+    from nomorals.social.chat.telegram import TelegramBotAdapter
+
+    class _Conn429:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def request(self, method, url, body=None, headers=None):
+            pass
+
+        def getresponse(self):
+            class _Resp:
+                def read(self):
+                    return (b'{"ok": false, "error_code": 429, '
+                            b'"description": "Too Many Requests", '
+                            b'"parameters": {"retry_after": 7}}')
+            return _Resp()
+
+        def close(self):
+            pass
+
+    adapter = TelegramBotAdapter(
+        token="<redacted>", session=SimpleNamespace(
+            post_json=lambda *a, **k: (_ for _ in ()).throw(
+                AssertionError("HttpClient must not run here"))))
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setattr(http.client, "HTTPSConnection", _Conn429)
+    try:
+        item = SimpleNamespace(text="tick", buttons=None,
+                               parse_mode=None)
+        with pytest.raises(LiveEditRateLimited) as excinfo:
+            adapter._send_live_edit("1", "2", item)
+    finally:
+        monkeypatch.undo()
+    assert excinfo.value.retry_after_s == 7.0
