@@ -171,10 +171,17 @@ def test_movie_html_is_deterministic():
 def test_character_svg_carries_expression_and_pose_ids():
     scene = _movie("Ana (smile): Hi. | Ben (pointing): Yo.")
     html = scene["html"]
+    # Anime-rig part ids (mouths, brows, head, arms, legs) plus the
+    # AniCraft motion table that drives them per dialogue line.
     for fragment in ("mouth-smile-ana", "mouth-open-ana", "mouth-closed-ana",
-                     "brows-serious-ana", "arm-point-ben", "arm-think-ana"):
+                     "brows-serious-ana", "head-ana", "arm-r-upper-ben",
+                     "arm-l-fore-ben", "leg-r-thigh-ana", "char-ana",
+                     "MOTION", "applyMotion"):
         assert fragment in html, fragment
     assert "Ana" in html and "Ben" in html
+    # No name tag floats over any character: the speaker is named in
+    # the subtitle pill and the caption track, never on the picture.
+    assert "<text" not in html
 
 
 # -- narration: one voice segment per line, in its own window ------------------

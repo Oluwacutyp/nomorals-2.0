@@ -72,7 +72,11 @@ SCENE_LOOKS: dict[str, dict[str, Any]] = {
 #: Scene joins cycle the film transition set, in order.
 TRANSITION_CYCLE = ("cross_dissolve", "wipe", "dip_to_black")
 TRANSITION_DURATION = 0.5
-TITLE_DURATION = 2.5
+#: Title lead — the title card is visible ONLY this long, at the
+#: open, while the first scene's characters walk in. The first
+#: dialogue window starts exactly when the lead ends, so the title
+#: is gone before anyone speaks.
+TITLE_LEAD = 1.5
 _TITLE_FONT_SIZE = 64
 
 #: The scene page's coordinate space (its SVG viewBox) — camera boxes
@@ -214,7 +218,8 @@ def build_movie_project(title: str, characters: list[dict[str, Any]],
     at = 0.0
     scene_clips = []
     for j, scene in enumerate(scenes):
-        page = movie_scene_page(head, characters, scene, slot=slot)
+        page = movie_scene_page(head, characters, scene, slot=slot,
+                                lead=TITLE_LEAD if j == 0 else 0.0)
         comp = Composition(int(width), int(height), fps=float(fps),
                            duration=float(page["duration"]))
         comp.add_layer(Layer(
@@ -243,7 +248,7 @@ def build_movie_project(title: str, characters: list[dict[str, Any]],
             TRANSITION_CYCLE[j % len(TRANSITION_CYCLE)],
             TRANSITION_DURATION, align="center")
     project.add_title(titles_track, head, at=0.0,
-                      duration=min(TITLE_DURATION, total),
+                      duration=min(TITLE_LEAD, total),
                       font_size=_TITLE_FONT_SIZE)
     if dialogue_track is not None:
         for i, line in enumerate(dialogue):
@@ -380,13 +385,16 @@ def render_movie_film(title: str, characters: list[dict[str, Any]],
                 if final > build["duration"] + 1e-6:
                     # The voice outgrew the picture: rebuild with the
                     # grown slot — the voice starts at i*slot' and the
-                    # picture's windows move with it.
+                    # picture's windows move with it. The title lead
+                    # is not dialogue time, so it stays out of the
+                    # slot math.
                     n_lines = len(build["dialogue"])
                     try:
                         build = build_movie_project(
                             title, characters, scenes,
                             width=width, height=height, fps=fps,
-                            slot=final / n_lines, captions=captions)
+                            slot=(final - TITLE_LEAD) / n_lines,
+                            captions=captions)
                     except ValueError as exc:
                         raise VideogenError(f"movie: {exc}") from exc
             else:

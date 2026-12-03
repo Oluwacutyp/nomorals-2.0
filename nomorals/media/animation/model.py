@@ -429,7 +429,12 @@ class MotionTrack:
         if not self.keys:
             raise AnimationError(
                 f"motion track {self.property!r} has no keys")
-        keys = sorted(self.keys)
+        # Sort by frame ONLY: two keys can share a frame and a
+        # value with different easings (breathing + a gesture both
+        # starting at 0), and sorting the bare tuples would fall
+        # through to comparing Easing objects, which have no order.
+        # The pairwise loop below already guards f1 == f0.
+        keys = sorted(self.keys, key=lambda k: k[0])
         if frame <= keys[0][0]:
             return keys[0][1]
         if frame >= keys[-1][0]:

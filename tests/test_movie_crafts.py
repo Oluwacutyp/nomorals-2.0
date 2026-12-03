@@ -16,6 +16,7 @@ import pytest
 from nomorals.media.effects import list_effects
 from nomorals.media.videogen.movie_film import (
     SCENE_LOOKS,
+    TITLE_LEAD,
     TRANSITION_CYCLE,
     build_movie_project,
     movie_scene_page,
@@ -124,12 +125,21 @@ def test_scene_page_has_no_subtitle_pill_or_camera_js():
 
 
 def test_dialogue_windows_match_the_flat_path():
-    """The same script gets the same dialogue windows either way."""
+    """The same script gets the same dialogue windows either way —
+    shifted by the title lead on the film path.
+
+    The flat path has no title card, so its first line starts at
+    0. The film opens on the title for TITLE_LEAD seconds while the
+    characters walk in, so its windows are the flat windows moved
+    later by exactly the lead — the voice still lands in the same
+    windows the mouth moves in, on both paths.
+    """
     flat = movie_html(TITLE, CHARACTERS, SCENES)
     build = build_movie_project(TITLE, CHARACTERS, SCENES)
     flat_windows = [(d["start"], d["end"]) for d in flat["dialogue"]]
     new_windows = [(d["start"], d["end"]) for d in build["dialogue"]]
-    assert new_windows == flat_windows
+    assert new_windows == [(s + TITLE_LEAD, e + TITLE_LEAD)
+                           for s, e in flat_windows]
 
 
 def test_unknown_effect_is_refused_not_silently_dropped():

@@ -21,14 +21,41 @@ render never waits on a network.
 """
 from __future__ import annotations
 
+import functools
 import html as _html
 import json
 import re
 from typing import Any
 
+from .anime_characters import anime_character_svg, build_character_motion
 from .codegen import DEFAULT_SEEK_JS
 from .html_scenes import ACCENT
 from .narration import _speakable
+
+#: Frames per second the character-motion tables are baked at. The
+#: page's seek converts time to a table index (``floor(t * 12)``),
+#: so the motion stays in step with the dialogue at ANY render
+#: fps — the table is time-indexed, not render-indexed.
+MOTION_FPS = 12.0
+
+
+def _motion_tables(cast: list[dict[str, Any]], dialogue: list[dict[str, Any]],
+                   *, duration: float, lead: float, enter: bool
+                   ) -> dict[str, Any]:
+    """One AniCraft motion table per character.
+
+    ``enter`` walks the character in during the title lead (the
+    film path); the flat path's characters stand at home.
+    """
+    tables: dict[str, Any] = {}
+    for member in cast:
+        facing = member["facing"]
+        tables[member["slug"]] = build_character_motion(
+            member["slug"], lines=dialogue, fps=MOTION_FPS,
+            duration=duration, lead=lead, home_x=member["x"],
+            enter_from=("left" if facing == "right" else "right")
+            if enter else "none", facing=facing)
+    return tables
 
 __all__ = [
     "movie_html",
@@ -92,119 +119,103 @@ def _est_seconds(text: str) -> float:
     return max(_MIN_SPEAK_S, words / _WORDS_PER_SEC + _EST_MARGIN_S)
 
 
-def _hair_svg(hair: str, style: str) -> str:
-    """A head of hair — a cap over the skull, plus the style."""
-    cap = (
-        '<path d="M-44,-304 A44,44 0 0 1 44,-304 L44,-314 '
-        'Q34,-352 0,-352 Q-34,-352 -44,-314 Z" '
-        f'fill="{hair}"/>')
-    if style == "long":
-        return cap + (
-            f'<rect x="-47" y="-332" width="11" height="82" rx="5" '
-            f'fill="{hair}"/><rect x="36" y="-332" width="11" '
-            f'height="82" rx="5" fill="{hair}"/>')
-    if style == "bun":
-        return cap + (
-            f'<circle cx="0" cy="-357" r="14" fill="{hair}"/>')
-    return cap
+@functools.cache
+def _tile_uri(kind: str, base: str, vary: str, seed: int,
+              size: int = 64) -> str:
+    """One cached texture tile (TextureCraft procedural -> data URI).
 
-
-def _character_svg(slug: str, *, name: str, skin: str, hair: str,
-                   hair_style: str, shirt: str, trousers: str,
-                   facing: str, x: float, ground_y: float = 560.0
-                   ) -> str:
-    """One human figure as pure SVG — head, face, body, addressable parts.
-
-    Every part the seek hook moves carries an id: the four mouths
-    (``mouth-closed|open|smile|surprised-<slug>``), the three brow
-    sets (``brows-neutral|serious|surprised-<slug>``) and the three
-    arm sets (``arm-rest|point|think-<slug>``). The figure is drawn
-    facing right; ``facing="left"`` mirrors it (the name label is
-    outside the mirror, so it never reads backwards).
+    Cached per (kind, base, vary, seed, size): a page builds its
+    sets once, and every scene reuses the same tiles.
     """
-    flip = '<g transform="scale(-1,1)">' if facing == "left" else "<g>"
-    return f"""<g id="char-{slug}" transform="translate({x:.0f},{ground_y:.0f})">
-  <ellipse cx="0" cy="2" rx="70" ry="10" fill="#000000" opacity="0.35"/>
-  {flip}
-    <circle cx="-42" cy="-300" r="8" fill="{skin}"/>
-    <circle cx="42" cy="-300" r="8" fill="{skin}"/>
-    <circle cx="0" cy="-302" r="44" fill="{skin}"/>
-    {_hair_svg(hair, hair_style)}
-    <circle cx="-17" cy="-306" r="8" fill="#ffffff"/>
-    <circle cx="17" cy="-306" r="8" fill="#ffffff"/>
-    <circle cx="-15" cy="-306" r="3.6" fill="#1c1c22"/>
-    <circle cx="19" cy="-306" r="3.6" fill="#1c1c22"/>
-    <g id="brows-neutral-{slug}">
-      <path d="M-26,-320 Q-17,-324 -8,-320" stroke="{hair}" stroke-width="3" fill="none" stroke-linecap="round"/>
-      <path d="M8,-320 Q17,-324 26,-320" stroke="{hair}" stroke-width="3" fill="none" stroke-linecap="round"/>
-    </g>
-    <g id="brows-serious-{slug}" opacity="0">
-      <path d="M-26,-317 L-8,-313" stroke="{hair}" stroke-width="3" fill="none" stroke-linecap="round"/>
-      <path d="M8,-313 L26,-317" stroke="{hair}" stroke-width="3" fill="none" stroke-linecap="round"/>
-    </g>
-    <g id="brows-surprised-{slug}" opacity="0">
-      <path d="M-26,-327 Q-17,-333 -8,-327" stroke="{hair}" stroke-width="3" fill="none" stroke-linecap="round"/>
-      <path d="M8,-327 Q17,-333 26,-327" stroke="{hair}" stroke-width="3" fill="none" stroke-linecap="round"/>
-    </g>
-    <path d="M4,-298 Q11,-288 2,-284" stroke="#000000" stroke-width="2.5" fill="none" stroke-linecap="round" opacity="0.25"/>
-    <g id="mouth-closed-{slug}"><line x1="-12" y1="-280" x2="12" y2="-280" stroke="#5a2d20" stroke-width="3" stroke-linecap="round"/></g>
-    <g id="mouth-open-{slug}" opacity="0"><ellipse cx="0" cy="-278" rx="10" ry="13" fill="#7a1f1f"/></g>
-    <g id="mouth-smile-{slug}" opacity="0"><path d="M-14,-282 Q0,-268 14,-282" stroke="#5a2d20" stroke-width="3" fill="none" stroke-linecap="round"/></g>
-    <g id="mouth-surprised-{slug}" opacity="0"><circle cx="0" cy="-278" r="12" fill="#7a1f1f"/></g>
-    <rect x="-30" y="-150" width="22" height="142" fill="{trousers}"/>
-    <rect x="8" y="-150" width="22" height="142" fill="{trousers}"/>
-    <ellipse cx="-19" cy="-4" rx="17" ry="7" fill="#1c1c22"/>
-    <ellipse cx="19" cy="-4" rx="17" ry="7" fill="#1c1c22"/>
-    <path d="M-58,-258 Q-58,-268 -46,-268 L46,-268 Q58,-268 58,-258 L52,-148 L-52,-148 Z" fill="{shirt}"/>
-    <path d="M-14,-268 L0,-252 L14,-268" fill="#f5f5f5" opacity="0.9"/>
-    <g id="arm-rest-{slug}">
-      <line x1="-52" y1="-248" x2="-62" y2="-164" stroke="{shirt}" stroke-width="17" stroke-linecap="round"/>
-      <circle cx="-62" cy="-164" r="10" fill="{skin}"/>
-      <line x1="52" y1="-248" x2="62" y2="-164" stroke="{shirt}" stroke-width="17" stroke-linecap="round"/>
-      <circle cx="62" cy="-164" r="10" fill="{skin}"/>
-    </g>
-    <g id="arm-point-{slug}" opacity="0">
-      <line x1="-52" y1="-248" x2="-62" y2="-164" stroke="{shirt}" stroke-width="17" stroke-linecap="round"/>
-      <circle cx="-62" cy="-164" r="10" fill="{skin}"/>
-      <line x1="52" y1="-248" x2="128" y2="-272" stroke="{shirt}" stroke-width="17" stroke-linecap="round"/>
-      <circle cx="128" cy="-272" r="10" fill="{skin}"/>
-    </g>
-    <g id="arm-think-{slug}" opacity="0">
-      <line x1="-52" y1="-248" x2="-62" y2="-164" stroke="{shirt}" stroke-width="17" stroke-linecap="round"/>
-      <circle cx="-62" cy="-164" r="10" fill="{skin}"/>
-      <line x1="52" y1="-248" x2="72" y2="-208" stroke="{shirt}" stroke-width="17" stroke-linecap="round"/>
-      <line x1="72" y1="-208" x2="30" y2="-276" stroke="{shirt}" stroke-width="17" stroke-linecap="round"/>
-      <circle cx="30" cy="-276" r="10" fill="{skin}"/>
-    </g>
-  </g>
-  <text x="0" y="-372" text-anchor="middle" font-size="22" fill="#b9b9c4">{_html.escape(name)}</text>
-</g>"""
+    from .anime_characters import texture_tile_uri
+
+    def _rgb(hex_color: str) -> tuple[int, int, int]:
+        h = hex_color.lstrip("#")
+        return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
+
+    return texture_tile_uri(kind, size=size, seed=seed,
+                            base=_rgb(base), vary=_rgb(vary))
+
+
+def _set_materials() -> dict[str, dict[str, str]]:
+    """The sets' surface colours, read from the MaterialCraft
+    preset graphs — the bench is the wood preset's wood, the rug
+    the fabric preset's fabric."""
+    from .anime_characters import material_colors
+
+    return {"wood": material_colors("wood"),
+            "fabric": material_colors("fabric")}
 
 
 def _background_svg(set_name: str) -> str:
-    """A drawn set — a park, or a room. No photo, no external file."""
+    """A drawn set with depth — light, shadow, texture, distance.
+
+    Light comes from the right in both sets (park sun top-right,
+    room window right), so every shadow stretches left and every
+    lit edge faces right — the same rule shades the characters.
+    Surfaces wear TextureCraft tiles; wood and fabric come from
+    the MaterialCraft presets. No photo, no external file.
+    """
+    mats = _set_materials()
+    wood = mats["wood"]
+    fabric = mats["fabric"]
     if set_name == "park":
-        return """<rect width="1280" height="560" fill="url(#sky-park)"/>
+        return f"""<rect width="1280" height="560" fill="url(#sky-park)"/>
+  <circle cx="1100" cy="90" r="120" fill="#ffd94a" opacity="0.18"/>
   <circle cx="1100" cy="90" r="45" fill="#ffd94a"/>
   <ellipse cx="300" cy="110" rx="90" ry="26" fill="#ffffff" opacity="0.85"/>
+  <ellipse cx="330" cy="102" rx="55" ry="18" fill="#ffffff" opacity="0.9"/>
   <ellipse cx="700" cy="70" rx="110" ry="30" fill="#ffffff" opacity="0.7"/>
+  <ellipse cx="640" cy="590" rx="900" ry="70" fill="#8fb8d8" opacity="0.25"/>
   <ellipse cx="120" cy="560" rx="420" ry="90" fill="#6fa860"/>
   <ellipse cx="1180" cy="560" rx="420" ry="90" fill="#659e58"/>
   <rect y="560" width="1280" height="160" fill="#5da24a"/>
+  <rect y="560" width="1280" height="160" fill="url(#tex-grass)" opacity="0.35"/>
   <polygon points="560,720 640,720 660,560 620,560" fill="#c9b18a"/>
-  <g><rect x="150" y="380" width="18" height="180" fill="#6b4a2f"/><circle cx="159" cy="350" r="70" fill="#3f7d33"/><circle cx="110" cy="390" r="48" fill="#4c8f3e"/><circle cx="205" cy="390" r="48" fill="#4c8f3e"/></g>
-  <g><rect x="1120" y="400" width="16" height="160" fill="#6b4a2f"/><circle cx="1128" cy="375" r="62" fill="#3f7d33"/><circle cx="1085" cy="410" r="42" fill="#4c8f3e"/></g>
-  <g><rect x="1020" y="500" width="150" height="14" fill="#7a5a3a"/><rect x="1020" y="470" width="150" height="12" fill="#8a6a44"/><rect x="1032" y="514" width="10" height="46" fill="#5a4028"/><rect x="1148" y="514" width="10" height="46" fill="#5a4028"/></g>"""
+  <polygon points="560,720 640,720 652,620 628,620" fill="#b89a6e" opacity="0.6"/>
+  <g><ellipse cx="100" cy="556" rx="110" ry="10" fill="#000000" opacity="0.18"/><rect x="150" y="380" width="18" height="180" fill="{wood['dark']}"/><circle cx="159" cy="350" r="70" fill="#2e5d24"/><circle cx="159" cy="342" r="62" fill="#3f7d33"/><circle cx="110" cy="390" r="48" fill="#4c8f3e"/><circle cx="205" cy="390" r="48" fill="#4c8f3e"/><circle cx="159" cy="330" r="34" fill="#57a047" opacity="0.8"/></g>
+  <g><ellipse cx="1080" cy="556" rx="100" ry="10" fill="#000000" opacity="0.18"/><rect x="1120" y="400" width="16" height="160" fill="{wood['dark']}"/><circle cx="1128" cy="375" r="62" fill="#2e5d24"/><circle cx="1128" cy="368" r="54" fill="#3f7d33"/><circle cx="1085" cy="410" r="42" fill="#4c8f3e"/><circle cx="1128" cy="358" r="30" fill="#57a047" opacity="0.8"/></g>
+  <g><ellipse cx="980" cy="562" rx="110" ry="9" fill="#000000" opacity="0.2"/><rect x="1020" y="500" width="150" height="14" fill="{wood['base']}"/><rect x="1020" y="470" width="150" height="12" fill="{wood['dark']}"/><rect x="1032" y="514" width="10" height="46" fill="{wood['mortar']}"/><rect x="1148" y="514" width="10" height="46" fill="{wood['mortar']}"/></g>
+  <g fill="#3f7d33"><path d="M60,720 q4,-18 8,0 q4,-18 8,0 Z"/><path d="M1180,720 q4,-16 8,0 q4,-16 8,0 Z"/><path d="M1240,720 q4,-20 8,0 q4,-20 8,0 Z"/></g>
+  <g stroke="#1c1c22" stroke-width="2.5" fill="none" stroke-linecap="round" opacity="0.8"><path d="M480,90 q8,-8 16,0 q8,-8 16,0"/><path d="M540,70 q6,-6 12,0 q6,-6 12,0"/></g>"""
     if set_name == "room":
-        return """<rect width="1280" height="560" fill="#a9714b"/>
-  <rect y="560" width="1280" height="160" fill="#6b4a2f"/>
-  <ellipse cx="640" cy="650" rx="320" ry="30" fill="#8a2f2f" opacity="0.8"/>
-  <g><rect x="880" y="90" width="280" height="220" fill="#f5f5f5"/><rect x="896" y="106" width="248" height="188" fill="#1c2440"/><circle cx="1060" cy="160" r="26" fill="#f5f5dc"/><circle cx="940" cy="140" r="3" fill="#ffffff"/><circle cx="1000" cy="200" r="3" fill="#ffffff"/><circle cx="1100" cy="230" r="3" fill="#ffffff"/><rect x="1012" y="106" width="8" height="188" fill="#f5f5f5"/><rect x="896" y="196" width="248" height="8" fill="#f5f5f5"/></g>
-  <g><rect x="180" y="120" width="180" height="140" fill="#7a5a3a"/><rect x="192" y="132" width="156" height="116" fill="#2e6fb0"/><circle cx="270" cy="180" r="34" fill="#ffd94a"/><polygon points="230,248 270,200 310,248" fill="#3f7d33"/></g>
-  <g><rect x="480" y="470" width="320" height="24" fill="#7a5a3a"/><rect x="500" y="494" width="14" height="66" fill="#5a4028"/><rect x="766" y="494" width="14" height="66" fill="#5a4028"/><rect x="700" y="420" width="10" height="50" fill="#3a2c1c"/><polygon points="672,420 738,420 726,380 684,380" fill="#ffd94a"/><circle cx="705" cy="400" r="26" fill="#ffd94a" opacity="0.35"/></g>"""
+        return f"""<rect width="1280" height="560" fill="#a9714b"/>
+  <rect width="1280" height="560" fill="url(#tex-plaster)" opacity="0.35"/>
+  <rect y="528" width="1280" height="32" fill="#7a4a28"/>
+  <rect y="560" width="1280" height="160" fill="{wood['dark']}"/>
+  <rect y="560" width="1280" height="160" fill="url(#tex-floor)" opacity="0.6"/>
+  <ellipse cx="640" cy="650" rx="320" ry="30" fill="{fabric['base']}"/>
+  <ellipse cx="640" cy="650" rx="320" ry="30" fill="url(#tex-rug)" opacity="0.5"/>
+  <ellipse cx="640" cy="650" rx="280" ry="22" fill="none" stroke="{fabric['dark']}" stroke-width="4" opacity="0.7"/>
+  <polygon points="880,310 1160,310 980,560 700,560" fill="#cfe0f7" opacity="0.10"/>
+  <ellipse cx="830" cy="560" rx="180" ry="14" fill="#cfe0f7" opacity="0.12"/>
+  <g><rect x="880" y="90" width="280" height="220" fill="#f5f5f5"/><rect x="896" y="106" width="248" height="188" fill="#141a30"/><circle cx="1060" cy="160" r="26" fill="#f5f5dc"/><circle cx="1060" cy="160" r="40" fill="#f5f5dc" opacity="0.25"/><circle cx="940" cy="140" r="3" fill="#ffffff"/><circle cx="1000" cy="200" r="3" fill="#ffffff"/><circle cx="1100" cy="230" r="3" fill="#ffffff"/><circle cx="920" cy="230" r="2" fill="#ffffff"/><rect x="1012" y="106" width="8" height="188" fill="#f5f5f5"/><rect x="896" y="196" width="248" height="8" fill="#f5f5f5"/></g>
+  <g><rect x="180" y="120" width="180" height="140" fill="{wood['dark']}"/><rect x="192" y="132" width="156" height="116" fill="#2e6fb0"/><circle cx="270" cy="180" r="34" fill="#ffd94a"/><circle cx="270" cy="180" r="48" fill="#ffd94a" opacity="0.2"/><polygon points="230,248 270,200 310,248" fill="#3f7d33"/><ellipse cx="270" cy="205" rx="40" ry="14" fill="#ffffff" opacity="0.7"/></g>
+  <g><ellipse cx="600" cy="556" rx="150" ry="9" fill="#000000" opacity="0.22"/><rect x="480" y="470" width="320" height="24" fill="{wood['base']}"/><rect x="500" y="494" width="14" height="66" fill="{wood['mortar']}"/><rect x="766" y="494" width="14" height="66" fill="{wood['mortar']}"/><rect x="700" y="420" width="10" height="50" fill="#3a2c1c"/><polygon points="672,420 738,420 726,380 684,380" fill="#ffd94a"/><circle cx="705" cy="400" r="26" fill="#ffd94a" opacity="0.35"/><circle cx="705" cy="400" r="70" fill="#ffd94a" opacity="0.12"/></g>"""
     raise ValueError(
         f"movie set {set_name!r} is not a set — known sets: "
         f"{', '.join(SETS)}")
+
+
+#: SVG <pattern> defs for the set textures — the page's own defs
+#: block carries them; the pattern ids match _background_svg.
+SET_PATTERN_DEFS = """<pattern id="tex-grass" width="128" height="128" patternUnits="userSpaceOnUse"><image href="{grass}" width="128" height="128"/></pattern>
+  <pattern id="tex-plaster" width="64" height="64" patternUnits="userSpaceOnUse"><image href="{plaster}" width="64" height="64"/></pattern>
+  <pattern id="tex-floor" width="64" height="64" patternUnits="userSpaceOnUse"><image href="{floor}" width="64" height="64"/></pattern>
+  <pattern id="tex-rug" width="64" height="64" patternUnits="userSpaceOnUse"><image href="{rug}" width="64" height="64"/></pattern>"""
+
+
+def set_pattern_defs() -> str:
+    """The set textures' <pattern> defs, filled with the cached
+    TextureCraft tiles (the rug tile wears the fabric preset)."""
+    from .anime_characters import material_colors
+
+    rug_base = material_colors("fabric")["base"]
+    return SET_PATTERN_DEFS.format(
+        grass=_tile_uri("perlin", "#5da24a", "#3a4a28", 7, size=128),
+        plaster=_tile_uri("noise", "#a9714b", "#241608", 3),
+        floor=_tile_uri("wood", "#7a5a3a", "#2a1a0c", 5),
+        rug=_tile_uri("weave", rug_base, "#100a18", 9))
 
 
 def parse_movie_script(script: Any) -> list[dict[str, Any]]:
@@ -406,12 +417,10 @@ def movie_html(title: str, characters: list[dict[str, Any]],
     cam.sort(key=lambda k: k[0])
     slugs = [_slug(n) for n in names]
     cast = _cast_members(characters)
-    chars_svg = "".join(
-        _character_svg(c["slug"], name=c["name"], skin=c["skin"],
-                       hair=c["hair"], hair_style=c["hair_style"],
-                       shirt=c["shirt"], trousers=c["trousers"],
-                       facing=c["facing"], x=c["x"])
-        for c in cast)
+    chars_svg = "".join(anime_character_svg(c) for c in cast)
+    motion = _motion_tables(cast, dialogue, duration=dur, lead=0.0,
+                            enter=False)
+    motion_json = json.dumps(motion)
     sets_svg = "".join(
         f'<g id="scene-{j}" opacity="{1 if j == 0 else 0}">'
         f"{_background_svg(w['set'])}</g>"
@@ -445,6 +454,7 @@ def movie_html(title: str, characters: list[dict[str, Any]],
       <linearGradient id="sky-park" x1="0" y1="0" x2="0" y2="1">
         <stop offset="0" stop-color="#7fb2e5"/><stop offset="1" stop-color="#cfe8f7"/>
       </linearGradient>
+      {set_pattern_defs()}
     </defs>
     {sets_svg}
     {chars_svg}
@@ -456,8 +466,31 @@ def movie_html(title: str, characters: list[dict[str, Any]],
     const SCENES = {scenes_json};
     const CAM = {cam_json};
     const CHARS = {chars_json};
+    const MOTION = {motion_json};
+    const MOTION_FPS = {MOTION_FPS};
+    const LEAD = 0.0;
     const SLOT = {slot:.3f};
     const DUR = {dur:.3f};
+    const MOTION_FRAMES = MOTION[CHARS[0]].root.length;
+    function applyMotion(t) {{
+      const fi = Math.min(MOTION_FRAMES - 1,
+                          Math.max(0, Math.floor(t * MOTION_FPS)));
+      for (const slug of CHARS) {{
+        const m = MOTION[slug];
+        if (!m) continue;
+        const r = m.root[fi];
+        const root = document.getElementById('char-' + slug);
+        if (root) root.setAttribute('transform',
+                                    'translate(' + r[0] + ' ' + r[1] + ')');
+        for (const part in m.rot) {{
+          const el = document.getElementById(part + '-' + slug);
+          if (!el) continue;
+          const b = m.base[part];
+          el.setAttribute('transform', 'translate(' + b[0] + ' ' + b[1]
+                          + ') rotate(' + m.rot[part][fi] + ')');
+        }}
+      }}
+    }}
     function setOp(id, v) {{
       const el = document.getElementById(id);
       if (el) el.setAttribute('opacity', v ? '1' : '0');
@@ -480,8 +513,9 @@ def movie_html(title: str, characters: list[dict[str, Any]],
       SCENES.forEach((s, i) => {{ if (t >= s.start) si = i; }});
       SCENES.forEach((s, i) => {{ setOp('scene-' + i, i === si); }});
       let li = -1;
-      if (t < DUR) li = Math.min(LINES.length - 1, Math.floor(t / SLOT));
+      if (t >= LEAD && t < DUR) li = Math.min(LINES.length - 1, Math.floor((t - LEAD) / SLOT));
       const line = li >= 0 ? LINES[li] : null;
+      applyMotion(t);
       const sub = document.getElementById('subtitle');
       if (line) {{
         document.getElementById('sub-name').textContent = line.speaker + ':';
@@ -494,7 +528,6 @@ def movie_html(title: str, characters: list[dict[str, Any]],
         const mine = line && _slug(line.speaker) === slug;
         const speaking = mine && t < line.start + line.speak;
         const expr = mine ? line.expression : 'neutral';
-        const pose = mine ? line.pose : 'standing';
         const flap = speaking && (((t - line.start) * 5) % 1 < 0.55);
         setOp('mouth-open-' + slug, flap ? 1 : 0);
         setOp('mouth-closed-' + slug,
@@ -506,9 +539,6 @@ def movie_html(title: str, characters: list[dict[str, Any]],
               (expr === 'neutral' || expr === 'smile') ? 1 : 0);
         setOp('brows-serious-' + slug, expr === 'serious' ? 1 : 0);
         setOp('brows-surprised-' + slug, expr === 'surprised' ? 1 : 0);
-        setOp('arm-rest-' + slug, pose === 'standing' ? 1 : 0);
-        setOp('arm-point-' + slug, pose === 'pointing' ? 1 : 0);
-        setOp('arm-think-' + slug, pose === 'thinking' ? 1 : 0);
       }});
       const vb = camAt(t);
       document.getElementById('stage').setAttribute(
@@ -529,7 +559,8 @@ def movie_html(title: str, characters: list[dict[str, Any]],
 
 def movie_scene_page(title: str, characters: list[dict[str, Any]],
                      scene: dict[str, Any], *,
-                     slot: float | None = None) -> dict[str, Any]:
+                     slot: float | None = None,
+                     lead: float = 0.0) -> dict[str, Any]:
     """One scene as a standalone HTML page — one clip source inside
     the film timeline, not the whole movie.
 
@@ -560,22 +591,21 @@ def movie_scene_page(title: str, characters: list[dict[str, Any]],
     slot = float(slot)
     if slot <= 0:
         raise ValueError(f"movie_scene_page needs a positive slot — {slot}")
-    dur = max(0.5, slot * len(flat))
+    dur = max(0.5, slot * len(flat)) + lead
     dialogue: list[dict[str, Any]] = []
     for i, line in enumerate(flat):
-        dialogue.append({**line, "start": i * slot,
-                         "end": (i + 1) * slot,
+        dialogue.append({**line, "start": lead + i * slot,
+                         "end": lead + (i + 1) * slot,
                          "speak": _est_seconds(line["text"])})
     cast = _cast_members(characters)
-    chars_svg = "".join(
-        _character_svg(c["slug"], name=c["name"], skin=c["skin"],
-                       hair=c["hair"], hair_style=c["hair_style"],
-                       shirt=c["shirt"], trousers=c["trousers"],
-                       facing=c["facing"], x=c["x"])
-        for c in cast)
+    chars_svg = "".join(anime_character_svg(c) for c in cast)
+    motion = _motion_tables(cast, dialogue, duration=dur, lead=lead,
+                            enter=lead > 0)
+    motion_json = json.dumps(motion)
     sets_svg = _background_svg(flat[0]["set"])
     lines_json = json.dumps(dialogue)
     chars_json = json.dumps([c["slug"] for c in cast])
+    lead_json = f"{lead:.3f}"
     page = f"""<!doctype html>
 <html><head><meta charset="utf-8"><style>
   * {{ margin: 0; padding: 0; box-sizing: border-box; }}
@@ -588,6 +618,7 @@ def movie_scene_page(title: str, characters: list[dict[str, Any]],
       <linearGradient id="sky-park" x1="0" y1="0" x2="0" y2="1">
         <stop offset="0" stop-color="#7fb2e5"/><stop offset="1" stop-color="#cfe8f7"/>
       </linearGradient>
+      {set_pattern_defs()}
     </defs>
     {sets_svg}
     {chars_svg}
@@ -595,8 +626,31 @@ def movie_scene_page(title: str, characters: list[dict[str, Any]],
   <script>
     const LINES = {lines_json};
     const CHARS = {chars_json};
+    const MOTION = {motion_json};
+    const MOTION_FPS = {MOTION_FPS};
+    const LEAD = {lead_json};
     const SLOT = {slot:.3f};
     const DUR = {dur:.3f};
+    const MOTION_FRAMES = MOTION[CHARS[0]].root.length;
+    function applyMotion(t) {{
+      const fi = Math.min(MOTION_FRAMES - 1,
+                          Math.max(0, Math.floor(t * MOTION_FPS)));
+      for (const slug of CHARS) {{
+        const m = MOTION[slug];
+        if (!m) continue;
+        const r = m.root[fi];
+        const root = document.getElementById('char-' + slug);
+        if (root) root.setAttribute('transform',
+                                    'translate(' + r[0] + ' ' + r[1] + ')');
+        for (const part in m.rot) {{
+          const el = document.getElementById(part + '-' + slug);
+          if (!el) continue;
+          const b = m.base[part];
+          el.setAttribute('transform', 'translate(' + b[0] + ' ' + b[1]
+                          + ') rotate(' + m.rot[part][fi] + ')');
+        }}
+      }}
+    }}
     function setOp(id, v) {{
       const el = document.getElementById(id);
       if (el) el.setAttribute('opacity', v ? '1' : '0');
@@ -607,13 +661,13 @@ def movie_scene_page(title: str, characters: list[dict[str, Any]],
     }}
     window.__devon_seek = (t) => {{
       let li = -1;
-      if (t < DUR) li = Math.min(LINES.length - 1, Math.floor(t / SLOT));
+      if (t >= LEAD && t < DUR) li = Math.min(LINES.length - 1, Math.floor((t - LEAD) / SLOT));
       const line = li >= 0 ? LINES[li] : null;
+      applyMotion(t);
       CHARS.forEach((slug) => {{
         const mine = line && _slug(line.speaker) === slug;
         const speaking = mine && t < line.start + line.speak;
         const expr = mine ? line.expression : 'neutral';
-        const pose = mine ? line.pose : 'standing';
         const flap = speaking && (((t - line.start) * 5) % 1 < 0.55);
         setOp('mouth-open-' + slug, flap ? 1 : 0);
         setOp('mouth-closed-' + slug,
@@ -625,9 +679,6 @@ def movie_scene_page(title: str, characters: list[dict[str, Any]],
               (expr === 'neutral' || expr === 'smile') ? 1 : 0);
         setOp('brows-serious-' + slug, expr === 'serious' ? 1 : 0);
         setOp('brows-surprised-' + slug, expr === 'surprised' ? 1 : 0);
-        setOp('arm-rest-' + slug, pose === 'standing' ? 1 : 0);
-        setOp('arm-point-' + slug, pose === 'pointing' ? 1 : 0);
-        setOp('arm-think-' + slug, pose === 'thinking' ? 1 : 0);
       }});
     }};
   </script>
