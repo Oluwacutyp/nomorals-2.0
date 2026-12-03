@@ -695,6 +695,7 @@ class PartnerRuntime(
                 db=context.db,
                 dry_run=dry_run,
                 owner_chats=owner_chats,
+                owner_sender_ids=self._owner_sender_ids,
                 us_chats=us_chats,
                 adapter_builder=self._build_adapter,
                 session_bridge=self._session_bridge,

@@ -231,6 +231,7 @@ class ChatGateway:
         dry_run: bool = False,
         max_per_hour: int = 60,
         owner_chats: set[str] | None = None,
+        owner_sender_ids: set[str] | None = None,
         us_chats: set[str] | None = None,
         clock: Callable[[], float] = time.time,
         adapter_builder: Callable[[str], ChatAdapter | None] | None = None,
@@ -313,6 +314,19 @@ class ChatGateway:
         self.dry_run = dry_run
         self.clock = clock
         self.owner_chats = set(owner_chats or ())
+        #: Sender ids that are the owner on ANY chat (``partner.owner_sender_ids``,
+        #: the same set the Telegram adapter gates callbacks on). The chat-key
+        #: test above cannot see the owner in a group — a group chat key is
+        #: never in owner_chats — and it cannot see a button tap, which
+        #: carries no owner stamp. The owner is a PERSON, not a chat: his
+        #: commands are exempt wherever he sends them, typed or tapped,
+        #: DM or group. A sender id is platform-independent (his Telegram
+        #: user id is the same number on every Telegram surface), so this
+        #: also covers surfaces whose chat key carries an adapter prefix.
+        self.owner_sender_ids = {
+            str(v).strip() for v in (owner_sender_ids or ())
+            if str(v).strip()
+        }
         self.us_chats = set(us_chats or ())
         self._inbound: IncomingHandler | None = None
         #: Cross-platform identity store (see __init__ docstring).
@@ -362,6 +376,11 @@ class ChatGateway:
         #: dropped the owner's own /help while a group posted 30 times an hour).
         #: Keyed by chat.key, created lazily on first message.
         self._windows: dict[str, _HourWindow] = {}
+        #: Last honest rate-limit reply per chat key (epoch seconds): a
+        #: limited sender hears WHY once per hour per chat, never once
+        #: per dropped message — the reply itself must never become a
+        #: flood. See _notify_rate_limited.
+        self._limited_reply_at: dict[str, float] = {}
         self._max_per_hour = int(max_per_hour)
         self.stats = {"dropped_rate_limited": 0, "dry_run_sends": 0, "inbound": 0}
 
@@ -617,6 +636,32 @@ class ChatGateway:
         except Exception as exc:  # noqa: BLE001 - touch is best-effort, but log it
             _log.warning("chat touch failed for %s: %s", chat.key, exc)
 
+    def _notify_rate_limited(self, message: ChatMessage) -> None:
+        """Tell a limited sender WHY, once per hour per chat.
+
+        A dropped command is never ignored silently: the sender gets
+        one short reply naming the limit. Bounded to one reply per
+        chat key per hour so the reply itself can never become a
+        flood — the stamp is set BEFORE sending, so a failed send
+        does not retry. Best-effort and never raises: a notification
+        failure must not break the feed. The owner never reaches
+        here (exempt by the sender test in _on_inbound).
+        """
+        try:
+            key = message.chat.key
+            now = self.clock()
+            if now - float(self._limited_reply_at.get(key) or 0) < 3600.0:
+                return
+            self._limited_reply_at[key] = now
+            self.send(
+                message.chat.platform, message.chat,
+                "I'm at my message limit for this chat right now — "
+                "slow down a little and try again in a bit.",
+            )
+        except Exception as exc:  # noqa: BLE001 - notification never breaks intake
+            _log.debug("rate-limit notice failed for %s: %s",
+                       message.chat.key, exc)
+
     # ── inbound ──────────────────────────────────────────────────────────────
     def _on_inbound(self, message: ChatMessage) -> None:
         self._bump("inbound")
@@ -625,13 +670,20 @@ class ChatGateway:
         # Owner messages are NEVER rate-limited: the cap exists to protect
         # the bot from group floods, not to drop the owner's own commands.
         # Same single owner test the partner runtime uses for gating, so
-        # the two can never disagree.
+        # the two can never disagree — plus the SENDER test: the owner is
+        # a person, not a chat. The chat-key test alone could never see
+        # him in a group (a group chat key is never in owner_chats) or on
+        # a button tap (which carries no owner stamp), so his game
+        # commands were dropped at the cap exactly like a stranger's.
+        # The sender id is the same number on every Telegram surface,
+        # so one set covers typed commands, taps, DMs and groups.
         is_owner = is_owner_chat(
             message.chat,
             owner_chats=self.owner_chats,
             db_is_owner=bool(row.get("is_owner")),
         ) or (message.meta or {}).get("self_chat") is True \
-            or (message.meta or {}).get("owner_command") is True
+            or (message.meta or {}).get("owner_command") is True \
+            or str(message.sender_id or "").strip() in self.owner_sender_ids
         # The self_chat verdict rides alongside the single owner test:
         # the WhatsApp adapter stamps it only for the paired account's
         # own "Message yourself" chat — a surface only the account
@@ -691,6 +743,12 @@ class ChatGateway:
                 self._bump("dropped_rate_limited")
                 _log.warning("rate limit: dropping inbound from %s (>%s/h in this chat)",
                              message.chat.key, window.limit)
+                # Never silent: the sender hears WHY once per hour per
+                # chat (see _notify_rate_limited). The owner never
+                # reaches this branch — the sender test above exempts
+                # him on every path — so this only ever answers a
+                # stranger, and only once per window.
+                self._notify_rate_limited(message)
                 return
         # Attach the OS Session (when a bridge is injected): every surface
         # shares one Session per chat, so memory/persona/missions are keyed
