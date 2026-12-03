@@ -554,9 +554,14 @@ class PhoneIntelAdapter(SourceAdapter):
         out: list[SearchResult] = []
         # numverify-style free lookup via abstract API pattern
         # Using ipqualityscore-adjacent free tier would need key; use
-        # openly accessible carrier data via phonenumber parsing
+        # openly accessible carrier data via phonenumber parsing.
+        # NOTE (slice 2): plain `import phonenumbers` no longer
+        # exposes `.carrier` on phonenumbers 9.x — the submodules
+        # must be imported explicitly, or this returns nothing.
         try:
             import phonenumbers
+            import phonenumbers.carrier
+            import phonenumbers.geocoder
             parsed = phonenumbers.parse(phone, None)
             carrier = phonenumbers.carrier.name_for_number(parsed, "en")
             region = phonenumbers.geocoder.description_for_number(parsed, "en")

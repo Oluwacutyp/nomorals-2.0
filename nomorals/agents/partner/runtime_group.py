@@ -4002,6 +4002,7 @@ class RuntimeGroupMixin:
         # so a field never ends at a bare "not visible".
         tried: list[str] = []
         wa_scanned = 0
+        wa_shared: list = []
         if not wanted:
             target_id = sender
         else:
@@ -4058,6 +4059,17 @@ class RuntimeGroupMixin:
                                 "found_in_group": found["group_key"],
                                 "found_in_title":
                                     found["group_title"]}
+        if is_whatsapp and target_id:
+            # Slice 2: every group the contact appears in, not
+            # just the first hit the resolver found.  Runs AFTER
+            # resolution on purpose — the resolver usually finds
+            # them in the current group first (the group surface
+            # already knows its own members), so filling inside
+            # the roster-scan branch would almost never run.
+            wa_adapter = self._group_adapter("whatsapp")
+            if wa_adapter is not None:
+                wa_shared = self._lookup_whatsapp_shared_groups(
+                    wa_adapter, target_id)
         if not target_id:
             if is_whatsapp:
                 scanned = (" — the live roster scan of "
@@ -4290,8 +4302,9 @@ class RuntimeGroupMixin:
                 username=username, wa=pivots.get("wa"),
                 fragment=pivots.get("fragment"),
                 common_chats=common_chats)
-            # The deep dig (slice 1): what was said, live stories,
-            # the handle elsewhere, number intel, local detail.
+            # The deep dig (slices 1+2): what was said, live stories,
+            # the handle elsewhere, number intel, local detail,
+            # breach exposure, offline carrier, caller name.
             # Every rung names itself in `tried`, hit or miss.
             dig = {
                 "messages": self._lookup_deepdig_message(
@@ -4301,9 +4314,14 @@ class RuntimeGroupMixin:
                 "numverify": self._lookup_deepdig_numverify(phone),
                 "local": self._lookup_deepdig_local(
                     surface, primary_key, target_id, groups),
+                "breach": self._lookup_deepdig_breach(
+                    username, phone),
+                "carrier": self._lookup_deepdig_carrier(phone),
+                "callerid": self._lookup_deepdig_callerid(phone),
             }
             for _section in ("messages", "stories", "sweep",
-                             "numverify"):
+                             "numverify", "breach", "carrier",
+                             "callerid"):
                 _line = str((dig.get(_section) or {}).get("tried")
                             or "")
                 if _line:
@@ -4585,6 +4603,14 @@ class RuntimeGroupMixin:
                          "stories": bool(
                              (dig.get("stories") or {}).get(
                                  "stories")),
+                         "breach": bool(
+                             [r for r in
+                              (dig.get("breach") or {}).get("rungs")
+                              or [] if r.get("status") == "found"]),
+                         "carrier": bool(
+                             (dig.get("carrier") or {}).get("status")
+                             == "found"),
+                         "wa_shared": len(wa_shared),
                      })),
                     ("Sources", " · ".join(tried) if tried
                      else "ledger")]
@@ -4613,6 +4639,22 @@ class RuntimeGroupMixin:
                     f"{chat.get('title') or chat.get('id')}"
                     for chat in common),
                     title="Shared with the userbot account")
+            elif isinstance(
+                    (live or {}).get("common_chats_count"), int):
+                # Slice 2: the userbot list is empty (down, or no
+                # shared groups through it) but the bot session's
+                # own GetFullUser still carries the count — a
+                # count with no titles beats silence.
+                card.board(
+                    f"{live['common_chats_count']} shared group(s) "
+                    "— count only (userbot list unavailable)",
+                    title="Shared groups")
+        if is_whatsapp and wa_shared:
+            card.board("\n".join(
+                f"{row.get('group_title')}"
+                + (f" — {row['role']}" if row.get("role") else "")
+                for row in wa_shared),
+                title="Shared WhatsApp groups")
         if history:
             def _history_line(change: dict) -> str:
                 kind = str(change.get("kind") or "changed")
@@ -5645,6 +5687,91 @@ class RuntimeGroupMixin:
         except Exception:  # noqa: BLE001 - a dead rung is a status
             return {"warns": [], "strikes": [], "activity": [],
                     "reputation": []}
+
+    def _lookup_deepdig_breach(self, username, phone):
+        """Breach / leak exposure (slice 2): LeakCheck keyless,
+        Hudson Rock username keyless, Dehashed + IntelX keyed."""
+        try:
+            from ...agents.lookup_deepdig import breach_check
+
+            return breach_check(username, phone)
+        except Exception:  # noqa: BLE001 - a dead rung is a status
+            return {"status": "error", "rungs": [],
+                    "tried": "breach: failed"}
+
+    def _lookup_deepdig_carrier(self, phone):
+        """Carrier / region / validity, offline (slice 2)."""
+        try:
+            from ...agents.lookup_deepdig import carrier_offline
+
+            return carrier_offline(phone)
+        except Exception:  # noqa: BLE001 - a dead rung is a status
+            return {"status": "error", "detail": {},
+                    "tried": "carrier: failed"}
+
+    def _lookup_deepdig_callerid(self, phone):
+        """Caller name, Truecaller-style (slice 2, keyed rung)."""
+        try:
+            from ...agents.lookup_deepdig import caller_id
+
+            return caller_id(phone)
+        except Exception:  # noqa: BLE001 - a dead rung is a status
+            return {"status": "error", "detail": {},
+                    "tried": "caller id: failed"}
+
+    def _lookup_whatsapp_shared_groups(self, adapter, jid: str
+                                       ) -> list[dict]:
+        """Every WhatsApp group Devon serves where this contact
+        appears (slice 2) — the scan behind the resolution only
+        returns the FIRST hit, so the dossier never showed the
+        rest.  Same bounded scan (5 groups, 5 s each), all hits
+        collected.  [] when the bridge is down or nothing
+        matches."""
+        from ...social.chat.base import ChatKind, ChatRef
+
+        fn_list = getattr(adapter, "group_list", None)
+        fn_parts = getattr(adapter, "group_participants", None)
+        if fn_list is None or fn_parts is None:
+            return []
+        digits = "".join(c for c in str(jid or "") if c.isdigit())
+        if not digits:
+            return []
+        found: list[dict] = []
+        try:
+            groups = fn_list() or []
+        except Exception:  # noqa: BLE001 - no proof, no scan
+            return []
+        checked = 0
+        for entry in groups:
+            if checked >= self._WA_LOOKUP_SCAN_MAX_GROUPS:
+                break
+            if not isinstance(entry, dict):
+                continue
+            gid = str(entry.get("id") or "")
+            if not gid or entry.get("is_community"):
+                continue
+            checked += 1
+            try:
+                rows = fn_parts(
+                    ChatRef(platform="whatsapp", chat_id=gid,
+                            kind=ChatKind.GROUP),
+                    timeout=self._WA_LOOKUP_SCAN_TIMEOUT_S)
+            except Exception:  # noqa: BLE001 - skip, never stall
+                continue
+            for row in rows or []:
+                if not isinstance(row, dict):
+                    continue
+                row_jid = str(row.get("jid") or "")
+                if row_jid and row_jid.split("@")[0] == digits:
+                    found.append({
+                        "group_key": f"whatsapp:{gid}",
+                        "group_title": str(
+                            entry.get("subject") or gid),
+                        "role": str(row.get("role") or ""),
+                        "name": str(row.get("name") or ""),
+                    })
+                    break
+        return found
 
     def _lookup_name_candidates(self, surface, token, message,
                                 group_key):

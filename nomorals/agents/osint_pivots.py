@@ -342,21 +342,30 @@ def fetch_tme_preview(slug: str, *,
 #: the lookup deep-dig: the sweep / message-dig / stories
 #: signals joined the table and the old weights were trimmed
 #: to keep the sum at 100 (the old full set now scores 81,
-#: the new full set scores 100).
+#: the new full set scores 100).  Rescored again 2026-12-03
+#: for slice 2: breach / carrier / shared-WhatsApp-groups
+#: joined (6 / 3 / 2) and the old weights were trimmed
+#: (tg_exists 25→22, phone 15→13, wa_registered 8→7, sweep
+#: 8→7, message_dig 7→6, common_chats 7→6, fragment 5→4,
+#: stories 4→3) to keep the sum at 100 — the slice-1 full
+#: set now scores 89, the new full set scores 100.
 _SCORE_TABLE: list[tuple[str, int, str]] = [
-    ("tg_exists", 25, "Telegram profile"),
-    ("phone", 15, "phone"),
+    ("tg_exists", 22, "Telegram profile"),
+    ("phone", 13, "phone"),
     ("verified", 6, "verified badge"),
     ("photo", 5, "profile photo"),
     ("bio", 4, "bio"),
-    ("wa_registered", 8, "WhatsApp registration"),
+    ("wa_registered", 7, "WhatsApp registration"),
     ("wa_business", 3, "WhatsApp business"),
-    ("fragment_for_sale", 5, "Fragment sale flag"),
-    ("common_chats", 7, "shared groups"),
+    ("fragment_for_sale", 4, "Fragment sale flag"),
+    ("common_chats", 6, "shared groups"),
     ("preview_posts", 3, "recent posts"),
-    ("sweep", 8, "username sweep"),
-    ("message_dig", 7, "messages found"),
-    ("stories", 4, "live stories"),
+    ("sweep", 7, "username sweep"),
+    ("message_dig", 6, "messages found"),
+    ("stories", 3, "live stories"),
+    ("breach", 6, "breach exposure"),
+    ("carrier", 3, "carrier intel"),
+    ("wa_shared", 2, "shared WhatsApp groups"),
 ]
 
 
@@ -364,9 +373,11 @@ def score_pivots(signals: dict[str, Any]) -> dict[str, Any]:
     """One 0-100 score + band from the signals actually
     observed.  ``signals`` carries bools, except
     ``common_chats`` which is a count (3 points each, capped
-    at the table's 9).  Returns {"score", "band", "signals",
-    "missing"} — "signals" maps each hit to its points,
-    "missing" lists the labels not observed."""
+    at its table value) and ``wa_shared`` which is a count
+    that earns its full points when non-zero.  Returns
+    {"score", "band", "signals", "missing"} — "signals" maps
+    each hit to its points, "missing" lists the labels not
+    observed."""
     hits: dict[str, int] = {}
     missing: list[str] = []
     total = 0

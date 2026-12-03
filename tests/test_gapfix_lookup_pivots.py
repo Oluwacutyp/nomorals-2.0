@@ -330,12 +330,18 @@ class PivotFetchTests(unittest.TestCase):
         # weights were trimmed to keep the sum at 100 — so the old
         # full set (without the new signals) now scores 81, and the
         # new full set scores 100.
+        # Rescored 2026-12-03 for deep-dig slice 2: breach /
+        # carrier / shared-WhatsApp-groups joined (6 / 3 / 2) and
+        # the old weights were trimmed to keep the sum at 100 —
+        # so the slice-1 full set now scores 89, and the new full
+        # set scores 100.
         full = pv.score_pivots({
             "tg_exists": True, "phone": True, "verified": True,
             "photo": True, "bio": True, "wa_registered": True,
             "wa_business": True, "fragment_for_sale": True,
             "common_chats": 3, "preview_posts": True,
-            "sweep": True, "message_dig": True, "stories": True})
+            "sweep": True, "message_dig": True, "stories": True,
+            "breach": True, "carrier": True, "wa_shared": 2})
         assert full["score"] == 100
         assert full["band"] == "comprehensive"
         assert full["missing"] == []
@@ -343,12 +349,17 @@ class PivotFetchTests(unittest.TestCase):
             "tg_exists": True, "phone": True, "verified": True,
             "photo": True, "bio": True, "wa_registered": True,
             "wa_business": True, "fragment_for_sale": True,
-            "common_chats": 3, "preview_posts": True})
-        assert old_full["score"] == 81
-        assert "username sweep" in old_full["missing"]
+            "common_chats": 3, "preview_posts": True,
+            "sweep": True, "message_dig": True, "stories": True})
+        assert old_full["score"] == 89
+        assert "breach exposure" in old_full["missing"]
         thin = pv.score_pivots({"tg_exists": True})
-        assert thin["score"] == 25
-        assert thin["band"] == "partial"
+        assert thin["score"] == 22
+        # Rescored 2026-12-03 for deep-dig slice 2: tg_exists
+        # alone is 22 now (was 25), and the band floor for
+        # "partial" is 25 — so a bare Telegram profile is
+        # honestly "thin", not "partial".
+        assert thin["band"] == "thin"
         assert "phone" in thin["missing"]
         assert "WhatsApp registration" in thin["missing"]
 

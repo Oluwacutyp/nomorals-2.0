@@ -307,6 +307,19 @@ class DeepDigRuntimeTests(unittest.TestCase):
         self.rt._lookup_deepdig_local = lambda *a, **k: {
             "warns": [], "strikes": [], "activity": [],
             "reputation": []}
+        # slice-2 rungs, miss by default (stubbed here so these
+        # tests never hit the network)
+        self.rt._lookup_deepdig_breach = lambda *a, **k: {
+            "status": "not_found", "rungs": [],
+            "tried": "breach: no breach found"}
+        self.rt._lookup_deepdig_carrier = lambda *a, **k: {
+            "status": "skipped", "detail": {},
+            "tried": "carrier: skipped — phonenumbers lib not "
+                     "installed"}
+        self.rt._lookup_deepdig_callerid = lambda *a, **k: {
+            "status": "skipped", "detail": {},
+            "tried": "caller id: skipped — no key "
+                     "(NM_TRUECALLER_TOKEN)"}
 
     def tearDown(self):
         self._tmp.cleanup()
@@ -361,8 +374,11 @@ class DeepDigRuntimeTests(unittest.TestCase):
         assert "stories: 1 live" in out
         assert "username sweep: 1 site" in out
         assert "numverify: MTN Nigeria" in out
-        # tg_exists 25 + sweep 8 + message_dig 7 + stories 4 = 44
-        assert "44/100" in out
+        # Rescored 2026-12-03 for deep-dig slice 2 (breach /
+        # carrier / shared-WhatsApp-groups joined the table and
+        # the old weights were trimmed): tg_exists 22 + sweep 7
+        # + message_dig 6 + stories 3 = 38 (was 44).
+        assert "38/100" in out
 
     def test_dossier_renders_with_every_dig_rung_missing(self):
         out = self._lookup("5478650254", "7")

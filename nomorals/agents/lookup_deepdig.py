@@ -1,4 +1,4 @@
-"""Deep-dig fetchers behind /lookup (slice 1, 2026-12-02).
+"""Deep-dig fetchers behind /lookup (slices 1+2, 2026-12-02).
 
 The dossier used to stop at the Telegram surface + the local ledger:
 identity, presence, phone routes, wa.me / fragment pivots, a pivot
@@ -41,6 +41,13 @@ MESSAGE_DIG_LIMIT = 5
 SWEEP_LIMIT = 8
 LOCAL_DETAIL_LIMIT = 3
 _SNIPPET_LEN = 120
+# LeakCheck / Hudson Rock / Truecaller all bot-block plain-urllib
+# requests from this box (Cloudflare 1010 / closed connections);
+# a browser UA passes.  The repo's osint _get already sends one;
+# the direct urlopen calls here send the same.
+_BROWSER_UA = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) "
+               "AppleWebKit/537.36 (KHTML, like Gecko) "
+               "Chrome/120.0 Safari/537.36"}
 
 
 def _fmt_ts(ts: Any) -> str:
@@ -266,6 +273,477 @@ def numverify_lookup(phone: str, *, api_key: str | None = None,
             "tried": "numverify: " + text}
 
 
+def breach_check(username: str = "", phone: str = "", *,
+                 leakcheck_search: Any = None,
+                 hudsonrock_fetch: Any = None,
+                 dehashed_fetch: Any = None,
+                 intelx_fetch: Any = None,
+                 dehashed_email: str | None = None,
+                 dehashed_key: str | None = None,
+                 intelx_key: str | None = None,
+                 ) -> dict[str, Any]:
+    """Breach / leak exposure for a handle or a number (slice 2).
+
+    Four rungs, each reporting its own status — a hit is never
+    invented and a miss names the rung:
+
+    - LeakCheck public API (KEYLESS, browser UA): the @handle and
+      the number against the breach corpus.  Proven live from this
+      box: ``john`` → 67 breaches; the prove target
+      ``PRETONJosh10123`` → not found.  (A plain urllib UA gets
+      Cloudflare 1010 from this box; the repo adapter already
+      sends a browser UA, so the rung goes through it.)
+    - Hudson Rock username (KEYLESS, browser UA): is the @handle
+      tied to a computer hit by an info-stealer.  Proven live:
+      the prove target → "not associated with an info-stealer".
+      There is NO search-by-phone endpoint (404, "Cannot GET
+      .../search-by-phone") — the phone is not sent there.
+    - Dehashed (KEYED: ``NM_DEHASHED_EMAIL`` + ``NM_DEHASHED_API_KEY``,
+      Basic auth).  Unauthenticated the API 404s — that is its
+      documented no-auth shape, and the route exists.  No key:
+      skipped honestly.
+    - IntelX phonebook (KEYED: ``NM_INTELX_API_KEY``, ``x-key``
+      header).  Unauthenticated it 403s — the route exists.  No
+      key: skipped honestly.
+
+    HaveIBeenPwned has NO phone endpoint at all (email/domain
+    only, keyed) — it is not a rung here, and a lookup never
+    has an email on file anyway.  ``leakcheck_search`` /
+    ``hudsonrock_fetch`` / ``dehashed_fetch`` / ``intelx_fetch``
+    are the injectable fetches (tests stub them); production
+    uses the repo adapter / urlopen.
+    """
+    rungs: list[dict[str, Any]] = []
+    queries: list[tuple[str, str]] = []
+    user = str(username or "").strip().lstrip("@")
+    number = str(phone or "").strip()
+    if user:
+        queries.append(("username", user))
+    if number:
+        queries.append(("phone", number))
+    if not queries:
+        return {"status": "not_found", "rungs": [],
+                "tried": "breach: nothing to check — no handle or "
+                         "number on file"}
+    # — LeakCheck (keyless) —
+    for kind, query in queries:
+        if leakcheck_search is not None:
+            try:
+                hits = leakcheck_search(query) or []
+                found = len(hits) > 0
+                if found:
+                    first = hits[0]
+                    snippet = str(getattr(first, "snippet", "") or "")
+                    rungs.append({
+                        "rung": "leakcheck", "kind": kind,
+                        "status": "found", "count": len(hits),
+                        "detail": _clip(snippet, 160),
+                        "tried": "leakcheck: " + _clip(snippet, 100),
+                    })
+                else:
+                    rungs.append({
+                        "rung": "leakcheck", "kind": kind,
+                        "status": "not_found", "count": 0, "detail": "",
+                        "tried": f"leakcheck: no breach for {kind} "
+                                 f"{query}",
+                    })
+            except Exception as exc:  # noqa: BLE001 - a rung is a status
+                rungs.append({
+                    "rung": "leakcheck", "kind": kind,
+                    "status": "error", "count": 0, "detail": "",
+                    "tried": "leakcheck: failed (" +
+                             _clip(str(exc), 60) + ")",
+                })
+        else:
+            try:
+                from ..search.osint import LeakCheckAdapter
+
+                hits = LeakCheckAdapter().search(query, limit=5) or []
+                if hits:
+                    snippet = str(
+                        getattr(hits[0], "snippet", "") or "")
+                    rungs.append({
+                        "rung": "leakcheck", "kind": kind,
+                        "status": "found", "count": len(hits),
+                        "detail": _clip(snippet, 160),
+                        "tried": "leakcheck: " + _clip(snippet, 100),
+                    })
+                else:
+                    rungs.append({
+                        "rung": "leakcheck", "kind": kind,
+                        "status": "not_found", "count": 0, "detail": "",
+                        "tried": f"leakcheck: no breach for {kind} "
+                                 f"{query}",
+                    })
+            except Exception as exc:  # noqa: BLE001 - a rung is a status
+                rungs.append({
+                    "rung": "leakcheck", "kind": kind,
+                    "status": "error", "count": 0, "detail": "",
+                    "tried": "leakcheck: failed (" +
+                             _clip(str(exc), 60) + ")",
+                })
+    # — Hudson Rock username (keyless) —
+    if user:
+        if hudsonrock_fetch is not None:
+            try:
+                data = hudsonrock_fetch(user)
+                rungs.append(_hudsonrock_rung(data))
+            except Exception as exc:  # noqa: BLE001 - a rung is a status
+                rungs.append({
+                    "rung": "hudsonrock", "kind": "username",
+                    "status": "error", "count": 0, "detail": "",
+                    "tried": "hudsonrock: failed (" +
+                             _clip(str(exc), 60) + ")",
+                })
+        else:
+            url = ("https://cavalier.hudsonrock.com/api/json/v2/"
+                   "osint-tools/search-by-username?username="
+                   + urllib.parse.quote(user))
+            try:
+                req = urllib.request.Request(url, headers=_BROWSER_UA)
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    data = json.loads(resp.read().decode(
+                        "utf-8", "replace"))
+                rungs.append(_hudsonrock_rung(data))
+            except Exception:  # noqa: BLE001 - a dead API is a status
+                rungs.append({
+                    "rung": "hudsonrock", "kind": "username",
+                    "status": "blocked", "count": 0, "detail": "",
+                    "tried": "hudsonrock: no answer",
+                })
+    # — Dehashed (keyed) —
+    email = (dehashed_email if dehashed_email is not None
+             else os.environ.get("NM_DEHASHED_EMAIL", "") or "")
+    dkey = (dehashed_key if dehashed_key is not None
+            else os.environ.get("NM_DEHASHED_API_KEY", "") or "")
+    if not (email and dkey):
+        rungs.append({
+            "rung": "dehashed", "kind": "both",
+            "status": "skipped", "count": 0, "detail": "",
+            "tried": "dehashed: skipped — no key "
+                     "(NM_DEHASHED_EMAIL + NM_DEHASHED_API_KEY)",
+        })
+    else:
+        for kind, query in queries:
+            if dehashed_fetch is not None:
+                try:
+                    data = dehashed_fetch(query)
+                    rungs.append(_dehashed_rung(data, kind, query))
+                except Exception as exc:  # noqa: BLE001 - a rung is a status
+                    rungs.append({
+                        "rung": "dehashed", "kind": kind,
+                        "status": "error", "count": 0, "detail": "",
+                        "tried": "dehashed: failed (" +
+                                 _clip(str(exc), 60) + ")",
+                    })
+            else:
+                import base64
+
+                url = ("https://api.dehashed.com/search?query="
+                       + urllib.parse.quote(query) + "&size=5")
+                creds = base64.b64encode(
+                    f"{email}:{dkey}".encode()).decode()
+                try:
+                    req = urllib.request.Request(
+                        url, headers={"Authorization": "Basic " + creds,
+                                      "User-Agent": _BROWSER_UA[
+                                          "User-Agent"]})
+                    with urllib.request.urlopen(req, timeout=15) as resp:
+                        data = json.loads(resp.read().decode(
+                            "utf-8", "replace"))
+                    rungs.append(_dehashed_rung(data, kind, query))
+                except urllib.error.HTTPError as exc:
+                    if exc.code in (401, 403):
+                        rungs.append({
+                            "rung": "dehashed", "kind": kind,
+                            "status": "blocked", "count": 0, "detail": "",
+                            "tried": "dehashed: key rejected",
+                        })
+                    else:
+                        rungs.append({
+                            "rung": "dehashed", "kind": kind,
+                            "status": "blocked", "count": 0, "detail": "",
+                            "tried": "dehashed: no answer",
+                        })
+                except Exception:  # noqa: BLE001 - a dead API is a status
+                    rungs.append({
+                        "rung": "dehashed", "kind": kind,
+                        "status": "blocked", "count": 0, "detail": "",
+                        "tried": "dehashed: no answer",
+                    })
+    # — IntelX phonebook (keyed) —
+    ikey = (intelx_key if intelx_key is not None
+            else os.environ.get("NM_INTELX_API_KEY", "") or "")
+    if not ikey:
+        rungs.append({
+            "rung": "intelx", "kind": "both",
+            "status": "skipped", "count": 0, "detail": "",
+            "tried": "intelx: skipped — no key (NM_INTELX_API_KEY)",
+        })
+    else:
+        for kind, query in queries:
+            if intelx_fetch is not None:
+                try:
+                    data = intelx_fetch(query)
+                    rungs.append(_intelx_rung(data, kind, query))
+                except Exception as exc:  # noqa: BLE001 - a rung is a status
+                    rungs.append({
+                        "rung": "intelx", "kind": kind,
+                        "status": "error", "count": 0, "detail": "",
+                        "tried": "intelx: failed (" +
+                                 _clip(str(exc), 60) + ")",
+                    })
+            else:
+                url = "https://2.intelx.io/phonebook/search"
+                payload = json.dumps({
+                    "term": query, "maxresults": 5, "media": 0,
+                    "terminate": [], "target": 0}).encode()
+                try:
+                    req = urllib.request.Request(
+                        url, data=payload,
+                        headers={"Content-Type": "application/json",
+                                 "x-key": ikey,
+                                 "User-Agent": _BROWSER_UA[
+                                     "User-Agent"]},
+                        method="POST")
+                    with urllib.request.urlopen(req, timeout=20) as resp:
+                        data = json.loads(resp.read().decode(
+                            "utf-8", "replace"))
+                    rungs.append(_intelx_rung(data, kind, query))
+                except urllib.error.HTTPError as exc:
+                    if exc.code in (401, 403):
+                        rungs.append({
+                            "rung": "intelx", "kind": kind,
+                            "status": "blocked", "count": 0, "detail": "",
+                            "tried": "intelx: key rejected",
+                        })
+                    else:
+                        rungs.append({
+                            "rung": "intelx", "kind": kind,
+                            "status": "blocked", "count": 0, "detail": "",
+                            "tried": "intelx: no answer",
+                        })
+                except Exception:  # noqa: BLE001 - a dead API is a status
+                    rungs.append({
+                        "rung": "intelx", "kind": kind,
+                        "status": "blocked", "count": 0, "detail": "",
+                        "tried": "intelx: no answer",
+                    })
+    if not rungs:
+        return {"status": "not_found", "rungs": [],
+                "tried": "breach: nothing to check — no handle "
+                         "or number on file"}
+    found = [r for r in rungs if r["status"] == "found"]
+    answered = [r for r in rungs
+                if r["status"] in ("found", "not_found")]
+    if found:
+        status = "found"
+    elif answered:
+        status = "not_found"
+    elif all(r["status"] == "skipped" for r in rungs):
+        status = "skipped"
+    else:
+        status = "blocked"
+    return {"status": status, "rungs": rungs,
+            "tried": "breach: " + " · ".join(
+                r["tried"] for r in rungs)}
+
+
+def _hudsonrock_rung(data: Any) -> dict[str, Any]:
+    """One Hudson Rock username answer → a rung dict."""
+    if not isinstance(data, dict):
+        return {"rung": "hudsonrock", "kind": "username",
+                "status": "error", "count": 0, "detail": "",
+                "tried": "hudsonrock: bad answer"}
+    stealers = data.get("stealers") or []
+    total = int(data.get("total_corporate_services") or 0) + int(
+        data.get("total_user_services") or 0)
+    if stealers or total:
+        names = ", ".join(str(s.get("computer_name") or s.get("name")
+                              or "?") for s in stealers[:3]
+                          if isinstance(s, dict))
+        return {"rung": "hudsonrock", "kind": "username",
+                "status": "found", "count": len(stealers),
+                "detail": names or f"{total} services",
+                "tried": "hudsonrock: info-stealer hit" +
+                         (f" ({names})" if names else "")}
+    return {"rung": "hudsonrock", "kind": "username",
+            "status": "not_found", "count": 0, "detail": "",
+            "tried": "hudsonrock: no info-stealer hit for this "
+                     "username"}
+
+
+def _dehashed_rung(data: Any, kind: str, query: str) -> dict[str, Any]:
+    """One Dehashed answer → a rung dict."""
+    if not isinstance(data, dict):
+        return {"rung": "dehashed", "kind": kind,
+                "status": "error", "count": 0, "detail": "",
+                "tried": "dehashed: bad answer"}
+    total = int(data.get("total") or 0)
+    entries = data.get("entries") or []
+    if total or entries:
+        names = ", ".join(str(e.get("database_name") or "?")
+                          for e in entries[:3]
+                          if isinstance(e, dict))
+        return {"rung": "dehashed", "kind": kind,
+                "status": "found", "count": total or len(entries),
+                "detail": names,
+                "tried": f"dehashed: {total or len(entries)} hit"
+                         f"{'s' if (total or len(entries)) != 1 else ''}"
+                         + (f" ({names})" if names else "")}
+    return {"rung": "dehashed", "kind": kind,
+            "status": "not_found", "count": 0, "detail": "",
+            "tried": f"dehashed: no breach for {kind} {query}"}
+
+
+def _intelx_rung(data: Any, kind: str, query: str) -> dict[str, Any]:
+    """One IntelX phonebook answer → a rung dict."""
+    if not isinstance(data, dict):
+        return {"rung": "intelx", "kind": kind,
+                "status": "error", "count": 0, "detail": "",
+                "tried": "intelx: bad answer"}
+    records = data.get("records") or []
+    if records:
+        buckets = sorted({str(r.get("bucket") or "?")
+                          for r in records[:5]
+                          if isinstance(r, dict)})
+        return {"rung": "intelx", "kind": kind,
+                "status": "found", "count": len(records),
+                "detail": ", ".join(buckets),
+                "tried": f"intelx: {len(records)} record"
+                         f"{'s' if len(records) != 1 else ''}"
+                         + (f" ({', '.join(buckets)})"
+                            if buckets else "")}
+    return {"rung": "intelx", "kind": kind,
+            "status": "not_found", "count": 0, "detail": "",
+            "tried": f"intelx: no records for {kind} {query}"}
+
+
+# Dialing-prefix → country code, for the Truecaller search call.
+# Only the codes Devon is likely to meet; anything else is sent
+# without a country hint and the API infers it from the number.
+_TRUECALLER_CC = {
+    "234": "NG", "1": "US", "44": "GB", "91": "IN", "33": "FR",
+    "49": "DE", "7": "RU", "81": "JP", "86": "CN", "82": "KR",
+    "61": "AU", "27": "ZA", "20": "EG", "254": "KE", "233": "GH",
+    "225": "CI", "229": "BJ", "228": "TG", "221": "SN", "224": "GN",
+    "231": "LR", "232": "SL", "226": "BF", "227": "NE", "223": "ML",
+}
+
+
+def caller_id(phone: str, *, api_key: str | None = None,
+              opener: Any = None) -> dict[str, Any]:
+    """Caller name for a number, Truecaller-style (KEYED rung).
+
+    ``POST search.truecaller.com/v2/search`` with a Bearer token
+    (``NM_TRUECALLER_TOKEN`` — the Android-app installation
+    token).  The free route is dead from this box, proven live:
+    the web search page 404s, ``api4.truecaller.com`` 404s, and
+    ``search.truecaller.com`` closes the connection without
+    answering — no key, no name.  sync.me / whoscall were probed
+    too: their pages load but the lookup API is not reachable
+    from a static fetch (no /api/ in the JS chunks), and full
+    results need a login/app.  No key: the rung skips honestly.
+    ``opener`` is the injectable fetch (tests stub it).
+    """
+    key = (api_key if api_key is not None
+           else os.environ.get("NM_TRUECALLER_TOKEN", "") or "")
+    if not key:
+        return {"status": "skipped", "detail": {},
+                "tried": "caller id: skipped — no key "
+                         "(NM_TRUECALLER_TOKEN)"}
+    digits = "".join(c for c in str(phone or "") if c.isdigit())
+    if not digits:
+        return {"status": "not_found", "detail": {},
+                "tried": "caller id: no number on file to check"}
+    country = ""
+    for prefix in sorted(_TRUECALLER_CC, key=len, reverse=True):
+        if digits.startswith(prefix):
+            country = _TRUECALLER_CC[prefix]
+            break
+    payload = {"q": digits, "type": 4}
+    if country:
+        payload["countryCode"] = country
+    url = "https://search.truecaller.com/v2/search"
+    try:
+        if opener is not None:
+            raw = opener(url, payload)
+            data = raw if isinstance(raw, dict) else json.loads(raw)
+        else:
+            req = urllib.request.Request(
+                url, data=json.dumps(payload).encode(),
+                headers={"Content-Type": "application/json",
+                         "Authorization": "Bearer " + key,
+                         "User-Agent": _BROWSER_UA["User-Agent"]},
+                method="POST")
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                data = json.loads(resp.read().decode("utf-8", "replace"))
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403):
+            return {"status": "blocked", "detail": {},
+                    "tried": "caller id: token rejected"}
+        return {"status": "blocked", "detail": {},
+                "tried": "caller id: no answer"}
+    except Exception:  # noqa: BLE001 - a dead API is a status
+        return {"status": "blocked", "detail": {},
+                "tried": "caller id: no answer"}
+    if not isinstance(data, dict):
+        return {"status": "not_found", "detail": {},
+                "tried": "caller id: no name for this number"}
+    entries = data.get("data") or []
+    if not entries:
+        return {"status": "not_found", "detail": {},
+                "tried": "caller id: no name for this number"}
+    first = entries[0] if isinstance(entries[0], dict) else {}
+    name = str(first.get("name") or "")
+    detail = {"name": name}
+    if not name:
+        return {"status": "not_found", "detail": {},
+                "tried": "caller id: no name for this number"}
+    return {"status": "found", "detail": detail,
+            "tried": "caller id: " + name}
+
+
+def carrier_offline(phone: str) -> dict[str, Any]:
+    """Carrier / region / validity for a number, offline (keyless).
+
+    The repo's ``PhoneIntelAdapter`` — ``phonenumbers`` metadata,
+    no network, no key.  The adapter's own import was fixed in
+    this slice: plain ``import phonenumbers`` no longer exposes
+    ``.carrier`` on phonenumbers 9.x, so it silently returned
+    nothing.  When the lib is absent the rung skips and says so
+    (the keyed Numverify rung stays the guaranteed carrier path).
+    """
+    number = str(phone or "").strip()
+    if not number:
+        return {"status": "not_found", "detail": {},
+                "tried": "carrier: no number on file to check"}
+    try:
+        import phonenumbers  # noqa: F401 - presence check only
+    except ImportError:
+        return {"status": "skipped", "detail": {},
+                "tried": "carrier: skipped — phonenumbers lib not "
+                         "installed"}
+    try:
+        from ..search.osint import PhoneIntelAdapter
+
+        hits = PhoneIntelAdapter().search(number, limit=1) or []
+    except Exception:  # noqa: BLE001 - a failed parse is a status
+        return {"status": "error", "detail": {},
+                "tried": "carrier: failed to parse this number"}
+    if not hits:
+        return {"status": "not_found", "detail": {},
+                "tried": "carrier: no carrier data for this number"}
+    snippet = str(getattr(hits[0], "snippet", "") or "")
+    detail: dict[str, Any] = {}
+    for part in snippet.split(", "):
+        if ": " in part:
+            key, value = part.split(": ", 1)
+            detail[key.strip().lower()] = value.strip()
+    return {"status": "found", "detail": detail,
+            "tried": "carrier: " + _clip(snippet, 100)}
+
+
 def local_depth(surface: Any, group_key: str, target_id: str, *,
                 groups: list[dict[str, Any]] | None = None
                 ) -> dict[str, Any]:
@@ -411,6 +889,70 @@ def render_deepdig(dig: dict[str, Any]) -> str:
                       "error": "the check failed"}.get(
                          str(numverify.get("status") or ""),
                          "not checked"))
+    carrier = dig.get("carrier") or {}
+    if carrier.get("status") == "found":
+        detail = carrier.get("detail") or {}
+        lines.append("Carrier (offline) — " + ", ".join(v for v in (
+            str(detail.get("carrier") or ""),
+            str(detail.get("region") or ""),
+            str(detail.get("type") or "")) if v))
+    elif str(carrier.get("status") or ""):
+        lines.append("Carrier (offline) — " +
+                     {"skipped": "skipped — phonenumbers lib not "
+                                "installed",
+                      "blocked": "no answer",
+                      "not_found": "no carrier data for this number",
+                      "error": "the check failed"}.get(
+                         str(carrier.get("status") or ""),
+                         "not checked"))
+    callerid = dig.get("callerid") or {}
+    if callerid.get("status") == "found":
+        detail = callerid.get("detail") or {}
+        lines.append("Caller name — " +
+                     str(detail.get("name") or ""))
+    elif str(callerid.get("status") or ""):
+        lines.append("Caller name — " +
+                     {"skipped": "skipped — no key "
+                                "(NM_TRUECALLER_TOKEN)",
+                      "blocked": "no answer from truecaller",
+                      "not_found": "no name for this number",
+                      "error": "the check failed"}.get(
+                         str(callerid.get("status") or ""),
+                         "not checked"))
+    breach = dig.get("breach") or {}
+    breach_rungs = breach.get("rungs") or []
+    found_rungs = [r for r in breach_rungs
+                   if r.get("status") == "found"]
+    if found_rungs:
+        lines.append("Breaches — appears in leaked data:")
+        for rung in found_rungs:
+            lines.append(f"· {rung.get('rung')} ({rung.get('kind')}): "
+                         f"{rung.get('detail') or rung.get('tried')}")
+        skipped = [r for r in breach_rungs
+                   if r.get("status") == "skipped"]
+        for rung in skipped:
+            lines.append(f"· {rung.get('tried')}")
+    elif breach_rungs:
+        lines.append("Breaches — " +
+                     {"not_found": "no breach found on the rungs "
+                                   "that answered",
+                      "skipped": "not checked — keyed rungs need "
+                                "keys, keyless rungs had nothing "
+                                "to check",
+                      "blocked": "no answer from the breach rungs",
+                      "error": "the breach check failed"}.get(
+                         str(breach.get("status") or ""),
+                         "not checked"))
+        for rung in breach_rungs:
+            if rung.get("status") in ("skipped", "blocked", "error"):
+                lines.append(f"· {rung.get('tried')}")
+    else:
+        lines.append("Breaches — not checked (no handle or number)")
+    lines.append("Past usernames — no keyless endpoint returns a "
+                 "user's past names: telemetr/tgstat are keyed and "
+                 "cover channels only, tginfo.me has no user pages, "
+                 "t.me/s is channels only; Devon's own identity "
+                 "history (above) is the only record")
     local = dig.get("local") or {}
     warns = local.get("warns") or []
     strikes = local.get("strikes") or []
