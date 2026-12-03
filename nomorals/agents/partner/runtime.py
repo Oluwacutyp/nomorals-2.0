@@ -10396,19 +10396,37 @@ class PartnerRuntime(
                 self._note_control_answer(message, edited)
                 return edited
         if media is not None:
-            sent_media = self._send_reply_media_head(
-                message, media, text, btn_rows or [],
-                parse_mode=parse_mode, reply_to=reply_to)
-            if sent_media is not None:
-                if session:
-                    _mid = str(getattr(sent_media, "message_id", "")
-                               or "")
-                    if _mid:
-                        self._live_session_registry().record(
-                            str(message.chat.key or ""), session,
-                            _mid, media=True)
-                self._note_control_answer(message, sent_media)
-                return sent_media
+            _cap = _limits.max_caption if _limits is not None else 1024
+            if len(text) > _cap and isinstance(media, dict) \
+                    and str(media.get("caption") or "").strip():
+                # The full text cannot ride as a photo caption
+                # (Telegram caps it at 1024) — the photo goes
+                # first with the caller's short headline, and the
+                # full text follows as the reply below. ``media``
+                # is consumed so the long-text route still applies
+                # to that reply. Best-effort: a failed photo send
+                # still leaves the text standing. Only callers
+                # that pass a "caption" headline take this branch
+                # — every existing media head (short text, no
+                # headline) behaves exactly as before.
+                self._send_reply_media_head(
+                    message, media, str(media["caption"]), [],
+                    parse_mode="", reply_to=reply_to)
+                media = None
+            else:
+                sent_media = self._send_reply_media_head(
+                    message, media, text, btn_rows or [],
+                    parse_mode=parse_mode, reply_to=reply_to)
+                if sent_media is not None:
+                    if session:
+                        _mid = str(getattr(sent_media, "message_id", "")
+                                   or "")
+                        if _mid:
+                            self._live_session_registry().record(
+                                str(message.chat.key or ""), session,
+                                _mid, media=True)
+                    self._note_control_answer(message, sent_media)
+                    return sent_media
         # Doc-16 route for long composed control replies
         # (presentation Phase 2): a reply — no live session, no
         # media head, no reply keyboard to carry — longer than the

@@ -299,7 +299,8 @@ def buttons_for_text(text: str) -> Keyboard | None:
                              (f"⚔️ Equip {tname}", f"title set {match.id}")])
             else:
                 rows.append([("👑 View titles", "title")])
-        rows.append([("👤 Profile", "game profile")])
+        rows.append([("👤 Profile", "game profile"),
+                     ("📊 Analysis", "game analysis from:final")])
         if game.lower() in FAIR_GAMES:
             rows.append([("🔒 Fairness", "game fair")])
         return rows

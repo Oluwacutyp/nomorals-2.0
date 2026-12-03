@@ -279,7 +279,10 @@ class GameUxTests(unittest.TestCase):
         reply = RuntimeGamesMixin._control_game(
             stub, "profile", KEY, player=p, kind="dm")
         self.assertIn("📊 Analysis", _labels(reply))
-        self.assertIn("game analysis", _callbacks(reply))
+        # the callback carries its source ("from:profile") so the
+        # analysis's back button knows where to return — the pin
+        # follows the command the button actually sends.
+        self.assertIn("game analysis from:profile", _callbacks(reply))
 
     def test_skills_view_shows_learned_usage_and_combos(self):
         engine, db, stub = _make()

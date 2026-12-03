@@ -6,6 +6,7 @@ import os
 import time
 from collections.abc import Callable
 from contextlib import contextmanager, nullcontext, suppress
+from pathlib import Path
 from typing import Any
 
 from ...core.logging_setup import get_logger
@@ -162,7 +163,8 @@ def _live_combo_pairs(engine: Any, chat_key: str,
 
 
 def _actionable_or_text(text: str, rows: list, *, session: str = "",
-                        session_edit: bool = False) -> Any:
+                        session_edit: bool = False,
+                        media: dict | None = None) -> Any:
     """``actionable(text, rows)`` with over-budget pairs dropped;
     plain ``text`` when none survive — the reply then falls
     through to the content patterns (a settle still earns its
@@ -171,14 +173,17 @@ def _actionable_or_text(text: str, rows: list, *, session: str = "",
     ``session`` / ``session_edit`` declare the reply as one render
     of a live session (see :mod:`.tgbot_buttons`): the flow's
     states edit ONE message in place instead of spawning a
-    follow-up per tap. Empty session = today's plain reply."""
+    follow-up per tap. Empty session = today's plain reply.
+    ``media`` rides the ActionableMessage's media head (photo +
+    caption + the same keyboard) — None = text-only, as today.
+    """
     from ...social.chat.tgbot_buttons import actionable
 
     fitted = _fit_buttons(rows)
     if not fitted:
         return text
     return actionable(text, fitted, session=session,
-                      session_edit=session_edit)
+                      session_edit=session_edit, media=media)
 
 
 #: The stats flow's live-session name: the attribute sheet and the
@@ -218,8 +223,35 @@ def _stats_rows(unspent: int) -> list:
     if unspent > 0:
         pairs = [(f"+{a}", f"stats {a} 1") for a in STAT_NAMES]
     pairs.append(("👤 Profile", "game profile"))
-    pairs.append(("📊 Analysis", "game analysis"))
+    pairs.append(("📊 Analysis", "game analysis from:stats"))
     return [pairs[i:i + 2] for i in range(0, len(pairs), 2)]
+
+
+def _analysis_chart_path(runtime: Any, player_key: str) -> str:
+    """Where one player's analysis chart PNG lives.
+
+    The data home's ``games/analysis_charts`` dir, one file per
+    player per day — a re-render overwrites instead of
+    accumulating. No home (tests, console) falls back to a temp
+    dir: the file only has to live until the send in the same
+    turn, and the chart render is best-effort anyway.
+    """
+    try:
+        settings = getattr(getattr(runtime, "context", None),
+                           "settings", None)
+        home = getattr(settings, "home", None) if settings else None
+    except Exception:  # noqa: BLE001 - no home, temp file
+        home = None
+    stamp = time.strftime("%Y%m%d")
+    safe = "".join(c if c.isalnum() or c in "-_" else "_"
+                   for c in str(player_key))
+    if home:
+        return str(Path(str(home)) / "games" / "analysis_charts"
+                   / f"{safe}-{stamp}.png")
+    import tempfile
+
+    return str(Path(tempfile.gettempdir())
+               / f"devon-analysis-{safe}-{stamp}.png")
 
 
 def _charagent_graph(store: Any) -> Any:
@@ -643,7 +675,7 @@ class RuntimeGamesMixin:
                               ("🛒 Shop", "game shop"),
                               ("🏆 Leaderboard", "game leaderboard")],
                              [("📊 My stats", "stats"),
-                              ("📊 Analysis", "game analysis")]]
+                              ("📊 Analysis", "game analysis from:profile")]]
             _profile_session = (
                 _STATS_SESSION
                 if _stats_edits_in_place(player) else "")
@@ -675,32 +707,76 @@ class RuntimeGamesMixin:
             # the full gameplay record — career totals, per-game
             # record, arena fight patterns from the real finished
             # rooms, recent form, tips. A records surface in the
-            # profile/stats flow, never a match-end message.
+            # profile/stats flow, never a match-end message. The
+            # chart rides with it: an FPS end screen plotted from
+            # the same records (see .games.analysis_chart).
             from ...games.analysis import build_analysis
-            _analysis_rows = [[("👤 Profile", "game profile"),
-                              ("📊 My stats", "stats")]]
+            from ...games.analysis_chart import (
+                MEDIA_PLATFORMS,
+                render_analysis_chart,
+            )
+            # the source token rides the opening button ("game
+            # analysis from:stats") — the back button returns
+            # there. A typed /game analysis carries no source
+            # and backs to the profile, the hub. A finished
+            # final cannot be re-rendered by a command, so its
+            # back goes to the game menu, where play starts.
+            _source = ""
+            _rest = list(parts[1:])
+            if _rest and str(_rest[0]).lower().startswith("from:"):
+                _source = str(_rest[0]).split(":", 1)[1].strip().lower()
+                _rest = _rest[1:]
+            _back_cmd = {"stats": "stats",
+                         "final": "game list"}.get(_source, "game profile")
+            _analysis_rows = [[("⬅️ Back", _back_cmd)],
+                              [("👤 Profile", "game profile"),
+                               ("📊 My stats", "stats")]]
             _analysis_session = (
                 _STATS_SESSION
                 if _stats_edits_in_place(player) else "")
-            want = " ".join(parts[1:]).strip().lower()
+
+            def _analysis_reply(prof: Any) -> Any:
+                text = build_analysis(
+                    engine.db, prof.key,
+                    display_name=getattr(prof, "name", ""))
+                media = None
+                session = _analysis_session
+                platform = str(
+                    getattr(prof, "platform", "") or "").strip().lower()
+                if platform in MEDIA_PLATFORMS:
+                    # best-effort: any failure renders text-only,
+                    # exactly as before — the chart never eats a reply.
+                    chart = render_analysis_chart(
+                        engine.db, prof.key,
+                        display_name=getattr(prof, "name", ""),
+                        out_path=_analysis_chart_path(self, prof.key))
+                    if chart.get("ok"):
+                        media = {
+                            "path": str(chart["path"]),
+                            "kind": "image",
+                            "caption": str(chart.get("headline") or ""),
+                        }
+                        # a charted render is a fresh photo, never
+                        # a text edit of the stats sheet: a text
+                        # message cannot become a photo by editing,
+                        # so the session edit would swallow the
+                        # chart. The back button re-anchors the
+                        # session on the profile/stats view.
+                        session = ""
+                return _actionable_or_text(
+                    text, _analysis_rows,
+                    session=session,
+                    session_edit=bool(session),
+                    media=media)
+
+            want = " ".join(_rest).strip().lower()
             if want:
                 for prof in engine.store.all():
                     if want in prof.key.lower() or want in prof.name.lower():
-                        return _actionable_or_text(
-                            build_analysis(engine.db, prof.key,
-                                           display_name=prof.name),
-                            _analysis_rows,
-                            session=_analysis_session,
-                            session_edit=bool(_analysis_session))
+                        return _analysis_reply(prof)
                 return f"no player found matching {want!r}."
             if player is not None:
-                return _actionable_or_text(
-                    build_analysis(
-                        engine.db, player.key,
-                        display_name=getattr(player, "name", "")),
-                    _analysis_rows,
-                    session=_analysis_session,
-                    session_edit=bool(_analysis_session))
+                return _analysis_reply(player)
             return "usage: /game analysis [name]"
         if verb == "stats":
             want = " ".join(parts[1:]).strip().lower()

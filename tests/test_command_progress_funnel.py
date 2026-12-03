@@ -227,6 +227,47 @@ class FunnelDefectTests(unittest.TestCase):
         self.assertEqual(visible, 1)
         self.assertEqual(len(adapter.media_sends), 1)
 
+    def test_long_media_answer_goes_photo_first_then_text(self):
+        # The analysis chart's overflow branch (analysis-chart lane):
+        # a long analysis text (> the 1024-char caption cap) with a
+        # media headline must NOT drop the chart and must NOT let
+        # the caption cap swallow the text — the photo goes first
+        # with its one-line headline, then the full text follows
+        # as the reply, buttons on the text. This is the house's
+        # own price-chart pattern (runtime.py: the media rides with
+        # a one-line caption; the full summary comes back as the
+        # hook's text reply).
+        from nomorals.social.chat.control import parse_control
+
+        adapter = _QueueAdapter()
+        gw = _QueueGateway(adapter)
+        rt = _rt(adapter, gw, delay=0.05)
+        msg = _owner_msg()
+        state = rt._begin_command_progress(
+            msg, PERSONAL_KEY, parse_control("/help"))
+        deadline = time.time() + 2.0
+        while state.get("message_id") is None \
+                and time.time() < deadline:
+            time.sleep(0.02)
+        self.assertIsNotNone(state.get("message_id"))
+        headline = "📊 GAME ANALYSIS — Ada · 8W 4L · Brawler"
+        long_text = "A" * 2000
+        reply = ActionableMessage(
+            long_text, [[("⬅️ Back", "game profile")]],
+            media={"path": "/tmp/fake-chart.png", "kind": "image",
+                   "caption": headline})
+        rt._send_control_reply(msg, reply)
+        time.sleep(0.3)
+        # the photo went out with the short headline, not the text
+        self.assertEqual(len(adapter.media_sends), 1)
+        self.assertEqual(adapter.media_sends[0][1], headline)
+        # and the full text followed as its own reply (the ⏳ working
+        # message sits first in gw.sent; the text is the last send,
+        # with the house footer appended by the gateway)
+        self.assertTrue(gw.sent[-1][1].startswith(long_text))
+        # the working message was deleted once, not left as a zombie
+        self.assertEqual(len(adapter.deletes), 1)
+
     def test_tick_emit_never_blocks_on_the_network(self):
         from nomorals.social.chat.control import parse_control
 
