@@ -355,15 +355,19 @@ def title_block(title: str, name: str, width: int = 36) -> str:
         return str(name or "")
 
 
-def title_effect_line(title_name: str) -> str:
-    """What a title does when equipped, as one styled line —
-    ``⚔️ when equipped: +𝟙𝟘% dual-cast`` — the numbers in
-    double-struck per the font map. The effect is the real
-    catalog effect (:func:`describe_title_effects`), never
-    invented. A title with no battle effect says so plainly
-    instead of faking one: ``⚔️ collection only — no battle
-    effect``. Unknown or empty title: ``""`` — no line at all.
-    Never raises.
+def title_effect_line(title_name: str, live: bool = False) -> str:
+    """What a title does when equipped, as one styled line.
+
+    ``live=False`` (the default) is the PREVIEW wording — ``⚔️ when
+    equipped: +𝟙𝟘% dual-cast`` — for places that show what a title
+    *would* do. ``live=True`` is for places where the title is
+    actually worn — ``⚔️ active: +𝟙𝟘% dual-cast`` — so the line
+    never reads as if an unequipped title's effect were already on.
+    The numbers are double-struck per the font map. The effect is
+    the real catalog effect (:func:`describe_title_effects`), never
+    invented. A title with no battle effect says so plainly instead
+    of faking one: ``⚔️ collection only — no battle effect``.
+    Unknown or empty title: ``""`` — no line at all. Never raises.
     """
     try:
         from ..social.chat.design import digits as _digits
@@ -376,6 +380,8 @@ def title_effect_line(title_name: str) -> str:
             return ""
         fx = describe_title_effects(name)
         if fx:
+            if live:
+                return f"⚔️ active: {_digits(fx)}"
             return f"⚔️ when equipped: {_digits(fx)}"
         return "⚔️ collection only — no battle effect"
     except Exception:  # noqa: BLE001 - styling never eats a message

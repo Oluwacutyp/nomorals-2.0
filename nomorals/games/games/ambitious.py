@@ -1098,8 +1098,9 @@ class BattleArenaGame(MultiGame):
                        if foe_skills else ""))
         # the champion's entrance: the earned title BOLD on its own
         # line, the name directly under it, both centered — never
-        # "Title Name" as one plain string — and what the title does
-        # when equipped, right under the block.
+        # "Title Name" as one plain string — and what the equipped
+        # title does, right under the block. The session title is
+        # the active one, so the line reads live.
         from ..titles import title_block, title_effect_line
         who_block = ""
         fx_line = ""
@@ -1107,7 +1108,7 @@ class BattleArenaGame(MultiGame):
             title = s.get("titles", {}).get(p.key, "")
             pname = getattr(p, "name", "") or "you"
             who_block = title_block(title, pname)
-            fx_line = title_effect_line(title)
+            fx_line = title_effect_line(title, live=True)
             break
         return ("⚔️ battle arena — the champion enters:\n"
                 + (who_block + "\n" if who_block else "")

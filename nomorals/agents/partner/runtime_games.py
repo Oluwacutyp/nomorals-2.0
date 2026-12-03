@@ -1976,10 +1976,14 @@ class RuntimeGamesMixin:
         return _actionable_or_text(text, rows)
 
     def _control_titles(self, tail: str, *, player: Any = None) -> str:
-        """Earnable titles: /title | /title set <name>.
+        """Earnable titles: /title | /title set <name> | /title view <name>.
 
         Titles unlock through arena achievements and milestones.  The
-        active title is worn next to your name in the arena.
+        active title is worn next to your name in the arena.  An
+        effect line appears only where the title is equipped — the
+        list, unlock messages and locked rows never advertise an
+        effect as if it were already on; ``/title view <name>``
+        previews what a title does before you wear it.
         """
         from ..features import feature_enabled
         if not feature_enabled(self.context, "games"):
@@ -2000,24 +2004,23 @@ class RuntimeGamesMixin:
         tail = (tail or "").strip()
         lines: list[str] = []
         for name in new:
+            # the unlock line only: the effect stays off until the
+            # title is equipped, so it never reads as already on.
             lines.append(f"👑 new title unlocked: {_bold(name)}!")
-            _fx = title_effect_line(name)
-            if _fx:
-                lines.append(f"   {_fx}")
         if not tail or tail.lower() in ("list", "show"):
             cmap = {t.id: t for t in TITLE_CATALOG}
             unlocked = store.unlocked(player.key)
             active = store.active(player.key)
             # the list opens with the centered block for the active
             # title — BOLD on its own line, the name under it — and
-            # what it does when equipped, so the worn title is never
-            # one plain string next to a name and its effect is never
-            # a mystery. Every listed title carries its real effect
-            # (or the honest no-effect line) under its own line.
+            # the live line for what the worn title does. The other
+            # rows carry no effect line at all: an unequipped
+            # title's effect is never advertised as if it were on
+            # — /title view <name> is where you preview one.
             if active:
                 from ...games.titles import title_block
                 lines.append(title_block(active, player.name))
-                _fx = title_effect_line(active)
+                _fx = title_effect_line(active, live=True)
                 if _fx:
                     lines.append(_fx)
             lines.append(f"👑 {_header('TITLES')} — {_dname(player.name)}")
@@ -2030,9 +2033,6 @@ class RuntimeGamesMixin:
                 mark = " ⭐ active" if t.name == active else ""
                 lines.append(f"  ✅ {_bold(t.name)}{mark}")
                 lines.append(f"     {_digits(t.desc)}")
-                _fx = title_effect_line(t.name)
-                if _fx:
-                    lines.append(f"     {_fx}")
             locked = [t for t in TITLE_CATALOG if t.id not in unlocked]
             if locked:
                 lines.append(_divider())
@@ -2040,11 +2040,9 @@ class RuntimeGamesMixin:
                 for t in locked:
                     lines.append(f"  🔒 {_bold(t.name)}")
                     lines.append(f"     {_digits(t.desc)}")
-                    _fx = title_effect_line(t.name)
-                    if _fx:
-                        lines.append(f"     {_fx}")
             lines.append(_divider())
-            lines.append("wear one: /title set <name>")
+            lines.append("wear one: /title set <name> · "
+                         "preview one: /title view <name>")
             pairs = [(f"👑 {t.name}", f"title set {t.id}")
                      for tid in unlocked
                      if (t := cmap.get(tid)) is not None
@@ -2052,8 +2050,10 @@ class RuntimeGamesMixin:
             rows = [pairs[i:i + 2] for i in range(0, len(pairs), 2)]
             return _actionable_or_text("\n".join(lines), rows)
         parts = tail.split(None, 1)
-        if parts[0].lower() not in ("set", "wear", "use") or len(parts) < 2:
-            return "usage: /title  ·  /title set <name>"
+        verb = parts[0].lower()
+        if verb not in ("set", "wear", "use", "view") or len(parts) < 2:
+            return ("usage: /title  ·  /title set <name>  ·  "
+                    "/title view <name>")
         want = parts[1].strip().lower()
         cmap = {t.id: t for t in TITLE_CATALOG}
         match = None
@@ -2064,17 +2064,46 @@ class RuntimeGamesMixin:
                 break
         if match is None:
             return f"no such title {parts[1]!r} — /title lists them."
+        if verb == "view":
+            # the preview: the centered block + the effect in
+            # preview wording + a plain line saying it is NOT
+            # equipped yet. Viewing a locked title is allowed —
+            # preview only; equipping still needs it unlocked.
+            from ...games.titles import title_block
+            block = title_block(match.name, player.name)
+            is_active = store.active(player.key) == match.name
+            is_unlocked = match.id in store.unlocked(player.key)
+            if is_active:
+                fx_line = title_effect_line(match.name, live=True)
+                note = ("you fight as this now — its effects apply "
+                        "in every fight.")
+                rows = [[("👑 My titles", "title")]]
+            else:
+                fx_line = title_effect_line(match.name)
+                if is_unlocked:
+                    note = ("not equipped yet — equipping turns "
+                            "this on.")
+                    rows = [[(f"⚔️ Equip {match.name}",
+                              f"title set {match.id}"),
+                             ("👑 My titles", "title")]]
+                else:
+                    note = ("not equipped yet — earn it first, then "
+                            "equipping turns this on.")
+                    rows = [[("👑 My titles", "title")]]
+            return _actionable_or_text(
+                f"{block}\n" + (f"{fx_line}\n" if fx_line else "") + note,
+                rows)
         if not store.set_active(player.key, match.id):
             return (f"{match.name} isn't unlocked yet — {match.desc}")
         # the equip reply opens with the centered block — the title
         # BOLD on its own line, the name directly under it — and
         # the sentence names the title bold, never as one plain
-        # string next to the name. The effect rides with it, so the
-        # moment you equip is the moment you learn what it does.
+        # string next to the name. The effect rides with it, live —
+        # the moment you equip is the moment you learn what it does.
         from ...games.titles import title_block, title_effect_line
         from ...social.chat.design import bold as _bold
         block = title_block(match.name, player.name)
-        fx_line = title_effect_line(match.name)
+        fx_line = title_effect_line(match.name, live=True)
         return _actionable_or_text(
             f"{block}\n" + (f"{fx_line}\n" if fx_line else "") +
             f"👑 you now fight as {_bold(match.name)} — "

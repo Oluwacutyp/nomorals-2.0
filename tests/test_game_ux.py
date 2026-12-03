@@ -233,11 +233,17 @@ class GameUxTests(unittest.TestCase):
         p = _setup_player(engine, stub)
         settle, _attempts = _play_to_weave_win(engine, p)
         # the unlock line rides the settle message itself — the
-        # title in bold, with its effect on the line under it
+        # title in bold — but its effect line does NOT: the effect
+        # stays off until the title is equipped (owner correction
+        # 2026-12-03: the line read as if the effect were already
+        # on). The winner block above it still shows the ACTIVE
+        # title's live line — Novice here, so "collection only".
         self.assertIn("unlocked the title \u201c"
                       + styled_bold("Perfect Weave") + "\u201d",
                       settle)
-        self.assertIn("⚔️ when equipped: +𝟙𝟘% dual-cast", settle)
+        self.assertNotIn("⚔️ when equipped: +𝟙𝟘% dual-cast", settle)
+        self.assertNotIn("⚔️ active: +𝟙𝟘% dual-cast", settle)
+        self.assertIn("⚔️ collection only — no battle effect", settle)
         self.assertIn("perfect_weave",
                       TitleStore(db).unlocked(p.key))
         # the final's buttons: View + Equip for the title, and the
@@ -266,6 +272,10 @@ class GameUxTests(unittest.TestCase):
         self.assertIn(styled_name("Ada"), reply_text)
         self.assertIn("you now fight as", reply_text)
         self.assertNotIn("Perfect Weave Ada", reply_text)
+        # the equip reply carries the LIVE line — the moment you
+        # equip is the moment the effect is on.
+        self.assertIn("⚔️ active: +𝟙𝟘% dual-cast", reply_text)
+        self.assertNotIn("⚔️ when equipped:", reply_text)
         self.assertEqual(TitleStore(db).active(p.key), "Perfect Weave")
 
     def test_arena_final_carries_profile(self):
@@ -390,6 +400,125 @@ class GameUxTests(unittest.TestCase):
                 self.assertIsNone(_OLD_COIN.search(text), text)
                 self.assertIsNone(_WORD_COINS.search(text), text)
                 self.assertNotIn(_OLD_EMOJI, text)
+class TitleEffectEquipOnlyTests(unittest.TestCase):
+    """Title effects show only where the title is equipped (owner
+    correction 2026-12-03: an effect line under a title you have
+    not equipped reads as if the effect were already on).
+
+    - the titles list carries the effect line ONLY on the active
+      header, live; unlocked and locked rows carry none.
+    - /title view <name> previews an unequipped title (preview
+      wording + a plain "not equipped yet" line + an Equip button)
+      and equipping from it works; a locked title previews with
+      no Equip button.
+    - the battle proof: a title unlocked-but-unequipped grants no
+      bonus in a real fight; equipped, its real effect applies.
+    """
+
+    def tearDown(self):
+        while _ENGINES:
+            _ENGINES.pop().shutdown()
+        super().tearDown()
+
+    def test_list_shows_effect_only_on_active_title(self):
+        engine, db, stub = _make()
+        p = _setup_player(engine, stub)
+        TitleStore(db).unlock(p.key, "perfect_weave")
+        self.assertEqual(TitleStore(db).active(p.key), "Novice")
+        text = _text(RuntimeGamesMixin._control_titles(
+            stub, "", player=p))
+        # Perfect Weave is listed, but no effect line under it —
+        # and none under any row: the only ⚔️ line in the whole
+        # list is the Novice header's honest no-effect line.
+        self.assertIn(styled_bold("Perfect Weave"), text)
+        self.assertNotIn("⚔️ when equipped", text)
+        self.assertNotIn("⚔️ active:", text)
+        self.assertEqual(text.count("⚔️"), 1)
+        self.assertIn("⚔️ collection only — no battle effect", text)
+
+    def test_list_header_and_equip_show_live_line(self):
+        engine, db, stub = _make()
+        p = _setup_player(engine, stub)
+        TitleStore(db).unlock(p.key, "perfect_weave")
+        RuntimeGamesMixin._control_titles(
+            stub, "set perfect_weave", player=p)
+        text = _text(RuntimeGamesMixin._control_titles(
+            stub, "", player=p))
+        self.assertIn("⚔️ active: +𝟙𝟘% dual-cast", text)
+        self.assertNotIn("⚔️ when equipped", text)
+        self.assertNotIn("⚔️ collection only", text)
+
+    def test_view_previews_unequipped_title_and_equips_from_it(self):
+        engine, db, stub = _make()
+        p = _setup_player(engine, stub)
+        TitleStore(db).unlock(p.key, "perfect_weave")
+        reply = RuntimeGamesMixin._control_titles(
+            stub, "view perfect_weave", player=p)
+        text = _text(reply)
+        # preview wording, never the live line — it is not on yet.
+        self.assertIn("⚔️ when equipped: +𝟙𝟘% dual-cast", text)
+        self.assertNotIn("⚔️ active:", text)
+        self.assertIn("not equipped yet", text)
+        self.assertIn(styled_bold("Perfect Weave"), text)
+        self.assertIn(styled_name("Ada"), text)
+        # the Equip button is the real title command, and it works.
+        self.assertIn(("⚔️ Equip Perfect Weave",
+                       "title set perfect_weave"),
+                      [(label, data) for row in (reply.buttons or [])
+                       for label, data in row])
+        equipped = RuntimeGamesMixin._control_titles(
+            stub, "set perfect_weave", player=p)
+        self.assertIn("⚔️ active: +𝟙𝟘% dual-cast", _text(equipped))
+        self.assertEqual(TitleStore(db).active(p.key), "Perfect Weave")
+
+    def test_view_locked_title_previews_without_equip(self):
+        engine, db, stub = _make()
+        p = _setup_player(engine, stub)
+        # Immortal is locked — viewing is allowed, equipping is not.
+        reply = RuntimeGamesMixin._control_titles(
+            stub, "view immortal", player=p)
+        text = _text(reply)
+        self.assertIn("⚔️ when equipped: +𝟙𝟚 atk, +𝟚𝟘 max HP", text)
+        self.assertIn("not equipped yet", text)
+        datas = [data for row in (reply.buttons or [])
+                 for _label, data in row]
+        self.assertNotIn("title set immortal", datas)
+        self.assertIn("title", datas)
+
+    def test_unlocked_title_grants_no_bonus_until_equipped(self):
+        engine, db, stub = _make()
+        # Two identical fresh players — the same level, the same
+        # stats — so the only difference between their fights is
+        # the title. (One player fighting twice would not do: the
+        # quit between fights pays XP and can level them.)
+        novice = Player.from_sender("telegram", "456", "Ada")
+        immortal = Player.from_sender("telegram", "457", "Bea")
+        TitleStore(db).unlock(immortal.key, "immortal")
+        self.assertEqual(TitleStore(db).active(novice.key), "Novice")
+        self.assertEqual(TitleStore(db).active(immortal.key), "Novice")
+        # Immortal unlocked but Novice active: the real fight state
+        # carries no title bonus at all.
+        room, _msgs = engine.start(KEY, "arena", novice, kind="dm",
+                                   difficulty="easy")
+        base = dict(room.state["you"])
+        self.assertFalse(room.state.get("title_effects"))
+        engine.quit(KEY)
+        # Equipped: the same build, the same fight — +12 atk and
+        # +20 max HP in the real fight state, nothing else moved.
+        self.assertTrue(TitleStore(db).set_active(immortal.key,
+                                                  "immortal"))
+        room, msgs = engine.start(KEY, "arena", immortal, kind="dm",
+                                  difficulty="easy")
+        you = room.state["you"]
+        self.assertEqual(room.state.get("title_effects"),
+                         {"atk": 12, "max_hp": 20})
+        self.assertEqual(int(you["atk"]) - int(base["atk"]), 12)
+        self.assertEqual(int(you["max_hp"]) - int(base["max_hp"]), 20)
+        self.assertEqual(int(you["def"]) - int(base["def"]), 0)
+        # the arena intro names the equipped effect live.
+        self.assertIn("⚔️ active: +𝟙𝟚 atk, +𝟚𝟘 max HP",
+                      "\n".join(msgs))
+        engine.quit(KEY)
 
 
 if __name__ == "__main__":

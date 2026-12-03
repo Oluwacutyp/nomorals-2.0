@@ -120,7 +120,7 @@ def render_game_over_card(game_name: str, players: list[Player],
                           if winner is not None else "")
                 if wtitle:
                     lines.append(title_block(wtitle, winner_label))
-                    _fx = title_effect_line(wtitle)
+                    _fx = title_effect_line(wtitle, live=True)
                     if _fx:
                         lines.append(_fx)
             except Exception as e:  # noqa: BLE001
@@ -2193,19 +2193,18 @@ class GameEngine:
                     # award achievements
                     try:
                         from ..social.chat.design import bold as _bold
-                        from .titles import title_effect_line
                         new_ach, new_titles = self._award_achievements(
                             room, game, p, won, score)
                         for ach_name in new_ach:
                             msgs.append(
                                 f"🏆 {p.name} unlocked “{ach_name}”!")
                         for tname in new_titles:
+                            # the unlock line only: the effect stays
+                            # off until the title is equipped, so it
+                            # never reads as already on.
                             msgs.append(
                                 f"👑 {p.name} unlocked the title "
                                 f"“{_bold(tname)}”!")
-                            _fx = title_effect_line(tname)
-                            if _fx:
-                                msgs.append(f"   {_fx}")
                     except Exception:  # noqa: BLE001
                         _log.debug("achievement award failed", exc_info=True)
                     # titles the achievements just earned: a title
@@ -2214,15 +2213,16 @@ class GameEngine:
                     # settlement replay grants nothing twice.
                     if self.db is not None:
                         try:
-                            from .titles import TitleStore, title_effect_line
+                            from .titles import TitleStore
                             for tname in TitleStore(
                                     self.db).check_unlocks(p.key):
+                                # the unlock line only: the effect
+                                # stays off until the title is
+                                # equipped, so it never reads as
+                                # already on.
                                 msgs.append(
                                     f"👑 {p.name} unlocked the title "
                                     f"“{_bold(tname)}”!")
-                                _fx = title_effect_line(tname)
-                                if _fx:
-                                    msgs.append(f"   {_fx}")
                         except Exception:  # noqa: BLE001
                             _log.debug("title unlock failed", exc_info=True)
                     # persistent progression: XP for every finished game,

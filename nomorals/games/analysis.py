@@ -175,7 +175,7 @@ def build_analysis(db: Any, player_key: str,
             atitle = ""
         if atitle:
             lines.append(title_block(atitle, name))
-            _fx = title_effect_line(atitle)
+            _fx = title_effect_line(atitle, live=True)
             if _fx:
                 lines.append(_fx)
             lines.append(f"📊 {_header('GAME ANALYSIS')}")

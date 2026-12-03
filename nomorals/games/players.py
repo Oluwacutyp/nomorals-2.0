@@ -1542,7 +1542,7 @@ def render_full_profile(prof: "Profile", display_name: str = "",
     if (title or "").strip():
         from .titles import title_block, title_effect_line
         lines.append(title_block(title, name))
-        _fx = title_effect_line(title)
+        _fx = title_effect_line(title, live=True)
         if _fx:
             lines.append(_fx)
         lines.append(f"🥷 {_header('PROFILE')} · Level {_number(level)}")
