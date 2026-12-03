@@ -67,6 +67,7 @@ __all__ = [
     "TakeoverGrant",
     "TakeoverManager",
     "TakeoverTabAdapter",
+    "public_base_warning",
 ]
 
 
@@ -203,6 +204,24 @@ class Resolution:
 
 def _hash_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def public_base_warning() -> str:
+    """The host-network-only warning, in one place.
+
+    A takeover grant URL without a configured public base is
+    ``http://127.0.0.1:<port>/...`` — it cannot open from the owner's
+    phone. Every site that hands the owner a link leads with this
+    (never trails it after the link presented as working), so a dead
+    link is never the headline. The fix it names is the operator
+    step: set ``NM_TAKEOVER_BASE_URL`` to a public URL for the box
+    and ask for a new link.
+    """
+    return (
+        "⚠️ This link will not open from your phone — no public "
+        "takeover URL is configured (NM_TAKEOVER_BASE_URL). Set it "
+        "to a public URL for this box and ask for a new link; until "
+        "then the link works on the host network only.")
 
 
 def _free_loopback_port() -> int:

@@ -689,10 +689,10 @@ class RuntimeReachMixin:
             grant = outcome.takeover_grant
             if grant is not None and getattr(
                     grant, "needs_public_base", False):
-                lines.append("⚠️ No public takeover URL is configured "
-                             "(NM_TAKEOVER_BASE_URL) — this link works on "
-                             "the host network only until a tunnel / "
-                             "port-forward is set up.")
+                # Lead with it: a loopback link presented first reads
+                # as a working link and dies silently on the phone.
+                from ...browser.takeover import public_base_warning
+                lines.insert(0, public_base_warning())
             return "\n".join(lines)
         return f"takeover failed: {outcome.message}"[:500]
 
@@ -798,10 +798,10 @@ class RuntimeReachMixin:
             lines.append("Nothing is driving this tab right now — "
                          "it's yours until you tap Done.")
         if getattr(grant, "needs_public_base", False):
-            lines.append("⚠️ No public takeover URL is configured "
-                         "(NM_TAKEOVER_BASE_URL) — this link works on "
-                         "the host network only until a tunnel / "
-                         "port-forward is set up.")
+            # Lead with it: a loopback link presented first reads as a
+            # working link and dies silently on the phone.
+            from ...browser.takeover import public_base_warning
+            lines.insert(0, public_base_warning())
         return "\n".join(lines)
 
     def _watch_takeover_grant(self, mgr: Any, grant: Any,

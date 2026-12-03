@@ -485,6 +485,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "vnumber": (0, 2),       # /vnumber [new [country] | status | forget] — temp/SMS number
     "checksms": (0, 1),      # /checksms [code | forget] — read SMS on your temp number
     "browser": (1, None),    # /browser open|text|links|forms|headings <url> | takeover [url|<session>] | run <url> [goal] | watch [session] | unwatch (owner-only)
+    "takeover": (0, None),   # /takeover [url|<session>] — top-level alias of /browser takeover (owner-only; 2026-12-02: /takeover itself did not exist, so the owner typing it got silence)
     "paper": (0, None),      # /paper start|status|stop|list — simulated trading, never real money
     "people": (0, None),     # /people list|show|add|note — the people spine
     "commitments": (0, None),  # /commitments list|add|kept|broken|cancel|overdue|due|reliability|verify
@@ -1228,6 +1229,7 @@ _HELP_TEXT = "\n".join(
         "  /browser open|text|links|forms|headings <url>   the browser tool, in chat",
         "  /browser takeover [url]   takeover sessions — status / open (owner-only)",
         "  /browser takeover <session>   take over a live session yourself — park the run, drive the tab, hand it back (owner-only)",
+        "  /takeover [url|<session>]   same as /browser takeover (owner-only)",
         "  /browser run <url> [goal]  drive a live tab with the agent loop — auto-escalates walls (owner-only, background job)",
         "  /browser run status [job]  job progress — steps, wall outcome, final URL",
         "  /browser watch [session] | unwatch   attach / detach a live view of a running browser session (owner-only)",
@@ -2814,6 +2816,10 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
     "trial": {"what": "plan / store / send ONE trial-account signup you asked for (stored encrypted, one account); full auto signups (forms, CAPTCHA solver, temp email/SMS) with a confirmation gate.",
               "usage": "/trial [list|start <p>|assist <p> [--yes]|signup <p>|confirm <token>|status|sms [country]|sms code|inbox <service>|save <p> <login> <pass>|send <p>|rm <p>]",
               "example": "/trial list", "related": "/say"},
+    "takeover": {"what": "take over Devon's live browser yourself — the same live page she is driving, same cookies, same login. Bare /takeover lists active sessions; /takeover <url> opens a live tab and runs the challenge ladder (self-solve first, takeover last); /takeover <session> takes over a live session by name, parking any run driving it until you tap Done or the link expires. Owner-only.",
+                 "usage": "/takeover | /takeover <url> | /takeover <session>",
+                 "example": "/takeover",
+                 "related": "/browser /computer"},
     "identity": {"what": "the profile bank for signups: your name/email/phone stored once, used by account creation flows.",
               "usage": "/identity [show|set <name|email|phone> <value>|clear]",
               "example": "/identity set name Death", "related": "/trial"},
@@ -5345,7 +5351,7 @@ _HELP_GROUPS: list[tuple[str, list[str]]] = [
                            "exness", "stripe", "content", "drafts", "day",
                            "calendar", "repurpose", "engage", "cases", "runs", "craft", "glossary", "read", "env",
                            "tempmail", "checkmail", "vnumber", "checksms",
-                           "browser", "paper", "backup"]),
+                           "browser", "takeover", "paper", "backup"]),
     ("platform control", ["start", "stop", "profile", "chatmode", "style",
                           "doctor",
                           "update", "pull", "deploy", "restart"]),
@@ -5683,7 +5689,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "monitor", "investigate", "breach", "bet", "desk", "markets", "pattern", "apk", "re", "pump", "finance", "weather", "tz", "map", "email", "gmail", "mail", "inbox", "routine", "home", "store", "track", "untrack", "trip", "travelclient", "contract", "legal", "contracts", "regwatch", "uprofile", "vnote", "match", "cgroup", "challenge", "room", "scamcheck", "passport", "truecost", "value", "valuepick", "watch", "send", "leads", "panel",
       "connectors", "provision", "models", "mcp", "control", "a2a", "llmguard", "prompt", "pair", "owner", "sudo", "massreact", "pollvote", "chfollow", "obroadcast", "relay", "notion", "gcal", "trello", "exness", "stripe", "sec",
       "guardrails", "content", "drafts", "day", "calendar", "repurpose", "engage", "cases", "runs", "craft", "worldmodel", "glossary", "read",
-      "tempmail", "checkmail", "vnumber", "checksms", "browser", "paper", "backup", "env"]),
+      "tempmail", "checkmail", "vnumber", "checksms", "browser", "takeover", "paper", "backup", "env"]),
     ("platform control — updates & restarts",
      ["update", "pull", "deploy", "restart"]),
     ("groups & communities",
@@ -6222,6 +6228,7 @@ LIST_ONELINERS: dict[str, str] = {
     "vnumber": "temp number: /vnumber new [country] gets a virtual number for SMS codes, per-user",
     "checksms": "read SMS on your temp number: /checksms [code | forget]",
     "browser": "the browser tool in chat: /browser open|text|links|forms|headings <url> | takeover [url] | takeover <session> — take over a live session yourself, park the run and drive the tab (owner-only) | run <url> [goal] (owner-only, background job) | run status [job] | watch [session] — attach a live view to a running browser session (owner-only) | unwatch — detach the live view",
+    "takeover": "take over Devon's live browser yourself — same as /browser takeover: bare lists active sessions, /takeover <url> opens a live tab, /takeover <session> drives a live session until you tap Done (owner-only)",
     "provision": "self-provisioning: /provision [service] — Devon fetches a missing API key herself (login or account creation; key validated + vaulted, request retried); /provision login <service> <username> hands her an existing login",
     "models": "install every missing model: /models installs all of them (character voice/face, DJ madmom, voice STT/TTS, image, small-ML) that fit this box; /models status shows installed vs missing; /models learners shows the journal-trained learners' status (owner only)",
     "mcp": "the MCP client: /mcp status shows which external servers are enabled and connected; /mcp tools [server] lists a server's tools; /mcp call <server> <tool> [json-args] calls one (Context7, GitHub, Playwright, Serena, Graphify, Blender, since-cutoff, bestax, Upload-Post, Human Pages, Sato Hub, Ceki — opt-in in config, owner only)",

@@ -13366,6 +13366,13 @@ class PartnerRuntime(
         if kind == "browser":
             return self._control_browser(command.tail or arg, chat_key=chat_key,
                                          message=message)
+        if kind == "takeover":
+            # Top-level alias of /browser takeover (2026-12-02: the
+            # owner typed /takeover and it did not exist — parse
+            # returned None and the message fell through to chat).
+            # Same handler, same owner-only gate.
+            return self._control_browser_takeover(
+                command.tail or arg, chat_key=chat_key, message=message)
         if kind == "paper":
             return self._control_paper(command.tail or arg, chat_key=chat_key)
         if kind == "people":

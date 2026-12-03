@@ -2405,11 +2405,10 @@ def format_takeover_message(ask: TakeoverAsk, grant: Any) -> str:
         "while you work; when you hand it back I re-read "
         "the page and carry on from there.")
     if getattr(grant, "needs_public_base", False):
-        text += (
-            "\n\n⚠️ No public takeover URL is configured "
-            "(NM_TAKEOVER_BASE_URL) — this link works on "
-            "the host network only until a tunnel / "
-            "port-forward is set up.")
+        # Lead with it: the link below cannot open from the owner's
+        # phone, and a trailing note reads as an afterthought.
+        from ...browser.takeover import public_base_warning
+        text = public_base_warning() + "\n\n" + text
     return text
 
 

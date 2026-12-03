@@ -368,13 +368,11 @@ class ChallengeSolver:
             signal_kind=signal.kind, url=page_url, attempts=attempts,
             takeover_url=grant.url, task_label=task_label or "browsing")
         if grant.needs_public_base:
-            # The link is host-network-only until the operator sets a
-            # public base URL — say so in the escalation itself instead
-            # of sending a link that silently fails on the owner's phone.
-            message += (
-                "\n\n⚠️ No public takeover URL is configured "
-                "(NM_TAKEOVER_BASE_URL) — this link works on the host "
-                "network only until a tunnel / port-forward is set up.")
+            # Lead with it, in the escalation itself, instead of a
+            # trailing note after a link that silently fails on the
+            # owner's phone.
+            from .takeover import public_base_warning
+            message = public_base_warning() + "\n\n" + message
         if self._notifier is not None:
             try:
                 self._notifier(message, grant.url)
