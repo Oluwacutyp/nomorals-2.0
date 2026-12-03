@@ -84,6 +84,33 @@ def _mission_label(m: Any) -> str:
     return f"{title} [{str(mid)[:8]}]" if mid else title
 
 
+def _mission_id(m: Any) -> str:
+    """The mission's full id (object or dict shaped), or ''."""
+    mid = getattr(m, "id", "") or (m.get("id") if isinstance(m, dict) else "")
+    return str(mid or "")
+
+
+def gate_refusal_buttons(live: list[Any]) -> list[list[tuple[str, str]]]:
+    """Tappable actions for a gate refusal naming live missions.
+
+    One Cancel row per mission (the callback runs the REAL
+    ``/mission cancel <id>`` handler — never a stub), plus a View
+    missions row that opens the mission list. Callback data is the
+    full id: ``"mission cancel "`` (15) + a 26-char ULID is 41
+    bytes, inside Telegram's 47-byte budget.
+    """
+    rows: list[list[tuple[str, str]]] = []
+    for m in live or []:
+        mid = _mission_id(m)
+        if not mid:
+            continue
+        name = getattr(m, "name", "") or (m.get("name") if isinstance(m, dict) else "")
+        label = f"✖️ Cancel {str(name or mid)[:24]}"
+        rows.append([(label, f"mission cancel {mid}")])
+    rows.append([("📋 View missions", "mission list")])
+    return rows
+
+
 def checkpoint_all(mission_store: Any, *, label: str = "pre-restart") -> list[str]:
     """Checkpoint every resumable mission. Returns checkpoint ids."""
     if mission_store is None:
@@ -258,16 +285,22 @@ class ChatUpdateController:
             return {"ok": False, "message": f"unknown update command /{kind}",
                     "restart_requested": False, "checkpoints": [],
                     "update_report": None}
-        ok, _live, gate_msg = self.gate()
+        ok, live, gate_msg = self.gate()
         if not ok:
+            # A refusal that names live missions carries the action as
+            # buttons — Cancel per mission + View missions — so the
+            # owner taps instead of typing /mission cancel by hand.
+            # The text stays byte-compatible with the old refusal.
+            buttons = (gate_refusal_buttons(live) if live else None)
             return {"ok": False, "message": gate_msg,
                     "restart_requested": False, "checkpoints": [],
-                    "update_report": None}
+                    "update_report": None,
+                    "buttons": buttons}
         if kind == "pull":
             # Pull only: gate passed, no checkpoint/restart — the running
             # process keeps its loaded code; new code takes effect on the
             # next restart.
-            return self._apply_pull(restart=False)
+            return self._apply_pull(kind, restart=False)
         if kind == "restart":
             checkpoints = checkpoint_all(self.mission_store, label="pre-restart")
             return {"ok": True,
@@ -278,11 +311,11 @@ class ChatUpdateController:
                     "update_report": None}
         # update / deploy: checkpoint, pull, restart.
         checkpoints = checkpoint_all(self.mission_store, label=f"pre-{kind}")
-        result = self._apply_pull(restart=True)
+        result = self._apply_pull(kind, restart=True)
         result["checkpoints"] = checkpoints
         return result
 
-    def _apply_pull(self, *, restart: bool) -> dict[str, Any]:
+    def _apply_pull(self, kind: str, *, restart: bool) -> dict[str, Any]:
         if self.update_runner is None:
             return {"ok": False,
                     "message": "refusing: no update engine attached — "
@@ -298,12 +331,15 @@ class ChatUpdateController:
                     "update_report": None}
         if _is_lock_refusal(report):
             # One update at a time is UpdateManager's own rule; its
-            # refusal is a concurrency fact, not a failure — say so.
+            # refusal is a concurrency fact, not a failure — say so,
+            # and carry the one action the owner can take: retry the
+            # same command.
             return {"ok": False,
                     "message": "an update is already running over this "
                                "install — wait for it to finish, then retry.",
                     "restart_requested": False, "checkpoints": [],
-                    "update_report": report}
+                    "update_report": report,
+                    "buttons": [[(f"↻ Retry /{kind}", kind)]]}
         ok = bool(getattr(report, "ok", False)) if not isinstance(report, dict) else bool(report.get("ok"))
         render = ""
         if hasattr(report, "render"):

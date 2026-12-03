@@ -20,6 +20,67 @@ def _no_mission_reply(name: str):  # type: ignore[no-untyped-def]
         [[("📋 Active missions", "mission list")]])
 
 
+#: Detailed entries per mission-list page: one page never dumps the
+#: whole list into one message, and each entry carries full details
+#: (name/id, kind, what it is doing, when it started, progress/state,
+#: what it is waiting on) — never just the brief label.
+_MISSION_LIST_PAGE_SIZE = 5
+
+
+def _mission_kind(m: Any) -> str:
+    """The mission's kind: its template, else its tags, else ''."""
+    meta = getattr(m, "metadata", None) or {}
+    template = str(meta.get("template") or "").strip()
+    if template:
+        return template
+    tags = [str(t) for t in (getattr(m, "tags", None) or []) if str(t or "").strip()]
+    return ", ".join(tags[:3])
+
+
+def _mission_list_entry(store: Any, m: Any) -> str:
+    """One mission's full details for /mission list.
+
+    Name/id, kind, what it is doing (goal), when it started (and
+    finished, when terminal), progress/state, and what it is waiting
+    on (stall, last error, or making progress). Every line is real,
+    persisted state — nothing is guessed.
+    """
+    from datetime import UTC, datetime
+
+    from ...missions import StallCode
+
+    p = store.progress(m.id)
+    stall = (m.state or {}).get("stall") or {}
+    name = str(m.name or "mission")
+    kind = _mission_kind(m)
+    goal = str(m.goal or "")
+    lines = [f"🎯 {name} [{m.status}] · id {str(m.id)[:8]}"]
+    what = f"{kind} — {goal}" if kind else goal
+    if what:
+        lines.append(str(what)[:160])
+    started = datetime.fromtimestamp(
+        float(m.created_at or 0.0), tz=UTC).strftime("%Y-%m-%d %H:%M UTC")
+    when = f"started {started}"
+    if m.finished_at:
+        when += (" · finished " + datetime.fromtimestamp(
+            float(m.finished_at), tz=UTC).strftime("%Y-%m-%d %H:%M UTC"))
+    lines.append(when)
+    prog = (f"progress {p['steps_done']}/{p['total_steps']} steps "
+            f"({p['percent']:.0f}%)")
+    if p.get("current_step"):
+        prog += f" · now: {p['current_step']}"
+    lines.append(prog)
+    if stall:
+        code = stall.get("code")
+        label = StallCode.LABELS.get(code, code)
+        lines.append(f"waiting on: [{code}] {label} — {stall.get('message')}")
+    elif p.get("last_error"):
+        lines.append(f"waiting on: last error — {str(p['last_error'])[:120]}")
+    elif str(m.status) in ("running", "pending", "paused"):
+        lines.append("waiting on: — making progress")
+    return "\n".join(lines)
+
+
 class RuntimeMissionMixin:
     """RuntimeMissionMixin for :class:`PartnerRuntime`."""
 
@@ -30,7 +91,8 @@ class RuntimeMissionMixin:
 
         /mission status [id|name] — % complete, current step, ETA, stall reason
         /mission results [id|name] — the stored step outputs (the deliverable)
-        /mission list             — active missions at a glance
+        /mission list [page] | /mission list history [page] — active
+            missions, then history, 5 detailed entries per page
         /mission stall <id> <code> <message> — record a concrete blocker
         /mission clear <id>       — drop the stall record (progress resumed)
         /mission pause <id>       — freeze it (status → paused)
@@ -71,7 +133,7 @@ class RuntimeMissionMixin:
                 return None, str(exc)
 
         usage = ("usage: /mission status [id|name] | /mission results [id|name] | "
-                 "/mission list | "
+                 "/mission list [page] | /mission list history [page] | "
                  "/mission stall <id> <code> <message> | /mission clear <id> | "
                  "/mission pause <id> | /mission resume <id> | "
                  "/mission cancel <id> [reason] | /mission retry <id> | "
@@ -84,26 +146,71 @@ class RuntimeMissionMixin:
         rest = parts[1] if len(parts) > 1 else ""
 
         if verb == "list":
-            rows = store.resumable()
+            # /mission list [page] | /mission list history [page] —
+            # active missions first, history behind the History button.
+            # One page never dumps the whole list into one message:
+            # 5 detailed entries per page, Next/Prev to walk them.
+            # The list is one live session ("missions"): opening it
+            # posts the message, page taps edit it in place.
+            args = (rest or "").split()
+            scope = "history" if args and args[0].lower() == "history" else "active"
+            page = 1
+            nav_given = scope == "history"
+            for a in args:
+                if a.isdigit():
+                    page = max(1, int(a))
+                    nav_given = True
+            # One query, partitioned in Python: active (live) and
+            # history (terminal), both newest first.
+            all_rows = store.list(limit=200)
+            active = [m for m in all_rows if not m.terminal]
+            history = [m for m in all_rows if m.terminal]
+            rows = active if scope == "active" else history
             if not rows:
-                return ("no active missions — start one with "
+                if scope == "active" and history:
+                    return actionable(
+                        "no active missions — the list is clear.",
+                        [[("📜 History", "mission list history")]],
+                        session="missions", session_edit=nav_given)
+                if scope == "history" and active:
+                    return actionable(
+                        "no finished missions yet — nothing in history.",
+                        [[("▶️ Active", "mission list")]],
+                        session="missions", session_edit=nav_given)
+                return ("no missions at all — start one with "
                         "/mission new <research|build|fix> …")
-            lines = [f"missions ({len(rows)} active):"]
-            for m in rows[:15]:
+            total_pages = max(1, -(-len(rows) // _MISSION_LIST_PAGE_SIZE))
+            page = min(page, total_pages)
+            start = (page - 1) * _MISSION_LIST_PAGE_SIZE
+            page_rows = rows[start:start + _MISSION_LIST_PAGE_SIZE]
+            scope_name = "active" if scope == "active" else "history"
+            lines = [f"missions — {scope_name} (page {page}/{total_pages}, "
+                     f"{len(active)} active · {len(history)} finished):"]
+            buttons: list[list[tuple[str, str]]] = []
+            for m in page_rows:
                 # reconcile on read: a dead runner must not show as running
                 store.reconcile(m.id)
                 m = store.get(m.id)
-                p = store.progress(m.id)
-                stall = m.state.get("stall")
-                line = (f"  · {m.name} [{m.status}] — "
-                        f"{p['steps_done']}/{p['total_steps']} steps "
-                        f"({p['percent']:.0f}%)")
-                if stall:
-                    code = stall.get("code")
-                    label = StallCode.LABELS.get(code, code)
-                    line += f" — ⚠️ stalled [{code}]: {label}"
-                lines.append(line)
-            return "\n".join(lines)
+                lines.append(_mission_list_entry(store, m))
+                if not m.terminal:
+                    buttons.append(
+                        [(f"✖️ Cancel {str(m.name or m.id)[:20]}",
+                          f"mission cancel {m.id}")])
+            prefix = ("mission list history" if scope == "history"
+                      else "mission list")
+            nav: list[tuple[str, str]] = []
+            if page > 1:
+                nav.append(("◀️ Prev", f"{prefix} {page - 1}"))
+            if page < total_pages:
+                nav.append(("Next ▶️", f"{prefix} {page + 1}"))
+            if nav:
+                buttons.append(nav)
+            if scope == "active" and history:
+                buttons.append([("📜 History", "mission list history")])
+            if scope == "history" and active:
+                buttons.append([("▶️ Active", "mission list")])
+            return actionable("\n\n".join(lines), buttons,
+                              session="missions", session_edit=nav_given)
 
         if verb == "status":
             mission, _amb = _resolve(rest)
@@ -307,7 +414,13 @@ class RuntimeMissionMixin:
                         mission, MissionStatus.CANCELLED, error=reason)
                 except Exception:  # noqa: BLE001 - telemetry, not chat
                     _log.debug("cancel milestone push failed", exc_info=True)
-            return f"⏹ {mission.name}: cancelled ({reason})."
+            # The next action rides as buttons: the owner usually
+            # cancels to clear the way for an update, so Retry update
+            # is one tap — and the list is there to check the rest.
+            return actionable(
+                f"⏹ {mission.name}: cancelled ({reason}).",
+                [[("↻ Retry update", "update")],
+                 [("📋 Active missions", "mission list")]])
 
         if verb == "retry":
             mission, _amb = _resolve(rest)

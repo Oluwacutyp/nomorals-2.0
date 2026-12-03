@@ -12588,6 +12588,16 @@ class PartnerRuntime(
                                   [_sys.executable, *_sys.argv])
                 threading.Thread(target=_restart, name="partner-restart",
                                  daemon=True).start()
+            # A refusal that names something the owner can act on
+            # carries the action as buttons (mission gate: Cancel per
+            # live mission + View missions; lock refusal: Retry) — the
+            # text stays the refusal, the buttons ride with it.
+            _buttons = result.get("buttons")
+            if _buttons:
+                from ...social.chat.tgbot_buttons import actionable
+
+                return actionable(str(result.get("message", "")),
+                                  _buttons)
             return str(result.get("message", ""))
 
         if kind == "mood":
