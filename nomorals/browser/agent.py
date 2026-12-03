@@ -71,6 +71,23 @@ class Page:
     html: str = ""
     title: str = ""
     elements: list[dict[str, Any]] = field(default_factory=list)
+    #: Text-first observation (navigator.py): the page rendered as
+    #: a compact accessibility tree, bounded. Empty when the driver
+    #: has no snapshot to read from (the bare CdpDriver path) — the
+    #: tree is an observation, never a claim about the page.
+    #: ``snapshot_hash`` covers url/title/html only, so these fields
+    #: never move a receipt.
+    tree_text: str = ""
+    tree_pruned: int = 0
+    tree_truncated: bool = False
+    #: The full parsed tree behind ``tree_text`` (``TextNode`` roots
+    #: from ``navigator.observe_text`` — the unpruned list). The
+    #: render above is bounded for prompts; the decider matches
+    #: THIS list, so a control past the render's prune window is
+    #: still findable and the loop never guesses from a partial
+    #: view. ``snapshot_hash`` covers url/title/html only, so this
+    #: field never moves a receipt.
+    tree_nodes: tuple[Any, ...] = ()
 
     def snapshot_hash(self) -> str:
         return hashlib.sha256(
@@ -160,9 +177,34 @@ class CdpDriver:
     Playwright is imported lazily — importing this module never requires
     it. When Playwright is absent, construction raises an honest error
     naming what is missing instead of pretending to drive a browser.
+
+    Text-first: every ``fetch`` / ``act`` also reads the page's
+    accessibility snapshot (``aria_snapshot``) into the returned
+    ``Page``'s tree fields, so the loop's deciders see the page as
+    a tree of roles and names — never a screenshot. A snapshot that
+    cannot be read (older Playwright, a dead tab) leaves the tree
+    empty, honestly, and the plain HTML path stands.
+
+    ``proxy`` is Playwright's ``launch(proxy=...)`` dict
+    (``{server, username, password}``) — None means direct. The
+    caller owns it; nothing here reads proxy config or credentials
+    from the environment.
+
+    ``ignore_https_errors`` (default False) is Playwright's context
+    flag: it exists for hosts whose egress proxy re-signs TLS with
+    its own CA (this VM's is one) — the prove runs pass True and
+    name it; production keeps validation ON.
+
+    ``args`` is a list of extra Chromium launch flags, passed
+    through unchanged (e.g. ``--disable-http2`` where an egress
+    proxy refuses HTTP/2 streams). Empty by default.
     """
 
-    def __init__(self, *, headless: bool = True, **_kwargs: Any) -> None:
+    def __init__(self, *, headless: bool = True,
+                 proxy: dict[str, Any] | None = None,
+                 ignore_https_errors: bool = False,
+                 args: list[str] | None = None,
+                 **_kwargs: Any) -> None:
         try:
             from playwright.sync_api import sync_playwright  # type: ignore
         except ImportError as exc:  # pragma: no cover - env-dependent
@@ -179,28 +221,85 @@ class CdpDriver:
                 ) from exc
             from playwright.sync_api import sync_playwright  # type: ignore
         self._playwright = sync_playwright().start()
-        self._browser = self._playwright.chromium.launch(headless=headless)
-        self._context = self._browser.new_context()
+        launch_kwargs: dict[str, Any] = {"headless": headless}
+        if proxy is not None:
+            launch_kwargs["proxy"] = dict(proxy)
+        if args:
+            launch_kwargs["args"] = list(args)
+        self._browser = self._playwright.chromium.launch(**launch_kwargs)
+        self._context = self._browser.new_context(
+            ignore_https_errors=bool(ignore_https_errors))
         self._page = self._context.new_page()
         self._headless = headless
 
-    def fetch(self, url: str) -> Page:
-        self._page.goto(url)
+    def _tree(self) -> dict[str, Any]:
+        """The live page's accessibility tree, best effort.
+
+        Empty dict when the snapshot cannot be read — the caller
+        keeps the plain page, and the tree fields stay empty.
+        """
+        try:
+            from .navigator import observe_text
+
+            locator = self._page.locator("body")
+            aria_fn = getattr(locator, "aria_snapshot", None)
+            if not callable(aria_fn):
+                return {}
+            try:
+                # mode="ai" is the ref-bearing snapshot (stable
+                # [ref=..] handles the decider acts on); older
+                # Playwright takes no mode kwarg — fall back plain.
+                snapshot = aria_fn(mode="ai")
+            except TypeError:
+                snapshot = aria_fn()
+            return observe_text(str(snapshot or ""))
+        except Exception:  # noqa: BLE001 - no snapshot is not fatal
+            _log.debug("cdp driver: aria snapshot unreadable",
+                       exc_info=True)
+            return {}
+
+    def _state(self) -> Page:
+        tree = self._tree()
         return Page(url=self._page.url, status=200,
-                    html=self._page.content(), title=self._page.title())
+                    html=self._page.content(), title=self._page.title(),
+                    tree_text=str(tree.get("text", "") or ""),
+                    tree_pruned=int(tree.get("pruned", 0) or 0),
+                    tree_truncated=bool(tree.get("truncated", False)),
+                    tree_nodes=tuple(tree.get("nodes", []) or ()))
+
+    def fetch(self, url: str) -> Page:
+        # A fetch of the URL the tab is already on is a read, not a
+        # navigation: re-getting the same URL returns a near-empty
+        # document on this Chromium (measured: title "" and a 368-char
+        # tree where the live page has 1,600+ nodes), so skip the goto
+        # and read the live state instead. A caller that wants a
+        # reload says so with an explicit reload step, not a fetch.
+        if self._page.url.rstrip("/") == url.rstrip("/"):
+            return self._state()
+        self._page.goto(url)
+        return self._state()
+
+    def _selector(self, target: str) -> str:
+        """A loop target to a Playwright selector. Snapshot refs
+        (``ref:<id>`` — the id the tree and the element list carry)
+        resolve to the ``aria-ref`` selector engine; anything else
+        passes through unchanged (CSS, text=, ...)."""
+        target = (target or "").strip()
+        if target.startswith("ref:"):
+            return f"aria-ref={target[4:]}"
+        return target
 
     def act(self, action: Action, page: Page) -> Page:
         if action.kind == "goto":
             return self.fetch(action.target or action.payload.get("url", ""))
         if action.kind == "click" and action.target:
-            self._page.click(action.target)
+            self._page.click(self._selector(action.target))
         elif action.kind == "fill" and action.target:
-            self._page.fill(action.target,
+            self._page.fill(self._selector(action.target),
                             action.payload.get("value", ""))
         elif action.kind == "back":
             self._page.go_back()
-        return Page(url=self._page.url, status=200,
-                    html=self._page.content(), title=self._page.title())
+        return self._state()
 
     def close(self) -> None:
         try:

@@ -25,7 +25,6 @@ continues the same page the owner just cleared — not a copy.
 """
 from __future__ import annotations
 
-import re
 from pathlib import Path
 from typing import Any, Callable
 
@@ -37,6 +36,7 @@ from .agent import (
     Page,
 )
 from .challenge import ChallengeSolver
+from .navigator import TextDecider, elements_from_snapshot_text, observe_text
 from .service import RenderedTabTakeoverAdapter
 from .vision_marks import PerceptionEscalator
 
@@ -47,8 +47,6 @@ __all__ = [
     "build_vision_escalator",
     "build_wired_agent_loop",
 ]
-
-_REF_LINE = re.compile(r"\[ref=([^\]]+)\]")
 
 
 class RenderedTabDriver:
@@ -101,6 +99,20 @@ class RenderedTabDriver:
         raise RuntimeError(f"driver cannot perform action {kind!r}")
 
     # -- page reading -------------------------------------------------------
+    def _snapshot_text(self) -> str:
+        """The tab's accessibility snapshot text, or "" when the tab
+        has none. Best effort: a snapshot failure reads as no
+        snapshot, never a raised error."""
+        snapshot = getattr(self.tab, "snapshot", None)
+        if not callable(snapshot):
+            return ""
+        try:
+            snap = snapshot()
+        except Exception:  # noqa: BLE001 - snapshot failure is not fatal
+            return ""
+        return str(snap.get("snapshot", "")
+                   if isinstance(snap, dict) else "")
+
     def _read(self) -> Page:
         raw = self.tab.html()
         if isinstance(raw, dict):
@@ -112,28 +124,26 @@ class RenderedTabDriver:
             html = str(raw or "")
             url = str(getattr(self.tab, "url", "") or "")
             title = str(getattr(self.tab, "title", "") or "")
+        # One snapshot read feeds both the flat element list and the
+        # text-first tree: the tree is the page as it IS (roles,
+        # names, values, headings), bounded with the prune stated.
+        snap_text = self._snapshot_text()
+        tree: dict[str, Any] = {}
+        if snap_text:
+            try:
+                tree = observe_text(snap_text)
+            except Exception:  # noqa: BLE001 - tree failure is not fatal
+                tree = {}
         return Page(url=url, html=html, title=title,
-                    elements=self._elements())
+                    elements=elements_from_snapshot_text(snap_text),
+                    tree_text=str(tree.get("text", "") or ""),
+                    tree_pruned=int(tree.get("pruned", 0) or 0),
+                    tree_truncated=bool(tree.get("truncated", False)),
+                    tree_nodes=tuple(tree.get("nodes", []) or ()))
 
     def _elements(self) -> list[dict[str, Any]]:
         """Snapshot refs -> loop elements. Best effort: [] on failure."""
-        snapshot = getattr(self.tab, "snapshot", None)
-        if not callable(snapshot):
-            return []
-        try:
-            snap = snapshot()
-        except Exception:  # noqa: BLE001 - snapshot failure is not fatal
-            return []
-        text = snap.get("snapshot", "") if isinstance(snap, dict) else ""
-        elements: list[dict[str, Any]] = []
-        for line in str(text).splitlines():
-            match = _REF_LINE.search(line)
-            if not match:
-                continue
-            label = _REF_LINE.sub("", line).strip(" -•\t")
-            elements.append({"id": f"ref:{match.group(1)}",
-                             "label": label})
-        return elements
+        return elements_from_snapshot_text(self._snapshot_text())
 
     # -- tab calls ------------------------------------------------------------
     def _try(self, name: str, *args: Any) -> bool:
@@ -171,7 +181,8 @@ def build_wired_agent_loop(*, tab: Any,
                            cancel_requested: Any = None,
                            wait_while_paused: Any = None,
                            vision_brain: Any = None,
-                           escalator: Any = None) -> AgentLoop:
+                           escalator: Any = None,
+                           text_plan: Any = None) -> AgentLoop:
     """Build an ``AgentLoop`` whose wall path is fully wired.
 
     ``tab`` is the live rendered tab (raw — the factory wraps it in
@@ -193,8 +204,14 @@ def build_wired_agent_loop(*, tab: Any,
     ``see``: the loop then escalates to Set-of-Mark vision when the
     text snapshot cannot find the target, instead of deciding
     blind. ``escalator`` (optional) injects a prebuilt escalator
-    instead (tests, custom extractors). Everything else is passed
-    straight through to :class:`AgentLoop`.
+    instead (tests, custom extractors). ``text_plan`` (optional) is
+    a navigator plan (see ``navigator.TextDecider``): when given,
+    the loop's decider becomes the text decider with the passed
+    ``decide_llm`` as its fallback — the plan's steps are matched
+    against the page's accessibility tree, never a screenshot, and
+    the run stops instead of guessing when the tree holds no safe
+    step. None = the decider is exactly as before. Everything else
+    is passed straight through to :class:`AgentLoop`.
     """
     adapter = RenderedTabTakeoverAdapter(tab)
     solver = ChallengeSolver(
@@ -206,6 +223,8 @@ def build_wired_agent_loop(*, tab: Any,
         on_outcome=on_wall_outcome)
     if escalator is None and vision_brain is not None:
         escalator = build_vision_escalator(tab, vision_brain)
+    if text_plan is not None:
+        decide_llm = TextDecider(list(text_plan), fallback=decide_llm)
     loop = AgentLoop(
         RenderedTabDriver(tab), decide_llm=decide_llm,
         autonomy=autonomy, approve=approve, verify=verify,

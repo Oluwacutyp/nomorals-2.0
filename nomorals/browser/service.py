@@ -2316,7 +2316,13 @@ class RenderedTab:
             try:
                 aria_fn = getattr(locator_fn("body"), "aria_snapshot", None)
                 if callable(aria_fn):
-                    text = aria_fn()
+                    try:
+                        # mode="ai" is the ref-bearing snapshot
+                        # (stable [ref=..] handles); older Playwright
+                        # takes no mode kwarg — fall back plain.
+                        text = aria_fn(mode="ai")
+                    except TypeError:
+                        text = aria_fn()
                     source = "aria"
             except Exception as exc:  # noqa: BLE001 - fall back to JS
                 _log.debug("rendered tab %s: aria_snapshot failed: %r",
