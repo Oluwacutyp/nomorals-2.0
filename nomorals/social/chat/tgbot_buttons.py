@@ -254,6 +254,10 @@ def buttons_for_text(text: str) -> Keyboard | None:
     # steps are Rematch and the leaderboard, plus the fairness
     # proof for games that play provably fair. A settle with no
     # card head ("The House wins" alone) earns a plain Rematch.
+    # Every final also carries Profile (the player's own record)
+    # and, when the settle unlocked a title, View + Equip for
+    # that title — the equip button runs the real title command,
+    # so it lands in the player's title state.
     if ("The House wins" in t or "points and coins credited" in t
             or "points credited · wagers settled in the purse" in t
             or ("🏁 **" in t and "** — final" in t)):
@@ -267,6 +271,23 @@ def buttons_for_text(text: str) -> Keyboard | None:
         label = f"🔁 Rematch {game}" if game else "🔁 Rematch"
         rows = [[(label, "game rematch"),
                  ("🏆 Leaderboard", "game leaderboard")]]
+        # the Equip shortcut is the LAST title the settle unlocked —
+        # one fight can unlock several (first win + the weave), and
+        # the last line is the fight's headline title; View covers
+        # the rest. search() would take the first (Gladiator).
+        m_titles = _re.findall(r"unlocked the title “([^”]+)”", t)
+        m_title = m_titles[-1] if m_titles else None
+        if m_title:
+            from ...games.titles import TITLE_CATALOG
+            tname = m_title
+            match = next((x for x in TITLE_CATALOG if x.name == tname),
+                         None)
+            if match is not None:
+                rows.append([("👑 View titles", "title"),
+                             (f"⚔️ Equip {tname}", f"title set {match.id}")])
+            else:
+                rows.append([("👑 View titles", "title")])
+        rows.append([("👤 Profile", "game profile")])
         if game.lower() in FAIR_GAMES:
             rows.append([("🔒 Fairness", "game fair")])
         return rows

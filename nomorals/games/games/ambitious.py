@@ -822,7 +822,7 @@ class WorldGame(MultiGame):
                 s["food"] -= sold
                 s["gold"] += sold * price
                 note = " (merchant paying well)" if s["merchant_days"] > 0 else ""
-                out.append(f"the {price}c/food market takes {sold} food "
+                out.append(f"the 🪙 {price}/food market takes {sold} food "
                            f"for +{sold * price}g{note}.")
             else:
                 out.append("the market wants 5+ food on the table.")
@@ -1048,6 +1048,11 @@ class BattleArenaGame(MultiGame):
                 "dual_casts": 0,         # successful dual-casts
                 "dual_lowest_odds": 1.0,  # lowest success chance attempted
                 "mana_hit_zero": False,
+                # ── fight-pattern record (the analysis reads these) ──
+                "dodges_you": 0,         # house swings that missed you
+                "dodges_house": 0,       # your swings the house dodged
+                "skills_used": {},       # skill slug → times cast
+                "combos_used": {},       # combo name → times landed
                 "underdog_wins": 0}  # (persisted per player elsewhere)
 
     def setup(self, room, mind):
@@ -1655,6 +1660,12 @@ class BattleArenaGame(MultiGame):
             if dealt:
                 s["dmg_dealt"] = int(s.get("dmg_dealt", 0)) + dealt
         if rep["dodged"]:
+            # the analysis counts dodges per side: dst == "you"
+            # means the house's swing missed the player.
+            if dst == "you":
+                s["dodges_you"] = int(s.get("dodges_you", 0)) + 1
+            elif dst == "house":
+                s["dodges_house"] = int(s.get("dodges_house", 0)) + 1
             # Battle narration wears the settled design system
             # (story in italic serif, key numbers double-struck
             # digits) — the numbers stay the real numbers.
@@ -2093,6 +2104,13 @@ class BattleArenaGame(MultiGame):
         cd[defn.slug] = defn.cooldown
         if defn.once_per_battle:
             used.append(defn.slug)
+        # the analysis counts the player's casts (the house casts
+        # its own skills through this same path — those are not
+        # the player's record).
+        if src == "you":
+            used_skills = s.setdefault("skills_used", {})
+            used_skills[defn.slug] = int(
+                used_skills.get(defn.slug, 0)) + 1
         return msg
 
     def _dual_cast(self, room, player, ref: str, mind) -> str | None:
@@ -2222,6 +2240,9 @@ class BattleArenaGame(MultiGame):
                     + styled_story("% chance)"))
         # success: count it
         s["dual_casts"] = int(s.get("dual_casts", 0)) + 1
+        used_combos = s.setdefault("combos_used", {})
+        used_combos[combo.name] = int(
+            used_combos.get(combo.name, 0)) + 1
         # ── success: setup effect, then the combined strike ──
         parts = [styled_story("⚡ DUAL-CAST — ")
                  + styled_name(combo.name) + styled_story("! ")
@@ -2754,7 +2775,7 @@ class EscapeRoomGame(MultiGame):
                 out = ["the keycard hums — the lock takes it and opens."]
                 out.extend(self._advance(room))
                 return out
-            return ["you don't own a keycard — /game shop (it's 500c)."]
+            return ["you don't own a keycard — /game shop (it's 🪙 500)."]
         if t.startswith("answer"):
             return self._attempt(room, player.name, t)
         return self._attempt(room, player.name, "answer " + t)

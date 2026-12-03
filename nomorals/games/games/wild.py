@@ -47,7 +47,7 @@ def _balance_line(room: Room) -> str:
     human = next((p for p in room.players if not p.is_ai), None)
     if purse is None or human is None:
         return ""
-    return f"your balance: {purse.balance(human)} coins ({purse.name})"
+    return f"your balance: 🪙 {purse.balance(human)} ({purse.name})"
 
 _WORD_RE = re.compile(r"[a-z]+")
 
@@ -174,7 +174,7 @@ class PokerGame(MultiGame):
             for p in humans:
                 if purse.balance(p) < self.BUY_IN:
                     raise ValueError(
-                        f"poker buys in for {self.BUY_IN} coins — "
+                        f"poker buys in for 🪙 {self.BUY_IN} — "
                         f"{p.name} has {purse.balance(p)} in the "
                         f"{purse.name}. Earn coins in any game "
                         "first, then come back.")
@@ -993,7 +993,7 @@ class CrapsGame(MultiGame):
             for p in humans:
                 if purse.balance(p) < self.BUY_IN:
                     raise ValueError(
-                        f"craps buys in for {self.BUY_IN} coins — "
+                        f"craps buys in for 🪙 {self.BUY_IN} — "
                         f"{p.name} has {purse.balance(p)} in the "
                         f"{purse.name}. Earn coins in any game "
                         "first, then come back.")
@@ -1021,12 +1021,12 @@ class CrapsGame(MultiGame):
             # can't cover the buy-in: they watch — no bank entry,
             # so the rolls never move money for them either way.
             return (f"🎲 {player.name} is watching the craps table "
-                    f"— the buy-in is {self.BUY_IN} coins and their "
+                    f"— the buy-in is 🪙 {self.BUY_IN} and their "
                     f"balance is {purse.balance(player)} in the "
                     f"{purse.name}.")
         s["buyin"][player.key] = self.BUY_IN
         s["bank"][player.key] = self.BUY_IN
-        return (f"🎲 {player.name} buys in for {self.BUY_IN} coins "
+        return (f"🎲 {player.name} buys in for 🪙 {self.BUY_IN} "
                 "and joins the craps table.")
 
     def on_move(self, room, player, text, mind):

@@ -207,7 +207,7 @@ class MathEconomy:
             if (self._earned_in_period(player, period, now) + max(coins, 0)
                     > cap):
                 self._flag(player, f"earn_cap_{period}",
-                           f"earn of {coins}c would exceed {period} cap {cap}")
+                           f"earn of 🪙 {coins} would exceed {period} cap 🪙 {cap}")
                 return None
         entry = self._new_entry(player, "earn", coins, xp, reason,
                                 ref=ref, difficulty=difficulty, ts=now)
@@ -413,4 +413,4 @@ def first_clear_chest_note(tier: str) -> str:
     """Human line for a tier's first-clear chest."""
     chest = FIRST_CLEAR_CHEST.get(tier, {})
     return (f"First {tier} clear: bonus chest "
-            f"+{chest.get('coins', 0)} coins, +{chest.get('xp', 0)} XP.")
+            f"+🪙 {chest.get('coins', 0)}, +{chest.get('xp', 0)} XP.")

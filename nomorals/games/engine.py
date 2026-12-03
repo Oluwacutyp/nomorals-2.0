@@ -86,6 +86,7 @@ def render_game_over_card(game_name: str, players: list[Player],
     that actually moved.
     """
     try:
+        from ..social.chat.design import divider as _design_divider
         from ..social.chat.design import name as styled_name
         from ..social.chat.design import number as styled_number
         from ..social.chat.design import result_banner
@@ -109,6 +110,7 @@ def render_game_over_card(game_name: str, players: list[Player],
         if winner_label:
             lines.append(result_banner("win", winner_label))
         lines.append(title)
+        lines.append(_design_divider())
         for i, p in enumerate(rows):
             mark = medals[i] if i < 3 else f"{i + 1}."
             bits = [f"{mark} {styled_name(p.name)}"]
@@ -117,7 +119,7 @@ def render_game_over_card(game_name: str, players: list[Player],
                 bits.append(f"{styled_number(sc)} score")
             bal = balances.get(p.key) if balances is not None else None
             if bal is not None:
-                bits.append(f"{styled_number(bal)}c")
+                bits.append(f"🪙 {styled_number(bal)}")
                 if store is not None:
                     try:
                         from .progression import level_for_xp
@@ -132,7 +134,7 @@ def render_game_over_card(game_name: str, players: list[Player],
                     from .progression import level_for_xp
 
                     prof = store.get_for(p)
-                    bits.append(f"{styled_number(prof.coins)}c")
+                    bits.append(f"🪙 {styled_number(prof.coins)}")
                     # level is DERIVED from xp (Profile has no level
                     # field) — getattr(..., 'level', 1) pinned every
                     # card to "lvl 1" forever.
@@ -1499,7 +1501,7 @@ class GameEngine:
         if cmd == "balance":
             prof = self.store.get_for(sender)
             items = ", ".join(f"{k}×{v}" for k, v in prof.items.items()) or "none"
-            return [f"🪙 {prof.coins} coins · {prof.points} points · items: {items}"]
+            return [f"🪙 {prof.coins:,} · {prof.points:,} points · items: {items}"]
         if cmd == "leave":
             return self.leave(chat_key, sender)
         if cmd == "resign":
@@ -1991,7 +1993,7 @@ class GameEngine:
                         r_coins = int(rec.get("coins") or 0)
                         card_scores[p.key] = int(rec.get("score") or 0)
                         msgs.append(
-                            f"🪙 {p.name}: {r_coins:+} coins "
+                            f"{p.name}: {r_coins:+} 🪙 "
                             f"({rec.get('why') or 'settled'})")
                         continue
                     won = self._settle_won(game, room, p, winner)
@@ -2070,7 +2072,7 @@ class GameEngine:
                         p, won=won, game=room.game, points=points,
                         coins=0 if wager_net is not None else coins,
                         score=score)
-                    msgs.append(f"🪙 {p.name}: {coins:+} coins "
+                    msgs.append(f"{p.name}: {coins:+} 🪙 "
                                 f"({coin_why})")
                     # the receipt this settle will be remembered by:
                     # a replayed finish re-issues these exact numbers
@@ -2172,13 +2174,31 @@ class GameEngine:
                         _log.debug("history save failed", exc_info=True)
                     # award achievements
                     try:
-                        new_ach = self._award_achievements(
+                        new_ach, new_titles = self._award_achievements(
                             room, game, p, won, score)
                         for ach_name in new_ach:
                             msgs.append(
                                 f"🏆 {p.name} unlocked “{ach_name}”!")
+                        for tname in new_titles:
+                            msgs.append(
+                                f"👑 {p.name} unlocked the title "
+                                f"“{tname}”!")
                     except Exception:  # noqa: BLE001
                         _log.debug("achievement award failed", exc_info=True)
+                    # titles the achievements just earned: a title
+                    # unlock gets its own line so the reply's buttons
+                    # can offer View + Equip for it. Idempotent — a
+                    # settlement replay grants nothing twice.
+                    if self.db is not None:
+                        try:
+                            from .titles import TitleStore
+                            for tname in TitleStore(
+                                    self.db).check_unlocks(p.key):
+                                msgs.append(
+                                    f"👑 {p.name} unlocked the title "
+                                    f"“{tname}”!")
+                        except Exception:  # noqa: BLE001
+                            _log.debug("title unlock failed", exc_info=True)
                     # persistent progression: XP for every finished game,
                     # levels with real stat growth
                     try:
@@ -2567,21 +2587,27 @@ class GameEngine:
         return lines
 
     def _award_achievements(self, room: Room, game: Any, player: Player,
-                            won: bool | None, score: int) -> list[str]:
+                            won: bool | None, score: int
+                            ) -> tuple[list[str], list[str]]:
         """Award achievements based on game outcome and state.
 
-        Returns the display names of newly unlocked achievements so the
-        caller can announce them.
+        Returns (newly unlocked achievement display names, newly
+        unlocked title display names) so the caller can announce
+        both — the title names are collected from the grant itself
+        because the grant's internal title check already consumed
+        the unlock; a later ``check_unlocks`` would return nothing.
         """
         from .achievements import _achievement_map, unlock_achievement
         db = self.db
         game_name = room.game
         names = _achievement_map()
         newly: list[str] = []
+        new_titles: list[str] = []
 
         def grant(achievement_id: str) -> None:
             try:
-                if unlock_achievement(db, player.key, achievement_id):
+                if unlock_achievement(db, player.key, achievement_id,
+                                      titles_out=new_titles):
                     ach = names.get(achievement_id)
                     if ach is not None:
                         newly.append(ach.name)
@@ -3012,7 +3038,7 @@ class GameEngine:
         elif game_name == "king" and won:
             grant("king_win")
 
-        return newly
+        return newly, new_titles
 
     # ── inspection ─────────────────────────────────────────────────────────
     def table_view(self, room: Room,

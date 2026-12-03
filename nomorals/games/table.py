@@ -128,7 +128,7 @@ def stakes_label(game: MultiGame, room: Room) -> str:
     """What rides on this table, in surface words."""
     if getattr(game, "takes_wagers", False):
         return "💰 real wagers — stakes escrow in the purse"
-    return "🪙 coins + points on the result"
+    return "🪙 + points ride on the result"
 
 
 def table_card_id(room: Room) -> str:

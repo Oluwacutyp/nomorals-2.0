@@ -302,7 +302,7 @@ class SudokuGame(MultiGame):
         inv = (s.get("inventory") or {}).get(player.key, {})
         if int(inv.get("hint_scroll", 0)) <= 0:
             return ["no Hint Scroll — buy one with '/shop buy "
-                    "hint_scroll' (80c)."]
+                    "hint_scroll' (🪙 80)."]
         empties = [i for i in range(81)
                    if s["board"][i] == 0 and not s["givens"][i]]
         if not empties:
@@ -778,7 +778,7 @@ class CryptogramGame(MultiGame):
         inv = (s.get("inventory") or {}).get(player.key, {})
         if int(inv.get("hint_scroll", 0)) <= 0:
             return ["no Hint Scroll — buy one with '/shop buy "
-                    "hint_scroll' (80c)."]
+                    "hint_scroll' (🪙 80)."]
         need = [ch for ch in {c for c in rnd["enciphered"] if c.isalpha()}
                 if ch not in rnd["revealed"]]
         if not need:

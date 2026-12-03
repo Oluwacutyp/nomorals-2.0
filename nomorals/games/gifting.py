@@ -2,7 +2,7 @@
 
 A gift is a two-step flow so nobody fat-fingers their myth katana away:
 
-    /gift @name 100            → preview: "send 100 coins to Ada?"
+    /gift @name 100            → preview: "send 🪙 100 to Ada?"
     /gift confirm              → coins move, both sides get receipts
     /gift cancel               → drop the pending gift
 
@@ -54,7 +54,7 @@ class Gift:
 
     def describe(self) -> str:
         if self.kind == "coins":
-            what = f"{self.amount} coins"
+            what = f"🪙 {self.amount}"
         elif self.kind == "gear":
             what = f"gear {self.ref}"
         else:

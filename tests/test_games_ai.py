@@ -359,7 +359,8 @@ class EconomyShopTests(unittest.TestCase):
         self.assertTrue(any("hint_scroll" in m for m in catalog))
         # broke at first
         denied = self.engine.move("t:sh1", "/shop buy hint_scroll", ADA)
-        self.assertTrue(any("costs 80c" in m for m in denied))
+        # coins render 🪙 (owner order 2026-12-03).
+        self.assertTrue(any("🪙 80" in m for m in denied))
         # fund and buy
         self.engine.store.add_coins(ADA, 200, "test")
         ok = self.engine.move("t:sh1", "/shop buy hint_scroll", ADA)

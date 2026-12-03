@@ -209,7 +209,8 @@ class GiftStoreTests(unittest.TestCase):
         gs = GiftStore(db)
         g = gs.create(ada.key, ada.name, bob.key, bob.name,
                       "coins", "100", amount=100)
-        self.assertIn("100 coins", g.describe())
+        # coins render 🪙 (owner order 2026-12-03).
+        self.assertIn("🪙 100", g.describe())
         self.assertIn("Bob", g.describe())
 
 

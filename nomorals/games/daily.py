@@ -213,8 +213,8 @@ def repair_streak(db: Any, player_key: str, cost: int = 200) -> tuple[bool, str]
     if charger is not None:
         try:
             if not charger(db, player_key, cost):
-                return False, (f"streak repair costs {cost}c — "
-                               f"not enough coins.")
+                return False, (f"streak repair costs 🪙 {cost} — "
+                               f"not enough 🪙.")
         except Exception:  # noqa: BLE001
             return False, "couldn't charge the repair — try again."
     info["last_date"] = _yesterday(today)

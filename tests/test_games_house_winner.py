@@ -75,9 +75,11 @@ class HouseWinSettlesAsLossTests(unittest.TestCase):
 
     def assert_loss_settle(self, out, game):
         line = coin_line(out)
-        self.assertIn("+15 coins (participation)", line)
+        # coins render 🪙 (owner order 2026-12-03) — "+15 coins"
+        # is the replaced state, not the format.
+        self.assertIn("+15 🪙 (participation)", line)
         self.assertNotIn("(draw)", line)
-        self.assertNotIn("+25 coins", line)
+        self.assertNotIn("+25 🪙", line)
         # the card names the winner truthfully — "The House", never a
         # raw internal string.
         self.assertTrue(any("The House wins" in m for m in out), out)
@@ -150,7 +152,8 @@ class UnchangedOutcomesTests(unittest.TestCase):
                 break
             out = self.engine.move("t:wy", "1", ADA, kind="dm")
         self.assertIsNone(self.engine.live("t:wy"))
-        self.assertIn("+25 coins (draw)", coin_line(out))
+        # coins render 🪙 (owner order 2026-12-03).
+        self.assertIn("+25 🪙 (draw)", coin_line(out))
         prof = self.engine.store.get_for(ADA)
         self.assertEqual((prof.wins, prof.losses, prof.draws), (0, 0, 1))
         self.assertEqual(prof.coins, 25)

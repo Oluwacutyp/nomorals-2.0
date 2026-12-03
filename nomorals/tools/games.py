@@ -170,7 +170,7 @@ def register(registry: Any) -> None:
                 if problems:
                     return {"ok": False,
                             "error": "stake failed: " + "; ".join(problems)}
-                note += f"\n💰 {stake} coins anted from each player"
+                note += f"\n🪙 {stake} anted from each player"
             return {"ok": True, "tournament": t.to_dict(), "note": note}
 
         if action in ("start", "join"):

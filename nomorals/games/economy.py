@@ -121,12 +121,12 @@ class GameEconomy:
         items = self.catalog(game)
         balance = ""
         if player is not None:
-            balance = f"  (you have {self.balance(player)} coins)"
+            balance = f"  (you have 🪙 {self.balance(player)})"
         lines = [f"🛒 shop{balance} — /game shop buy <slug>"]
         for item in items:
             if item.slug in ("gear_sword", "gear_armor"):
                 continue  # legacy one-shots: superseded by durable gear below
-            lines.append(f"  {item.slug:<12} {item.name} — {item.cost}c"
+            lines.append(f"  {item.slug:<12} {item.name} — 🪙 {item.cost}"
                          + (f" · {item.effect}" if item.effect else ""))
         gear_lines = self.gear_catalog_text()
         if gear_lines:
@@ -162,7 +162,7 @@ class GameEconomy:
                            if defn.unbreakable
                            else f"{defn.max_durability} dur")
                 lines.append(
-                    f"  {defn.slug:<20} {defn.name} — {defn.cost}c · "
+                    f"  {defn.slug:<20} {defn.name} — 🪙 {defn.cost} · "
                     f"{stats}{set_tag} · {dur_tag}")
         return "\n".join(lines)
 
@@ -193,8 +193,8 @@ class GameEconomy:
                 player, gear_defn.cost, f"buy:{slug}")
             if new_balance is None:
                 prof = self.store.get_for(player)
-                return False, (f"{gear_defn.name} costs {gear_defn.cost}c — "
-                               f"you have {prof.coins}c. win games to earn more.")
+                return False, (f"{gear_defn.name} costs 🪙 {gear_defn.cost} — "
+                               f"you have 🪙 {prof.coins}. win games to earn more.")
             try:
                 inst = self.gear.grant(player.key, slug)
             except Exception as exc:  # noqa: BLE001
@@ -208,7 +208,7 @@ class GameEconomy:
                         if gear_defn.unbreakable
                         else f"{inst.durability} durability.")
             _ledger_sink(self.store, player, gear_defn.cost, f"shop:{slug}")
-            return True, (f"bought {gear_defn.name} for {gear_defn.cost}c — "
+            return True, (f"bought {gear_defn.name} for 🪙 {gear_defn.cost} — "
                           f"{stats}, {dur_note} "
                           f"/equip {slug} to wear it in the arena.")
         item = self._items.get(slug)
@@ -219,11 +219,11 @@ class GameEconomy:
                                              f"buy:{slug}")
         if new_balance is None:
             prof = self.store.get_for(player)
-            return False, (f"{item.name} costs {item.cost}c — you have "
-                           f"{prof.coins}c. win games to earn more.")
+            return False, (f"{item.name} costs 🪙 {item.cost} — you have "
+                           f"🪙 {prof.coins}. win games to earn more.")
         self.store.grant_item(player, slug)
         _ledger_sink(self.store, player, item.cost, f"shop:{slug}")
-        return True, (f"bought {item.name} for {item.cost}c — "
+        return True, (f"bought {item.name} for 🪙 {item.cost} — "
                       f"{item.effect} (you now have "
                       f"{self.count(player, slug)}).")
 
@@ -427,14 +427,14 @@ def economy_health(db: Any, days: int = 7) -> dict[str, Any]:
 def render_economy_health(db: Any, days: int = 7) -> str:
     h = economy_health(db, days=days)
     lines = [f"💹 economy health (last {days}d): {h['verdict']}"]
-    lines.append(f"  sources (faucets): {h['sources']}c · "
-                 f"sinks (drains): {h['sinks']}c · ratio {h['ratio']}")
+    lines.append(f"  sources (faucets): 🪙 {h['sources']} · "
+                 f"sinks (drains): 🪙 {h['sinks']} · ratio {h['ratio']}")
     if h["top_sources"]:
         lines.append("  top faucets: " + ", ".join(
-            f"{c} {t}c" for c, t in h["top_sources"][:4]))
+            f"{c} 🪙 {t}" for c, t in h["top_sources"][:4]))
     if h["top_sinks"]:
         lines.append("  top sinks: " + ", ".join(
-            f"{c} {t}c" for c, t in h["top_sinks"][:4]))
+            f"{c} 🪙 {t}" for c, t in h["top_sinks"][:4]))
     return "\n".join(lines)
 
 

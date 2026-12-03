@@ -68,9 +68,11 @@ class SkillLearnButtonsTests(unittest.TestCase):
         engine, _, stub = _make()
         _, reply = _learn(stub, engine, "slaying_force", 5375, 2700)
         self.assertIn("learned 𝒮𝓁𝒶𝓎𝒾𝓃ℊ ℱℴ𝓇𝒸ℯ!", reply.text)
-        self.assertIn("𝟛𝟟𝟝c left", reply.text)
+        # coins render 🪙 (owner order 2026-12-03) — the "375c"
+        # form is the replaced state, not the format.
+        self.assertIn("🪙 𝟛𝟟𝟝 left", reply.text)
         self.assertEqual(getattr(reply, "buttons", None), [
-            [("⬆️ Upgrade Slaying Force (9000c)",
+            [("⬆️ Upgrade Slaying Force (🪙 9000)",
               "skill upgrade slaying_force"),
              ("⚔️ Cast in Arena", "game arena")],
             [("👑 Cutyp's Heir", "title set cutyps_heir"),
@@ -92,8 +94,10 @@ class SkillLearnButtonsTests(unittest.TestCase):
     def test_dragon_punch_learn_has_no_title_button(self):
         engine, _, stub = _make()
         _, reply = _learn(stub, engine, "dragon_punch", 500, 200)
+        # coin amounts wear 🪙 (owner order 2026-12-03) — "(1500c)"
+        # is the replaced form, not the format.
         self.assertEqual(getattr(reply, "buttons", None), [
-            [("⬆️ Upgrade Dragon Punch (1500c)",
+            [("⬆️ Upgrade Dragon Punch (🪙 1500)",
               "skill upgrade dragon_punch"),
              ("⚔️ Cast in Arena", "game arena")],
             [("🥋 My skills", "skill")],
@@ -116,8 +120,9 @@ class SkillLearnButtonFlowTests(unittest.TestCase):
         p, _ = _learn(stub, engine, "slaying_force", 5375, 4680)
         out = RuntimeGamesMixin._control_skills(
             stub, "upgrade slaying_force", player=p)
-        self.assertIn("9000c", str(out))
-        self.assertIn("375c", str(out))
+        # coin amounts wear 🪙 (owner order 2026-12-03).
+        self.assertIn("🪙 9000", str(out))
+        self.assertIn("🪙 375", str(out))
         self.assertEqual(engine.store.get_for(p).coins, 375)
 
     def test_upgrade_button_succeeds_when_affordable(self):
@@ -163,11 +168,15 @@ class GameFallbackUnchangedTests(unittest.TestCase):
     def test_fight_result_keyboard_unchanged(self):
         # Hardcoded-buttons S2 fix: the settle strip is Rematch /
         # Leaderboard — Next / Arena / Expert were filler. No card
-        # head here, so the rematch is plain.
+        # head here, so the rematch is plain. The strip gained a
+        # Profile row (game-UX lane 2026-12-03, ask #2: the arena
+        # final carries a Profile button) — that row is the change,
+        # the Rematch / Leaderboard pair is untouched.
         kb = buttons_for_text(
             "The House wins! 50 points and coins credited.")
         self.assertEqual(kb, [[("🔁 Rematch", "game rematch"),
-                               ("🏆 Leaderboard", "game leaderboard")]])
+                               ("🏆 Leaderboard", "game leaderboard")],
+                              [("👤 Profile", "game profile")]])
 
     def test_adaptive_game_fallback_is_gone(self):
         # Hardcoded-buttons S1 fix: the kind handler no longer

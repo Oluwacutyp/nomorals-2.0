@@ -147,11 +147,11 @@ RPG_SCENES: tuple[dict[str, Any], ...] = (
         ],
     },
     {
-        "text": "A merchant offers to carry your bag for 10 coins. "
+        "text": "A merchant offers to carry your bag for 🪙 10. "
                 "The bag is heavy. The merchant is smiling too "
                 "hard.",
         "choices": [
-            ("Pay the 10 coins",
+            ("Pay the 🪙 10",
              "He carries it with one hand and sings the whole way. "
              "At the gate, the bag is lighter — you hadn't noticed "
              "it was lighter before either.",
@@ -1230,7 +1230,7 @@ class ShopGame(MultiGame):
     max_players = 4
     ai_seats = 1
     move_timeout = 120
-    rules = ("You start with 100 coins. Each round: 3 things for sale, "
+    rules = ("You start with 🪙 100. Each round: 3 things for sale, "
              "3 buyers with offers. 'buy 1–3', 'sell 1–3' (from your "
              "goods), or 'wait'. Prices drift every round. After 10 "
              "rounds the richest ledger wins — and the house is "
@@ -1245,7 +1245,7 @@ class ShopGame(MultiGame):
             room.state["wallets"][p.key] = 100
             room.state["goods"][p.key] = []
         self._market(room, mind.rng)
-        return (f"shop — 10 rounds, 100 coins each. "
+        return (f"shop — 10 rounds, 🪙 100 each. "
                 f"{self._market_text(room)}\n"
                 f"{room.players[0].name}: 'buy N', 'sell N', or 'wait'.")
 
@@ -1263,10 +1263,10 @@ class ShopGame(MultiGame):
         s = room.state
         lines = [f"round {s['round']}/{s['rounds']} — for sale:"]
         for i, (n, p) in enumerate(s["market"], 1):
-            lines.append(f"  buy {i}: {n} — {p}c")
+            lines.append(f"  buy {i}: {n} — 🪙 {p}")
         lines.append("buyers (sell goods you hold):")
         for i, (n, p) in enumerate(s["buyers"], 1):
-            lines.append(f"  sell {i}: {n} — {p}c")
+            lines.append(f"  sell {i}: {n} — 🪙 {p}")
         return "\n".join(lines)
 
     def _holdings(self, room: Room, key: str) -> str:
@@ -1284,13 +1284,13 @@ class ShopGame(MultiGame):
             n = int(m.group(1)) - 1
             name, price = s["market"][n]
             if price > wallet:
-                return [f"{name} is {price}c — you have {wallet}c. "
+                return [f"{name} is 🪙 {price} — you have 🪙 {wallet}. "
                         "sell something or wait."]
             wallet -= price
             goods.append(name)
             s["market"][n] = (name, int(price * rng.uniform(0.9, 1.3)))
-            return [f"bought {name} for {price}c. "
-                    f"(wallet {wallet}c, goods: {self._holdings(room, p.key)})"]
+            return [f"bought {name} for 🪙 {price}. "
+                    f"(wallet 🪙 {wallet}, goods: {self._holdings(room, p.key)})"]
         m = re.match(r"sell\s*([1-3])$", t)
         if m:
             n = int(m.group(1)) - 1
@@ -1301,10 +1301,10 @@ class ShopGame(MultiGame):
             goods.remove(name)
             wallet += offer
             s["buyers"][n] = (name, int(offer * rng.uniform(0.7, 1.1)))
-            return [f"sold {name} for {offer}c. "
-                    f"(wallet {wallet}c, goods: {self._holdings(room, p.key)})"]
+            return [f"sold {name} for 🪙 {offer}. "
+                    f"(wallet 🪙 {wallet}, goods: {self._holdings(room, p.key)})"]
         if t in {"wait", "hold", "pass"}:
-            return [f"{p.name} waits. (wallet {wallet}c, goods: "
+            return [f"{p.name} waits. (wallet 🪙 {wallet}, goods: "
                     f"{self._holdings(room, p.key)})"]
         return ["'buy 1–3', 'sell 1–3', or 'wait'."]
 
@@ -1338,7 +1338,7 @@ class ShopGame(MultiGame):
             best = max(s["wallets"].items(), key=lambda kv: kv[1])
             w = room.player(best[0])
             out.append("🏁 final ledgers — " +
-                       (f"{w.name} closes richest at {best[1]}c."
+                       (f"{w.name} closes richest at 🪙 {best[1]}."
                         if w and not w.is_ai
                         else "the house's ledger holds."
                         if w and w.is_ai else "a flat market."))
@@ -1377,7 +1377,7 @@ class ShopGame(MultiGame):
         s = room.state
         return (f"round {min(s['round'], s['rounds'])}/{s['rounds']} · "
                 + " · ".join(f"{room.player(k).name if room.player(k) else k}: "
-                             f"{v}c" for k, v in s["wallets"].items()))
+                             f"🪙 {v}" for k, v in s["wallets"].items()))
 
 
 # ── 14. quiz duel ────────────────────────────────────────────────────────────

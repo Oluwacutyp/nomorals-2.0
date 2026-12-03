@@ -283,8 +283,18 @@ def progression_capabilities(db: Any, player_key: str) -> set[str]:
 
 # ── unlock / query ───────────────────────────────────────────────────────────
 
-def unlock_achievement(db: Database, player_key: str, achievement_id: str) -> bool:
-    """Unlock an achievement for a player. Returns True if newly unlocked."""
+def unlock_achievement(db: Database, player_key: str,
+                       achievement_id: str,
+                       *,
+                       titles_out: list[str] | None = None) -> bool:
+    """Unlock an achievement for a player. Returns True if newly unlocked.
+
+    ``titles_out`` (when given) collects the display names of titles
+    this unlock earned — the internal title check grants them on the
+    spot, so a caller that wants to ANNOUNCE them (the settle) must
+    read them here; a later ``check_unlocks`` would find nothing new
+    and the unlock line would never print.
+    """
     catalog = _achievement_map()
     if achievement_id not in catalog:
         return False
@@ -305,7 +315,9 @@ def unlock_achievement(db: Database, player_key: str, achievement_id: str) -> bo
         # achievements unlock titles — check what this one earned
         try:
             from .titles import TitleStore
-            TitleStore(db).check_unlocks(player_key)
+            fresh = TitleStore(db).check_unlocks(player_key)
+            if titles_out is not None:
+                titles_out.extend(fresh)
         except Exception as exc:  # noqa: BLE001
             record_failure("achievements.unlock_titles_check", exc)
         # achievements unlock progression grants (commands / capabilities)

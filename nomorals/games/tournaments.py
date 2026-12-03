@@ -123,7 +123,7 @@ class Tournament:
         board = sorted(self.points.items(), key=lambda kv: -kv[1])
         msgs.append("📊 " + " · ".join(f"{n} {p}" for n, p in board))
         if self.pot and self.winner:
-            msgs.append(f"💰 {self.winner} takes the {self.pot}-coin pot")
+            msgs.append(f"{self.winner} takes the 🪙 {self.pot} pot")
         self.save()
         return msgs
 
@@ -138,7 +138,7 @@ class Tournament:
                  + (f" · {self.format}" if self.format != "points" else "")]
         lines += [f"{i+1}. {n} — {p} pts" for i, (n, p) in enumerate(board)]
         if self.stake:
-            lines.append(f"💰 stake: {self.stake} coins each (pot {self.pot})")
+            lines.append(f"stake: 🪙 {self.stake} each (pot 🪙 {self.pot})")
         return "\n".join(lines)
 
     def _sb_history(self) -> list[tuple[str, str | None, float | None]]:
@@ -194,7 +194,7 @@ class Tournament:
             p = Player.from_sender(platform, key, key)
             prof = store.get_for(p)
             if prof.coins < self.stake:
-                problems.append(f"{key} has {prof.coins} coins, needs {self.stake}")
+                problems.append(f"{key} has 🪙 {prof.coins}, needs 🪙 {self.stake}")
         if problems:
             return problems
         for key in self.players:
@@ -210,7 +210,7 @@ class Tournament:
             return ""
         p = Player.from_sender(platform, self.winner, self.winner)
         store.record_outcome(p, won=True, game="tournament", coins=self.pot)
-        return f"💰 {self.winner} banks {self.pot} coins"
+        return f"{self.winner} banks 🪙 {self.pot}"
 
 
 def new_tournament(name: str, games: list[str], players: list[str],

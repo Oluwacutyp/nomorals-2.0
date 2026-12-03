@@ -67,7 +67,7 @@ WILD_CARDS: tuple[tuple[str, str, str, str], ...] = (
      "one AI seat gets a hidden agenda"),
     ("windfall", "Windfall",
      "coins rain from the rafters — everyone gets a bonus",
-     "all players +50 coins"),
+     "all players +🪙 50"),
     ("reversal", "Reversal of Fortune",
      "the leaderboard flips — last place is suddenly first",
      "invert current standings for one round"),
@@ -1146,7 +1146,7 @@ class QuestBoard:
             lines.append(f"  🗺️ **{q['title']}** {diff}\n"
                          f"     {q['objective']}\n"
                          f"     {bar} {done}/{len(beats)} · "
-                         f"reward {q['reward_xp']}xp + {q['reward_coins']}c")
+                         f"reward {q['reward_xp']}xp + 🪙 {q['reward_coins']}")
             if q.get("twist_revealed") and q.get("twist"):
                 lines.append(f"     🌀 twist: {q['twist']}")
         return "\n".join(lines)

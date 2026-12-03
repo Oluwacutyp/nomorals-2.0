@@ -111,7 +111,7 @@ def build_replay(row: dict[str, Any],
         coins = int(rec.get("coins") or 0)
         lines.append(
             f"🪙 {rec.get('name') or names.get(key, key)}: "
-            f"{coins:+} coins ({rec.get('why') or 'settled'})")
+            f"{coins:+} 🪙 ({rec.get('why') or 'settled'})")
 
     if state.get("fair") is not None:
         lines.append(

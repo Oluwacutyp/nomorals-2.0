@@ -7579,7 +7579,7 @@ class RuntimeGroupMixin:
                 cfg["base_rate"] = max(1, int(rest2))
                 surface.update_settings(key, exchange=cfg)
                 return ("exchange base rate "
-                        f"{cfg['base_rate']} sparks per 100 coins "
+                        f"{cfg['base_rate']} sparks per 🪙 100 "
                         "(the live rate floats 60–140% of it "
                         "with the pool).")
             if verb == "spread" and rest2.rstrip("%").isdigit():
@@ -7604,7 +7604,7 @@ class RuntimeGroupMixin:
                         "(level, mastery and gang rank grow it).")
             return ("usage: " + cmd("/gsettings exchange on|off") + " · " +
                     "exchange pool <sparks a week> · exchange "
-                    "rate <sparks per 100 coins> · exchange "
+                    "rate <sparks per 🪙 100> · exchange "
                     "spread <pct> · exchange skim <pct> · "
                     "exchange allowance <sparks>")
         if head == "welcome" and rest.lower() in ("on", "off"):
@@ -20568,11 +20568,10 @@ class RuntimeGroupMixin:
             card.line("the exchange is **off** in this group.")
         else:
             card.stats([
-                ("Rate", f"100 coins → {quote['rate']} sparks",
+                ("Rate", f"🪙 100 → {quote['rate']} sparks",
                  True),
                 ("Reverse",
-                 f"100 sparks → {quote['reverse_rate_coins']} "
-                 "coins", True),
+                 f"100 sparks → 🪙 {quote['reverse_rate_coins']}", True),
                 ("Pool this week",
                  f"{pool['remaining']:,} of "
                  f"{pool['capacity']:,} sparks left", True),
@@ -20602,7 +20601,7 @@ class RuntimeGroupMixin:
                     and quote["allowance_left"] > 0 \
                     and pool["remaining"] > 0:
                 chunk = min(coins, 1000)
-                buttons.append([(f"🔄 Convert {chunk:,} coins",
+                buttons.append([(f"🔄 Convert 🪙 {chunk:,}",
                                  f"convert {chunk}")])
             if quote["sparks"] >= 10:
                 n = min(int(quote["sparks"]), 100)
@@ -20671,9 +20670,9 @@ class RuntimeGroupMixin:
         after = result["quote"]
         card = Card("economy", title="Converted", icon="💱")
         if result["direction"] == "in":
-            card.line(f"**{result['coins']:,} coins → "
+            card.line(f"**🪙 {result['coins']:,} → "
                       f"{sparks(result['sparks'])}**")
-            rows = [("Rate", f"{result['rate']} per 100 coins",
+            rows = [("Rate", f"{result['rate']} per 🪙 100",
                      True)]
             if result["skim"]:
                 rows.append(("Territory skim",
@@ -20691,8 +20690,8 @@ class RuntimeGroupMixin:
             ]
         else:
             card.line(f"**{sparks(result['sparks'])} → "
-                      f"{result['coins']:,} coins**")
-            rows = [("Rate", f"{result['rate']} per 100 coins",
+                      f"🪙 {result['coins']:,}**")
+            rows = [("Rate", f"{result['rate']} per 🪙 100",
                      True)]
             if result["skim"]:
                 rows.append(("Territory skim",
@@ -20740,7 +20739,7 @@ class RuntimeGroupMixin:
             return ("the weekly pool can't cover that — "
                     f"{left:,} sparks left in this week's pool "
                     "(it refills Monday). At the current rate "
-                    f"that's about {left * 100 // rate:,} coins "
+                    f"that's about 🪙 {left * 100 // rate:,} "
                     "of conversions, total.")
         if reason == "allowance":
             left = int(result.get("allowance_left") or 0)

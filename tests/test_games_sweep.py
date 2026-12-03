@@ -524,8 +524,8 @@ class TriviaLadderTests(unittest.TestCase):
 
     def test_miss_falls_to_haven(self):
         lad = self._ladder()
-        lad.answer("4")      # round 1: 10c
-        lad.answer("Paris")  # round 2: 25c (haven)
+        lad.answer("4")      # round 1: 🪙 10
+        lad.answer("Paris")  # round 2: 🪙 25 (haven)
         lad.answer("Mars")   # round 3: miss → haven floor
         over, msg = lad.answer("x")  # already over
         self.assertTrue(lad.over)

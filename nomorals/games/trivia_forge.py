@@ -1656,7 +1656,7 @@ class TriviaLadder:
         self.rng.shuffle(opts)
         letters = "ABCD"
         lines = [f"❓ round {self.round + 1}/{len(self.questions)} — "
-                 f"**{self.prize}c** ({self.difficulty})"]
+                 f"**🪙 {self.prize}** ({self.difficulty})"]
         if self.streak >= 2:
             lines[0] += f" · 🔥 streak ×{self.streak}"
         lines.append(q)
@@ -1670,7 +1670,7 @@ class TriviaLadder:
         haven = max([h for h in LADDER_SAFE_HAVENS if h <= self.round],
                     default=None)
         if haven is not None:
-            lines.append(f"🛟 safe haven: {LADDER_PRIZES[haven]}c banked")
+            lines.append(f"🛟 safe haven: 🪙 {LADDER_PRIZES[haven]} banked")
         return "\n".join(lines)
 
     # ── lifelines ────────────────────────────────────────────────────────
@@ -1742,13 +1742,13 @@ class TriviaLadder:
             mult = 1 + 0.25 * (self.streak - 1)
             won = int(round(self.prize * mult))
             self.banked += won
-            self._log.append(f"round {self.round + 1}: +{won}c")
+            self._log.append(f"round {self.round + 1}: +{won} 🪙")
             self.round += 1
             if self.round >= len(self.questions):
                 self.over = True
-                return True, (f"✅ correct! +{won}c{tag_line}\n\n"
+                return True, (f"✅ correct! +{won} 🪙{tag_line}\n\n"
                               f"{self._final()}")
-            return False, (f"✅ correct! +{won}c (banked {self.banked}c)"
+            return False, (f"✅ correct! +{won} 🪙 (banked 🪙 {self.banked})"
                            f"{tag_line}\n" + self.ask())
         # miss: fall to the last safe haven — banked keeps only what
         # was actually won up to the haven floor
@@ -1760,7 +1760,7 @@ class TriviaLadder:
         sol_line = f"\n🧮 {sol}" if sol else ""
         return True, (f"❌ wrong — the answer was **{answer}**."
                       f"{tag_line}{sol_line}\n"
-                      f"🛟 you fall to the safe haven: {self.banked}c banked.\n\n"
+                      f"🛟 you fall to the safe haven: 🪙 {self.banked} banked.\n\n"
                       + self._final())
 
     def walk_away(self) -> str:
@@ -1768,12 +1768,12 @@ class TriviaLadder:
         if self.over:
             return self._final()
         self.over = True
-        return (f"🚶 you walk away with **{self.banked}c** — "
+        return (f"🚶 you walk away with **🪙 {self.banked}** — "
                 f"smart money.\n\n" + self._final())
 
     def _final(self) -> str:
         self.over = True
-        lines = [f"🏁 ladder complete — banked **{self.banked}c** "
+        lines = [f"🏁 ladder complete — banked **🪙 {self.banked}** "
                  f"in {len(self._log)} rounds"]
         if self._log:
             lines.append("  " + " · ".join(self._log[-4:]))

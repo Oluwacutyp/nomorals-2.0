@@ -1524,14 +1524,28 @@ def render_full_profile(prof: "Profile", display_name: str = "") -> str:
     nxt = xp_for_level(level + 1)
     to_go = nxt - prof.xp
 
-    lines = [f"🥷 {name} — Level {level}"]
-    lines.append(f"⭐ {prof.xp:,} XP {xp_bar(prof.xp)} · {to_go:,} to L{level + 1}")
+    from ..social.chat.design import divider as _divider
+    from ..social.chat.design import header as _header
+    from ..social.chat.design import name as _dname
+    from ..social.chat.design import number as _number
+    from ..social.chat.design import section as _section
+    from ..social.chat.design import stat_block as _stat_block
+    lines = [f"🥷 {_header('PROFILE')} — {_dname(name)} · "
+             f"Level {_number(level)}"]
+    lines.append(_divider())
+    lines.append(f"⭐ {_number(f'{prof.xp:,}')} XP {xp_bar(prof.xp)} · "
+                 f"{_number(f'{to_go:,}')} to L{_number(level + 1)}")
     lines.append("")
-    lines.append("⚔️ CHARACTER")
-    lines.append(f"   {hp} HP · {atk} atk · {dfn} def")
+    lines.append(_section("CHARACTER"))
+    lines.append(_stat_block([
+        ("HP", _number(hp)),
+        ("Attack", _number(atk)),
+        ("Defense", _number(dfn)),
+    ]))
     if level > 1:
-        lines.append(f"   (+{bonus['max_hp']} HP, +{bonus['atk']} atk, "
-                     f"+{bonus['def']} def from levels)")
+        lines.append(f"   (+{_number(bonus['max_hp'])} HP, "
+                     f"+{_number(bonus['atk'])} atk, "
+                     f"+{_number(bonus['def'])} def from levels)")
     lines.append("")
     games = prof.games_played or 0
     pct = round(100 * prof.wins / games) if games else 0
@@ -1541,30 +1555,40 @@ def render_full_profile(prof: "Profile", display_name: str = "") -> str:
         streak = f"🧊 {-prof.streak} losing"
     else:
         streak = "no streak"
-    lines.append("📊 RECORD")
-    lines.append(f"   {prof.wins}W {prof.losses}L {prof.draws}D · "
-                 f"{pct}% · {streak}")
-    lines.append(f"   best streak: {prof.best_streak} · {games} games played")
+    lines.append(_section("RECORD"))
+    lines.append(_stat_block([
+        ("Record", f"{_number(prof.wins)}W {_number(prof.losses)}L "
+         f"{_number(prof.draws)}D · {pct}%"),
+        ("Streak", streak),
+        ("Best streak", _number(prof.best_streak)),
+        ("Games", _number(games)),
+    ]))
     lines.append("")
     items = ", ".join(f"{k}×{v}" for k, v in (prof.items or {}).items()) or "none"
-    lines.append("💰 WALLET")
-    lines.append(f"   🪙 {prof.coins:,} coins · {prof.points:,} points")
+    lines.append(_section("WALLET"))
+    lines.append(f"   🪙 {_number(f'{prof.coins:,}')} · "
+                 f"{_number(f'{prof.points:,}')} points")
     lines.append(f"   🎒 {items}")
     per = prof.per_game or {}
     if per:
         lines.append("")
-        lines.append("🎮 PER GAME")
+        lines.append(_section("PER GAME"))
+        rows = []
         for gname in sorted(per):
             g = per[gname] or {}
             w = int(g.get("wins", 0)); l = int(g.get("losses", 0))
             d = int(g.get("draws", 0))
             played = w + l + d
             if played:
-                lines.append(f"   {gname}: {w}W {l}L {d}D")
+                rows.append((gname,
+                             f"{_number(w)}W {_number(l)}L {_number(d)}D"))
+        if rows:
+            lines.append(_stat_block(rows))
     # next-action CTA + copyable commands (Septorch-style output)
     lines.append("")
     if to_go > 0:
-        lines.append(f"🎯 {to_go:,} XP to level {level + 1} — "
+        lines.append(f"🎯 {_number(f'{to_go:,}')} XP to level "
+                     f"{_number(level + 1)} — "
                      f"`/game arena` to grind")
     else:
         lines.append("🎯 max level energy — keep the streak alive")

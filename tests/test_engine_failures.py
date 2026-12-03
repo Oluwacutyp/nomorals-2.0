@@ -318,7 +318,10 @@ def award_engine(**kw):
 def test_award_profile_failure_skips_milestones_and_records():
     eng = award_engine(store=raising_store())
     room = NS(game="arena", state={})
-    assert eng._award_achievements(room, None, player(), False, 0) == []
+    # ([achievements], [titles]) — the pair shape landed with the
+    # title-unlock line fix (2026-12-03): the settle announces the
+    # titles the grant itself earned.
+    assert eng._award_achievements(room, None, player(), False, 0) == ([], [])
     assert "_award_achievements:profile" in sites()
 
 

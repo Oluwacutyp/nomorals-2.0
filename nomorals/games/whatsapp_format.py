@@ -239,7 +239,7 @@ def render_game_menu_wa(games: Sequence[tuple[str, str]],
 def render_coins_wa(name: str, coins: Any, items: Sequence[str] | None = None) -> str:
     """Wallet / inventory snapshot. Never raises."""
     try:
-        lines = [f"*🪙 {name}'s wallet*", "", f"Coins: *{coins}*"]
+        lines = [f"*🪙 {name}'s wallet*", "", f"🪙 *{coins}*"]
         if items:
             lines.append("")
             lines.append("*🎒 Items*")

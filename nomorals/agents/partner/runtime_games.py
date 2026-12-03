@@ -125,6 +125,42 @@ def _game_live_move_rows(engine: Any, chat_key: str,
     return rows
 
 
+def _live_combo_pairs(engine: Any, chat_key: str,
+                      learned: Any) -> list[tuple[str, str]]:
+    """Cast buttons for combos the player knows that the live game
+    in this chat accepts as a move. Only the combos the player
+    knows AND the live game accepts as a move earn a button — a
+    combo for a fight that isn't live, or a game that takes no
+    combos, earns none. The revision fences the tap to this table.
+
+    Module-level like ``_game_live_move_rows`` so the small stubs
+    the game tests build can drive the handlers that use it.
+    Shared by the skill list's "your combos" section and the
+    ``/skill combos`` catalog — one rule, two surfaces.
+    """
+    from ...games.skills import COMBO_CATALOG
+    pairs: list[tuple[str, str]] = []
+    room = engine.live(chat_key) if chat_key else None
+    if room is None:
+        return pairs
+    game = engine.games.get(room.game)
+    if game is None:
+        return pairs
+    for (first, second), combo in sorted(
+            COMBO_CATALOG.items(), key=lambda kv: kv[1].name):
+        if first not in learned or second not in learned:
+            continue
+        move = f"combo {first} + {second}"
+        try:
+            accepts = bool(game.is_move_text(move))
+        except Exception:  # noqa: BLE001 - a game that can't
+            accepts = False  # answer takes none
+        if accepts:
+            pairs.append((f"⚡ Cast {combo.name}",
+                          f"game move {room.revision} {move}"))
+    return pairs
+
+
 def _actionable_or_text(text: str, rows: list, *, session: str = "",
                         session_edit: bool = False) -> Any:
     """``actionable(text, rows)`` with over-budget pairs dropped;
@@ -173,14 +209,16 @@ def _stats_edits_in_place(player: Any) -> bool:
 def _stats_rows(unspent: int) -> list:
     """The stats sheet's button rows for this unspent balance:
     one +attr button per attribute while points remain, then the
-    Profile button. Shared by the display, spend, and failed-spend
-    renders so every state of the flow carries the same actions."""
+    Profile and Analysis buttons. Shared by the display, spend,
+    and failed-spend renders so every state of the flow carries
+    the same actions."""
     from ...games.stats import STAT_NAMES
 
     pairs: list[tuple[str, str]] = []
     if unspent > 0:
         pairs = [(f"+{a}", f"stats {a} 1") for a in STAT_NAMES]
     pairs.append(("👤 Profile", "game profile"))
+    pairs.append(("📊 Analysis", "game analysis"))
     return [pairs[i:i + 2] for i in range(0, len(pairs), 2)]
 
 
@@ -407,6 +445,8 @@ class RuntimeGamesMixin:
             lines.append("  /gift confirm · /gift cancel · /gift history")
             lines.append("  /game stats [name] · /game balance · /game shop · "
                          "/game leaderboard")
+            lines.append("  /game analysis [name] — your full gameplay record: "
+                         "wins, losses, fight patterns")
             lines.append("  /game fair — provable-fairness status · "
                          "/game seed <word> — your entropy for fair tables")
             lines.append("  /game events — this week's season & bonuses")
@@ -589,7 +629,8 @@ class RuntimeGamesMixin:
             _profile_rows = [[("⚔️ Arena", "game arena"),
                               ("🛒 Shop", "game shop"),
                               ("🏆 Leaderboard", "game leaderboard")],
-                             [("📊 My stats", "stats")]]
+                             [("📊 My stats", "stats"),
+                              ("📊 Analysis", "game analysis")]]
             _profile_session = (
                 _STATS_SESSION
                 if _stats_edits_in_place(player) else "")
@@ -613,6 +654,37 @@ class RuntimeGamesMixin:
                     session=_profile_session,
                     session_edit=bool(_profile_session))
             return "usage: /game profile [name]"
+        if verb == "analysis":
+            # the full gameplay record — career totals, per-game
+            # record, arena fight patterns from the real finished
+            # rooms, recent form, tips. A records surface in the
+            # profile/stats flow, never a match-end message.
+            from ...games.analysis import build_analysis
+            _analysis_rows = [[("👤 Profile", "game profile"),
+                              ("📊 My stats", "stats")]]
+            _analysis_session = (
+                _STATS_SESSION
+                if _stats_edits_in_place(player) else "")
+            want = " ".join(parts[1:]).strip().lower()
+            if want:
+                for prof in engine.store.all():
+                    if want in prof.key.lower() or want in prof.name.lower():
+                        return _actionable_or_text(
+                            build_analysis(engine.db, prof.key,
+                                           display_name=prof.name),
+                            _analysis_rows,
+                            session=_analysis_session,
+                            session_edit=bool(_analysis_session))
+                return f"no player found matching {want!r}."
+            if player is not None:
+                return _actionable_or_text(
+                    build_analysis(
+                        engine.db, player.key,
+                        display_name=getattr(player, "name", "")),
+                    _analysis_rows,
+                    session=_analysis_session,
+                    session_edit=bool(_analysis_session))
+            return "usage: /game analysis [name]"
         if verb == "stats":
             want = " ".join(parts[1:]).strip().lower()
             if want:
@@ -638,7 +710,7 @@ class RuntimeGamesMixin:
             prof = engine.store.get_for(player)
             items = ", ".join(f"{k}×{v}" for k, v in (prof.items or {}).items()) or "none"
             return _actionable_or_text(
-                f"🪙 {prof.coins} coins · {prof.points} points · items: {items}",
+                f"🪙 {prof.coins:,} · {prof.points:,} points · items: {items}",
                 [[("🎮 Play", "game list")]])
         if verb == "shop":
             rest = " ".join(parts[1:]).strip()
@@ -945,7 +1017,7 @@ class RuntimeGamesMixin:
 
             return actionable(
                 f"⚠️ delete your game profile?\n"
-                f"level {lvl} · {prof.coins} coins · "
+                f"level {lvl} · 🪙 {prof.coins} · "
                 f"{prof.games_played} games · {prof.wins}W-{prof.losses}L\n"
                 f"this wipes XP, coins, gear, skills and stats.\n"
                 f"you have 48 hours to undo it — just play any game.",
@@ -1142,7 +1214,7 @@ class RuntimeGamesMixin:
                     f"{broken}")
 
         if cmd == "inventory":
-            lines = [f"🎒 {player.name}'s kit — {prof.coins} coins"]
+            lines = [f"🎒 {player.name}'s kit — 🪙 {prof.coins}"]
             worn = gear.equipped(player.key)
             if worn:
                 lines.append("equipped:")
@@ -1233,18 +1305,18 @@ class RuntimeGamesMixin:
             if new_balance is None:
                 prof_now = store.get_for(player)
                 return _actionable_or_text(
-                    (f"repairing {name} costs {cost}c — "
-                     f"you have {prof_now.coins}c."),
+                    (f"repairing {name} costs 🪙 {cost} — "
+                     f"you have 🪙 {prof_now.coins}."),
                     [[("🎒 Inventory", "inventory")]])
             if gear.apply_repair(inst.id):
                 return _actionable_or_text(
-                    f"🔧 {name} — good as new, {cost}c.",
+                    f"🔧 {name} — good as new, 🪙 {cost}.",
                     [[("🎒 Inventory", "inventory")]])
             # repair failed after taking coins — refund, never lose coins.
             # (False also means a concurrent repair already fixed it.)
             store.add_coins(player, cost, f"repair-refund:{inst.slug}")
             return _actionable_or_text(
-                f"repair didn't go through — {cost}c refunded.",
+                f"repair didn't go through — 🪙 {cost} refunded.",
                 [[("🎒 Inventory", "inventory")]])
 
         return f"unknown gear command {cmd!r}."
@@ -1343,6 +1415,11 @@ class RuntimeGamesMixin:
         level = level_for_xp(prof.xp)
         learned = skills.learned(player.key)
         tiers = skills.tiers(player.key)
+        # career usage from finished arena rooms — filled in by
+        # the list view, the only surface that shows it (a fresh
+        # player, or a fight before tracking, reads empty).
+        skill_used: dict[str, int] = {}
+        combo_used: dict[str, int] = {}
         tail = (tail or "").strip()
 
         def _skill_line(defn: Any) -> str:
@@ -1375,7 +1452,7 @@ class RuntimeGamesMixin:
             return (f"{kind} {_design_name(defn.name)} [{defn.slug}]{up}{lock}\n"
                     f"   {defn.school} · {defn.desc}\n"
                     f"   lvl {_design_number(defn.level_req)}+ · "
-                    f"{_design_number(defn.cost)}c{cd}{extra}")
+                    f"🪙 {_design_number(defn.cost)}{cd}{extra}")
 
         def _learned_line(slug: str) -> str:
             defn = SKILL_CATALOG.get(slug)
@@ -1389,20 +1466,65 @@ class RuntimeGamesMixin:
                 up = defn.tiers[tier - 1]
                 nxt_name = tier_name(defn, tier + 1)
                 nxt = (f" → ⬆️ {_design_name(nxt_name)} "
-                       f"({_design_number(up.cost)}c, "
+                       f"(🪙 {_design_number(up.cost)}, "
                        f"lvl {_design_number(up.level_req)}+)")
-            return f"  ✅ {_design_name(eff.name)} ({tag}){nxt}"
+            # usage: how it casts, and how often it has — the cast
+            # line is the skill's own numbers (mana, cooldown,
+            # once-per-battle); the count is the career record
+            # from finished rooms, empty before tracking.
+            use = ""
+            if defn.kind == "active":
+                bits = [f"{_design_number(eff.mana_cost)} mana"]
+                if eff.cooldown:
+                    bits.append(f"{_design_number(eff.cooldown)}-turn cd")
+                if eff.once_per_battle:
+                    bits.append("once per battle")
+                use = "\n     cast: " + " · ".join(bits)
+                used = skill_used.get(slug, 0)
+                if used:
+                    use += f" · cast {_design_number(used)}× in fights"
+            else:
+                use = "\n     always on in the arena"
+            return f"  ✅ {_design_name(eff.name)} ({tag}){nxt}{use}"
 
         if not tail or tail.lower() in ("list", "show"):
             lines = [f"🥋 {_design_name(player.name)}'s skills — level "
                      f"{_design_number(level)}, "
-                     f"{_design_number(prof.coins)}c"]
+                     f"🪙 {_design_number(prof.coins)}"]
             if learned:
+                # career usage fills the learned lines with their
+                # cast line and fight counts (empty before tracking
+                # — usage is a bonus, never a blocker).
+                try:
+                    from ...games.analysis import collect_usage
+                    skill_used, combo_used, _n_tracked = collect_usage(
+                        engine.db, player.key)
+                except Exception:  # noqa: BLE001
+                    skill_used, combo_used = {}, {}
                 lines.append("learned:")
                 for slug in learned:
                     line = _learned_line(slug)
                     if line:
                         lines.append(line)
+                # the pairs this player can actually cast: both
+                # halves learned. Every combo's recipe lives in
+                # /skill combos; this is the player's own book.
+                from ...games.skills import COMBO_CATALOG
+                mine = [(k, c) for k, c in sorted(
+                    COMBO_CATALOG.items(), key=lambda kv: kv[1].name)
+                    if k[0] in learned and k[1] in learned]
+                if mine:
+                    lines.append("your combos — both halves learned:")
+                    for (first, second), combo in mine:
+                        used = combo_used.get(combo.name, 0)
+                        used_txt = (f" · hit {_design_number(used)}×"
+                                    if used else "")
+                        lines.append(
+                            f"  ⚡ {_design_name(combo.name)}\n"
+                            f"     {first} → {second} — "
+                            f"{combo.desc}{used_txt}")
+                    lines.append("cast one in a live fight with "
+                                 "combo <first> + <second>.")
                 lines.append("cast actives in the arena with "
                              "skill <name>; upgrade with "
                              "/skill upgrade <name>.")
@@ -1417,7 +1539,10 @@ class RuntimeGamesMixin:
             # The list's own actions: Learn what the school
             # teaches, Upgrade what's learned and has a next
             # tier (a tap that can't pay, or a level short, fails
-            # honestly — the same rule the learn reply ships).
+            # honestly — the same rule the learn reply ships),
+            # and Cast the player's own combos when a fight is
+            # live in this chat (shared rule with the combos
+            # catalog — see _live_combo_pairs).
             pairs: list[tuple[str, str]] = []
             for defn in avail:
                 pairs.append((f"📚 Learn {defn.name}",
@@ -1430,8 +1555,9 @@ class RuntimeGamesMixin:
                 if tier < max_tier(defn):
                     nxt = defn.tiers[tier - 1]
                     pairs.append(
-                        (f"⬆️ Upgrade {defn.name} ({nxt.cost}c)",
+                        (f"⬆️ Upgrade {defn.name} (🪙 {nxt.cost})",
                          f"skill upgrade {defn.slug}"))
+            pairs.extend(_live_combo_pairs(engine, chat_key, learned))
             rows = [pairs[i:i + 2] for i in range(0, len(pairs), 2)]
             return _actionable_or_text("\n".join(lines), rows)
 
@@ -1455,30 +1581,10 @@ class RuntimeGamesMixin:
                     f"     costs: {costs}")
             lines.append("cast with: combo <first> + <second>")
             text = "\n".join(lines)
-            # Cast rides the live fight in THIS chat: only the
-            # combos the player knows AND the live game accepts
-            # as a move earn a button — a combo for a fight that
-            # isn't live, or a game that takes no combos, earns
-            # none. The revision fences the tap to this table.
-            pairs: list[tuple[str, str]] = []
-            room = engine.live(chat_key) if chat_key else None
-            if room is not None:
-                game = engine.games.get(room.game)
-                if game is not None:
-                    for (first, second), combo in sorted(
-                            COMBO_CATALOG.items(),
-                            key=lambda kv: kv[1].name):
-                        if first not in learned or second not in learned:
-                            continue
-                        move = f"combo {first} + {second}"
-                        try:
-                            accepts = bool(game.is_move_text(move))
-                        except Exception:  # noqa: BLE001 - a game
-                            accepts = False  # that can't answer takes none
-                        if accepts:
-                            pairs.append(
-                                (f"⚡ Cast {combo.name}",
-                                 f"game move {room.revision} {move}"))
+            # Cast rides the live fight in THIS chat — the shared
+            # rule with the skill list's "your combos" section
+            # (see _live_combo_pairs).
+            pairs = _live_combo_pairs(engine, chat_key, learned)
             rows = [pairs[i:i + 2] for i in range(0, len(pairs), 2)]
             return _actionable_or_text(text, rows)
         if verb not in ("learn", "upgrade") or len(parts) < 2:
@@ -1495,8 +1601,8 @@ class RuntimeGamesMixin:
                 return (f"{defn.name} needs level {defn.level_req} — "
                         f"you're level {level}.")
             if prof.coins < defn.cost:
-                return (f"{defn.name} costs {defn.cost}c — "
-                        f"you have {prof.coins}c.")
+                return (f"{defn.name} costs 🪙 {defn.cost} — "
+                        f"you have 🪙 {prof.coins}.")
             new_balance = store.spend_coins(player, defn.cost,
                                             f"skill:{defn.slug}")
             if new_balance is None:
@@ -1531,7 +1637,7 @@ class RuntimeGamesMixin:
                    else "it's passive — always on in the arena.")
             text = (f"🥋 learned {_design_name(defn.name)}! "
                     f"({defn.school} school){up} — "
-                    f"{_design_number(new_balance)}c left. {use}{title_note}")
+                    f"🪙 {_design_number(new_balance)} left. {use}{title_note}")
             # The learned message carries its OWN next-actions — the
             # buttons the message itself names — never the generic
             # Rematch / Next / Leaderboard strip: a learn is not a
@@ -1547,7 +1653,7 @@ class RuntimeGamesMixin:
             first: list[tuple[str, str]] = []
             if max_tier(defn) > 1:
                 nxt = defn.tiers[0]
-                first.append((f"⬆️ Upgrade {defn.name} ({nxt.cost}c)",
+                first.append((f"⬆️ Upgrade {defn.name} (🪙 {nxt.cost})",
                               f"skill upgrade {defn.slug}"))
             if defn.kind == "active":
                 first.append(("⚔️ Cast in Arena", "game arena"))
@@ -1580,8 +1686,8 @@ class RuntimeGamesMixin:
             return (f"{nxt_name} needs level {up.level_req} — "
                     f"you're level {level}.")
         if prof.coins < up.cost:
-            return (f"{nxt_name} costs {up.cost}c to forge — "
-                    f"you have {prof.coins}c.")
+            return (f"{nxt_name} costs 🪙 {up.cost} to forge — "
+                    f"you have 🪙 {prof.coins}.")
         new_balance = store.spend_coins(player, up.cost,
                                         f"skill-up:{defn.slug}:{cur + 1}")
         if new_balance is None:
@@ -1594,7 +1700,7 @@ class RuntimeGamesMixin:
                 else " — more power waits at the next tier.")
         text = (f"⬆️ {_design_name(defn.name)} → "
                 f"{_design_name(nxt_name)}! {up.desc} "
-                f"({_design_number(new_balance)}c left){more}")
+                f"(🪙 {_design_number(new_balance)} left){more}")
         # The upgrade's own next steps: cast the stronger skill
         # in the arena, forge the next tier while it waits, and
         # the skill list.
@@ -1605,7 +1711,7 @@ class RuntimeGamesMixin:
         if cur + 1 < top:
             nxt2 = defn.tiers[cur]
             first.append(
-                (f"⬆️ Upgrade {tier_name(defn, cur + 2)} ({nxt2.cost}c)",
+                (f"⬆️ Upgrade {tier_name(defn, cur + 2)} (🪙 {nxt2.cost})",
                  f"skill upgrade {defn.slug}"))
         if first:
             rows.append(first)
@@ -1747,7 +1853,7 @@ class RuntimeGamesMixin:
         Two-step with confirmation so nobody fat-fingers their myth
         katana away:
 
-            /gift @ada 100            → preview a 100-coin gift
+            /gift @ada 100            → preview a gift of 🪙 100
             /gift @ada katana_rare    → preview a gear transfer
             /gift @ada potion         → preview a shop-item gift
             /gift confirm             → execute the pending gift
@@ -1771,7 +1877,7 @@ class RuntimeGamesMixin:
             pending = store.pending_for(player.key)
             lines = [
                 "🎁 gifting — send coins, gear, or items to another player:",
-                "  /gift @name 100          — gift 100 coins",
+                "  /gift @name 100          — gift 🪙 100",
                 "  /gift @name katana_rare  — gift a gear piece you own",
                 "  /gift @name potion       — gift a shop item you own",
                 "  /gift confirm | /gift cancel",
@@ -1853,17 +1959,17 @@ class RuntimeGamesMixin:
             if amount <= 0:
                 return "gift a positive amount of coins."
             if amount > 1_000_000:
-                return "that's a lot — keep gifts under 1,000,000 coins."
+                return "that's a lot — keep gifts under 🪙 1,000,000."
             bal = engine.store.get_for(player).coins
             if bal < amount:
-                return (f"you have {bal} coins — not enough for {amount}. "
+                return (f"you have 🪙 {bal} — not enough for 🪙 {amount}. "
                         f"win games to earn more.")
             gift = store.create(player.key, player.name, recipient.key,
                                 recipient.name, "coins", str(amount),
                                 amount=amount)
             return _actionable_or_text(
-                (f"🎁 preview: send {amount} coins to {recipient.name}?\n"
-                 f"you'll have {bal - amount} left.\n"
+                (f"🎁 preview: send 🪙 {amount} to {recipient.name}?\n"
+                 f"you'll have 🪙 {bal - amount} left.\n"
                  f"/gift confirm to send · /gift cancel to drop "
                  f"(expires in 5 min)"),
                 [[("✅ Confirm", "gift confirm"),
@@ -1949,7 +2055,7 @@ class RuntimeGamesMixin:
                 return f"transfer failed ({exc}) — refunded."
             noted = _done_note(store.mark_done(gift.id))
             self._notify_gift(recipient, gift, player)
-            return (f"🎁 sent {gift.amount} coins to {gift.recipient_name}! "
+            return (f"🎁 sent 🪙 {gift.amount} to {gift.recipient_name}! "
                     f"({new_bal} left){noted}")
 
         if gift.kind == "gear":
@@ -1994,7 +2100,7 @@ class RuntimeGamesMixin:
         try:
             chat_key = gift.recipient_key
             if gift.kind == "coins":
-                what = f"{gift.amount} coins"
+                what = f"🪙 {gift.amount}"
             elif gift.kind == "gear":
                 what = gift.ref
             else:
@@ -2611,7 +2717,7 @@ class RuntimeGamesMixin:
                 lines.append(result["reward_text"])
             reward = result.get("reward") or {}
             if reward.get("paid"):
-                lines.append(f"+{reward.get('coins', 0)} coins, "
+                lines.append(f"+🪙 {reward.get('coins', 0)}, "
                              f"+{reward.get('xp', 0)} XP")
             if result.get("streak"):
                 lines.append(f"🔥 streak: {result['streak']}")
@@ -2706,12 +2812,12 @@ class RuntimeGamesMixin:
             return f"👍 {result.get('message', 'Upvote counted.')}"
         if kind == "balance":
             balance = result.get("balance") or {}
-            lines = [f"🪙 Math balance: {balance.get('coins', 0)} coins · "
+            lines = [f"Math balance: 🪙 {balance.get('coins', 0)} · "
                      f"{balance.get('xp', 0)} XP"]
             entries = result.get("entries") or []
             for entry in entries[-5:]:
                 lines.append(f"  {entry.get('reason', '')}: "
-                             f"+{entry.get('amount_coins', 0)}c / "
+                             f"+{entry.get('amount_coins', 0)} 🪙 / "
                              f"+{entry.get('amount_xp', 0)}xp")
             if result.get("disclaimer"):
                 lines.append(result["disclaimer"])
@@ -2729,7 +2835,7 @@ class RuntimeGamesMixin:
                                  f"{result.get('duel_winner') or 'tie'}")
                 if (result.get("reward") or {}).get("paid"):
                     reward = result["reward"]
-                    lines.append(f"+{reward.get('coins', 0)} coins, "
+                    lines.append(f"+🪙 {reward.get('coins', 0)}, "
                                  f"+{reward.get('xp', 0)} XP")
                 return "\n".join(lines)
             return f"❌ {result.get('message', 'Not quite.')}"
@@ -3760,7 +3866,7 @@ class RuntimeGamesMixin:
         name = (display_name or "").strip() or prof.name or prof.key
         return (f"📊 {name} — {prof.wins}W {prof.losses}L "
                 f"{prof.draws}D · {pct}% · {streak}\n"
-                f"   {games} games · {prof.coins} coins · {prof.points} points "
+                f"   {games} games · 🪙 {prof.coins} · {prof.points} points "
                 f"· items: {items}")
 
     # ── arena ────────────────────────────────────────────────────────────────
@@ -5530,7 +5636,7 @@ class RuntimeGamesMixin:
         new_balance = store.spend_coins(player, stake, "predict:stake")
         if new_balance is None:
             prof = store.get_for(player)
-            return (f"stake is {stake}c but you only have {prof.coins}c — "
+            return (f"stake is 🪙 {stake} but you only have 🪙 {prof.coins} — "
                     "win games to earn more.")
 
         roll = random.randint(1, 100)
@@ -5539,7 +5645,7 @@ class RuntimeGamesMixin:
             payout = stake * 2
             balance = store.add_coins(player, payout, "predict:win")
             return (f"\U0001f3b2 rolled {roll} — {side} {line}: "
-                    f"you called it! +{payout}c (balance {balance}c)")
+                    f"you called it! +{payout} 🪙 (balance 🪙 {balance})")
         balance = store.get_for(player).coins
         return (f"\U0001f3b2 rolled {roll} — {side} {line}: missed it. "
-                f"-{stake}c (balance {balance}c)")
+                f"-{stake} 🪙 (balance 🪙 {balance})")

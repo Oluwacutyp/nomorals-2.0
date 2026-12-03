@@ -39,7 +39,7 @@ def _balance_line(room: Room) -> str:
     human = _human(room)
     if purse is None or human is None:
         return ""
-    return f"your balance: {purse.balance(human)} coins ({purse.name})"
+    return f"your balance: 🪙 {purse.balance(human)} ({purse.name})"
 
 
 # ── 1. blackjack ────────────────────────────────────────────────────────────
@@ -127,7 +127,7 @@ class BlackjackGame(MultiGame):
                 if not purse.debit(human, int(s["bet"]),
                                    "blackjack bet"):
                     raise ValueError(
-                        f"blackjack stakes {s['bet']} coins — "
+                        f"blackjack stakes 🪙 {s['bet']} — "
                         f"{human.name} has {purse.balance(human)} in "
                         f"the {purse.name}. Earn coins in any game "
                         "first, then come back.")
@@ -145,7 +145,7 @@ class BlackjackGame(MultiGame):
                 who = human.name if human is not None else "the player"
                 feed(room, f"{who} is dealt a natural BLACKJACK",
                      big=True)
-        bet_line = f"bet: {s['bet']} coins"
+        bet_line = f"bet: 🪙 {s['bet']}"
         if s.get("escrow"):
             bet_line += " — staked from your balance"
         tail = "hit / stand / double / split"
@@ -187,14 +187,14 @@ class BlackjackGame(MultiGame):
             if purse is not None and not player.is_ai:
                 add = int(s["bet"])
                 if not purse.debit(player, add, "blackjack double"):
-                    return [f"doubling stakes {add} more coins — "
+                    return [f"doubling stakes 🪙 {add} more — "
                             f"your balance is {purse.balance(player)} "
                             f"in the {purse.name}, not enough"]
                 s["escrow"] = int(s.get("escrow", 0)) + add
             s["bet"] *= 2
             s["natural"] = False
             s["player"].append(s["deck"].pop())
-            out = [f"doubled to {s['bet']} coins, drew "
+            out = [f"doubled to 🪙 {s['bet']}, drew "
                    f"[{self._card_name(s['player'][-1])}]"]
             s["done"] = True
             out.extend(self._dealer_play(room))
@@ -206,7 +206,7 @@ class BlackjackGame(MultiGame):
             if purse is not None and not player.is_ai:
                 add = int(s["bet"])
                 if not purse.debit(player, add, "blackjack split"):
-                    return [f"splitting stakes {add} more coins — "
+                    return [f"splitting stakes 🪙 {add} more — "
                             f"your balance is {purse.balance(player)} "
                             f"in the {purse.name}, not enough"]
                 s["escrow"] = int(s.get("escrow", 0)) + add
@@ -374,7 +374,7 @@ class BlackjackGame(MultiGame):
         s["escrow"] = 0
         s["wager_settled"] = True
         s["wager_net"] = 0
-        return (f"💰 {player.name}'s {escrow}-coin blackjack bet "
+        return (f"{player.name}'s 🪙 {escrow} blackjack bet "
                 "was refunded.")
 
 
@@ -441,7 +441,7 @@ class RouletteGame(MultiGame):
         if int(s.get("escrow", 0)) <= 0:
             if not purse.debit(player, int(s["amount"]),
                                "roulette bet"):
-                return (f"a bet stakes {s['amount']} coins — your "
+                return (f"a bet stakes 🪙 {s['amount']} — your "
                         f"balance is {purse.balance(player)} in the "
                         f"{purse.name}, not enough")
             s["escrow"] = int(s["amount"])
@@ -497,7 +497,7 @@ class RouletteGame(MultiGame):
                 mult_total = 36
                 feed(room,
                      f"{player.name} calls the number {num} — "
-                     f"it lands, {s['amount'] * 35} coins!",
+                     f"it lands, 🪙 {s['amount'] * 35}!",
                      big=True)
             elif s["bet_type"] == "color" and s["bet_value"] == color:
                 won = True
@@ -513,9 +513,9 @@ class RouletteGame(MultiGame):
                 s["credit"] = credit
                 # score is the NET result: profit after the stake
                 s["payout"] = credit - s["amount"]
-                out.append(f"🏆 you win {credit} coins!")
+                out.append(f"🏆 you win 🪙 {credit}!")
             else:
-                out.append(f"you lose {s['amount']} coins.")
+                out.append(f"you lose 🪙 {s['amount']}.")
                 s["payout"] = -s["amount"]
             return out
         return ["bet <type> then spin"]
@@ -577,7 +577,7 @@ class RouletteGame(MultiGame):
         s["escrow"] = 0
         s["wager_settled"] = True
         s["wager_net"] = 0
-        return (f"💰 {player.name}'s {escrow}-coin roulette bet "
+        return (f"{player.name}'s 🪙 {escrow} roulette bet "
                 "was refunded.")
 
 
@@ -636,22 +636,22 @@ class SlotsGame(MultiGame):
         purse = table_purse(room)
         if purse is None or player.is_ai:
             s["bet"] = amt
-            return f"bet set to {amt} coins"
+            return f"bet set to 🪙 {amt}"
         escrow = int(s.get("escrow", 0))
         bal = purse.balance(player)
         if bal + escrow < amt:
-            return (f"bet is {amt} coins — your balance is {bal} "
+            return (f"bet is 🪙 {amt} — your balance is 🪙 {bal} "
                     f"in the {purse.name}, not enough")
         if escrow:
             purse.credit(player, escrow, "slots bet change")
             s["escrow"] = 0
         if not purse.debit(player, amt, "slots bet"):
-            return (f"bet is {amt} coins — your balance is "
+            return (f"bet is 🪙 {amt} — your balance is "
                     f"{purse.balance(player)} in the {purse.name}, "
                     "not enough")
         s["bet"] = amt
         s["escrow"] = amt
-        return (f"bet set to {amt} coins — taken from your balance "
+        return (f"bet set to 🪙 {amt} — taken from your balance "
                 f"({purse.balance(player)} left)")
 
     def _ensure_stake(self, room, player):
@@ -667,7 +667,7 @@ class SlotsGame(MultiGame):
         if bet <= 0:
             return "place a bet first — bet <amount>"
         if not purse.debit(player, bet, "slots bet"):
-            return (f"spin stakes {bet} coins — your balance is "
+            return (f"spin stakes 🪙 {bet} — your balance is "
                     f"{purse.balance(player)} in the {purse.name}, "
                     "not enough")
         s["escrow"] = bet
@@ -700,7 +700,7 @@ class SlotsGame(MultiGame):
                     out.append("💎💎💎 JACKPOT! 💎💎💎")
                     feed(room,
                          f"{player.name} hits the diamond JACKPOT — "
-                         f"{s['bet'] * mult} coins!",
+                         f"🪙 {s['bet'] * mult}!",
                          big=True)
                 elif sym == "7️⃣":
                     mult = 10
@@ -714,13 +714,13 @@ class SlotsGame(MultiGame):
                 s["mult"] = mult
                 # score/settle read the NET: credit minus the stake
                 s["payout"] = payout - s["bet"]
-                out.append(f"🏆 three {sym} — you win {payout} coins!")
+                out.append(f"🏆 three {sym} — you win 🪙 {payout}!")
             elif reels[0] == reels[1] or reels[1] == reels[2] or reels[0] == reels[2]:
                 s["payout"] = 0  # break even
                 out.append("two matching — bet returned.")
             else:
                 s["payout"] = -s["bet"]
-                out.append(f"no match — you lose {s['bet']} coins.")
+                out.append(f"no match — you lose 🪙 {s['bet']}.")
             return out
         return ["bet <amount> then spin"]
 
@@ -785,7 +785,7 @@ class SlotsGame(MultiGame):
         s["escrow"] = 0
         s["wager_settled"] = True
         s["wager_net"] = 0
-        return (f"💰 {player.name}'s {escrow}-coin slots bet "
+        return (f"{player.name}'s 🪙 {escrow} slots bet "
                 "was refunded.")
 
 

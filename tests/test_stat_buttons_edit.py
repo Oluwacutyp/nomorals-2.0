@@ -115,8 +115,11 @@ class StatsSessionDeclarationTests(unittest.TestCase):
         self.assertEqual(out.session, "stats")
         self.assertTrue(out.session_edit)
         self.assertIn("only 0 unspent point(s)", out.text)
-        # No +attr buttons with nothing to spend — Profile stays.
-        self.assertEqual(_cmds(out), [("👤 Profile", "game profile")])
+        # No +attr buttons with nothing to spend — Profile stays,
+        # and the stats rows gained an Analysis button (game-UX lane
+        # 2026-12-03: the records surface lives on the stats rows).
+        self.assertEqual(_cmds(out), [("👤 Profile", "game profile"),
+                                      ("📊 Analysis", "game analysis")])
 
     def test_whatsapp_declares_no_session(self):
         _grant(self.stub, self.wa)

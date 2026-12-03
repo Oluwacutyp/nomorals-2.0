@@ -191,7 +191,9 @@ class GameResultDesignTests(unittest.TestCase):
         card = self._card()
         self.assertIn("🏁 **slots** — final", card)
         self.assertIn("🏆 𝕎𝕀ℕ · 𝒫ℯ𝒶𝒸ℯ𝓉𝒽ℯ𝒻𝒾𝓇𝓈𝓉", card)
-        self.assertIn("🥇 𝒫ℯ𝒶𝒸ℯ𝓉𝒽ℯ𝒻𝒾𝓇𝓈𝓉 · 𝟝𝟜𝟘 score · 𝟙𝟚𝟝𝟘c",
+        # coin amounts wear 🪙 (owner order 2026-12-03) — the
+        # "𝟙𝟚𝟝𝟘c" form is the replaced state.
+        self.assertIn("🥇 𝒫ℯ𝒶𝒸ℯ𝓉𝒽ℯ𝒻𝒾𝓇𝓈𝓉 · 𝟝𝟜𝟘 score · 🪙 𝟙𝟚𝟝𝟘",
                       card)
 
     def test_rematch_strip_still_derives(self):
@@ -258,10 +260,12 @@ class SkillDesignTests(unittest.TestCase):
     def test_learn_reply_is_designed_and_buttons_stay_plain(self):
         reply = self._learn()
         self.assertIn("learned 𝒮𝓁𝒶𝓎𝒾𝓃ℊ ℱℴ𝓇𝒸ℯ!", reply.text)
-        self.assertIn("𝟛𝟟𝟝c left", reply.text)
+        # coins render 🪙 (owner order 2026-12-03) — the "375c"
+        # form is the replaced state, not the format.
+        self.assertIn("🪙 𝟛𝟟𝟝 left", reply.text)
         labels = [label for row in (getattr(reply, "buttons", None) or [])
                   for label, _ in row]
-        self.assertIn("⬆️ Upgrade Slaying Force (9000c)", labels)
+        self.assertIn("⬆️ Upgrade Slaying Force (🪙 9000)", labels)
 
 
 class ModerationDesignTests(unittest.TestCase):

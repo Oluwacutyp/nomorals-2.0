@@ -110,6 +110,9 @@ TITLE_CATALOG: tuple[Title, ...] = (
           "arena_dual_10", _fx(combo_pct=0.15)),
     Title("gambler", "Gambler", "Win a dual-cast with under 30% odds.",
           "arena_lucky_dual", _fx(combo_pct=0.10)),
+    Title("perfect_weave", "Perfect Weave",
+          "Land a dual-cast at 95%+ success.", "arena_perfect_dual",
+          _fx(combo_pct=0.10)),
 )
 
 

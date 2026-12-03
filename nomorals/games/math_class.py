@@ -294,8 +294,8 @@ def _g_med_word(rng: random.Random) -> tuple:
     pens, pen_price = rng.randint(2, 9), rng.randint(3, 15)
     books, book_price = rng.randint(2, 8), rng.randint(5, 25)
     ans = pens * pen_price + books * book_price
-    q = (f"Ada buys {pens} pens at {pen_price} coins each and {books} "
-         f"notebooks at {book_price} coins each. What does she pay in total?")
+    q = (f"Ada buys {pens} pens at 🪙 {pen_price} each and {books} "
+         f"notebooks at 🪙 {book_price} each. What does she pay in total?")
     return (q, ans, str(ans), f"Answer: {ans}",
             [f"Pens: {pens} × {pen_price} = {pens * pen_price}.",
              f"Notebooks: {books} × {book_price} = {books * book_price}.",

@@ -162,13 +162,13 @@ def reward_for(
 
     # The streak badge and the tier badge are both earned; report both.
     badges = [b for b in (row["badge"], streak_badge) if b]
-    parts = [f"base {row['coins']}c + {row['xp']} XP ({key})"]
+    parts = [f"base 🪙 {row['coins']} + {row['xp']} XP ({key})"]
     if bonus:
         parts.append(f"streak x{1.0 + bonus:g} ({streak_days}d)")
     if repeat_count:
         parts.append(f"repeat decay x{decay:g}")
     if first_clear:
-        parts.append(f"first-clear chest +{chest_coins}c +{chest_xp} XP")
+        parts.append(f"first-clear chest +🪙 {chest_coins} +{chest_xp} XP")
     return {
         "difficulty": key,
         "coins": coins,
@@ -224,7 +224,7 @@ def pool_split(pool: int, placements: int) -> list[int]:
 
 def describe_reward(reward: dict[str, Any]) -> str:
     """One-line human rendering of a computed reward."""
-    bits = [f"+{reward['coins']} coins", f"+{reward['xp']} XP"]
+    bits = [f"+🪙 {reward['coins']}", f"+{reward['xp']} XP"]
     if reward.get("badge"):
         bits.append(f"🏅 {reward['badge']}")
     if reward.get("title"):

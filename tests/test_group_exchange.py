@@ -488,11 +488,12 @@ def test_runtime_quote_convert_and_balance_line(tmp_path):
     engine.store.add_coins(ada, 50_000, reason="seed")
     quote = rt._control_exchange_convert("", _msg())
     text = getattr(quote, "text", str(quote))
-    assert "100 coins → 14 sparks" in text, text
+    # coins render 🪙 (owner order 2026-12-03).
+    assert "🪙 100 → 14 sparks" in text, text
     assert "20,000 of 20,000 sparks left" in text, text
     done = rt._control_exchange_convert("1000", _msg())
     text = getattr(done, "text", str(done))
-    assert "1,000 coins →" in text and "140" in text, text
+    assert "🪙 1,000 →" in text and "140" in text, text
     assert engine.store.get_for(ada).coins == 49_000
     assert surface.economy.balance(KEY, "55") == 140
     back = rt._control_exchange_convert("sparks 140", _msg())
@@ -500,7 +501,7 @@ def test_runtime_quote_convert_and_balance_line(tmp_path):
     # the forward leg drew the pool (rate 14 → 13), so the 140
     # sparks buy back at the moved rate, minus the spread
     expected = reverse_coins(140, 13, dict(EXCHANGE_DEFAULTS))
-    assert f"{expected} coins" in text, text
+    assert f"🪙 {expected}" in text, text
     assert engine.store.get_for(ada).coins == 49_000 + expected
     bal = rt._control_balance(_msg())
     text = getattr(bal, "text", str(bal))
