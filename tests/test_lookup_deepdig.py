@@ -251,7 +251,9 @@ class RenderTests(unittest.TestCase):
         })
         assert "hello all" in text
         assert "from them" in text
-        assert "1 live" in text
+        # lookup-format lane 2026-12-03: the deep-dig board wears
+        # the design system — the Stories count is double-struck.
+        assert "𝟙 live" in text
         assert "github" in text
         assert "MTN Nigeria" in text
         assert "spam" in text
@@ -363,10 +365,11 @@ class DeepDigRuntimeTests(unittest.TestCase):
                        "location": "Lagos"},
             "tried": "numverify: MTN Nigeria, mobile, Nigeria"}
         out = self._lookup("5478650254", "7")
-        assert "Deep dig" in out
+        # lookup-format lane 2026-12-03: the dossier wears the design system — section titles in monospace, key numbers in double-struck digits. The facts are unchanged; only the presentation is styled.
+        assert "𝙳𝙴𝙴𝙿 𝙳𝙸𝙶" in out
         assert "hello all" in out
         assert "from them" in out
-        assert "1 live" in out
+        assert "𝟙 live" in out
         assert "github" in out
         assert "https://github.com/ada_one" in out
         assert "MTN Nigeria" in out
@@ -378,11 +381,11 @@ class DeepDigRuntimeTests(unittest.TestCase):
         # carrier / shared-WhatsApp-groups joined the table and
         # the old weights were trimmed): tg_exists 22 + sweep 7
         # + message_dig 6 + stories 3 = 38 (was 44).
-        assert "38/100" in out
+        assert "𝟛𝟠/𝟙𝟘𝟘" in out
 
     def test_dossier_renders_with_every_dig_rung_missing(self):
         out = self._lookup("5478650254", "7")
-        assert "Deep dig" in out
+        assert "𝙳𝙴𝙴𝙿 𝙳𝙸𝙶" in out
         assert "no mentions found" in out
         assert "none live right now" in out
         assert "no public profiles" in out

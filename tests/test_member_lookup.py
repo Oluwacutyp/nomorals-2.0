@@ -322,7 +322,9 @@ class _LookupRuntimeTests(unittest.TestCase):
         assert "verified" in out
         assert "Ada's channel" in out
         assert "@ada_old" in out  # Also known as
-        assert "3 on file" in out  # Profile photo count
+        # lookup-format lane 2026-12-03: the photo count is a key
+        # number, so its digit is double-struck.
+        assert "𝟛 on file" in out  # Profile photo count
         assert "Last username change" in out
         assert "Last name change" in out
 

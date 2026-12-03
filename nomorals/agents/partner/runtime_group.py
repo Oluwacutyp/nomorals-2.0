@@ -3989,6 +3989,10 @@ class RuntimeGroupMixin:
         """
         from ...social.chat.account_age import render_account_age
         from ...social.chat.base import ChatKind, ChatRef
+        from ...social.chat.design import divider as _design_divider
+        from ...social.chat.design import name as _design_name
+        from ...social.chat.design import number as _design_number
+        from ...social.chat.design import section as _design_section
         from ...social.chat.typography import Card, render_card
 
         surface = self._group_surface()
@@ -4341,7 +4345,15 @@ class RuntimeGroupMixin:
         else:
             title = name or (f"@{username}" if username
                              else f"Telegram {target_id}")
-        card = Card("moderation", title=title, icon="🔍")
+        # The dossier wears the design system (lookup-format
+        # lane, 2026-12-03): the subject name in script, section
+        # titles in monospace, key counts in double-struck
+        # digits, a divider rule between sections.  Labels stay
+        # plain (the settled font map), identifiers (IDs,
+        # handles, phones, URLs) stay plain ASCII, and the
+        # footer stamp is untouched — the render path stamps it.
+        card = Card("moderation", title=_design_name(title),
+                    icon="🔍")
         first_seen = member.get("first_seen")
         total_messages = 0
         for entry in groups:
@@ -4450,7 +4462,7 @@ class RuntimeGroupMixin:
                     ("First seen by Devon", _fmt_ts(first_seen)),
                     ("Joined", _fmt_ts(member.get("joined_ts")
                                        or first_seen)),
-                    ("Messages", total_messages),
+                    ("Messages", _design_number(total_messages)),
                     ("Account age",
                      "not applicable on WhatsApp")]
         else:
@@ -4508,7 +4520,8 @@ class RuntimeGroupMixin:
                 photo_text = "yes"
                 photo_count = live.get("photo_count")
                 if isinstance(photo_count, int):
-                    photo_text += f" ({photo_count} on file)"
+                    photo_text += (f" ({_design_number(photo_count)}"
+                                   " on file)")
                 last_photo = _last_change("photo_changed")
                 if last_photo != "no change on record":
                     photo_text += f" · last changed {last_photo}"
@@ -4571,7 +4584,7 @@ class RuntimeGroupMixin:
                     ("First seen by Devon", _fmt_ts(first_seen)),
                     ("Joined", _fmt_ts(member.get("joined_ts")
                                        or first_seen)),
-                    ("Messages", total_messages),
+                    ("Messages", _design_number(total_messages)),
                     ("Last seen", _fmt_ts(member.get("last_seen"))),
                     ("Account age", render_account_age(target_id)),
                     ("WhatsApp registration",
@@ -4625,15 +4638,23 @@ class RuntimeGroupMixin:
                                 ", ".join(f"@{u}"
                                           for u in extra_names)))
         card.stats(rows)
+
+        def _rule() -> None:
+            """A divider rule between dossier sections."""
+            card.line(_design_divider())
+
         if groups:
+            _rule()
             card.board("\n".join(
                 f"{entry['title']} ({entry['key']})"
                 for entry in groups),
-                title=f"Groups — in {len(groups)} of Devon's "
-                      "groups")
+                title=_design_section(
+                    f"Groups — in {_design_number(len(groups))} "
+                    "of Devon's groups"))
         else:
+            _rule()
             card.board("no record in Devon's groups",
-                       title="Groups")
+                       title=_design_section("Groups"))
         if not is_whatsapp:
             # The userbot's shared chats are a Telegram read;
             # a WhatsApp dossier never names them.  The read
@@ -4641,26 +4662,31 @@ class RuntimeGroupMixin:
             # board reuses the one call.
             common = common_chats
             if common:
+                _rule()
                 card.board("\n".join(
                     f"{chat.get('title') or chat.get('id')}"
                     for chat in common),
-                    title="Shared with the userbot account")
+                    title=_design_section(
+                        "Shared with the userbot account"))
             elif isinstance(
                     (live or {}).get("common_chats_count"), int):
                 # Slice 2: the userbot list is empty (down, or no
                 # shared groups through it) but the bot session's
                 # own GetFullUser still carries the count — a
                 # count with no titles beats silence.
+                _rule()
                 card.board(
-                    f"{live['common_chats_count']} shared group(s) "
+                    f"{_design_number(live['common_chats_count'])} "
+                    "shared group(s) "
                     "— count only (userbot list unavailable)",
-                    title="Shared groups")
+                    title=_design_section("Shared groups"))
         if is_whatsapp and wa_shared:
+            _rule()
             card.board("\n".join(
                 f"{row.get('group_title')}"
                 + (f" — {row['role']}" if row.get("role") else "")
                 for row in wa_shared),
-                title="Shared WhatsApp groups")
+                title=_design_section("Shared WhatsApp groups"))
         if history:
             def _history_line(change: dict) -> str:
                 kind = str(change.get("kind") or "changed")
@@ -4674,17 +4700,22 @@ class RuntimeGroupMixin:
                         f"{change.get('old') or '—'} → "
                         f"{change.get('new') or '—'} ({when})")
 
+            _rule()
             card.board("\n".join(
                 _history_line(change)
                 for change in history[-10:]),
-                title=f"Identity history ({len(history)} total)")
+                title=_design_section(
+                    f"Identity history "
+                    f"({_design_number(len(history))} total)"))
         if not is_whatsapp and dig:
             # The deep dig: what was said, live stories, the handle
             # elsewhere, number intel, local detail.  A lookup reads
             # these live; the board says what each rung found.
             from ...agents.lookup_deepdig import render_deepdig
 
-            card.board(render_deepdig(dig), title="Deep dig")
+            _rule()
+            card.board(render_deepdig(dig),
+                       title=_design_section("Deep dig"))
         if not is_whatsapp:
             # Public links on file for this @handle, from the
             # OSINT identity graph — what other investigations
@@ -4692,17 +4723,23 @@ class RuntimeGroupMixin:
             # never crawls the web on its own.
             links = self._lookup_graph_links(username)
             if links:
+                _rule()
                 card.board("\n".join(links),
-                           title="Public links on file")
+                           title=_design_section(
+                               "Public links on file"))
         if primary_key:
             try:
                 wallet = surface.economy.balance(primary_key,
                                                  target_id)
                 banked = surface.economy.bank_balance(primary_key,
                                                       target_id)
+                # The key stays plain ASCII in the title — a
+                # styled title would uppercase it.
+                _rule()
                 card.stats([("Wallet", f"{wallet}"),
                             ("Banked", f"{banked}")],
-                           title=f"Economy — {primary_key}")
+                           title=f"{_design_section('Economy')} — "
+                                 f"{primary_key}")
             except Exception:  # noqa: BLE001 - dossier survives
                 pass
             warns = (member.get("warns") or [])
@@ -4722,28 +4759,35 @@ class RuntimeGroupMixin:
                            if str(a.user_id) == target_id]
             except Exception:  # noqa: BLE001 - dossier survives
                 appeals = []
-            mod_rows = [("Warnings", f"{len(warns)}"),
-                        ("Strikes", f"{strikes}"),
-                        ("Bans", f"{len(bans)}"),
-                        ("Appeals", f"{len(appeals)}")]
-            card.stats(mod_rows, title="Moderation")
+            mod_rows = [("Warnings", _design_number(len(warns))),
+                        ("Strikes", _design_number(strikes)),
+                        ("Bans", _design_number(len(bans))),
+                        ("Appeals", _design_number(len(appeals)))]
+            _rule()
+            card.stats(mod_rows,
+                       title=_design_section("Moderation"))
             for ban in bans:
                 scope = (ban.group_id or "global")
                 state = ("lifted" if ban.lifted_at else "active")
+                _rule()
                 card.board(f"{state} ban in {scope}: "
                            f"{ban.reason or 'no reason given'}",
-                           title="Ban")
+                           title=_design_section("Ban"))
             for appeal in appeals:
+                _rule()
                 card.board(f"{appeal.status}: "
                            f"{appeal.reason or 'no reason given'}",
-                           title="Appeal")
+                           title=_design_section("Appeal"))
             try:
                 records = surface.reputation_view(
                     primary_key, target_id, username=username,
                     name=name).get("records") or []
                 if records:
-                    card.stats([("Records", f"{len(records)}")],
-                               title="Reputation")
+                    _rule()
+                    card.stats(
+                        [("Records",
+                          _design_number(len(records)))],
+                        title=_design_section("Reputation"))
             except Exception:  # noqa: BLE001 - dossier survives
                 pass
         dossier = render_card(
@@ -5551,9 +5595,14 @@ class RuntimeGroupMixin:
     @staticmethod
     def _lookup_pivot_score_text(signals) -> str:
         from ...agents.osint_pivots import score_pivots
+        from ...social.chat.design import number as _design_number
 
         scored = score_pivots(signals or {})
-        text = f"{scored['score']}/100 ({scored['band']})"
+        # The score is the dossier's key number: its digits wear
+        # the double-struck style (lookup-format lane,
+        # 2026-12-03).  The band and the missing list stay plain.
+        text = (f"{_design_number(str(scored['score']) + '/100')} "
+                f"({scored['band']})")
         missing = scored.get("missing") or []
         if missing:
             text += " — missing: " + ", ".join(missing)
@@ -5974,16 +6023,20 @@ class RuntimeGroupMixin:
         ran: fragment, the t.me/s preview (channels/groups
         only), wa.me on a public phone, and the composite
         confidence."""
+        from ...social.chat.design import name as _design_name
+        from ...social.chat.design import number as _design_number
         from ...social.chat.typography import Card, render_card
 
         pivots = pivots or {}
         card = Card(f"Telegram — {tme.get('name') or wanted}")
         rows = [
-            ("Display name", str(tme.get("name") or "")),
+            ("Display name",
+             _design_name(str(tme.get("name") or ""))),
             ("Verified", "yes" if tme.get("verified") else "no"),
             ("Bio", str(tme.get("bio") or "no bio")),
             ("Photo", str(tme.get("photo_url") or "no photo link")),
-            ("Subscribers", str(tme.get("subscribers") or "—")),
+            ("Subscribers",
+             _design_number(str(tme.get("subscribers") or "—"))),
         ]
         if pivots:
             rows.append(

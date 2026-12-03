@@ -357,27 +357,28 @@ class DeepDig2RuntimeTests(unittest.TestCase):
             "status": "found", "detail": {"name": "Ada Lovelace"},
             "tried": "caller id: Ada Lovelace"}
         out = self._lookup("5478650254", "7")
-        assert "Deep dig" in out
-        assert "Breaches — appears in leaked data:" in out
+        # lookup-format lane 2026-12-03: the dossier wears the design system — section titles in monospace, key numbers in double-struck digits. The facts are unchanged; only the presentation is styled.
+        assert "𝙳𝙴𝙴𝙿 𝙳𝙸𝙶" in out
+        assert "𝙱𝚁𝙴𝙰𝙲𝙷𝙴𝚂 — 𝙰𝙿𝙿𝙴𝙰𝚁𝚂 𝙸𝙽 𝙻𝙴𝙰𝙺𝙴𝙳 𝙳𝙰𝚃𝙰:" in out
         assert "R2Games.com" in out
-        assert "Carrier (offline) — MTN, Nigeria" in out
-        assert "Caller name — Ada Lovelace" in out
-        assert "Past usernames — no keyless endpoint" in out
+        assert "𝙲𝙰𝚁𝚁𝙸𝙴𝚁 (𝙾𝙵𝙵𝙻𝙸𝙽𝙴) — MTN, Nigeria" in out
+        assert "𝙲𝙰𝙻𝙻𝙴𝚁 𝙽𝙰𝙼𝙴 — Ada Lovelace" in out
+        assert "𝙿𝙰𝚂𝚃 𝚄𝚂𝙴𝚁𝙽𝙰𝙼𝙴𝚂 — no keyless endpoint" in out
         assert "leakcheck: Found in 2 breach" in out
         # tg_exists 22 + breach 6 + carrier 3 = 31
-        assert "31/100" in out
+        assert "𝟛𝟙/𝟙𝟘𝟘" in out
 
     def test_dossier_renders_with_every_slice2_rung_missing(self):
         out = self._lookup("5478650254", "7")
-        assert "Deep dig" in out
-        assert "Breaches — no breach found" in out
+        assert "𝙳𝙴𝙴𝙿 𝙳𝙸𝙶" in out
+        assert "𝙱𝚁𝙴𝙰𝙲𝙷𝙴𝚂 — no breach found" in out
         assert "dehashed: skipped — no key" in out
         assert "intelx: skipped — no key" in out
-        assert "Carrier (offline) — skipped" in out
+        assert "𝙲𝙰𝚁𝚁𝙸𝙴𝚁 (𝙾𝙵𝙵𝙻𝙸𝙽𝙴) — skipped" in out
         assert "phonenumbers lib not installed" in out
-        assert "Caller name — skipped" in out
+        assert "𝙲𝙰𝙻𝙻𝙴𝚁 𝙽𝙰𝙼𝙴 — skipped" in out
         assert "NM_TRUECALLER_TOKEN" in out
-        assert "Past usernames — no keyless endpoint" in out
+        assert "𝙿𝙰𝚂𝚃 𝚄𝚂𝙴𝚁𝙽𝙰𝙼𝙴𝚂 — no keyless endpoint" in out
         assert "telemetr/tgstat are keyed" in out
 
     def test_shared_count_fallback_when_userbot_list_empty(self):
@@ -387,8 +388,10 @@ class DeepDig2RuntimeTests(unittest.TestCase):
         self.rt._lookup_user_full = lambda target_id: {
             "common_chats_count": 4}
         out = self._lookup("5478650254", "7")
-        assert "Shared groups" in out
-        assert "4 shared group(s) — count only" in out
+        # lookup-format lane 2026-12-03: the Shared groups title
+        # is monospace and the count is a double-struck digit.
+        assert "𝚂𝙷𝙰𝚁𝙴𝙳 𝙶𝚁𝙾𝚄𝙿𝚂" in out
+        assert "𝟜 shared group(s) — count only" in out
         assert "Shared with the userbot account" not in out
 
 
@@ -485,14 +488,18 @@ class WaSharedGroupsTests(unittest.TestCase):
         # Ada is in BOTH served groups; the old scan only ever
         # named the first hit.  The board names both.
         out = self._lookup(PHONE_ADA)
-        assert "Shared WhatsApp groups" in out
+        # lookup-format lane 2026-12-03: the Shared WhatsApp
+        # groups title wears the design system (monospace).
+        assert "𝚂𝙷𝙰𝚁𝙴𝙳 𝚆𝙷𝙰𝚃𝚂𝙰𝙿𝙿 𝙶𝚁𝙾𝚄𝙿𝚂" in out
         assert "Group g.us" in out
         assert "Group 2.us" in out
         assert "Telegram" not in out
 
     def test_contact_in_one_group_lists_one(self):
         out = self._lookup("2348098765432")
-        assert "Shared WhatsApp groups" in out
+        # lookup-format lane 2026-12-03: the Shared WhatsApp
+        # groups title wears the design system (monospace).
+        assert "𝚂𝙷𝙰𝚁𝙴𝙳 𝚆𝙷𝙰𝚃𝚂𝙰𝙿𝙿 𝙶𝚁𝙾𝚄𝙿𝚂" in out
         assert "Group 2.us" in out
         assert "Group g.us" not in out
 

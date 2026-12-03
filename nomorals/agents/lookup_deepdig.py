@@ -819,12 +819,22 @@ def local_depth(surface: Any, group_key: str, target_id: str, *,
 
 
 def render_deepdig(dig: dict[str, Any]) -> str:
-    """One "Deep dig" board from the fetcher dicts (pure text)."""
+    """One "Deep dig" board from the fetcher dicts (pure text).
+
+    Styled with the design system (lookup-format lane,
+    2026-12-03): sub-header labels in monospace, key counts in
+    double-struck digits.  The facts never change — fetcher
+    text, URLs, names and tried lines stay byte-identical;
+    only the label prefixes and the counts wear the style.
+    """
+    from ..social.chat.design import number as _d_number
+    from ..social.chat.design import section as _d_section
+
     lines: list[str] = []
     messages = dig.get("messages") or {}
     hits = messages.get("hits") or []
     if hits:
-        lines.append("Messages — what was said:")
+        lines.append(_d_section("Messages — what was said:"))
         for hit in hits:
             who = ("from them" if hit.get("from_target")
                    else "about them")
@@ -833,10 +843,10 @@ def render_deepdig(dig: dict[str, Any]) -> str:
                          f"“{hit.get('text')}” ({hit.get('date')})")
         total = messages.get("total")
         if isinstance(total, int) and total > len(hits):
-            lines.append(f"  ({total} mentions in the archive, "
-                         f"showing {len(hits)})")
+            lines.append(f"  ({_d_number(total)} mentions in the "
+                         f"archive, showing {_d_number(len(hits))})")
     else:
-        lines.append("Messages — " +
+        lines.append(f"{_d_section('Messages')} — " +
                      {"down": "userbot down, archive not searched",
                       "error": "the archive search failed",
                       "not_found": "no mentions found"}.get(
@@ -848,11 +858,12 @@ def render_deepdig(dig: dict[str, Any]) -> str:
                                   for s in found_stories if s.get("kind")}))
         latest = max((str(s.get("date") or "") for s in found_stories),
                      default="")
-        lines.append(f"Stories — {len(found_stories)} live"
+        lines.append(f"{_d_section('Stories')} — "
+                     f"{_d_number(len(found_stories))} live"
                      + (f" ({kinds})" if kinds else "")
                      + (f", latest {latest}" if latest else ""))
     else:
-        lines.append("Stories — " +
+        lines.append(f"{_d_section('Stories')} — " +
                      {"down": "userbot down, stories not checked",
                       "error": "the story sweep failed",
                       "not_found": "none live right now"}.get(
@@ -860,13 +871,13 @@ def render_deepdig(dig: dict[str, Any]) -> str:
     sweep = dig.get("sweep") or {}
     sweep_hits = sweep.get("hits") or []
     if sweep_hits:
-        lines.append("Also on — the @handle elsewhere:")
+        lines.append(_d_section("Also on — the @handle elsewhere:"))
         for hit in sweep_hits:
             url = hit.get("url") or ""
             lines.append(f"· {hit.get('site')}" +
                          (f" — {url}" if url else ""))
     else:
-        lines.append("Also on — " +
+        lines.append(f"{_d_section('Also on')} — " +
                      {"error": "the sweep failed",
                       "not_found": "no public profiles on the "
                                    "swept sites"}.get(
@@ -875,13 +886,14 @@ def render_deepdig(dig: dict[str, Any]) -> str:
     numverify = dig.get("numverify") or {}
     if numverify.get("status") == "found":
         detail = numverify.get("detail") or {}
-        lines.append("Number intel — " + ", ".join(v for v in (
-            str(detail.get("carrier") or ""),
-            str(detail.get("line_type") or ""),
-            str(detail.get("country") or ""),
-            str(detail.get("location") or "")) if v))
+        lines.append(f"{_d_section('Number intel')} — " +
+                     ", ".join(v for v in (
+                         str(detail.get("carrier") or ""),
+                         str(detail.get("line_type") or ""),
+                         str(detail.get("country") or ""),
+                         str(detail.get("location") or "")) if v))
     else:
-        lines.append("Number intel — " +
+        lines.append(f"{_d_section('Number intel')} — " +
                      {"skipped": "skipped — no key "
                                 "(NM_NUMVERIFY_API_KEY)",
                       "blocked": "no answer from numverify",
@@ -892,12 +904,13 @@ def render_deepdig(dig: dict[str, Any]) -> str:
     carrier = dig.get("carrier") or {}
     if carrier.get("status") == "found":
         detail = carrier.get("detail") or {}
-        lines.append("Carrier (offline) — " + ", ".join(v for v in (
-            str(detail.get("carrier") or ""),
-            str(detail.get("region") or ""),
-            str(detail.get("type") or "")) if v))
+        lines.append(f"{_d_section('Carrier (offline)')} — " +
+                     ", ".join(v for v in (
+                         str(detail.get("carrier") or ""),
+                         str(detail.get("region") or ""),
+                         str(detail.get("type") or "")) if v))
     elif str(carrier.get("status") or ""):
-        lines.append("Carrier (offline) — " +
+        lines.append(f"{_d_section('Carrier (offline)')} — " +
                      {"skipped": "skipped — phonenumbers lib not "
                                 "installed",
                       "blocked": "no answer",
@@ -908,10 +921,10 @@ def render_deepdig(dig: dict[str, Any]) -> str:
     callerid = dig.get("callerid") or {}
     if callerid.get("status") == "found":
         detail = callerid.get("detail") or {}
-        lines.append("Caller name — " +
+        lines.append(f"{_d_section('Caller name')} — " +
                      str(detail.get("name") or ""))
     elif str(callerid.get("status") or ""):
-        lines.append("Caller name — " +
+        lines.append(f"{_d_section('Caller name')} — " +
                      {"skipped": "skipped — no key "
                                 "(NM_TRUECALLER_TOKEN)",
                       "blocked": "no answer from truecaller",
@@ -924,7 +937,7 @@ def render_deepdig(dig: dict[str, Any]) -> str:
     found_rungs = [r for r in breach_rungs
                    if r.get("status") == "found"]
     if found_rungs:
-        lines.append("Breaches — appears in leaked data:")
+        lines.append(_d_section("Breaches — appears in leaked data:"))
         for rung in found_rungs:
             lines.append(f"· {rung.get('rung')} ({rung.get('kind')}): "
                          f"{rung.get('detail') or rung.get('tried')}")
@@ -933,7 +946,7 @@ def render_deepdig(dig: dict[str, Any]) -> str:
         for rung in skipped:
             lines.append(f"· {rung.get('tried')}")
     elif breach_rungs:
-        lines.append("Breaches — " +
+        lines.append(f"{_d_section('Breaches')} — " +
                      {"not_found": "no breach found on the rungs "
                                    "that answered",
                       "skipped": "not checked — keyed rungs need "
@@ -947,9 +960,11 @@ def render_deepdig(dig: dict[str, Any]) -> str:
             if rung.get("status") in ("skipped", "blocked", "error"):
                 lines.append(f"· {rung.get('tried')}")
     else:
-        lines.append("Breaches — not checked (no handle or number)")
-    lines.append("Past usernames — no keyless endpoint returns a "
-                 "user's past names: telemetr/tgstat are keyed and "
+        lines.append(f"{_d_section('Breaches')} — "
+                     "not checked (no handle or number)")
+    lines.append(f"{_d_section('Past usernames')} — no keyless "
+                 "endpoint returns a user's past names: "
+                 "telemetr/tgstat are keyed and "
                  "cover channels only, tginfo.me has no user pages, "
                  "t.me/s is channels only; Devon's own identity "
                  "history (above) is the only record")
@@ -959,25 +974,26 @@ def render_deepdig(dig: dict[str, Any]) -> str:
     activity = local.get("activity") or []
     reputation = local.get("reputation") or []
     if warns:
-        lines.append("Warnings — latest:")
+        lines.append(_d_section("Warnings — latest:"))
         for warn in warns:
             by = f" by {warn['by']}" if warn.get("by") else ""
             lines.append(f"· {warn.get('reason')}{by} "
                          f"({warn.get('date')})")
     if strikes:
-        lines.append("Strikes — latest:")
+        lines.append(_d_section("Strikes — latest:"))
         for strike in strikes:
             lines.append(f"· {strike.get('rule')} "
                          f"({strike.get('date')})")
     if activity:
-        lines.append("Most active in:")
+        lines.append(_d_section("Most active in:"))
         for row in activity:
             lines.append(f"· {row.get('title')} — "
-                         f"{row.get('count')} messages")
+                         f"{_d_number(row.get('count'))} messages")
     if reputation:
-        lines.append("Reputation — latest:")
+        lines.append(_d_section("Reputation — latest:"))
         for rec in reputation:
             lines.append(f"· {rec.get('text')} ({rec.get('date')})")
     if not (warns or strikes or activity or reputation):
-        lines.append("Local depth — nothing beyond the dossier rows")
+        lines.append(f"{_d_section('Local depth')} — nothing beyond "
+                     "the dossier rows")
     return "\n".join(lines)
