@@ -181,11 +181,14 @@ def _declared_failure(value: Any) -> str | None:
     this codebase declare their own failure in the returned dict:
 
     * ``{"ok": False, ...}`` — the operation did not succeed; the
-      error text rides in ``error`` (or ``reason``).  An ``ok`` of
-      exactly ``False`` declares failure no matter what else the dict
-      carries; an ``ok`` of ``True`` declares success even when an
-      ``error`` note rides along (a partial sub-failure the tool
-      already accounted for).
+      error text rides in ``error`` (or ``reason``, or
+      ``skipped_reason`` — a tool that failed by skipping with a
+      named reason declares through that reason, so the alert
+      carries the cause instead of falling back to the whole
+      rendered dict).  An ``ok`` of exactly ``False`` declares
+      failure no matter what else the dict carries; an ``ok`` of
+      ``True`` declares success even when an ``error`` note rides
+      along (a partial sub-failure the tool already accounted for).
     * ``{"error": <truthy>}`` with NO ``ok`` key — the bare-error
       shape (argument/lookup failures: cipher, deals, delivery).
 
@@ -196,7 +199,8 @@ def _declared_failure(value: Any) -> str | None:
     if not isinstance(value, dict):
         return None
     if value.get("ok") is False:
-        return str(value.get("error") or value.get("reason") or "")
+        return str(value.get("error") or value.get("reason")
+                   or value.get("skipped_reason") or "")
     if "ok" not in value and value.get("error"):
         return str(value.get("error"))
     return None

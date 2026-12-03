@@ -402,7 +402,9 @@ class DisabledLoopTests(unittest.TestCase):
               mock.patch("nomorals.agents.research_loop._in_quiet_hours_now",
                          return_value=False)):
             out = rl.ResearchLoop(ctx).tick()
-        self.assertFalse(out["ok"])
+        # A gated tick is a deferral, not a failure.
+        self.assertTrue(out["ok"])
+        self.assertTrue(out["deferred"])
         self.assertIn("research", out["skipped_reason"])
         fake_pipeline.run.assert_not_called()
         fake_notifier.publish.assert_not_called()

@@ -217,7 +217,11 @@ class TickTests(unittest.TestCase):
         ctx = _ctx()
         _disable_research(ctx)  # feature flag explicitly off
         out = rl.ResearchLoop(ctx).tick()
-        self.assertFalse(out["ok"])
+        # A gated tick is a deferral, not a failure: ok, deferred,
+        # skip reason kept (the "ok: no" page is the bug this pins
+        # against — see prove.py in research-loop-verify/).
+        self.assertTrue(out["ok"])
+        self.assertTrue(out["deferred"])
         self.assertTrue(out["skipped_reason"])
         row = ctx.db.query_one(
             "SELECT skipped_reason FROM research_loop_runs")

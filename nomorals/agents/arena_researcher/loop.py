@@ -233,13 +233,20 @@ class ArenaResearcher:
 
     # ── the cycle ────────────────────────────────────────────────────
     def tick(self) -> dict[str, Any]:
-        """Run one arena-researcher cycle. Never raises."""
+        """Run one arena-researcher cycle. Never raises.
+
+        A gated cycle is a DEFERRAL, not a failure (``ok`` True,
+        ``deferred`` True, skip reason kept) — the same contract as
+        the research loop's tick, so a gate never pages the owner
+        as a failed job.
+        """
         started = time.time()
         record: dict[str, Any] = {
             "id": "ar-run-" + uuid.uuid4().hex[:12],
             "started_at": started,
             "finished_at": started,
             "ok": False,
+            "deferred": False,
             "skipped_reason": "",
             "organs_surveyed": 0,
             "findings_count": 0,
@@ -259,6 +266,8 @@ class ArenaResearcher:
         gates_ok, reason = self._gates()
         if not gates_ok:
             record["skipped_reason"] = reason or "arena researcher disabled"
+            record["ok"] = True
+            record["deferred"] = True
             record["finished_at"] = time.time()
             self._store.record_run(record)
             return record

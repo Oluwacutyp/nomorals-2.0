@@ -580,11 +580,19 @@ class ResearchLoop:
 
     def tick(self) -> dict[str, Any]:
         """Run one cycle: gates -> topics -> pipeline -> upgrade queue ->
-        owner notify -> record. Never raises."""
+        owner notify -> record. Never raises.
+
+        A gated or topic-less cycle is a DEFERRAL, not a failure
+        (``ok`` True, ``deferred`` True, skip reason kept) — the
+        ad-hoc ``run_topic`` path already contracts it that way, and a
+        deferral must never page the owner as a failed job. A cycle
+        whose topics all die is a real failure (``ok`` False) and
+        carries its cause in ``error`` (see :meth:`_run_cycle`).
+        """
         started = time.time()
         record: dict[str, Any] = {
             "id": new_id("rlrun"), "started_at": started,
-            "ok": False, "skipped_reason": "", "topics": [],
+            "ok": False, "deferred": False, "skipped_reason": "", "topics": [],
             "findings_count": 0, "claims_count": 0,
             "proposals_created": 0, "proposal_ids": [],
             "proposals_deduped": 0, "proposals_capped": 0,
@@ -595,11 +603,15 @@ class ResearchLoop:
             ok, reason = loop_gates(self.context)
             if not ok:
                 record["skipped_reason"] = reason
+                record["ok"] = True
+                record["deferred"] = True
                 _log.info("research loop tick deferred: %s", reason)
                 return self._finish(record)
             topics = pick_topics(self.context, self.max_topics)
             if not topics:
                 record["skipped_reason"] = "no fresh topics (all covered recently)"
+                record["ok"] = True
+                record["deferred"] = True
                 return self._finish(record)
             record["topics"] = topics
             return self._finish(self._run_cycle(record, topics))
@@ -616,6 +628,10 @@ class ResearchLoop:
         briefs: list[str] = []
         proposal_ids: list[str] = []
         topics_done: list[str] = []
+        # Per-topic failures, kept so a cycle where EVERY topic dies
+        # can say why instead of failing with an empty error (the
+        # "ok: no" alert: ok False, error "", cause only in the log).
+        failures: list[tuple[str, Exception]] = []
         # Cross-cycle dedupe fingerprints: proposals this loop already
         # filed (plus ones filed earlier in this cycle) so the same
         # finding never spawns a second ticket.
@@ -632,6 +648,7 @@ class ResearchLoop:
                     promote_claims=True)
             except Exception as exc:  # noqa: BLE001 - one dead topic, not a dead cycle
                 _log.warning("research loop topic %r failed: %s", topic, exc)
+                failures.append((topic, exc))
                 continue
             topics_done.append(topic)
             report = result.get("report") or {}
@@ -673,6 +690,16 @@ class ResearchLoop:
         record["proposals_deduped"] = deduped
         record["proposals_capped"] = capped
         record["ok"] = bool(topics_done)
+        if not topics_done and failures:
+            # Every topic died: a REAL failure, and the owner must see
+            # why — one bounded line naming every topic + its cause.
+            parts = []
+            for topic, exc in failures:
+                msg = " ".join(str(exc).split()) or type(exc).__name__
+                parts.append(f"{topic}: {type(exc).__name__}: {msg[:120]}")
+            record["error"] = (
+                f"all {len(failures)} topic(s) failed: "
+                + "; ".join(parts))[:500]
         if briefs:
             record["notified"] = self._notify(briefs, record)
         return record
@@ -730,6 +757,7 @@ class ResearchLoop:
         rid = record_run(self.context, record)
         out = {
             "ok": record["ok"],
+            "deferred": record.get("deferred", False),
             "run_id": rid,
             "skipped_reason": record["skipped_reason"],
             "topics": record["topics"],

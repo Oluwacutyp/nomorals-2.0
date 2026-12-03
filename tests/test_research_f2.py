@@ -314,7 +314,9 @@ class LoopGatedOffTests(unittest.TestCase):
               mock.patch("nomorals.agents.research_loop._in_quiet_hours_now",
                          return_value=False)):
             out = rl.ResearchLoop(ctx).tick()
-        self.assertFalse(out["ok"])
+        # A gated tick is a deferral, not a failure.
+        self.assertTrue(out["ok"])
+        self.assertTrue(out["deferred"])
         self.assertIn("research", out["skipped_reason"])
         self.assertEqual(out["proposals_created"], 0)
         self.assertFalse(out["notified"])
@@ -340,7 +342,9 @@ class LoopGatedOffTests(unittest.TestCase):
               mock.patch("nomorals.agents.research_loop._in_quiet_hours_now",
                          return_value=True)):
             out = rl.ResearchLoop(ctx).tick()
-        self.assertFalse(out["ok"])
+        # A gated tick is a deferral, not a failure.
+        self.assertTrue(out["ok"])
+        self.assertTrue(out["deferred"])
         self.assertIn("quiet hours", out["skipped_reason"])
         fake_pipeline.run.assert_not_called()
 
@@ -355,7 +359,9 @@ class LoopGatedOffTests(unittest.TestCase):
                         info.get("already_scheduled"))
         self.assertFalse(FeatureRegistry(ctx.db).get("research"))
         out = rl.ResearchLoop(ctx).tick()
-        self.assertFalse(out["ok"])
+        # Gated off: the tick defers (ok, deferred), it does not fail.
+        self.assertTrue(out["ok"])
+        self.assertTrue(out["deferred"])
 
 
 # ── research modules still present (no deletions) ──────────────────────────

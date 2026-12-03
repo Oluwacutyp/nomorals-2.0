@@ -3029,10 +3029,14 @@ class RuntimeMetaMixin:
                      f"quiet_hours={'yes' if gates.get('quiet_hours') else 'no'}",
                      "  last run: "
                      + ("never" if not last else
-                        ("ok" if last.get("ok")
-                         else "deferred: " + str(
-                             last.get("skipped_reason")
-                             or last.get("error") or ""))),
+                        ("deferred: " + str(
+                            last.get("skipped_reason")
+                            or last.get("error") or "")
+                         if last.get("deferred") else
+                         ("ok" if last.get("ok")
+                          else "failed: " + str(
+                              last.get("error")
+                              or last.get("skipped_reason") or "")))),
                      f"  pending proposals: {value.get('pending_proposals', 0)}"]
             if last:
                 lines.append(
@@ -3041,9 +3045,13 @@ class RuntimeMetaMixin:
                     "filed")
             return "\n".join(lines)
         if verb == "tick":
-            return (f"tick {'ok' if value.get('ok') else 'deferred'}"
+            state = ("deferred" if value.get("deferred")
+                     else "ok" if value.get("ok") else "failed")
+            return (f"tick {state}"
                     + (f" — {value.get('skipped_reason')}"
                        if value.get("skipped_reason") else "")
+                    + (f" — {value.get('error')}"
+                       if value.get("error") else "")
                     + f" — findings {value.get('findings_count', 0)}, "
                       f"proposals {value.get('proposals_created', 0)}"
                       f" ({value.get('proposals_deduped', 0)} deduped)")

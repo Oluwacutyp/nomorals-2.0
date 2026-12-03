@@ -375,7 +375,9 @@ class LoopTests(unittest.TestCase):
         ctx = _ctx()
         _disable_research(ctx)
         out = ArenaResearcher(ctx).tick()
-        self.assertFalse(out["ok"])
+        # A gated tick is a deferral, not a failure.
+        self.assertTrue(out["ok"])
+        self.assertTrue(out["deferred"])
         self.assertTrue(out["skipped_reason"])
         self.assertEqual(out["proposals_created"], 0)
 
