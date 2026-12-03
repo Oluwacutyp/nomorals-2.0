@@ -167,6 +167,21 @@ def soundfont_offer() -> dict[str, Any]:
     }
 
 
+def soundfont_status() -> dict[str, Any]:
+    """What the real-instrument rung can do on this machine, honestly:
+    whether the fluidsynth binary and a soundfont are present, which
+    soundfont, and where to get one when it is missing."""
+    path = find_soundfont()
+    return {"installed": bool(path),
+            "binary": bool(_fluidsynth_binary()),
+            "path": path,
+            "name": (os.path.basename(path) if path else ""),
+            "source": (f"{SOUNDFONT['name']} (public, "
+                       f"{SOUNDFONT['url']})" if path
+                       else SOUNDFONT["url"]),
+            "offer": soundfont_offer()}
+
+
 def install_soundfont(*, dest_dir: str = "",
                       progress: Any = None) -> str:
     """Download + verify the recommended soundfont (explicit consent: the

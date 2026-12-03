@@ -981,17 +981,31 @@ def _fluidsynth_harmony(plan: dict[str, Any], workdir: str,
     out_path = os.path.join(workdir, "harmony-fluidsynth.wav")
     b = MidiBuilder(tempo=plan["tempo"], time_signature=(4, 4))
     b.set_program(88, channel=0)  # GM pad — the harmony voice
+    b.set_program(0, channel=1)   # GM piano — the plucked arpeggio
     track = b.new_track("harmony")
+    # NoteEvent times are BEATS, not seconds: the plan's times are
+    # seconds, so convert (beats = seconds * tempo / 60). Passing
+    # seconds as beats — the old code — compressed the harmony ~2x:
+    # the chorus pads landed in the verse and the file ended at 21s
+    # of a 39s song.
+    beats_per_s = float(plan["tempo"]) / 60.0
     events: list[NoteEvent] = []
     for sec in plan["sections"]:
         for ev in sec["events"]:
-            if ev["inst"] not in ("pad", "keys", "stab"):
+            # the harmony is pad / keys / stab AND pluck: pluck is
+            # the arpeggiated chord tone, and for most genres it is
+            # most of the harmony (160 of 168 events in the flagship
+            # plan). Dropping it — the old filter — left the
+            # soundfont harmony with only the chorus pads.
+            if ev["inst"] not in ("pad", "keys", "stab", "pluck"):
                 continue
+            channel = 1 if ev["inst"] == "pluck" else 0
             for midi in ev["midis"]:
                 events.append(NoteEvent(
-                    note=int(midi), start=float(ev["time_s"]),
-                    duration=float(ev["duration_s"]), velocity=72,
-                    channel=0))
+                    note=int(midi),
+                    start=float(ev["time_s"]) * beats_per_s,
+                    duration=float(ev["duration_s"]) * beats_per_s,
+                    velocity=72, channel=channel))
     if not events:
         return None
     b.add_notes(track, events)
@@ -1002,7 +1016,38 @@ def _fluidsynth_harmony(plan: dict[str, Any], workdir: str,
         _log.warning("beat harmony: fluidsynth render failed (%s) — DSP",
                      exc)
         return None
+    if not os.path.exists(out_path):
+        return None
+    # level-match to the DSP chords the rung replaces: the soundfont
+    # at velocity 72 renders ~3x hotter than the DSP synth (measured
+    # on the flagship plan, 102 BPM: fluidsynth chorus RMS 0.059 vs
+    # DSP 0.020, overall 0.045 vs 0.015). At full level the sustained
+    # harmony raises the bed RMS and buries the drums — the ears'
+    # groove crest falls to 4.72 (bar 6.0) on the beat-first path.
+    # Scaling the render to the DSP level keeps the real-instrument
+    # timbre at the level the mix was balanced for.
+    _scale_wav(out_path, 0.34)
     return out_path if os.path.exists(out_path) else None
+
+
+def _scale_wav(path: str, factor: float) -> None:
+    """Scale a stereo 16-bit WAV's samples by ``factor`` in place."""
+    import wave
+    from array import array
+
+    import numpy as np
+
+    with wave.open(path, "rb") as w:
+        n, ch, sr = w.getnframes(), w.getnchannels(), w.getframerate()
+        raw = array("h")
+        raw.frombytes(w.readframes(n))
+    data = np.array(raw, dtype=np.float64) * float(factor)
+    data = np.clip(data, -32768, 32767).astype(np.int16)
+    with wave.open(path, "wb") as w:
+        w.setnchannels(ch)
+        w.setsampwidth(2)
+        w.setframerate(sr)
+        w.writeframes(data.tobytes())
 
 
 # ── the producer ──────────────────────────────────────────────────────

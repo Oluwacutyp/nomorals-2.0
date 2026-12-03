@@ -704,10 +704,17 @@ def _sing_label_vocal(notes: list[Any], tone: Any, steps: int = 20) -> dict[str,
     """The label's vocal stage, shared by both pipelines: a real bank
     sings the toned notes (RVC timbre when the tone names one).
     Returns the backend's result dict. Raises with the provision
-    named — the label never falls back to spoken pitch-shift."""
+    named — the label never falls back to spoken pitch-shift. A
+    named RVC model is checked BEFORE the bank sings: a missing
+    model is a refusal here, never the backend's silent base-bank
+    vocal (the shared backend stays lenient for the TTS path, where
+    a catalogue voice name doubles as a hopeful RVC name)."""
+    from ..media.label_voice import require_rvc_model
     from ..voice.singing import DiffSingerBackend
 
     try:
+        if getattr(tone, "rvc_model", ""):
+            require_rvc_model(str(tone.rvc_model))
         backend = DiffSingerBackend(voicebank=tone.voice, steps=steps)
         return backend.sing(notes, rvc_model=tone.rvc_model or "")
     except Exception as exc:  # noqa: BLE001 — provision named, no fallback
@@ -786,11 +793,13 @@ def _study_manifest(study: dict[str, Any],
 
 
 def _realness_note(beat_info: dict[str, Any]) -> str:
-    """What still gives the track away as DSP, said plainly. The
-    soundfont rung cannot run on this box (no fluidsynth, no .sf2),
-    so the harmony is DSP pads/plucks/keys — real-instrument
-    harmony needs a soundfont provisioned via /models. The note
-    names the giveaway; it never dresses it up."""
+    """What still gives the track away as DSP, said plainly. The note
+    is engine-aware: when the fluidsynth rung ran (binary +
+    soundfont present) the harmony is real instruments and the note
+    says so; when it did not, the note names the missing piece —
+    the soundfont rung is code + detection only until a soundfont is
+    provisioned via /models. The note names the giveaway; it never
+    dresses it up."""
     detail = str(beat_info.get("engine_detail", "") or "")
     if "fluidsynth" in detail.lower() and "no soundfont" not in detail.lower():
         return ("Harmony rendered by the soundfont rung — real "
@@ -925,7 +934,8 @@ def run_label(topic: str, *, style: str = "afrobeats", ctx: Any = None,
               tone_fn: Any = None,
               fetch_lyrics_fn: Any = None,
               study: dict[str, Any] | None = None,
-              genre_tags: list[str] | None = None) -> dict[str, Any]:
+              genre_tags: list[str] | None = None,
+              voice: str = "", voice_store: Any = None) -> dict[str, Any]:
     """One song through the whole label. Returns a result dict.
 
     ok=True → {title, direction, path (mastered WAV), vocal_path,
@@ -937,15 +947,22 @@ def run_label(topic: str, *, style: str = "afrobeats", ctx: Any = None,
     beat stage composes FROM it. ``genre_tags``: listener tags for
     the catalogue (the owner's ear, e.g. "emo Afro") — genre is
     tagged by feel, not only by which pattern library produced it.
+    ``voice``: who sings — a DiffSinger bank name, an RVC model
+    name, or a character name. Empty = the default bank. A voice
+    that names a missing asset refuses the run BEFORE any work
+    starts — the label never sings a requested voice in the default
+    bank and says nothing.
     """
     import hashlib
     import json
     import shutil
     from pathlib import Path
 
+    from ..media.label_voice import resolve_label_voice, rvc_status
     from ..media.listen_back import listen_back
     from ..media.music_card import render_music_caption
     from ..media.song_draft import draft_song, judge_draft, revise_draft
+    from ..media.synth_backend import soundfont_status
     from ..media.tone import apply_tone, decide_tone, tone_line
 
     topic = (topic or "").strip()
@@ -956,6 +973,11 @@ def run_label(topic: str, *, style: str = "afrobeats", ctx: Any = None,
         return {"ok": False, "reason": str(payload)}
     if action == "redirect":
         return {"ok": True, "redirect": "lyrics", **payload}
+    # who sings — resolved BEFORE any work, so a missing voice asset
+    # refuses fast instead of halfway through a rendered track.
+    voice_res = resolve_label_voice(voice, character_store=voice_store)
+    if not voice_res.get("ok"):
+        return {"ok": False, "reason": str(voice_res.get("reason"))}
 
     slug = _label_slug(topic)
     if workdir is None:
@@ -1035,6 +1057,12 @@ def run_label(topic: str, *, style: str = "afrobeats", ctx: Any = None,
         # ── 3. tone: the department decides how it should sound ──
         tone_call = tone_fn or decide_tone
         tone = tone_call(draft, context=ctx, explicit_tone=explicit_tone)
+        # a requested voice overrides the tone's bank: the tone
+        # decides the character of the singing, the voice decides
+        # WHO sings it. No request leaves the tone's bank alone.
+        if voice_res.get("source") not in ("", "default"):
+            tone.voice = voice_res.get("bank") or tone.voice
+            tone.rvc_model = voice_res.get("rvc_model") or ""
         stages.append({"name": "tone", "status": "real", "path": "",
                        "detail": tone_line(tone)})
         # ── 4. the vocal: a real bank sings the draft's notes ──
@@ -1124,16 +1152,38 @@ def run_label(topic: str, *, style: str = "afrobeats", ctx: Any = None,
                                                  "vocals")}
                         mix_sections.append(s2)
                     mix_crossfade = 0.5
+                # clip-level blending: a riser sweeping into every
+                # chorus, a fill landing on every chorus downbeat,
+                # the chorus chord motif looped across the outro —
+                # the CapCut-style blend, as session data. The plan
+                # derives from the arrangement alone, so a send-back
+                # re-mix blends the same way.
+                blend: list[dict[str, Any]] = []
+                if stems.get("drums"):
+                    from ..media.stem_mix import blend_plan
+                    blend = blend_plan(mix_sections, tempo_v, seed=seed)
                 rec = mix_stems(stems, mixed_path,
                                 sections=mix_sections, beat_gain=beat_gain,
                                 beat_path=beat_mix,
-                                crossfade_s=mix_crossfade)
+                                crossfade_s=mix_crossfade,
+                                clips=blend,
+                                clip_workdir=str(wd / "clips"), seed=seed)
                 if not rec.get("ok"):
                     raise RuntimeError("stem mix failed: " + str(
                         rec.get("reason", "mixer refused")))
-                if study:
+                rec["blend_plan"] = blend
+                if study or blend:
                     from ..media.stem_mix import save_session
                     session_path = str(wd / f"{slug}-mix-session.json")
+                    note = "Mix session for " + draft.title + ": "
+                    if study:
+                        note += ("the fader ride follows the studied "
+                                 "arrangement. ")
+                    if blend:
+                        note += ("the clip blend (risers, fills, loops) "
+                                 "is session data. ")
+                    note += ("Change a section gain or a clip and "
+                             "re-render with mix_stems_from_session.")
                     save_session({
                         "stems": dict(stems),
                         "gains": dict(rec.get("gains") or {}),
@@ -1142,11 +1192,10 @@ def run_label(topic: str, *, style: str = "afrobeats", ctx: Any = None,
                         "beat_gain": beat_gain,
                         "out_path": mixed_path,
                         "beat_path": beat_mix,
-                        "note": ("Mix session for " + draft.title + ": "
-                                 "the fader ride follows the studied "
-                                 "arrangement. Change a section gain "
-                                 "and re-render with "
-                                 "mix_stems_from_session."),
+                        "clips": blend,
+                        "clip_workdir": str(wd / "clips"),
+                        "clip_seed": seed,
+                        "note": note,
                     }, session_path)
                     rec["session_path"] = session_path
                 mix_rec = rec
@@ -1354,9 +1403,31 @@ def run_label(topic: str, *, style: str = "afrobeats", ctx: Any = None,
             # so the harmony is DSP pads/plucks, never real
             # instruments. Never dressed up.
             "realness": _realness_note(beat_info),
-            "models_used": [tone.voice or "default DiffSinger bank",
-                            f"beat-producer-{beat_info.get('engine', '?')}",
-                            "mastering"],
+            # who sings: the resolved voice — bank, character, RVC
+            # model — plus what the RVC rung can do on this machine.
+            # A missing voice asset refuses the run before this
+            # manifest is ever written; what is recorded here is
+            # what actually sang.
+            "voice": {"requested": voice,
+                      "character": voice_res.get("character", ""),
+                      "bank": voice_res.get("bank", ""),
+                      "rvc_model": voice_res.get("rvc_model", ""),
+                      "source": voice_res.get("source", "default"),
+                      "rvc": rvc_status()},
+            # the blend: the clip plan + what each clip measured.
+            # The plan is session data (the session re-renders it);
+            # the clips are the rendered facts.
+            "blend": {"plan": list(mix_rec.get("blend_plan", [])),
+                      "clips": list(mix_rec.get("clips", []))},
+            # the soundfont: whether real instruments were in play
+            # for this track, and where to get them when they were
+            # not.
+            "soundfont": soundfont_status(),
+            "models_used": ([tone.voice or "default DiffSinger bank"]
+                            + ([f"rvc:{tone.rvc_model}"]
+                               if getattr(tone, "rvc_model", "") else [])
+                            + [f"beat-producer-{beat_info.get('engine', '?')}",
+                               "mastering"]),
             "tone": {"tone": tone.tone, "why": tone.why,
                      "voice": tone.voice, "source": tone.source,
                      "rvc_model": tone.rvc_model or ""},
@@ -1401,13 +1472,18 @@ def run_label(topic: str, *, style: str = "afrobeats", ctx: Any = None,
 def _label(topic: str, style: str, ctx: Any) -> str:
     """``/music label <topic>`` — one song through the whole label.
     ``/music label catalogue [query]`` — the shelf: every original
-    the label has made, with its state and scores."""
+    the label has made, with its state and scores.
+    ``voice:<name>`` at the end of the topic picks who sings — a
+    DiffSinger bank, an RVC model, or a character. A voice that
+    names a missing asset is refused honestly, never sung in the
+    default bank."""
     topic = (topic or "").strip()
     if not topic:
         return ("label what? e.g. /music label lagos nights — one song, "
                 "written, beaten, toned, sung and mastered. "
                 "Beat-first: /music label <topic> (the beat leads when you "
-                "say so).")
+                "say so). A voice: /music label <topic> voice:<character> "
+                "— a character, an RVC model, or a DiffSinger bank.")
     if topic.lower() == "catalogue" or topic.lower().startswith("catalogue "):
         from ..media.label_catalogue import LabelCatalogue, catalogue_path
 
@@ -1432,7 +1508,18 @@ def _label(topic: str, style: str, ctx: Any) -> str:
                      + " · ".join(f"{s}: {n}" for s, n in
                                    stats["by_state"].items() if n))
         return "\n".join(lines)
-    res = run_label(topic, style=style or "afrobeats", ctx=ctx)
+    # a trailing voice:<name> picks who sings — stripped from the
+    # topic before the run, so the song is about the topic, not the
+    # voice token. A voice that names a missing asset refuses the
+    # run honestly (run_label resolves it before any work).
+    import re
+    voice = ""
+    m = re.search(r"\s+voice:([^\s]+)\s*$", topic)
+    if m:
+        voice = m.group(1)
+        topic = topic[:m.start()].strip()
+    res = run_label(topic, style=style or "afrobeats", ctx=ctx,
+                    voice=voice)
     if res.get("redirect") == "lyrics":
         lyrics = res.get("lyrics", "")
         return (f"that's “{res.get('title')}” by {res.get('artist')} — "
