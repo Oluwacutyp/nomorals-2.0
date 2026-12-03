@@ -193,11 +193,16 @@ class ProfileExhibitTests(unittest.TestCase):
             out = stub._control_game("profile", "local:alice",
                                      player=alice, kind="dm")
             self.assertNotIn("Rematch profile", _labels(out))
+            # Stat-buttons edit-in-place lane: the profile is the
+            # stats live session's second view, so it carries the
+            # way back to the sheet (the exact list below is the
+            # post-fix behaviour, not the pre-fix one).
             self.assertEqual(
                 _cmds(out),
                 [("⚔️ Arena", "game arena"),
                  ("🛒 Shop", "game shop"),
-                 ("🏆 Leaderboard", "game leaderboard")])
+                 ("🏆 Leaderboard", "game leaderboard"),
+                 ("📊 My stats", "stats")])
         finally:
             _engine(stub).shutdown()
 

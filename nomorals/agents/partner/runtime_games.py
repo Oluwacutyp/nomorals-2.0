@@ -125,17 +125,63 @@ def _game_live_move_rows(engine: Any, chat_key: str,
     return rows
 
 
-def _actionable_or_text(text: str, rows: list) -> Any:
+def _actionable_or_text(text: str, rows: list, *, session: str = "",
+                        session_edit: bool = False) -> Any:
     """``actionable(text, rows)`` with over-budget pairs dropped;
     plain ``text`` when none survive — the reply then falls
     through to the content patterns (a settle still earns its
-    rematch) instead of shipping the wrong strip."""
+    rematch) instead of shipping the wrong strip.
+
+    ``session`` / ``session_edit`` declare the reply as one render
+    of a live session (see :mod:`.tgbot_buttons`): the flow's
+    states edit ONE message in place instead of spawning a
+    follow-up per tap. Empty session = today's plain reply."""
     from ...social.chat.tgbot_buttons import actionable
 
     fitted = _fit_buttons(rows)
     if not fitted:
         return text
-    return actionable(text, fitted)
+    return actionable(text, fitted, session=session,
+                      session_edit=session_edit)
+
+
+#: The stats flow's live-session name: the attribute sheet and the
+#: profile it links to are two views of ONE live message, edited
+#: in place per tap (owner live defect 2026-12-03 — three +mana
+#: taps spawned three messages).
+_STATS_SESSION = "stats"
+
+#: Platforms whose inline-button taps edit the live message in
+#: place. Telegram's three endpoints edit; WhatsApp keeps fresh
+#: sends — the owner asked for Telegram only here, and WhatsApp's
+#: edit window (15 minutes, bridge-held) is not a promise to lean
+#: on. Anything unlisted (local, SMS, Discord, unknown) also
+#: keeps today's fresh-send behaviour.
+_TELEGRAM_EDIT_PLATFORMS = frozenset(
+    {"telegram", "telegram-bot", "telegram-personal"})
+
+
+def _stats_edits_in_place(player: Any) -> bool:
+    """True when the stats flow may declare its live session for
+    this player — Telegram only (see ``_TELEGRAM_EDIT_PLATFORMS``).
+    A player with no platform (unit stubs, console calls) gets
+    False: the reply stays exactly today's fresh send."""
+    platform = str(getattr(player, "platform", "") or "").strip().lower()
+    return platform in _TELEGRAM_EDIT_PLATFORMS
+
+
+def _stats_rows(unspent: int) -> list:
+    """The stats sheet's button rows for this unspent balance:
+    one +attr button per attribute while points remain, then the
+    Profile button. Shared by the display, spend, and failed-spend
+    renders so every state of the flow carries the same actions."""
+    from ...games.stats import STAT_NAMES
+
+    pairs: list[tuple[str, str]] = []
+    if unspent > 0:
+        pairs = [(f"+{a}", f"stats {a} 1") for a in STAT_NAMES]
+    pairs.append(("👤 Profile", "game profile"))
+    return [pairs[i:i + 2] for i in range(0, len(pairs), 2)]
 
 
 def _charagent_graph(store: Any) -> Any:
@@ -534,15 +580,28 @@ class RuntimeGamesMixin:
                   ("📊 My stats", "game stats")]])
         if verb == "profile":
             from ...games.players import render_full_profile
+            # The profile is the stats flow's second view: reached
+            # from the stats sheet's Profile button, it EDITS that
+            # same live message on Telegram (one message for the
+            # stats ↔ profile navigation) and carries the way back.
+            # Elsewhere today's plain reply, buttons unchanged
+            # apart from the added back row.
+            _profile_rows = [[("⚔️ Arena", "game arena"),
+                              ("🛒 Shop", "game shop"),
+                              ("🏆 Leaderboard", "game leaderboard")],
+                             [("📊 My stats", "stats")]]
+            _profile_session = (
+                _STATS_SESSION
+                if _stats_edits_in_place(player) else "")
             want = " ".join(parts[1:]).strip().lower()
             if want:
                 for prof in engine.store.all():
                     if want in prof.key.lower() or want in prof.name.lower():
                         return _actionable_or_text(
                             render_full_profile(prof),
-                            [[("⚔️ Arena", "game arena"),
-                              ("🛒 Shop", "game shop"),
-                              ("🏆 Leaderboard", "game leaderboard")]])
+                            _profile_rows,
+                            session=_profile_session,
+                            session_edit=bool(_profile_session))
                 return f"no player found matching {want!r}."
             if player is not None:
                 return _actionable_or_text(
@@ -550,9 +609,9 @@ class RuntimeGamesMixin:
                         engine.store.get_for(player),
                         display_name=getattr(player, "name", ""),
                     ),
-                    [[("⚔️ Arena", "game arena"),
-                      ("🛒 Shop", "game shop"),
-                      ("🏆 Leaderboard", "game leaderboard")]])
+                    _profile_rows,
+                    session=_profile_session,
+                    session_edit=bool(_profile_session))
             return "usage: /game profile [name]"
         if verb == "stats":
             want = " ".join(parts[1:]).strip().lower()
@@ -1649,25 +1708,38 @@ class RuntimeGamesMixin:
             lines.append(describe_stats(stats, gear_bonus))
             lines.append("spend: /stats <strength|stamina|mana|intelligence> "
                          "[points]")
-            pairs: list[tuple[str, str]] = []
-            if stats.unspent > 0:
-                pairs = [(f"+{a}", f"stats {a} 1") for a in STAT_NAMES]
-            pairs.append(("👤 Profile", "game profile"))
-            rows = [pairs[i:i + 2] for i in range(0, len(pairs), 2)]
-            return _actionable_or_text("\n".join(lines), rows)
+            # The opening render of the stats live session: on
+            # Telegram it posts the flow's ONE message (later
+            # renders edit it); elsewhere today's plain reply.
+            return _actionable_or_text(
+                "\n".join(lines), _stats_rows(stats.unspent),
+                session=_STATS_SESSION
+                if _stats_edits_in_place(player) else "")
         parts = tail.split()
         attr = parts[0]
         pts = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 1
         ok, msg = store.spend(player.key, attr, pts, stats=stats)
         if not ok:
-            return msg
+            # A failed tap edits the same message with the honest
+            # reason — still no new message (Telegram). Elsewhere
+            # the bare reason, exactly as today (no buttons added
+            # to a surface that never had them here).
+            if not _stats_edits_in_place(player):
+                return msg
+            fresh = store.get(player.key)
+            return _actionable_or_text(
+                msg, _stats_rows(fresh.unspent),
+                session=_STATS_SESSION, session_edit=True)
         fresh = store.get(player.key)
-        pairs = []
-        if fresh.unspent > 0:
-            pairs = [(f"+{a}", f"stats {a} 1") for a in STAT_NAMES]
-        pairs.append(("👤 Profile", "game profile"))
-        rows = [pairs[i:i + 2] for i in range(0, len(pairs), 2)]
-        return _actionable_or_text("📊 " + msg, rows)
+        # A spend is a continuation render of the stats session:
+        # on Telegram it EDITS the live message (the tapped sheet,
+        # or the recorded one for a typed spend) — one message
+        # for the whole flow, numbers updating per tap.
+        return _actionable_or_text(
+            "📊 " + msg, _stats_rows(fresh.unspent),
+            session=_STATS_SESSION
+            if _stats_edits_in_place(player) else "",
+            session_edit=_stats_edits_in_place(player))
 
     def _control_gift(self, tail: str, *, player: Any = None) -> str:
         """Player-to-player gifting: /gift @name <coins|gear|item>.
