@@ -700,10 +700,140 @@ def _wav_channels(path: str) -> tuple[int, int]:
         return w.getnchannels(), w.getframerate()
 
 
+def _sing_label_vocal(notes: list[Any], tone: Any, steps: int = 20) -> dict[str, Any]:
+    """The label's vocal stage, shared by both pipelines: a real bank
+    sings the toned notes (RVC timbre when the tone names one).
+    Returns the backend's result dict. Raises with the provision
+    named — the label never falls back to spoken pitch-shift."""
+    from ..voice.singing import DiffSingerBackend
+
+    try:
+        backend = DiffSingerBackend(voicebank=tone.voice, steps=steps)
+        return backend.sing(notes, rvc_model=tone.rvc_model or "")
+    except Exception as exc:  # noqa: BLE001 — provision named, no fallback
+        raise RuntimeError(
+            "the vocal couldn't render: " + str(exc) +
+            " — provision the DiffSinger voicebank + onnxruntime "
+            "(/models), the label never falls back to spoken "
+            "pitch-shift inside this slice.") from exc
+
+
+def _anr_verdict(crit: dict[str, Any], lb: Any, tone: Any,
+                 style: str, ctx: Any) -> dict[str, Any]:
+    """A&R's call on one finished track: the critique's score, the
+    ears' verdict, the tone that was decided, the owner's taste.
+    Never raises — a missing taste file is no data, not a failure."""
+    from ..media.anr import judge_release
+    from ..media.taste import TasteStore
+
+    liked: list[str] = []
+    disliked: list[str] = []
+    try:
+        prof = TasteStore(ctx).profile
+        for genre, weight in (getattr(prof, "genre_weights", {}) or {}).items():
+            if weight > 0:
+                liked.append(str(genre))
+            elif weight < 0:
+                disliked.append(str(genre))
+        for track in getattr(prof, "tracks", []) or []:
+            genre = (getattr(track, "genre", "") or "").strip()
+            if genre:
+                (liked if getattr(track, "liked", True) else disliked
+                 ).append(genre)
+    except Exception:  # noqa: BLE001 — no taste data is neutral
+        pass
+    return judge_release(
+        critique_score=crit.get("score"),
+        critique_ship=bool(crit.get("ship")),
+        listen_back=lb, tone=tone.tone, tone_source=tone.source,
+        style=style, liked_styles=liked, disliked_styles=disliked)
+
+
+def _study_manifest(study: dict[str, Any],
+                     beat_info: dict[str, Any]) -> dict[str, Any]:
+    """The study, as the manifest records it: what was studied
+    (title, source, URL — the citation, never the audio), what the
+    plan took from it, and what fell back to the genre library.
+    The plan's own "study" record (from the producer) names the
+    fields it took; the fields it did NOT take are the fallbacks."""
+    from ..media.beat_study import study_to_producer
+    pat = study_to_producer(study)
+    plan_study = dict(beat_info.get("study") or {})
+    # the producer's result carries the plan's own "study" record
+    # (what the plan actually took); the fields it did NOT take
+    # are the fallbacks.
+    taken = sorted(plan_study) if plan_study else sorted(
+        k for k in ("swing", "kick", "snare", "hat_closed", "chords",
+                    "bass_style", "chord_style") if k in pat)
+    fell_back = sorted(
+        k for k in ("kick", "snare", "hat_closed", "chords")
+        if k not in pat)
+    return {
+        "references": [{
+            "title": study.get("title", ""),
+            "source": study.get("source", ""),
+            "url": study.get("url", ""),
+            "tempo": study.get("tempo"),
+            "key": study.get("key", ""),
+            "progression": list(study.get("progression") or []),
+        }],
+        "taken": taken,
+        "fell_back": fell_back,
+        "drum_confidence": dict(study.get("drum_confidence") or {}),
+        "swing": study.get("swing"),
+        "arrangement": list(study.get("arrangement") or []),
+    }
+
+
+def _realness_note(beat_info: dict[str, Any]) -> str:
+    """What still gives the track away as DSP, said plainly. The
+    soundfont rung cannot run on this box (no fluidsynth, no .sf2),
+    so the harmony is DSP pads/plucks/keys — real-instrument
+    harmony needs a soundfont provisioned via /models. The note
+    names the giveaway; it never dresses it up."""
+    detail = str(beat_info.get("engine_detail", "") or "")
+    if "fluidsynth" in detail.lower() and "no soundfont" not in detail.lower():
+        return ("Harmony rendered by the soundfont rung — real "
+                "instruments. Remaining DSP tell: the vocal is a "
+                "DiffSinger bank, not a recorded singer.")
+    return ("DSP harmony (no soundfont on this machine — the "
+            "fluidsynth rung is code + detection only, so the pads "
+            "/ keys are synthesized, not sampled instruments). The "
+            "vocal is a DiffSinger bank, not a recorded singer. "
+            "The beat is original and arranged — but it is not a "
+            "pro studio record yet.")
+
+
+def _catalogue_record(ctx: Any, entry: dict[str, Any]) -> dict[str, Any] | None:
+    """One entry on the label's shelf. Never raises — a catalogue
+    write that fails is logged, it never kills the song."""
+    try:
+        from ..media.label_catalogue import LabelCatalogue, catalogue_path
+
+        return LabelCatalogue(catalogue_path(ctx)).record(entry)
+    except Exception as exc:  # noqa: BLE001 — the song still ships
+        log.warning("catalogue record failed for %r: %s",
+                    entry.get("id"), exc)
+        return None
+
+
 def _produce_beat(ctx: Any, spec: Any, seed: int, workdir: str,
-                  *, sparse: bool = False) -> dict[str, Any]:
+                  *, sparse: bool = False, engine: str = "auto",
+                  lora: str = "",
+                  study: dict[str, Any] | None = None) -> dict[str, Any]:
     """The label's beat stage: the beat producer first, the old
     Producer synth bed only as a fallback rung.
+
+    ``engine``: "auto" (DSP, fluidsynth harmony when available),
+    "dsp" (DSP only), "fluidsynth" (harmony MUST come from the
+    soundfont — fails honestly when it cannot), "ace-step" (the
+    neural bed, FED the groove spec — falls back to DSP, then to
+    the Producer, when the model cannot run here). ``lora``: a style
+    LoRA for the ACE-Step rung ("" = base model). The ACE-Step
+    rung is how pipeline B's neural bed reaches this stage — one
+    beat department, not two. ``study``: a beat-study record — the
+    DSP producer composes FROM it; the fallback synth bed does not
+    know a study (it renders the spec's own groove).
 
     Returns {"ok", "path", "engine", "engine_detail", "stems",
     "measured", "groove", "sections"} — the same shape whether the
@@ -713,14 +843,33 @@ def _produce_beat(ctx: Any, spec: Any, seed: int, workdir: str,
     """
     from ..media.beat_producer import BeatProducer
 
+    engine = (engine or "auto").strip().lower()
     try:
         res = BeatProducer(ctx).produce(spec, seed=seed, workdir=workdir,
-                                        sparse=sparse)
+                                        sparse=sparse, engine=engine,
+                                        lora=lora, study=study)
     except Exception as exc:  # noqa: BLE001 — fallback, recorded
         res = {"ok": False, "reason": str(exc)}
     if res.get("ok"):
         return res
     beat_reason = str(res.get("reason", "beat producer failed"))
+    if engine == "ace-step":
+        # the neural rung could not run here — the DSP producer is
+        # the next rung, not the old synth bed.
+        try:
+            res = BeatProducer(ctx).produce(spec, seed=seed,
+                                            workdir=workdir, sparse=sparse,
+                                            engine="auto", study=study)
+        except Exception as exc:  # noqa: BLE001 — fallback, recorded
+            res = {"ok": False, "reason": str(exc)}
+        if res.get("ok"):
+            detail = str(res.get("engine_detail", ""))
+            res = dict(res)
+            res["engine_detail"] = (
+                detail + " (ACE-Step unavailable: " + beat_reason + ")")
+            return res
+        beat_reason += " (DSP also failed: " + str(
+            res.get("reason", "producer failed")) + ")"
     from ..media.producer import Producer
     if sparse:
         from dataclasses import replace as _replace
@@ -774,7 +923,9 @@ def run_label(topic: str, *, style: str = "afrobeats", ctx: Any = None,
               explicit_tone: str = "", seed: int = 7, steps: int = 20,
               draft_fn: Any = None, judge_fn: Any = None,
               tone_fn: Any = None,
-              fetch_lyrics_fn: Any = None) -> dict[str, Any]:
+              fetch_lyrics_fn: Any = None,
+              study: dict[str, Any] | None = None,
+              genre_tags: list[str] | None = None) -> dict[str, Any]:
     """One song through the whole label. Returns a result dict.
 
     ok=True → {title, direction, path (mastered WAV), vocal_path,
@@ -782,7 +933,10 @@ def run_label(topic: str, *, style: str = "afrobeats", ctx: Any = None,
     ok=False → {reason} naming what failed and what was tried — a
     stage that cannot run fails the run, never fakes its part.
     ``draft_fn``/``judge_fn``/``tone_fn`` inject test doubles; None
-    means the real organs.
+    means the real organs. ``study``: a beat-study record — the
+    beat stage composes FROM it. ``genre_tags``: listener tags for
+    the catalogue (the owner's ear, e.g. "emo Afro") — genre is
+    tagged by feel, not only by which pattern library produced it.
     """
     import hashlib
     import json
@@ -793,7 +947,6 @@ def run_label(topic: str, *, style: str = "afrobeats", ctx: Any = None,
     from ..media.music_card import render_music_caption
     from ..media.song_draft import draft_song, judge_draft, revise_draft
     from ..media.tone import apply_tone, decide_tone, tone_line
-    from ..voice.singing import DiffSingerBackend
 
     topic = (topic or "").strip()
     if not topic:
@@ -825,7 +978,8 @@ def run_label(topic: str, *, style: str = "afrobeats", ctx: Any = None,
                 groove=beat_groove, seed=seed)
             bed_res = _produce_beat(
                 ctx, beat_spec, seed,
-                workdir=f"music-label/{slug}/produced-beat")
+                workdir=f"music-label/{slug}/produced-beat",
+                study=study)
             if not bed_res.get("ok"):
                 return {"ok": False, "reason": "beat failed: " + str(
                     bed_res.get("reason", "producer refused"))}
@@ -884,20 +1038,17 @@ def run_label(topic: str, *, style: str = "afrobeats", ctx: Any = None,
         stages.append({"name": "tone", "status": "real", "path": "",
                        "detail": tone_line(tone)})
         # ── 4. the vocal: a real bank sings the draft's notes ──
+        # the label's vocal stage (shared with pipeline B) — a real
+        # bank sings the toned notes, RVC when the tone names one.
         raw_notes = _notes_for_draft(draft)
         notes = apply_tone(raw_notes, tone,
                            energies=[n.dynamics for n in raw_notes])
         if not notes:
             return {"ok": False, "reason": "the draft has no singable notes"}
         try:
-            backend = DiffSingerBackend(voicebank=tone.voice, steps=steps)
-            vocal_res = backend.sing(notes, rvc_model=tone.rvc_model or "")
-        except Exception as exc:  # noqa: BLE001 — provision named, no fallback
-            return {"ok": False,
-                    "reason": "the vocal couldn't render: " + str(exc) +
-                    " — provision the DiffSinger voicebank + onnxruntime "
-                    "(/models), the label never falls back to spoken "
-                    "pitch-shift inside this slice."}
+            vocal_res = _sing_label_vocal(notes, tone, steps=steps)
+        except RuntimeError as exc:
+            return {"ok": False, "reason": str(exc)}
         vocal_raw = str(wd / "vocal.wav")
         vocal_path = vocal_raw
         shutil.copy2(vocal_res["path"], vocal_raw)
@@ -909,7 +1060,8 @@ def run_label(topic: str, *, style: str = "afrobeats", ctx: Any = None,
         if not beat_first:
             bed_res = _produce_beat(
                 ctx, spec, seed,
-                workdir=f"music-label/{slug}/produced")
+                workdir=f"music-label/{slug}/produced",
+                study=study)
             if not bed_res.get("ok"):
                 return {"ok": False, "reason": "beat failed: " + str(
                     bed_res.get("reason", "producer refused"))}
@@ -920,8 +1072,13 @@ def run_label(topic: str, *, style: str = "afrobeats", ctx: Any = None,
                            f"{spec.tempo:.0f} BPM, "
                            f"{bed_res.get('engine', '?')}"})
         bed_stem = str(wd / "bed.wav")
-        shutil.copy2(bed_path, bed_stem)
         # ── 6. mix + master ──
+        # the mix is a STEMS mix whenever the beat producer returned
+        # stems: drums + bass + chords + the vocal are balanced
+        # against each other (chorus lift, sidechain ducking), and
+        # the beat-only mix becomes the bed the ears listen to. The
+        # old bed+vocal mix is the fallback rung when there are no
+        # stems (the synth-bed fallback has none).
         from ..media.listen_back import send_back_targets
         from ..media.musicgen_chain import (
             _master_stereo_wav,
@@ -929,13 +1086,76 @@ def run_label(topic: str, *, style: str = "afrobeats", ctx: Any = None,
             _mix_stereo_wavs,
             _mix_wavs,
         )
+        from ..media.stem_mix import mix_stems
+
+        mix_rec: dict[str, Any] = {}
+        beat_gain = 1.0
 
         def _mix_and_master() -> None:
-            """Bed + vocal → mixed → mastered, in stereo when the bed
-            is stereo (the beat producer's bed), mono when it is not
-            (the fallback synth bed). One helper, used by the first
-            mix and every send-back re-mix, so they can never drift
-            apart."""
+            """Stems + vocal → mixed → mastered. One helper, used by
+            the first mix and every send-back re-mix, so they can
+            never drift apart."""
+            nonlocal bed_path, bed_stem, mix_rec
+            stems = dict(beat_info.get("stems", {}) or {})
+            beat_mix = str(wd / "beat-mix.wav")
+            if stems.get("drums"):
+                stems["vocals"] = vocal_path
+                # the DAW session: when a study ran, the mix rides
+                # where the reference lifts — the studied arrangement
+                # energies become per-section fader gains (the verse
+                # is the reference level; the chorus lifts, the intro
+                # sits low), with a 0.5s crossfade at the boundaries
+                # so the ride never clicks. The session is saved
+                # next to the manifest: change a number, re-render.
+                mix_sections = spans
+                mix_crossfade = 0.0
+                if study:
+                    from ..media.beat_study import study_to_producer
+                    arr = study_to_producer(study).get("arrangement") or {}
+                    verse_e = float(arr.get("verse") or 1.0)
+                    mix_sections = []
+                    for sp in spans:
+                        role = (sp.get("name") or "verse").lower()
+                        e = float(arr.get(role, verse_e) or verse_e)
+                        gain = max(0.8, min(1.2, e / max(verse_e, 1e-9)))
+                        s2 = dict(sp)
+                        s2["gains"] = {k: round(gain, 2)
+                                       for k in ("drums", "bass", "chords",
+                                                 "vocals")}
+                        mix_sections.append(s2)
+                    mix_crossfade = 0.5
+                rec = mix_stems(stems, mixed_path,
+                                sections=mix_sections, beat_gain=beat_gain,
+                                beat_path=beat_mix,
+                                crossfade_s=mix_crossfade)
+                if not rec.get("ok"):
+                    raise RuntimeError("stem mix failed: " + str(
+                        rec.get("reason", "mixer refused")))
+                if study:
+                    from ..media.stem_mix import save_session
+                    session_path = str(wd / f"{slug}-mix-session.json")
+                    save_session({
+                        "stems": dict(stems),
+                        "gains": dict(rec.get("gains") or {}),
+                        "sections": mix_sections,
+                        "crossfade_s": mix_crossfade,
+                        "beat_gain": beat_gain,
+                        "out_path": mixed_path,
+                        "beat_path": beat_mix,
+                        "note": ("Mix session for " + draft.title + ": "
+                                 "the fader ride follows the studied "
+                                 "arrangement. Change a section gain "
+                                 "and re-render with "
+                                 "mix_stems_from_session."),
+                    }, session_path)
+                    rec["session_path"] = session_path
+                mix_rec = rec
+                bed_path = beat_mix
+                shutil.copy2(bed_path, bed_stem)
+                _master_stereo_wav(mixed_path, final_path)
+                return
+            mix_rec = {"engine": "bed+vocal",
+                       "gains": {"bed": 0.7, "vocal": 0.7}}
             ch, _sr = _wav_channels(bed_path)
             if ch == 2:
                 _mix_stereo_wavs(bed_path, vocal_path, mixed_path)
@@ -943,6 +1163,7 @@ def run_label(topic: str, *, style: str = "afrobeats", ctx: Any = None,
             else:
                 _mix_wavs(bed_path, vocal_path, mixed_path)
                 _master_wav(mixed_path, final_path)
+            shutil.copy2(bed_path, bed_stem)
 
         spans = _section_spans(draft)
         tempo_v = float(getattr(draft, "tempo", 0) or spec.tempo or 100)
@@ -964,19 +1185,31 @@ def run_label(topic: str, *, style: str = "afrobeats", ctx: Any = None,
         stages.append({"name": "master", "status": "real", "path": final_path,
                        "detail": "mixed + mastered"})
         # ── 7. listen-back: ears on the finished mix, max 2 send-backs ──
+        # then A&R: the label's judgement on the finished track. The
+        # loop runs while the ears fail OR A&R sends the track back —
+        # one targeted rework, then the shelf. A&R's verdict is
+        # re-computed after every re-mix, so a fix that lands is
+        # judged on the new audio, never on the old one.
         lb = listen_back(final_path, vocal_path, bed_path, tempo_v, spans,
                          starts)
+        anr = _anr_verdict(crit, lb, tone, style, ctx)
         send_backs: list[str] = []
         tried: set[str] = set()
-        while not lb.ok and len(send_backs) < _MAX_SEND_BACKS:
+        while (not lb.ok or anr["decision"] == "rework") and \
+                len(send_backs) < _MAX_SEND_BACKS:
             # every department that owns a failure, in priority order —
             # take the first ACTION not already tried. A send-back is
             # never repeated: a re-sing that didn't fix the vocal
             # won't fix it a second time, and the beat has two forms
             # (quieter bed, then sparser beat) before it is exhausted.
+            # When the ears pass but A&R sends it back, the A&R
+            # target is the candidate.
+            candidates = (send_back_targets(lb.findings)
+                          or ([anr["rework_target"]]
+                              if anr["decision"] == "rework" else []))
             target = ""
             action = ""
-            for t in send_back_targets(lb.findings):
+            for t in candidates:
                 if t == "vocal" and "vocal-resing" not in tried:
                     target, action = t, "vocal-resing"
                     break
@@ -996,11 +1229,8 @@ def run_label(topic: str, *, style: str = "afrobeats", ctx: Any = None,
             if action == "vocal-resing":
                 # the vocal fights the beat — sing it again, finer
                 try:
-                    backend = DiffSingerBackend(voicebank=tone.voice,
-                                                steps=40)
-                    vocal_res = backend.sing(notes,
-                                             rvc_model=tone.rvc_model or "")
-                except Exception as exc:  # noqa: BLE001
+                    vocal_res = _sing_label_vocal(notes, tone, steps=40)
+                except RuntimeError as exc:
                     return {"ok": False,
                             "reason": "listen-back sent the vocal back "
                             "and the re-sing failed: " + str(exc)}
@@ -1013,11 +1243,16 @@ def run_label(topic: str, *, style: str = "afrobeats", ctx: Any = None,
                 _mix_and_master()
                 send_backs.append("vocal: re-sung at 40 steps")
             elif action == "beat-quiet":
-                # the beat fights the vocal — first, a quieter bed
-                quiet_bed = str(wd / "bed-quiet.wav")
-                _scale_wav(bed_path, 0.7, quiet_bed)
-                bed_path = quiet_bed
-                shutil.copy2(bed_path, bed_stem)
+                # the beat fights the vocal — first, a quieter bed.
+                # With stems the gain rides the mix (the stems are
+                # re-mixed, never the file scaled); without stems the
+                # bed file itself is scaled before the old mix.
+                if dict(beat_info.get("stems", {}) or {}).get("drums"):
+                    beat_gain = 0.7
+                else:
+                    quiet_bed = str(wd / "bed-quiet.wav")
+                    _scale_wav(bed_path, 0.7, quiet_bed)
+                    bed_path = quiet_bed
                 _mix_and_master()
                 send_backs.append("beat: bed -3dB in the mix")
             elif action == "beat-sparse":
@@ -1027,7 +1262,7 @@ def run_label(topic: str, *, style: str = "afrobeats", ctx: Any = None,
                 sparse_res = _produce_beat(
                     ctx, spec, seed,
                     workdir=f"music-label/{slug}/produced-sparse",
-                    sparse=True)
+                    sparse=True, study=study)
                 if not sparse_res.get("ok"):
                     return {"ok": False,
                             "reason": "listen-back sent the beat back "
@@ -1035,7 +1270,6 @@ def run_label(topic: str, *, style: str = "afrobeats", ctx: Any = None,
                             str(sparse_res.get("reason", ""))}
                 bed_path = str(sparse_res["path"])
                 beat_info = sparse_res
-                shutil.copy2(bed_path, bed_stem)
                 _mix_and_master()
                 send_backs.append("beat: re-produced sparse")
             elif action == "mix-remaster":
@@ -1046,6 +1280,7 @@ def run_label(topic: str, *, style: str = "afrobeats", ctx: Any = None,
                 break
             lb = listen_back(final_path, vocal_path, bed_path, tempo_v,
                              spans, starts)
+            anr = _anr_verdict(crit, lb, tone, style, ctx)
         if not lb.ok:
             return {"ok": False,
                     "reason": "listen-back wouldn't pass the mix after "
@@ -1053,6 +1288,29 @@ def run_label(topic: str, *, style: str = "afrobeats", ctx: Any = None,
                     f"({'; '.join(send_backs) or 'none'}): " +
                     "; ".join(f"{f.axis}: {f.detail}"
                               for f in lb.findings if not f.ok)}
+        # ── 7b. A&R: the label's judgement on the finished track ──
+        # A shelved track still goes on the shelf (state shelved,
+        # reasons in the entry) — shelving is a decision, not a
+        # disappearance. A rework that ran out of send-backs is
+        # shelved the same way: the label doesn't ship what its own
+        # A&R wouldn't put out.
+        if anr["decision"] in ("shelve", "rework"):
+            _catalogue_record(ctx, {
+                "id": f"{slug}-{seed}", "title": draft.title,
+                "topic": topic, "style": style,
+                "key": f"{spec.key} {spec.mode}", "tempo": spec.tempo,
+                "tone": tone.tone, "direction": direction,
+                "state": "shelved",
+                "critique_score": crit.get("score", 0),
+                "anr_score": anr["score"], "single": False,
+                "wav_path": final_path, "manifest_path": "",
+                "seed": seed,
+                "anr_reasons": anr["reasons"]})
+            return {"ok": False,
+                    "reason": "A&R " + ("shelved" if anr["decision"]
+                                         == "shelve" else "sent back") +
+                    " the track after the send-backs ran out: " +
+                    "; ".join(anr["reasons"])}
         # ── 8. the card + the manifest ──
         spec_blob = {"title": draft.title, "topic": topic, "style": style,
                      "key": f"{spec.key} {spec.mode}", "tempo": spec.tempo,
@@ -1061,6 +1319,7 @@ def run_label(topic: str, *, style: str = "afrobeats", ctx: Any = None,
         spec_hash = hashlib.sha256(json.dumps(
             spec_blob, sort_keys=True, ensure_ascii=False).encode()
         ).hexdigest()[:16]
+        catalogue_id = f"{slug}-{seed}"
         card = render_music_caption(
             draft.title, "Devon's original",
             extra=tone_line(tone) + f"\n{direction} · {style} · "
@@ -1078,6 +1337,23 @@ def run_label(topic: str, *, style: str = "afrobeats", ctx: Any = None,
                      "sections": beat_info.get("sections", [])},
             "stems": {"vocals": vocal_path, "bed": bed_stem,
                       "beat_stems": dict(beat_info.get("stems", {}))},
+            "mix": mix_rec,
+            "anr": anr,
+            "catalogue_id": catalogue_id,
+            # the beat study: what was studied, what the plan took
+            # from it, and what fell back — the composition's
+            # provenance, not a claim. Absent when no study ran.
+            "study": _study_manifest(study, beat_info)
+            if study else None,
+            # listener tags: genre by feel/ear, not only by which
+            # pattern library produced the beat (the owner's "emo
+            # Afro" tag for Lagos Nights v2 lives here).
+            "genre_tags": list(genre_tags or []),
+            # realness: what still gives the track away as DSP, said
+            # plainly — the soundfont rung cannot run on this box,
+            # so the harmony is DSP pads/plucks, never real
+            # instruments. Never dressed up.
+            "realness": _realness_note(beat_info),
             "models_used": [tone.voice or "default DiffSinger bank",
                             f"beat-producer-{beat_info.get('engine', '?')}",
                             "mastering"],
@@ -1099,26 +1375,63 @@ def run_label(topic: str, *, style: str = "afrobeats", ctx: Any = None,
                            "re-sung here."),
         }
         manifest_path = _write_manifest(wd, slug, manifest)
+        _catalogue_record(ctx, {
+            "id": catalogue_id, "title": draft.title, "topic": topic,
+            "style": style, "key": f"{spec.key} {spec.mode}",
+            "tempo": spec.tempo, "tone": tone.tone,
+            "direction": direction, "state": "finished",
+            "genre_tags": list(genre_tags or []),
+            "critique_score": crit.get("score", 0),
+            "anr_score": anr["score"], "single": bool(anr["single"]),
+            "wav_path": final_path, "manifest_path": manifest_path,
+            "seed": seed})
         log.info("label ok: %s -> %s (%s)", draft.title, final_path, direction)
         return {"ok": True, "title": draft.title, "direction": direction,
                 "path": final_path, "vocal_path": vocal_path,
                 "bed_path": bed_path, "manifest_path": manifest_path,
                 "card": card, "tone": tone, "listen_back": lb,
                 "send_backs": send_backs, "spec": spec, "draft": draft,
-                "beat": beat_info}
+                "beat": beat_info, "anr": anr,
+                "catalogue_id": catalogue_id}
     except Exception as exc:  # noqa: BLE001 — the label never crashes the chat
         log.error("label failed for %r: %s", topic, exc)
         return {"ok": False, "reason": f"label failed: {exc}"}
 
 
 def _label(topic: str, style: str, ctx: Any) -> str:
-    """``/music label <topic>`` — one song through the whole label."""
+    """``/music label <topic>`` — one song through the whole label.
+    ``/music label catalogue [query]`` — the shelf: every original
+    the label has made, with its state and scores."""
     topic = (topic or "").strip()
     if not topic:
         return ("label what? e.g. /music label lagos nights — one song, "
                 "written, beaten, toned, sung and mastered. "
                 "Beat-first: /music label <topic> (the beat leads when you "
                 "say so).")
+    if topic.lower() == "catalogue" or topic.lower().startswith("catalogue "):
+        from ..media.label_catalogue import LabelCatalogue, catalogue_path
+
+        query = topic[len("catalogue"):].strip()
+        cat = LabelCatalogue(catalogue_path(ctx))
+        entries = cat.search(query) if query else cat.list_all()
+        if not entries:
+            return ("the catalogue is empty" +
+                    (f" for {query!r}" if query else "") +
+                    " — /music label <topic> starts the first song.")
+        lines = [f"the label's catalogue — {len(entries)} track(s)" +
+                 (f" matching {query!r}" if query else "") + ":"]
+        for e in sorted(entries, key=lambda x: str(x.get("created_at", "")),
+                        reverse=True)[:20]:
+            lines.append(
+                f"• {e.get('title', '?')} — {e.get('style', '?')} · "
+                f"{e.get('tone', '?')} · {e.get('state', '?')}"
+                f" · A&R {float(e.get('anr_score', 0) or 0):.2f}"
+                + (" · SINGLE" if e.get("single") else ""))
+        stats = cat.stats()
+        lines.append(f"{stats['total']} total · "
+                     + " · ".join(f"{s}: {n}" for s, n in
+                                   stats["by_state"].items() if n))
+        return "\n".join(lines)
     res = run_label(topic, style=style or "afrobeats", ctx=ctx)
     if res.get("redirect") == "lyrics":
         lyrics = res.get("lyrics", "")

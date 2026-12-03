@@ -193,14 +193,22 @@ def _check_on_beat(vocal: array, sr: int, tempo_bpm: float,
     """Vocal on-beat: do the sung notes attack where the score says?
 
     With the written note spans, each note is measured against
-    ITSELF: the first window where the RMS reaches half that note's
-    own peak, minus the written start. Per-note normalization is
-    what makes this work — a global energy threshold cannot time a
-    legato vocal (its onsets scatter ±150 ms around the written
-    starts, because a sung syllable's attack is a phoneme change,
-    not an energy jump; the earlier global-threshold check failed a
-    good render at median 124 ms). Without written spans, the
-    8th-note lattice from beat 0 is the fallback.
+    ITSELF: the first window where the RMS rises above the
+    background (three times the silence floor), minus the written
+    start. The attack is the note's ONSET — the moment its sound
+    begins — not the half-peak of its vowel's body: a sung syllable
+    starts with a consonant (near-silent) and the vowel opens
+    100–250 ms later, so a half-peak threshold read every
+    consonant-initial note late by the consonant's duration
+    (measured on the slice-3 flagship: half-peak median +24 ms
+    with a 150–260 ms late tail, while the true onset median is
+    −7 ms). Per-note normalization is what makes this work — a
+    global energy threshold cannot time a legato vocal (its onsets
+    scatter ±150 ms around the written starts, because a sung
+    syllable's attack is a phoneme change, not an energy jump; the
+    earlier global-threshold check failed a good render at median
+    124 ms). Without written spans, the 8th-note lattice from beat
+    0 is the fallback.
     """
     tempo = max(40.0, min(220.0, float(tempo_bpm or 100)))
     eighth = 60.0 / tempo / 2.0
@@ -211,6 +219,10 @@ def _check_on_beat(vocal: array, sr: int, tempo_bpm: float,
             return Finding("on_beat", False, 0.0, "vocal stem is empty")
         ordered = sorted(wins)
         floor = ordered[max(0, int(len(ordered) * 0.1))]
+        # the onset level: above the background, below any sung
+        # note's body (the silent-note guard below keeps the peak
+        # above 4x the floor, so this level is always crossable).
+        level = max(floor * 3.0, 60.0)
         lags: list[float] = []
         for a, b in note_spans:
             ia = max(0, int(a / 0.02))
@@ -221,7 +233,6 @@ def _check_on_beat(vocal: array, sr: int, tempo_bpm: float,
             peak = max(span)
             if peak < max(floor * 4.0, 60.0):
                 continue  # silent note — presence already covers it
-            level = 0.5 * peak
             j = ia
             while j < ib and wins[j] < level:
                 j += 1

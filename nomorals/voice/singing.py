@@ -185,36 +185,73 @@ def _english_phonemes(word: str) -> list[str]:
 
 def _f0_curve(notes: list[Note], sr: int, hop: int = 256,
               vibrato_rate: float = 5.5,
-              vibrato_depth: float = 0.6) -> list[float]:
+              vibrato_depth: float = 0.6,
+              vibrato_cap: float = 0.4,
+              vibrato_ramp_s: float = 0.3,
+              glide_max_s: float = 0.08) -> list[float]:
     """Per-frame f0 with portamento between notes and vibrato on sustains.
 
     Each note's ``vibrato`` scales the depth; ``tension`` deepens it
     further (tense voices wobble more) — the PEXP/TENC idea from
     OpenUtau's DiffSinger expression set, applied to our curve.
+
+    Pitch stability (label slice 3): the old shape let a belted chorus
+    note wobble ±30 cents (61c peak-to-peak in the body — the slice-2
+    vocal measures chorus median 25 cents, 12/35 notes past 50). A
+    real singer's vibrato sits around ±10–20 cents, and it RAMPS IN
+    over the first beat of a sustained note instead of starting at
+    full depth. So the depth is capped (``vibrato_cap`` semitones,
+    ±20 cents at the default) and ramped in over ``vibrato_ramp_s``
+    from the sustained part's start; the portamento glide is bounded
+    to ``glide_max_s`` so a big interval jump cannot swoop through
+    the note's whole attack. The curve's body median stays on the
+    written pitch — the cap steadies the note, it never retunes it.
+
+    Timing (label slice 3, measured): the frame count used to be
+    floored PER NOTE (``int(duration * sr / hop)``) — each note lost
+    its fractional frame, ~6 ms a note, ~0.5 s over a song. The
+    render drifted early against the score (verse on time, chorus
+    ~0.45 s early, outro ~0.8 s early), so the vocal sat ahead of
+    the beat AND pitch windows landed on neighbouring notes. Frame
+    boundaries now come from CUMULATIVE time, so the total is exact
+    and the drift is gone.
     """
     f0: list[float] = []
     prev_hz: Optional[float] = None
+    t_s = 0.0
     for n in notes:
+        start = round(t_s * sr / hop)
+        t_s += n.duration_s
+        end = round(t_s * sr / hop)
+        frames = max(1, end - start)
         if n.lyric.upper() in ("SP", "REST"):
-            frames = int(n.duration_s * sr / hop)
             f0.extend([0.0] * frames)
             prev_hz = None
             continue
         hz = midi_to_hz(n.midi)
-        frames = max(1, int(n.duration_s * sr / hop))
-        # Portamento: glide from previous note over first 15% of frames
-        glide = max(1, int(frames * 0.15)) if prev_hz else 0
-        depth = vibrato_depth * n.vibrato * (0.7 + 0.6 * n.tension)
+        # Portamento: glide from previous note over first 15% of frames,
+        # bounded so a big jump cannot swoop the whole attack.
+        glide = 0
+        if prev_hz:
+            glide = min(max(1, int(frames * 0.15)),
+                        max(1, int(glide_max_s * sr / hop)))
+        depth = min(vibrato_depth * n.vibrato * (0.7 + 0.6 * n.tension),
+                    vibrato_cap)
+        sustain_start = int(frames * 0.25)
         for i in range(frames):
             if i < glide and prev_hz:
                 t = i / glide
                 base = prev_hz + (hz - prev_hz) * (t * t * (3 - 2 * t))
             else:
                 base = hz
-            # Vibrato on sustained notes (not the attack)
-            if i > frames * 0.25 and n.duration_s > 0.3 and depth > 0.01:
+            # Vibrato on sustained notes (not the attack), ramped in
+            # from the sustained part's start — a short note stays
+            # mostly straight, a long note grows into its wobble.
+            if i > sustain_start and n.duration_s > 0.3 and depth > 0.01:
+                ramp = min(1.0, (i - sustain_start) * hop / sr
+                           / max(0.05, vibrato_ramp_s))
                 vib = math.sin(2 * math.pi * vibrato_rate * i * hop / sr)
-                base *= 2.0 ** (vib * depth / 12.0 / 2.0)
+                base *= 2.0 ** (vib * depth * ramp / 12.0 / 2.0)
             f0.append(base)
         prev_hz = hz
     return f0
@@ -549,8 +586,17 @@ class DiffSingerBackend:
         durations: list[int] = []
         velocity: list[float] = []  # per FRAME (expanded below)
         prev_phons: list[str] = []
+        # Frame boundaries from CUMULATIVE time (label slice 3): the
+        # old per-note floor (int(duration * sr / hop)) lost ~6 ms a
+        # note and the render drifted early against the score. The
+        # total now matches the score exactly, and _f0_curve uses the
+        # same rule, so the two agree by construction.
+        t_s = 0.0
         for n in notes:
-            frames = max(1, int(n.duration_s * sr / hop))
+            start = round(t_s * sr / hop)
+            t_s += n.duration_s
+            end = round(t_s * sr / hop)
+            frames = max(1, end - start)
             if n.lyric.upper() in ("SP", "REST", ""):
                 tokens.append(sp_id)
                 durations.append(frames)
@@ -580,8 +626,8 @@ class DiffSingerBackend:
             velocity.extend([max(0.0, min(1.0, n.dynamics))] * frames)
         n_frames = int(sum(durations))
         f0 = _f0_curve(notes, sr, hop)
-        # _f0_curve truncates per note the same way (int(duration*sr/hop)),
-        # so its length matches the token frames; pad/trim defensively.
+        # _f0_curve uses the same cumulative-time rule, so its length
+        # matches the token frames; pad/trim defensively.
         if len(f0) < n_frames:
             f0 = f0 + [f0[-1] if f0 else 0.0] * (n_frames - len(f0))
         elif len(f0) > n_frames:

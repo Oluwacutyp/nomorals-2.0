@@ -469,10 +469,21 @@ def test_chain_without_models_never_fakes_a_pass(tmp_path, monkeypatch):
     req = ChainRequest(title="hello", lyrics="Mo dé",
                        workdir=str(tmp_path / "out"))
     r = run_chain(req)
-    assert r.ok is False
-    assert r.error  # explains exactly what is missing
+    # the join (label slice 3): the bed is the label's beat stage,
+    # whose DSP rung is code, not a model — it renders with no
+    # models at all, so the chain now produces an honest bed-only
+    # master instead of failing outright. "Never fakes a pass" now
+    # means no MODEL stage reports real without its model: the
+    # vocal is skipped, no model is claimed, and the bed names the
+    # engine that actually rendered it.
+    assert r.stage_status("vocal") == "skipped"
     assert r.stage_status("bed") in ("skipped", "real")
-    assert r.stage_status("vocal") in ("skipped", "real")
+    bed = next(s for s in r.stages if s.name == "bed")
+    assert "(ace-step)" not in bed.detail
+    with open(r.manifest_path) as fh:
+        manifest = json.loads(fh.read())
+    assert "acestep" not in manifest["models_used"]
+    assert "diffsinger" not in manifest["models_used"]
 
 
 def test_chain_commercial_audience_labels_licence_not_gate(tmp_path):

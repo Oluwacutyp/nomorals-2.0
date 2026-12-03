@@ -46,7 +46,7 @@ import os
 import random
 import wave
 from array import array
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 _log = logging.getLogger(__name__)
@@ -275,12 +275,23 @@ class _BeatPlanner:
     # ── plan ──
 
     def plan(self, spec: Any, *, seed: int = 7,
-             sparse: bool = False) -> dict[str, Any]:
+             sparse: bool = False,
+             study: dict[str, Any] | None = None) -> dict[str, Any]:
         """SongSpec → the full plan (every event, gain and fill).
 
         Never raises for a thin spec: no sections → one verse; no
         chords → the default loop; unknown genre → afrobeats (named
         in the plan, never silent).
+
+        ``study``: a beat-study record (``beat_study.study_beat``)
+        — the pattern the plan composes FROM. The study's swing,
+        drum steps, chord numerals, bass style and chord style
+        replace the genre library's for the fields the study could
+        actually hear; anything it could not hear stays on the
+        genre library (``study_to_producer`` leaves those fields
+        out). The plan records what the study contributed under
+        ``"study"`` so the manifest can say which parts were
+        learned and which fell back.
         """
         rng = random.Random(seed)
         tempo = float(getattr(spec, "tempo", 0) or 100)
@@ -294,6 +305,19 @@ class _BeatPlanner:
         swing = float(getattr(groove, "swing", 0.0) or 0.0)
         if swing <= 0:
             swing = genre.swing
+        study_pat: dict[str, Any] = {}
+        if study:
+            from .beat_study import study_to_producer
+            study_pat = study_to_producer(study)
+            if "swing" in study_pat:
+                swing = float(study_pat["swing"])
+            overrides: dict[str, Any] = {}
+            for key in ("kick", "snare", "clap", "hat_closed",
+                        "hat_open", "bass_style", "chord_style"):
+                if key in study_pat:
+                    overrides[key] = study_pat[key]
+            if overrides:
+                genre = replace(genre, **overrides)
         swing = max(0.0, min(0.4, swing))
         mode = (getattr(spec, "mode", "") or "minor").lower()
         key = (getattr(spec, "key", "") or "C").strip() or "C"
@@ -315,6 +339,17 @@ class _BeatPlanner:
             if sparse:
                 density *= 0.6
             start_s = cursor_bars * bar_s
+            if "chords" in study_pat:
+                # the studied progression, rendered in this song's key
+                try:
+                    sec = replace(sec, chords=list(study_pat["chords"]))
+                except Exception:  # noqa: BLE001 — non-dataclass section
+                    from types import SimpleNamespace
+                    sec = SimpleNamespace(
+                        name=getattr(sec, "name", "verse"),
+                        bars=getattr(sec, "bars", 8),
+                        energy=getattr(sec, "energy", 0.5),
+                        chords=list(study_pat["chords"]))
             chords = _chords_for_section(spec, sec)
             events: list[dict[str, Any]] = []
             for b in range(bars):
@@ -352,7 +387,16 @@ class _BeatPlanner:
                 "energy": energy, "gain": round(gain, 3),
                 "density": round(density, 3), "events": events})
             cursor_bars += bars
-        return plan.to_dict()
+        out = plan.to_dict()
+        if study_pat:
+            # what the study contributed (and, by omission, what fell
+            # back to the genre library) — the manifest reads this.
+            out["study"] = {
+                k: study_pat[k] for k in
+                ("swing", "kick", "snare", "hat_closed", "chords",
+                 "bass_style", "chord_style")
+                if k in study_pat}
+        return out
 
     def _plan_bar(self, events: list[dict[str, Any]], genre: GenrePattern,
                   role: str, density: float, bar_start: float,
@@ -968,15 +1012,19 @@ class BeatProducer(_BeatPlanner):
 
     def produce(self, spec: Any, *, seed: int = 7,
                 workdir: str = "produced-beat", sparse: bool = False,
-                engine: str = "auto") -> dict[str, Any]:
+                engine: str = "auto", lora: str = "",
+                study: dict[str, Any] | None = None) -> dict[str, Any]:
         """SongSpec → a finished stereo beat + real stems.
 
         ``engine``: "auto" (DSP, fluidsynth harmony when available),
         "dsp" (DSP only), "fluidsynth" (harmony MUST come from the
         soundfont — fails honestly when it cannot), "ace-step" (the
         neural bed, FED the groove spec — fails honestly when the
-        model cannot run here). Never raises: a failure is
-        {"ok": False, "reason": ...}.
+        model cannot run here). ``lora``: a style LoRA for the
+        ACE-Step rung ("" = base model). ``study``: a beat-study
+        record — the DSP plan composes FROM it (the ACE-Step rung
+        takes the groove spec only; the study does not reach it yet).
+        Never raises: a failure is {"ok": False, "reason": ...}.
         """
         try:
             import numpy as _np_check  # noqa: F401
@@ -986,8 +1034,9 @@ class BeatProducer(_BeatPlanner):
                     "reason": f"beat producer needs numpy+scipy: {exc}"}
         engine = (engine or "auto").strip().lower()
         if engine == "ace-step":
-            return self._produce_acestep(spec, seed=seed, workdir=workdir)
-        plan = self.plan(spec, seed=seed, sparse=sparse)
+            return self._produce_acestep(spec, seed=seed, workdir=workdir,
+                                         lora=lora)
+        plan = self.plan(spec, seed=seed, sparse=sparse, study=study)
         try:
             rendered = _render_plan(plan, seed=seed)
         except Exception as exc:  # noqa: BLE001 — produce never raises
@@ -1038,6 +1087,10 @@ class BeatProducer(_BeatPlanner):
             "format": {"sample_rate": SAMPLE_RATE, "channels": 2},
             "duration_s": round(rendered["duration_s"], 3),
             "sparse": sparse,
+            # what the study contributed to this plan (and, by
+            # omission, what fell back to the genre library) — the
+            # manifest reads this, never a rebuilt guess.
+            "study": dict(plan.get("study", {})),
         }
         result["measured"] = self._measure(bed_path, spec)
         result["bible"] = self._bible_check(spec, result["measured"])
@@ -1083,11 +1136,14 @@ class BeatProducer(_BeatPlanner):
         _write_wav_stereo(bed_path, mix_l * scale, mix_r * scale)
 
     def _produce_acestep(self, spec: Any, *, seed: int,
-                         workdir: str) -> dict[str, Any]:
+                         workdir: str, lora: str = "") -> dict[str, Any]:
         """The neural rung: ACE-Step, FED the song's groove spec.
 
         Fails honestly when the model cannot run here (no CUDA / no
         checkpoint) — the caller falls back to DSP and records it.
+        A style LoRA rides the backend it was built for; with no
+        LoRA the call stays exactly the shape make_bed's other
+        callers use.
         """
         from .ace_step import ACEModelUnavailable, make_bed
 
@@ -1106,11 +1162,17 @@ class BeatProducer(_BeatPlanner):
                                          / max(40, float(getattr(
                                              spec, "tempo", 100) or 100)))))
         try:
+            backend_kw: dict[str, Any] = {}
+            if (lora or "").strip():
+                from .ace_step import ACEStepBackend
+
+                backend_kw["backend"] = ACEStepBackend(
+                    lora_path=(lora or "").strip())
             res = make_bed(getattr(spec, "title", "") or "untitled",
                            style=getattr(spec, "style", "") or "afrobeats",
                            duration_s=duration, seed=seed,
                            context=self.context, workdir=workdir,
-                           groove=groove_dict)
+                           groove=groove_dict, **backend_kw)
         except ACEModelUnavailable as exc:
             return {"ok": False, "reason": f"ACE-Step unavailable: {exc}"}
         except Exception as exc:  # noqa: BLE001 — produce never raises
@@ -1185,7 +1247,9 @@ class BeatProducer(_BeatPlanner):
 
 def produce_beat(spec: Any, *, seed: int = 7, workdir: str = "produced-beat",
                  sparse: bool = False, engine: str = "auto",
-                 context: Any = None) -> dict[str, Any]:
+                 context: Any = None, lora: str = "",
+                 study: dict[str, Any] | None = None) -> dict[str, Any]:
     """One-call beat production (the label path's seam)."""
     return BeatProducer(context).produce(
-        spec, seed=seed, workdir=workdir, sparse=sparse, engine=engine)
+        spec, seed=seed, workdir=workdir, sparse=sparse, engine=engine,
+        lora=lora, study=study)

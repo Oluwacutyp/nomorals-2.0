@@ -78,3 +78,9 @@ temp/
 *.sock
 vault*
 .vault*
+
+# Music label test output — the label battery regenerates these on
+# every run (stems + masters under music-label/, mock dirs under
+# MagicMock/); they are prove artifacts, never source.
+music-label/
+MagicMock/

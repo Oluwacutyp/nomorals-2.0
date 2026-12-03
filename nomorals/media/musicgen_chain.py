@@ -40,6 +40,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import wave
 from array import array
 from dataclasses import dataclass, field
@@ -92,6 +93,8 @@ class ChainRequest:
     quality_level: str = "standard"  # fidelity ladder rung: draft |
     # standard | high | master — the minimum model-quality bar route()
     # enforces per stage (QualityLadder min_quality).
+    catalogue_path: str = ""  # label catalogue store ("" = the default
+    # store — the chain is a label run, so its record lands on the shelf)
 
 
 @dataclass
@@ -444,6 +447,27 @@ def route_stage_models(req: ChainRequest, *,
             "rvc": rvc}
 
 
+def _chain_draft_like(req: ChainRequest) -> Any:
+    """The chain's lyrics as a tone draft: two sections (verse low,
+    chorus high) so the tone department can read the energy arc.
+    The chain writes no SongDraft — its lyrics ARE the draft."""
+    from types import SimpleNamespace
+
+    lines = [ln.strip() for ln in (req.lyrics or "").splitlines()
+             if ln.strip()]
+    if not lines:
+        lines = [w for w in (req.lyrics or "").split() if w]
+    half = max(1, len(lines) // 2)
+    return SimpleNamespace(
+        title=req.title, style=req.genre, tempo=req.bpm,
+        sections=[
+            SimpleNamespace(name="verse", energy=0.55,
+                            lines=lines[:half]),
+            SimpleNamespace(name="chorus", energy=0.8,
+                            lines=lines[half:]),
+        ])
+
+
 def run_chain(req: ChainRequest,
               bed_fn: Callable[..., str] | None = None,
               vocal_fn: Callable[..., str] | None = None,
@@ -499,37 +523,63 @@ def run_chain(req: ChainRequest,
                               "note": "test double — not routed"}
     # ── 2. BED ──
     bed_path = ""
+    beat_stems: dict[str, str] = {}
+    beat_engine = ""
     if bed_fn is not None:
         bed_path = bed_fn(notes, req.lyrics, str(outdir), req=req)
         stages.append(ChainStage("bed", "fake", bed_path,
                                  "test double — NOT a real ACE-Step bed"))
         used_models.append("acestep")  # fake stands in for the real model
-    elif routing["bed"]["model_id"] is None:
-        stages.append(ChainStage("bed", "skipped", "",
-                                 str(routing["bed"]["reason"])[:300]))
     else:
+        # the join: pipeline B's bed IS the label's beat stage — the
+        # same department that beats pipeline A's songs. The engine
+        # follows the routing: an acestep model routed → the neural
+        # rung (fed the song's groove spec); otherwise the DSP
+        # producer, which needs no model — so the bed is no longer
+        # skipped for want of a routed model. The routing decision
+        # is still recorded in the manifest's fidelity_routing, and
+        # the stage detail names the engine that actually rendered.
+        # Local import: tools.music imports this module inside its
+        # own functions, so a top-level import would be circular.
         try:
-            from .ace_step import ACEStepBackend
-            backend = ACEStepBackend()
-            if req.lora:
-                # attach the LoRA the way the backend expects it (see
-                # AfrobeatsLoRA.apply_lora): the diffusers adapter reads
-                # lora_path/lora_scale at load time. Previously a second
-                # identical backend was constructed and the LoRA never
-                # attached, while the stage detail below claimed it had.
-                backend.lora_path = req.lora
-            res = backend.generate(req.lyrics, req.genre,
-                                   duration_s=req.bed_duration_s,
-                                   seed=req.seed, title=req.title,
-                                   workdir=str(outdir))
-            bed_path = res.audio_path
-            used_models.append("acestep")
-            stages.append(ChainStage("bed", "real", bed_path,
-                                     f"ACE-Step bed ({res.variant})"
-                                     + (f" + LoRA {req.lora}" if req.lora else "")))
+            from ..tools.music import _beat_brief_spec, _produce_beat
+
+            beat_spec = _beat_brief_spec(style=req.genre, key=req.key,
+                                         tempo=float(req.bpm), groove=None,
+                                         seed=req.seed)
+            engine = ("ace-step"
+                      if routing["bed"]["model_id"] is not None else "auto")
+            res = _produce_beat(None, beat_spec, req.seed,
+                                workdir=str(outdir), engine=engine,
+                                lora=req.lora)
+            if not res.get("ok"):
+                raise RuntimeError(str(res.get("reason", "beat failed")))
+            bed_path = str(res["path"])
+            beat_stems = dict(res.get("stems", {}) or {})
+            beat_engine = str(res.get("engine", "?"))
+            used_models.append("acestep" if beat_engine == "ace-step"
+                               else "beat-producer")
+            stages.append(ChainStage(
+                "bed", "real", bed_path,
+                (f"label beat ({beat_engine}): "
+                 f"{res.get('engine_detail', '')}"
+                 + (f" + LoRA {req.lora}" if req.lora else ""))[:300]))
         except Exception as exc:  # noqa: BLE001 — backend absence is data
             stages.append(ChainStage("bed", "skipped", "", str(exc)[:300]))
     # ── 3. VOCAL ──
+    # the tone for this song, decided once from the lyrics' own
+    # energy arc — the vocal stage sings it and A&R judges by it.
+    # RVC stays the chain's own stage 4, so the vocal stage's tone
+    # carries no RVC model.
+    tone = None
+    try:
+        from .tone import decide_tone
+
+        tone = decide_tone(_chain_draft_like(req), context=None)
+        tone.voice = req.voicebank or tone.voice
+        tone.rvc_model = ""
+    except Exception:  # noqa: BLE001 — no tone is a flat vocal, not a crash
+        tone = None
     vocal_path = ""
     if vocal_fn is not None:
         vocal_path = vocal_fn(notes, req.lyrics, str(outdir), req=req)
@@ -540,9 +590,16 @@ def run_chain(req: ChainRequest,
         stages.append(ChainStage("vocal", "skipped", "",
                                  str(routing["vocal"]["reason"])[:300]))
     else:
+        # the join: pipeline B's vocal IS the label's vocal stage —
+        # the same department that sings pipeline A's songs, toned
+        # the same way. Local import: tools.music imports this
+        # module inside its own functions, so a top-level import
+        # would be circular.
         try:
-            from ..voice.singing import DiffSingerBackend, Note
-            backend = DiffSingerBackend(voicebank=req.voicebank)
+            from ..tools.music import _sing_label_vocal
+            from ..voice.singing import Note
+            from .tone import apply_tone
+
             sung_notes = [Note(midi=int(p), duration_s=float(d),
                                lyric=req.lyrics.split()[0] if req.lyrics else "")
                           for p, _s, d in notes]
@@ -552,11 +609,23 @@ def run_chain(req: ChainRequest,
                 syls.extend(syllabify(word, req.language))
             for i, nt in enumerate(sung_notes):
                 nt.lyric = syls[i] if i < len(syls) else "-"
-            res = backend.sing(sung_notes)
+            toned = apply_tone(sung_notes, tone) if tone is not None \
+                else sung_notes
+            if tone is not None:
+                res = _sing_label_vocal(toned, tone)
+            else:
+                # no tone decided — sing the plain notes rather than
+                # refusing a vocal the bank could have sung.
+                from ..voice.singing import DiffSingerBackend
+
+                res = DiffSingerBackend(
+                    voicebank=req.voicebank).sing(toned)
             vocal_path = res["path"]
             used_models.append("diffsinger")
-            stages.append(ChainStage("vocal", "real", vocal_path,
-                                     f"DiffSinger vocal ({res.get('notes')} notes)"))
+            stages.append(ChainStage(
+                "vocal", "real", vocal_path,
+                f"DiffSinger vocal ({res.get('notes')} notes"
+                + (f", tone {tone.tone})" if tone is not None else ")")))
         except Exception as exc:  # noqa: BLE001
             stages.append(ChainStage("vocal", "skipped", "", str(exc)[:300]))
     # ── 4. RVC ──
@@ -597,11 +666,33 @@ def run_chain(req: ChainRequest,
                                  "test double master"))
     elif bed_path and vocal_path:
         try:
-            mixed = _mix_wavs(bed_path, vocal_path,
-                              str(outdir / f"{req.title}-mix.wav"))
-            master_path = _master_wav(mixed, str(outdir / f"{req.title}-master.wav"))
-            stages.append(ChainStage("master", "real", master_path,
-                                     "bed+vocal mixed + mastered"))
+            stems = dict(beat_stems)
+            if stems.get("drums"):
+                # the join: the chain's master is a STEMS mix when
+                # the beat stage returned stems — the same mixer
+                # pipeline A uses, chorus lift + sidechain included.
+                from .stem_mix import mix_stems
+
+                stems["vocals"] = vocal_path
+                rec = mix_stems(
+                    stems, str(outdir / f"{req.title}-mix.wav"),
+                    sections=[],
+                    beat_path=str(outdir / f"{req.title}-beat-mix.wav"))
+                if not rec.get("ok"):
+                    raise RuntimeError(str(rec.get("reason",
+                                                   "stem mix failed")))
+                mixed = str(outdir / f"{req.title}-mix.wav")
+                master_path = _master_stereo_wav(
+                    mixed, str(outdir / f"{req.title}-master.wav"))
+                stages.append(ChainStage(
+                    "master", "real", master_path,
+                    "stems mixed (chorus lift + sidechain) + mastered"))
+            else:
+                mixed = _mix_wavs(bed_path, vocal_path,
+                                  str(outdir / f"{req.title}-mix.wav"))
+                master_path = _master_wav(mixed, str(outdir / f"{req.title}-master.wav"))
+                stages.append(ChainStage("master", "real", master_path,
+                                         "bed+vocal mixed + mastered"))
         except Exception as exc:  # noqa: BLE001
             stages.append(ChainStage("master", "skipped", "", str(exc)[:300]))
     elif vocal_path:
@@ -625,8 +716,47 @@ def run_chain(req: ChainRequest,
                                  "no audio to master — bed and vocal both skipped"))
     # ── licence label + provenance ──
     audit = licence_audit(used_models)
-    # stem manifest: bed stem + vocal stem are the stems we actually have
-    stems = {"vocals": vocal_path, "drums": "", "bass": "", "other": bed_path}
+    # ── A&R + catalogue: the chain is a label run ──
+    # The ears judge the finished master (the chain has no draft
+    # critique — A&R scores what exists: ears + tone + taste) and
+    # the record lands on the label's shelf, finished or shelved
+    # as A&R says. A listen-back that cannot run is missing input,
+    # never a faked pass: A&R judges without it and says so.
+    anr: dict[str, Any] | None = None
+    catalogue_id = ""
+    if master_path:
+        try:
+            from .anr import judge_release
+            from .listen_back import listen_back
+
+            lb = None
+            try:
+                starts = [(float(s), float(s) + float(d))
+                          for _p, s, d in notes]
+                lb = listen_back(master_path, vocal_path or master_path,
+                                 bed_path or master_path, float(req.bpm),
+                                 [], starts)
+            except Exception:  # noqa: BLE001 — ears missing is data
+                lb = None
+            anr = judge_release(
+                listen_back=lb,
+                tone=tone.tone if tone is not None else "",
+                tone_source=tone.source if tone is not None else "",
+                style=req.genre)
+            slug = re.sub(r"[^a-z0-9]+", "-", req.title.lower()
+                          ).strip("-") or "chain"
+            catalogue_id = f"chain-{slug}-{req.seed}"
+        except Exception:  # noqa: BLE001 — the song still ships
+            anr = None
+            catalogue_id = ""
+    # stem manifest: the beat stage's real stems + the vocal are the
+    # stems we actually have (a neural bed has none — its stems are
+    # empty and stems_missing says so).
+    stems = {"vocals": vocal_path,
+             "drums": beat_stems.get("drums", ""),
+             "bass": beat_stems.get("bass", ""),
+             "chords": beat_stems.get("chords", ""),
+             "other": bed_path}
     spec_hash = hashlib.sha256(
         json.dumps(spec, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
     manifest = {
@@ -636,6 +766,8 @@ def run_chain(req: ChainRequest,
                     "detail": s.detail} for s in stages],
         "stems": stems,
         "stems_missing": [k for k, v in stems.items() if not v],
+        "anr": anr,
+        "catalogue_id": catalogue_id,
         "models_used": used_models,
         "fidelity_routing": routing,
         "audience": req.audience, "licence_audit": audit,
@@ -649,6 +781,27 @@ def run_chain(req: ChainRequest,
     manifest_path = str(outdir / f"{req.title}-manifest.json")
     with open(manifest_path, "w", encoding="utf-8") as fh:
         json.dump(manifest, fh, indent=2, ensure_ascii=False)
+    if catalogue_id and anr is not None:
+        try:
+            from .label_catalogue import LabelCatalogue
+
+            cat = (LabelCatalogue(req.catalogue_path)
+                   if req.catalogue_path else LabelCatalogue())
+            cat.record({
+                "id": catalogue_id, "title": req.title,
+                "topic": (req.lyrics or "")[:80], "style": req.genre,
+                "key": req.key, "tempo": req.bpm,
+                "tone": tone.tone if tone is not None else "",
+                "direction": "beat-first",
+                "state": ("shelved" if anr["decision"] == "shelve"
+                          else "finished"),
+                "critique_score": 0,
+                "anr_score": anr["score"],
+                "single": bool(anr["single"]),
+                "wav_path": master_path, "manifest_path": manifest_path,
+                "seed": req.seed})
+        except Exception:  # noqa: BLE001 — the song still ships
+            pass
     has_audio = bool(master_path)
     if not has_audio:
         skipped = [f"{s.name}: {s.detail}" for s in stages if s.status == "skipped"]
@@ -658,7 +811,9 @@ def run_chain(req: ChainRequest,
     return ChainResult(True, req.title, stages, master_path, midi_path,
                        spec_path, manifest_path,
                        note="chain complete: " + ", ".join(
-                           f"{s.name}={s.status}" for s in stages))
+                           f"{s.name}={s.status}" for s in stages)
+                       + (f" · A&R {anr['decision']} ({anr['score']:.2f})"
+                          if anr is not None else ""))
 
 
 def register(registry: Any) -> None:

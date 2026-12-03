@@ -214,13 +214,17 @@ def test_synth_backend_raises_when_builtin_write_is_refused(
 class _FakeBedBackend:
     instances: list = []
 
-    def __init__(self, **_kw):
-        self.lora_path = ""
+    def __init__(self, **kw):
+        # the join routes the bed through the label's ACE-Step rung,
+        # which constructs the backend with lora_path= and calls
+        # generate with groove= — the double must stand in for the
+        # real backend's interface, which takes both.
+        self.lora_path = str(kw.get("lora_path", "") or "")
         self.lora_at_generate = None
         _FakeBedBackend.instances.append(self)
 
     def generate(self, lyrics, style, *, duration_s=120, seed=0,
-                 title="", workdir=""):
+                 title="", workdir="", groove=None):
         self.lora_at_generate = self.lora_path
         path = os.path.join(workdir, "fake-bed.wav")
         with wave.open(path, "wb") as w:
