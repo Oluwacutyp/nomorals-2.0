@@ -2270,6 +2270,19 @@ class GameEngine:
                                 self.store.consume_item(p, "double_xp")
                         except Exception:  # noqa: BLE001
                             _log.debug("double xp charm failed", exc_info=True)
+                        # an equipped title with an XP bonus pays
+                        # more — applied last, after the season /
+                        # hunt / charm multipliers, so the +XP line
+                        # below shows the true boosted total.
+                        try:
+                            from .titles import equipped_title_effects
+                            pct = float(equipped_title_effects(
+                                room.state.get("titles", {}),
+                                p.key).get("xp_pct") or 0)
+                        except Exception:  # noqa: BLE001
+                            pct = 0.0
+                        if pct:
+                            amount = int(round(amount * (1.0 + pct)))
                         new_level, gained = award_xp(
                             self.store, p, amount,
                             reason=f"{room.game}:{'win' if won else 'loss' if won is False else 'draw'}")

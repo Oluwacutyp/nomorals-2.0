@@ -1653,6 +1653,24 @@ class BattleArenaGame(MultiGame):
         from ..combat import strike
         s = room.state
         a, d = s[src], s[dst]
+        if src == "you" and dst == "house" and s.get("house_is_boss"):
+            # boss fight: an equipped title with a boss bonus hits
+            # the boss harder — every player strike flows through
+            # here (attack, skills, dual-cast payoff), so the bonus
+            # lands on all of them. The house's own swings never
+            # get it (src == "house" takes the other branch).
+            try:
+                from ..titles import equipped_title_effects
+                pkey = ""
+                for p in room.humans:
+                    pkey = p.key
+                    break
+                pct = float(equipped_title_effects(
+                    s.get("titles", {}), pkey).get("boss_dmg_pct") or 0)
+            except Exception:  # noqa: BLE001
+                pct = 0.0
+            if pct:
+                mult = float(mult) * (1.0 + pct)
         crit_bonus = (float(s.get("crit_bonus") or 0.0)
                       if src == "you" else 0.0)
         pre_hp = int(d.get("hp", 0))
@@ -2230,6 +2248,17 @@ class BattleArenaGame(MultiGame):
         # ── the weave: can you hold both techniques at once? ──
         intel = int(me.get("intelligence", 0))
         chance = combo_success_chance(combo, t1, t2, intel)
+        # an equipped title with a dual-cast bonus steadies the
+        # weave — the bonus lifts the chance toward the 95% cap,
+        # never past it, so a weave can always fail.
+        try:
+            from ..titles import equipped_title_effects
+            pct = float(equipped_title_effects(
+                s.get("titles", {}), pkey).get("combo_pct") or 0)
+        except Exception:  # noqa: BLE001
+            pct = 0.0
+        if pct:
+            chance = min(0.95, chance + pct)
         # track the riskiest weave attempted (for the gambler)
         if chance < float(s.get("dual_lowest_odds", 1.0)):
             s["dual_lowest_odds"] = chance

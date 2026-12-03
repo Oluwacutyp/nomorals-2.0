@@ -191,6 +191,21 @@ class _ArenaCombat:
         the boss wears no gear). Returns (message, strike_report)."""
         s = room.state
         a, d = s["fighters"][atk_seat], s["fighters"][dfn_seat]
+        if atk_key and dfn_seat == "boss":
+            # raid boss: an equipped title with a boss bonus hits
+            # the boss harder. Duels never take this branch — the
+            # defender there is a player seat, never "boss" — and
+            # the boss's own swings never get it (atk_key is None
+            # for the boss).
+            try:
+                from ..titles import equipped_title_effects
+                pct = float(equipped_title_effects(
+                    s.get("titles", {}), atk_key).get("boss_dmg_pct")
+                    or 0)
+            except Exception:  # noqa: BLE001
+                pct = 0.0
+            if pct:
+                mult = float(mult) * (1.0 + pct)
         rep = strike(
             a, d, mind.rng, mult=mult, ignore_def=ignore_def,
             crit_bonus=float(s.get("crit_bonus", {}).get(atk_seat, 0.0)))
@@ -428,6 +443,16 @@ class _ArenaCombat:
         # ── the weave: can you hold both techniques at once? ──
         intel = int(me.get("intelligence", 0))
         chance = combo_success_chance(combo, t1, t2, intel)
+        # an equipped title with a dual-cast bonus steadies the
+        # weave — toward the 95% cap, never past it.
+        try:
+            from ..titles import equipped_title_effects
+            pct = float(equipped_title_effects(
+                s.get("titles", {}), player.key).get("combo_pct") or 0)
+        except Exception:  # noqa: BLE001
+            pct = 0.0
+        if pct:
+            chance = min(0.95, chance + pct)
         if chance < float(s.get("dual_lowest_odds", 1.0)):
             s["dual_lowest_odds"] = chance
         if mind.rng.random() >= chance:

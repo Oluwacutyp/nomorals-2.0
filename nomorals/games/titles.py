@@ -22,6 +22,7 @@ __all__ = [
     "active_title", "display_name", "title_block",
     "title_effect_line",
     "title_battle_effects", "describe_title_effects",
+    "equipped_title_effects",
 ]
 
 _log = get_logger(__name__)
@@ -295,6 +296,20 @@ def title_battle_effects(title_name: str) -> dict[str, Any]:
                 out["def" if key == "def_" else key] = val
             return out
     return {}
+
+
+def equipped_title_effects(titles: Any, player_key: str) -> dict[str, Any]:
+    """Effects of a player's EQUIPPED title, read from a room-state
+    ``titles`` snapshot (``{player_key: title_name}``, mirrored from
+    ``active_title`` at room setup) — the same source the flat-stat
+    sites read, so an unlocked-but-unequipped title grants nothing.
+    Never raises: a missing snapshot or an unknown title is {}.
+    """
+    try:
+        snap = titles if isinstance(titles, dict) else {}
+        return title_battle_effects(str(snap.get(player_key, "") or ""))
+    except Exception:  # noqa: BLE001 - a title must never break a fight
+        return {}
 
 
 def describe_title_effects(title_name: str) -> str:
