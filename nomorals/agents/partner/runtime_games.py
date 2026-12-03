@@ -1757,10 +1757,16 @@ class RuntimeGamesMixin:
             rows = [pairs[i:i + 2] for i in range(0, len(pairs), 2)]
             # The list OPENS the skills live session: Browse / Back
             # taps from here edit this one message on Telegram.
+            # session_edit rides too: a Back tap whose tap stamp
+            # is lost must still find the recorded message (the
+            # school/combos views already declare it — the list
+            # did not, so Back could only spawn).
+            _list_session = (
+                _SKILLS_SESSION if _edits_in_place(player) else "")
             return _actionable_or_text(
                 "\n".join(lines), rows,
-                session=_SKILLS_SESSION
-                if _edits_in_place(player) else "")
+                session=_list_session,
+                session_edit=bool(_list_session))
 
         parts = tail.split(None, 1)
         verb = parts[0].lower()
@@ -2148,10 +2154,15 @@ class RuntimeGamesMixin:
             # The opening render of the stats live session: on
             # Telegram it posts the flow's ONE message (later
             # renders edit it); elsewhere today's plain reply.
+            # session_edit rides too, like the spend renders
+            # below: a Back tap from the profile whose tap
+            # stamp is lost must still find the recorded
+            # message instead of spawning a second sheet.
             return _actionable_or_text(
                 "\n".join(lines), _stats_rows(stats.unspent),
                 session=_STATS_SESSION
-                if _stats_edits_in_place(player) else "")
+                if _stats_edits_in_place(player) else "",
+                session_edit=_stats_edits_in_place(player))
         parts = tail.split()
         attr = parts[0]
         pts = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 1
@@ -2498,12 +2509,17 @@ class RuntimeGamesMixin:
         pairs.append(("🎮 Play", "game list"))
         rows = [pairs[i:i + 2] for i in range(0, len(pairs), 2)]
         # The board OPENS the mastery live session: a detail tap
-        # edits this one message on Telegram.
+        # edits this one message on Telegram. session_edit rides
+        # too, like the detail view below: a Back tap whose tap
+        # stamp is lost must still find the recorded message
+        # instead of spawning a second board.
+        _board_session = (
+            _MASTERY_SESSION if _edits_in_place(player) else "")
         return _actionable_or_text(
             describe_mastery(engine.db, player.key, player.name),
             rows,
-            session=_MASTERY_SESSION
-            if _edits_in_place(player) else "")
+            session=_board_session,
+            session_edit=bool(_board_session))
 
     def _is_relay_move(self, relay_room: Any, text: str) -> bool:
         """Does this message belong to the relayed game?

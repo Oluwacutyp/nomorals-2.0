@@ -8136,6 +8136,11 @@ class TelegramBotAdapter(ChatAdapter):
                     # entities were the refusal — record it once
                     # for the send path too.
                     self._note_weave_refusal(chat, woven_exc)
+                # A landed edit clears the refusal note the
+                # live-session path journals on failure (see
+                # _try_session_edit): a stale reason must never
+                # explain a later, unrelated refusal.
+                self._last_edit_error = ""
                 return result
             except Exception as exc:  # noqa: BLE001 - next variant
                 if aentities is not None \
@@ -8147,6 +8152,10 @@ class TelegramBotAdapter(ChatAdapter):
                         and _is_custom_emoji_refusal(exc):
                     continue
                 _log.debug("telegram-bot: edit_message failed: %s", exc)
+                # The refusal reason, kept for the caller: the
+                # live-session path journals it instead of
+                # silently falling back to a fresh send.
+                self._last_edit_error = str(exc)
                 return None
         return None
 

@@ -10242,6 +10242,38 @@ class PartnerRuntime(
             _reporter = _progress_state.get("reporter")
             _eph = (getattr(message, "meta", None) or {}).get(
                 "ephemeral_reply")
+            # A tap's answer belongs on the TAPPED message, not
+            # on the working message: a tap that deferred and
+            # failed over here (handle_control arms progress;
+            # the game branch never does) would otherwise edit
+            # the working message into the answer and spawn a
+            # second message beside the tapped one. Try the
+            # tapped message first; on success the working
+            # message is deleted, never left beside the answer.
+            # Media-headed answers skip this (a text working
+            # message cannot become a photo — the media branch
+            # below owns that shape); ephemeral answers skip it
+            # too (they go elsewhere by design).
+            _tapped = (getattr(message, "meta", None) or {}).get(
+                "tapped_message_id")
+            if (_tapped and session and media is None
+                    and not isinstance(_eph, dict)):
+                _tap_edited = self._try_session_edit(
+                    message, session, session_edit=True,
+                    text=text, buttons=btn_rows or [],
+                    parse_mode=parse_mode, media=False)
+                if _tap_edited is not None:
+                    if not self._delete_command_progress(
+                            message, _progress_state):
+                        if _reporter is not None:
+                            _reporter.finish("")
+                        self._live_tick_update(
+                            _progress_state, done=True, ok=True)
+                    self._note_control_answer(message, _tap_edited)
+                    return _tap_edited
+                # Tap edit refused: fall through to the
+                # working-message path below, which deletes it
+                # on refusal too — one visible message either way.
             if media is not None:
                 # A media-headed answer cannot edit a text working
                 # message into a photo (no such Telegram edit): the
@@ -11038,6 +11070,20 @@ class PartnerRuntime(
                     adapter, message.chat, target, text,
                     buttons=buttons, parse_mode=parse_mode,
                     media=media):
+                # A refused edit is journaled with its reason,
+                # never silently degraded to a fresh send: the
+                # refusal is the live defect's fingerprint (a
+                # not-modified / rate-limited / gone message
+                # reads differently from a missing target), and
+                # the fresh send below must not hide it.
+                _reason = str(
+                    getattr(adapter, "_last_edit_error", "") or "")
+                record_failure(
+                    "runtime.PartnerRuntime._try_session_edit.refused",
+                    RuntimeError(
+                        f"session {session!r} target {target}: "
+                        f"edit refused"
+                        + (f": {_reason}" if _reason else "")))
                 return None
             registry.record(str(message.chat.key or ""), session,
                             target, media=media)
