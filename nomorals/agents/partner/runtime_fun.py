@@ -203,7 +203,8 @@ class RuntimeFunMixin:
             if not out.get("ok"):
                 return actionable(
                     "no riddle is open in this chat.",
-                    [[("🧩 New riddle", "riddle")]])
+                    [[("🧩 New riddle", "riddle")]],
+                    session="riddle", session_edit=True)
             return actionable(
                 f"🧩 {out['question']}\n"
                 f"💡 the answer: {out['answer']}",

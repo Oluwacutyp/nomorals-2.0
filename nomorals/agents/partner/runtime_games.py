@@ -859,7 +859,8 @@ class RuntimeGamesMixin:
                     return actionable(
                         "nothing to confirm (confirmations expire "
                         "after 5 minutes).",
-                        [[("🗑️ Start the delete", "game delete")]])
+                        [[("🗑️ Start the delete", "game delete")]],
+                        session="game", session_edit=True)
                 prof = store.get_for(player)
                 if store.soft_delete(player.key):
                     return (
@@ -890,12 +891,14 @@ class RuntimeGamesMixin:
                 f"this wipes XP, coins, gear, skills and stats.\n"
                 f"you have 48 hours to undo it — just play any game.",
                 [[("🗑️ Delete everything", "game delete confirm")],
-                 [("✅ Keep everything", "game delete cancel")]])
+                 [("✅ Keep everything", "game delete cancel")]],
+                session="game", session_edit=True)
         from ...social.chat.tgbot_buttons import actionable
 
         return actionable(
             f"unknown game {verb!r}.",
-            [[("🎮 Game list", "game list")]])
+            [[("🎮 Game list", "game list")]],
+            session="game", session_edit=True)
 
     def _slots_quickstart(self, engine: Any, chat_key: str,
                           player: Any, *, kind: str,
@@ -3765,7 +3768,8 @@ class RuntimeGamesMixin:
 
                 return actionable(
                     "no digests yet — run a cycle first.",
-                    [[("🏟️ Run a cycle", "arena run")]])
+                    [[("🏟️ Run a cycle", "arena run")]],
+                    session="arena", session_edit=True)
             lines = []
             for r in rows:
                 when = time.strftime("%m-%d %H:%M", time.localtime(r.get("created_at", 0)))
@@ -3871,7 +3875,8 @@ class RuntimeGamesMixin:
 
                 return actionable(
                     "arena is off.",
-                    [[("▶️ Turn arena on", "features arena on")]])
+                    [[("▶️ Turn arena on", "features arena on")]],
+                    session="arena", session_edit=True)
             topic = " ".join(parts[1:]).strip() or None
             chat = self._ref_from_key(chat_key)
 
@@ -3936,7 +3941,8 @@ class RuntimeGamesMixin:
 
                 return actionable(
                     "arena stream is empty — run a cycle first.",
-                    [[("🏟️ Run a cycle", "arena run")]])
+                    [[("🏟️ Run a cycle", "arena run")]],
+                    session="arena", session_edit=True)
             lines = [f"arena stream (last {len(events)}):"]
             for ev in events:
                 payload = ev.get("payload") or {}

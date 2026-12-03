@@ -241,6 +241,18 @@ class ProgressReporter:
         glyph; always emitted, like :meth:`finish`."""
         self._terminate(text, ok=False)
 
+    def stop(self) -> None:
+        """Stop the ticker WITHOUT a terminal emit and WITHOUT
+        marking the reporter finished: the caller is replacing
+        the live message with the final render itself (the
+        control funnel's progress handoff — the render, not a
+        collapsed summary, is what the user must see). The
+        reporter stays settleable — finish()/fail() still emit
+        their terminal line afterwards, which is the edit-refused
+        fallback. After this no tick can overwrite the render.
+        """
+        self._ticker_stop.set()
+
     def tick(self) -> None:
         """Refresh the running render (spinner + elapsed readouts).
 
@@ -273,6 +285,13 @@ class ProgressReporter:
         return frame
 
     def _render(self, now: float) -> None:
+        # A stopped reporter renders nothing more — a tick that
+        # was already in flight when stop() landed must not emit
+        # after the final render replaced the message. (finish /
+        # fail emit through _terminate, not through here, so the
+        # terminal line is unaffected.)
+        if self._ticker_stop.is_set():
+            return
         frame = self._frame()
         elapsed = format_elapsed(now - self._started_at)
         lines = [f"{frame} {self._title} · {elapsed}"]

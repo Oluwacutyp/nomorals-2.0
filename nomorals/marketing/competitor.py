@@ -842,6 +842,80 @@ def _usage() -> str:
             "public data only — no logins, no credentials, ever.")
 
 
+_COMPETITOR_VERBS = ("track", "report", "insights", "top",
+                     "hashtags", "besttime", "gaps", "digest",
+                     "failures", "list", "untrack", "vs")
+_COMPETITOR_LABELS = {
+    "track": "🔍 Track", "report": "📊 Report",
+    "insights": "💡 Insights", "top": "🔥 Top",
+    "hashtags": "#️⃣ Hashtags", "besttime": "⏰ Best time",
+    "gaps": "🕳️ Gaps", "digest": "📰 Digest",
+    "failures": "⚠️ Failures", "list": "📋 List",
+    "untrack": "➖ Untrack", "vs": "⚔️ Face-off",
+}
+# Sibling actions for a render that names one account: the
+# verbs that read that same account, so the next step is a tap,
+# not a retype.
+_COMPETITOR_SIBLINGS = ("report", "insights", "top", "hashtags",
+                        "besttime", "gaps")
+
+
+def competitor_buttons(tail: str) -> list:
+    """Button rows for a /competitor render (gapfix144).
+
+    Two shapes, both derived from the tail the render answers
+    — never an invented account:
+
+    * the tail names an account → the sibling verbs for THAT
+      account (report / insights / top / hashtags / best time /
+      gaps), the exact face-off command for a ``vs`` tail, and
+      the nav row (Competitor home, Workspace hub);
+    * anything else (usage, a bare verb, list / failures /
+      digest with no account) → the full verb menu plus the
+      Workspace hub button, so a tap on a verb that needs an
+      argument lands on the organ's ask text.
+
+    Payloads are filtered through the 47-byte callback budget:
+    a payload that overflows drops THAT button only (the text
+    still names the account; the nav buttons stay). The rows
+    come back in the house 2-per-row grid.
+    """
+    from ..social.chat.tgbot_buttons import (
+        check_callback_data,
+        grid_layout,
+    )
+
+    parts = (tail or "").strip().split()
+    verb = parts[0].lower() if parts else ""
+    account = ""
+    if verb in _COMPETITOR_VERBS and len(parts) > 1:
+        # vs names the competitor first, then your brand.
+        account = parts[1]
+    flat: list[tuple[str, str]] = []
+    if account:
+        for sibling in _COMPETITOR_SIBLINGS:
+            flat.append((_COMPETITOR_LABELS[sibling],
+                         f"competitor {sibling} {account}"))
+        if verb == "vs" and len(parts) > 2:
+            flat.append((_COMPETITOR_LABELS["vs"],
+                         f"competitor vs {parts[1]} {parts[2]}"))
+        flat.append(("🔍 Competitor", "competitor"))
+        flat.append(("🖥 Workspace hub", "workspace"))
+    else:
+        for name in _COMPETITOR_VERBS:
+            flat.append((_COMPETITOR_LABELS[name],
+                         f"competitor {name}"))
+        flat.append(("🖥 Workspace hub", "workspace"))
+    kept = []
+    for label, data in flat:
+        try:
+            check_callback_data(data)
+        except Exception:  # noqa: BLE001 - overlong payload drops, never raises
+            continue
+        kept.append((label, data))
+    return grid_layout([kept])
+
+
 _store: CompetitorStore | None = None
 
 
@@ -861,6 +935,19 @@ def control_competitor(tail: str, context=None, chat=None,
     try:
         store = _get_store(**kwargs)
         scrape_fn = kwargs.get("scrape_fn")
+        progress = kwargs.get("progress")
+        # gapfix144: the runtime may pass a progress callback for
+        # the long verbs (report / insights / top / gaps) — a
+        # callable taking one milestone string. Short verbs never
+        # call it. Milestones name REAL stage boundaries only.
+        def _note(text: str) -> None:
+            if callable(progress):
+                try:
+                    progress(text)
+                except Exception as e:
+                    record_failure(
+                        "competitor.control_competitor.progress", e)
+
         rest = (tail or "").strip()
         if not rest or rest.lower() in ("help", "?"):
             return _usage()
@@ -907,7 +994,9 @@ def control_competitor(tail: str, context=None, chat=None,
             if not body:
                 return "report on who? " + _usage()
             account, platform = body[0], (body[1] if len(body) > 1 else "instagram")
+            _note(f"fetching @{account.lstrip('@')}'s public posts")
             report = store.analyze(account, platform, scrape_fn=scrape_fn)
+            _note("scored the pillars")
             return report.format()
 
         def _posts_for(args: list[str]) -> tuple[list[Post], str, str]:
@@ -930,6 +1019,7 @@ def control_competitor(tail: str, context=None, chat=None,
             if not body:
                 return "insights on who? " + _usage()
             posts, account, platform = _posts_for(body)
+            _note(f"fetched {len(posts)} public posts")
             report = store.analyze(account, platform, scrape_fn=scrape_fn)
             if posts:
                 # analyze() re-scrapes; prefer the posts we already have.
@@ -940,6 +1030,7 @@ def control_competitor(tail: str, context=None, chat=None,
                     engagement=analyze_engagement(posts),
                     post_count=len(posts), created_at=report.created_at,
                     source=report.source)
+            _note("scored the pillars")
             return key_insights(report)
 
         if low.startswith("top"):
@@ -947,6 +1038,7 @@ def control_competitor(tail: str, context=None, chat=None,
             if not body:
                 return "top posts of who? " + _usage()
             posts, account, _platform = _posts_for(body)
+            _note(f"fetched {len(posts)} public posts")
             tops = top_posts(posts, 5)
             if not tops:
                 return f"no posts found for @{account.lstrip('@')}."
@@ -965,6 +1057,7 @@ def control_competitor(tail: str, context=None, chat=None,
             if not body:
                 return "hashtags of who? " + _usage()
             posts, account, _platform = _posts_for(body)
+            _note(f"fetched {len(posts)} public posts")
             tags = analyze_hashtags(posts, 10)
             if not tags:
                 return f"no hashtags found for @{account.lstrip('@')}."
@@ -979,6 +1072,7 @@ def control_competitor(tail: str, context=None, chat=None,
             if not body:
                 return "best time for who? " + _usage()
             posts, account, _platform = _posts_for(body)
+            _note(f"fetched {len(posts)} public posts")
             bt = best_times(posts)
             if not bt["by_hour"]:
                 return f"not enough timestamped posts for @{account.lstrip('@')}."
@@ -1003,6 +1097,7 @@ def control_competitor(tail: str, context=None, chat=None,
             else:
                 platform, keywords = "instagram", body[1:]
             posts, account, platform = _posts_for([account, platform])
+            _note(f"fetched {len(posts)} public posts")
             report = CompetitorReport(
                 report_id="cmp_gaps", account=account.strip().lstrip("@").lower(),
                 platform=platform, pillars=analyze_pillars(posts),
@@ -1011,6 +1106,7 @@ def control_competitor(tail: str, context=None, chat=None,
                 post_count=len(posts), created_at=time.time(),
                 source="injected" if posts else "no-source")
             gaps = content_gaps(report, keywords)
+            _note("scored the gaps")
             if not gaps:
                 return (f"no clear gaps — your keywords already cover their "
                         f"pillars, @{account.lstrip('@')}.")

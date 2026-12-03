@@ -1028,8 +1028,14 @@ class RuntimeGroupMixin:
             return actionable(text, buttons, session=session,
                               session_edit=session_edit,
                               mentions=pings or None)
-        if buttons is not None:
-            return actionable(rendered.text, buttons,
+        if buttons is not None or session:
+            # gapfix144: a declared session rides even a buttonless
+            # card — returning the plain string here dropped the
+            # declaration (the hit/sabotage success cards lost
+            # their session to this branch). A buttonless session
+            # render still edits in place; the funnel sends it
+            # exactly like the plain string otherwise.
+            return actionable(rendered.text, buttons or [],
                               session=session,
                               session_edit=session_edit)
         return rendered.text
@@ -16409,7 +16415,37 @@ class RuntimeGroupMixin:
             note += (f" Page {min(page, total_pages)} of "
                      + f"{total_pages} — " + cmd("/cleanup <n>") + " for more.")
         card.note(note)
-        return self._card(message, card)
+        # gapfix144: the scan lists its actions as text — the
+        # buttons carry them (removals only when there is
+        # something to remove, paging only past page one), and
+        # the scan is a live session so paging edits it in place.
+        from ...social.chat.tgbot_buttons import check_callback_data
+
+        def _payload_ok(data: str) -> bool:
+            try:
+                check_callback_data(data)
+            except Exception:  # noqa: BLE001 - overlong drops
+                return False
+            return True
+
+        _cur = min(page, total_pages)
+        _rows: list = []
+        if findings["deleted"]:
+            _rows.append([("🗑️ Remove deleted", "rmdeleted")])
+        if findings["inactive"]:
+            _rows.append([("🧹 Remove inactive", "rminactive")])
+        _page_row = []
+        if _cur > 1:
+            _page_row.append(("◀ Prev", f"cleanup {_cur - 1}"))
+        if _cur < total_pages:
+            _page_row.append(("Next ▶", f"cleanup {_cur + 1}"))
+        if _page_row:
+            _rows.append(_page_row)
+        _rows = [[(label, data) for label, data in row
+                  if _payload_ok(data)] for row in _rows]
+        _rows = [row for row in _rows if row]
+        return self._card(message, card, _rows or None,
+                          session="cleanup", session_edit=True)
 
     def _cleanup_standing(self, adapter, message, user_id):  # type: ignore[no-untyped-def]
         """One removal target's standing, re-checked at removal
@@ -16536,7 +16572,8 @@ class RuntimeGroupMixin:
                 "The scan still runs.",
                 [[("🧹 Turn removals back on",
                    "gsettings cleanup on")],
-                 [("🔍 Run the scan", "cleanup")]])
+                 [("🔍 Run the scan", "cleanup")]],
+                session="cleanup", session_edit=True)
         days = days_override or int(
             cfg.get("inactive_days") or DEFAULT_INACTIVE_DAYS)
         findings, roster = self._cleanup_scan(
@@ -19797,7 +19834,8 @@ class RuntimeGroupMixin:
             return actionable(
                 "⛏️ nothing to claim yet — claims cool down "
                 "between hits, and the daily cap is real. "
-                f"Next claim pays <b>{rate}</b> sparks.", buttons)
+                f"Next claim pays <b>{rate}</b> sparks.", buttons,
+                session="mine", session_edit=True)
         rate = surface.economy.hashrate(key, user_id)
         from ...social.chat.typography import Card, sparks
 
@@ -20571,7 +20609,8 @@ class RuntimeGroupMixin:
                 buttons.append([(f"💱 Convert {n} sparks",
                                  f"convert sparks {n}")])
         buttons.append([("🪙 My balance", "balance")])
-        return self._card(message, card, buttons)
+        return self._card(message, card, buttons,
+                          session="exchange", session_edit=True)
 
     def _control_exchange_convert(self, tail, message):  # type: ignore[no-untyped-def]
         """§25: /convert — games coins ⇄ this group's sparks.
@@ -20807,7 +20846,8 @@ class RuntimeGroupMixin:
                     "🔒 you're in jail — bail is "
                     f"<b>{jail.get('bail', 0)} sparks</b> to the "
                     "treasury, or wait it out.",
-                    [[("🔓 Pay bail", "bail")]])
+                    [[("🔓 Pay bail", "bail")]],
+                    session="rob", session_edit=True)
             if reason == "cooldown":
                 return ("🥷 too soon — the heat dies down in "
                         f"~{max(1, result['wait_s'] // 60)} min.")
@@ -21203,7 +21243,8 @@ class RuntimeGroupMixin:
                 card.line("🎯 bounty collected: "
                           f"**{sparks(int(out['bounty']))}**.")
             card.stats([("The odds were", f"{odds}%")])
-            return self._card(message, card)
+            return self._card(message, card,
+                              session="hit", session_edit=True)
         card = Card("economy", title="It goes wrong", icon="🚔")
         card.line(f"**{label}** gets away — and you're in jail "
                   f"for {int(out.get('jail_min') or 0)} minutes.")
@@ -21251,7 +21292,8 @@ class RuntimeGroupMixin:
                       f"**{sparks(int(out.get('bill') or 0))}** "
                       "repair bill lands on them (insurance "
                       "answers first, if they hold a policy).")
-            return self._card(message, card)
+            return self._card(message, card,
+                              session="sabotage", session_edit=True)
         card = Card("economy", title="Caught", icon="🚔")
         card.line("caught in the act — 20 minutes in jail.")
         return self._card(message, card,
@@ -23458,7 +23500,8 @@ class RuntimeGroupMixin:
                      ("deny", "Deny", f"deny {open_pid}")]
                     for open_pid in list(open_now)[:6]]
             buttons = buttons_from_spec(rows, settings=settings)
-            return self._card(message, card, buttons)
+            return self._card(message, card, buttons,
+                              session="approve")
         admin = str(message.sender_id or message.sender or "")
         proposal = surface.open_proposals(key).get(pid) or {}
         result = surface.approve_spend(key, pid, by=admin)
@@ -24004,7 +24047,8 @@ class RuntimeGroupMixin:
                     "out, or hire a manager and it collects "
                     "for you.",
                     [[("🔓 Bail", "bail")],
-                     [("🏠 Hire a manager", "property manager")]])
+                     [("🏠 Hire a manager", "property manager")]],
+                    session="rent", session_edit=True)
             from ...social.chat.tgbot_buttons import actionable
 
             return actionable(

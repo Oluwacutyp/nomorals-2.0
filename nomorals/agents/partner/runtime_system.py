@@ -59,6 +59,72 @@ def _render_runs_stop(row: dict[str, Any], result: dict[str, Any]) -> str:
             f"{receipt_error or 'the facade returned no answer'}")
 
 
+def workspace_hub_buttons(st: dict) -> list:
+    """Button rows for the /workspace hub (gapfix144).
+
+    Built from the SAME live status dict the hub text renders —
+    never a hardcoded vcpu name: one pause/resume button per
+    vcpu in ``details`` (label follows its live status), scale-to
+    buttons for the envelope points that differ from the current
+    count, scale up/down only while the envelope allows the
+    move, add-one buttons per kind, and the nav row (Refresh,
+    Competitor). Payloads are filtered through the 47-byte
+    callback budget — an overlong payload drops that button
+    only. Rows come back in the house 2-per-row grid.
+    """
+    from ...social.chat.tgbot_buttons import (
+        check_callback_data,
+        grid_layout,
+    )
+
+    current = int(st.get("vcpus") or 0)
+    try:
+        minimum = int(st.get("min_vcpus") or 0)
+        maximum = int(st.get("max_vcpus") or 0)
+    except (TypeError, ValueError):
+        minimum, maximum = 0, 0
+    flat: list[tuple[str, str]] = []
+    if not maximum or current < maximum:
+        flat.append(("⬆ Scale up", "workspace up"))
+    if not minimum or current > minimum:
+        flat.append(("⬇ Scale down", "workspace down"))
+    for n, tag in ((st.get("min_vcpus"), "min"),
+                   (st.get("target_vcpus"), "target"),
+                   (st.get("max_vcpus"), "max")):
+        if n is None:
+            continue
+        try:
+            n = int(n)
+        except (TypeError, ValueError):
+            continue
+        if n == current:
+            continue
+        flat.append((f"🎯 Scale to {n} ({tag})",
+                     f"workspace scale {n}"))
+    for d in st.get("details") or []:
+        name = str(d.get("id") or "")
+        if not name:
+            continue
+        if str(d.get("status")) == "paused":
+            flat.append((f"▶ Resume {name}",
+                         f"workspace resume {name}"))
+        else:
+            flat.append((f"⏸ Pause {name}",
+                         f"workspace pause {name}"))
+    for kind in ("io", "cpu", "balanced"):
+        flat.append((f"➕ Add {kind}", f"workspace add {kind}"))
+    flat.append(("🔄 Refresh", "workspace"))
+    flat.append(("🔍 Competitor", "competitor"))
+    kept = []
+    for label, data in flat:
+        try:
+            check_callback_data(data)
+        except Exception:  # noqa: BLE001 - overlong payload drops, never raises
+            continue
+        kept.append((label, data))
+    return grid_layout([kept])
+
+
 class RuntimeSystemMixin:
     """RuntimeSystemMixin for :class:`PartnerRuntime`."""
 
@@ -193,42 +259,16 @@ class RuntimeSystemMixin:
             return f"zip error: {exc}"
 
     # ── wave 84: the virtual CPU farm ─────────────────────────────────────────
-    def _control_workspace(self, tail: str) -> str:
-        from ...workspace import Workspace
-        ws = getattr(self.context, "workspace", None)
-        if ws is None:
-            # Cache on the context so context.close() can shut it down;
-            # spawning one per call would leak a thread fleet per message.
-            ws = Workspace(self.context)
-            try:
-                setattr(self.context, "workspace", ws)
-            except Exception as exc:  # noqa: BLE001
-                record_failure("runtime_system._control_workspace", exc)
-        parts = [t for t in (tail or "").split() if t]
-        verb = (parts[0].lower() if parts else "status")
-        value = parts[1] if len(parts) > 1 else ""
-        if verb == "scale" and value.isdigit():
-            return f"farm resized to {ws.scale_to(int(value))} vcpu(s) — {ws.summary_line()}"
-        if verb == "up":
-            return f"farm: {ws.summary_line()}" if ws.scale_up(1) == len(ws.vcpus()) \
-                else f"vcpu added — {ws.summary_line()}"
-        if verb == "down":
-            ws.scale_down(1)
-            return f"vcpu retired (drained) — {ws.summary_line()}"
-        if verb in {"pause", "resume"} and value:
-            vcpu = ws.get(value)
-            if vcpu is None:
-                return f"no core named {value!r} — {ws.summary_line()}"
-            (vcpu.pause() if verb == "pause" else vcpu.resume())
-            return f"{value} is now {vcpu.status} — {ws.summary_line()}"
-        if verb == "add" and value in {"io", "cpu", "balanced"}:
-            v = ws.add_vcpu(kind=value)
-            return f"attached {v.name} ({v.kind}) — {ws.summary_line()}"
-        if verb == "remove" and value:
-            ok = ws.remove_vcpu(value)
-            return (f"{value} detached — {ws.summary_line()}" if ok
-                    else f"could not remove {value!r} (unknown, or below the "
-                         f"farm minimum)")
+    def _workspace_hub_render(self, ws, note: str = ""):  # type: ignore[no-untyped-def]
+        """The workspace hub: farm state + quick actions, one
+        message (gapfix144). The text is the status render the
+        command always printed (summary, envelope, per-vcpu
+        lines, last scale, the controls line — the controls line
+        stays as the text fallback for buttonless surfaces); the
+        buttons are :func:`workspace_hub_buttons` from the same
+        live status. ``note`` (an action's outcome, or its
+        failure) rides first when present.
+        """
         st = ws.status()
         prof = st["profile"]
         lines = [f"🖥 {ws.summary_line()}",
@@ -245,7 +285,72 @@ class RuntimeSystemMixin:
             lines.append(f"last scale: {st['last_scale']}")
         lines.append("controls: /workspace scale <n> · up · down · "
                      "pause|resume <vcpu> · add <io|cpu|balanced> · remove <vcpu>")
-        return "\n".join(lines)
+        if note:
+            lines.insert(0, note)
+        return "\n".join(lines), workspace_hub_buttons(st)
+
+    def _control_workspace(self, tail: str, message=None,  # type: ignore[no-untyped-def]
+                           chat_key=None):
+        """The workspace farm as a live hub (gapfix144): every
+        verb answers with the hub render on session "workspace",
+        so the SAME message edits in place after any action.
+        Progress is the funnel's, not this handler's: a scale /
+        up / down that runs long gets its working message from
+        handle_control automatically, and the hub render replaces
+        it in place. A failed action renders its failure on the
+        hub, never a silent swap.
+        """
+        from ...social.chat.tgbot_buttons import actionable
+        from ...workspace import Workspace
+
+        ws = getattr(self.context, "workspace", None)
+        if ws is None:
+            # Cache on the context so context.close() can shut it down;
+            # spawning one per call would leak a thread fleet per message.
+            ws = Workspace(self.context)
+            try:
+                setattr(self.context, "workspace", ws)
+            except Exception as exc:  # noqa: BLE001
+                record_failure("runtime_system._control_workspace", exc)
+        parts = [t for t in (tail or "").split() if t]
+        verb = (parts[0].lower() if parts else "status")
+        value = parts[1] if len(parts) > 1 else ""
+        note = ""
+        try:
+            if verb == "scale" and value.isdigit():
+                n = ws.scale_to(int(value))
+                note = f"farm resized to {n} vcpu(s)"
+            elif verb == "up":
+                before = len(ws.vcpus())
+                n = ws.scale_up(1)
+                note = ("vcpu added" if n > before
+                        else "already at the farm maximum")
+            elif verb == "down":
+                before = len(ws.vcpus())
+                n = ws.scale_down(1)
+                note = ("vcpu retired (drained)" if n < before
+                        else "already at the farm minimum")
+            elif verb in {"pause", "resume"} and value:
+                vcpu = ws.get(value)
+                if vcpu is None:
+                    note = f"no core named {value!r}"
+                else:
+                    (vcpu.pause() if verb == "pause"
+                     else vcpu.resume())
+                    note = f"{value} is now {vcpu.status}"
+            elif verb == "add" and value in {"io", "cpu", "balanced"}:
+                v = ws.add_vcpu(kind=value)
+                note = f"attached {v.name} ({v.kind})"
+            elif verb == "remove" and value:
+                ok = ws.remove_vcpu(value)
+                note = (f"{value} detached" if ok
+                        else f"could not remove {value!r} (unknown, or below the "
+                             f"farm minimum)")
+        except Exception as exc:  # noqa: BLE001 - the failure renders on the hub
+            note = f"⚠️ workspace {verb} failed: {exc}"
+        text, buttons = self._workspace_hub_render(ws, note=note)
+        return actionable(text, buttons,
+                          session="workspace", session_edit=True)
 
     def _proxy_home(self) -> str:
         """The Devon home, resolved exactly as the ProxyLab
@@ -1617,12 +1722,24 @@ class RuntimeSystemMixin:
         derivation either — it now renders real inline keyboards
         (TelegramAdapter._inline_markup + its CallbackQuery
         handler), so it takes the authored keyboard here exactly
-        like WhatsApp.  The Bot API surface (telegram-bot) keeps
-        the derivation path: it derives this same keyboard from
-        the origin command.
+        like WhatsApp.
+
+        gapfix144 (2026-11-25): the Bot API surfaces
+        (telegram-bot / telegram-personal) take the authored
+        keyboard here too. The 2026-11-05 gate left them on the
+        derivation path, and the derivation path cannot edit in
+        place: the bot-adapter nav-edit gate refuses every
+        stamped render (the funnel's "<i>Powered by
+        peacethefirst</i>" stamp makes parse_mode="HTML"), so
+        every hub tap stacked a new message — the ae8b3ddb
+        regression. The authored keyboard IS
+        keyboard_for_screen(screen) — the same set derivation
+        produces — so nothing changes visually; the session
+        declaration is what the gate's refusal was eating.
         """
         platform = (chat_key or "").partition(":")[0].strip().lower()
-        if platform not in ("whatsapp", "telegram"):
+        if platform != "whatsapp" and not platform.startswith(
+                "telegram"):
             return text
         from ...social.chat.hub import keyboard_for_screen
         from ...social.chat.tgbot_buttons import actionable

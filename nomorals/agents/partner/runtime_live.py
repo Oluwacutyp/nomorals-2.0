@@ -2445,7 +2445,8 @@ class RuntimeLiveMixin:
             if not rows:
                 return actionable(
                     "no proposals yet.",
-                    [[("🔬 Run research", "research run")]])
+                    [[("🔬 Run research", "research run")]],
+                    session="research")
             lines = [f"top proposals ({len(rows)}):"]
             for row in rows:
                 lines.append(

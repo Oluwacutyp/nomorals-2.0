@@ -10131,7 +10131,27 @@ class PartnerRuntime(
         mentions = [str(m) for m in
                     (getattr(reply, "mentions", None) or []) if m]
         text = str(text or "")
+        # gapfix144 funnel progress: the turn's working message, if
+        # the timer posted one, is consumed here — the final render
+        # replaces it in place below. Taking the state disarms the
+        # timer, so a late fire posts nothing.
+        _progress_state = None
+        _progress_id = ""
+        if message is not None:
+            _progress_id = str(
+                (getattr(message, "meta", None) or {}).get(
+                    "command_progress_id") or "")
+            if _progress_id:
+                _progress_state = self._take_command_progress(
+                    str(getattr(getattr(message, "chat", None),
+                                "key", "") or ""))
         if not text and not buttons:
+            if _progress_state is not None:
+                # No render to replace it with (a self-sent turn):
+                # the working message gets its terminal line.
+                _reporter = _progress_state.get("reporter")
+                if _reporter is not None:
+                    _reporter.finish("")
             return None
         # The proof (helpdup): a control reply quotes the command
         # it answers, on EVERY send path below — the sibling
@@ -10202,6 +10222,41 @@ class PartnerRuntime(
                 text, light=not buttons and "<" not in text)
         except Exception as e:  # noqa: BLE001 - the reply must land
             record_failure("runtime.PartnerRuntime._send_control_reply.stamp", e)
+        parse_mode = "HTML" if ("<b>" in text or "<code>" in text
+                                or "<i>" in text) else ""
+        if _progress_state is not None:
+            # The turn posted a working message: the final render
+            # replaces it in place — one message for the whole
+            # command, whatever session the render declares (or
+            # none). A render that declares a session adopts the
+            # working message as the flow's live message, so the
+            # next render in the flow keeps editing it.
+            _reporter = _progress_state.get("reporter")
+            _eph = (getattr(message, "meta", None) or {}).get(
+                "ephemeral_reply")
+            if media is None and not isinstance(_eph, dict):
+                _edited = self._edit_command_progress(
+                    message, _progress_state, text,
+                    btn_rows or [], parse_mode)
+                if _edited:
+                    if session:
+                        self._live_session_registry().record(
+                            str(message.chat.key or ""), session,
+                            _progress_id)
+                    from ...social.chat.base import SendResult
+
+                    _done = SendResult(
+                        ok=True, platform=message.chat.platform,
+                        message_id=_progress_id)
+                    self._note_control_answer(message, _done)
+                    return _done
+            # The answer goes elsewhere (ephemeral DM, media head)
+            # or the edit was refused: the working message gets
+            # its terminal line and the normal paths below own the
+            # answer.
+            if _reporter is not None:
+                _reporter.finish("")
+            _progress_state = None
         # §16 ephemeral answers: handle_control stamps replies
         # of sensitive kinds in groups that opted in (p5
         # ephemeral).  The ladder, in order: the adapter's
@@ -10447,6 +10502,219 @@ class PartnerRuntime(
                 "runtime.PartnerRuntime._send_reply_media_head", exc)
             return None
 
+    # ── funnel progress (gapfix144) ─────────────────────────────────
+    # Every long-running control command gets a live progress
+    # message automatically — the proxy flow's pattern, generalized
+    # into the shared funnel instead of hand-wired per command:
+    # handle_control starts a timer when a turn begins; if the
+    # dispatch is still running after _COMMAND_PROGRESS_DELAY_S,
+    # the timer posts ONE working message (recorded under the
+    # turn) and a titled ProgressReporter ticks its elapsed clock
+    # and any milestones the command reports through
+    # _note_command_progress; _send_control_reply then replaces
+    # that same message with the final render. Commands opt OUT,
+    # never in: a fast command never triggers the timer, and the
+    # kinds in _NO_COMMAND_PROGRESS_KINDS own their own progress
+    # already (the toolhub proxy flow, webshot/webrec captures).
+    # Nothing here is per-command — a new command inherits it
+    # by being dispatched through handle_control.
+    _COMMAND_PROGRESS_DELAY_S = 2.0
+    _NO_COMMAND_PROGRESS_KINDS = frozenset(
+        {"toolhub", "webshot", "webrec"})
+
+    def _command_progress_turns(self):  # type: ignore[no-untyped-def]
+        """Per-chat live-progress turn state: chat_key → dict
+        (title, message_id, reporter, latest milestone, done
+        event, timer). Lazily built; in-memory — a restart forgets
+        it and the next render posts fresh."""
+        turns = getattr(self, "_command_progress_turns_obj", None)
+        if turns is None:
+            turns = self._command_progress_turns_obj = {}
+        return turns
+
+    def _begin_command_progress(self, message, chat_key,  # type: ignore[no-untyped-def]
+                                command):
+        """Arm funnel progress for one control turn. Returns the
+        turn state, or None when this turn gets none (opted-out
+        kind, a surface that cannot edit text, a turn already
+        armed for this chat). Never raises."""
+        try:
+            import threading
+
+            from ...social.chat.platform_limits import for_platform
+
+            kind = str(getattr(command, "kind", "") or "")
+            if kind in self._NO_COMMAND_PROGRESS_KINDS:
+                return None
+            chat = getattr(message, "chat", None)
+            if chat is None:
+                return None
+            turns = self._command_progress_turns()
+            if chat_key in turns:
+                # A turn is already armed for this chat (a nested
+                # dispatch): the outer turn owns the progress.
+                return None
+            limits = for_platform(getattr(chat, "platform", ""))
+            if limits is None or not limits.supports_text_edit:
+                return None
+            tail = str(getattr(command, "tail", "") or "").strip()
+            first = tail.split(None, 1)[0].lower() if tail else ""
+            title = f"{kind} {first}".strip() if first else kind
+            state: dict = {
+                "title": title,
+                "message_id": None,
+                "reporter": None,
+                "latest": None,
+                "done": threading.Event(),
+                "timer": None,
+            }
+            turns[str(chat_key)] = state
+
+            def _post() -> None:
+                try:
+                    if state["done"].is_set():
+                        return
+                    if turns.get(str(chat_key)) is not state:
+                        return
+                    sent = self.gateway.send(
+                        getattr(chat, "platform", ""), chat,
+                        f"⏳ {title}…", fresh=True,
+                        reply_to=str(
+                            getattr(message, "message_id", "") or ""))
+                    if sent is None or not getattr(sent, "ok", False):
+                        return
+                    mid = str(getattr(sent, "message_id", "") or "")
+                    if not mid:
+                        return
+                    state["message_id"] = mid
+                    meta = getattr(message, "meta", None)
+                    if isinstance(meta, dict):
+                        meta["command_progress_id"] = mid
+                    from ...social.chat.live_session import (
+                        edit_session_message,
+                    )
+                    from ...social.chat.progress import ProgressReporter
+
+                    adapter = (getattr(self.gateway, "adapters", {})
+                               or {}).get(getattr(chat, "platform", ""))
+
+                    def _emit(text: str) -> None:
+                        try:
+                            edit_session_message(
+                                adapter, chat, mid, text)
+                        except Exception as exc:  # noqa: BLE001 - progress never breaks the command
+                            record_failure(
+                                "runtime.PartnerRuntime._command_progress",
+                                exc)
+
+                    reporter = ProgressReporter(
+                        _emit, title=title, tick_s=2.0)
+                    state["reporter"] = reporter
+                    if state.get("latest"):
+                        reporter.milestone(str(state["latest"]))
+                except Exception as exc:  # noqa: BLE001 - progress never breaks the command
+                    record_failure(
+                        "runtime.PartnerRuntime._command_progress_post",
+                        exc)
+
+            delay = float(getattr(
+                self, "_command_progress_delay_s",
+                self._COMMAND_PROGRESS_DELAY_S))
+            timer = threading.Timer(max(0.0, delay), _post)
+            timer.daemon = True
+            state["timer"] = timer
+            timer.start()
+            return state
+        except Exception as exc:  # noqa: BLE001 - degrade to no progress
+            record_failure(
+                "runtime.PartnerRuntime._begin_command_progress", exc)
+            return None
+
+    def _note_command_progress(self, chat_key, text):  # type: ignore[no-untyped-def]
+        """Report one REAL milestone for the running control turn
+        (the shared milestone channel — any handler or organ
+        reports here; the funnel owns the message). Before the
+        working message exists the milestone is stashed and
+        replayed when it posts; with no turn armed this is a
+        no-op. Never raises."""
+        try:
+            state = self._command_progress_turns().get(str(chat_key))
+            if state is None:
+                return
+            reporter = state.get("reporter")
+            if reporter is not None:
+                reporter.milestone(str(text))
+            else:
+                state["latest"] = str(text)
+        except Exception as exc:  # noqa: BLE001 - progress never breaks the command
+            record_failure(
+                "runtime.PartnerRuntime._note_command_progress", exc)
+
+    def _take_command_progress(self, chat_key):  # type: ignore[no-untyped-def]
+        """Pop the turn state for the send step (the timer is
+        disarmed with it — a late fire finds the state gone and
+        posts nothing). Returns the state, or None."""
+        try:
+            state = self._command_progress_turns().pop(
+                str(chat_key), None)
+            if state is None:
+                return None
+            state["done"].set()
+            return state
+        except Exception as exc:  # noqa: BLE001 - degrade to no progress
+            record_failure(
+                "runtime.PartnerRuntime._take_command_progress", exc)
+            return None
+
+    def _finish_command_progress(self, chat_key, *,  # type: ignore[no-untyped-def]
+                                 ok: bool, summary: str = "") -> None:
+        """Settle a turn's working message WITHOUT a final render
+        — the self-sent and failure paths: the command completed
+        (or failed) elsewhere, so the message gets its truthful
+        terminal line instead of ticking forever. Never raises."""
+        try:
+            state = self._take_command_progress(chat_key)
+            if state is None:
+                return
+            reporter = state.get("reporter")
+            if reporter is None:
+                return
+            if ok:
+                reporter.finish(summary)
+            else:
+                reporter.fail(summary)
+        except Exception as exc:  # noqa: BLE001 - progress never breaks the command
+            record_failure(
+                "runtime.PartnerRuntime._finish_command_progress", exc)
+
+    def _edit_command_progress(self, message, state, text,  # type: ignore[no-untyped-def]
+                               buttons, parse_mode):
+        """Replace a turn's working message with the final render.
+        Stops the reporter's ticker first (no terminal emit — the
+        render IS the terminal state — and no tick can land after
+        the edit and overwrite it). True only when the edit
+        landed. Never raises."""
+        try:
+            from ...social.chat.live_session import edit_session_message
+
+            reporter = state.get("reporter")
+            if reporter is not None:
+                reporter.stop()
+            mid = str(state.get("message_id") or "")
+            if not mid:
+                return False
+            adapter = (getattr(self.gateway, "adapters", {})
+                       or {}).get(getattr(message.chat, "platform", ""))
+            if adapter is None:
+                return False
+            return bool(edit_session_message(
+                adapter, message.chat, mid, text,
+                buttons=buttons, parse_mode=parse_mode))
+        except Exception as exc:  # noqa: BLE001 - degrade to the normal send
+            record_failure(
+                "runtime.PartnerRuntime._edit_command_progress", exc)
+            return False
+
     def _try_session_edit(self, message, session, *,  # type: ignore[no-untyped-def]
                           session_edit, text, buttons, parse_mode,
                           media=False):
@@ -10504,9 +10772,26 @@ class PartnerRuntime(
         """
         from ...social.chat.control import parse_control as _parse
         delivered_before = _control_deliveries.get()
-        reply = self._handle_control_inner(
-            text, chat_key, message=message, _no_stack=_no_stack)
-        command = _parse(text)
+        # gapfix144 funnel progress: the timer arms before the
+        # dispatch and the send step consumes the turn — a slow
+        # command's working message is replaced in place by its
+        # final render; a command that answered by sending during
+        # dispatch settles the working message here instead.
+        _command = _parse(text)
+        _progress_armed = False
+        if _command is not None and _command.kind != "error" \
+                and message is not None:
+            _progress_armed = self._begin_command_progress(
+                message, chat_key, _command) is not None
+        try:
+            reply = self._handle_control_inner(
+                text, chat_key, message=message, _no_stack=_no_stack)
+        except Exception:
+            if _progress_armed:
+                self._finish_command_progress(
+                    chat_key, ok=False, summary="interrupted")
+            raise
+        command = _command
         if command is None or command.kind == "error":
             return reply
         empty = reply is None or (
@@ -10536,6 +10821,10 @@ class PartnerRuntime(
             if message is not None:
                 with contextlib.suppress(Exception):  # bookkeeping never eats a reply
                     self._record_command_answer(message)
+            if _progress_armed:
+                # The answer is in the messages the handler sent;
+                # the working message gets its terminal line.
+                self._finish_command_progress(chat_key, ok=True)
             return reply
         from ...social.chat.expression import (
             MEDIA_DELIVERED_KINDS,
@@ -12161,7 +12450,8 @@ class PartnerRuntime(
                             ("✅ Approve", f"approve {pid}"),
                             ("⛔ Deny", f"deny {pid}")])
                     if btn_rows:
-                        return actionable(text, btn_rows)
+                        return actionable(text, btn_rows,
+                                          session="proposals")
                 except Exception as e:  # noqa: BLE001 - text list still lands
                     record_failure(
                         "runtime.PartnerRuntime.proposals.buttons", e)
@@ -12763,15 +13053,41 @@ class PartnerRuntime(
             )
         if kind == "competitor":
             # No-access competitor intel (#102) — public data only,
-            # owner-only.
+            # owner-only. gapfix144: the render carries the verb
+            # buttons (competitor_buttons, from the same tail) on a
+            # declared session, and the long verbs (report /
+            # insights / top / gaps) post live progress first — the
+            # progress message is recorded under the session, so
+            # the final render edits it in place.
             if message is not None and not self._is_operator(message):
                 return "that one's just for the owner."
-            from ...marketing.competitor import control_competitor
-            return control_competitor(
-                command.tail or arg,
-                context=self.context,
-                chat=chat,
+            from ...marketing.competitor import (
+                competitor_buttons,
+                control_competitor,
             )
+            from ...social.chat.tgbot_buttons import actionable
+
+            _tail = command.tail or arg
+            _words = (_tail or "").strip().split(None, 1)
+            _verb = _words[0].lower() if _words else ""
+            # The funnel owns progress for this turn (handle_control
+            # armed it): the organ's milestones report through the
+            # shared channel, and the final render replaces the
+            # working message in the funnel. No reporter is built
+            # here.
+            try:
+                _result = control_competitor(
+                    _tail, context=self.context, chat=chat,
+                    progress=lambda t: self._note_command_progress(
+                        chat_key, t))
+            except Exception as exc:  # noqa: BLE001 - the failure renders, never a silent swap
+                return actionable(
+                    f"competitor {_verb} failed: {exc}",
+                    competitor_buttons(_tail),
+                    session="competitor", session_edit=True)
+            return actionable(
+                _result, competitor_buttons(_tail),
+                session="competitor", session_edit=True)
         if kind == "cost":
             # Transparent cost display (extension #7) — toggleable
             # per-answer spend footer, today's spend, research budgets.
@@ -13590,7 +13906,8 @@ class PartnerRuntime(
         if kind == "toolhub":
             return self._control_toolhub(command.tail or arg, chat_key)
         if kind == "workspace":
-            return self._control_workspace(command.tail or arg)
+            return self._control_workspace(
+                command.tail or arg, message=message, chat_key=chat_key)
         if kind == "gen":
             return self._control_gen(command.tail or arg)
         if kind == "osint":
