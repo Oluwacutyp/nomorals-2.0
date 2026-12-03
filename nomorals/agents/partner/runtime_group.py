@@ -1668,6 +1668,30 @@ class RuntimeGroupMixin:
         """Run one group message through the surface.  Returns
         True when the message is fully consumed (service event,
         or moderated away)."""
+        # Self-penalty guard (owner report 2026-12-02): a post
+        # from one of Devon's own accounts never enters the
+        # surface.  The Moderator flood-counts rapid game
+        # narration as flooding and the strike spine mutes at 3
+        # / kicks at 5 / bans at 7 — that is how she restricted
+        # and then removed herself from her own group.  Either
+        # ground stands the turn down: the adapter's peer-post
+        # observation marking, or the bot registry.  Returning
+        # False lets the message flow on to _process_inner's
+        # peer guard, which records the observation — the turn
+        # itself only declines to moderate.
+        _meta = message.meta or {}
+        if (_meta.get("service") == "peer_post"
+                or _meta.get("observe_only")
+                or _meta.get("peer_is_bot")):
+            return False
+        _sender_is_bot = getattr(
+            self, "_sender_is_bot_account", None)
+        if callable(_sender_is_bot):
+            try:
+                if bool(_sender_is_bot(message)):
+                    return False
+            except Exception:  # noqa: BLE001 - guard never eats intake
+                pass
         surface = self._group_surface()
         key = message.chat.key
         self._probe_bot_claim(surface, key, message)
@@ -15263,6 +15287,22 @@ class RuntimeGroupMixin:
         """Execute one adapter admin call; audit either way; a
         platform refusal (ok=False dict or exception) is a failed
         action, never a reported success."""
+        if str(action or "") in self._SELF_GUARD_MOD_PENALTIES and \
+                self._is_protected_enforcement_target(
+                    surface, user_id,
+                    platform=str(key).split(":", 1)[0]):
+            # Self-penalty guard: a manual /mute /ban /kick /
+            # tban /fban /restrict on one of Devon's own accounts
+            # (or the owner's) never reaches the platform.
+            # Lifting actions (unban / unmute) are not in the
+            # penalty set, so an undone restriction stays undone.
+            actor = str(message.sender_id or message.sender or "")
+            surface._audit(key, "admin_action_refused", action=action,
+                           user_id=user_id, by=actor,
+                           reason="protected target: one of Devon's "
+                                  "own accounts")
+            surface.store.save()
+            return False
         adapter = self._group_adapter(message.chat.platform)
         actor = str(message.sender_id or message.sender or "")
         try:
@@ -17778,6 +17818,15 @@ class RuntimeGroupMixin:
                                 res.member.label, res.rest)
         actor = str(message.sender_id or message.sender or "")
         reason = rest.strip()
+        if self._is_protected_enforcement_target(
+                surface, user_id,
+                platform=str(key).split(":", 1)[0]):
+            # Self-penalty guard: a manual warn on one of Devon's
+            # own accounts (or the owner's) is refused BEFORE the
+            # strike is recorded — the record itself is the
+            # penalty here, not just the step it fires.
+            return ("I don't warn Devon herself — that's one of "
+                    "my own accounts.")
         count = surface.record_warn(key, user_id, by=actor,
                                     reason=reason)
         # The ladder is the group's own (§30): the count a
@@ -24138,6 +24187,51 @@ class RuntimeGroupMixin:
         buttons.append([("🏘️ Property", "property")])
         return self._card(message, card, buttons)
 
+    #: Penalty actions the self-guard refuses on a protected
+    #: target (one of Devon's own accounts, or the owner's
+    #: account).  Lifting actions (unban / unmute / unrestrict)
+    #: and deletes are NOT in this set — a wrongly restricted
+    #: bot must still be liftable, and deleting her message is
+    #: a legitimate admin act.
+    _SELF_GUARD_PENALTIES = frozenset({
+        "kick", "ban", "mute", "tban", "tmute",
+        "acceptance_restrict", "warn",
+    })
+    _SELF_GUARD_MOD_PENALTIES = frozenset({
+        "mute", "ban", "kick", "tban", "fban", "restrict",
+    })
+
+    def _is_protected_enforcement_target(
+            self, surface, user_id, *, platform: str = "") -> bool:
+        """True iff user_id is one of Devon's own accounts or
+        the owner's account — the set her own enforcement must
+        never penalize (owner report 2026-12-02: the flood
+        sensor counted her own game narration, the strike spine
+        muted her, and the ladder kicked her out of her own
+        group).  Bot ids come from the runtime's bot registry;
+        the owner's ids (the userbot account among them) from
+        the surface's owner registry.  Best-effort: any fault
+        degrades to False, never to a crash — a guard never
+        eats a legitimate action on a bad read."""
+        uid = str(user_id or "").strip()
+        if not uid:
+            return False
+        try:
+            bot_ids = getattr(self, "_bot_account_ids", None)
+            if callable(bot_ids) and uid in {
+                    str(x).strip() for x in (bot_ids() or ())}:
+                return True
+        except Exception:  # noqa: BLE001 - degraded, never fatal
+            pass
+        try:
+            reg = getattr(surface, "owner_registry", None)
+            if reg is not None and reg.is_owner(
+                    str(platform or "").strip(), uid):
+                return True
+        except Exception:  # noqa: BLE001 - degraded, never fatal
+            pass
+        return False
+
     def _execute_group_action(self, surface, key, adapter, message,
                               action) -> bool:  # type: ignore[no-untyped-def]
         """Execute one moderation action through the adapter's
@@ -24145,6 +24239,20 @@ class RuntimeGroupMixin:
         only when the platform actually performed it."""
         kind = str(action.get("kind") or "")
         user_id = str(action.get("user_id") or "")
+        if kind in self._SELF_GUARD_PENALTIES and \
+                self._is_protected_enforcement_target(
+                    surface, user_id,
+                    platform=str(key).split(":", 1)[0]):
+            # Self-penalty guard: never execute a penalty on one
+            # of Devon's own accounts (or the owner's).  Audited
+            # as a refusal, never as an execution.
+            surface._audit(
+                key, "moderation_refused", action=kind,
+                rule=action.get("rule"), user_id=user_id,
+                reason="protected target: one of Devon's own "
+                       "accounts")
+            surface.store.save()
+            return False
         if kind == "kick":
             # A kick is a ban immediately lifted (the /kick
             # grammar): out now, free to rejoin later.
