@@ -7959,7 +7959,25 @@ class TelegramBotAdapter(ChatAdapter):
         Returns True only when the edit landed (Telegram 400
         \"message is not modified\" counts as landed — the text IS
         showing). The queue drops a message after three consecutive
-        failures, so a dead message never retries forever."""
+        failures, so a dead message never retries forever.
+
+        A final render (buttons / parse_mode present) rides the
+        full edit instead — weave + keyboard — so the queued
+        final render is byte-identical to the synchronous one it
+        replaces. A tick (text only) rides the raw call, as
+        before."""
+        if item.buttons is not None or item.parse_mode:
+            chat = item.context
+            if chat is not None:
+                try:
+                    return self.edit_message(
+                        chat, message_id, item.text,
+                        buttons=item.buttons,
+                        parse_mode=item.parse_mode) is not None
+                except Exception as exc:  # noqa: BLE001 - the queue must not die
+                    _log.debug("telegram-bot: live-edit send failed: %s",
+                               exc)
+                    return False
         try:
             self._api("editMessageText", chat_id=int(chat_id),
                       message_id=int(message_id), text=item.text)
@@ -7979,10 +7997,18 @@ class TelegramBotAdapter(ChatAdapter):
         """The countdown's queued verb: prefer this over the
         synchronous live-session edit — the countdown thread must
         never wait on the network either. Returns True when the
-        edit was accepted by the queue."""
+        edit was accepted by the queue.
+
+        ``buttons`` / ``parse_mode`` ride the queued item when
+        given (the control funnel's final render), so the queued
+        edit reproduces the synchronous one exactly; a tick
+        passes neither and rides the raw call, as before."""
         try:
             return bool(self._live_edit.submit(
-                str(chat.chat_id), str(message_id), text))
+                str(chat.chat_id), str(message_id), text,
+                buttons=kwargs.get("buttons"),
+                parse_mode=kwargs.get("parse_mode") or "",
+                context=chat))
         except Exception:  # noqa: BLE001
             return False
 

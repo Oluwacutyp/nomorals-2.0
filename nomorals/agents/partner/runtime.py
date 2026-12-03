@@ -10141,10 +10141,14 @@ class PartnerRuntime(
             _progress_id = str(
                 (getattr(message, "meta", None) or {}).get(
                     "command_progress_id") or "")
-            if _progress_id:
-                _progress_state = self._take_command_progress(
-                    str(getattr(getattr(message, "chat", None),
-                                "key", "") or ""))
+            # Take the turn unconditionally: a fast command's timer
+            # is still armed (no ⏳ posted yet) and must be
+            # cancelled here — otherwise it fires after the answer
+            # and posts a zombie ⏳. The edit below only runs when
+            # a working message actually exists.
+            _progress_state = self._take_command_progress(
+                str(getattr(getattr(message, "chat", None),
+                            "key", "") or ""))
         if not text and not buttons:
             if _progress_state is not None:
                 # No render to replace it with (a self-sent turn):
@@ -10234,7 +10238,37 @@ class PartnerRuntime(
             _reporter = _progress_state.get("reporter")
             _eph = (getattr(message, "meta", None) or {}).get(
                 "ephemeral_reply")
-            if media is None and not isinstance(_eph, dict):
+            if media is not None:
+                # A media-headed answer cannot edit a text working
+                # message into a photo (no such Telegram edit): the
+                # working message is DELETED and the media goes out
+                # fresh below — the chat holds one message. When
+                # the delete fails, the working message is edited
+                # to the text answer instead (same card, picture
+                # dropped) — never a second message.
+                if self._delete_command_progress(
+                        message, _progress_state):
+                    _progress_state = None
+                else:
+                    _edited = self._edit_command_progress(
+                        message, _progress_state, text,
+                        btn_rows or [], parse_mode)
+                    if _edited:
+                        if session:
+                            self._live_session_registry().record(
+                                str(message.chat.key or ""), session,
+                                _progress_id)
+                        from ...social.chat.base import SendResult
+
+                        _done = SendResult(
+                            ok=True, platform=message.chat.platform,
+                            message_id=_progress_id)
+                        self._note_control_answer(message, _done)
+                        return _done
+                    if _reporter is not None:
+                        _reporter.finish("")
+                    _progress_state = None
+            elif not isinstance(_eph, dict):
                 _edited = self._edit_command_progress(
                     message, _progress_state, text,
                     btn_rows or [], parse_mode)
@@ -10250,13 +10284,25 @@ class PartnerRuntime(
                         message_id=_progress_id)
                     self._note_control_answer(message, _done)
                     return _done
-            # The answer goes elsewhere (ephemeral DM, media head)
-            # or the edit was refused: the working message gets
-            # its terminal line and the normal paths below own the
-            # answer.
-            if _reporter is not None:
-                _reporter.finish("")
-            _progress_state = None
+                # The edit was refused: delete the working message
+                # instead of leaving it beside the fresh send —
+                # one visible message either way. When the delete
+                # fails too, the working message gets its terminal
+                # line and the normal paths below own the answer.
+                if self._delete_command_progress(
+                        message, _progress_state):
+                    _progress_state = None
+                else:
+                    if _reporter is not None:
+                        _reporter.finish("")
+                    _progress_state = None
+            else:
+                # The answer goes elsewhere (ephemeral DM): the
+                # working message gets its terminal line and the
+                # normal paths below own the answer.
+                if _reporter is not None:
+                    _reporter.finish("")
+                _progress_state = None
         # §16 ephemeral answers: handle_control stamps replies
         # of sensitive kinds in groups that opted in (p5
         # ephemeral).  The ladder, in order: the adapter's
@@ -10532,6 +10578,18 @@ class PartnerRuntime(
             turns = self._command_progress_turns_obj = {}
         return turns
 
+    def _command_progress_lock(self):  # type: ignore[no-untyped-def]
+        """One lock serializing a progress turn's post vs take:
+        _post's check+send+bookkeeping and _take's pop+done are
+        atomic against each other, so a working message can never
+        land after its turn already ended (the zombie ⏳)."""
+        lock = getattr(self, "_command_progress_lock_obj", None)
+        if lock is None:
+            import threading
+
+            lock = self._command_progress_lock_obj = threading.Lock()
+        return lock
+
     def _begin_command_progress(self, message, chat_key,  # type: ignore[no-untyped-def]
                                 command):
         """Arm funnel progress for one control turn. Returns the
@@ -10550,10 +10608,6 @@ class PartnerRuntime(
             if chat is None:
                 return None
             turns = self._command_progress_turns()
-            if chat_key in turns:
-                # A turn is already armed for this chat (a nested
-                # dispatch): the outer turn owns the progress.
-                return None
             limits = for_platform(getattr(chat, "platform", ""))
             if limits is None or not limits.supports_text_edit:
                 return None
@@ -10568,50 +10622,76 @@ class PartnerRuntime(
                 "done": threading.Event(),
                 "timer": None,
             }
-            turns[str(chat_key)] = state
+            with self._command_progress_lock():
+                if chat_key in turns:
+                    # A turn is already armed for this chat (a nested
+                    # dispatch): the outer turn owns the progress.
+                    return None
+                turns[str(chat_key)] = state
 
             def _post() -> None:
                 try:
-                    if state["done"].is_set():
-                        return
-                    if turns.get(str(chat_key)) is not state:
-                        return
-                    sent = self.gateway.send(
-                        getattr(chat, "platform", ""), chat,
-                        f"⏳ {title}…", fresh=True,
-                        reply_to=str(
-                            getattr(message, "message_id", "") or ""))
-                    if sent is None or not getattr(sent, "ok", False):
-                        return
-                    mid = str(getattr(sent, "message_id", "") or "")
-                    if not mid:
-                        return
-                    state["message_id"] = mid
-                    meta = getattr(message, "meta", None)
-                    if isinstance(meta, dict):
-                        meta["command_progress_id"] = mid
-                    from ...social.chat.live_session import (
-                        edit_session_message,
-                    )
-                    from ...social.chat.progress import ProgressReporter
+                    with self._command_progress_lock():
+                        if state["done"].is_set():
+                            return
+                        if turns.get(str(chat_key)) is not state:
+                            return
+                        sent = self.gateway.send(
+                            getattr(chat, "platform", ""), chat,
+                            f"⏳ {title}…", fresh=True,
+                            reply_to=str(
+                                getattr(message, "message_id", "") or ""))
+                        if sent is None or not getattr(sent, "ok", False):
+                            return
+                        mid = str(getattr(sent, "message_id", "") or "")
+                        if not mid:
+                            return
+                        state["message_id"] = mid
+                        meta = getattr(message, "meta", None)
+                        if isinstance(meta, dict):
+                            meta["command_progress_id"] = mid
+                        from ...social.chat.live_session import (
+                            edit_session_message,
+                        )
+                        from ...social.chat.progress import ProgressReporter
 
-                    adapter = (getattr(self.gateway, "adapters", {})
-                               or {}).get(getattr(chat, "platform", ""))
+                        adapter = (getattr(self.gateway, "adapters", {})
+                                   or {}).get(getattr(chat, "platform", ""))
 
-                    def _emit(text: str) -> None:
-                        try:
-                            edit_session_message(
-                                adapter, chat, mid, text)
-                        except Exception as exc:  # noqa: BLE001 - progress never breaks the command
-                            record_failure(
-                                "runtime.PartnerRuntime._command_progress",
-                                exc)
+                        def _emit(text: str) -> None:
+                            try:
+                                # The ticker must never wait on the
+                                # network: prefer the adapter's queued
+                                # progress verb (the LiveEditQueue —
+                                # one edit per second per message,
+                                # latest wins), so the tick cadence
+                                # is the ticker's own again, not
+                                # tick_s + the edit round-trip. A
+                                # refused or raising queue falls back
+                                # to the synchronous edit, so a tick
+                                # is never lost to a queue fault.
+                                queued = getattr(
+                                    adapter, "queue_live_edit", None)
+                                if callable(queued):
+                                    try:
+                                        if queued(chat, mid, text):
+                                            return
+                                    except Exception as exc:  # noqa: BLE001 - fall through to the sync edit
+                                        record_failure(
+                                            "runtime.PartnerRuntime._command_progress.queue",
+                                            exc)
+                                edit_session_message(
+                                    adapter, chat, mid, text)
+                            except Exception as exc:  # noqa: BLE001 - progress never breaks the command
+                                record_failure(
+                                    "runtime.PartnerRuntime._command_progress",
+                                    exc)
 
-                    reporter = ProgressReporter(
-                        _emit, title=title, tick_s=2.0)
-                    state["reporter"] = reporter
-                    if state.get("latest"):
-                        reporter.milestone(str(state["latest"]))
+                        reporter = ProgressReporter(
+                            _emit, title=title, tick_s=2.0)
+                        state["reporter"] = reporter
+                        if state.get("latest"):
+                            reporter.milestone(str(state["latest"]))
                 except Exception as exc:  # noqa: BLE001 - progress never breaks the command
                     record_failure(
                         "runtime.PartnerRuntime._command_progress_post",
@@ -10653,14 +10733,21 @@ class PartnerRuntime(
     def _take_command_progress(self, chat_key):  # type: ignore[no-untyped-def]
         """Pop the turn state for the send step (the timer is
         disarmed with it — a late fire finds the state gone and
-        posts nothing). Returns the state, or None."""
+        posts nothing). Cancels the timer outright, so a fast
+        command whose answer already went out never grows a
+        zombie ⏳ after it, and the state never leaks to block
+        the next turn's arming. Returns the state, or None."""
         try:
-            state = self._command_progress_turns().pop(
-                str(chat_key), None)
-            if state is None:
-                return None
-            state["done"].set()
-            return state
+            with self._command_progress_lock():
+                state = self._command_progress_turns().pop(
+                    str(chat_key), None)
+                if state is None:
+                    return None
+                state["done"].set()
+                timer = state.get("timer")
+                if timer is not None:
+                    timer.cancel()
+                return state
         except Exception as exc:  # noqa: BLE001 - degrade to no progress
             record_failure(
                 "runtime.PartnerRuntime._take_command_progress", exc)
@@ -10692,8 +10779,11 @@ class PartnerRuntime(
         """Replace a turn's working message with the final render.
         Stops the reporter's ticker first (no terminal emit — the
         render IS the terminal state — and no tick can land after
-        the edit and overwrite it). True only when the edit
-        landed. Never raises."""
+        the edit and overwrite it). The render rides the adapter's
+        live-edit queue when it has one: the queue is the single
+        writer for this message, so a tick already queued can never
+        land after the render and overwrite the answer. True when
+        the edit landed or was accepted by the queue. Never raises."""
         try:
             from ...social.chat.live_session import edit_session_message
 
@@ -10707,6 +10797,16 @@ class PartnerRuntime(
                        or {}).get(getattr(message.chat, "platform", ""))
             if adapter is None:
                 return False
+            queued = getattr(adapter, "queue_live_edit", None)
+            if callable(queued):
+                try:
+                    if queued(message.chat, mid, text,
+                              buttons=buttons, parse_mode=parse_mode):
+                        return True
+                except Exception as exc:  # noqa: BLE001 - fall through to the sync edit
+                    record_failure(
+                        "runtime.PartnerRuntime._edit_command_progress.queue",
+                        exc)
             return bool(edit_session_message(
                 adapter, message.chat, mid, text,
                 buttons=buttons, parse_mode=parse_mode))
@@ -10714,6 +10814,58 @@ class PartnerRuntime(
             record_failure(
                 "runtime.PartnerRuntime._edit_command_progress", exc)
             return False
+
+    def _delete_command_progress(self, message, state):  # type: ignore[no-untyped-def]
+        """Delete a turn's working message (media-headed answers:
+        a text message cannot be edited into a photo, so the
+        working message goes away and the media answer is the
+        one message the chat holds). Stops the reporter's ticker
+        first — a deleted message must never be ticked. True
+        only when the delete landed. Never raises."""
+        try:
+            reporter = state.get("reporter")
+            if reporter is not None:
+                reporter.stop()
+            mid = str(state.get("message_id") or "")
+            if not mid:
+                return False
+            adapter = (getattr(self.gateway, "adapters", {})
+                       or {}).get(getattr(message.chat, "platform", ""))
+            if adapter is None:
+                return False
+            fn = getattr(adapter, "delete_message", None)
+            if not callable(fn):
+                return False
+            result = fn(message.chat, mid)
+            if result is None:
+                return False
+            if isinstance(result, dict):
+                return bool(result.get("ok", True))
+            return True
+        except Exception as exc:  # noqa: BLE001 - degrade to the edit path
+            record_failure(
+                "runtime.PartnerRuntime._delete_command_progress", exc)
+            return False
+
+    def _discard_command_progress(self, message, chat_key):  # type: ignore[no-untyped-def]
+        """Settle a turn whose answer was already sent during
+        dispatch (media-delivered kinds): take the turn (the
+        timer is cancelled with it), delete the working message
+        when one posted — the media IS the answer, so the chat
+        holds one message — and fall back to the terminal line
+        when the delete fails. Never raises."""
+        try:
+            state = self._take_command_progress(chat_key)
+            if state is None or not state.get("message_id"):
+                return
+            if self._delete_command_progress(message, state):
+                return
+            reporter = state.get("reporter")
+            if reporter is not None:
+                reporter.finish("")
+        except Exception as exc:  # noqa: BLE001 - progress never breaks the command
+            record_failure(
+                "runtime.PartnerRuntime._discard_command_progress", exc)
 
     def _try_session_edit(self, message, session, *,  # type: ignore[no-untyped-def]
                           session_edit, text, buttons, parse_mode,
@@ -10841,6 +10993,12 @@ class PartnerRuntime(
             # converting this "" into the fallback text would
             # post a false "bug on my end" after every
             # successful send (probe-proven on /gif, 2026-11-05).
+            if _progress_armed:
+                # The media WAS the reply: settle the funnel's
+                # working message (delete it when posted, cancel
+                # the timer when not) instead of leaving a zombie
+                # ⏳ after the media.
+                self._discard_command_progress(message, chat_key)
             return reply
         try:
             record_failure(

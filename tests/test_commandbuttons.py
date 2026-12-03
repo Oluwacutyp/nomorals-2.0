@@ -482,6 +482,13 @@ class FunnelProgressTests(unittest.TestCase):
         rt._send_control_reply(msg, reply)
         self.assertFalse(any("⏳" in s for s in rt.gateway.sent))
         self.assertEqual(adapter.edits, [])  # fresh send, no edit
+        # The timer must be disarmed by the send: wait past it
+        # and confirm no zombie ⏳ posts after the answer (the
+        # 2026-12-03 live defect — this test used to return
+        # before the timer fired, so the zombie shipped uncaught).
+        time.sleep(0.9)
+        self.assertFalse(any("⏳" in s for s in rt.gateway.sent))
+        self.assertEqual(rt._command_progress_turns(), {})
 
     def test_no_progress_where_the_surface_cannot_edit(self):
         rt = self._slow_rt(platform="sms")

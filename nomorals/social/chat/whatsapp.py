@@ -2723,10 +2723,22 @@ class WhatsAppAdapter(ChatAdapter):
     def _send_live_edit(self, chat_id: str, message_id: str,
                         item) -> bool:
         """The live-edit queue's send_fn: one bridge edit. Returns
-        True only when the edit landed."""
+        True only when the edit landed.
+
+        A final render (buttons present) rides the full edit
+        verb, so the queued final render keeps its keyboard
+        exactly like the synchronous one it replaces (the verb
+        owns its own refusal handling, including the
+        revoke-and-resend settle). A tick (text only) rides the
+        progress sync, as before."""
         chat = item.context
         if chat is None or not self.connected.is_set():
             return False
+        if item.buttons is not None:
+            verdict = self.edit_message(
+                chat, message_id, item.text, buttons=item.buttons)
+            return bool(isinstance(verdict, dict)
+                        and verdict.get("ok"))
         return self._edit_progress_sync(
             chat, message_id, item.text) is not None
 
@@ -2763,10 +2775,18 @@ class WhatsAppAdapter(ChatAdapter):
         """The countdown's queued verb: prefer this over the
         synchronous live-session edit — the countdown thread must
         never wait on the network either. Returns True when the
-        edit was accepted by the queue."""
+        edit was accepted by the queue.
+
+        ``buttons`` / ``parse_mode`` ride the queued item when
+        given (the control funnel's final render), so the queued
+        edit reproduces the synchronous one exactly; a tick
+        passes neither and rides the progress sync, as before."""
         try:
             return bool(self._live_edit.submit(
-                str(chat.chat_id), str(message_id), text, context=chat))
+                str(chat.chat_id), str(message_id), text,
+                buttons=kwargs.get("buttons"),
+                parse_mode=kwargs.get("parse_mode") or "",
+                context=chat))
         except Exception:  # noqa: BLE001
             return False
 
