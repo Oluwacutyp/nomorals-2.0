@@ -1108,20 +1108,24 @@ class RuntimeGroupMixin:
                                  allow_html=allow_html)
         return mention.text, mention.pings
 
-    def _tagged_reply(self, message, text, user_id):  # type: ignore[no-untyped-def]
+    def _tagged_reply(self, message, text, user_id,  # type: ignore[no-untyped-def]
+                      buttons=None):
         """A control reply that tags its addressee: the mention
         leads the text and the ping list rides the
         ActionableMessage, so the control-reply channel
         forwards it to the adapter. A plain string reply can
         carry no mention — that is why the claim replies come
-        back through here, never bare."""
+        back through here, never bare. ``buttons`` rides along
+        when the text names a next step (the frozen-claimdrop
+        case points at /glog)."""
         from ...social.chat.tgbot_buttons import actionable
 
         mention, mentions = self._mention_for(message, user_id)
         body = str(text or "").strip()
         if mention:
             body = f"{mention} {body}" if body else mention
-        return actionable(body, None, mentions=mentions or None)
+        return actionable(body, buttons,
+                          mentions=mentions or None)
 
     def _welcome_buttons(self, surface: Any, key: str) -> list:
         """Buttons authored from the group's LIVE state: rules are
@@ -19222,7 +19226,9 @@ class RuntimeGroupMixin:
     # ---- economy commands (P2) --------------------------------------
     def _economy_gate(self, message):  # type: ignore[no-untyped-def]
         """Shared gate for economy commands: in-group + economy
-        on + ledger healthy.  Returns (key, None) or (None, text)."""
+        on + ledger healthy.  Returns (key, None) or (None, reply)
+        — the reply is an ActionableMessage with a Settings
+        button when the systems simply aren't running here."""
         key = self._group_key_or_none(message)
         if key is None:
             return None, "that's a group command — run it inside the group."
@@ -19233,11 +19239,15 @@ class RuntimeGroupMixin:
             # §33: the economy is a bot system — it does not run
             # (or build state) in a room Devon-the-bot doesn't
             # operate in, whichever account is sitting there.
-            return None, ("my group systems aren't running in "
-                          "this group — they speak only where my "
-                          "bot operates, or where the owner has "
-                          + "designated the room (" + cmd("/gsettings system") + " " +
-                          "output on).")
+            from ...social.chat.tgbot_buttons import actionable
+
+            return None, actionable(
+                "my group systems aren't running in "
+                "this group — they speak only where my "
+                "bot operates, or where the owner has "
+                "designated the room (" + cmd("/gsettings system") + " " +
+                "output on).",
+                [[("⚙️ Group settings", "gsettings")]])
         frozen = surface.economy_frozen(key)
         if frozen:
             return None, ("the group economy is frozen — its ledger "
@@ -19365,7 +19375,9 @@ class RuntimeGroupMixin:
         surface = self._group_surface()
         user_id = str(message.sender_id or message.sender or "")
         if surface.jail_state(key, user_id):
-            return "🔒 no mining from jail — " + cmd("/bail") + " first."
+            return actionable(
+                "🔒 no mining from jail — " + cmd("/bail") + " first.",
+                [[("🔓 Pay bail", "bail")]])
         buttons = [[("🛠️ Work", "work"), ("🪙 My balance", "balance")]]
         entry = surface.economy.mining_claim(key, user_id)
         if entry is None:
@@ -19395,7 +19407,11 @@ class RuntimeGroupMixin:
         surface = self._group_surface()
         user_id = str(message.sender_id or message.sender or "")
         if surface.jail_state(key, user_id):
-            return "🔒 no shifts from jail — " + cmd("/bail") + " first."
+            from ...social.chat.tgbot_buttons import actionable
+
+            return actionable(
+                "🔒 no shifts from jail — " + cmd("/bail") + " first.",
+                [[("🔓 Pay bail", "bail")]])
         result = surface.work_shift(key, user_id)
         if not result["ok"]:
             if result["reason"] == "cooldown":
@@ -19443,7 +19459,11 @@ class RuntimeGroupMixin:
             op_id=self._msg_op_id(message, key, "pay"))
         if not result["ok"]:
             if result["reason"] == "funds":
-                return "not enough sparks for that."
+                from ...social.chat.tgbot_buttons import actionable
+
+                return actionable(
+                    "not enough sparks for that.",
+                    [[("⛏️ Mine", "mine"), ("🛠️ Work", "work")]])
             return "that payment doesn't work as written."
         from ...social.chat.design import amount as _design_amount
         from ...social.chat.typography import Card
@@ -19484,22 +19504,34 @@ class RuntimeGroupMixin:
                     item = PREMIUM_SHELF[item_id]
                     gems = surface.estate.gems_balance(key,
                                                        user_id)
-                    return (f"not enough gems — {item['name']} "
-                            f"costs {item['cost']} 💎, you have "
-                            f"{gems} 💎. Gems come from property "
-                            "rent, season rewards and "
-                            "governance gifts — never from "
-                            "sparks.")
+                    from ...social.chat.tgbot_buttons import actionable
+
+                    return actionable(
+                        f"not enough gems — {item['name']} "
+                        f"costs {item['cost']} 💎, you have "
+                        f"{gems} 💎. Gems come from property "
+                        "rent, season rewards and "
+                        "governance gifts — never from "
+                        "sparks.",
+                        [[("💎 Rent", "rent")]])
                 return (f"💎 {grant['name']} is yours — granted "
                         "for gems and ledgered.")
             grant = surface.economy.buy_status(key, user_id, item_id)
             if grant is None:
                 item = STATUS_SHOP.get(item_id)
                 if item is None:
-                    return "no such item — " + cmd("/gshop") + " lists the shelf."
-                return (f"not enough sparks — {item['name']} costs "
-                        f"{item['cost']}, you have "
-                        f"{surface.economy.balance(key, user_id)}.")
+                    from ...social.chat.tgbot_buttons import actionable
+
+                    return actionable(
+                        "no such item — " + cmd("/gshop") + " lists the shelf.",
+                        [[("🛒 Shop", "gshop")]])
+                from ...social.chat.tgbot_buttons import actionable
+
+                return actionable(
+                    f"not enough sparks — {item['name']} costs "
+                    f"{item['cost']}, you have "
+                    f"{surface.economy.balance(key, user_id)}.",
+                    [[("⛏️ Mine", "mine"), ("🛠️ Work", "work")]])
             if item_id == "pinned_message":
                 surface.grant_pin(key, user_id)
                 return ("📌 Pinned Message bought — your next "
@@ -19606,6 +19638,7 @@ class RuntimeGroupMixin:
             card.note("gear wears, breaks and drops — " + cmd("/gear") + " " +
                       "shows your loadout; defenses install "
                       + "with " + cmd("/gear install"))
+            buttons.append([("🎒 Loadout", "gear")])
         buttons.append([("🪙 My balance", "balance")])
         return self._card(message, card, buttons)
 
@@ -19746,10 +19779,13 @@ class RuntimeGroupMixin:
             return self._card(
                 message, card,
                 [[("🪙 Economy guide", url)]]
-                + (treasury_buttons or []))
+                + (treasury_buttons or [])
+                + [[("🎰 Slots", "slots")]])
         if url:
             card.line(f"🪙 full economy guide: {url}")
-        return self._card(message, card, treasury_buttons)
+        return self._card(
+            message, card,
+            (treasury_buttons or []) + [[("🎰 Slots", "slots")]])
 
     def _control_drop(self, tail, message) -> str:  # type: ignore[no-untyped-def]
         key = self._group_key_or_none(message)
@@ -19817,7 +19853,11 @@ class RuntimeGroupMixin:
                                    numbers[1])
         if not result["ok"]:
             if result["reason"] == "funds":
-                return "you don't hold that many sparks to fund a drop."
+                from ...social.chat.tgbot_buttons import actionable
+
+                return actionable(
+                    "you don't hold that many sparks to fund a drop.",
+                    [[("⛏️ Mine", "mine"), ("🛠️ Work", "work")]])
             return "that drop doesn't work as written."
         from ...social.chat.typography import Card, sparks
 
@@ -19960,16 +20000,23 @@ class RuntimeGroupMixin:
             op_id=self._msg_op_id(message, key, "deposit"))
         if not result["ok"]:
             if result["reason"] == "blacklisted":
-                return (
+                from ...social.chat.tgbot_buttons import actionable
+
+                return actionable(
                     "🚫 the bank won't take your deposits — "
                     "you're blacklisted under case "
                     f"{result['case_id']} after the busted "
                     "heist. It lifts on its own at "
                     f"{self._until_text(result['until'])}; "
                     "withdrawing what's already banked and "
-                    "spending your wallet still work.")
+                    "spending your wallet still work.",
+                    [[("💵 Withdraw", "withdraw all")]])
             if result["reason"] == "empty":
-                return "your wallet is empty — nothing to deposit."
+                from ...social.chat.tgbot_buttons import actionable
+
+                return actionable(
+                    "your wallet is empty — nothing to deposit.",
+                    [[("⛏️ Mine", "mine"), ("🛠️ Work", "work")]])
             return "that deposit doesn't work as written."
         from ...social.chat.typography import Card, sparks
 
@@ -19999,7 +20046,11 @@ class RuntimeGroupMixin:
             op_id=self._msg_op_id(message, key, "withdraw"))
         if not result["ok"]:
             if result["reason"] == "empty":
-                return "your bank vault is empty."
+                from ...social.chat.tgbot_buttons import actionable
+
+                return actionable(
+                    "your bank vault is empty.",
+                    [[("🏦 Deposit", "deposit all")]])
             return "that withdrawal doesn't work as written."
         from ...social.chat.typography import Card, sparks
 
@@ -20092,6 +20143,9 @@ class RuntimeGroupMixin:
                       "pool pays better. Unused allowance "
                       "expires when the week resets (Monday).")
         buttons = []
+        if quote["closed"] or not quote["enabled"]:
+            buttons.append([("⚙️ Group settings",
+                             "gsettings exchange")])
         if quote["enabled"] and not quote["closed"]:
             coins = wallet.balance()
             if coins >= quote["min_coins"] \
@@ -20147,11 +20201,15 @@ class RuntimeGroupMixin:
             amount = None if tokens[1] in ("max", "all") \
                 else int(tokens[1]) if tokens[1].isdigit() else ...
         if amount is ...:
-            return ("usage: " + cmd("/convert") + " — the rates · "
-                    + cmd("/convert <coins>") + " — coins → sparks · "
-                    + cmd("/convert sparks <n>") + " — sparks → coins · "
-                    + cmd("/convert max") + " — "
-                    "everything your allowance allows")
+            from ...social.chat.tgbot_buttons import actionable
+
+            return actionable(
+                "usage: " + cmd("/convert") + " — the rates · "
+                + cmd("/convert <coins>") + " — coins → sparks · "
+                + cmd("/convert sparks <n>") + " — sparks → coins · "
+                + cmd("/convert max") + " — "
+                "everything your allowance allows",
+                [[("🔄 Rates", "convert")]])
         result = surface.exchange_convert(
             key, user_id, direction, amount, wallet=wallet,
             level=level, mastery_steps=steps)
@@ -20201,20 +20259,30 @@ class RuntimeGroupMixin:
                             ("🪙 My balance", "balance")]])
 
     @staticmethod
-    def _exchange_refusal(result) -> str:  # type: ignore[no-untyped-def]
+    def _exchange_refusal(result):  # type: ignore[no-untyped-def]
         """Plain, specific refusals (§25): what bound, how much
-        room is left, when it resets.  Nothing moved — ever."""
+        room is left, when it resets.  Nothing moved — ever.
+        A refusal that names a next step ships its button:
+        off/closed → the exchange settings, allowance →
+        convert max, empty games wallet → the tables, empty
+        sparks wallet → earn, usage → the rates card."""
+        from ...social.chat.tgbot_buttons import actionable
+
         reason = result.get("reason")
         quote = result.get("quote") or {}
         if reason == "off":
-            return ("the currency exchange is off in this group "
-                    + "(an admin can open it: " + cmd("/gsettings exchange") + " " +
-                    "on).")
+            return actionable(
+                "the currency exchange is off in this group "
+                + "(an admin can open it: " + cmd("/gsettings exchange") + " " +
+                "on).",
+                [[("⚙️ Group settings", "gsettings exchange")]])
         if reason == "closed":
-            return ("the exchange is closed this week — this "
-                    "group has no conversion pool allocated. An "
-                    + "admin opens it with " + cmd("/gsettings exchange") + " " +
-                    "pool <sparks>.")
+            return actionable(
+                "the exchange is closed this week — this "
+                "group has no conversion pool allocated. An "
+                + "admin opens it with " + cmd("/gsettings exchange") + " " +
+                "pool <sparks>.",
+                [[("⚙️ Group settings", "gsettings exchange")]])
         if reason == "pool":
             left = int(result.get("pool_left") or 0)
             rate = max(1, int(quote.get("rate") or 1))
@@ -20225,18 +20293,24 @@ class RuntimeGroupMixin:
                     "of conversions, total.")
         if reason == "allowance":
             left = int(result.get("allowance_left") or 0)
-            return ("that's past your weekly conversion "
-                    f"allowance — {left:,} sparks of allowance "
-                    "left, and it resets Monday. Level, mastery "
-                    + "and gang rank all grow it. " + cmd("/convert max") + " "
-                    "takes exactly what's left.")
+            return actionable(
+                "that's past your weekly conversion "
+                f"allowance — {left:,} sparks of allowance "
+                "left, and it resets Monday. Level, mastery "
+                + "and gang rank all grow it. " + cmd("/convert max") + " "
+                "takes exactly what's left.",
+                [[("🔄 Convert max", "convert max")]])
         if reason == "funds_coins":
-            return (f"you have {int(result.get('have') or 0):,} "
-                    "games coins — not enough for that. Win "
-                    "coins at the tables, or convert less.")
+            return actionable(
+                f"you have {int(result.get('have') or 0):,} "
+                "games coins — not enough for that. Win "
+                "coins at the tables, or convert less.",
+                [[("🎰 Slots", "slots"), ("🪙 Coinflip", "coinflip")]])
         if reason == "funds_sparks":
-            return (f"you have {int(result.get('have') or 0):,} "
-                    "sparks here — not enough for that.")
+            return actionable(
+                f"you have {int(result.get('have') or 0):,} "
+                "sparks here — not enough for that.",
+                [[("⛏️ Mine", "mine"), ("🛠️ Work", "work")]])
         if reason == "too_small":
             if "min_coins" in result:
                 return ("too few coins — at today's rate the "
@@ -20246,9 +20320,11 @@ class RuntimeGroupMixin:
             return ("too few sparks — the smallest reverse "
                     "conversion right now is "
                     f"{result.get('min_sparks')} sparks.")
-        return ("usage: " + cmd("/convert") + " — the rates · " + cmd("/convert <coins>") + " " +
-                "— coins → sparks · " + cmd("/convert sparks <n>") + " — " +
-                "sparks → coins · " + cmd("/convert max"))
+        return actionable(
+            "usage: " + cmd("/convert") + " — the rates · " + cmd("/convert <coins>") + " " +
+            "— coins → sparks · " + cmd("/convert sparks <n>") + " — " +
+            "sparks → coins · " + cmd("/convert max"),
+            [[("🔄 Rates", "convert")]])
 
     def _control_group_daily(self, message):  # type: ignore[no-untyped-def]
         key, err = self._economy_gate(message)
@@ -20395,8 +20471,12 @@ class RuntimeGroupMixin:
         if not result["ok"]:
             if result["reason"] == "free":
                 return "you're not in jail."
-            return (f"bail is {result.get('cost', 0)} sparks and "
-                    "your wallet can't cover it.")
+            from ...social.chat.tgbot_buttons import actionable
+
+            return actionable(
+                f"bail is {result.get('cost', 0)} sparks and "
+                "your wallet can't cover it.",
+                [[("⛏️ Mine", "mine"), ("🛠️ Work", "work")]])
         from ...social.chat.typography import Card, sparks
 
         card = Card("economy", title="Bail paid", icon="🔓")
@@ -20408,24 +20488,34 @@ class RuntimeGroupMixin:
     # ---- the conflict layer (§23/§24/§35) -------------------------
     def _conflict_refusal(self, surface, key, result,  # type: ignore[no-untyped-def]
                           fallback: str = "that doesn't work "
-                                            "as written."):
+                                            "as written.",
+                          buttons_by_reason: dict | None = None):
         """One refusal voice for the conflict facade's reasons
         — the mode gate speaks first (nothing in this class
-        exists while the group's conflict mode is off)."""
+        exists while the group's conflict mode is off).
+        ``buttons_by_reason`` wires the fallback's next step
+        for the reasons a call site names: when the refusal
+        falls through to the fallback text and the reason is
+        in the dict, the reply ships those buttons."""
+        from ...social.chat.tgbot_buttons import actionable
         reason = str(result.get("reason") or "")
         if reason == "mode":
             need = result.get("need") or "crime"
             mode = result.get("mode") or "off"
-            return ("the streets are quiet here — conflict "
-                    f"mode is {mode}, and that needs {need}. An "
-                    + "admin sets it: " + cmd("/gsettings conflict") + " "
-                    "crime|warfare.")
+            return actionable(
+                "the streets are quiet here — conflict "
+                f"mode is {mode}, and that needs {need}. An "
+                + "admin sets it: " + cmd("/gsettings conflict") + " " +
+                "crime|warfare.",
+                [[("⚙️ Group settings", "gsettings conflict")]])
         if reason == "off":
             return "the group economy is off here."
         if reason == "frozen":
-            return ("the conflict state is frozen — its records "
-                    "need an admin's eyes before the street "
-                    + "moves again (see " + cmd("/glog") + ").")
+            return actionable(
+                "the conflict state is frozen — its records "
+                "need an admin's eyes before the street "
+                + "moves again (see " + cmd("/glog") + ").",
+                [[("📋 Group log", "glog")]])
         if reason == "jailed":
             jail = result.get("jail") or {}
             from ...social.chat.tgbot_buttons import actionable
@@ -20445,8 +20535,10 @@ class RuntimeGroupMixin:
                     f"{bill} sparks (a medkit discharges you "
                     "free).",
                     [[("🔓 Pay the bill", "bail")]])
-            return ("🏥 you're in hospital — a medkit "
-                    "discharges you, or wait it out.")
+            return actionable(
+                "🏥 you're in hospital — a medkit "
+                "discharges you, or wait it out.",
+                [[("🧰 Use medkit", "gear use medkit")]])
         if reason == "cooldown":
             return ("🥷 too soon — the heat dies down in "
                     f"~{max(1, int(result.get('wait_s') or 0) // 60)}"
@@ -20458,7 +20550,28 @@ class RuntimeGroupMixin:
         if reason == "target_hidden":
             return ("they're lying low in their bunker — no one "
                     "can reach them right now.")
+        if buttons_by_reason and reason in buttons_by_reason:
+            return actionable(fallback,
+                              buttons_by_reason[reason])
         return fallback
+
+    @staticmethod
+    def _reason_reply(texts, buttons_by_reason, reason,  # type: ignore[no-untyped-def]
+                      default="can't do that."):
+        """One dict refusal with per-reason buttons: the text
+        for the reason, wrapped in ``actionable`` exactly when
+        the reason carries buttons — a plain string otherwise.
+        The estate handlers' dict refusals ride this so a
+        next-step reason (no property of yours → /property,
+        can't cover it → earn) ships its buttons."""
+        from ...social.chat.tgbot_buttons import actionable
+
+        reason = str(reason or "")
+        text = dict(texts).get(reason, default)
+        buttons = (buttons_by_reason or {}).get(reason)
+        if buttons:
+            return actionable(text, buttons)
+        return text
 
     def _conflict_target(self, surface, key, tail, message):  # type: ignore[no-untyped-def]
         """(user_id, label) for a crime target — the same
@@ -20497,9 +20610,13 @@ class RuntimeGroupMixin:
             elif scope_word == "vault":
                 scope = f"vault:{user_id}"
             else:
-                return ("usage: " + cmd("/gear install <item> treasury") + " · " +
-                        cmd("/gear install <item> bank <district>") + " · " +
-                        cmd("/gear install <item> vault") + " (your own)")
+                from ...social.chat.tgbot_buttons import actionable
+
+                return actionable(
+                    "usage: " + cmd("/gear install <item> treasury") + " · " +
+                    cmd("/gear install <item> bank <district>") + " · " +
+                    cmd("/gear install <item> vault") + " (your own)",
+                    [[("🎒 Loadout", "gear")]])
             can_shared = self._group_admin_ok(message) or bool(
                 surface.gang_power_actor(key, user_id))
             out = surface.gear_install(key, user_id, item_id,
@@ -20583,10 +20700,13 @@ class RuntimeGroupMixin:
     def _gear_buy_reply(self, surface, key, message, user_id,  # type: ignore[no-untyped-def]
                         item_id):
         from ...community.group_conflict import ARSENAL
+        from ...social.chat.tgbot_buttons import actionable
 
         spec = ARSENAL.get(item_id)
         if spec is None:
-            return "no such item — the arsenal shelf is in " + cmd("/gshop") + "."
+            return actionable(
+                "no such item — the arsenal shelf is in " + cmd("/gshop") + ".",
+                [[("🛒 Shop", "gshop")]])
         is_admin = self._group_admin_ok(message) \
             or self._operator_or_false(message)
         out = surface.gear_buy(key, user_id, item_id,
@@ -20594,13 +20714,17 @@ class RuntimeGroupMixin:
         if not out.get("ok"):
             reason = out.get("reason")
             if reason == "sparks":
-                return (f"not enough sparks — {spec['name']} "
-                        f"costs {out.get('sparks')} and you hold "
-                        f"{surface.economy.balance(key, user_id)}.")
+                return actionable(
+                    f"not enough sparks — {spec['name']} "
+                    f"costs {out.get('sparks')} and you hold "
+                    f"{surface.economy.balance(key, user_id)}.",
+                    [[("⛏️ Mine", "mine"), ("🛠️ Work", "work")]])
             if reason == "gems":
-                return (f"not enough gems — {spec['name']} costs "
-                        f"{out.get('gems')} 💎 and you hold "
-                        f"{surface.estate.gems_balance(key, user_id)} 💎.")
+                return actionable(
+                    f"not enough gems — {spec['name']} costs "
+                    f"{out.get('gems')} 💎 and you hold "
+                    f"{surface.estate.gems_balance(key, user_id)} 💎.",
+                    [[("💎 Rent", "rent")]])
             if reason == "admin_only":
                 return ("the Nuke is minted on an admin's word "
                         "only — some things stay scarce.")
@@ -20613,9 +20737,11 @@ class RuntimeGroupMixin:
             price.append(f"{out['sparks']} sparks")
         if out.get("gems"):
             price.append(f"{out['gems']} 💎")
-        return (f"{spec.get('icon', '🎁')} **{spec['name']}** is "
-                f"yours — {' + '.join(price) or 'free'}, "
-                + "ledgered. " + cmd("/gear") + " shows your loadout.")
+        return actionable(
+            f"{spec.get('icon', '🎁')} **{spec['name']}** is "
+            f"yours — {' + '.join(price) or 'free'}, "
+            + "ledgered. " + cmd("/gear") + " shows your loadout.",
+            [[("🎒 Loadout", "gear")]])
 
     def _control_hit_verb(self, tail, message, verb):  # type: ignore[no-untyped-def]
         """``/shoot`` · ``/kill`` · ``/assassinate`` @member —
@@ -20642,8 +20768,12 @@ class RuntimeGroupMixin:
                         "or better)", 14: "a heavy weapon (hunting "
                         "rifle, strike drone or better)"}.get(
                     int(out.get("need") or 0), "a weapon")
-                return (f"you need {need} for that — the arsenal "
-                        + "shelf is in " + cmd("/gshop") + ".")
+                from ...social.chat.tgbot_buttons import actionable
+
+                return actionable(
+                    f"you need {need} for that — the arsenal "
+                    + "shelf is in " + cmd("/gshop") + ".",
+                    [[("🛒 Shop", "gshop")]])
             return self._conflict_refusal(surface, key, out)
         from ...social.chat.typography import Card, sparks
 
@@ -20772,12 +20902,16 @@ class RuntimeGroupMixin:
             kind, target_id, usage = self._heist_target_arg(
                 surface, key, words[1:], message, verb="scout")
             if kind is None:
-                return (usage or
-                        "usage: " + cmd("/heist scout treasury")
-                        + " · " + cmd("/heist scout bank <district>")
-                        + " · " + cmd("/heist scout vault @member")
-                        + " · "
-                        + cmd("/heist scout convoy|hoard <id>"))
+                from ...social.chat.tgbot_buttons import actionable
+
+                return actionable(
+                    usage or
+                    "usage: " + cmd("/heist scout treasury")
+                    + " · " + cmd("/heist scout bank <district>")
+                    + " · " + cmd("/heist scout vault @member")
+                    + " · "
+                    + cmd("/heist scout convoy|hoard <id>"),
+                    [[("🎯 Scores on the board", "heist targets")]])
             out = surface.heist_scout(key, user_id, kind,
                                       target_id)
             if not out.get("ok"):
@@ -20794,21 +20928,29 @@ class RuntimeGroupMixin:
             kind, target_id, usage = self._heist_target_arg(
                 surface, key, words[1:], message)
             if kind is None:
-                return (usage or
-                        "usage: " + cmd("/heist start treasury")
-                        + " · " + cmd("/heist start bank <district>")
-                        + " · " + cmd("/heist start vault @member")
-                        + " · "
-                        + cmd("/heist start convoy|hoard <id>"))
+                from ...social.chat.tgbot_buttons import actionable
+
+                return actionable(
+                    usage or
+                    "usage: " + cmd("/heist start treasury")
+                    + " · " + cmd("/heist start bank <district>")
+                    + " · " + cmd("/heist start vault @member")
+                    + " · "
+                    + cmd("/heist start convoy|hoard <id>"),
+                    [[("🎯 Scores on the board", "heist targets")]])
             out = surface.heist_start(key, user_id, kind,
                                       target_id)
             if not out.get("ok"):
                 if out.get("reason") == "tier":
-                    return ("the big scores — the treasury, the "
-                            "banks and the bullion vans — are gang "
-                            "work: they need a gang of 5+ behind "
-                            "the crew. Member vaults and hoards "
-                            "take any crew of 2–5.")
+                    from ...social.chat.tgbot_buttons import actionable
+
+                    return actionable(
+                        "the big scores — the treasury, the "
+                        "banks and the bullion vans — are gang "
+                        "work: they need a gang of 5+ behind "
+                        "the crew. Member vaults and hoards "
+                        "take any crew of 2–5.",
+                        [[("🏴 All gangs", "gang list")]])
                 if out.get("reason") == "district":
                     from ...community.group_real_estate import \
                         DISTRICTS
@@ -20817,13 +20959,21 @@ class RuntimeGroupMixin:
                                 f"{d} ({v['name']})"
                                 for d, v in DISTRICTS.items()))
                 if out.get("reason") == "gone":
-                    return ("that score is already gone — "
-                            + cmd("/heist targets")
-                            + " for what's open.")
+                    from ...social.chat.tgbot_buttons import actionable
+
+                    return actionable(
+                        "that score is already gone — "
+                        + cmd("/heist targets")
+                        + " for what's open.",
+                        [[("🎯 Scores on the board", "heist targets")]])
                 if out.get("reason") == "expired":
-                    return ("that score's window closed — "
-                            + cmd("/heist targets")
-                            + " for what's open.")
+                    from ...social.chat.tgbot_buttons import actionable
+
+                    return actionable(
+                        "that score's window closed — "
+                        + cmd("/heist targets")
+                        + " for what's open.",
+                        [[("🎯 Scores on the board", "heist targets")]])
                 return self._conflict_refusal(surface, key, out)
             lobby = out["heist"]
             return self._heist_card(surface, key, message, lobby,
@@ -20834,7 +20984,11 @@ class RuntimeGroupMixin:
             out = surface.heist_join(key, user_id)
             if not out.get("ok"):
                 if out.get("reason") == "not_found":
-                    return "no heist is forming right now."
+                    from ...social.chat.tgbot_buttons import actionable
+
+                    return actionable(
+                        "no heist is forming right now.",
+                        [[("🎯 Scores on the board", "heist targets")]])
                 if out.get("reason") == "full":
                     return "that crew is full (5 ride at most)."
                 if out.get("reason") in ("already", "already_crew"):
@@ -20850,8 +21004,12 @@ class RuntimeGroupMixin:
                                    rng=random.Random())
             if not out.get("ok"):
                 if out.get("reason") == "not_found":
-                    return ("you're not leading an open crew — "
-                            + cmd("/heist start") + " one first.")
+                    from ...social.chat.tgbot_buttons import actionable
+
+                    return actionable(
+                        "you're not leading an open crew — "
+                        + cmd("/heist start") + " one first.",
+                        [[("🎯 Scores on the board", "heist targets")]])
                 if out.get("reason") == "crew_small":
                     return ("a heist needs a crew of 2–5 — "
                             + cmd("/heist join") + " brings riders.")
@@ -20871,13 +21029,17 @@ class RuntimeGroupMixin:
                                          case)
         lobby = surface.heist_open(key)
         if lobby is None:
-            return ("no heist is forming. Case the board first ("
-                    + cmd("/heist targets") + "), then start one: "
-                    + cmd("/heist start treasury") + " · "
-                    + cmd("/heist start bank <district>") + " · "
-                    + cmd("/heist start vault @member") + " · "
-                    + cmd("/heist start convoy|hoard <id>")
-                    + " — crews of 2–5, gear decides the odds.")
+            from ...social.chat.tgbot_buttons import actionable
+
+            return actionable(
+                "no heist is forming. Case the board first ("
+                + cmd("/heist targets") + "), then start one: "
+                + cmd("/heist start treasury") + " · "
+                + cmd("/heist start bank <district>") + " · "
+                + cmd("/heist start vault @member") + " · "
+                + cmd("/heist start convoy|hoard <id>")
+                + " — crews of 2–5, gear decides the odds.",
+                [[("🎯 Scores on the board", "heist targets")]])
         return self._heist_card(surface, key, message, lobby,
                                 lead="a crew is forming:")
 
@@ -20950,10 +21112,19 @@ class RuntimeGroupMixin:
                   f"hold {sparks(int(out.get('vault_total') or 0))} "
                   "in total — target one with "
                   f"{cmd('/heist start vault @member')}.")
+        buttons = []
+        if int(treasury.get("available") or 0) > 0:
+            buttons.append([("🎯 Start: treasury",
+                             "heist start treasury")])
+        for score in out.get("scores") or []:
+            buttons.append(
+                [(f"🎯 Start: {score.get('name')}",
+                  f"heist start {score.get('kind')} {score.get('id')}")])
         if out.get("lobby") is not None:
             card.line("a crew is forming — "
                       f"{cmd('/heist join')} to ride.")
-        return self._card(message, card)
+            buttons.append([("🤝 Join the crew", "heist join")])
+        return self._card(message, card, buttons or None)
 
     def _heist_scout_card(self, surface, key, message, kind,
                           target_id,
@@ -20988,28 +21159,47 @@ class RuntimeGroupMixin:
                       "hardens the target.")
         card.note("a crew's combined gear is what moves the "
                   "odds — " + cmd("/heist start") + " to form one.")
-        return self._card(message, card)
+        buttons = [[("🎯 Scores on the board", "heist targets")]]
+        if kind != "vault":
+            start = ("heist start treasury" if kind == "treasury"
+                     else f"heist start {kind} {target_id}")
+            buttons.insert(0, [("🎯 Start this score", start)])
+        return self._card(message, card, buttons)
 
     def _bunker_refusal(self, surface, key,
                         out):  # type: ignore[no-untyped-def]
         """Bunker-specific refusals; everything shared falls
         through to the conflict voice."""
+        from ...social.chat.tgbot_buttons import actionable
+
         reason = str(out.get("reason") or "")
         if reason == "none":
-            return ("you own no bunker yet — " + cmd("/bunker buy 1|2|3") + " " +
-                    "(bolt-hole, safehouse, bunker).")
+            return actionable(
+                "you own no bunker yet — " + cmd("/bunker buy 1|2|3") + " " +
+                "(bolt-hole, safehouse, bunker).",
+                [[("🏰 Buy a bolt-hole", "bunker buy 1")]])
         if reason == "tier":
-            return "usage: " + cmd("/bunker buy 1|2|3") + "."
+            return actionable(
+                "usage: " + cmd("/bunker buy 1|2|3") + ".",
+                [[("🏰 Bunker", "bunker")]])
         if reason == "amount":
-            return "usage: " + cmd("/bunker stash <amount|all>") + " · " + cmd("/bunker take <amount|all>") + "."
+            return actionable(
+                "usage: " + cmd("/bunker stash <amount|all>") + " · " + cmd("/bunker take <amount|all>") + ".",
+                [[("🏰 Bunker", "bunker")]])
         if reason == "sparks":
-            return "your wallet can't cover that."
+            return actionable(
+                "your wallet can't cover that.",
+                [[("⛏️ Mine", "mine"), ("🛠️ Work", "work")]])
         if reason == "gems":
-            return "you don't hold the gems that tier needs."
+            return actionable(
+                "you don't hold the gems that tier needs.",
+                [[("💎 Rent", "rent")]])
         if reason == "full":
-            return ("the bunker is full (cap "
-                    f"{int(out.get('cap') or 0)} sparks) — take "
-                    "some out first.")
+            return actionable(
+                "the bunker is full (cap "
+                f"{int(out.get('cap') or 0)} sparks) — take "
+                "some out first.",
+                [[("💰 Take", "bunker take all")]])
         if reason == "empty":
             return "nothing stashed to take."
         if reason == "hidden":
@@ -21081,7 +21271,11 @@ class RuntimeGroupMixin:
             try:
                 tier = int(words[1])
             except (TypeError, ValueError):
-                return "usage: " + cmd("/bunker buy 1|2|3") + "."
+                from ...social.chat.tgbot_buttons import actionable
+
+                return actionable(
+                    "usage: " + cmd("/bunker buy 1|2|3") + ".",
+                    [[("🏰 Bunker", "bunker")]])
             out = surface.bunker_buy(key, user_id, tier)
             if not out.get("ok"):
                 return self._bunker_refusal(surface, key, out)
@@ -21091,7 +21285,11 @@ class RuntimeGroupMixin:
         if head == "stash" and len(words) >= 2:
             amount = _amount(words[1])
             if amount is None:
-                return "usage: " + cmd("/bunker stash <amount|all>") + "."
+                from ...social.chat.tgbot_buttons import actionable
+
+                return actionable(
+                    "usage: " + cmd("/bunker stash <amount|all>") + ".",
+                    [[("🏰 Bunker", "bunker")]])
             if amount == "all":
                 amount = int(surface.economy.balance(
                     key, user_id))
@@ -21106,7 +21304,11 @@ class RuntimeGroupMixin:
         if head == "take" and len(words) >= 2:
             amount = _amount(words[1])
             if amount is None:
-                return "usage: " + cmd("/bunker take <amount|all>") + "."
+                from ...social.chat.tgbot_buttons import actionable
+
+                return actionable(
+                    "usage: " + cmd("/bunker take <amount|all>") + ".",
+                    [[("🏰 Bunker", "bunker")]])
             if amount == "all":
                 held = surface.conflict.bunker_of(key, user_id)
                 amount = int((held or {}).get("sparks") or 0)
@@ -21298,7 +21500,10 @@ class RuntimeGroupMixin:
                      "taken": "that name is taken in this group.",
                      "lifestyle": "unknown lifestyle."}.get(
                         out.get("reason") or "",
-                        "that gang doesn't form."))
+                        "that gang doesn't form."),
+                    buttons_by_reason={
+                        "already_in": [[("🚪 Leave the gang",
+                                        "gang leave")]]})
             return self._gang_card(surface, key, message, user_id,
                                    lead=f"🏴 **{name}** is formed "
                                         + "— recruit with " + cmd("/gang") + " " +
@@ -21328,7 +21533,13 @@ class RuntimeGroupMixin:
                          "first."),
                      "already": "you're already in that gang.",
                      "already_in": "you're already in a gang."}.get(
-                        out.get("reason") or "", "can't join."))
+                        out.get("reason") or "", "can't join."),
+                    buttons_by_reason={
+                        "not_found": [[("🏴 All gangs", "gang list")]],
+                        "cross_taken": [[("🚪 Leave the gang",
+                                         "gang leave")]],
+                        "local_taken": [[("🚪 Leave the gang",
+                                         "gang leave")]]})
             return self._gang_card(surface, key, message, user_id,
                                    lead="you're in. 🏴")
         if head == "leave":
@@ -21343,8 +21554,12 @@ class RuntimeGroupMixin:
         if head == "list":
             rows = surface.gang_list(key)
             if not rows:
-                return ("no gangs here yet — " + cmd("/gang create") + " " +
-                        "<lifestyle> <name> starts one.")
+                from ...social.chat.tgbot_buttons import actionable
+
+                return actionable(
+                    "no gangs here yet — " + cmd("/gang create") + " " +
+                    "<lifestyle> <name> starts one.",
+                    [[("🏴 Form a gang", "gang create")]])
             from ...social.chat.typography import Card, sparks
 
             card = Card("economy", title="The gangs", icon="🏴")
@@ -21362,7 +21577,13 @@ class RuntimeGroupMixin:
                     f"strength {row['strength']} · treasury "
                     f"{sparks(int(gang.get('treasury') or 0))}")
             card.block_lines(lines)
-            return self._card(message, card)
+            buttons = []
+            for row in rows:
+                name = str((row["gang"] or {}).get("name") or "")
+                command = f"gang join {name}"
+                if name and len(command.encode()) <= 47:
+                    buttons.append([(f"🏴 Join {name}", command)])
+            return self._card(message, card, buttons or None)
         if head in ("promote", "demote") and len(words) >= 2:
             target, _label = self._conflict_target(
                 surface, key, " ".join(words[1:]), message)
@@ -21399,7 +21620,11 @@ class RuntimeGroupMixin:
                     surface, key, out,
                     {"no_gang": "you're not in a gang.",
                      "funds": "your wallet can't cover that."}.get(
-                        out.get("reason") or "", "can't deposit."))
+                        out.get("reason") or "", "can't deposit."),
+                    buttons_by_reason={
+                        "no_gang": [[("🏴 All gangs", "gang list")]],
+                        "funds": [[("⛏️ Mine", "mine"),
+                                   ("🛠️ Work", "work")]]})
             from ...social.chat.typography import sparks
             return (f"🏦 {sparks(out['amount'])} into the gang "
                     "treasury — it now holds "
@@ -21417,7 +21642,9 @@ class RuntimeGroupMixin:
                              "leader's or an officer's word.",
                      "funds": "the gang treasury doesn't hold "
                               "that."}.get(out.get("reason") or "",
-                                           "can't withdraw."))
+                                           "can't withdraw."),
+                    buttons_by_reason={
+                        "no_gang": [[("🏴 All gangs", "gang list")]]})
             from ...social.chat.typography import sparks
             return f"💵 {sparks(out['amount'])} from the gang treasury to you."
         if head == "job":
@@ -21433,7 +21660,9 @@ class RuntimeGroupMixin:
                 return self._conflict_refusal(
                     surface, key, out,
                     "you're not in a gang — gang work is members' "
-                    "work.")
+                    "work.",
+                    buttons_by_reason={
+                        "no_gang": [[("🏴 All gangs", "gang list")]]})
             from ...social.chat.typography import sparks
             return (f"💼 {out['job']} — "
                     f"**+{sparks(int(out['amount']))}** for the "
@@ -21448,7 +21677,9 @@ class RuntimeGroupMixin:
                     surface, key, out,
                     {"no_gang": "you're not in a gang.",
                      "not_owned": "you don't hold that item."}.get(
-                        out.get("reason") or "", "can't donate."))
+                        out.get("reason") or "", "can't donate."),
+                    buttons_by_reason={
+                        "no_gang": [[("🏴 All gangs", "gang list")]]})
             from ...community.group_conflict import ARSENAL
             spec = ARSENAL.get(words[2].lower()) or {}
             return (f"{spec.get('icon', '🎁')} {spec.get('name', words[2])}"
@@ -21472,7 +21703,9 @@ class RuntimeGroupMixin:
                               "the gang treasury.",
                      "district": "districts: old_town, "
                                  "market_mile, harbour, heights."}
-                    .get(out.get("reason") or "", "can't claim."))
+                    .get(out.get("reason") or "", "can't claim."),
+                    buttons_by_reason={
+                        "no_gang": [[("🏴 All gangs", "gang list")]]})
             from ...community.group_real_estate import DISTRICTS
             return (f"🚩 **{out['gang']['name']}** claims "
                     f"**{DISTRICTS[words[1].lower()]['name']}** — "
@@ -21511,7 +21744,9 @@ class RuntimeGroupMixin:
                                         "under it.",
                      "frozen": "the gang registry is frozen."}
                     .get(out.get("reason") or "",
-                         "can't register."))
+                         "can't register."),
+                    buttons_by_reason={
+                        "no_gang": [[("🏴 All gangs", "gang list")]]})
             if out.get("already"):
                 return (f"🌐 **{out['gang']['name']}** is "
                         "already in the global registry.")
@@ -21547,7 +21782,10 @@ class RuntimeGroupMixin:
                          "tier and earn more reach."),
                      "frozen": "the gang registry is frozen."}
                     .get(out.get("reason") or "",
-                         "can't found a chapter."))
+                         "can't found a chapter."),
+                    buttons_by_reason={
+                        "already_in": [[("🚪 Leave the gang",
+                                        "gang leave")]]})
             return (f"🌐 **{out['gang']['name']}** opens a "
                     "chapter here — you lead it locally. The "
                     "gang now stands in "
@@ -21574,12 +21812,21 @@ class RuntimeGroupMixin:
                          "frozen": "the gang registry is "
                                    "frozen."}.get(
                             out.get("reason") or "",
-                            "can't designate."))
-                return ("🏰 this chapter is your gang's "
-                        + "headquarters now. Build it: " + cmd("/gang hq") + " " +
-                        "build (hideout first) — the vault, the "
-                        "shared armory and the defense of this "
-                        "group all live here.")
+                            "can't designate."),
+                        buttons_by_reason={
+                            "no_gang": [[("🏴 All gangs",
+                                         "gang list")]],
+                            "hq_exists": [[("🏰 Move the HQ",
+                                           "gang hq move")]]})
+                from ...social.chat.tgbot_buttons import actionable
+
+                return actionable(
+                    "🏰 this chapter is your gang's "
+                    + "headquarters now. Build it: " + cmd("/gang hq") + " " +
+                    "build (hideout first) — the vault, the "
+                    "shared armory and the defense of this "
+                    "group all live here.",
+                    [[("🏰 Build the HQ", "gang hq build")]])
             if sub == "build":
                 out = surface.gang_hq_buy(key, user_id)
                 if not out.get("ok"):
@@ -21601,7 +21848,12 @@ class RuntimeGroupMixin:
                          "frozen": "the gang registry is "
                                    "frozen."}.get(
                             out.get("reason") or "",
-                            "can't build."))
+                            "can't build."),
+                        buttons_by_reason={
+                            "no_gang": [[("🏴 All gangs",
+                                         "gang list")]],
+                            "no_hq": [[("🏰 Designate an HQ",
+                                       "gang hq claim")]]})
                 return (f"🏰 HQ rises: **{out['tier_name']}** — "
                         f"{out['cost']} sparks from the gang "
                         "treasury. Its vault deepens, its walls "
@@ -21631,7 +21883,10 @@ class RuntimeGroupMixin:
                          "frozen": "the gang registry is "
                                    "frozen."}.get(
                             out.get("reason") or "",
-                            "can't relocate."))
+                            "can't relocate."),
+                        buttons_by_reason={
+                            "no_gang": [[("🏴 All gangs",
+                                         "gang list")]]})
                 return ("🏰 the HQ relocates here — "
                         f"{out['cost']} sparks spent, the "
                         "fortress drops to "
@@ -21644,19 +21899,27 @@ class RuntimeGroupMixin:
                 return "you're not in a gang here."
             hq = view.get("hq")
             if hq is None:
-                return ("🏰 your gang has no headquarters yet "
-                        "— the global leader designates one "
-                        + "with " + cmd("/gang hq claim") + ", standing in the " +
-                        "chapter that should hold it.")
+                from ...social.chat.tgbot_buttons import actionable
+
+                return actionable(
+                    "🏰 your gang has no headquarters yet "
+                    "— the global leader designates one "
+                    + "with " + cmd("/gang hq claim") + ", standing in the " +
+                    "chapter that should hold it.",
+                    [[("🏰 Designate an HQ", "gang hq claim")]])
             from ...community.group_conflict import HQ_TIERS
-            return (f"🏰 **HQ** — {hq['tier_name']} "
-                    f"(tier {hq['tier']} of "
-                    f"{len(HQ_TIERS) - 1}) · vault "
-                    f"{hq['vault']} sparks held in reserve · "
-                    f"chapter treasury {hq['treasury']} · "
-                    f"{len(hq['armory'])} item(s) in the "
-                    + "shared armory. " + cmd("/gang hq build") + " raises it; " +
-                    cmd("/gang vault") + " works the reserve.")
+            from ...social.chat.tgbot_buttons import actionable
+
+            return actionable(
+                f"🏰 **HQ** — {hq['tier_name']} "
+                f"(tier {hq['tier']} of "
+                f"{len(HQ_TIERS) - 1}) · vault "
+                f"{hq['vault']} sparks held in reserve · "
+                f"chapter treasury {hq['treasury']} · "
+                f"{len(hq['armory'])} item(s) in the "
+                + "shared armory. " + cmd("/gang hq build") + " raises it; " +
+                cmd("/gang vault") + " works the reserve.",
+                [[("🏰 Raise the HQ", "gang hq build")]])
         if head == "vault" and len(words) >= 3 \
                 and words[1].lower() in ("deposit", "withdraw") \
                 and words[2].isdigit():
@@ -21679,7 +21942,9 @@ class RuntimeGroupMixin:
                      "amount": "a positive amount.",
                      "frozen": "the gang registry is frozen."}
                     .get(out.get("reason") or "",
-                         "the vault won't move."))
+                         "the vault won't move."),
+                    buttons_by_reason={
+                        "no_gang": [[("🏴 All gangs", "gang list")]]})
             return (f"🏦 {verb} done — the HQ vault now holds "
                     f"{out['vault']} sparks in reserve.")
         if head == "armory":
@@ -21688,8 +21953,12 @@ class RuntimeGroupMixin:
                 out = surface.gang_hq_armory(key, user_id,
                                              "list")
                 if not out.get("ok"):
-                    return ("your gang has no HQ — the shared "
-                            "armory lives at the headquarters.")
+                    from ...social.chat.tgbot_buttons import actionable
+
+                    return actionable(
+                        "your gang has no HQ — the shared "
+                        "armory lives at the headquarters.",
+                        [[("🏰 Designate an HQ", "gang hq claim")]])
                 from ...community.group_conflict import ARSENAL
                 names = [str((ARSENAL.get(
                     str(i.get('item') or ''), {}).get('name'))
@@ -21724,15 +21993,22 @@ class RuntimeGroupMixin:
                          "frozen": "the gang registry is "
                                    "frozen."}.get(
                             out.get("reason") or "",
-                            "the armory won't move."))
+                            "the armory won't move."),
+                        buttons_by_reason={
+                            "no_gang": [[("🏴 All gangs",
+                                         "gang list")]]})
                 return (f"🧰 {item} "
                         + ("shelved in the shared armory — "
                            "any chapter can draw it."
                            if sub == "store" else
                            "drawn from the shared armory — "
                            "it's in your loadout here now."))
-            return ("🧰 " + cmd("/gang armory") + " · " + cmd("/gang armory store") + " " +
-                    "<item> · " + cmd("/gang armory draw <item>"))
+            from ...social.chat.tgbot_buttons import actionable
+
+            return actionable(
+                "🧰 " + cmd("/gang armory") + " · " + cmd("/gang armory store") + " " +
+                "<item> · " + cmd("/gang armory draw <item>"),
+                [[("🧰 The armory", "gang armory")]])
         if head == "code":
             out = surface.gang_claim_code(key, user_id)
             if not out.get("ok"):
@@ -21743,7 +22019,9 @@ class RuntimeGroupMixin:
                                    "gang's roster.",
                      "frozen": "the gang registry is frozen."}
                     .get(out.get("reason") or "",
-                         "can't mint a code."))
+                         "can't mint a code."),
+                    buttons_by_reason={
+                        "no_gang": [[("🏴 All gangs", "gang list")]]})
             return ("🎟️ your gang claim code: "
                     f"`{out['code']}` — redeem it from your "
                     + "other platform with " + cmd("/gang redeem") + " "
@@ -21776,7 +22054,14 @@ class RuntimeGroupMixin:
                                 "is gone.",
                      "frozen": "the gang registry is frozen."}
                     .get(out.get("reason") or "",
-                         "can't redeem."))
+                         "can't redeem."),
+                    buttons_by_reason={
+                        "bad_code": [[("🎟️ Mint a code",
+                                      "gang code")]],
+                        "expired": [[("🎟️ Mint a code",
+                                     "gang code")]],
+                        "already_in": [[("🚪 Leave the gang",
+                                        "gang leave")]]})
             return ("🎟️ bound and seated — this identity now "
                     f"rides with **{out['gang']['name']}** "
                     "here, one person across platforms.")
@@ -21797,18 +22082,29 @@ class RuntimeGroupMixin:
                                  "this war.",
                      "frozen": "the gang registry is frozen."}
                     .get(out.get("reason") or "",
-                         "can't declare."))
-            return ("⚔️ declared — in this war you fight for "
-                    + f"**{name}** only; " + cmd("/war join") + " seats you on " +
-                    "that side, and the other gang gets "
-                    "nothing from you.")
+                         "can't declare."),
+                    buttons_by_reason={
+                        "no_gang": [[("🏴 All gangs", "gang list")]]})
+            from ...social.chat.tgbot_buttons import actionable
+
+            return actionable(
+                "⚔️ declared — in this war you fight for "
+                + f"**{name}** only; " + cmd("/war join") + " seats you on " +
+                "that side, and the other gang gets "
+                "nothing from you.",
+                [[("⚔️ Join the war", "war join")]])
         gang = organ.gang_of(key, user_id)
         if gang is None:
             from ...community.group_conflict import LIFESTYLES
-            return ("you're not in a gang. Form one: " + cmd("/gang") + " " +
-                    "create <lifestyle> <name> — lifestyles: "
-                    + " · ".join(f"{k}" for k in LIFESTYLES)
-                    + ". Or " + cmd("/gang list") + " to see who's hiring.")
+            from ...social.chat.tgbot_buttons import actionable
+
+            return actionable(
+                "you're not in a gang. Form one: " + cmd("/gang") + " " +
+                "create <lifestyle> <name> — lifestyles: "
+                + " · ".join(f"{k}" for k in LIFESTYLES)
+                + ". Or " + cmd("/gang list") + " to see who's hiring.",
+                [[("🏴 Form a gang", "gang create"),
+                  ("🏴 All gangs", "gang list")]])
         return self._gang_card(surface, key, message, user_id)
 
     def _gang_card(self, surface, key, message, user_id, *,  # type: ignore[no-untyped-def]
@@ -21943,7 +22239,9 @@ class RuntimeGroupMixin:
                                "frozen."}.get(
                         inter.get("reason") or "",
                         f"no gang called {name} here or in any "
-                        "claimed group."))
+                        "claimed group."),
+                    buttons_by_reason={
+                        "book": [[("📋 Group log", "glog")]]})
             return self._conflict_refusal(
                 surface, key, out,
                 {"no_gang": "you're not in a gang.",
@@ -21954,7 +22252,9 @@ class RuntimeGroupMixin:
                          "take another until it ends.",
                  "funds": "the war escrow comes from your gang "
                           "treasury — it can't cover it."}.get(
-                    out.get("reason") or "", "can't declare."))
+                    out.get("reason") or "", "can't declare."),
+                buttons_by_reason={
+                    "no_gang": [[("🏴 All gangs", "gang list")]]})
         if head in ("accept", "decline"):
             accept = head == "accept"
             out = surface.war_answer(key, user_id, accept)
@@ -21971,17 +22271,28 @@ class RuntimeGroupMixin:
                              "or an officer.",
                      "funds": "matching the escrow takes gang "
                               "treasury funds you don't have."}
-                    .get(out.get("reason") or "", "can't answer."))
+                    .get(out.get("reason") or "", "can't answer."),
+                    buttons_by_reason={
+                        "no_gang": [[("🏴 All gangs", "gang list")]]})
             if accept:
-                return ("⚔️ the war is ON — members opt in with "
-                        + cmd("/war join") + "; rounds fight on the cycle " +
-                        "until one side takes the best of it.")
+                from ...social.chat.tgbot_buttons import actionable
+
+                return actionable(
+                    "⚔️ the war is ON — members opt in with "
+                    + cmd("/war join") + "; rounds fight on the cycle " +
+                    "until one side takes the best of it.",
+                    [[("⚔️ Join the war", "war join")]])
             return ("🏳️ war declined — the challenger's escrow "
                     "is returned.")
         if head == "raid" and len(words) >= 2:
             name = " ".join(words[1:])
             out = surface.war_raid_hq(key, user_id, name)
             if not out.get("ok"):
+                _raid_buttons = {
+                    "no_gang": [[("🏴 All gangs", "gang list")]]}
+                if len(f"war declare {name}".encode()) <= 47:
+                    _raid_buttons["local"] = [
+                        [("⚔️ Declare war", f"war declare {name}")]]
                 return self._conflict_refusal(
                     surface, key, out,
                     {"no_gang": "you're not in a gang.",
@@ -22004,7 +22315,8 @@ class RuntimeGroupMixin:
                      "gone": "the HQ chapter is gone.",
                      "frozen": "the war book is unreadable."}
                     .get(out.get("reason") or "",
-                         "can't raid."))
+                         "can't raid."),
+                    buttons_by_reason=_raid_buttons)
             war = out["war"]
             return (f"🏰⚔️ **{out['mine']['name']}** marches "
                     f"on the **{out['theirs']['name']}** "
@@ -22039,7 +22351,9 @@ class RuntimeGroupMixin:
                                        "war — your strength "
                                        "fights there, not here.",
                      "already": "you're already in."}.get(
-                        out.get("reason") or "", "can't join."))
+                        out.get("reason") or "", "can't join."),
+                    buttons_by_reason={
+                        "no_gang": [[("🏴 All gangs", "gang list")]]})
             return ("⚔️ you're in — your power fights with "
                     "your gang's.")
         if head == "spoils" and len(words) >= 2:
@@ -22055,7 +22369,9 @@ class RuntimeGroupMixin:
                      "rank": "spoils are claimed by the leader "
                              "or an officer.",
                      "no_gang": "you're not in a gang."}.get(
-                        out.get("reason") or "", "can't claim."))
+                        out.get("reason") or "", "can't claim."),
+                    buttons_by_reason={
+                        "no_gang": [[("🏴 All gangs", "gang list")]]})
             from ...community.group_real_estate import DISTRICTS
             return (f"🚩 **{out['gang']['name']}** takes "
                     f"**{DISTRICTS[words[1].lower()]['name']}** "
@@ -22105,6 +22421,7 @@ class RuntimeGroupMixin:
                       "gang treasury, best of rounds, the "
                       "winner takes the pot (and, at home, a "
                       "district).")
+            war_buttons = [[("🏴 All gangs", "gang list")]]
         return self._card(message, card, war_buttons)
 
     def _control_police(self, tail, message):  # type: ignore[no-untyped-def]
@@ -22137,15 +22454,21 @@ class RuntimeGroupMixin:
                               "your wallet can't cover it (a "
                               + "bribe envelope from " + cmd("/gshop") + " " +
                               "works instead)."}.get(
-                        out.get("reason") or "", "no bribe."))
+                        out.get("reason") or "", "no bribe."),
+                    buttons_by_reason={
+                        "funds": [[("🛒 Shop", "gshop")]]})
             if out.get("success"):
                 return ("🤫 the envelope changes hands. Some of "
                         "your heat is forgotten — the journal "
                         "shows less of you now.")
             if out.get("jailed"):
-                return ("🚔 the bribe blows up in your face — "
-                        "more heat, and 15 minutes in jail for "
-                        "trying.")
+                from ...social.chat.tgbot_buttons import actionable
+
+                return actionable(
+                    "🚔 the bribe blows up in your face — "
+                    "more heat, and 15 minutes in jail for "
+                    "trying.",
+                    [[("🔓 Pay bail", "bail")]])
             return ("🚔 the officer pockets nothing and "
                     "remembers your face — the attempt itself "
                     "is heat now.")
@@ -22228,7 +22551,10 @@ class RuntimeGroupMixin:
                               "bounty.",
                      "amount": "bounties start at 10 sparks.",
                      "self": "not on your own head."}.get(
-                        out.get("reason") or "", "can't post."))
+                        out.get("reason") or "", "can't post."),
+                    buttons_by_reason={
+                        "funds": [[("⛏️ Mine", "mine"),
+                                   ("🛠️ Work", "work")]]})
             from ...social.chat.typography import sparks
             return (f"🎯 **{sparks(amount)}** on **{label}**'s "
                     "head — whoever brings them down (a geared "
@@ -22259,9 +22585,13 @@ class RuntimeGroupMixin:
                 card.stats([("The odds were", f"{odds}%")])
                 return self._card(message, card)
             if out.get("jailed"):
-                return ("🚔 the hunt goes wrong — no fine money "
-                        "in your wallet, so it's 10 minutes in "
-                        "jail instead.")
+                from ...social.chat.tgbot_buttons import actionable
+
+                return actionable(
+                    "🚔 the hunt goes wrong — no fine money "
+                    "in your wallet, so it's 10 minutes in "
+                    "jail instead.",
+                    [[("🔓 Pay bail", "bail")]])
             return (f"**{label}** slips the hunt — a "
                     f"{int(out.get('fine') or 25)}-spark fine "
                     "for the trouble.")
@@ -22297,6 +22627,7 @@ class RuntimeGroupMixin:
             ref = str(open_drops[0].get("id") or "")
         out = surface.sysdrop_claim(key, user_id, ref)
         if not out.get("ok"):
+            _reason = str(out.get("reason") or "")
             return self._tagged_reply(
                 message,
                 {"gone": "that drop is gone — claimed out "
@@ -22311,9 +22642,11 @@ class RuntimeGroupMixin:
                  "mode": "the conflict layer is off here.",
                  "frozen": "the conflict state is frozen "
                            "— see " + cmd("/glog") + "."}.get(
-                    out.get("reason") or "",
+                    _reason,
                     "can't claim that drop."),
-                user_id)
+                user_id,
+                buttons=[[("📋 Group log", "glog")]]
+                if _reason == "frozen" else None)
         got = out.get("got") or {}
         from ...social.chat.design import amount as _design_amount
         from ...social.chat.design import name as _design_name
@@ -22339,8 +22672,11 @@ class RuntimeGroupMixin:
                       "closed")
             self._close_sysdrop_message(surface, key, message,
                                         ref)
-        return self._card(message, card,
-                          [[("🪙 My balance", "balance")]])
+        buttons = [[("🪙 My balance", "balance")]]
+        if got.get("kind") in ("gear", "gear_rare"):
+            buttons = [[("🎒 Loadout", "gear"),
+                        ("🪙 My balance", "balance")]]
+        return self._card(message, card, buttons)
 
     def _close_sysdrop_message(self, surface, key, message,  # type: ignore[no-untyped-def]
                                drop_id: str) -> None:
@@ -22384,9 +22720,15 @@ class RuntimeGroupMixin:
         result = surface.slots(key, user_id, bet,
                                rng=random.Random())
         if not result["ok"]:
+            from ...social.chat.tgbot_buttons import actionable
+
             if result.get("reason") == "jailed":
-                return "🔒 no slots from jail — " + cmd("/bail") + " first."
-            return "not enough sparks in your wallet for that bet."
+                return actionable(
+                    "🔒 no slots from jail — " + cmd("/bail") + " first.",
+                    [[("🔓 Pay bail", "bail")]])
+            return actionable(
+                "not enough sparks in your wallet for that bet.",
+                [[("⛏️ Mine", "mine"), ("🛠️ Work", "work")]])
         reels = " ".join(result["symbols"])
         from ...social.chat.expression import buttons_from_spec
         from ...social.chat.typography import Card, sparks
@@ -22441,9 +22783,15 @@ class RuntimeGroupMixin:
         result = surface.coinflip(key, user_id, bet, choice,
                                   rng=random.Random())
         if not result["ok"]:
+            from ...social.chat.tgbot_buttons import actionable
+
             if result.get("reason") == "jailed":
-                return "🔒 no coinflips from jail — " + cmd("/bail") + " first."
-            return "not enough sparks in your wallet for that bet."
+                return actionable(
+                    "🔒 no coinflips from jail — " + cmd("/bail") + " first.",
+                    [[("🔓 Pay bail", "bail")]])
+            return actionable(
+                "not enough sparks in your wallet for that bet.",
+                [[("⛏️ Mine", "mine"), ("🛠️ Work", "work")]])
         from ...social.chat.expression import buttons_from_spec
         from ...social.chat.typography import Card, sparks
 
@@ -22473,7 +22821,11 @@ class RuntimeGroupMixin:
         surface = self._group_surface()
         rows = surface.top_holders(key, limit=10)
         if not rows:
-            return "no sparks held yet — " + cmd("/work") + " and " + cmd("/mine") + " start it."
+            from ...social.chat.tgbot_buttons import actionable
+
+            return actionable(
+                "no sparks held yet — " + cmd("/work") + " and " + cmd("/mine") + " start it.",
+                [[("🛠️ Work", "work"), ("⛏️ Mine", "mine")]])
         members = surface.members(key)
         card = Card("leaderboard", title="richest in the group",
                     icon="🏆")
@@ -22757,8 +23109,12 @@ class RuntimeGroupMixin:
             open_now = surface.open_proposals(key)
             if not open_now:
                 return "no treasury proposals are open."
-            return ("the open proposals and their decision "
-                    + "buttons are listed by " + cmd("/approve") + ".")
+            from ...social.chat.tgbot_buttons import actionable
+
+            return actionable(
+                "the open proposals and their decision "
+                + "buttons are listed by " + cmd("/approve") + ".",
+                [[("🗳️ Proposals", "approve")]])
         result = surface.deny_spend(key, pid, by=sender)
         if not result["ok"]:
             return {"no_proposal": "no open proposal with that id."
@@ -23004,6 +23360,7 @@ class RuntimeGroupMixin:
             buttons.append([("💎 Collect rent", "rent")])
         for i in range(0, len(buy_buttons), 2):
             buttons.append(buy_buttons[i:i + 2])
+        buttons.append([("🧑‍💼 Estate manager", "property manager")])
         buttons.append([("🏪 Market", "listproperty"),
                         ("🔨 Auctions", "auctions")])
         return self._card(message, card, buttons)
@@ -23015,9 +23372,13 @@ class RuntimeGroupMixin:
                 return ("🧑‍💼 you already run an Estate Agency — "
                         "the top rung. Your whole portfolio is "
                         "managed.")
-            return ("🧑‍💼 the next rung costs "
-                    f"{result.get('cost', 0)} sparks — you have "
-                    f"{surface.economy.balance(key, user_id)}.")
+            from ...social.chat.tgbot_buttons import actionable
+
+            return actionable(
+                "🧑‍💼 the next rung costs "
+                f"{result.get('cost', 0)} sparks — you have "
+                f"{surface.economy.balance(key, user_id)}.",
+                [[("⛏️ Mine", "mine"), ("🛠️ Work", "work")]])
         from ...social.chat.typography import Card, sparks
 
         card = Card("economy", title="Management hired",
@@ -23046,28 +23407,40 @@ class RuntimeGroupMixin:
             return self._estate_buy_public(message, key, surface,
                                            parts[1:], user_id)
         if len(parts) < 2:
-            return ("usage: " + cmd("/buyproperty <district> <tier>") + " — " +
-                    cmd("/property") + " shows the districts and tiers.")
+            from ...social.chat.tgbot_buttons import actionable
+
+            return actionable(
+                "usage: " + cmd("/buyproperty <district> <tier>") + " — " +
+                cmd("/property") + " shows the districts and tiers.",
+                [[("🏘️ Property", "property")]])
         district, tier = parts[0].lower(), parts[1].lower()
         result = surface.estate_buy(key, user_id, district, tier)
         if not result["ok"]:
-            return {
-                "catalog": "no such district or tier — "
-                           + cmd("/property") + " shows the map.",
-                "cap": "you hold the group's property cap "
-                       f"({result.get('cap')}) — sell or trade "
-                       "before buying more.",
-                "funds": "not enough sparks — that costs "
-                         f"{result.get('price')} and you have "
-                         f"{surface.economy.balance(key, user_id)}.",
-                "gems": "that tier is priced in gems 💎 — it "
-                        f"costs {result.get('price')}💎 and you "
-                        "have "
-                        f"{surface.estate.gems_balance(key, user_id)}💎. "
-                        "Gems come from property rent, season "
-                        "rewards and governance gifts — never "
-                        "from sparks.",
-            }.get(result["reason"], "can't buy that.")
+            return self._reason_reply(
+                {"catalog": "no such district or tier — "
+                            + cmd("/property") + " shows the map.",
+                 "cap": "you hold the group's property cap "
+                        f"({result.get('cap')}) — sell or trade "
+                        "before buying more.",
+                 "funds": "not enough sparks — that costs "
+                          f"{result.get('price')} and you have "
+                          f"{surface.economy.balance(key, user_id)}.",
+                 "gems": "that tier is priced in gems 💎 — it "
+                         f"costs {result.get('price')}💎 and you "
+                         "have "
+                         f"{surface.estate.gems_balance(key, user_id)}💎. "
+                         "Gems come from property rent, season "
+                         "rewards and governance gifts — never "
+                         "from sparks."},
+                {"catalog": [[("🏘️ Property", "property")]],
+                 # The cap blocks on holdings: /property lists
+                 # them with their ids, which is what selling
+                 # needs — bare /sellproperty shows usage only.
+                 "cap": [[("🏘️ Property", "property")]],
+                 "funds": [[("⛏️ Mine", "mine"),
+                            ("🛠️ Work", "work")]],
+                 "gems": [[("💎 Rent", "rent")]]},
+                result.get("reason"), "can't buy that.")
         from ...community.group_real_estate import DISTRICTS, TIERS
         from ...social.chat.typography import Card, sparks
 
@@ -23106,7 +23479,11 @@ class RuntimeGroupMixin:
         from ...community.group_real_estate import DISTRICTS, TIERS
 
         if district not in DISTRICTS or tier not in TIERS:
-            return "no such district or tier — " + cmd("/property") + " shows it."
+            from ...social.chat.tgbot_buttons import actionable
+
+            return actionable(
+                "no such district or tier — " + cmd("/property") + " shows it.",
+                [[("🏘️ Property", "property")]])
         if TIERS[tier]["currency"] == "gems":
             return ("public property is bought with treasury "
                     "sparks — gem tiers are members' premium "
@@ -23158,23 +23535,30 @@ class RuntimeGroupMixin:
         user_id = str(message.sender_id or message.sender or "")
         parts = str(tail or "").split()
         if not parts:
-            return ("usage: " + cmd("/sellproperty <property id>") + " — " +
-                    cmd("/property") + " lists yours with their ids.")
+            from ...social.chat.tgbot_buttons import actionable
+
+            return actionable(
+                "usage: " + cmd("/sellproperty <property id>") + " — " +
+                cmd("/property") + " lists yours with their ids.",
+                [[("🏘️ Property", "property")]])
         pid = parts[0]
         result = surface.estate_sell(key, user_id, pid)
         if not result["ok"]:
-            return {
-                "not_found": "no property of yours with that "
-                             + "id — " + cmd("/property") + " lists yours.",
-                "listed": "that property is on the market — "
-                          + cmd("/listproperty cancel <id>") + " first.",
-                "auction": "that property is at auction — the "
-                           "auction owns it until it settles.",
-                "mortgaged": "that property carries a mortgage "
-                             "— repay it before selling.",
-                "funds": "the treasury can't cover the "
-                         "buy-back right now.",
-            }.get(result["reason"], "can't sell that.")
+            return self._reason_reply(
+                {"not_found": "no property of yours with that "
+                              + "id — " + cmd("/property") + " lists yours.",
+                 "listed": "that property is on the market — "
+                           + cmd("/listproperty cancel <id>") + " first.",
+                 "auction": "that property is at auction — the "
+                            "auction owns it until it settles.",
+                 "mortgaged": "that property carries a mortgage "
+                              "— repay it before selling.",
+                 "funds": "the treasury can't cover the "
+                          "buy-back right now."},
+                {"not_found": [[("🏘️ Property", "property")]],
+                 "listed": [[("🏪 Cancel the listing",
+                              f"listproperty cancel {pid}")]]},
+                result.get("reason"), "can't sell that.")
         from ...social.chat.typography import Card, sparks
 
         proceeds = (f"{result['proceeds']} 💎"
@@ -23209,7 +23593,11 @@ class RuntimeGroupMixin:
                     "for you.",
                     [[("🔓 Bail", "bail")],
                      [("🏠 Hire a manager", "property manager")]])
-            return "the property market is off here."
+            from ...social.chat.tgbot_buttons import actionable
+
+            return actionable(
+                "the property market is off here.",
+                [[("⚙️ Group settings", "gsettings")]])
         import time as _time
 
         from ...community.group_real_estate import TIERS
@@ -23218,8 +23606,13 @@ class RuntimeGroupMixin:
         if not result["lines"]:
             summary = surface.estate_summary(key, user_id)
             if not summary["properties"]:
-                return ("you don't own property yet — " + cmd("/property") + " " +
-                        "shows the map, " + cmd("/buyproperty") + " starts you.")
+                from ...social.chat.tgbot_buttons import actionable
+
+                return actionable(
+                    "you don't own property yet — " + cmd("/property") + " " +
+                    "shows the map, " + cmd("/buyproperty") + " starts you.",
+                    [[("🏘️ Property", "property")],
+                     [("🛒 Buy property", "buyproperty")]])
             soonest = min(
                 float(p.get("anchor") or 0) + 86400
                 for p in summary["properties"])
@@ -23259,17 +23652,24 @@ class RuntimeGroupMixin:
             result = surface.estate_buy_listing(key, user_id,
                                                 parts[1])
             if not result["ok"]:
-                return {
-                    "not_found": "that listing is gone — "
-                                 + cmd("/listproperty") + " shows the live " +
-                                 "market.",
-                    "own": "that's your own listing.",
-                    "cap": "you hold the group's property cap "
-                           "— sell before buying more.",
-                    "funds": "not enough sparks — the ask is "
-                             f"{result.get('ask')} and you have "
-                             f"{surface.economy.balance(key, user_id)}.",
-                }.get(result["reason"], "can't buy that.")
+                return self._reason_reply(
+                    {"not_found": "that listing is gone — "
+                                  + cmd("/listproperty") + " shows the live " +
+                                  "market.",
+                     "own": "that's your own listing.",
+                     "cap": "you hold the group's property cap "
+                            "— sell before buying more.",
+                     "funds": "not enough sparks — the ask is "
+                              f"{result.get('ask')} and you have "
+                              f"{surface.economy.balance(key, user_id)}."},
+                    {"not_found": [[("🏪 The board", "listproperty")]],
+                     # The cap blocks on holdings: /property lists
+                     # them with their ids, which is what selling
+                     # needs — bare /sellproperty shows usage only.
+                     "cap": [[("🏘️ Property", "property")]],
+                     "funds": [[("⛏️ Mine", "mine"),
+                                ("🛠️ Work", "work")]]},
+                    result.get("reason"), "can't buy that.")
             from ...social.chat.typography import Card, sparks
 
             card = Card("economy", title="Market purchase",
@@ -23294,25 +23694,30 @@ class RuntimeGroupMixin:
             result = surface.estate_list(key, user_id, parts[0],
                                          int(parts[1]))
             if not result["ok"]:
-                return {
-                    "not_found": "no property of yours with "
-                                 + "that id — " + cmd("/property") + " lists " +
-                                 "yours.",
-                    "currency": "gem-priced tiers trade for "
-                                "gems at auction only — the "
-                                "sparks market can't list them.",
-                    "listed": "that property is already on "
-                              "the market.",
-                    "auction": "that property is at auction.",
-                    "mortgaged": "a mortgaged property can't "
+                return self._reason_reply(
+                    {"not_found": "no property of yours with "
+                                  + "that id — " + cmd("/property") + " lists " +
+                                  "yours.",
+                     "currency": "gem-priced tiers trade for "
+                                 "gems at auction only — the "
+                                 "sparks market can't list them.",
+                     "listed": "that property is already on "
+                               "the market.",
+                     "auction": "that property is at auction.",
+                     "mortgaged": "a mortgaged property can't "
                                  "be listed.",
-                    "shape": "the ask must be a positive "
-                             "number of sparks.",
-                }.get(result["reason"], "can't list that.")
-            return (f"🏪 listed for {parts[1]} sparks as "
-                    + f"`{result['listing']}` — " + cmd("/listproperty") + " "
-                    "shows the board; the treasury takes the "
-                    "group's market cut on a sale.")
+                     "shape": "the ask must be a positive "
+                              "number of sparks."},
+                    {"not_found": [[("🏘️ Property", "property")]]},
+                    result.get("reason"), "can't list that.")
+            from ...social.chat.tgbot_buttons import actionable
+
+            return actionable(
+                f"🏪 listed for {parts[1]} sparks as "
+                + f"`{result['listing']}` — " + cmd("/listproperty") + " "
+                "shows the board; the treasury takes the "
+                "group's market cut on a sale.",
+                [[("🏪 The board", "listproperty")]])
         # bare: the market board
         from ...community.group_real_estate import DISTRICTS, TIERS
         from ...social.chat.typography import Card, fmt_amount
@@ -23358,8 +23763,12 @@ class RuntimeGroupMixin:
         parts = str(tail or "").split()
         if parts and parts[0].lower() == "start":
             if len(parts) < 3 or not parts[2].isdigit():
-                return ("usage: " + cmd("/auctions start <property id>") + " " +
-                        "<start price> [hours]")
+                from ...social.chat.tgbot_buttons import actionable
+
+                return actionable(
+                    "usage: " + cmd("/auctions start <property id>") + " " +
+                    "<start price> [hours]",
+                    [[("🔨 Auctions", "auctions")]])
             hours = 24.0
             if len(parts) >= 4:
                 try:
@@ -23369,42 +23778,54 @@ class RuntimeGroupMixin:
             result = surface.estate_auction_start(
                 key, user_id, parts[1], int(parts[2]), hours)
             if not result["ok"]:
-                return {
-                    "not_found": "no property of yours with "
-                                 "that id.",
-                    "currency": "gem-priced tiers can't be "
-                                "auctioned for sparks.",
-                    "listed": "that property is on the market "
-                              "— unlist it first.",
-                    "auction": "that property is already at "
-                               "auction.",
-                    "mortgaged": "a mortgaged property can't "
-                                 "be auctioned.",
-                    "shape": "the start price must be "
-                             "positive.",
-                }.get(result["reason"], "can't start that.")
-            return (f"🔨 auction `{result['auction']}` is open "
-                    + "— " + cmd("/auctions") + " shows it; bids are held in "
-                    "the treasury until it settles.")
+                return self._reason_reply(
+                    {"not_found": "no property of yours with "
+                                  "that id.",
+                     "currency": "gem-priced tiers can't be "
+                                 "auctioned for sparks.",
+                     "listed": "that property is on the market "
+                               "— unlist it first.",
+                     "auction": "that property is already at "
+                                "auction.",
+                     "mortgaged": "a mortgaged property can't "
+                                  "be auctioned.",
+                     "shape": "the start price must be "
+                              "positive."},
+                    {"not_found": [[("🏘️ Property", "property")]]},
+                    result.get("reason"), "can't start that.")
+            from ...social.chat.tgbot_buttons import actionable
+
+            return actionable(
+                f"🔨 auction `{result['auction']}` is open "
+                + "— " + cmd("/auctions") + " shows it; bids are held in "
+                "the treasury until it settles.",
+                [[("🔨 Auctions", "auctions")]])
         if parts and parts[0].lower() == "bid":
             if len(parts) < 3 or not parts[2].isdigit():
-                return "usage: " + cmd("/auctions bid <auction id> <amount>")
+                from ...social.chat.tgbot_buttons import actionable
+
+                return actionable(
+                    "usage: " + cmd("/auctions bid <auction id> <amount>"),
+                    [[("🔨 Auctions", "auctions")]])
             result = surface.estate_bid(key, user_id, parts[1],
                                         int(parts[2]))
             if not result["ok"]:
-                return {
-                    "not_found": "that auction is closed or "
-                                 + "gone — " + cmd("/auctions") + " shows the " +
-                                 "live ones.",
-                    "own": "you can't bid on your own auction.",
-                    "leading": "you're already the high bidder "
-                               "— your sparks are held; raise "
-                               "only by being outbid first.",
-                    "low": "too low — the next bid is at "
-                           f"least {result.get('floor')}.",
-                    "funds": "not enough sparks in your wallet "
-                             "for that bid.",
-                }.get(result["reason"], "can't bid that.")
+                return self._reason_reply(
+                    {"not_found": "that auction is closed or "
+                                  + "gone — " + cmd("/auctions") + " shows the " +
+                                  "live ones.",
+                     "own": "you can't bid on your own auction.",
+                     "leading": "you're already the high bidder "
+                                "— your sparks are held; raise "
+                                "only by being outbid first.",
+                     "low": "too low — the next bid is at "
+                            f"least {result.get('floor')}.",
+                     "funds": "not enough sparks in your wallet "
+                              "for that bid."},
+                    {"not_found": [[("🔨 Auctions", "auctions")]],
+                     "funds": [[("⛏️ Mine", "mine"),
+                                ("🛠️ Work", "work")]]},
+                    result.get("reason"), "can't bid that.")
             from ...social.chat.typography import Card, sparks
 
             card = Card("economy", title="Bid placed", icon="🔨")
@@ -23478,34 +23899,40 @@ class RuntimeGroupMixin:
         parts = str(tail or "").split()
         if parts and parts[0].lower() == "borrow":
             if len(parts) < 3 or not parts[2].isdigit():
-                return ("usage: " + cmd("/mortgage borrow <property id>") + " " +
-                        "<amount>")
+                from ...social.chat.tgbot_buttons import actionable
+
+                return actionable(
+                    "usage: " + cmd("/mortgage borrow <property id>") + " " +
+                    "<amount>",
+                    [[("🏦 Mortgages", "mortgage")]])
             result = surface.estate_borrow(key, user_id,
                                            parts[1],
                                            int(parts[2]))
             if not result["ok"]:
-                return {
-                    "not_found": "no property of yours with "
-                                 "that id.",
-                    "currency": "gem-priced tiers can't "
-                                "collateralise a sparks loan.",
-                    "listed": "a listed property can't be "
-                              "mortgaged.",
-                    "auction": "a property at auction can't "
-                               "be mortgaged.",
-                    "mortgaged": "that property already "
+                return self._reason_reply(
+                    {"not_found": "no property of yours with "
+                                  "that id.",
+                     "currency": "gem-priced tiers can't "
+                                 "collateralise a sparks loan.",
+                     "listed": "a listed property can't be "
+                               "mortgaged.",
+                     "auction": "a property at auction can't "
+                                "be mortgaged.",
+                     "mortgaged": "that property already "
                                  "carries a mortgage.",
-                    "ltv": "too much — against a value of "
-                           f"{result.get('value')}, the most "
-                           "the treasury lends is "
-                           f"{result.get('max')}.",
-                    "funds": "the treasury can't lend that "
-                             "right now — "
-                             f"{result.get('available', 0)} "
-                             "available after reservations.",
-                    "jailed": "🔒 no borrowing from jail.",
-                    "shape": "the amount must be positive.",
-                }.get(result["reason"], "can't borrow that.")
+                     "ltv": "too much — against a value of "
+                            f"{result.get('value')}, the most "
+                            "the treasury lends is "
+                            f"{result.get('max')}.",
+                     "funds": "the treasury can't lend that "
+                              "right now — "
+                              f"{result.get('available', 0)} "
+                              "available after reservations.",
+                     "jailed": "🔒 no borrowing from jail.",
+                     "shape": "the amount must be positive."},
+                    {"not_found": [[("🏘️ Property", "property")]],
+                     "jailed": [[("🔓 Pay bail", "bail")]]},
+                    result.get("reason"), "can't borrow that.")
             from ...social.chat.typography import Card, sparks
 
             m = result["mortgage"]
@@ -23530,19 +23957,26 @@ class RuntimeGroupMixin:
                                 ("🪙 My balance", "balance")]])
         if parts and parts[0].lower() == "repay":
             if len(parts) < 3 or not parts[2].isdigit():
-                return ("usage: " + cmd("/mortgage repay <mortgage id>") + " " +
-                        "<amount>")
+                from ...social.chat.tgbot_buttons import actionable
+
+                return actionable(
+                    "usage: " + cmd("/mortgage repay <mortgage id>") + " " +
+                    "<amount>",
+                    [[("🏦 Mortgages", "mortgage")]])
             result = surface.estate_repay(key, user_id, parts[1],
                                           int(parts[2]))
             if not result["ok"]:
-                return {
-                    "not_found": "no open mortgage of yours "
-                                 + "with that id — " + cmd("/mortgage") + " " +
-                                 "lists yours.",
-                    "funds": "not enough sparks in your "
-                             "wallet for that payment.",
-                    "shape": "the amount must be positive.",
-                }.get(result["reason"], "can't repay that.")
+                return self._reason_reply(
+                    {"not_found": "no open mortgage of yours "
+                                  + "with that id — " + cmd("/mortgage") + " " +
+                                  "lists yours.",
+                     "funds": "not enough sparks in your "
+                              "wallet for that payment.",
+                     "shape": "the amount must be positive."},
+                    {"not_found": [[("🏦 Mortgages", "mortgage")]],
+                     "funds": [[("⛏️ Mine", "mine"),
+                                ("🛠️ Work", "work")]]},
+                    result.get("reason"), "can't repay that.")
             if result["closed"]:
                 return ("🏦 mortgage cleared — the property is "
                         "yours outright again.")
@@ -23604,17 +24038,21 @@ class RuntimeGroupMixin:
             result = surface.estate_insure(key, user_id,
                                            parts[1])
             if not result["ok"]:
-                return {
-                    "not_found": "no property of yours with "
-                                 "that id.",
-                    "funds": "the premium is "
-                             f"{result.get('premium')} sparks — "
-                             "not enough in your wallet.",
-                    "gems": "the premium is "
-                            f"{result.get('premium')} 💎 — not "
-                            "enough gems (premiums price in the "
-                            "property's own currency).",
-                }.get(result["reason"], "can't insure that.")
+                return self._reason_reply(
+                    {"not_found": "no property of yours with "
+                                  "that id.",
+                     "funds": "the premium is "
+                              f"{result.get('premium')} sparks — "
+                              "not enough in your wallet.",
+                     "gems": "the premium is "
+                             f"{result.get('premium')} 💎 — not "
+                             "enough gems (premiums price in the "
+                             "property's own currency)."},
+                    {"not_found": [[("🏘️ Property", "property")]],
+                     "funds": [[("⛏️ Mine", "mine"),
+                                ("🛠️ Work", "work")]],
+                     "gems": [[("💎 Rent", "rent")]]},
+                    result.get("reason"), "can't insure that.")
             import time as _time
 
             until = _time.strftime(
@@ -23631,15 +24069,18 @@ class RuntimeGroupMixin:
             result = surface.estate_pay_repair(key, user_id,
                                                parts[1])
             if not result["ok"]:
-                return {
-                    "not_found": "no property of yours with "
-                                 "that id.",
-                    "no_debt": "that property carries no "
-                               "repair debt.",
-                    "funds": "nothing payable — the debt is "
-                             f"{result.get('debt')} and your "
-                             "wallet is empty.",
-                }.get(result["reason"], "can't pay that.")
+                return self._reason_reply(
+                    {"not_found": "no property of yours with "
+                                  "that id.",
+                     "no_debt": "that property carries no "
+                                "repair debt.",
+                     "funds": "nothing payable — the debt is "
+                              f"{result.get('debt')} and your "
+                              "wallet is empty."},
+                    {"not_found": [[("🏘️ Property", "property")]],
+                     "funds": [[("⛏️ Mine", "mine"),
+                                ("🛠️ Work", "work")]]},
+                    result.get("reason"), "can't pay that.")
             from ...social.chat.typography import sparks
 
             tail_text = (f" — {sparks(result['remaining'])} "

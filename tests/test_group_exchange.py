@@ -471,7 +471,13 @@ def test_runtime_gate_refuses_foreign_rooms(tmp_path):
     out = rt._control_exchange_convert(
         "100", _msg(key=FOREIGN, sender_id="111",
                     platform="telegram"))
-    assert "aren't running in this group" in str(out), out
+    # The gate refusal now ships as an ActionableMessage with a
+    # Settings button (econ-buttons sweep 2026-12-02: the reply
+    # names /gsettings, so it carries the button) — str() on an
+    # ActionableMessage renders the repr, so read the text off
+    # the reply. The refusal itself is unchanged.
+    text = out.text if hasattr(out, "text") else str(out)
+    assert "aren't running in this group" in text, out
     assert _convert_entries(surface) == []
 
 
