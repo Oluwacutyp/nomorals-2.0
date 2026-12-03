@@ -332,7 +332,7 @@ class BrokerPrefetchTests(unittest.TestCase):
             for j in range(10):
                 bench.record(f"c{i}", Capability.CHAT,
                              0.1 + 0.05 * j + 0.01 * i,
-                             success=(j % 4 != 0))
+                             success=(j % 4 != 0), sync=True)
         broker = ModelBroker(benchmarks=bench)
         for i in range(n_cards):
             broker.register(_card(f"c{i}", f"p{i}", {Capability.CHAT}))

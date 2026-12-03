@@ -1915,9 +1915,19 @@ class Scheduler:
         if timeout_s <= 0:
             _target()
         else:
+            # The thread name carries the JOB name, not just the run
+            # id: when a job holds the database write lock for minutes,
+            # the holder error names the thread — and "sched-job-
+            # own-domain-mail-sweep-01M87M2F" tells the reader which job
+            # it is, where "sched-job-01M87M2F" never did. (Live
+            # 2026-12-03: two holders identified only by run-id prefix.)
+            job_slug = re.sub(
+                r"[^a-z0-9]+", "-",
+                str(row.get("name") or "").strip().lower())[:32].strip("-")
             worker = threading.Thread(
                 target=_target, daemon=True,
-                name=f"sched-job-{str(row.get('id') or '?')[:8]}")
+                name=f"sched-job-{job_slug or 'job'}-"
+                     f"{str(row.get('id') or '?')[:8]}")
             worker.start()
             # Slice the join so the watchdog can sample the worker's
             # stack while it runs — a single join(timeout_s) would

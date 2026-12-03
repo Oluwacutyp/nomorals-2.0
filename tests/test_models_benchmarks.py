@@ -34,6 +34,10 @@ class FlakyProvider:
 
 
 class BenchmarkDBTests(unittest.TestCase):
+    # record() defaults async (fire-and-forget to the DB agent); these
+    # tests assert the row right after recording, so they pin the sync
+    # contract with sync=True. The async default is pinned separately
+    # in tests/test_db_lock_handoff.py.
     def setUp(self):
         self.db = BenchmarkDB()
 
@@ -42,17 +46,17 @@ class BenchmarkDBTests(unittest.TestCase):
 
     def test_score_prefers_fast_and_reliable(self):
         for _ in range(6):
-            self.db.record("fast", "chat", 0.05, True)
+            self.db.record("fast", "chat", 0.05, True, sync=True)
         for i in range(6):
-            self.db.record("flaky", "chat", 2.5, success=(i % 2 == 0))
+            self.db.record("flaky", "chat", 2.5, success=(i % 2 == 0), sync=True)
         fast, flaky = self.db.score("fast", "chat"), self.db.score("flaky", "chat")
         self.assertGreater(fast, flaky)
         self.assertGreater(fast, 0.9)
         self.assertLess(flaky, 0.7)
 
     def test_score_is_per_capability(self):
-        self.db.record("m", "chat", 0.05, True)
-        self.db.record("m", "vision", 5.0, False)
+        self.db.record("m", "chat", 0.05, True, sync=True)
+        self.db.record("m", "vision", 5.0, False, sync=True)
         self.assertGreater(self.db.score("m", "chat"), self.db.score("m", "vision"))
 
     def test_record_rejects_negative_latency(self):
@@ -62,14 +66,14 @@ class BenchmarkDBTests(unittest.TestCase):
     def test_record_sample_dataclass(self):
         row_id = self.db.record_sample(BenchmarkSample(
             model_id="m", capability=Capability.CHAT, latency_s=0.1,
-            success=True, source="synthetic"))
+            success=True, source="synthetic"), sync=True)
         self.assertGreater(row_id, 0)
         self.assertEqual(self.db.summary("m")["samples"], 1)
 
     def test_summary(self):
-        self.db.record("m", "chat", 0.1, True, source="live")
-        self.db.record("m", "chat", 0.3, True, source="live")
-        self.db.record("m", "chat", 0.2, False, source="live")
+        self.db.record("m", "chat", 0.1, True, source="live", sync=True)
+        self.db.record("m", "chat", 0.3, True, source="live", sync=True)
+        self.db.record("m", "chat", 0.2, False, source="live", sync=True)
         s = self.db.summary("m", "chat")
         self.assertEqual(s["samples"], 3)
         self.assertAlmostEqual(s["success_rate"], 2 / 3, places=3)
@@ -77,13 +81,13 @@ class BenchmarkDBTests(unittest.TestCase):
         self.assertEqual(s["sources"], ["live"])
 
     def test_prune(self):
-        self.db.record("m", "chat", 0.1, True)
+        self.db.record("m", "chat", 0.1, True, sync=True)
         self.assertEqual(self.db.prune(older_than_days=-1), 1)
         self.assertEqual(self.db.summary("m")["samples"], 0)
 
     def test_models_lists_measured_models(self):
-        self.db.record("a", "chat", 0.1, True)
-        self.db.record("b", "chat", 0.1, True)
+        self.db.record("a", "chat", 0.1, True, sync=True)
+        self.db.record("b", "chat", 0.1, True, sync=True)
         self.assertEqual(sorted(self.db.models()), ["a", "b"])
 
 
@@ -143,7 +147,7 @@ class PrefetchTests(unittest.TestCase):
         for i in range(4):
             for j in range(25):
                 self.db.record(f"m{i}", Capability.CHAT, 0.1 + 0.05 * j,
-                               success=(j % 5 != 0))
+                               success=(j % 5 != 0), sync=True)
 
     def test_samples_many_matches_samples(self):
         from nomorals.llm.benchmarks import SCORE_WINDOW

@@ -103,25 +103,50 @@ class BenchmarkDB:
         memory_mb: float = 0.0,
         source: str = "live",
         task_kind: str = "",
+        *,
+        sync: bool = False,
     ) -> int:
-        """Store one real measurement.  Returns the row id."""
+        """Store one real measurement.
+
+        Returns the row id on the sync path; 0 on the async path (the
+        id is not known — the row lands later). Default is async:
+        a benchmark record is telemetry — the caller (the learning
+        background writer) never needs the id and must never block
+        30s on the write lock for it. ``sync=True`` keeps the old
+        wait-for-the-row behaviour for callers that read the row back
+        immediately (tests, seeding). Validation (negative latency)
+        still raises before any write, on either path.
+        """
         cap = capability.value if isinstance(capability, Capability) else str(capability)
         if latency_s < 0:
             raise ValueError("latency_s must be >= 0")
+        sql = (
+            "INSERT INTO model_benchmarks "
+            "(model_id, capability, latency_s, success, memory_mb, source, task_kind, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+        )
+        params = (
+            model_id, cap, float(latency_s), 1 if success else 0,
+            float(memory_mb), source, task_kind, time.time(),
+        )
+        if not sync:
+            # Fire-and-forget hand-off to the DB agent: the record
+            # drains in order behind whatever the writer is doing,
+            # and the caller carries on. (Live 2026-12-03: the
+            # learning worker's sync record for groq died on the
+            # 30s holder timeout and the measurement was lost.)
+            self.db.submit(sql, params)
+            return 0
         with self._lock:
-            cur = self.db.execute(
-                "INSERT INTO model_benchmarks "
-                "(model_id, capability, latency_s, success, memory_mb, source, task_kind, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (model_id, cap, float(latency_s), 1 if success else 0,
-                 float(memory_mb), source, task_kind, time.time()),
-            )
+            cur = self.db.execute(sql, params)
             return int(cur.lastrowid)
 
-    def record_sample(self, sample: BenchmarkSample) -> int:
+    def record_sample(self, sample: BenchmarkSample, *,
+                      sync: bool = False) -> int:
         return self.record(
             sample.model_id, sample.capability, sample.latency_s, sample.success,
             sample.memory_mb, sample.source, sample.task_kind,
+            sync=sync,
         )
 
     # ── scoring ──────────────────────────────────────────────────────────────
@@ -383,6 +408,9 @@ def seed_synthetic(
             model_id, cap, round_["latency_s"],
             success=round_["success"],
             source="synthetic", task_kind=task_kind,
+            # Seeding is a setup step: the caller reads the rows back
+            # immediately, so the sync path (record() defaults async).
+            sync=True,
         )
     _log.info("seeded %d synthetic benchmark rows for %s/%s",
               len(result["rounds"]), model_id, cap)

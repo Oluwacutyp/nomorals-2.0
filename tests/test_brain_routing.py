@@ -273,7 +273,7 @@ class OwnerPreferenceTests(unittest.TestCase):
             provider="cloud", model_id="big-cloud-model"))
         for _ in range(10):
             broker.benchmarks.record("cloud", Capability.CHAT,
-                                     latency_s=0.2, success=True)
+                                     latency_s=0.2, success=True, sync=True)
         return broker
 
     def test_owner_model_preferred_when_available(self):

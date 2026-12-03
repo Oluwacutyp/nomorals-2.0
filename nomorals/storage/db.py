@@ -95,6 +95,23 @@ _WRITE_LOCK_TIMEOUT_S = 30.0
 #: transaction was lost) instead of corrupting: the rollback is atomic
 #: and the work is retried, never half-applied.
 _STALE_TXN_REAP_S = 300.0
+#: Bound (seconds) for how long ONE statement may run on the writer
+#: before the actor's statement watchdog interrupts it (see
+#: :meth:`_WriterActor._stmt_watchdog`). The transaction reaper above
+#: only fires between jobs, so a single long statement — one CREATE
+#: INDEX over a huge table, one giant executemany, one huge SELECT +
+#: fetchall — sat on the writer indefinitely while every other writer
+#: timed out at 30s (live: a holder at 995.6s, past the 300s
+#: transaction bound, because no transaction was open to reap). One
+#: rule for both bounds: nothing holds the writer past 300s. The
+#: interrupt is SQLite's own cross-thread abort; a statement inside a
+#: transaction is rolled back by the poison arm in
+#: :meth:`_WriterActor._apply`, and the generation bump there makes
+#: the owner fail loudly instead of continuing outside its lost
+#: transaction. A legitimate statement longer than this fails LOUDLY
+#: (the caller gets "interrupted" and may retry) instead of wedging
+#: the process — the same trade the transaction reaper already makes.
+_STALE_STMT_S = 300.0
 #: How often (seconds) the writer actor wakes from its queue wait to run
 #: the stale-transaction check, so a wedge is reaped within
 #: ``_STALE_TXN_REAP_S + _WATCHDOG_POLL_S`` even when the actor is idle.
@@ -569,13 +586,14 @@ class Database:
     def _invalidate_writer_generation(self, reason: str) -> None:
         """Advance the writer epoch, invalidating every open transaction.
 
-        Called by the writer actor's stale-transaction reaper (and only
-        there): after the reaper rolls a transaction back, the owner's
-        next routed call — or its ``transaction()`` exit — must fail
-        loudly via :meth:`_check_txn_generation` instead of continuing
-        outside the transaction it thought it held. The actor and its
-        connection stay alive; only the epoch moves, exactly as a
-        restart moves it, and the invariant
+        Called by the writer actor's stale-transaction reaper and by
+        ``_WriterActor._apply``'s poison arm (an interrupted statement
+        inside a transaction is rolled back there): after the rollback,
+        the owner's next routed call — or its ``transaction()`` exit —
+        must fail loudly via :meth:`_check_txn_generation` instead of
+        continuing outside the transaction it thought it held. The
+        actor and its connection stay alive; only the epoch moves,
+        exactly as a restart moves it, and the invariant
         ``actor.generation == _writer_generation`` is kept so a later
         real restart can never reuse a bumped value.
         """
@@ -588,7 +606,17 @@ class Database:
 
     def _holder_timeout_error(self, what: str,
                               timeout: float | None = None) -> StorageError:
-        """The bounded-acquire error, naming the holder like c5bebb95."""
+        """The bounded-acquire error, naming the holder like c5bebb95.
+
+        Names the holder's thread (a scheduler worker's name carries
+        its job: ``sched-job-<job-name>-<run>``), how long it has held
+        the lock, AND what it is doing (the statement kind + SQL from
+        the actor's current work) — a lock nobody can identify is half
+        the defect. ``retryable=False``: a stuck holder is not
+        transient — retrying just burns another 30s wait against the
+        same holder, which is exactly what selfheal's learned 'retry'
+        fix did to this error (live 2026-12-03).
+        """
         waited = (timeout if timeout is not None
                   else _WRITE_LOCK_TIMEOUT_S)
         actor = self._writer_actor
@@ -596,13 +624,19 @@ class Database:
         if work is not None:
             who = work.get("thread") or work.get("ident") or "?"
             held = float(work.get("held_s") or 0.0)
+            kind = str(work.get("kind") or "")
+            sql = str(work.get("sql") or "")
+            doing = f" — {kind}: {sql!r}" if sql else (
+                f" — {kind} (writer idle)" if kind else "")
             return StorageError(
                 f"database write lock held by thread {who} for {held:.1f}s "
-                f"(>{waited:g}s wait) — a previous job may have been "
-                "abandoned mid-transaction")
+                f"(>{waited:g}s wait){doing} — a previous job may have "
+                "been abandoned mid-transaction",
+                retryable=False)
         return StorageError(
             f"database write for {what} timed out after "
-            f"{waited:g}s (writer actor did not respond)")
+            f"{waited:g}s (writer actor did not respond)",
+            retryable=False)
 
     def _convert_execute_error(self, exc: BaseException) -> BaseException:
         """Map a raw error delivered by the actor onto the public types."""
@@ -617,12 +651,14 @@ class Database:
             return StorageError(str(exc))
         return exc
 
-    def _enqueue_job(self, kind: str, sql: str, params: Any) -> _WriteJob:
+    def _enqueue_job(self, kind: str, sql: str, params: Any,
+                     *, fire_and_forget: bool = False) -> _WriteJob:
         """Build + enqueue a job for this thread on the live actor."""
 
         actor = self._ensure_writer()
         job = _WriteJob(kind, sql, params, threading.get_ident(),
-                        threading.current_thread().name, actor.generation)
+                        threading.current_thread().name, actor.generation,
+                        fire_and_forget=fire_and_forget)
         actor.enqueue(job)
         return job
 
@@ -824,6 +860,66 @@ class Database:
         if sql.lstrip()[:6].upper() in {"INSERT", "UPDATE", "DELETE", "REPLAC"}:
             self._bump_stat("writes")
         return cursor
+
+    def submit(self, sql: str,
+               params: Sequence[Any] | dict[str, Any] = ()) -> None:
+        """Hand a write to the DB agent and return immediately.
+
+        The owner's design: a DB agent that every other agent writes
+        TO — it handles the writing itself, so the others keep working
+        without queueing. ``submit`` IS that hand-off: the write is
+        enqueued on the writer actor in FIFO order and this call
+        returns at once, never waiting on the write lock. Use it for
+        writes that do not need a result — benchmark records,
+        trajectory records, history purges — never for a write whose
+        row id / rowcount the next line uses (that is what ``execute``
+        is for). Best-effort by design: if the actor later fails the
+        write it is logged by the actor and counted in stats
+        (``submit_errors`` / ``submit_dropped``), never raised to the
+        caller. Raises StorageError when called inside a routed
+        transaction (a fire-and-forget write has no ordering against
+        the transaction's statements), for transaction-control SQL,
+        or on a readonly or closed database.
+        """
+
+        if self.readonly:
+            raise StorageError("cannot submit writes to a readonly database")
+        if self._in_routed_txn():
+            raise StorageError(
+                "cannot submit a fire-and-forget write inside a "
+                "transaction — use execute() so it orders with the "
+                "transaction's statements")
+        if _is_txn_control_sql(sql):
+            raise StorageError(
+                "cannot submit transaction-control SQL fire-and-forget "
+                "— use transaction()")
+        self._enqueue_job("stmt", sql, params, fire_and_forget=True)
+
+    def drain(self, timeout: float = 5.0) -> bool:
+        """Wait until every write submitted so far has been applied.
+
+        The test seam + graceful-shutdown helper for ``submit``: a
+        caller that submitted fire-and-forget writes and then needs
+        them durable (a test asserting the row landed, a shutdown
+        flushing before exit) calls drain() instead of waiting per
+        write. Returns True when the actor is idle (nothing queued,
+        in flight, or waiting on a transaction), False on timeout.
+        Never raises.
+        """
+
+        if self._closed:
+            return False
+        try:
+            actor = self._ensure_writer()
+        except StorageError:
+            return False
+        deadline = time.monotonic() + max(0.0, timeout)
+        while True:
+            if actor.is_idle():
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.05)
 
     def _note_slow(self, sql: str, elapsed: float) -> None:
         """Record and warn on statements slower than the configured threshold."""
@@ -1043,10 +1139,12 @@ class Database:
                     f"database write lock held by thread {who} for "
                     f"{held:.1f}s (>{_WRITE_LOCK_TIMEOUT_S:g}s wait) — "
                     "a previous job may have been abandoned "
-                    "mid-transaction")
+                    "mid-transaction",
+                    retryable=False)
             raise StorageError(
                 "database write lock not acquired in "
-                f"{_WRITE_LOCK_TIMEOUT_S:g}s")
+                f"{_WRITE_LOCK_TIMEOUT_S:g}s",
+                retryable=False)
         with self._all_lock:
             self._write_lock_holder = {
                 "ident": threading.get_ident(),
@@ -1737,10 +1835,12 @@ class _WriteJob:
     writer connection, with the outcome delivered back to the waiter."""
 
     __slots__ = ("kind", "sql", "params", "owner", "owner_name", "event",
-                 "result", "error", "cancelled", "enqueued_at", "generation")
+                 "result", "error", "cancelled", "enqueued_at", "generation",
+                 "fire_and_forget")
 
     def __init__(self, kind: str, sql: str, params: Any, owner: int,
-                 owner_name: str, generation: int) -> None:
+                 owner_name: str, generation: int,
+                 fire_and_forget: bool = False) -> None:
         self.kind = kind
         self.sql = sql
         self.params = params
@@ -1752,6 +1852,10 @@ class _WriteJob:
         self.cancelled = False
         self.enqueued_at = time.monotonic()
         self.generation = generation
+        # Fire-and-forget (see Database.submit): nobody waits on this
+        # job's event, so the actor must log + count its failure itself
+        # instead of delivering the error to a waiter that never comes.
+        self.fire_and_forget = fire_and_forget
 
 
 class _WriterActor:
@@ -1767,6 +1871,15 @@ class _WriterActor:
     never acknowledged and is lost; that is the loss window, and it is
     bounded by the caller's wait (a waiter that times out is told the write
     failed). No acknowledged write is ever lost to the queue.
+
+    The one exception is ``Database.submit`` (fire-and-forget): a
+    submitted write is acknowledged at ENQUEUE, before the writer
+    applies it — the caller trades durability for never blocking on
+    the write lock. A submitted write that fails is logged by the
+    actor and counted (``submit_errors`` / ``submit_dropped``), never
+    raised to a caller that has already moved on. Submit is for
+    writes whose loss is survivable (telemetry, purges), never for
+    writes the caller needs to know landed.
 
     Failure contract: the actor loop catches per-job errors and keeps
     going; a loop-level exception marks the actor dead, fails every pending
@@ -1796,12 +1909,24 @@ class _WriterActor:
         self._dead = False
         self._dead_error: str | None = None
         self._started = threading.Event()
+        # Statement watchdog (see _stmt_watchdog): the transaction
+        # reaper only fires between jobs, so a single long statement
+        # needs its own daemon watching _current.
+        self._watchdog_stop = threading.Event()
+        self._watchdog_thread: threading.Thread | None = None
 
     # -- lifecycle ------------------------------------------------------
     def start(self) -> None:
         self._thread.start()
         if not self._started.wait(10.0):
             raise StorageError("database writer actor did not start")
+        # The statement watchdog starts with the actor and dies with
+        # it (stop() below). It reads _current only — it never takes
+        # the write lock and never touches the connection except for
+        # the interrupt it exists to deliver.
+        self._watchdog_thread = threading.Thread(
+            target=self._stmt_watchdog, name="nm-db-watchdog", daemon=True)
+        self._watchdog_thread.start()
 
     def is_alive(self) -> bool:
         return self._thread.is_alive() and not self._dead
@@ -1843,9 +1968,25 @@ class _WriterActor:
     def stop(self) -> None:
         """Ask the actor to exit (drain-fail pending waiters) and join it."""
 
+        # Stop the watchdog first: it must not interrupt a connection
+        # that is being torn down by close().
+        self._watchdog_stop.set()
+        if self._watchdog_thread is not None:
+            self._watchdog_thread.join(5.0)
         with suppress(Exception):  # close must never raise
             self._queue.put(_WriteJob("shutdown", "", (), 0, "", self._generation))
         self._thread.join(5.0)
+
+    def is_idle(self) -> bool:
+        """True when no job is queued, in flight, or waiting on a
+        transaction — the drain seam for Database.drain() (and for
+        tests that submit fire-and-forget writes and then assert the
+        rows landed)."""
+
+        with self._state_lock:
+            return (self._queue.empty() and not self._pending
+                    and self._current is None
+                    and self._txn_owner is None)
 
     # -- state readers (for lock_state / interrupt / routing) -----------
     @property
@@ -1904,6 +2045,13 @@ class _WriterActor:
                     job.error = sqlite3.OperationalError("interrupted")
                     job.event.set()
                     dropped += 1
+                    if job.fire_and_forget:
+                        # Nobody waits on this job's event, so the drop
+                        # must be logged + counted here or it vanishes.
+                        _log.warning(
+                            "fire-and-forget write dropped by interrupt "
+                            "(%s): %s", job.kind, job.sql[:120])
+                        self._db._bump_stat("submit_dropped")
                 else:
                     kept.append(job)
             self._pending = kept
@@ -1991,6 +2139,66 @@ class _WriterActor:
             self._db._invalidate_writer_generation("watchdog")
         return cleared
 
+    def _stmt_watchdog(self) -> None:
+        """Interrupt a single statement that holds the writer past the bound.
+
+        The stale-transaction reaper only fires between jobs (from
+        _next_job): while the actor sits inside one statement — one
+        CREATE INDEX over a huge table, one giant executemany, one
+        huge SELECT + fetchall — _next_job never runs and the reaper
+        never runs, so the statement held the writer for 995s on the
+        owner's box while every other writer timed out at 30s. This
+        daemon watches _current directly and, past _STALE_STMT_S,
+        interrupts the writer connection (SQLite's cross-thread abort;
+        the poison arm in _apply rolls the statement's transaction
+        back and bumps the epoch so the owner fails loudly).
+
+        It never touches an open-but-idle transaction — that is the
+        reaper's job: current_job_owner() exists precisely because
+        interrupting an idle writer would poison the next writer's
+        statement with a stale flag. The interrupt is delivered only
+        while a job is in flight, re-checked immediately before the
+        call; a log line fires on the first interrupt and at most
+        every 60s while the same job is still stuck.
+        """
+
+        watched: _WriteJob | None = None
+        last_log = 0.0
+        while not self._watchdog_stop.wait(_WATCHDOG_POLL_S):
+            with self._state_lock:
+                current = self._current
+            if current is None:
+                watched = None
+                continue
+            job, started = current
+            if job is not watched:
+                watched = job
+                last_log = 0.0
+            held = time.monotonic() - started
+            if held <= _STALE_STMT_S:
+                continue
+            now = time.monotonic()
+            if now - last_log < 60.0:
+                continue
+            with self._state_lock:
+                still = self._current is not None and self._current[0] is job
+            if not still:
+                continue
+            conn = self._db._writer_conn
+            if conn is None:
+                continue
+            last_log = now
+            _log.warning(
+                "writer actor: interrupting %s job held by thread %s "
+                "for %.1fs (past the %.0fs statement bound): %s",
+                job.kind, job.owner_name or "?", held, _STALE_STMT_S,
+                job.sql[:120])
+            try:
+                conn.interrupt()
+            except Exception as exc:  # noqa: BLE001 - best-effort abort
+                _log.warning("writer actor: statement interrupt failed: %s",
+                             exc)
+
     def _next_job(self) -> _WriteJob | None:
         """Next job to apply, preserving FIFO and transaction ownership.
 
@@ -2043,6 +2251,13 @@ class _WriterActor:
         for job in pending:
             job.error = error
             job.event.set()
+            if job.fire_and_forget:
+                # Nobody waits on this job's event: log + count the
+                # drop here or the write vanishes silently.
+                _log.warning(
+                    "fire-and-forget write dropped (%s): %s — %s",
+                    job.kind, job.sql[:120], error)
+                self._db._bump_stat("submit_dropped")
         while True:
             try:
                 job = self._queue.get_nowait()
@@ -2050,6 +2265,11 @@ class _WriterActor:
                 break
             job.error = error
             job.event.set()
+            if job.fire_and_forget:
+                _log.warning(
+                    "fire-and-forget write dropped (%s): %s — %s",
+                    job.kind, job.sql[:120], error)
+                self._db._bump_stat("submit_dropped")
 
     def _apply(self, job: _WriteJob) -> None:
         db = self._db
@@ -2110,7 +2330,21 @@ class _WriterActor:
                     conn.execute("ROLLBACK")
                 except sqlite3.Error as exc:
                     _log.debug("poison rollback failed: %s", exc)
+                else:
+                    # The transaction is gone: bump the writer epoch so
+                    # the owner fails loudly on its next routed call or
+                    # at its transaction() exit, instead of continuing
+                    # outside the transaction it thought it held (same
+                    # arm as the stale-transaction reaper).
+                    db._invalidate_writer_generation("watchdog")
             job.error = exc
+            if job.fire_and_forget:
+                # Nobody waits on this job's event: the error must be
+                # logged + counted here, or the write fails silently.
+                _log.warning(
+                    "fire-and-forget write failed (%s): %s — %s",
+                    job.kind, job.sql[:120], exc)
+                db._bump_stat("submit_errors")
         finally:
             with self._state_lock:
                 self._current = None

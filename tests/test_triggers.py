@@ -791,8 +791,10 @@ class StoreTests(unittest.TestCase):
         rows = store.history("trigger_1", limit=3)
         self.assertEqual(len(rows), 3)
         self.assertEqual(rows[0]["detail"]["i"], 4)  # newest first
-        # purge everything older than now
-        removed = store.purge_old(ttl_s=-1)
+        # purge everything older than now (wait=True: the test asserts
+        # the count, and purge_old defaults async — see the DB lock
+        # hand-off, tests/test_db_lock_handoff.py)
+        removed = store.purge_old(ttl_s=-1, wait=True)
         self.assertEqual(removed, 5)
         self.assertEqual(store.history("trigger_1"), [])
 

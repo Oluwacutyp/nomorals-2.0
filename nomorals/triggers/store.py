@@ -242,8 +242,25 @@ class TriggerStore:
             })
         return rows
 
-    def purge_old(self, ttl_s: float = HISTORY_TTL_S) -> int:
-        """Delete history rows older than ``ttl_s``; returns rows removed."""
+    def purge_old(self, ttl_s: float = HISTORY_TTL_S, *,
+                  wait: bool = False) -> int:
+        """Delete history rows older than ``ttl_s``; returns rows removed.
+
+        Default is fire-and-forget: the DELETE is handed to the DB
+        agent and the caller carries on; returns 0 (the count is not
+        known). The purge is hygiene, and the tick that calls it must
+        never block 30s on the write lock for it (live 2026-12-03:
+        the purge's transaction died on the holder timeout). The
+        single DELETE is atomic on its own, so the async path needs
+        no transaction wrapper. ``wait=True`` keeps the old
+        synchronous transaction path, for callers that need the count
+        (tests).
+        """
+        if not wait:
+            self.db.submit(
+                "DELETE FROM trigger_history WHERE at < ?",
+                (time.time() - ttl_s,))
+            return 0
         with self.db.transaction():
             cur = self.db.execute(
                 "DELETE FROM trigger_history WHERE at < ?",

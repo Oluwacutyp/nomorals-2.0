@@ -264,12 +264,21 @@ class TrajectoryStore:
         cost: float = 0.0,
         error: str = "",
         failure_class: str = "",
+        sync: bool = False,
     ) -> None:
         """Record one execution outcome.
 
         ``failure_class`` is the typed failure kind
         (``nomorals.llm.failures.FailureClass`` value); when omitted it is
         derived from the error text so clusters still group by kind.
+
+        Default is async (fire-and-forget to the DB agent): a
+        trajectory record is telemetry — the caller never needs a
+        result and must never block 30s on the write lock for it
+        (live 2026-12-03: the learning worker's sync record died on
+        the holder timeout and the outcome was lost). ``sync=True``
+        keeps the old wait-for-the-row behaviour for callers that
+        read the row back immediately (tests).
         """
         if not failure_class and error:
             try:
@@ -278,7 +287,7 @@ class TrajectoryStore:
                 failure_class = classify_failure(error).failure_class.value
             except Exception:  # noqa: BLE001 — the class is a bonus
                 failure_class = ""
-        self._maybe_prune()
+        self._maybe_prune(sync=sync)
         self._add(
             task_kind=task_kind,
             capability=capability,
@@ -291,6 +300,7 @@ class TrajectoryStore:
             error=error,
             failure_class=failure_class,
             created_at=time.time(),
+            sync=sync,
         )
 
     def _add(
@@ -307,30 +317,42 @@ class TrajectoryStore:
         error: str = "",
         failure_class: str = "",
         created_at: float | None = None,
+        sync: bool = True,
     ) -> str:
-        """Internal insert honoring an explicit timestamp (used by tests)."""
+        """Internal insert honoring an explicit timestamp (used by tests).
+
+        The row id is generated client-side, so it is known — and
+        returned — on either path. ``sync=False`` hands the INSERT to
+        the DB agent and returns at once (the record() default);
+        ``sync=True`` (the default here, for tests and other callers
+        that read the row back) waits for the write to land.
+        """
         row_id = new_short_id("traj_")
+        params = (
+            row_id,
+            task_kind or "",
+            capability or "",
+            model_id or "",
+            skill_id or "",
+            tool or "",
+            1 if success else 0,
+            float(latency_s),
+            float(cost),
+            error or "",
+            failure_class or "",
+            float(created_at if created_at is not None else time.time()),
+        )
+        sql = (
+            "INSERT INTO cog_trajectories (id, task_kind, capability,"
+            " model_id, skill_id, tool, success, latency_s, cost,"
+            " error, failure_class, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        )
+        if not sync:
+            self.db.submit(sql, params)
+            return row_id
         with self._lock:
-            self.db.execute(
-                "INSERT INTO cog_trajectories (id, task_kind, capability,"
-                " model_id, skill_id, tool, success, latency_s, cost,"
-                " error, failure_class, created_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    row_id,
-                    task_kind or "",
-                    capability or "",
-                    model_id or "",
-                    skill_id or "",
-                    tool or "",
-                    1 if success else 0,
-                    float(latency_s),
-                    float(cost),
-                    error or "",
-                    failure_class or "",
-                    float(created_at if created_at is not None else time.time()),
-                ),
-            )
+            self.db.execute(sql, params)
         return row_id
 
     # ── fingerprint rules (Sentry-style operator overrides) ────────────
@@ -437,24 +459,26 @@ class TrajectoryStore:
         return normalize_error(error)
 
     # ── retention ────────────────────────────────────────────────────────
-    def _maybe_prune(self) -> None:
+    def _maybe_prune(self, *, sync: bool = True) -> None:
         """Opportunistic retention prune — at most once an hour, never raises."""
         now_m = time.monotonic()
         if now_m - self._last_prune < _PRUNE_INTERVAL_S:
             return
         self._last_prune = now_m
         try:
-            dropped = self.prune()
+            dropped = self.prune(sync=sync)
         except Exception:  # noqa: BLE001 - pruning is hygiene, not load-bearing
             _log.debug("trajectory auto-prune failed", exc_info=True)
         else:
             if dropped:
                 _log.info("trajectory prune dropped %d stale rows", dropped)
 
-    def prune(self, older_than_days: float = DEFAULT_RETENTION_DAYS) -> int:
+    def prune(self, older_than_days: float = DEFAULT_RETENTION_DAYS, *,
+              sync: bool = True) -> int:
         """Delete trajectories older than ``older_than_days``.
 
-        Returns the number of rows deleted.  The store is otherwise
+        Returns the number of rows deleted (0 on the async path — the
+        count is not known, the DELETE lands later).  The store is otherwise
         append-only, so without this the table — and the full-scan in
         :meth:`failure_clusters` — grows without bound on a long-running
         bot.  Rows past the retention window carry ~zero scoring weight
@@ -462,6 +486,15 @@ class TrajectoryStore:
         is unaffected; failure-cluster *counts* reflect the window.
         """
         cutoff = time.time() - float(older_than_days) * _SECONDS_PER_DAY
+        if not sync:
+            # The prune rides with an async record: hand the DELETE to
+            # the DB agent too, so the once-an-hour prune can never
+            # block the caller on the write lock. Count unknown.
+            self.db.submit(
+                "DELETE FROM cog_trajectories WHERE created_at < ?",
+                (cutoff,),
+            )
+            return 0
         with self._lock:
             cur = self.db.execute(
                 "DELETE FROM cog_trajectories WHERE created_at < ?",

@@ -720,6 +720,9 @@ class GoldenRunner:
                 success=ok,
                 source="golden",
                 task_kind=mission_def.key,
+                # The result carries benchmark_row: the caller needs
+                # the id, so the sync path (record() defaults async).
+                sync=True,
             )
         except Exception:  # noqa: BLE001 - benchmark never breaks the mission
             _log.debug("golden benchmark record failed", exc_info=True)
