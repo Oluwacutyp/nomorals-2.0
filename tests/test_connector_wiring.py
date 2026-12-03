@@ -413,7 +413,9 @@ class TestConnectorsCommand:
         fake = FakeSelf(chat_env.db)
         with pytest.raises(Exception) as excinfo:
             RuntimeSystemMixin._chat_connector.__get__(fake)("notion")
-        assert "/connectors connect notion" in str(excinfo.value)
+        # The not-connected hint now points at /connect <name> — the chat
+        # connect path (setup-from-chat lane) — not the /connectors form.
+        assert "/connect notion" in str(excinfo.value)
 
 
 # ---------------------------------------------------------------------------
@@ -572,7 +574,7 @@ class TestNotionCommand:
     def test_not_connected(self, chat_env, monkeypatch):
         monkeypatch.setenv("NM_VAULT_PASSPHRASE", "test")
         out = _mixin("_control_notion", FakeSelf(chat_env.db), "dbs")
-        assert "/connectors connect notion" in out
+        assert "/connect notion" in out
 
 
 class TestGCalCommand:
@@ -625,7 +627,7 @@ class TestGCalCommand:
     def test_not_connected(self, chat_env, monkeypatch):
         monkeypatch.setenv("NM_VAULT_PASSPHRASE", "test")
         out = _mixin("_control_gcal", FakeSelf(chat_env.db), "")
-        assert "/connectors connect gcalendar" in out
+        assert "/connect gcalendar" in out
 
 
 class TestTrelloCommand:
@@ -676,7 +678,7 @@ class TestTrelloCommand:
     def test_not_connected(self, chat_env, monkeypatch):
         monkeypatch.setenv("NM_VAULT_PASSPHRASE", "test")
         out = _mixin("_control_trello", FakeSelf(chat_env.db), "boards")
-        assert "/connectors connect trello" in out
+        assert "/connect trello" in out
 
 
 class TestNeverRaises:
@@ -793,7 +795,7 @@ class TestExnessCommand:
     def test_not_connected(self, chat_env, monkeypatch):
         monkeypatch.setenv("NM_VAULT_PASSPHRASE", "test")
         out = _mixin("_control_exness", FakeSelf(chat_env.db), "balance")
-        assert "/connectors connect exness" in out
+        assert "/connect exness" in out
 
 
 class _FakeStripe:
@@ -864,7 +866,7 @@ class TestStripeCommand:
     def test_not_connected(self, chat_env, monkeypatch):
         monkeypatch.setenv("NM_VAULT_PASSPHRASE", "test")
         out = _mixin("_control_stripe", FakeSelf(chat_env.db), "balance")
-        assert "/connectors connect stripe" in out
+        assert "/connect stripe" in out
 
 class TestPaidBackendFactoryInjection:
     """T1.6: paid image backends take their connector factory injected."""

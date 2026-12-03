@@ -63,6 +63,28 @@ def _provision_failure_head(result: Any) -> str:
     return f"{service} failed ({label})"
 
 
+def _is_key_handoff_service(svc: Any) -> bool:
+    """A bring-your-own-key service: token_url set, no flow, no signup
+    flow, no signup url, no validator — nothing for a drive to do;
+    the key is handed over in chat (``/keys set <id>``)."""
+    return bool(getattr(svc, "token_url", "") or "") and not any((
+        getattr(svc, "flow", "") or "",
+        getattr(svc, "signup_flow", "") or "",
+        getattr(svc, "signup_url", "") or "",
+        getattr(svc, "validator", "") or "",
+    ))
+
+
+#: What a handed-over key wakes up, per service — named in the
+#: handoff confirmation, never the key itself.
+_KEY_RUNG_LIVE = {
+    "numverify": "the number-intel rung",
+    "dehashed": "the dehashed breach rung",
+    "intelx": "the intelx breach rung",
+    "truecaller": "the caller-name rung",
+}
+
+
 class RuntimeProvisionMixin:
     """RuntimeProvisionMixin for :class:`PartnerRuntime`."""
 
@@ -389,7 +411,15 @@ class RuntimeProvisionMixin:
             return (f"I don't know how to provision {parts[0]!r} — "
                     f"registered services: {known}.")
         if len(targets) == 1:
-            return self._run_provision_drive(targets[0].id,
+            svc = targets[0]
+            if _is_key_handoff_service(svc):
+                # A bring-your-own-key service: nothing for a drive to
+                # fetch — the key is handed over in chat instead.
+                return (f"{svc.display} has no account for me to fetch a "
+                        f"key from — it takes a key you already hold. "
+                        f"Get one at {svc.token_url or 'the service site'} "
+                        f"and hand it over with /keys set {svc.id}.")
+            return self._run_provision_drive(svc.id,
                                              chat_key=chat_key,
                                              message=message)
         # A bundle word (e.g. "desk"): drive each member in turn and
@@ -467,6 +497,7 @@ class RuntimeProvisionMixin:
                     f"--username {username}")
         state = self._provision_state()
         state["intakes"][chat_key] = {
+            "kind": "login",
             "service": svc.id,
             "vault_service": svc.vault_service,
             "display": svc.display,
@@ -485,12 +516,263 @@ class RuntimeProvisionMixin:
             f"instead: nm account store-login --service "
             f"{svc.vault_service} --username {username}")
 
-    def _try_consume_login_intake(self, message: Any) -> bool:
-        """Consume an armed login intake. Runs at the TOP of the
-        inbound pipeline (before autonomy recorders and the brain);
-        returns True when the message was consumed (the caller must
-        not process it further). A redelivery of an already-consumed
-        secret (same platform message id) is dropped silently."""
+    # ── secure API-key handoff (one-time armed intake) ───────────────
+
+    def _arm_key_intake(self, chat_key: str, svc: Any) -> str:
+        """Arm a one-time API-key handoff for a registry service.
+
+        The owner's NEXT message is the key: consumed at the top of
+        the inbound pipeline (same silent path as the login handoff),
+        straight into the vault, never echoed or logged."""
+        if not chat_key:
+            return ("I can only take a key handoff inside a chat — "
+                    "set the key in the bot's environment instead.")
+        email_keys = [k for k in svc.env_keys if k.endswith("_EMAIL")]
+        state = self._provision_state()
+        state["intakes"][chat_key] = {
+            "kind": "api_key",
+            "service": svc.id,
+            "vault_service": svc.vault_service,
+            "display": svc.display,
+            "env_keys": list(svc.env_keys),
+            "token_url": svc.token_url,
+            "stage": "email" if email_keys else "key",
+            "email_key": email_keys[0] if email_keys else "",
+            "email": "",
+            "expires": time.time() + _INTAKE_TTL_S,
+        }
+        if email_keys:
+            return (
+                f"armed: {svc.display} needs its account email first — "
+                f"your NEXT message in this chat is the email for "
+                f"{email_keys[0]}. (It's the account email, not a secret, "
+                "but it's consumed the same silent way — before the brain "
+                "or any history/log sees it.) Then I'll ask for the key.")
+        return (
+            f"armed: your NEXT message in this chat is the {svc.display} "
+            f"key. It goes straight into the encrypted vault — consumed "
+            "before the brain or any history/log sees it — and then I'll "
+            "wire it in so the lookup rungs can use it. (Delete the key "
+            "message from the chat afterwards for hygiene; Devon never "
+            "stores it in plain text.) Get a key at "
+            f"{svc.token_url or 'the service site'} if you don't have one.")
+
+    def _arm_connector_intake(self, chat_key: str, connector_id: str, *,
+                              display: str = "", guide: str = "") -> str:
+        """Arm a one-time token handoff for a connector whose connect()
+        takes a token (e.g. GitHub's PAT). The owner's NEXT message is
+        the token, consumed on the same silent path as the other
+        handoffs and handed straight to the connector's connect()."""
+        if not chat_key:
+            return ("I can only take a token handoff inside a chat.")
+        state = self._provision_state()
+        state["intakes"][chat_key] = {
+            "kind": "connector_secret",
+            "service": connector_id,
+            "display": display or connector_id,
+            "expires": time.time() + _INTAKE_TTL_S,
+        }
+        parts: list[str] = []
+        if guide:
+            parts.append(guide)
+        parts.append(
+            f"armed: your NEXT message in this chat is the "
+            f"{display or connector_id} token. It goes straight into "
+            "the encrypted vault — consumed before the brain or any "
+            "history/log sees it — and then I'll connect with it. "
+            "(Delete the token message from the chat afterwards for "
+            "hygiene; Devon never stores it in plain text.)")
+        return "\n".join(parts)
+
+    def _store_handed_key(self, svc: Any, secret: str, *,
+                          email: str = "") -> list[str]:
+        """Vault a handed-over key and wire it into the live process.
+
+        The handoff is the owner's explicit instruction, so it wins
+        over any running value; the bridge then covers the rest.
+        Returns the env keys now set. The value is never logged."""
+        from ...accounts.provisioning import bridge_vault_credentials
+
+        vault = self._provision_vault()
+        extra_env: dict[str, str] = {}
+        for key in svc.env_keys:
+            if key.endswith("_EMAIL") and email:
+                extra_env[key] = email
+        metadata: dict[str, Any] = {
+            "source": "chat_handoff",
+            "handed_over_at": time.time(),
+        }
+        if extra_env:
+            metadata["extra_env"] = extra_env
+        vault.store(svc.vault_service, "api-key", secret,
+                    credential_type="api_key",
+                    tags=["handoff", "chat"], metadata=metadata)
+        applied: list[str] = []
+        for key in svc.env_keys:
+            os.environ[key] = extra_env.get(key, secret)
+            applied.append(key)
+        bridge_vault_credentials(vault)
+        _log.info("provisioning: %s key handed over in chat "
+                  "(value never logged)", svc.id)
+        return applied
+
+    def _consume_api_key_intake(self, message: Any,
+                                intake: dict[str, Any]) -> bool:
+        """Consume an armed API-key handoff (the secret lives ONLY in
+        this frame and the vault write). A two-part handoff (email
+        then key) re-arms for the second half."""
+        from ...accounts.provisioning import get_provision_service
+
+        svc = get_provision_service(intake.get("service") or "")
+        if svc is None:
+            self._send_intake_reply(
+                message,
+                f"the handoff didn't land: {intake.get('service')!r} is no "
+                "longer a registered service — nothing was stored.")
+            return True
+        text = (getattr(message, "text", "") or "").strip()
+        if intake.get("stage") == "email":
+            # First half of a two-part handoff: the account email is
+            # not a secret, but it rides the same silent path.
+            chat_key = str(getattr(getattr(message, "chat", None),
+                                   "key", "") or "")
+            state = self._provision_state()
+            state["intakes"][chat_key] = {
+                **intake, "stage": "key", "email": text,
+                "expires": time.time() + _INTAKE_TTL_S,
+            }
+            self._send_intake_reply(
+                message,
+                f"email saved — now your NEXT message is the "
+                f"{svc.display} key for it. Same silent handoff: "
+                "straight into the vault, never logged.")
+            return True
+        try:
+            applied = self._store_handed_key(
+                svc, text, email=str(intake.get("email") or ""))
+        except Exception as exc:  # noqa: BLE001 - user-facing text
+            self._send_intake_reply(
+                message,
+                f"the handoff didn't land: {exc} — nothing was stored. "
+                f"Arm it again with /keys set {svc.id} when ready.")
+            return True
+        rung = _KEY_RUNG_LIVE.get(svc.id, "its lookup rung")
+        self._send_intake_reply(
+            message,
+            f"stored the {svc.display} key in the vault and wired it "
+            f"in ({', '.join(applied)} now set) — {rung} live. Re-run "
+            "the lookup and it answers instead of skipping.")
+        return True
+
+    def _consume_connector_intake(self, message: Any,
+                                  intake: dict[str, Any]) -> bool:
+        """Consume an armed connector-token handoff: hand the token
+        straight to the connector's connect(), which validates it
+        (GitHub: GET /user) and vault-stores it on success."""
+        from ...connectors import create_connector
+        from ...connectors.base import ConnectorError
+        from ...core.http import HttpClient
+
+        connector_id = str(intake.get("service") or "")
+        text = (getattr(message, "text", "") or "").strip()
+        try:
+            vault = self._provision_vault()
+            conn = create_connector(connector_id, vault,
+                                    http=HttpClient())
+            result = conn.connect(token=text)
+        except ConnectorError as exc:
+            self._send_intake_reply(
+                message,
+                f"the token didn't connect {connector_id}: {exc} — "
+                "nothing was stored. Arm it again with "
+                f"/connect {connector_id} when ready.")
+            return True
+        except Exception as exc:  # noqa: BLE001 - user-facing text
+            self._send_intake_reply(
+                message,
+                f"the token didn't connect {connector_id}: {exc} — "
+                "nothing was stored. Arm it again with "
+                f"/connect {connector_id} when ready.")
+            return True
+        if not result.ok:
+            self._send_intake_reply(
+                message,
+                f"the token didn't connect {connector_id}: "
+                f"{result.message or 'the connector refused it'} — "
+                "nothing was stored. Arm it again with "
+                f"/connect {connector_id} when ready.")
+            return True
+        reply = (f"✅ {result.message or f'connected as {result.account}'}")
+        if connector_id == "github":
+            reply += ("\nthe ticket relay and triage sync jobs can run "
+                      "now.")
+        self._send_intake_reply(message, reply)
+        return True
+
+    # ── /keys — hand lookup keys over in chat ────────────────────────
+
+    def _control_keys(self, tail: str, *, chat_key: str = "",
+                      message: Any = None) -> str:
+        """Hand lookup API keys over in chat (owner only).
+
+        /keys               — which lookup rungs have keys, and where
+                              to get one
+        /keys set <service> — arm a one-time silent handoff: your NEXT
+                              message is the key
+        """
+        if message is not None and not self._is_operator(message):
+            return "that one's just for the owner."
+        from ...accounts.provisioning import (
+            LOOKUP_KEY_SERVICE_IDS,
+            get_provision_service,
+            lookup_key_services,
+            provisioned_status,
+        )
+
+        text = (tail or "").strip()
+        parts = text.split()
+        if not parts or parts[0].lower() in ("list", "status"):
+            try:
+                vault = self._provision_vault()
+            except Exception as exc:  # noqa: BLE001 - user-facing text
+                return str(exc)
+            rows = {r["service"]: r for r in provisioned_status(vault)}
+            lines = ["lookup keys — which rungs have one:"]
+            for svc in lookup_key_services():
+                row = rows.get(svc.id) or {}
+                if row.get("env_set"):
+                    state = f"live ({', '.join(row['env_set'])} set)"
+                elif row.get("has_key"):
+                    state = "key in the vault (bridged at startup)"
+                else:
+                    state = "not set"
+                lines.append(f"  {svc.display}: {state}"
+                             + ("" if state.startswith("live") else
+                                f" — get one at {svc.token_url}"))
+            lines.append("hand one over: /keys set <service> — your NEXT "
+                         "message is the key, consumed silently into the "
+                         "vault, never echoed or logged.")
+            return "\n".join(lines)
+        if parts[0].lower() != "set" or len(parts) < 2:
+            return ("usage: /keys set <service> — numverify, dehashed, "
+                    "intelx, truecaller.")
+        svc = get_provision_service(parts[1])
+        if svc is None:
+            return (f"no lookup key service {parts[1]!r} — numverify, "
+                    "dehashed, intelx, truecaller.")
+        if svc.id not in LOOKUP_KEY_SERVICE_IDS:
+            return (f"{svc.display} isn't a hand-over key — it provisions "
+                    f"itself: /provision {svc.id}.")
+        return self._arm_key_intake(chat_key, svc)
+
+    def _try_consume_secret_intake(self, message: Any) -> bool:
+        """Consume an armed secret intake — a login password, an API
+        key, or a connector token (``kind`` on the intake). Runs at
+        the TOP of the inbound pipeline (before autonomy recorders
+        and the brain); returns True when the message was consumed
+        (the caller must not process it further). A redelivery of an
+        already-consumed secret (same platform message id) is dropped
+        silently."""
         if not getattr(message, "incoming", False):
             return False
         text = getattr(message, "text", "") or ""
@@ -522,6 +804,11 @@ class RuntimeProvisionMixin:
         state["intakes"].pop(chat_key, None)
         if message_id:
             state["consumed_ids"].add(message_id)
+        kind = str(intake.get("kind") or "login")
+        if kind == "api_key":
+            return self._consume_api_key_intake(message, intake)
+        if kind == "connector_secret":
+            return self._consume_connector_intake(message, intake)
         password = text.strip()
         try:
             vault = self._provision_vault()

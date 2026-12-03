@@ -5916,7 +5916,7 @@ class RuntimeSystemMixin:
         except VaultLockedError as exc:
             raise _ConnectorsChatError(str(exc)) from exc
 
-    def _control_connectors(self, tail: str) -> str:
+    def _control_connectors(self, tail: str, *, chat_key: str = "") -> str:
         """Manage the service connectors from chat (whatever the registry holds).
 
         /connectors                  — status table (vault state, no network)
@@ -5925,20 +5925,34 @@ class RuntimeSystemMixin:
         /connectors connect <name>   — guided connect flow
 
         Never raises: every failure becomes a chat-readable message. Secrets
-        are never echoed: the guided flow resolves keys from environment
-        variables only — the key never travels through chat.
+        are never echoed: a connector whose connect() takes a token is fed
+        one through the one-time silent handoff (the owner's NEXT message,
+        consumed before the brain or any log sees it); anything else still
+        resolves its key from environment variables.
         """
         import difflib
+        import inspect
         import io
         from contextlib import redirect_stdout
+
+        def _connect_takes_token(conn: Any) -> bool:
+            """True when the connector's connect() accepts a ``token``
+            kwarg — the shape a chat token handoff can feed."""
+            try:
+                return "token" in inspect.signature(
+                    conn.connect).parameters
+            except (TypeError, ValueError):
+                return False
 
         def _usage() -> str:
             return (
                 "/connectors [list] — every connector + connected state\n"
                 "/connectors status <name> — live status check\n"
                 "/connectors connect <name> — guided connect flow\n"
-                "keys come from environment variables (never paste them in "
-                "chat); e.g. export LEONARDO_API_KEY=… then "
+                "a connector that takes a token asks for it right here — "
+                "your NEXT message is the token, consumed silently into "
+                "the vault; anything else takes its key from the bot's "
+                "environment, e.g. export LEONARDO_API_KEY=… then "
                 "/connectors connect leonardo")
 
         try:
@@ -6046,6 +6060,12 @@ class RuntimeSystemMixin:
             msg = str(exc)
             if guide:
                 msg += "\n" + guide[:1500]
+            # A connector whose connect() takes a token can be fed one
+            # in chat: arm the one-time handoff instead of refusing.
+            arm = getattr(self, "_arm_connector_intake", None)
+            if chat_key and callable(arm) and _connect_takes_token(conn):
+                return arm(chat_key, cid, display=conn.name,
+                           guide=guide[:1500])
             return (f"connect {cid} needs input I can't take in chat:\n{msg}\n"
                     f"set the key in the bot's environment, then run "
                     f"/connectors connect {cid} again — the key is never "
@@ -6083,7 +6103,7 @@ class RuntimeSystemMixin:
             if conn._load_credential() is None:
                 raise _ConnectorsChatError(
                     f"{connector_id} is not connected — run "
-                    f"/connectors connect {connector_id} first")
+                    f"/connect {connector_id} first")
         except _ConnectorsChatError:
             raise
         except Exception as exc:  # noqa: BLE001 - surfaced as text

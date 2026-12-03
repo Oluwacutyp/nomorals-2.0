@@ -1591,15 +1591,16 @@ class PartnerRuntime(
                 # message flows on unmoderated rather than dropped.
                 record_failure(
                     "runtime.PartnerRuntime._group_surface_turn", e)
-        # One-time login intake (armed by /provision login): the
-        # owner's next message IS a password. Consumed here — before
-        # the autonomy interest recorder and before the brain — so the
+        # One-time secret intake (armed by /provision login, /keys set,
+        # /connect github): the owner's next message IS a password, an
+        # API key, or a connector token. Consumed here — before the
+        # autonomy interest recorder and before the brain — so the
         # secret never reaches history, logs, or interest models.
         try:
-            if self._try_consume_login_intake(message):
+            if self._try_consume_secret_intake(message):
                 return
         except Exception:  # noqa: BLE001 - intake never breaks chat
-            _log.exception("login intake consume failed")
+            _log.exception("secret intake consume failed")
         # Smart notification triage (audit gap R1-3): every message
         # that flows on to an answer is scored — closeness from
         # the relationship tracker, durable log for the morning
@@ -14133,7 +14134,19 @@ class PartnerRuntime(
         if kind == "api":
             return self._control_api(command.tail or arg)
         if kind == "connectors":
-            return self._control_connectors(command.tail or arg)
+            return self._control_connectors(command.tail or arg,
+                                            chat_key=chat_key)
+        if kind == "connect":
+            tail = (command.tail or arg or "").strip()
+            if not tail:
+                return ("usage: /connect <name> — connect a service from "
+                        "chat, e.g. /connect github.")
+            return self._control_connectors("connect " + tail,
+                                            chat_key=chat_key)
+        if kind == "keys":
+            return self._control_keys(command.tail or arg,
+                                      chat_key=chat_key,
+                                      message=message)
         if kind == "provision":
             return self._control_provision(command.tail or arg,
                                            chat_key=chat_key,

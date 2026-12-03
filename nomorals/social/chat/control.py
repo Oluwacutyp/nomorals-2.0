@@ -789,6 +789,8 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "artifact": (0, None),   # /artifact list | info <ref> | search <words> | send <ref> [as <fmt>] | export <ref|facet> — saved artifacts, sent to this chat
     "api": (0, None),        # /api list | <connector> [json params]
     "connectors": (0, 2),   # /connectors [list|status|connect] [name] — manage the service connectors
+    "connect": (0, None),    # /connect <name> — connect a service from chat (the token handoff when the connector takes one; owner only)
+    "keys": (0, None),       # /keys [set <service>] — hand lookup API keys over in chat (owner only)
     "provision": (0, None),  # /provision [service] | login <service> <username> — Devon fetches missing API keys herself (owner only)
     "models": (0, None),     # /models [all|status|learners|<name>] — install every missing model on this box (owner only)
     "mcp": (0, None),        # /mcp [status|list|tools [server]|call <server> <tool> [json]|close [server]] — the MCP client: call external MCP servers (owner only)
@@ -3956,6 +3958,14 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
             "usage": "/connectors [list] | /connectors status <name> | /connectors connect <name>",
             "example": "/connectors connect leonardo",
             "related": "/api /notion /gcal /trello"},
+    "connect": {"what": "connect a service from chat: /connect github arms a one-time silent token handoff (your NEXT message is the token, consumed before the brain or any log sees it, vaulted after the connector validates it). Same guided flow as /connectors connect — a connector that takes a token asks for it here; anything else takes its key from the bot's environment. Owner only; never offered on the public bot.",
+            "usage": "/connect <name>",
+            "example": "/connect github",
+            "related": "/connectors /keys /provision"},
+    "keys": {"what": "hand lookup API keys over in chat: /keys shows which lookup rungs have a key; /keys set <service> arms a one-time silent handoff — your NEXT message is the key, consumed before the brain or any history/log sees it, vaulted and wired into the env the rungs read (numverify, dehashed, intelx, truecaller). Owner only; never offered on the public bot.",
+            "usage": "/keys | /keys set <service>",
+            "example": "/keys set numverify",
+            "related": "/connect /connectors /provision /lookup"},
     "provision": {"what": "self-provisioning: when a feature dies for a missing API key, Devon offers to fetch one herself — logs in (or creates the account, your identity, one per service), creates the key, validates it, vaults it and retries. Owner only; never offered on the public bot.",
             "usage": "/provision [service] | /provision login <service> <username>",
             "example": "/provision hf",
@@ -5347,7 +5357,7 @@ _HELP_GROUPS: list[tuple[str, list[str]]] = [
                       "download", "tiktok", "ttdl", "instagram", "spotify", "aio", "shorts", "animato", "clip", "trend", "trendops", "caption", "imggen", "outfit", "poster", "trellis", "unirig", "blender", "mocap", "cloudcam", "live", "project", "facemcap", "facemesh", "g2p", "vtuber", "sham", "songrecon", "musicnote", "smarthome", "camwall", "robot",
                       "steal", "sticker", "convert", "gif", "emoji", "customemoji", "emojiart", "react"]),
     ("execution · archives · builders", ["exec", "zip", "apps", "fix", "deliver"]),
-    ("tools & automation", ["schedule", "db", "artifact", "api", "connectors", "provision", "models", "mcp", "control", "a2a", "llmguard", "prompt", "pair", "owner", "sudo", "massreact", "pollvote", "chfollow", "obroadcast", "relay", "notion",
+    ("tools & automation", ["schedule", "db", "artifact", "api", "connectors", "connect", "keys", "provision", "models", "mcp", "control", "a2a", "llmguard", "prompt", "pair", "owner", "sudo", "massreact", "pollvote", "chfollow", "obroadcast", "relay", "notion",
                             "gcal", "trello", "proxy", "workspace", "record",
                             "macro", "file", "files", "publish", "notify", "proactive", "mission",
                             "bet", "desk", "markets", "pattern", "apk", "re", "pump", "finance", "weather", "tz", "map", "email", "gmail", "mail", "inbox", "routine", "home", "store", "track", "untrack", "trip", "travelclient", "contract", "legal", "research", "contracts", "regwatch", "uprofile", "vnote", "match", "cgroup", "challenge", "room", "scamcheck", "passport", "truecost", "value", "valuepick", "watch", "send", "leads", "guardrails", "competitor", "cost", "panel",
@@ -5690,7 +5700,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
      ["schedule", "db", "artifact", "api", "proxy", "tor", "onion", "combo", "enum", "recon", "subbrute", "chain", "disclose", "seed", "bin", "toolhub", "workspace", "record", "macro", "file", "files",
       "publish", "notify", "proactive", "mission", "features", "decode", "cookies", "cookielab", "cipher",
       "monitor", "investigate", "breach", "bet", "desk", "markets", "pattern", "apk", "re", "pump", "finance", "weather", "tz", "map", "email", "gmail", "mail", "inbox", "routine", "home", "store", "track", "untrack", "trip", "travelclient", "contract", "legal", "contracts", "regwatch", "uprofile", "vnote", "match", "cgroup", "challenge", "room", "scamcheck", "passport", "truecost", "value", "valuepick", "watch", "send", "leads", "panel",
-      "connectors", "provision", "models", "mcp", "control", "a2a", "llmguard", "prompt", "pair", "owner", "sudo", "massreact", "pollvote", "chfollow", "obroadcast", "relay", "notion", "gcal", "trello", "exness", "stripe", "sec",
+      "connectors", "connect", "keys", "provision", "models", "mcp", "control", "a2a", "llmguard", "prompt", "pair", "owner", "sudo", "massreact", "pollvote", "chfollow", "obroadcast", "relay", "notion", "gcal", "trello", "exness", "stripe", "sec",
       "guardrails", "content", "drafts", "day", "calendar", "repurpose", "engage", "cases", "runs", "craft", "worldmodel", "glossary", "read",
       "tempmail", "checkmail", "vnumber", "checksms", "browser", "takeover", "paper", "backup", "env"]),
     ("platform control — updates & restarts",
@@ -6131,6 +6141,8 @@ LIST_ONELINERS: dict[str, str] = {
     "read": "long outputs in the reader: page through them, contents, the HTML, PDF and EPUB editions and the raw download — nothing truncated",
     "api": "external API connectors (weather, fx, github, …)",
     "connectors": "manage the service connectors: list, status, connect",
+    "connect": "connect a service from chat: /connect github hands the token over silently",
+    "keys": "hand lookup API keys over in chat: /keys set numverify|dehashed|intelx|truecaller",
     "shorts": "short-form content empire: make, queue, post vertical videos",
     "animato": "Animato Studio: spark an idea into a finished video, posted or exported",
     "clip": "trendclip: cut a trending video into a vertical clip (local transcribe + scored moments)",

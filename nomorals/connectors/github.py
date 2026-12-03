@@ -144,7 +144,8 @@ class GitHubConnector(Connector):
         if cred is None:
             return ConnectorStatus(
                 connected=False,
-                detail="not connected — run `nm connectors connect --name github`",
+                detail="not connected — `/connect github` in chat or "
+                       "`nm connectors connect --name github`",
             )
         try:
             me = self._api("GET", "/user", token=cred.password)
@@ -1022,7 +1023,8 @@ class GitHubConnector(Connector):
         cred = self._load_credential()
         if cred is None:
             raise ConnectorError(
-                "github is not connected — run "
+                "github is not connected — connect it from chat with "
+                "`/connect github` or run "
                 "`nm connectors connect --name github` first"
             )
         return cred

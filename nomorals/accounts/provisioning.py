@@ -278,6 +278,44 @@ register_provision_service(ProvisionService(
     known_account_env="NM_HF_ACCOUNT",
 ))
 
+register_provision_service(ProvisionService(
+    id="numverify",
+    display="Numverify",
+    env_keys=("NM_NUMVERIFY_API_KEY",),
+    token_url="https://numverify.com/",
+))
+register_provision_service(ProvisionService(
+    id="dehashed",
+    display="Dehashed",
+    env_keys=("NM_DEHASHED_EMAIL", "NM_DEHASHED_API_KEY"),
+    token_url="https://www.dehashed.com/",
+))
+register_provision_service(ProvisionService(
+    id="intelx",
+    display="IntelX",
+    env_keys=("NM_INTELX_API_KEY",),
+    token_url="https://intelx.io/",
+))
+register_provision_service(ProvisionService(
+    id="truecaller",
+    display="Truecaller",
+    env_keys=("NM_TRUECALLER_TOKEN",),
+    token_url="https://developer.truecaller.com/",
+))
+
+#: Services whose key is handed over in chat (``/keys set <id>``) rather
+#: than fetched by a provisioning drive — the lookup rungs' keyed
+#: services. A bring-your-own-key service: token_url set, no flow,
+#: no signup flow, no validator.
+LOOKUP_KEY_SERVICE_IDS = ("numverify", "dehashed", "intelx", "truecaller")
+
+
+def lookup_key_services() -> list[ProvisionService]:
+    """The registered lookup-key services, in handoff order."""
+    return [svc for svc in
+            (get_provision_service(sid) for sid in LOOKUP_KEY_SERVICE_IDS)
+            if svc is not None]
+
 
 # ── outcomes ─────────────────────────────────────────────────────────
 
@@ -430,13 +468,19 @@ def bridge_vault_credentials(
             (c for c in creds if c.credential_type == "api_key"), None)
         if key_cred is None:
             continue
-        secret = vault.get(svc.vault_service, key_cred.username,
-                           mark_used=False).password
+        full = vault.get(svc.vault_service, key_cred.username,
+                         mark_used=False)
+        secret = full.password
         if not secret:
             continue
+        # A stored key may carry companion values in its metadata's
+        # "extra_env" mapping (e.g. Dehashed's account email, handed
+        # over with the key) — a companion value wins over the
+        # blanket secret for its own key.
+        extra = dict((full.metadata or {}).get("extra_env") or {})
         for env_key in svc.env_keys:
             if not env.get(env_key):
-                env[env_key] = secret  # type: ignore[index]
+                env[env_key] = extra.get(env_key, secret)
                 applied.append(env_key)
                 _log.info("provisioning bridge: %s populated from vault "
                           "(service %s)", env_key, svc.id)

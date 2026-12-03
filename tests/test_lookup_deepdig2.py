@@ -223,12 +223,23 @@ class CarrierOfflineTests(unittest.TestCase):
         assert "MTN" in out["tried"]
 
     def test_lib_missing_skips_honestly(self):
+        import nomorals.agents.lookup_deepdig as deepdig
         from nomorals.agents.lookup_deepdig import carrier_offline
 
-        with mock.patch.dict(sys.modules, {"phonenumbers": None}):
+        # The lib is missing: Devon tries to self-provision it first;
+        # when the install itself fails the rung skips and says so
+        # (setup-from-chat lane — the old "not installed" text only
+        # covered the no-attempt path). The install is stubbed so
+        # the test stays offline and deterministic.
+        with (mock.patch.dict(sys.modules, {"phonenumbers": None}),
+              mock.patch.object(
+                  deepdig, "_PHONENUMBERS_PROVISION_FAILED", False),
+              mock.patch(
+                  "nomorals.core.provision.ensure_package",
+                  side_effect=RuntimeError("pip unavailable"))):
             out = carrier_offline("+2347032882761")
         assert out["status"] == "skipped"
-        assert "phonenumbers lib not installed" in out["tried"]
+        assert "phonenumbers install failed" in out["tried"]
 
     def test_no_number(self):
         from nomorals.agents.lookup_deepdig import carrier_offline

@@ -4,8 +4,9 @@ One construction path, shared by the brain tool and the /triage verb:
 the vault-backed :class:`nomorals.connectors.github.GitHubConnector`
 (the same construction :mod:`nomorals.relay.github` uses for the
 ticket relay). Without a stored GitHub credential the client is None
-and the caller answers honestly — run ``nm connectors connect --name
-github`` first — instead of failing every triage run with a bare
+and the caller answers honestly — connect it from chat with
+``/connect github`` (or ``nm connectors connect --name github``)
+first — instead of failing every triage run with a bare
 traceback.
 """
 from __future__ import annotations
@@ -16,7 +17,8 @@ __all__ = ["github_client", "github_not_connected_reason"]
 
 
 def github_not_connected_reason() -> str:
-    return ("github is not connected — run "
+    return ("github is not connected — connect it from chat with "
+            "`/connect github` or run "
             "`nm connectors connect --name github` first")
 
 

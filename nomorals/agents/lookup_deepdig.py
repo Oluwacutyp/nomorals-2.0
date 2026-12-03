@@ -704,6 +704,12 @@ def caller_id(phone: str, *, api_key: str | None = None,
             "tried": "caller id: " + name}
 
 
+#: A failed phonenumbers self-provision is remembered for the
+#: process: pip's timeout is long, and a lookup must never stall on
+#: a retry that already failed.
+_PHONENUMBERS_PROVISION_FAILED = False
+
+
 def carrier_offline(phone: str) -> dict[str, Any]:
     """Carrier / region / validity for a number, offline (keyless).
 
@@ -711,8 +717,10 @@ def carrier_offline(phone: str) -> dict[str, Any]:
     no network, no key.  The adapter's own import was fixed in
     this slice: plain ``import phonenumbers`` no longer exposes
     ``.carrier`` on phonenumbers 9.x, so it silently returned
-    nothing.  When the lib is absent the rung skips and says so
-    (the keyed Numverify rung stays the guaranteed carrier path).
+    nothing.  When the lib is absent Devon self-provisions it
+    (her own dependency rule) and the rung answers; a failed
+    install is a status, never retried in this process (the
+    keyed Numverify rung stays the guaranteed carrier path).
     """
     number = str(phone or "").strip()
     if not number:
@@ -721,9 +729,21 @@ def carrier_offline(phone: str) -> dict[str, Any]:
     try:
         import phonenumbers  # noqa: F401 - presence check only
     except ImportError:
-        return {"status": "skipped", "detail": {},
-                "tried": "carrier: skipped — phonenumbers lib not "
-                         "installed"}
+        global _PHONENUMBERS_PROVISION_FAILED
+        if _PHONENUMBERS_PROVISION_FAILED:
+            return {"status": "skipped", "detail": {},
+                    "tried": "carrier: skipped — phonenumbers lib not "
+                             "installed"}
+        try:
+            from ..core.provision import ensure_package
+
+            ensure_package("phonenumbers")
+            import phonenumbers  # noqa: F401 - retry after install
+        except Exception:  # noqa: BLE001 - install failure is a status
+            _PHONENUMBERS_PROVISION_FAILED = True
+            return {"status": "skipped", "detail": {},
+                    "tried": "carrier: skipped — phonenumbers install "
+                             "failed (self-provision)"}
     try:
         from ..search.osint import PhoneIntelAdapter
 
@@ -996,4 +1016,19 @@ def render_deepdig(dig: dict[str, Any]) -> str:
     if not (warns or strikes or activity or reputation):
         lines.append(f"{_d_section('Local depth')} — nothing beyond "
                      "the dossier rows")
+    # Keyed rungs that skipped for want of a key: name the handoff,
+    # so the next lookup answers instead of skipping.
+    missing: list[str] = []
+    if str(numverify.get("status") or "") == "skipped":
+        missing.append("numverify")
+    if str(callerid.get("status") or "") == "skipped":
+        missing.append("truecaller")
+    for rung in breach_rungs:
+        if rung.get("status") == "skipped" and \
+                rung.get("rung") in ("dehashed", "intelx") and \
+                rung.get("rung") not in missing:
+            missing.append(str(rung.get("rung")))
+    if missing:
+        lines.append("Keys — hand one over in chat and re-run: " +
+                     ", ".join(f"/keys set {svc}" for svc in missing))
     return "\n".join(lines)
