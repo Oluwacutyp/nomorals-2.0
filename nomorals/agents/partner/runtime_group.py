@@ -4280,6 +4280,7 @@ class RuntimeGroupMixin:
         # reuses the one call.
         pivots: dict = {}
         common_chats: list = []
+        dig: dict = {}
         if not is_whatsapp:
             pivots = self._lookup_full_pivots(phone, username)
             tried.extend(pivots.pop("tried", []))
@@ -4289,6 +4290,24 @@ class RuntimeGroupMixin:
                 username=username, wa=pivots.get("wa"),
                 fragment=pivots.get("fragment"),
                 common_chats=common_chats)
+            # The deep dig (slice 1): what was said, live stories,
+            # the handle elsewhere, number intel, local detail.
+            # Every rung names itself in `tried`, hit or miss.
+            dig = {
+                "messages": self._lookup_deepdig_message(
+                    target_id, username, name),
+                "stories": self._lookup_deepdig_stories(target_id),
+                "sweep": self._lookup_deepdig_sweep(username),
+                "numverify": self._lookup_deepdig_numverify(phone),
+                "local": self._lookup_deepdig_local(
+                    surface, primary_key, target_id, groups),
+            }
+            for _section in ("messages", "stories", "sweep",
+                             "numverify"):
+                _line = str((dig.get(_section) or {}).get("tried")
+                            or "")
+                if _line:
+                    tried.append(_line)
         if is_whatsapp:
             phone = (str(live.get("phone") or "")
                      or "".join(c for c in str(target_id)
@@ -4559,6 +4578,13 @@ class RuntimeGroupMixin:
                                  "for_sale")),
                          "common_chats": len(common_chats),
                          "preview_posts": False,
+                         "sweep": bool(
+                             (dig.get("sweep") or {}).get("hits")),
+                         "message_dig": bool(
+                             (dig.get("messages") or {}).get("hits")),
+                         "stories": bool(
+                             (dig.get("stories") or {}).get(
+                                 "stories")),
                      })),
                     ("Sources", " · ".join(tried) if tried
                      else "ledger")]
@@ -4604,6 +4630,13 @@ class RuntimeGroupMixin:
                 _history_line(change)
                 for change in history[-10:]),
                 title=f"Identity history ({len(history)} total)")
+        if not is_whatsapp and dig:
+            # The deep dig: what was said, live stories, the handle
+            # elsewhere, number intel, local detail.  A lookup reads
+            # these live; the board says what each rung found.
+            from ...agents.lookup_deepdig import render_deepdig
+
+            card.board(render_deepdig(dig), title="Deep dig")
         if not is_whatsapp:
             # Public links on file for this @handle, from the
             # OSINT identity graph — what other investigations
@@ -5551,6 +5584,67 @@ class RuntimeGroupMixin:
                     nodes, edges, source="lookup")
         except Exception:  # noqa: BLE001 - graph is best-effort
             pass
+
+    # ── the deep dig (slice 1, 2026-12-02) ────────────────────────
+    # Thin wrappers over nomorals.agents.lookup_deepdig: the dossier
+    # calls these, tests stub them the same way the rebuild tests stub
+    # _lookup_tme / _lookup_wa_me.  Every wrapper returns the fetcher
+    # dict (status + tried line), never raises.
+
+    def _lookup_deepdig_message(self, target_id, username, name):
+        """Mentions of the account in the userbot's archive."""
+        try:
+            from ...agents.lookup_deepdig import message_dig
+
+            return message_dig(
+                self._group_adapter("telegram"),
+                username=username, name=name, target_id=target_id)
+        except Exception:  # noqa: BLE001 - a dead rung is a status
+            return {"status": "error", "hits": [], "query": "",
+                    "tried": "message dig: failed"}
+
+    def _lookup_deepdig_stories(self, target_id):
+        """The account's live stories right now (userbot only)."""
+        try:
+            from ...agents.lookup_deepdig import stories_now
+
+            return stories_now(self._group_adapter("telegram"),
+                               target_id)
+        except Exception:  # noqa: BLE001 - a dead rung is a status
+            return {"status": "error", "stories": [],
+                    "tried": "stories: failed"}
+
+    def _lookup_deepdig_sweep(self, username):
+        """The @handle on the rest of the internet (keyless)."""
+        try:
+            from ...agents.lookup_deepdig import username_sweep
+
+            return username_sweep(username)
+        except Exception:  # noqa: BLE001 - a dead rung is a status
+            return {"status": "error", "hits": [], "engine": "",
+                    "tried": "username sweep: failed"}
+
+    def _lookup_deepdig_numverify(self, phone):
+        """Carrier / line type / location (keyed rung)."""
+        try:
+            from ...agents.lookup_deepdig import numverify_lookup
+
+            return numverify_lookup(phone)
+        except Exception:  # noqa: BLE001 - a dead rung is a status
+            return {"status": "error", "detail": {},
+                    "tried": "numverify: failed"}
+
+    def _lookup_deepdig_local(self, surface, primary_key, target_id,
+                              groups):
+        """Detail the local DB already holds (warns, strikes, ...)."""
+        try:
+            from ...agents.lookup_deepdig import local_depth
+
+            return local_depth(surface, primary_key, target_id,
+                               groups=groups)
+        except Exception:  # noqa: BLE001 - a dead rung is a status
+            return {"warns": [], "strikes": [], "activity": [],
+                    "reputation": []}
 
     def _lookup_name_candidates(self, surface, token, message,
                                 group_key):

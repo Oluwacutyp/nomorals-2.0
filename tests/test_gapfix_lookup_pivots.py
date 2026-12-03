@@ -325,16 +325,29 @@ class PivotFetchTests(unittest.TestCase):
 
     def test_score_bands_and_missing(self):
         pv = _pivots()
+        # Rescored 2026-12-02 for the lookup deep-dig: the sweep /
+        # message-dig / stories signals joined the table and the old
+        # weights were trimmed to keep the sum at 100 — so the old
+        # full set (without the new signals) now scores 81, and the
+        # new full set scores 100.
         full = pv.score_pivots({
             "tg_exists": True, "phone": True, "verified": True,
             "photo": True, "bio": True, "wa_registered": True,
             "wa_business": True, "fragment_for_sale": True,
-            "common_chats": 3, "preview_posts": True})
+            "common_chats": 3, "preview_posts": True,
+            "sweep": True, "message_dig": True, "stories": True})
         assert full["score"] == 100
         assert full["band"] == "comprehensive"
         assert full["missing"] == []
+        old_full = pv.score_pivots({
+            "tg_exists": True, "phone": True, "verified": True,
+            "photo": True, "bio": True, "wa_registered": True,
+            "wa_business": True, "fragment_for_sale": True,
+            "common_chats": 3, "preview_posts": True})
+        assert old_full["score"] == 81
+        assert "username sweep" in old_full["missing"]
         thin = pv.score_pivots({"tg_exists": True})
-        assert thin["score"] == 30
+        assert thin["score"] == 25
         assert thin["band"] == "partial"
         assert "phone" in thin["missing"]
         assert "WhatsApp registration" in thin["missing"]

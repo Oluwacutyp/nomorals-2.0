@@ -338,18 +338,25 @@ def fetch_tme_preview(slug: str, *,
 #: signal -> (points, missing-label).  One table, not an
 #: impression: every point comes from a field the dossier
 #: actually observed, and the missing list names what it did
-#: not see.  The weights sum to 100.
+#: not see.  The weights sum to 100.  Rescored 2026-12-02 for
+#: the lookup deep-dig: the sweep / message-dig / stories
+#: signals joined the table and the old weights were trimmed
+#: to keep the sum at 100 (the old full set now scores 81,
+#: the new full set scores 100).
 _SCORE_TABLE: list[tuple[str, int, str]] = [
-    ("tg_exists", 30, "Telegram profile"),
-    ("phone", 18, "phone"),
-    ("verified", 8, "verified badge"),
-    ("photo", 6, "profile photo"),
-    ("bio", 5, "bio"),
-    ("wa_registered", 10, "WhatsApp registration"),
-    ("wa_business", 4, "WhatsApp business"),
-    ("fragment_for_sale", 6, "Fragment sale flag"),
-    ("common_chats", 9, "shared groups"),
-    ("preview_posts", 4, "recent posts"),
+    ("tg_exists", 25, "Telegram profile"),
+    ("phone", 15, "phone"),
+    ("verified", 6, "verified badge"),
+    ("photo", 5, "profile photo"),
+    ("bio", 4, "bio"),
+    ("wa_registered", 8, "WhatsApp registration"),
+    ("wa_business", 3, "WhatsApp business"),
+    ("fragment_for_sale", 5, "Fragment sale flag"),
+    ("common_chats", 7, "shared groups"),
+    ("preview_posts", 3, "recent posts"),
+    ("sweep", 8, "username sweep"),
+    ("message_dig", 7, "messages found"),
+    ("stories", 4, "live stories"),
 ]
 
 
