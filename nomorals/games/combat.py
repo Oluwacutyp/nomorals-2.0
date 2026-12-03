@@ -14,6 +14,9 @@ from __future__ import annotations
 import random
 from typing import Any
 
+from ..social.chat.design import number as styled_number
+from ..social.chat.design import story as styled_story
+
 __all__ = ["new_fighter", "strike", "tick_fighter", "skill_power_mult"]
 
 
@@ -108,17 +111,20 @@ def tick_fighter(fighter: dict[str, Any],
             # older saves / hand-built fighters carry no amount)
             amt = int(fighter.pop("warcry_amt", 0) or 3)
             fighter["atk"] = max(1, int(fighter["atk"]) - amt)
-            notes.append("the war cry fades — the attack settles.")
+            notes.append(styled_story(
+                "the war cry fades — the attack settles."))
     # venom: the poison keeps burning until it runs its course
     poison = fighter.get("poison")
     if isinstance(poison, dict) and int(poison.get("turns", 0)) > 0:
         dmg = max(1, int(poison.get("dmg", 0)))
         fighter["hp"] = int(fighter.get("hp", 0)) - dmg
         poison["turns"] = int(poison["turns"]) - 1
-        notes.append(f"☠️ poison burns — {dmg} damage.")
+        notes.append(styled_story("☠️ poison burns — ")
+                     + styled_number(dmg)
+                     + styled_story(" damage."))
         if int(poison["turns"]) <= 0:
             fighter.pop("poison", None)
-            notes.append("the venom runs its course.")
+            notes.append(styled_story("the venom runs its course."))
     # debuffs: give back what was taken when they expire
     for key, stat in (("atk_debuff", "atk"), ("def_debuff", "def")):
         deb = fighter.get(key)
@@ -128,5 +134,7 @@ def tick_fighter(fighter: dict[str, Any],
                 fighter[stat] = int(fighter.get(stat, 0)) + int(
                     deb.get("amt", 0))
                 fighter.pop(key, None)
-                notes.append(f"the {stat} drain wears off.")
+                # the tick notes wear the settled design system —
+                # story in italic serif, key numbers double-struck.
+                notes.append(styled_story(f"the {stat} drain wears off."))
     return notes

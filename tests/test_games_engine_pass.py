@@ -410,7 +410,9 @@ class TurnClockTests(unittest.TestCase):
         self.assertIn("pass", events)
         texts = " ".join(t for _, t in self.sent)
         self.assertIn("turn passes", texts)
-        self.assertIn("stall 1/3", texts)
+        # the stall count wears the settled design system (key
+        # numbers in double-struck digits) — same count, styled.
+        self.assertIn("stall 𝟙/𝟛", texts)
 
     def test_real_move_resets_the_stall_count(self):
         room = self._group_connect4()

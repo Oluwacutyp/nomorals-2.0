@@ -17,6 +17,7 @@ from nomorals.games.daily import (
 from nomorals.games.achievements import ACHIEVEMENTS, unlock_achievement
 from nomorals.games.combat import new_fighter, tick_fighter
 from nomorals.games.power import skill_power_score
+from nomorals.social.chat.design import story as styled_story
 
 
 def _memdb():
@@ -120,7 +121,10 @@ class PoisonDebuffTests(unittest.TestCase):
         notes = tick_fighter(f)
         self.assertEqual(f["hp"], 44)
         self.assertEqual(f["poison"]["turns"], 2)
-        self.assertTrue(any("poison" in n for n in notes))
+        # the tick note wears the settled design system (italic
+        # serif) — same burn, same damage.
+        self.assertTrue(any(styled_story("poison burns") in n
+                            for n in notes))
 
     def test_poison_expires(self):
         f = new_fighter(hp=50)
@@ -142,7 +146,10 @@ class PoisonDebuffTests(unittest.TestCase):
         notes = tick_fighter(f)
         self.assertEqual(f["atk"], 10)
         self.assertNotIn("atk_debuff", f)
-        self.assertTrue(any("wears off" in n for n in notes))
+        # the tick note wears the settled design system (italic
+        # serif) — same expiry, same restore.
+        self.assertTrue(any(styled_story("wears off") in n
+                            for n in notes))
 
     def test_debuff_counts_down(self):
         f = new_fighter(atk=10, dfn=5)

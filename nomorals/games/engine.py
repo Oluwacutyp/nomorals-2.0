@@ -1655,10 +1655,16 @@ class GameEngine:
             msgs = game.on_timeout(room, cur, self._mind)
             if law:
                 self._journal_clock(room, "pass", cur, n=count)
+                # the stall notice wears the settled design — the
+                # count and the name are styled, the notice words
+                # stay plain.
+                from ..social.chat.design import name as styled_name
+                from ..social.chat.design import number as styled_number
                 msgs.append(
-                    f"⏳ stall {count}/{int(game.stall_limit)} for "
-                    f"{cur.name} — reach the limit and the game is "
-                    f"forfeited.")
+                    "⏳ stall "
+                    + styled_number(f"{count}/{int(game.stall_limit)}")
+                    + " for " + styled_name(cur.name)
+                    + " — reach the limit and the game is forfeited.")
             if self.is_over(room):
                 msgs.extend(self._finish(room))
             else:

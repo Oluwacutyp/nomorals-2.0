@@ -377,7 +377,11 @@ class MultiGame:
         ``stall_limit`` forfeits — the game itself only ever sees
         the pass."""
         room.advance_turn()
-        return [f"⏰ {player.name} took too long — turn passes."]
+        # the timeout notice wears the settled design — the name is
+        # script, the "turn passes" words stay plain.
+        from ...social.chat.design import name as styled_name
+        return [f"⏰ {styled_name(player.name)} took too long — "
+                "turn passes."]
 
     def on_leave(self, room: Room, player: Player,
                  mind: GameMind) -> str | None:

@@ -20,6 +20,9 @@ import re
 from typing import Any
 
 from ...core.logging_setup import get_logger
+from ...social.chat.design import name as styled_name
+from ...social.chat.design import number as styled_number
+from ...social.chat.design import story as styled_story
 from ..ai import GameMind
 from ..combat import skill_power_mult
 from ..failures import record_failure
@@ -1596,9 +1599,13 @@ class BattleArenaGame(MultiGame):
                 room, player_key, piece["id"])
             if left <= 0:
                 del loadout[slot]
-                out.append(f"💥 your {piece['name']} SHATTERS!")
+                out.append(styled_story("💥 your ")
+                           + styled_name(piece["name"])
+                           + styled_story(" SHATTERS!"))
         if out:
             self._apply_loadout(room)
+            # the repair command stays plain ASCII — styling never
+            # touches anything the reader must type back.
             out.append("repair it with /repair — or fight on bare-handed.")
         return out
 
@@ -1642,8 +1649,12 @@ class BattleArenaGame(MultiGame):
             if dealt:
                 s["dmg_dealt"] = int(s.get("dmg_dealt", 0)) + dealt
         if rep["dodged"]:
-            return (f"{src} swings — and hits only air. "
-                    f"shadow step dodged it clean.")
+            # Battle narration wears the settled design system
+            # (story in italic serif, key numbers double-struck
+            # digits) — the numbers stay the real numbers.
+            return styled_story(
+                f"{src} swings — and hits only air. "
+                "shadow step dodged it clean.")
         raw, crit, focused = rep["dmg"], rep["crit"], rep["focused"]
         # track the beating the human takes (flawless-win achievements)
         # and the truly excessive kills (brutal finishes)
@@ -1664,8 +1675,10 @@ class BattleArenaGame(MultiGame):
         if src == "you" or dst == "you":
             wear_notes = self._apply_wear(room, src, dst)
         if rep["shielded"]:
-            return (f"the shield SHATTERS — {dst} is burned to 1 HP. "
-                    f"one more hit and it's over.")
+            return (styled_story(f"the shield SHATTERS — {dst} is "
+                                 "burned to ")
+                    + styled_number(1)
+                    + styled_story(" HP. one more hit and it's over."))
         if crit and d["hp"] <= 0:
             # a killing crit — "you" is the human seat, "house" the AI
             s["crit_kill_by"] = src
@@ -1685,8 +1698,11 @@ class BattleArenaGame(MultiGame):
                 feed(room, f"{atk_name} strikes down {def_name}")
         kind = "CRIT — " if crit else ""
         tag = " (focused)" if focused else ""
-        msg = (f"{kind}{src} lands {raw}{tag} — "
-               f"{dst} at {max(0, d['hp'])} HP.{msg_brutal}")
+        msg = (styled_story(f"{kind}{src} lands ")
+               + styled_number(raw)
+               + styled_story(f"{tag} — {dst} at ")
+               + styled_number(max(0, d["hp"]))
+               + styled_story(f" HP.{msg_brutal}"))
         # set combo: every Nth attack strikes twice — both seats can combo
         if d["hp"] > 0 and a.get("combo_every"):
             a["combo_count"] = int(a.get("combo_count", 0)) + 1
@@ -1700,9 +1716,13 @@ class BattleArenaGame(MultiGame):
                     dealt = max(0, pre_combo - max(0, int(d["hp"])))
                     if dealt:
                         s["dmg_dealt"] = int(s.get("dmg_dealt", 0)) + dealt
-                msg += (f" ⚡ {a.get('combo_name', 'combo')}! "
-                        f"a second strike for {second} — "
-                        f"{dst} at {max(0, d['hp'])} HP.")
+                msg += (styled_story(" ⚡ ")
+                        + styled_name(a.get('combo_name', 'combo'))
+                        + styled_story("! a second strike for ")
+                        + styled_number(second)
+                        + styled_story(f" — {dst} at ")
+                        + styled_number(max(0, d["hp"]))
+                        + styled_story(" HP."))
                 if src == "you":
                     wear_extra = self._apply_wear(room, src, dst)
                     wear_notes.extend(w for w in wear_extra
@@ -1820,10 +1840,12 @@ class BattleArenaGame(MultiGame):
             y = s["you"]
             if item == "shield":
                 y["shield"] = True
-                return "the shield is up — it will take one fatal hit."
+                return styled_story(
+                    "the shield is up — it will take one fatal hit.")
             y["hp"] = min(y["max_hp"], y["hp"] + 30)
             s["potions_used"] = int(s.get("potions_used", 0)) + 1
-            return "the potion drinks down — +30 HP."
+            return (styled_story("the potion drinks down — +")
+                    + styled_number(30) + styled_story(" HP."))
         # ── gear: resolve against the mirrored closet ──
         closet = s.get("gear_closet", {}).get(player.key, [])
         piece = None
@@ -1914,12 +1936,15 @@ class BattleArenaGame(MultiGame):
         defn = effective_def(defn, tier)
         if int(cd.get(defn.slug, 0)) > 0:
             if src == "you":
-                return (f"{defn.name} is recovering — "
-                        f"{cd[defn.slug]} turn(s) left.")
+                return (styled_name(defn.name)
+                        + styled_story(" is recovering — ")
+                        + styled_number(cd[defn.slug])
+                        + styled_story(" turn(s) left."))
             return None  # the house silently picks another move
         if defn.once_per_battle and defn.slug in used:
             if src == "you":
-                return f"{defn.name} is spent for this battle."
+                return (styled_name(defn.name)
+                        + styled_story(" is spent for this battle."))
             return None
         # mana: techniques burn fuel — the house fights on instinct,
         # only the player manages a pool. Fighters without a mana pool
@@ -1928,15 +1953,24 @@ class BattleArenaGame(MultiGame):
             need = int(defn.mana_cost)
             have = int(me.get("mana", 0))
             if have < need:
-                return (f"not enough mana — {defn.name} needs {need}, "
-                        f"you have {have}. It regenerates each turn.")
+                return (styled_story("not enough mana — ")
+                        + styled_name(defn.name)
+                        + styled_story(" needs ")
+                        + styled_number(need)
+                        + styled_story(", you have ")
+                        + styled_number(have)
+                        + styled_story(". It regenerates each turn."))
             me["mana"] = have - need
         # ── effects ──
         msg = ""
         if defn.slug == "shadow_step":
             me["dodge_next"] = True
-            msg = (f"{my_name} {'melt' if src == 'you' else 'melts'} into "
-                   f"shadow — {foe_name}'s next attack will miss.")
+            msg = (styled_name(my_name)
+                   + styled_story(
+                       f" {'melt' if src == 'you' else 'melts'} into "
+                       "shadow — ")
+                   + styled_name(foe_name)
+                   + styled_story("'s next attack will miss."))
             if defn.counter_mult:
                 parts = [self._hit(room, src, dst, mind,
                                    mult=defn.counter_mult
@@ -1944,20 +1978,32 @@ class BattleArenaGame(MultiGame):
                 win = self._check(room)
                 if win:
                     parts.append(win)
-                msg += (" You strike from the dark! " if src == "you"
-                        else " It strikes from the dark! ") + " ".join(parts)
+                msg += (styled_story(" You strike from the dark! "
+                                     if src == "you"
+                                     else " It strikes from the dark! ")
+                        + " ".join(parts))
         elif defn.slug == "war_cry":
             me["atk"] += defn.atk_buff
             me["warcry_turns"] = defn.buff_turns
             me["warcry_amt"] = defn.atk_buff
             verb = "ROAR" if src == "you" else "roars"
-            msg = (f"{my_name} {verb} — +{defn.atk_buff} attack for "
-                   f"{defn.buff_turns} turns!")
+            msg = (styled_name(my_name)
+                   + styled_story(f" {verb} — +")
+                   + styled_number(defn.atk_buff)
+                   + styled_story(" attack for ")
+                   + styled_number(defn.buff_turns)
+                   + styled_story(" turns!"))
         elif defn.slug == "second_wind":
             heal = int(me["max_hp"] * defn.heal_pct)
             me["hp"] = min(me["max_hp"], me["hp"] + heal)
-            msg = (f"{my_name} {'breathe' if src == 'you' else 'breathes'} "
-                   f"deep — +{heal} HP ({me['hp']}/{me['max_hp']}).")
+            msg = (styled_name(my_name)
+                   + styled_story(
+                       f" {'breathe' if src == 'you' else 'breathes'} "
+                       "deep — +")
+                   + styled_number(heal)
+                   + styled_story(" HP (")
+                   + styled_number(f"{me['hp']}/{me['max_hp']}")
+                   + styled_story(")."))
         else:
             # striking skills: dragon_punch / whirlwind / thousand_fists /
             # pressure_point — N hits at mult×, optionally ignoring
@@ -1968,14 +2014,15 @@ class BattleArenaGame(MultiGame):
             # frenzy: the bloodied hit harder
             if defn.frenzy and me["hp"] < me["max_hp"] * 0.5:
                 mult = (mult * 1.5) if mult > 0 else 1.5
-                parts.append("🩸 blood frenzy — the wounds only "
-                             "feed it!")
+                parts.append(styled_story(
+                    "🩸 blood frenzy — the wounds only feed it!"))
             # execution: the mercy stroke lands heaviest on the dying
             if defn.execute_mult:
                 foe_frac = foe["hp"] / max(1, foe["max_hp"])
                 if foe_frac < (defn.execute_below or 0.3):
                     mult = defn.execute_mult
-                    parts.append("⚰️ it smells the end — EXECUTION!")
+                    parts.append(styled_story(
+                        "⚰️ it smells the end — EXECUTION!"))
             # intelligence sharpens every striking technique —
             # the scholar's build hits differently from the brawler's
             mult = mult * skill_power_mult(me)
@@ -1997,14 +2044,19 @@ class BattleArenaGame(MultiGame):
                 if dealt > 0:
                     heal = int(dealt * defn.lifesteal_pct)
                     me["hp"] = min(me["max_hp"], me["hp"] + heal)
-                    parts.append(f"🩸 {my_name} drinks {heal} HP "
-                                 f"from the wound.")
+                    parts.append("🩸 " + styled_name(my_name)
+                                 + styled_story(" drinks ")
+                                 + styled_number(heal)
+                                 + styled_story(" HP from the wound."))
             # venom: the wound keeps bleeding
             if defn.poison_turns and defn.poison_dmg and foe["hp"] > 0:
                 foe["poison"] = {"turns": defn.poison_turns,
                                  "dmg": defn.poison_dmg}
-                parts.append(f"☠️ venom seeps in — {defn.poison_dmg} "
-                             f"dmg for {defn.poison_turns} turns.")
+                parts.append(styled_story("☠️ venom seeps in — ")
+                             + styled_number(defn.poison_dmg)
+                             + styled_story(" dmg for ")
+                             + styled_number(defn.poison_turns)
+                             + styled_story(" turns."))
             # debuffs: take their strength while it lasts
             if defn.debuff_turns:
                 if defn.atk_debuff and not foe.get("atk_debuff"):
@@ -2012,17 +2064,26 @@ class BattleArenaGame(MultiGame):
                     foe["atk"] = max(1, foe["atk"] - amt)
                     foe["atk_debuff"] = {"turns": defn.debuff_turns,
                                          "amt": amt}
-                    parts.append(f"🌑 dread settles — {foe_name}'s "
-                                 f"attack withers (−{amt}).")
+                    parts.append(styled_story("🌑 dread settles — ")
+                                 + styled_name(foe_name)
+                                 + styled_story("'s attack withers (−")
+                                 + styled_number(amt)
+                                 + styled_story(")."))
                 if defn.def_debuff and not foe.get("def_debuff"):
                     amt = defn.def_debuff
                     foe["def"] = max(0, foe["def"] - amt)
                     foe["def_debuff"] = {"turns": defn.debuff_turns,
                                          "amt": amt}
-                    parts.append(f"🦴 armor cracks — {foe_name}'s "
-                                 f"defense crumbles (−{amt}).")
+                    parts.append(styled_story("🦴 armor cracks — ")
+                                 + styled_name(foe_name)
+                                 + styled_story("'s defense crumbles (−")
+                                 + styled_number(amt)
+                                 + styled_story(")."))
             head = ("🥋" if not is_enemy_skill(defn.slug) else "😈")
-            msg = f"{head} {my_name} unleashes {defn.name}! " + " ".join(parts)
+            msg = (f"{head} " + styled_name(my_name)
+                   + styled_story(" unleashes ")
+                   + styled_name(defn.name) + "! "
+                   + " ".join(parts))
         cd[defn.slug] = defn.cooldown
         if defn.once_per_battle:
             used.append(defn.slug)
@@ -2073,18 +2134,32 @@ class BattleArenaGame(MultiGame):
         if d1.slug not in learned or d2.slug not in learned:
             known = [SKILL_CATALOG[x].name for x in learned
                      if x in SKILL_CATALOG]
-            hint = (f"you know: {', '.join(known)}."
-                    if known else "you haven't learned any skills yet.")
-            return (f"dual-cast needs both techniques learned. {hint}")
+            if known:
+                hint = (styled_story("you know: ")
+                        + ", ".join(styled_name(n) for n in known)
+                        + styled_story("."))
+            else:
+                hint = styled_story(
+                    "you haven't learned any skills yet.")
+            return (styled_story(
+                        "dual-cast needs both techniques learned. ") + hint)
         combo = find_combo(d1.slug, d2.slug)
         if combo is None:
             # maybe they had the order backwards — say so
             if find_combo(d2.slug, d1.slug) is not None:
-                return (f"{d2.name} → {d1.name} chains, not the reverse — "
-                        f"the setup must come first.")
-            return (f"{d1.name} and {d2.name} don't chain — only "
-                    f"complementary techniques combo. /skill combos "
-                    f"lists every pairing.")
+                return (styled_name(d2.name)
+                        + styled_story(" → ")
+                        + styled_name(d1.name)
+                        + styled_story(" chains, not the reverse — "
+                                       "the setup must come first."))
+            return (styled_name(d1.name)
+                    + styled_story(" and ")
+                    + styled_name(d2.name)
+                    + styled_story(" don't chain — only complementary "
+                                   "techniques combo. ")
+                    # the command stays plain ASCII — styling never
+                    # touches anything the reader must type back.
+                    + "/skill combos lists every pairing.")
         cd = s.setdefault("skill_cd", {})
         used = s.setdefault("skill_used", [])
         t1 = int(tiers.get(d1.slug, 1))
@@ -2094,18 +2169,24 @@ class BattleArenaGame(MultiGame):
         # cooldowns: both skills must be ready
         for e in (e1, e2):
             if int(cd.get(e.slug, 0)) > 0:
-                return (f"{e.name} is recovering — "
-                        f"{cd[e.slug]} turn(s) left.")
+                return (styled_name(e.name)
+                        + styled_story(" is recovering — ")
+                        + styled_number(cd[e.slug])
+                        + styled_story(" turn(s) left."))
             if e.once_per_battle and e.slug in used:
-                return f"{e.name} is spent for this battle."
+                return (styled_name(e.name)
+                        + styled_story(" is spent for this battle."))
         # mana: both skills' costs plus the combo's weave cost.
         # Fighters without a mana pool (legacy, tests) weave freely.
         mana_need = int(e1.mana_cost) + int(e2.mana_cost) + combo.mana_cost
         if "max_mana" in me:
             mana_have = int(me.get("mana", 0))
             if mana_have < mana_need:
-                return (f"not enough mana — the weave needs {mana_need}, "
-                        f"you have {mana_have}.")
+                return (styled_story("not enough mana — the weave needs ")
+                        + styled_number(mana_need)
+                        + styled_story(", you have ")
+                        + styled_number(mana_have)
+                        + styled_story("."))
             me["mana"] = mana_have - mana_need
         hp_cost = max(1, int(me["max_hp"] * combo.hp_cost_pct))
         me["hp"] = max(1, int(me["hp"]) - hp_cost)
@@ -2124,45 +2205,70 @@ class BattleArenaGame(MultiGame):
             s["dual_lowest_odds"] = chance
         roll = mind.rng.random()
         if roll >= chance:
-            return (f"💔 the dual-cast unravels! You wove {e1.name} into "
-                    f"{e2.name} and it slipped — −{hp_cost} HP, both "
-                    f"techniques recovering. ({int(chance * 100)}% chance)")
+            return (styled_story("💔 the dual-cast unravels! You wove ")
+                    + styled_name(e1.name)
+                    + styled_story(" into ")
+                    + styled_name(e2.name)
+                    + styled_story(" and it slipped — −")
+                    + styled_number(hp_cost)
+                    + styled_story(" HP, both techniques recovering. (")
+                    + styled_number(int(chance * 100))
+                    + styled_story("% chance)"))
         # success: count it
         s["dual_casts"] = int(s.get("dual_casts", 0)) + 1
         # ── success: setup effect, then the combined strike ──
-        parts = [f"⚡ DUAL-CAST — {combo.name}! {combo.desc}"]
-        parts.append(f"🩸 −{hp_cost} HP sacrificed.")
+        parts = [styled_story("⚡ DUAL-CAST — ")
+                 + styled_name(combo.name) + styled_story("! ")
+                 + styled_story(combo.desc)]
+        parts.append(styled_story("🩸 −")
+                     + styled_number(hp_cost)
+                     + styled_story(" HP sacrificed."))
         # setup: apply the first skill's non-strike effect
         if e1.slug == "war_cry":
             me["atk"] += int(e1.atk_buff)
             me["warcry_turns"] = int(e1.buff_turns)
             me["warcry_amt"] = int(e1.atk_buff)
-            parts.append(f"🗣️ +{e1.atk_buff} attack for "
-                         f"{e1.buff_turns} turns!")
+            parts.append(styled_story("🗣️ +")
+                         + styled_number(e1.atk_buff)
+                         + styled_story(" attack for ")
+                         + styled_number(e1.buff_turns)
+                         + styled_story(" turns!"))
         elif e1.slug in ("shadow_step", "smoke_bomb", "crane_dance"):
             me["dodge_next"] = True
-            parts.append("🌫️ you vanish — their next attack will miss.")
+            parts.append(styled_story(
+                "🌫️ you vanish — their next attack will miss."))
             if e1.slug == "smoke_bomb" and e1.atk_debuff:
                 amt = int(e1.atk_debuff)
                 foe["atk"] = max(1, int(foe["atk"]) - amt)
                 foe["atk_debuff"] = {"turns": int(e1.debuff_turns),
                                     "amt": amt}
-                parts.append(f"🌑 −{amt} enemy attack for "
-                             f"{e1.debuff_turns} turns.")
+                parts.append(styled_story("🌑 −")
+                             + styled_number(amt)
+                             + styled_story(" enemy attack for ")
+                             + styled_number(e1.debuff_turns)
+                             + styled_story(" turns."))
             if e1.slug == "crane_dance" and e1.heal_pct:
                 heal = int(me["max_hp"] * float(e1.heal_pct))
                 me["hp"] = min(me["max_hp"], int(me["hp"]) + heal)
-                parts.append(f"💚 +{heal} HP as you flow.")
+                parts.append(styled_story("💚 +")
+                             + styled_number(heal)
+                             + styled_story(" HP as you flow."))
         elif e1.slug == "second_wind":
             heal = int(me["max_hp"] * float(e1.heal_pct))
             me["hp"] = min(me["max_hp"], int(me["hp"]) + heal)
-            parts.append(f"💚 +{heal} HP — breath returns.")
+            parts.append(styled_story("💚 +")
+                         + styled_number(heal)
+                         + styled_story(" HP — breath returns."))
             if combo.second == "war_cry":
                 # Phoenix Rising: the combo's own payoff is the buff
                 me["atk"] += 5
                 me["warcry_turns"] = 4
                 me["warcry_amt"] = 5
-                parts.append("🔥 +5 attack for 4 turns — risen!")
+                parts.append(styled_story("🔥 +")
+                             + styled_number(5)
+                             + styled_story(" attack for ")
+                             + styled_number(4)
+                             + styled_story(" turns — risen!"))
                 s["killing_skill"] = f"combo:{combo.name}"
                 return " ".join(parts)
         # payoff: the combined strike — intelligence sharpens the weave
@@ -2179,8 +2285,10 @@ class BattleArenaGame(MultiGame):
                     break
         # intelligence sharpens the telling, not just the landing
         if intel >= 10:
-            parts.append(f"(woven at {int(chance * 100)}% — "
-                         f"intelligence steadied your hands)")
+            parts.append(styled_story("(woven at ")
+                         + styled_number(int(chance * 100))
+                         + styled_story(
+                             "% — intelligence steadied your hands)"))
         return " ".join(parts)
 
     def on_move(self, room, player, text, mind):
@@ -2220,13 +2328,17 @@ class BattleArenaGame(MultiGame):
                 return out
         elif t == "focus":
             if s["you"]["focused"]:
-                return ["you're already focused — attack to spend it."]
+                return [styled_story(
+                    "you're already focused — attack to spend it.")]
             s["you"]["focused"] = True
-            out.append("you steady your breathing — next hit +50%.")
+            out.append(styled_story(
+                "you steady your breathing — next hit +")
+                + styled_number(50) + styled_story("%."))
         elif t == "fury":
             if s["you"]["fury_cd"] > 0:
-                return [f"fury is warming up — {s['you']['fury_cd']} "
-                        "turn(s) left."]
+                return [styled_story("fury is warming up — ")
+                        + styled_number(s["you"]["fury_cd"])
+                        + styled_story(" turn(s) left.")]
             out.append(self._hit(room, "you", "house", mind, mult=0.8))
             win = self._check(room)
             if not win:
@@ -2237,18 +2349,24 @@ class BattleArenaGame(MultiGame):
             if win:
                 out.append(win)
                 return out
-            out.append("you're spent — fury warms up 2 turns.")
+            out.append(styled_story("you're spent — fury warms up ")
+                       + styled_number(2)
+                       + styled_story(" turns."))
         elif t == "defend":
             s["you"]["defending"] = True
-            out.append("you raise your guard.")
+            out.append(styled_story("you raise your guard."))
         elif t == "potion":
             if s["you"]["potions"] > 0 and s["you"]["hp"] < 50:
                 s["you"]["potions"] -= 1
                 s["you"]["hp"] = min(50, s["you"]["hp"] + 30)
-                out.append(f"potion — {s['you']['hp']} HP "
-                           f"({s['you']['potions']} left).")
+                out.append(styled_story("potion — ")
+                           + styled_number(s["you"]["hp"])
+                           + styled_story(" HP (")
+                           + styled_number(s["you"]["potions"])
+                           + styled_story(" left)."))
             else:
-                out.append("no potion — or you're already full.")
+                out.append(styled_story(
+                    "no potion — or you're already full."))
                 return out
         elif t.startswith("item "):
             item = t[5:].strip()
@@ -2297,15 +2415,20 @@ class BattleArenaGame(MultiGame):
             if s["you"]["focused"]:
                 extra.append("focused")
             if s["you"]["fury_cd"]:
-                extra.append(f"fury in {s['you']['fury_cd']}")
+                extra.append("fury in " + styled_number(s["you"]["fury_cd"]))
             tail = f" ({', '.join(extra)})" if extra else ""
             y = s["you"]
-            vitals = f"{y['hp']}/{y['max_hp']} HP"
+            vitals = (styled_number(f"{y['hp']}/{y['max_hp']}")
+                      + styled_story(" HP"))
             if "max_mana" in y:
-                vitals += (f" · ⚡{int(y.get('mana', 0))}/"
-                           f"{int(y['max_mana'])} mana")
-            out.append(f"your turn — {vitals} "
-                       f"({y['potions']} potions){tail}.")
+                vitals += (styled_story(" · ⚡")
+                           + styled_number(f"{int(y.get('mana', 0))}/"
+                                           f"{int(y['max_mana'])}")
+                           + styled_story(" mana"))
+            out.append(styled_story("your turn — ") + vitals
+                       + styled_story(" (")
+                       + styled_number(y["potions"])
+                       + styled_story(f" potions){tail}."))
         return out
 
     def _house_skill_pick(self, room, mind) -> str | None:
@@ -2415,8 +2538,9 @@ class BattleArenaGame(MultiGame):
             mult = s.get("house_enrage_mult", 1.35)
             house["atk"] = int(house["atk"] * mult)
             out.append(
-                f"💢 {s.get('house_name', 'the boss')} ENRAGES — "
-                "its attacks surge!")
+                styled_story("💢 ")
+                + styled_name(s.get('house_name', 'the boss'))
+                + styled_story(" ENRAGES — its attacks surge!"))
         if house["fury_cd"] > 0:
             house["fury_cd"] -= 1
         # a skilled hunter opens with technique, not fists
@@ -2445,16 +2569,19 @@ class BattleArenaGame(MultiGame):
             if move["action"] == "potion" and house["potions"] > 0:
                 house["potions"] -= 1
                 house["hp"] = min(house["max_hp"], house["hp"] + 30)
-                out.append("the house drinks — it'll be back at 50.")
+                out.append(styled_story("the house drinks — it'll be "
+                                        "back at ")
+                           + styled_number(50) + styled_story("."))
                 return
             if move["action"] == "defend":
                 house["defending"] = True
-                out.append("the house guards.")
+                out.append(styled_story("the house guards."))
                 return
             if move["action"] == "focus" and not house["focused"]:
                 house["focused"] = True
-                out.append("the house settles in — its next hit will land "
-                           "harder.")
+                out.append(styled_story(
+                    "the house settles in — its next hit will land "
+                    "harder."))
                 return
             if move["action"] == "fury" and house["fury_cd"] <= 0:
                 out.append(self._hit(room, "house", "you", mind, mult=0.8))
@@ -2512,12 +2639,13 @@ class BattleArenaGame(MultiGame):
 
     def describe_state(self, room):
         s = room.state
-        base = (f"you {s['you']['hp']} HP · "
-                f"{s.get('house_name', 'the house')} "
-                f"{s['house']['hp']} HP")
+        base = (styled_name("you") + " "
+                + styled_number(s["you"]["hp"]) + " HP · "
+                + styled_name(s.get("house_name", "the house")) + " "
+                + styled_number(s["house"]["hp"]) + " HP")
         if s.get("player_power") and s.get("house_power"):
-            base += (f" · ⚡{s['player_power']} vs "
-                     f"{s['house_power']}")
+            base += (" · ⚡" + styled_number(s["player_power"])
+                     + " vs " + styled_number(s["house_power"]))
         return base
 
 

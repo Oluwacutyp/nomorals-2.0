@@ -29,6 +29,7 @@ from nomorals.games.gear import (
     effective_stats,
 )
 from nomorals.games.players import Player, PlayerStore
+from nomorals.social.chat.design import name as styled_name
 from nomorals.storage.db import Database
 
 
@@ -349,7 +350,9 @@ class ArenaGearTests(unittest.TestCase):
         try:
             msgs = game.on_move(room, ADA, "attack", mind)
             text = "\n".join(msgs)
-            self.assertIn("SHATTERS", text)
+            # the shatter word wears the settled design system
+            # (italic serif) — same event, same gear name.
+            self.assertIn("𝑆𝐻𝐴𝑇𝑇𝐸𝑅𝑆", text)
             # stats reverted after the break
             self.assertEqual(room.state["you"]["atk"], 10)
         finally:
@@ -365,7 +368,11 @@ class ArenaGearTests(unittest.TestCase):
             mind = GameMind(seed=3)
             msgs = game.on_move(room, ADA, "attack", mind)
             text = "\n".join(msgs)
-            self.assertIn("twin lightning", text)
+            # the combo name wears the settled design system — names
+            # in script — same combo, same damage. Built from the
+            # helper, never hand-typed: the script alphabet maps 'g'
+            # to U+210A, not the mathematical script g.
+            self.assertIn(styled_name("twin lightning"), text)
         finally:
             self.engine.quit("t:arena1")
 
