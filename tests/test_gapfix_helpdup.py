@@ -334,16 +334,18 @@ def test_help_echo_first_bot_answers_no_double(
         assert _pending(rt_b) == 1, "the group echo must defer"
         rt_a._process_inner(_group_msg(
             "telegram-personal", "/help", "h1"))
-        # The bot's /help answer is LONG: the gateway splits it
-        # into chunks (the live screenshot's "(2/2)" tail).
-        assert len(_texts(ad_a["telegram-personal"])) == 2, (
-            "the bot must answer /help once (in 2 chunks)")
-        # The send-side proof: the FIRST chunk quotes the command
-        # it answers (the gateway quotes chunk one only — the
+        # The bot's /help answer is LONG: it rides the reader now
+        # (helpdouble, 2026-12-02 — the (i/n)-chunked two-message
+        # help was the last command still reading as a double), so
+        # it arrives as ONE reader introduction, not 2 chunks.
+        assert len(_texts(ad_a["telegram-personal"])) == 1, (
+            "the bot must answer /help once (one reader introduction)")
+        # The send-side proof: the answer quotes the command it
+        # answers (the reader introduction carries the quote — the
         # proof lands there, before the whole answer has been
         # delivered and its claim recorded).
         assert _reply_tos(ad_a["telegram-personal"])[0] == "h1", (
-            "the first chunk of a control reply quotes the "
+            "the answer of a control reply quotes the "
             "command it answers")
         # The bot's answer, observed on the userbot's stream.
         _deliver_bot_posts(rt_b, ad_a["telegram-personal"],
@@ -352,7 +354,7 @@ def test_help_echo_first_bot_answers_no_double(
         assert _texts(ad_b["telegram"]) == [], (
             "the sweep must not double-answer a proven group /help")
         assert _pending(rt_b) == 0
-        assert len(_texts(ad_a["telegram-personal"])) == 2
+        assert len(_texts(ad_a["telegram-personal"])) == 1
     finally:
         _stop(rt_a)
         _stop(rt_b)

@@ -522,7 +522,10 @@ def test_bot_present_help_exactly_one_reply_bot_only(
     rt_user._process_inner(
         _tg_msg("/help", "h1", platform="telegram"))
     assert _texts(ad_user["telegram"]) == []
-    # The long group help arrives chunked (2 sends) — one
+    # The long group help arrives as ONE reader introduction
+    # (helpdouble, 2026-12-02: the (i/n)-chunked two-message help
+    # was the last command still reading as a double — long
+    # buttoned/markup control replies now ride the reader) — one
     # reply, from the bot only.
     bot_texts = _texts(ad_bot["telegram-bot"])
     assert len(bot_texts) >= 1, bot_texts

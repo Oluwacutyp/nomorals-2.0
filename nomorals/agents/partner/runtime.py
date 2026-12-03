@@ -10297,55 +10297,49 @@ class PartnerRuntime(
                 self._note_control_answer(message, sent_media)
                 return sent_media
         # Doc-16 route for long composed control replies
-        # (presentation Phase 2): a PLAIN reply — no live session,
-        # no media head, no buttons or reply keyboard to carry,
-        # no markup of its own beyond the closing stamp — longer
-        # than the surface's per-message cap used to leave through
-        # the gateway send below and arrive as (i/n)-labelled
-        # chunks. It now rides _send_long_checked first: the
-        # output router's reader/edition routes for medium and
-        # long output, the unlabelled chunker underneath — the
-        # (i/n) flood is unreachable for composed replies. A
+        # (presentation Phase 2): a reply — no live session, no
+        # media head, no reply keyboard to carry — longer than the
+        # surface's per-message cap used to leave through the
+        # gateway send below and arrive as (i/n)-labelled chunks.
+        # It now rides _send_long_checked first: the output
+        # router's reader/edition routes for medium and long
+        # output, the unlabelled chunker underneath — the (i/n)
+        # flood is unreachable for composed replies.  Buttoned
+        # and markup-bearing replies route too (helpdouble,
+        # 2026-12-02: the group help carries buttons AND markup
+        # and was the last command still arriving as two
+        # messages): the reader introduction carries the authored
+        # buttons after the pager's own, the command quote (the
+        # 192 proof — a sibling resolves its deferral on it), the
+        # ping list and the HTML parse mode.  The intro send is
+        # safe for markup: the gateway repairs the HTML up front
+        # and re-chunks with the markup-balanced splitter.  A
         # routed failure note is itself delivered as the reply;
         # everything else keeps the gateway path below.
-        if not session and media is None and not btn_rows \
-                and not buttons and reply_keyboard is None \
+        if not session and media is None and reply_keyboard is None \
                 and _limits is not None \
                 and len(text) > _limits.max_text:
-            from ...social.chat.typography import DEFAULT_STAMP_TEXT, STAMP_HTML, STAMP_HTML_LEGACY
+            _note = self._send_long_checked(
+                message.chat.platform, message.chat, text,
+                title="control reply", buttons=btn_rows,
+                parse_mode=parse_mode, reply_to=reply_to,
+                mentions=mentions or None)
+            if not _note:
+                from ...social.chat.base import SendResult
 
-            _body = text.rstrip()
-            for _form in (STAMP_HTML, STAMP_HTML_LEGACY,
-                          f"_{DEFAULT_STAMP_TEXT}_",
-                          DEFAULT_STAMP_TEXT):
-                if _body.endswith(_form):
-                    _body = _body[: -len(_form)]
-                    break
-            if not any(tag in _body
-                       for tag in ("<b>", "<code>", "<i>",
-                                   "<a ", "<a>")):
-                _note = self._send_long_checked(
-                    message.chat.platform, message.chat, text,
-                    title="control reply")
-                if not _note:
-                    from ...social.chat.base import SendResult
-
-                    result = SendResult(
-                        ok=True, platform=message.chat.platform)
-                    self._register_confirm_live(
-                        message, result, text, buttons)
-                    self._note_control_answer(message, result)
-                    return result
-                result = self.gateway.send(
-                    message.chat.platform, message.chat, _note,
-                    fresh=True, reply_to=reply_to)
+                result = SendResult(
+                    ok=True, platform=message.chat.platform)
                 self._register_confirm_live(
                     message, result, text, buttons)
                 self._note_control_answer(message, result)
                 return result
-            # Markup-bearing: the gateway path below owns it
-            # (its splitter is markup-balanced; the router's
-            # chunker is not).
+            result = self.gateway.send(
+                message.chat.platform, message.chat, _note,
+                fresh=True, reply_to=reply_to)
+            self._register_confirm_live(
+                message, result, text, buttons)
+            self._note_control_answer(message, result)
+            return result
         result = self.gateway.send(message.chat.platform, message.chat,
                                    text, buttons=buttons,
                                    parse_mode=parse_mode,
@@ -14224,7 +14218,9 @@ class PartnerRuntime(
         except Exception as exc:  # noqa: BLE001 - marking never breaks a send
             _log.debug("control delivery mark failed: %s", exc)
 
-    def _send_long(self, platform: str, chat, text: str, limit: int = 3800) -> int:
+    def _send_long(self, platform: str, chat, text: str,
+                   limit: int = 3800, *, parse_mode: str = "",
+                   reply_to: str = "") -> int:
         """Send a long text in chunks (Telegram's hard cap is 4096 chars).
 
         Each chunk gets its own length-scaled typing run, so a report split
@@ -14234,6 +14230,12 @@ class PartnerRuntime(
         shared lossless chunker (never mid-word when a boundary fits) —
         the old hard ``text[i:i+limit]`` slicing cut words and sentences
         in half. The join of the chunks is exactly ``text``.
+
+        ``parse_mode`` renders the chunks formatted (the gateway
+        repairs the HTML up front and re-chunks markup-balanced);
+        ``reply_to`` quotes the command on the first chunk only —
+        the proof a sibling resolves its deferral on. Both default
+        off, so existing callers are unchanged.
 
         Returns the number of chunks actually delivered. A failed chunk is
         a warning log, never silent — callers must not treat the return as
@@ -14263,7 +14265,17 @@ class PartnerRuntime(
                     ),
                 )
             try:
-                result = self.gateway.send(platform, chat, chunk)
+                # Fail-open: the legacy chunk path must keep working
+                # on a bare gateway whose send() takes no kwargs
+                # (the pinned wave-F1 harness) — pass the quote and
+                # the parse mode only when the caller set them.
+                _kwargs: dict[str, str] = {}
+                if parse_mode:
+                    _kwargs["parse_mode"] = parse_mode
+                if reply_to and i == 0:
+                    _kwargs["reply_to"] = reply_to
+                result = self.gateway.send(
+                    platform, chat, chunk, **_kwargs)
                 if result.ok:
                     sent += 1
                 else:
@@ -14285,7 +14297,10 @@ class PartnerRuntime(
 
     def _send_long_checked(self, platform: str, chat, text: str,
                            limit: int = 3800, *, intent: str = "",
-                           kind: str = "", title: str = "") -> str:
+                           kind: str = "", title: str = "",
+                           buttons=None, parse_mode: str = "",
+                           reply_to: str = "",
+                           mentions=None) -> str:
         """Send a long text; ``""`` when delivered, an honest failure note
         when NOTHING got through.
 
@@ -14305,14 +14320,24 @@ class PartnerRuntime(
         is the caller's explicit ask for inline text and skips the
         router entirely; ``kind`` declares exact content
         ("code"/"data"); ``title`` names the output for its reader
-        introduction and file names.
+        introduction and file names.  ``buttons`` (authored rows),
+        ``parse_mode``, ``reply_to`` and ``mentions`` ride the
+        reader introduction when one is sent, so a routed control
+        reply keeps its actions, its formatting and its command
+        quote (the 192 proof); the chunked fallback keeps the
+        quote and the parse mode.
         """
         if (text or "").strip() and intent != "inline" and \
                 self._send_long_routed(platform, chat, text,
                                        limit=limit, kind=kind,
-                                       title=title):
+                                       title=title, buttons=buttons,
+                                       parse_mode=parse_mode,
+                                       reply_to=reply_to,
+                                       mentions=mentions):
             return ""
-        sent = self._send_long(platform, chat, text, limit=limit)
+        sent = self._send_long(platform, chat, text, limit=limit,
+                               parse_mode=parse_mode,
+                               reply_to=reply_to)
         if sent == 0 and (text or "").strip():
             return ("⚠️ delivery failed — I couldn't send that message "
                     "(gateway down?). Nothing was delivered; check the logs.")
@@ -14320,7 +14345,9 @@ class PartnerRuntime(
 
     def _send_long_routed(self, platform: str, chat, text: str, *,
                           limit: int = 3800, kind: str = "",
-                          title: str = "") -> bool:
+                          title: str = "", buttons=None,
+                          parse_mode: str = "", reply_to: str = "",
+                          mentions=None) -> bool:
         """Try the Doc 16 output router for one long output.
 
         True means the output was DELIVERED by its route (reader
@@ -14329,6 +14356,16 @@ class PartnerRuntime(
         chunk-routed outputs, for transports that cannot hold the
         richer routes, and for ANY router failure (no context on a
         bare runtime, a store error, a failed send).  Never raises.
+
+        ``buttons`` are authored rows the caller wants carried on
+        the reader introduction, after the pager's own rows — a
+        routed control reply keeps its actions instead of losing
+        them to the reader.  ``parse_mode`` renders the
+        introduction formatted (the gateway repairs the HTML up
+        front and re-chunks markup-balanced); ``reply_to`` quotes
+        the command the output answers (the 192 proof — a sibling
+        resolves its deferral on the quoted post); ``mentions``
+        rides the introduction as the ping list.
         """
         try:
             from ...social.chat.live_reader import LiveReader
@@ -14362,9 +14399,24 @@ class PartnerRuntime(
                         os.unlink(path)
                 delivered = bool(getattr(result, "ok", False))
             else:
+                intro_buttons = list(plan.buttons or [])
+                if buttons:
+                    intro_buttons.extend(
+                        [list(row) for row in buttons if row])
+                # Fail-open: pass the quote, the parse mode and the
+                # ping list only when the caller set them, so a bare
+                # gateway whose send() takes no kwargs still works.
+                _intro_kwargs: dict[str, object] = {}
+                if parse_mode:
+                    _intro_kwargs["parse_mode"] = parse_mode
+                if reply_to:
+                    _intro_kwargs["reply_to"] = reply_to
+                if mentions:
+                    _intro_kwargs["mentions"] = mentions
                 result = self.gateway.send(
                     platform, chat, plan.intro_text,
-                    buttons=plan.buttons)
+                    buttons=intro_buttons or None,
+                    **_intro_kwargs)
                 delivered = bool(getattr(result, "ok", False))
             if delivered:
                 # Same delivery accounting _send_long performs, so

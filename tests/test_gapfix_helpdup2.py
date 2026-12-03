@@ -626,14 +626,14 @@ def test_sibling_answer_recognised_via_quoted_command(
         # seed it here so ground (ii)'s owner check can pass.
         rt._owner_registry().seed(telegram_ids=(OWNER_ID,))
         rt._process_inner(_group_msg("telegram-personal", "/help", "h1"))
-        assert len(_texts(ad["telegram-personal"])) == 2, (
-            "the bot must answer /help once (in 2 chunks)")
+        assert len(_texts(ad["telegram-personal"])) == 1, (
+            "the bot must answer /help once (one reader introduction)")
         # The userbot's failover answer: the owner's account,
         # the catalog, quoting /help.
         rt._process_inner(_group_msg(
             "telegram-personal", CATALOG_CHUNK_1, "ub-h1",
             sender_id=OWNER_ID, reply_to="h1"))
-        assert len(_texts(ad["telegram-personal"])) == 2, (
+        assert len(_texts(ad["telegram-personal"])) == 1, (
             "the sibling's answer must earn no reply — no ack, "
             "no second catalog")
         assert _pending(rt) == 0
