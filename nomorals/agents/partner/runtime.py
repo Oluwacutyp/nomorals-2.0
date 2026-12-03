@@ -11492,6 +11492,12 @@ class PartnerRuntime(
         if kind == "warn":
             return self._control_warn(command.tail, message)
 
+        if kind == "unwarn":
+            return self._control_unwarn(command.tail, message)
+
+        if kind == "perms":
+            return self._control_perms(command.tail, message)
+
         if kind == "tban":
             return self._control_tban(command.tail, message)
 

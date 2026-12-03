@@ -254,7 +254,8 @@ PUBLIC_COMMANDS: frozenset[str] = frozenset([
     "property", "buyproperty", "sellproperty", "rent",
     "listproperty", "auctions", "mortgage", "insure",
     "drop", "claim",
-    "mute", "unmute", "ban", "unban", "kick", "warn", "pin",
+    "mute", "unmute", "ban", "unban", "kick", "warn", "unwarn",
+    "perms", "pin",
     "unpin", "purge", "slowmode", "report", "appeal", "massreport",
     "tban", "resetwarns",
     "newfed", "delfed", "fban", "funban", "myfeds", "fedinfo",
@@ -884,6 +885,8 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "unban": (0, 1),          # /unban [@member] — admin: lift a ban
     "kick": (0, None),        # /kick [@member] [reason] — admin: out now, may rejoin
     "warn": (0, None),        # /warn [@member] [reason] — admin: warns escalate to an auto-mute at the limit
+    "unwarn": (0, 1),         # /unwarn [@member] — admin: undo a member's latest warning (the warn reply's Undo)
+    "perms": (0, 1),          # /perms [@member] — admin: show a member's live status + Devon's record (the warn reply's Permissions)
     "tban": (0, None),        # /tban <10m|2h|1d> [@member] [reason] — admin: a ban that lifts itself when the time is up (Rose build 3)
     "resetwarns": (0, 1),     # /resetwarns [@member] — admin: clear a member's warns + strike history (Rose build 3)
     "newfed": (0, None),      # /newfed <name> — admin: create a federation (Rose build 3)
@@ -4332,6 +4335,14 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
             "usage": "/warn as a reply, or /warn @member [reason]",
             "example": "/warn @ada caps",
             "related": "/mute /member"},
+    "unwarn": {"what": "undo a member's latest warning (admins) — the warn reply's Undo button. Removes the newest manual warning and steps the count back; nothing to remove says so.",
+            "usage": "/unwarn as a reply, or /unwarn @member",
+            "example": "/unwarn @ada",
+            "related": "/warn /resetwarns"},
+    "perms": {"what": "show a member's live standing (admins): their Telegram member status plus Devon's own record — warnings and active bans. No permission flags are invented; the platform reports status only.",
+            "usage": "/perms as a reply, or /perms @member",
+            "example": "/perms @ada",
+            "related": "/warn /strikes"},
     "tban": {"what": "temp-ban a member (admins): out of the group until the length runs out, then the ban lifts itself — the record and the platform lift ride the same clock, audited as tempban_lifted. A permanent ban is /ban.",
             "usage": "/tban 1d as a reply, or /tban 1d @member [reason]",
             "example": "/tban 1d @spammer flooding",
@@ -5358,7 +5369,8 @@ _HELP_GROUPS: list[tuple[str, list[str]]] = [
                             "contributions", "boards", "webshot",
                             "webrec",
                             "mute", "unmute", "ban", "unban", "kick",
-                            "warn", "tban", "resetwarns",
+                            "warn", "unwarn", "perms", "tban",
+                            "resetwarns",
                             "newfed", "delfed", "fban", "funban",
                             "myfeds", "fedinfo", "fedjoin", "fedleave",
                             "fedadmin",
@@ -5690,7 +5702,8 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "gang", "war", "police", "bounty", "claimdrop",
       "poll", "vote", "milestones", "contributions", "boards",
       "webshot", "webrec",
-      "mute", "unmute", "ban", "unban", "kick", "warn", "pin",
+      "mute", "unmute", "ban", "unban", "kick", "warn", "unwarn",
+      "perms", "pin",
       "unpin", "purge", "slowmode", "report", "appeal", "massreport",
       "tban", "resetwarns",
       "newfed", "delfed", "fban", "funban", "myfeds", "fedinfo",

@@ -16583,7 +16583,8 @@ class RuntimeGroupMixin:
         return text
 
     def _admin_reply(self, message, moment: str,
-                     text: str, *, tag_user_id: str = ""):  # type: ignore[no-untyped-def]
+                     text: str, *, tag_user_id: str = "",
+                     buttons=None):  # type: ignore[no-untyped-def]
         """One admin act's reply WITH its media (audit N2):
         the moment's captioned animation IS the reply (the
         handler returns ""), or the text returns whole with the
@@ -16608,6 +16609,14 @@ class RuntimeGroupMixin:
         Acks and reports (pin / purge / slowmode / removal scans)
         carry no banner: framing a one-word ack is noise, and
         their text stays exactly as it was.
+
+        ``buttons`` are the act's authored actions
+        (``[(label, command), ...]``): they ride the media
+        message where the theatre carries them and the text
+        everywhere else. The keyboard is built once here so
+        the 47-byte callback budget is enforced a single time;
+        an over-budget set degrades to no buttons, never a
+        lost verdict.
         """
         pings: list[str] = []
         mention = ""
@@ -16631,15 +16640,37 @@ class RuntimeGroupMixin:
             text = f"{mention} {body}" if body else mention
         else:
             text = body
+        # Authored buttons: build the keyboard once here so the
+        # 47-byte callback budget is enforced a single time; an
+        # over-budget set degrades to no buttons, never a lost
+        # verdict. ``pairs`` rides the text reply, ``kb`` rides
+        # the media.
+        pairs = None
+        kb = None
+        if buttons:
+            try:
+                from ...social.chat.tgbot_buttons import actionable as _mk
+
+                kb = _mk("", buttons).buttons
+                pairs = buttons
+            except ValueError:
+                pairs = None
+                kb = None
         theatre = getattr(self, "_admin_theatre", None)
         if theatre is not None:
-            reply = theatre(message, moment, text)
+            try:
+                reply = theatre(message, moment, text, buttons=kb)
+            except TypeError:
+                # A theatre that takes no buttons (old stubs):
+                # the media still fires and the text returns
+                # whole beside it, buttons on the text.
+                reply = theatre(message, moment, text)
             if not reply:
                 return ""
             if tag_user_id:
                 from ...social.chat.tgbot_buttons import actionable
 
-                return actionable(reply, None,
+                return actionable(reply, pairs,
                                   mentions=pings or None)
             return reply
         # No expression mixin on this host — but a bare rig (or
@@ -16656,7 +16687,7 @@ class RuntimeGroupMixin:
         if tag_user_id:
             from ...social.chat.tgbot_buttons import actionable
 
-            return actionable(str(text or ""), None,
+            return actionable(str(text or ""), pairs,
                               mentions=pings or None)
         return str(text or "")
 
@@ -17852,7 +17883,8 @@ class RuntimeGroupMixin:
                 message, "warn",
                 f"⚠️ {label} — warning {count}/{denom}"
                 + (f": {reason}" if reason else ""),
-                tag_user_id=user_id)
+                tag_user_id=user_id,
+                buttons=self._warn_buttons(user_id))
         ok, phrase, paid = self._fire_warn_step(
             surface, key, message, user_id, step)
         is_final = count >= esc.warn_limit and \
@@ -17870,14 +17902,15 @@ class RuntimeGroupMixin:
                 f"⚠️ {label}: warning {count}/{denom} — "
                 f"that's the step ({phrase}), but it was "
                 + "refused (see " + cmd("/glog") + ").",
-                tag_user_id=user_id)
+                tag_user_id=user_id,
+                buttons=self._warn_buttons(user_id))
         if is_final:
             tail_note = f" — that's the limit: {phrase}, " \
                         "warns reset."
         else:
             tail_note = f" — that's the step: {phrase}."
-        self._post_warn_notice(surface, key, message, user_id,
-                               label, step, count, paid)
+        nid = self._post_warn_notice(surface, key, message, user_id,
+                                     label, step, count, paid)
         step_moment = {"mute": "mute", "kick": "kick",
                        "ban": "ban",
                        "restrict": "restrict"}.get(
@@ -17885,7 +17918,112 @@ class RuntimeGroupMixin:
         return self._admin_reply(
             message, step_moment,
             f"⚠️ {label}: warning {count}/{denom}{tail_note}",
-            tag_user_id=user_id)
+            tag_user_id=user_id,
+            buttons=self._warn_buttons(user_id, nid))
+
+    @staticmethod
+    def _warn_buttons(user_id, notice_id=None):
+        """The warn reply's authored actions (owner, 2026-12-02):
+        Undo / +1 / Warnings / Permissions — all four carrying
+        the target's NUMERIC id only, never a username (a long
+        name blows the 47-byte callback budget; the id is short
+        and resolves by itself on Telegram).  A plain warn's
+        Undo is ``unwarn <id>`` (removes the warning just
+        issued); a ladder-step warn's Undo is ``undonotice
+        <nid>`` (the §31 notice's own undo, which lifts the
+        step too)."""
+        undo = (f"undonotice {notice_id}" if notice_id
+                else f"unwarn {user_id}")
+        return [("↩️ Undo", undo),
+                ("➕ +1", f"warn {user_id}"),
+                ("⚠️ Warnings", f"strikes {user_id}"),
+                ("🔐 Permissions", f"perms {user_id}")]
+
+    def _control_unwarn(self, tail, message) -> str:  # type: ignore[no-untyped-def]
+        """ /unwarn <id> — the warn reply's Undo for a plain
+        warning: remove the newest manual_warn strike for the
+        target and say so.  Nothing to remove is an honest
+        line, never a silent no-op. """
+        key, err = self._mod_gate(message)
+        if err:
+            return err
+        surface = self._group_surface()
+        res = self._mod_target(surface, key, tail, message)
+        if not res.found:
+            note = self._mod_no_target(res, "unwarn")
+            if note:
+                return note
+            return ("whose warning should I undo? Reply to their "
+                    "message or " + cmd("/unwarn @member") + ".")
+        user_id, label = res.member.user_id, res.member.label
+        removed = surface.remove_strike(key, user_id,
+                                        rule="manual_warn")
+        if not removed:
+            return f"{label} has no warnings to undo."
+        left = sum(1 for s in surface.strikes_for(
+            key, user_id)["strikes"]
+            if isinstance(s, dict)
+            and s.get("rule") == "manual_warn")
+        return (f"✅ undone — {label}'s latest warning is removed"
+                f" ({left} left).")
+
+    def _control_perms(self, tail, message) -> str:  # type: ignore[no-untyped-def]
+        """ /perms <id> — the warn reply's Permissions: the
+        target's live standing — their Telegram member status
+        (creator/administrator/member/restricted/left/kicked)
+        plus Devon's own record (warnings, active bans).  No
+        permission flags are invented: getChatMember reports
+        status only, so the reply says exactly that. """
+        key, err = self._mod_gate(message)
+        if err:
+            return err
+        surface = self._group_surface()
+        res = self._mod_target(surface, key, tail, message)
+        if not res.found:
+            note = self._mod_no_target(res, "perms")
+            if note:
+                return note
+            return ("whose permissions should I show? Reply to "
+                    "their message or " + cmd("/perms @member")
+                    + ".")
+        user_id, label = res.member.user_id, res.member.label
+        platform = str(getattr(message.chat, "platform", "") or "")
+        status = ""
+        adapter = self._group_adapter(platform)
+        fn = (getattr(adapter, "admin_member", None)
+              or getattr(adapter, "admin_member_mtproto", None)
+              ) if adapter is not None else None
+        if fn is not None:
+            try:
+                info = fn(message.chat, str(user_id))
+            except Exception:  # noqa: BLE001 - no proof, no status
+                info = None
+            if isinstance(info, dict):
+                status = info.get("status") or info.get("role") or ""
+                if not status and isinstance(info.get("result"),
+                                             dict):
+                    status = info["result"].get("status") or ""
+        info = surface.strikes_for(key, user_id)
+        warns = sum(1 for s in info["strikes"]
+                    if isinstance(s, dict)
+                    and s.get("rule") == "manual_warn")
+        bans = [b for b in surface.bans.bans_for(user_id)
+                if b.active]
+        from ...social.chat.design import name as _name
+        from ...social.chat.design import number as _number
+        from ...social.chat.design import section as _section
+        from ...social.chat.design import stat_block as _stat
+
+        lines = [f"{_section('PERMISSIONS')} {_name(label)}"]
+        lines.append(_stat([
+            ("status", status or "unknown"),
+            ("warnings", _number(warns)),
+            ("active bans", _number(len(bans))),
+        ]))
+        if not status:
+            lines.append("live status unavailable — the platform "
+                         "would not say.")
+        return "\n".join(lines)
 
     # ---- temp-ban + resetwarns (Rose build 3, Phase 3) --------
 
@@ -18366,9 +18504,12 @@ class RuntimeGroupMixin:
         return False, action, 0
 
     def _post_warn_notice(self, surface, key, message, user_id,  # type: ignore[no-untyped-def]
-                          label, step, count, paid) -> None:
+                          label, step, count, paid) -> str:
         """The §31 notice for a ladder step a manual warn fired:
-        recorded on the surface, posted with its Undo."""
+        recorded on the surface, posted with its Undo.  Returns
+        the notice id, so the warn reply's own Undo can target
+        the same notice (the step's undo) instead of a fresh
+        one."""
         from ...social.chat.group_defense import (
             consequence_text, render_warning)
 
@@ -18405,6 +18546,7 @@ class RuntimeGroupMixin:
                                      {"notice_id": nid})
         except Exception:  # noqa: BLE001 - the record is durable
             _log.debug("warn notice post failed", exc_info=True)
+        return nid
 
     def _control_strikes(self, tail, message) -> str:  # type: ignore[no-untyped-def]
         """The strike ledger (defense brief §2.2): one member's

@@ -314,11 +314,16 @@ class RuntimeExpressionMixin:
 
     # ---- moments ---------------------------------------------------
     def _fire_expression(self, message, moment: str,
-                         caption: str = "") -> dict:  # type: ignore[no-untyped-def]
+                         caption: str = "",
+                         buttons=None) -> dict:  # type: ignore[no-untyped-def]
         """Fire one expression moment for this message's room.
         Never raises; the outcome dict says what happened.
         ``caption`` rides the media message itself when the
         moment lands (the admin-theatre seam) — empty everywhere
+        else, so existing callers are untouched. ``buttons`` ride
+        the same media message where the platform's media verb
+        carries them (the Telegram bot adapter's send_media does;
+        the userbot path degrades silently) — None everywhere
         else, so existing callers are untouched."""
         try:
             surface = self._group_surface()
@@ -342,7 +347,8 @@ class RuntimeExpressionMixin:
                 platform=str(message.chat.platform or ""),
                 settings=settings.get("expression") or {},
                 send=lambda ref: self._expression_send(
-                    message, ref, caption=caption))
+                    message, ref, caption=caption,
+                    buttons=buttons))
             surface._audit(
                 key, "expression", moment=str(moment),
                 sent=bool(out.get("sent")),
@@ -358,7 +364,7 @@ class RuntimeExpressionMixin:
             return {"sent": False, "reason": "expression unavailable"}
 
     def _admin_theatre(self, message, moment: str,
-                       text: str) -> str:  # type: ignore[no-untyped-def]
+                       text: str, buttons=None) -> str:  # type: ignore[no-untyped-def]
         """One admin act's reply WITH its media (audit N2,
         owner 2026-11-11): the moment fires with the reply text
         as the media's caption, so the group sees ONE message —
@@ -369,7 +375,10 @@ class RuntimeExpressionMixin:
         caption would lose the record.  A fire that cannot land
         returns the text PLUS the honest reason — never a silent
         bare line.  Never raises; a host with no expression
-        mixin at all returns the text unchanged."""
+        mixin at all returns the text unchanged. ``buttons``
+        ride the media message where the platform carries them
+        (the Telegram bot adapter does; the userbot path
+        degrades silently) — None keeps the old shape."""
         text = str(text or "")
         try:
             fire = getattr(self, "_fire_expression", None)
@@ -377,14 +386,24 @@ class RuntimeExpressionMixin:
                 return text
             caption = text if len(text) <= _ADMIN_CAPTION_MAX else ""
             try:
-                out = fire(message, str(moment), caption=caption)
+                out = fire(message, str(moment), caption=caption,
+                           buttons=buttons)
             except TypeError:
-                # An older two-argument fire (bare rigs, old
-                # stubs) takes no caption: the media still fires
-                # and the text returns whole beside it — the old
-                # two-message shape, never a lost verdict.
-                out = fire(message, str(moment))
-                return text
+                # A fire that takes no buttons (old stubs, bare
+                # rigs): retry with the caption alone and let
+                # the outcome below speak — a TypeError here
+                # means the SIGNATURE, never the verdict, so the
+                # sent/reason handling must still run.
+                try:
+                    out = fire(message, str(moment),
+                               caption=caption)
+                except TypeError:
+                    # An older two-argument fire takes no caption
+                    # either: the media still fires and the text
+                    # returns whole beside it — the old
+                    # two-message shape, never a lost verdict.
+                    out = fire(message, str(moment))
+                    return text
             if not isinstance(out, dict):
                 return text
             if out.get("sent"):
