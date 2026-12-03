@@ -10105,7 +10105,9 @@ class PartnerRuntime(
         Formatting convention: reply text carrying <b> or <code>
         goes out as HTML (the adapter falls back to plain text if
         the platform rejects the markup — formatting never eats
-        the message)."""
+        the message).  A <blockquote> counts the same way, so a
+        collapsed detail block rides HTML on surfaces that take
+        it."""
         text, buttons = reply, None
         if hasattr(reply, "text") and hasattr(reply, "buttons"):
             text, buttons = str(reply.text), reply.buttons
@@ -10271,7 +10273,8 @@ class PartnerRuntime(
         self._typing_for(message.chat, text)
         parse_mode = "HTML" if ("<b>" in text or "<code>" in text
                                 or "<i>" in text or "<a " in text
-                                or "<a>" in text) else ""
+                                or "<a>" in text
+                                or "<blockquote" in text) else ""
         if session:
             _was_media = self._live_session_registry().is_media(
                 str(message.chat.key or ""), session)

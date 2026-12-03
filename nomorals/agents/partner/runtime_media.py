@@ -5102,11 +5102,13 @@ class RuntimeMediaMixin:
             return False
 
     @staticmethod
-    def _play_clean_reason(reason: Any) -> str:
+    def _play_clean_reason(reason: Any, *, cap: int | None = 120) -> str:
         """A download-block reason safe for a user reply: no raw URLs
         (asset links are internal diagnostics), no doubled failure
         wording ("download failed: download failed:"), whitespace
-        collapsed, length-capped.  Never raises."""
+        collapsed, length-capped.  ``cap=None`` keeps the reason
+        whole — the collapsed detail carries it complete, never
+        clipped mid-word.  Never raises."""
         try:
             text = re.sub(r"https?://\S+", "", str(reason or ""))
             text = re.sub(
@@ -5114,7 +5116,7 @@ class RuntimeMediaMixin:
                 r"(?:\s*download (?:failed|blocked):)+",
                 r"\1", text)
             text = re.sub(r"\s+", " ", text).strip(" -—")
-            return text[:120]
+            return text if cap is None else text[:cap]
         except Exception:  # noqa: BLE001
             return ""
 
@@ -5191,10 +5193,12 @@ class RuntimeMediaMixin:
             return ""
 
     @classmethod
-    def _play_blocked_line(cls, item: Any, reason: Any) -> str:
+    def _play_blocked_line(cls, item: Any, reason: Any, *,
+                           full: bool = False) -> str:
         """One found-but-blocked fact for a user reply: the track,
         the source's human label, and the block reason cleaned (no
-        raw URLs, no doubled wording)."""
+        raw URLs, no doubled wording).  ``full`` keeps the reason
+        whole for the collapsed detail — never clipped mid-word."""
         try:
             from ...media.picklist import _KIND_LABELS
 
@@ -5202,7 +5206,8 @@ class RuntimeMediaMixin:
             label = _KIND_LABELS.get(kind, "") or kind
             who = (f" — {(item or {}).get('artist')}"
                    if (item or {}).get("artist") else "")
-            clean = cls._play_clean_reason(reason)
+            clean = cls._play_clean_reason(
+                reason, cap=None if full else 120)
             suffix = f" ({clean})" if clean else ""
             return (f"⚠ found “{(item or {}).get('title', '')}”{who} "
                     f"on {label} — but couldn't download it{suffix}.")
@@ -5759,11 +5764,21 @@ class RuntimeMediaMixin:
             # line.  Nothing was sent, nothing queued for download.
             return self._play_preview_line(preview_finds[0]), False
         lines = [f"couldn't download “{title}” from any source."]
-        for blocked_item, blocked_reason in blocked_matches[:3]:
+        detail: list[str] = []
+        for blocked_item, blocked_reason in blocked_matches:
             blocked_line = self._play_blocked_line(
-                blocked_item, blocked_reason)
+                blocked_item, blocked_reason, full=True)
             if blocked_line:
-                lines.append(blocked_line)
+                detail.append(blocked_line)
+        if detail:
+            # Same collapse as the pick-list offer: the count
+            # shows, the full reasons hide behind a tap.
+            from ...social.chat.present import collapse_block
+
+            n = len(detail)
+            lines.append(collapse_block(
+                f"{n} {'match' if n == 1 else 'matches'} blocked.",
+                detail, getattr(chat, "platform", "") or ""))
         # An arrived-but-wrong file (a preview-length clip for a
         # full-length track) is its own honesty fact — it rides the
         # report even outside the gated path, where no blocked
@@ -5844,15 +5859,26 @@ class RuntimeMediaMixin:
                 return ""
             lines = []
             if blocked_matches or preview_finds:
-                lines.append(
-                    f"couldn't download “{query}” — every match I "
-                    "found was blocked or preview-only:")
-            for it, reason in blocked_matches:
-                line = self._play_blocked_line(it, reason)
-                if line:
-                    lines.append(line)
-            for it in (preview_finds or [])[:1]:
-                lines.append(self._play_preview_note(it))
+                # The failure detail hides behind a tap
+                # (collapse_block): the visible message carries
+                # only the count and the shape — the pick list
+                # stays up front, unburied.
+                from ...social.chat.present import collapse_block
+
+                detail: list[str] = []
+                for it, reason in blocked_matches:
+                    line = self._play_blocked_line(
+                        it, reason, full=True)
+                    if line:
+                        detail.append(line)
+                for it in (preview_finds or []):
+                    detail.append(self._play_preview_note(it))
+                n = len(detail)
+                lines.append(collapse_block(
+                    f"couldn't download “{query}” — {n} "
+                    f"{'match' if n == 1 else 'matches'} blocked "
+                    "or preview-only.",
+                    detail, getattr(chat, "platform", "") or ""))
             if blocked_matches or preview_finds:
                 lines.append(
                     "the other results didn't match your request "

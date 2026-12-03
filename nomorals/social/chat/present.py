@@ -810,6 +810,38 @@ def render_text(doc: Doc, platform: Any = "telegram-bot") -> str:
     return render(doc, platform).text
 
 
+def collapse_block(summary: str, detail_lines: Any,
+                   platform: Any = "telegram-bot") -> str:
+    """One visible summary line with the detail folded behind a tap.
+
+    The shared collapse (music pick-list, owner 2026-12-02): an
+    error/detail block hides behind a tap on surfaces that have a
+    collapse affordance and never dumps raw on surfaces that do
+    not.  Telegram renders the detail in a native expandable
+    blockquote (``<blockquote expandable>``) — the lines ride
+    COMPLETE, never clipped mid-word.  Every other transport has
+    no collapse affordance, so only the summary shows and the
+    detail stays reachable by asking (the producer journals the
+    full detail; nothing is dumped raw).  Never raises: on any
+    failure returns the summary alone.
+    """
+    try:
+        lines = [str(x) for x in (detail_lines or [])
+                 if str(x).strip()]
+        summary = str(summary or "").strip()
+        if not lines:
+            return summary
+        dialect, _ = _family(platform)
+        if dialect == "html":
+            inner = "\n".join(_html.escape(x) for x in lines)
+            block = f"<blockquote expandable>{inner}</blockquote>"
+            return f"{summary}\n{block}" if summary else block
+        ask = "ask me why for the detail."
+        return f"{summary}\n{ask}" if summary else ask
+    except Exception:  # noqa: BLE001 - never eat the message
+        return str(summary or "")
+
+
 def body_text(doc: Doc) -> str:
     """The stored form of a Doc alert: the canonical house-dialect
     body *without* the title (the Notifier stores title and body
