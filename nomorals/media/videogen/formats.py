@@ -90,17 +90,14 @@ def _build_map_route(*, route: str = "", stops: Any = None
             "nodes": nodes, "edges": edges}
 
 
-def _build_movie(*, title: str = "", script: str = ""
-                 ) -> dict[str, Any]:
-    """Movie from a script: title + ``Name: <line> | Name: <line> …``.
-
-    A movie is HTML-inherent — it has no design form, so this builder
-    returns the HTML scene itself (``movie_html``) whichever funnel
-    calls it. The scene builder validates the script and computes the
-    duration from the dialogue, so a movie's duration is never the
-    caller's guess.
-    """
-    from .movie_scenes import movie_html, parse_movie_script
+def _movie_inputs(*, title: str = "", script: str = ""
+                  ) -> tuple[str, list[dict[str, Any]],
+                             list[dict[str, Any]]]:
+    """A movie's inputs: (title, cast, scenes) — one park scene from
+    chat, the camera wide for the full scene. Multi-scene movies with
+    camera keys are the library surface — the scenes list goes to the
+    director directly."""
+    from .movie_scenes import movie_characters_for, parse_movie_script
 
     name = (title or "").strip()
     text = (script or "").strip()
@@ -120,16 +117,25 @@ def _build_movie(*, title: str = "", script: str = ""
         raise VideogenError(
             "movie needs at least one dialogue line: /movie <title>: "
             "Name: <line> | Name: <line> …")
-    from .movie_scenes import movie_characters_for
-
     speakers = list(dict.fromkeys(str(line["speaker"]) for line in lines))
     cast = movie_characters_for(speakers)
-    # One scene from chat: the park set, the whole script, the camera
-    # wide for the full scene (the builder opens every scene wide).
-    # Multi-scene movies with camera keys are the library surface —
-    # movie_html takes the scenes list directly.
-    return movie_html(name, cast, [{"set": "park", "lines": lines,
-                                    "camera": []}])
+    return name, cast, [{"set": "park", "lines": lines, "camera": []}]
+
+
+def _build_movie(*, title: str = "", script: str = ""
+                 ) -> dict[str, Any]:
+    """Movie from a script: title + ``Name: <line> | Name: <line> …``.
+
+    A movie is HTML-inherent — it has no design form, so this builder
+    returns the HTML scene itself (``movie_html``) whichever funnel
+    calls it. The scene builder validates the script and computes the
+    duration from the dialogue, so a movie's duration is never the
+    caller's guess.
+    """
+    from .movie_scenes import movie_html
+
+    name, cast, scenes = _movie_inputs(title=title, script=script)
+    return movie_html(name, cast, scenes)
 
 
 def _build_headline(*, headline: str = "", lines: Any = None,
@@ -335,23 +341,34 @@ def render_format(name: str, *, duration_s: float = 5.0,
     the default: it is CPU-only and always available, while the HTML
     path needs the browser organ (Playwright + Chromium, which the
     organ self-provisions on first use).
+
+    A movie renders on the crafts instead (see
+    :mod:`nomorals.media.videogen.movie_film`): the same command
+    shape — title + script in, a real MP4 out — but the movie is a
+    FilmProject timeline (scenes as composition clips, dialogue on
+    the caption track, camera as keyframed layer tracks) rendered
+    through ``film/render.py``. The dialogue decides the duration,
+    never the caller's --seconds guess.
     """
+    from .movie_film import render_movie_film
     from .pipeline import generate
 
+    fmt = (name or "").strip().lower()
+    if fmt == "movie":
+        title, cast, scenes = _movie_inputs(
+            title=params.get("title", ""), script=params.get("script", ""))
+        if size is None or fps is None:
+            from ..motion_studio._core import profile_defaults
+
+            defaults = profile_defaults()
+            size = size or tuple(defaults["size"])
+            fps = fps or float(defaults["fps"])
+        return render_movie_film(
+            title, cast, scenes, out=out, size=size, fps=fps,
+            narrate=narrate, captions=captions,
+            browser_session_factory=params.get("browser_session_factory"))
     design = (build_html_format(name, **params) if html
               else build_format(name, **params))
-    if isinstance(design, dict) and design.get("kind") == "movie":
-        # A movie's duration is the scene's own computed duration —
-        # the dialogue decides how long the story runs, never the
-        # caller's --seconds guess.
-        duration_s = float(design.get("duration") or duration_s)
-        # A movie page carries its own subtitle pill (speaker + full
-        # line, part of the scene) — the pipeline's word captions
-        # would print the dialogue a second time underneath it, so a
-        # movie renders without them. Found by viewing real frames:
-        # the pill and the karaoke bar stacked and said different
-        # spans of the same dialogue at the same instant.
-        captions = False
     return generate("", backend="code", scene=design,
                     duration_s=duration_s, fps=fps, size=size, out=out,
                     narrate=narrate, captions=captions)

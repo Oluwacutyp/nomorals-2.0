@@ -267,6 +267,81 @@ def movie_characters_for(speakers: list[str]) -> list[dict[str, Any]]:
     return chars
 
 
+def _validate_cast(characters: list[dict[str, Any]]) -> list[str]:
+    """Cast names, validated: at least one character, every one named,
+    names distinct."""
+    if not characters:
+        raise ValueError("movie_html needs at least one character")
+    names = [str(c.get("name", "") or "").strip() for c in characters]
+    if any(not n for n in names):
+        raise ValueError("movie_html needs every character named")
+    if len(set(names)) != len(names):
+        raise ValueError(
+            f"movie_html needs distinct character names — got {names!r}")
+    return names
+
+
+def _validate_scene(scene: dict[str, Any],
+                    names: list[str]) -> list[dict[str, Any]]:
+    """One scene's lines, validated, as flat line dicts (with set)."""
+    set_name = str(scene.get("set", "") or "").strip()
+    if set_name not in SETS:
+        raise ValueError(
+            f"movie set {set_name!r} is not a set — known sets: "
+            f"{', '.join(SETS)}")
+    flat: list[dict[str, Any]] = []
+    for line in scene.get("lines") or []:
+        speaker = str(line.get("speaker", "") or "").strip()
+        if speaker not in names:
+            raise ValueError(
+                f"movie line speaks as {speaker!r}, who is not in "
+                f"the cast — cast: {', '.join(names)}")
+        text = str(line.get("text", "") or "").strip()
+        if not text:
+            raise ValueError(
+                f"movie line from {speaker!r} has no text")
+        expr = str(line.get("expression", "neutral") or "neutral")
+        if expr not in EXPRESSIONS:
+            raise ValueError(
+                f"movie expression {expr!r} is not known — "
+                f"{', '.join(EXPRESSIONS)}")
+        pose = str(line.get("pose", "standing") or "standing")
+        if pose not in POSES:
+            raise ValueError(
+                f"movie pose {pose!r} is not known — "
+                f"{', '.join(POSES)}")
+        flat.append({"speaker": speaker, "text": text,
+                     "expression": expr, "pose": pose,
+                     "set": set_name})
+    return flat
+
+
+def _cast_members(characters: list[dict[str, Any]]
+                  ) -> list[dict[str, Any]]:
+    """Cast dicts with resolved looks, blocking and facing."""
+    names = [str(c.get("name", "") or "").strip() for c in characters]
+    slugs = [_slug(n) for n in names]
+    cast: list[dict[str, Any]] = []
+    for i, c in enumerate(characters):
+        x = c.get("x")
+        if x is None:
+            x = 1280.0 * (i + 1) / (len(characters) + 1)
+        facing = str(c.get("facing") or "").strip().lower()
+        if facing not in ("left", "right"):
+            facing = "right" if float(x) < 640 else "left"
+        cast.append({"slug": slugs[i], "name": names[i],
+                     "skin": str(c.get("skin") or _PALETTE[i % 3]["skin"]),
+                     "hair": str(c.get("hair") or _PALETTE[i % 3]["hair"]),
+                     "hair_style": str(c.get("hair_style")
+                                       or _PALETTE[i % 3]["hair_style"]),
+                     "shirt": str(c.get("shirt")
+                                  or _PALETTE[i % 3]["shirt"]),
+                     "trousers": str(c.get("trousers")
+                                     or _PALETTE[i % 3]["trousers"]),
+                     "facing": facing, "x": float(x)})
+    return cast
+
+
 def movie_html(title: str, characters: list[dict[str, Any]],
                scenes: list[dict[str, Any]], *,
                accent: str = ACCENT) -> dict[str, Any]:
@@ -290,46 +365,12 @@ def movie_html(title: str, characters: list[dict[str, Any]],
     head = (title or "").strip()
     if not head:
         raise ValueError("movie_html needs a non-empty title")
-    if not characters:
-        raise ValueError("movie_html needs at least one character")
-    names = [str(c.get("name", "") or "").strip() for c in characters]
-    if any(not n for n in names):
-        raise ValueError("movie_html needs every character named")
-    if len(set(names)) != len(names):
-        raise ValueError(
-            f"movie_html needs distinct character names — got {names!r}")
+    names = _validate_cast(characters)
     if not scenes:
         raise ValueError("movie_html needs at least one scene")
     flat: list[dict[str, Any]] = []
     for s in scenes:
-        set_name = str(s.get("set", "") or "").strip()
-        if set_name not in SETS:
-            raise ValueError(
-                f"movie set {set_name!r} is not a set — known sets: "
-                f"{', '.join(SETS)}")
-        for line in s.get("lines") or []:
-            speaker = str(line.get("speaker", "") or "").strip()
-            if speaker not in names:
-                raise ValueError(
-                    f"movie line speaks as {speaker!r}, who is not in "
-                    f"the cast — cast: {', '.join(names)}")
-            text = str(line.get("text", "") or "").strip()
-            if not text:
-                raise ValueError(
-                    f"movie line from {speaker!r} has no text")
-            expr = str(line.get("expression", "neutral") or "neutral")
-            if expr not in EXPRESSIONS:
-                raise ValueError(
-                    f"movie expression {expr!r} is not known — "
-                    f"{', '.join(EXPRESSIONS)}")
-            pose = str(line.get("pose", "standing") or "standing")
-            if pose not in POSES:
-                raise ValueError(
-                    f"movie pose {pose!r} is not known — "
-                    f"{', '.join(POSES)}")
-            flat.append({"speaker": speaker, "text": text,
-                         "expression": expr, "pose": pose,
-                         "set": set_name})
+        flat.extend(_validate_scene(s, names))
     if not flat:
         raise ValueError("movie_html needs at least one dialogue line")
     ests = [_est_seconds(line["text"]) for line in flat]
@@ -364,24 +405,7 @@ def movie_html(title: str, characters: list[dict[str, Any]],
             cam.append([base + off, x, y, w, h])
     cam.sort(key=lambda k: k[0])
     slugs = [_slug(n) for n in names]
-    cast: list[dict[str, Any]] = []
-    for i, c in enumerate(characters):
-        x = c.get("x")
-        if x is None:
-            x = 1280.0 * (i + 1) / (len(characters) + 1)
-        facing = str(c.get("facing") or "").strip().lower()
-        if facing not in ("left", "right"):
-            facing = "right" if float(x) < 640 else "left"
-        cast.append({"slug": slugs[i], "name": names[i],
-                     "skin": str(c.get("skin") or _PALETTE[i % 3]["skin"]),
-                     "hair": str(c.get("hair") or _PALETTE[i % 3]["hair"]),
-                     "hair_style": str(c.get("hair_style")
-                                       or _PALETTE[i % 3]["hair_style"]),
-                     "shirt": str(c.get("shirt")
-                                  or _PALETTE[i % 3]["shirt"]),
-                     "trousers": str(c.get("trousers")
-                                     or _PALETTE[i % 3]["trousers"]),
-                     "facing": facing, "x": float(x)})
+    cast = _cast_members(characters)
     chars_svg = "".join(
         _character_svg(c["slug"], name=c["name"], skin=c["skin"],
                        hair=c["hair"], hair_style=c["hair_style"],
@@ -501,3 +525,113 @@ def movie_html(title: str, characters: list[dict[str, Any]],
     return {"title": head, "html": page, "seek": DEFAULT_SEEK_JS,
             "dialogue": dialogue, "duration": float(dur),
             "kind": "movie"}
+
+
+def movie_scene_page(title: str, characters: list[dict[str, Any]],
+                     scene: dict[str, Any], *,
+                     slot: float | None = None) -> dict[str, Any]:
+    """One scene as a standalone HTML page — one clip source inside
+    the film timeline, not the whole movie.
+
+    The page is the scene's drawn world at its own time: the set
+    background and the cast, with ``__devon_seek(t)`` moving mouths,
+    brows and arms through the scene's lines. It carries NO mast, NO
+    subtitle pill, NO clock/bar, and NO camera JavaScript — those
+    jobs belong to the film timeline now (title track, caption track,
+    keyframed layer tracks). ``slot`` is the movie-wide line slot so
+    the scene's dialogue windows match the flat path's; omitted, it
+    is computed from this scene's lines alone.
+
+    Returns the scene dict the frame session renders —
+    ``{"title", "html", "seek", "dialogue", "duration", "kind"}`` —
+    where ``"dialogue"`` carries each line with its scene-local
+    window (``start`` / ``end`` / ``speak`` seconds).
+    """
+    head = (title or "").strip()
+    if not head:
+        raise ValueError("movie_scene_page needs a non-empty title")
+    names = _validate_cast(characters)
+    flat = _validate_scene(scene, names)
+    if not flat:
+        raise ValueError(
+            "movie_scene_page needs at least one dialogue line")
+    if slot is None:
+        slot = max(_est_seconds(ln["text"]) for ln in flat) + _SLOT_PAD_S
+    slot = float(slot)
+    if slot <= 0:
+        raise ValueError(f"movie_scene_page needs a positive slot — {slot}")
+    dur = max(0.5, slot * len(flat))
+    dialogue: list[dict[str, Any]] = []
+    for i, line in enumerate(flat):
+        dialogue.append({**line, "start": i * slot,
+                         "end": (i + 1) * slot,
+                         "speak": _est_seconds(line["text"])})
+    cast = _cast_members(characters)
+    chars_svg = "".join(
+        _character_svg(c["slug"], name=c["name"], skin=c["skin"],
+                       hair=c["hair"], hair_style=c["hair_style"],
+                       shirt=c["shirt"], trousers=c["trousers"],
+                       facing=c["facing"], x=c["x"])
+        for c in cast)
+    sets_svg = _background_svg(flat[0]["set"])
+    lines_json = json.dumps(dialogue)
+    chars_json = json.dumps([c["slug"] for c in cast])
+    page = f"""<!doctype html>
+<html><head><meta charset="utf-8"><style>
+  * {{ margin: 0; padding: 0; box-sizing: border-box; }}
+  body {{ background: #0a0a0e; color: #f5f5f5; width: 100vw; height: 100vh;
+         font-family: sans-serif; position: relative; overflow: hidden; }}
+  #stage {{ position: absolute; inset: 0; width: 100vw; height: 100vh; }}
+</style></head><body>
+  <svg id="stage" viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid slice">
+    <defs>
+      <linearGradient id="sky-park" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="#7fb2e5"/><stop offset="1" stop-color="#cfe8f7"/>
+      </linearGradient>
+    </defs>
+    {sets_svg}
+    {chars_svg}
+  </svg>
+  <script>
+    const LINES = {lines_json};
+    const CHARS = {chars_json};
+    const SLOT = {slot:.3f};
+    const DUR = {dur:.3f};
+    function setOp(id, v) {{
+      const el = document.getElementById(id);
+      if (el) el.setAttribute('opacity', v ? '1' : '0');
+    }}
+    function _slug(s) {{
+      return String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '') || 'char';
+    }}
+    window.__devon_seek = (t) => {{
+      let li = -1;
+      if (t < DUR) li = Math.min(LINES.length - 1, Math.floor(t / SLOT));
+      const line = li >= 0 ? LINES[li] : null;
+      CHARS.forEach((slug) => {{
+        const mine = line && _slug(line.speaker) === slug;
+        const speaking = mine && t < line.start + line.speak;
+        const expr = mine ? line.expression : 'neutral';
+        const pose = mine ? line.pose : 'standing';
+        const flap = speaking && (((t - line.start) * 5) % 1 < 0.55);
+        setOp('mouth-open-' + slug, flap ? 1 : 0);
+        setOp('mouth-closed-' + slug,
+              (!flap && expr !== 'smile' && expr !== 'surprised') ? 1 : 0);
+        setOp('mouth-smile-' + slug, (!flap && expr === 'smile') ? 1 : 0);
+        setOp('mouth-surprised-' + slug,
+              (!flap && expr === 'surprised') ? 1 : 0);
+        setOp('brows-neutral-' + slug,
+              (expr === 'neutral' || expr === 'smile') ? 1 : 0);
+        setOp('brows-serious-' + slug, expr === 'serious' ? 1 : 0);
+        setOp('brows-surprised-' + slug, expr === 'surprised' ? 1 : 0);
+        setOp('arm-rest-' + slug, pose === 'standing' ? 1 : 0);
+        setOp('arm-point-' + slug, pose === 'pointing' ? 1 : 0);
+        setOp('arm-think-' + slug, pose === 'thinking' ? 1 : 0);
+      }});
+    }};
+  </script>
+</body></html>"""
+    return {"title": head, "html": page, "seek": DEFAULT_SEEK_JS,
+            "dialogue": dialogue, "duration": float(dur),
+            "kind": "movie-scene"}

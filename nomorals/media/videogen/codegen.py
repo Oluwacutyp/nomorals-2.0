@@ -232,6 +232,135 @@ class _RenderedSession:
             self._service.shutdown()
 
 
+class HtmlFrameSession:
+    """One headless-Chromium session serving many HTML pages as frames.
+
+    The film path renders a movie as several compositions, each holding
+    one HTML scene page; opening a fresh browser per frame would cost
+    a tab per frame. This session keeps one tab per distinct page
+    (keyed by the page's sha256 + frame size) and seeks it to ``t``
+    on demand, so a whole movie renders through a handful of tabs.
+    The viewport is the frame size, so pages render natively at the
+    size the compositor asks for.
+    """
+
+    def __init__(self, service: Any, *,
+                 size: tuple[int, int] = CODE_DEFAULT_SIZE,
+                 workdir: str | Path | None = None) -> None:
+        self._service = service
+        self._size = (int(size[0]), int(size[1]))
+        self._workdir = Path(workdir) if workdir is not None else None
+        self._tabs: dict[tuple[str, int, int], Any] = {}
+        self._tmp_paths: list[str] = []
+
+    def __enter__(self) -> HtmlFrameSession:
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.close()
+
+    def frame(self, html: str, seek_js: str, t: float,
+              width: int, height: int) -> Image.Image:
+        """The page's frame at time ``t`` (seconds), RGB.
+
+        ``seek_js`` is a JS function expression (or a function name)
+        taking the frame time — the page's own ``__devon_seek(t)``
+        hook by default. A page that cannot be opened, sought, or
+        captured raises :class:`VideogenError` naming the failure.
+        """
+        width, height = int(width), int(height)
+        if width <= 0 or height <= 0:
+            raise VideogenError(
+                f"HTML frame size must be positive, got {(width, height)}")
+        html_bytes = len(html.encode("utf-8"))
+        if html_bytes > _HTML_MAX_BYTES:
+            raise VideogenError(
+                "HTML scene is too large for capture: "
+                f"{html_bytes} bytes (max {_HTML_MAX_BYTES})")
+        key = (hashlib.sha256(html.encode("utf-8")).hexdigest(),
+               width, height)
+        tab = self._tabs.get(key)
+        if tab is None:
+            tab = self._open_page(html, width, height)
+            self._tabs[key] = tab
+        try:
+            tab.evaluate(seek_js, float(t))
+            raw = tab.screenshot_bytes()
+        except Exception as exc:  # noqa: BLE001 - wrapped, named
+            raise VideogenError(
+                "HTML frame capture failed at "
+                f"t={float(t):.3f}s: {exc}") from exc
+        try:
+            img = Image.open(io.BytesIO(bytes(raw))).convert("RGB")
+        except Exception as exc:  # noqa: BLE001 - wrapped, named
+            raise VideogenError(
+                "HTML frame capture returned no image: "
+                f"{exc}") from exc
+        if img.size != (width, height):
+            img = img.resize((width, height), Image.BICUBIC)
+        return img
+
+    def _open_page(self, html: str, width: int, height: int) -> Any:
+        """Write the page to a temp file and open its tab."""
+        parent = self._workdir
+        if parent is None:
+            parent = Path(tempfile.gettempdir())
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+                "w", suffix=".html", dir=str(parent), delete=False,
+                encoding="utf-8") as tmp:
+            tmp.write(html)
+            tmp_path = tmp.name
+        self._tmp_paths.append(tmp_path)
+        try:
+            return self._service.open_rendered_tab(
+                CODE_SESSION_NAME, Path(tmp_path).as_uri(),
+                stealth={"viewport": {"width": width, "height": height}},
+                retries=0)
+        except Exception as exc:  # noqa: BLE001 - wrapped, never hidden
+            raise VideogenError(
+                "HTML frame capture could not open the scene page: "
+                f"{exc}") from exc
+
+    def close(self) -> None:
+        tabs, self._tabs = self._tabs, {}
+        for tab in tabs.values():
+            with contextlib.suppress(Exception):
+                self._service.close_rendered_tab(tab.tab_id)
+        for tmp_path in self._tmp_paths:
+            with contextlib.suppress(Exception):
+                Path(tmp_path).unlink(missing_ok=True)
+        self._tmp_paths = []
+        with contextlib.suppress(Exception):
+            self._service.shutdown()
+
+
+def _open_frame_service(factory: Callable | None) -> Any:
+    """A browser service for HTML frame capture — injected or the
+    real organ. The factory returns a service with
+    ``open_rendered_tab`` / ``close_rendered_tab`` / ``shutdown``;
+    the production path is the real ``BrowserService``."""
+    if factory is not None:
+        try:
+            return factory()
+        except Exception as exc:  # noqa: BLE001 - wrapped, never hidden
+            raise VideogenError(
+                "HTML frame capture needs a headless browser: "
+                f"{exc}") from exc
+    try:
+        from ...browser.service import BrowserService
+    except Exception as exc:  # noqa: BLE001 - wrapped, never hidden
+        raise VideogenError(
+            "HTML frame capture needs the browser organ: "
+            f"{exc}") from exc
+    try:
+        return BrowserService()
+    except Exception as exc:  # noqa: BLE001 - wrapped, never hidden
+        raise VideogenError(
+            "HTML frame capture needs a headless browser: "
+            f"{exc}") from exc
+
+
 def _open_browser_session(factory: Callable | None, *,
                           size: tuple[int, int] | None = None):
     """A browser session for HTML capture — injected or the real organ.

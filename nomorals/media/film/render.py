@@ -155,12 +155,14 @@ class _Sampler:
     """One project's frame function: clip -> picture at time t."""
 
     def __init__(self, project: FilmProject, width: int, height: int,
-                 comp_store: CompositionStore) -> None:
+                 comp_store: CompositionStore,
+                 html_frame: Any | None = None) -> None:
         self.project = project
         self.width = width
         self.height = height
         self.fps = project.fps
         self.comp_store = comp_store
+        self._html_frame = html_frame
         self._readers: dict[str, _VideoReader] = {}
         self._stills: dict[str, Image.Image] = {}
 
@@ -187,7 +189,8 @@ class _Sampler:
             frame[:, :] = color
         elif clip.kind == "composition":
             comp = self.comp_store.load(clip.source)
-            frame = np.asarray(render_composition(comp, media_t))
+            frame = np.asarray(render_composition(
+                comp, media_t, html_frame=self._html_frame))
             if frame.shape[:2] != (self.height, self.width):
                 frame = np.asarray(
                     Image.fromarray(frame).resize(
@@ -312,15 +315,20 @@ class _Sampler:
                               title.text, font=font, fill=(*color, 255),
                               anchor="mm", stroke_width=2,
                               stroke_fill=(0, 0, 0, 180))
-        # captions on top (videogen/captions draws in place)
-        words: list[dict[str, Any]] = []
+        # captions on top (videogen/captions draws in place) — one
+        # draw per caption clip, so each clip's line stands alone.
+        # Merging every clip's words into one list printed the whole
+        # dialogue at once: the layout packs consecutive words into
+        # one visual line, so a movie's three line-clips read as one
+        # long caption instead of the line being spoken.
+        # draw_captions is a no-op for a clip with no word active
+        # at ``t``, so clips outside their window cost nothing.
         for track in self.project.tracks:
             if track.kind != "caption":
                 continue
             for cap in track.items:
-                words.extend(cap.words)
-        if words:
-            draw_captions(img, words, t)
+                if cap.words:
+                    draw_captions(img, cap.words, t)
         return np.asarray(img)
 
 
@@ -350,10 +358,18 @@ def render_project(project: FilmProject, out_path: str | Path, *,
                    narration_segments: list[tuple[float, float]] | None = None,
                    profile: str = "workstation",
                    allow_full_res: bool = False,
-                   comp_store: CompositionStore | None = None) -> dict[str, Any]:
+                   comp_store: CompositionStore | None = None,
+                   html_frame: Any | None = None) -> dict[str, Any]:
     """Render the project to ``out_path`` (MP4). Returns a report
     dict — ``{"ok": True, ...}`` on success, ``{"ok": False,
-    "error": ...}`` naming the cause on any failure."""
+    "error": ...}`` naming the cause on any failure.
+
+    ``html_frame`` is the browser-backed frame source for compositions
+    holding ``html`` layers (see
+    :mod:`nomorals.media.effects.composition`): a callable
+    ``(html, seek_js, t, width, height) -> PIL image``. Without one,
+    an ``html`` layer fails the render with ok:false naming it —
+    never a blank frame."""
     out = Path(out_path)
     work = Path(workdir)
     work.mkdir(parents=True, exist_ok=True)
@@ -364,7 +380,8 @@ def render_project(project: FilmProject, out_path: str | Path, *,
                                narration_segments=narration_segments,
                                profile=profile,
                                allow_full_res=allow_full_res,
-                               comp_store=comp_store)
+                               comp_store=comp_store,
+                               html_frame=html_frame)
     except Exception as exc:  # noqa: BLE001 - the report names the cause
         return {"ok": False, "error": str(exc), "path": str(out),
                 "project": project.name}
@@ -375,7 +392,8 @@ def _render_project(project: FilmProject, out: Path, work: Path, *,
                     bed_wav: str | Path | None,
                     narration_segments: list[tuple[float, float]] | None,
                     profile: str, allow_full_res: bool,
-                    comp_store: CompositionStore | None) -> dict[str, Any]:
+                    comp_store: CompositionStore | None,
+                    html_frame: Any | None) -> dict[str, Any]:
     problems = project.validate()
     if problems:
         return {"ok": False, "error": "; ".join(problems),
@@ -407,7 +425,8 @@ def _render_project(project: FilmProject, out: Path, work: Path, *,
     if duration <= 0:
         return {"ok": False, "error": "project is empty — no clips",
                 "path": str(out), "project": project.name}
-    sampler = _Sampler(project, width, height, store)
+    sampler = _Sampler(project, width, height, store,
+                       html_frame=html_frame)
     try:
         # segments: split at shot boundaries of the first video track
         video_tracks = [tr for tr in project.tracks
@@ -498,10 +517,18 @@ def _render_project(project: FilmProject, out: Path, work: Path, *,
                                       audio_dir / "mixed_norm.wav")
             loudness = norm["after"]
             out.parent.mkdir(parents=True, exist_ok=True)
+            # The mux is cut to the project duration, not -shortest:
+            # the mixed audio is already exactly `duration` long, but
+            # -shortest compares stream timestamps at packet
+            # granularity and lopped the last ~0.25s of video off a
+            # 9.25s movie (111 frames in, 108 out) even though audio
+            # and video were the same length. -t keeps the full
+            # picture; the mix is padded to duration by mix_audio,
+            # so nothing trails.
             proc = subprocess.run(
                 [ffmpeg_path(), "-y", "-i", str(video_only),
                  "-i", str(norm["path"]), "-c:v", "copy", "-c:a", "aac",
-                 "-b:a", "160k", "-shortest", str(out)],
+                 "-b:a", "160k", "-t", f"{duration:.6f}", str(out)],
                 capture_output=True, text=True, timeout=600)
             if proc.returncode != 0:
                 return {"ok": False,

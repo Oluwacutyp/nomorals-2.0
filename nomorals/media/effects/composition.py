@@ -36,7 +36,20 @@ __all__ = [
 ]
 
 BLEND_MODES = ("normal", "multiply", "screen", "overlay", "add")
-LAYER_KINDS = ("solid", "text", "image", "shape")
+LAYER_KINDS = ("solid", "text", "image", "shape", "html")
+
+#: The seek function an ``html`` layer's page is expected to define:
+#: ``__devon_seek(t)`` moves the page to its state at ``t`` seconds.
+#: The default seek is tolerant — a page without the hook renders its
+#: static state — so a plain HTML page is a valid layer; a caller
+#: that needs the seek to run (the movie director) names the hook
+#: directly and fails loudly when it is missing.
+DEFAULT_HTML_SEEK_JS = ("(t) => { if (window.__devon_seek) "
+                        "window.__devon_seek(t); }")
+
+#: An ``html`` layer's source is capped like the videogen code path —
+#: a whole page, not a video file smuggled into a composition.
+_HTML_MAX_BYTES = 2_000_000
 
 
 class CompositionError(ValueError):
@@ -59,6 +72,14 @@ class Layer:
     or a :class:`~.keyframes.PropertyTrack`. ``opacity`` is a number
     or a track too. ``effects`` is a list of ``{"name": ..., "params":
     {...}}`` raster effects, applied bottom-to-top in order.
+
+    An ``html`` layer carries a whole HTML page in ``html`` (inline,
+    no network): the page is rendered in a browser tab at the layer's
+    size and its ``__devon_seek(t)`` function — named by
+    ``html_seek`` — moves it to time ``t``. The browser is never
+    imported here: rendering an ``html`` layer needs an ``html_frame``
+    callable passed to :func:`render_composition`, which turns
+    ``(html, seek_js, t, width, height)`` into a PIL image.
     """
 
     kind: str = "solid"
@@ -67,6 +88,8 @@ class Layer:
     font_size: int = 48
     image_path: str | None = None
     shape: str = "rect"
+    html: str = ""
+    html_seek: str = ""
     size: tuple[int, int] | None = None
     transform: dict[str, float | PropertyTrack] = field(default_factory=dict)
     opacity: float | PropertyTrack = 1.0
@@ -89,6 +112,12 @@ class Layer:
             raise CompositionError("an image layer needs image_path")
         if self.kind == "text" and not self.text:
             raise CompositionError("a text layer needs text")
+        if self.kind == "html":
+            if not self.html:
+                raise CompositionError("an html layer needs html")
+            if len(self.html.encode("utf-8")) > _HTML_MAX_BYTES:
+                raise CompositionError(
+                    f"html layer exceeds {_HTML_MAX_BYTES} bytes")
         if self.size is not None and (self.size[0] <= 0 or self.size[1] <= 0):
             raise CompositionError(f"layer size must be positive, got {self.size!r}")
         for key in self.transform:
@@ -115,6 +144,8 @@ class Layer:
             "font_size": self.font_size,
             "image_path": self.image_path,
             "shape": self.shape,
+            "html": self.html,
+            "html_seek": self.html_seek,
             "size": list(self.size) if self.size else None,
             "transform": {k: _serialise(v)
                           for k, v in self.transform.items()},
@@ -138,6 +169,8 @@ class Layer:
             font_size=int(data.get("font_size", 48)),
             image_path=data.get("image_path"),
             shape=str(data.get("shape", "rect")),
+            html=str(data.get("html", "")),
+            html_seek=str(data.get("html_seek", "")),
             size=tuple(data["size"]) if data.get("size") else None,
             transform={k: _restore(v)
                        for k, v in (data.get("transform") or {}).items()},
@@ -207,9 +240,31 @@ class Composition:
 # ---------------------------------------------------------------------------
 
 def _render_layer_bitmap(layer: Layer, comp: Composition,
-                         t: float) -> Image.Image:
-    """The layer's own pixels at its own size (before transform)."""
+                         t: float, html_frame=None) -> Image.Image:
+    """The layer's own pixels at its own size (before transform).
+
+    ``html_frame`` is the browser-backed frame source for ``html``
+    layers: a callable ``(html, seek_js, t, width, height) -> PIL
+    image``. Without one, an ``html`` layer is an error naming the
+    missing source — never a blank frame.
+    """
     size = layer.size or (comp.width, comp.height)
+    if layer.kind == "html":
+        if html_frame is None:
+            raise CompositionError(
+                "an html layer needs an html_frame callable — pass one to "
+                "render_composition; the effects compositor never opens a "
+                "browser itself")
+        frame = html_frame(layer.html,
+                           layer.html_seek or DEFAULT_HTML_SEEK_JS,
+                           t, size[0], size[1])
+        if not isinstance(frame, Image.Image):
+            raise CompositionError(
+                "html_frame must return a PIL image, got "
+                f"{type(frame).__name__}")
+        if frame.size != size:
+            frame = frame.resize(size, Image.BICUBIC)
+        return frame.convert("RGBA")
     if layer.kind == "solid":
         return Image.new("RGBA", size, (*layer.color, 255))
     if layer.kind == "shape":
@@ -257,14 +312,21 @@ def _blend(base: np.ndarray, layer: np.ndarray, mode: str) -> np.ndarray:
     return layer
 
 
-def render_composition(comp: Composition, t: float) -> Image.Image:
-    """The composition's frame at time ``t`` (seconds), RGB."""
+def render_composition(comp: Composition, t: float,
+                       *, html_frame=None) -> Image.Image:
+    """The composition's frame at time ``t`` (seconds), RGB.
+
+    ``html_frame`` is the browser-backed frame source for ``html``
+    layers (see :func:`_render_layer_bitmap`); compositions without
+    one render exactly as before.
+    """
     canvas = Image.new("RGBA", (comp.width, comp.height),
                        (*comp.background, 255))
     for layer in comp.layers:
         if not layer.visible:
             continue
-        bitmap = _render_layer_bitmap(layer, comp, t)
+        bitmap = _render_layer_bitmap(layer, comp, t,
+                                      html_frame=html_frame)
         scale = _value(layer.transform.get("scale", 1.0), t)
         if scale != 1.0:
             bitmap = bitmap.resize(
@@ -320,7 +382,8 @@ def render_composition(comp: Composition, t: float) -> Image.Image:
 
 def render_composition_video(comp: Composition, out: str | Path, *,
                              workdir: str | Path | None = None,
-                             audio: str | Path | None = None) -> dict[str, Any]:
+                             audio: str | Path | None = None,
+                             html_frame=None) -> dict[str, Any]:
     """Render the whole composition to an MP4 via the motion-studio
     frame pipe. Returns a report dict; raises CompositionError only
     for a bad document — an encode failure raises the pipe's own
@@ -331,7 +394,8 @@ def render_composition_video(comp: Composition, out: str | Path, *,
         Path(workdir).mkdir(parents=True, exist_ok=True)
     n = comp.n_frames
     render_sequence(n, comp.width, comp.height, comp.fps, out_path,
-                    lambda i, t: np.asarray(render_composition(comp, t)),
+                    lambda i, t: np.asarray(
+                        render_composition(comp, t, html_frame=html_frame)),
                     audio=audio)
     return {"ok": True, "path": str(out_path), "frames": n,
             "duration": comp.duration, "fps": comp.fps,

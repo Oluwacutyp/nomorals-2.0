@@ -8632,10 +8632,10 @@ class RuntimeMediaMixin:
             if kind == "movie":
                 # A movie's duration comes from its own dialogue, so
                 # --seconds is parsed above and then ignored here —
-                # the usage does not advertise it. --no-captions is
-                # likewise moot: a movie page carries its own subtitle
-                # pill, so the pipeline captions are off for movies
-                # (see render_format).
+                # the usage does not advertise it. The movie's
+                # subtitles are the film caption track now (the scene
+                # page carries no pill), so --no-captions drops the
+                # track instead of being moot.
                 if not tail:
                     return ("usage: /movie <title>: Name: <line> | "
                             "Name: <line> … [--silent]")

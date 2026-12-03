@@ -262,7 +262,12 @@ def test_render_format_movie_renders_real(tmp_path):
                         out=str(tmp_path / "movie.mp4"), narrate=False,
                         captions=False)
     # The movie's own duration wins over the caller's --seconds guess.
-    assert res.meta["source"] == "html"
+    # The movie renders on the crafts now (owner order 2026-12-03):
+    # source "film", not the flat "html" capture — the contact sheet
+    # and the white-text checks below still hold, because the title
+    # card and the caption track put white text on every sampled
+    # frame just as the mast and subtitle pill did.
+    assert res.meta["source"] == "film"
     assert Path(res.path).is_file()
     assert Path(res.meta["contact_sheet"]).is_file()
     thumbs = _thumbs(str(res.meta["contact_sheet"]))
@@ -274,17 +279,26 @@ def test_render_format_movie_renders_real(tmp_path):
 
 @pytest.mark.skipif(not playwright_usable(),
                     reason="no usable playwright+chromium on this box")
-def test_render_format_movie_has_no_pipeline_captions(tmp_path):
-    """A movie page carries its own subtitle pill — the pipeline's
-    word captions would print the dialogue a second time underneath
-    it (found by viewing real frames), so a movie renders without
-    them even when the caller leaves captions on."""
+def test_render_format_movie_captions_are_the_film_track(tmp_path):
+    """The movie's subtitles are the film caption track now.
+
+    The flat path carried its own subtitle pill, so the pipeline's
+    word captions had to stay off (they would print the dialogue a
+    second time underneath it). The crafts path has no pill — the
+    scene page is one clip source — so the dialogue rides the film
+    caption track instead, and the SRT beside the MP4 carries the
+    same windows. There is still exactly one subtitle source, and
+    the pipeline's word captions stay off for movies.
+    """
     res = render_format("movie", title="Test", script=SHORT_SCRIPT,
                         duration_s=5.0, fps=12.0, size=SIZE,
                         out=str(tmp_path / "movie-nocap.mp4"),
                         narrate=False, captions=True)
-    assert res.meta["captions"]["status"] == "off"
+    assert res.meta["captions"]["status"] == "film"
     assert Path(res.path).is_file()
+    srt = Path(res.meta["captions"]["srt"])
+    assert srt.is_file()
+    assert "Ana: Hi." in srt.read_text(encoding="utf-8")
 
 
 @pytest.mark.skipif(not playwright_usable(),
@@ -385,11 +399,12 @@ def test_chat_movie_sends_to_chat(monkeypatch):
     assert os.path.isfile(call["path"])
     assert "narrated by test-tone" in call["caption"]
     assert call["path"] in reply
-    # The note names the RENDER kind (html), not the format — see
-    # pipeline.py: the record's kind is "html" for every HTML scene,
-    # movie included. The movie-ness is proven by the render test
-    # (source html + the subtitle moving between lines).
-    assert "code-rendered html scene" in reply
+    # The note names the RENDER path now — the movie renders through
+    # the film timeline (FilmProject + EffectCraft), not the flat
+    # HTML capture, so its note reads "film-timeline movie". The
+    # movie-ness is proven by the render test (source film + the
+    # subtitle moving between lines).
+    assert "film-timeline movie" in reply
     Path(call["path"]).unlink()
     sheet = Path(call["path"].replace(".mp4", ".contact.png"))
     if sheet.is_file():
@@ -442,9 +457,9 @@ def test_cli_code_movie_renders_real(tmp_path, capsys):
                               seconds=5.0, out=str(out), html=False)
     assert _cmd_code(args, None) == 0
     assert out.is_file()
-    # The note names the RENDER kind (html), not the format — a movie
-    # renders through the HTML path, so its note reads "html scene".
-    assert "code-rendered html scene" in capsys.readouterr().out
+    # The note names the RENDER path — a movie renders through the
+    # film timeline now, so its note reads "film-timeline movie".
+    assert "film-timeline movie" in capsys.readouterr().out
 
 
 def test_cli_code_movie_usage(capsys):
