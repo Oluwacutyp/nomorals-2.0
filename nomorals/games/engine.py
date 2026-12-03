@@ -1001,6 +1001,7 @@ class GameEngine:
                 except Exception:  # noqa: BLE001
                     _log.debug("fair table init failed", exc_info=True)
             self._mirror_inventory(room)
+            self._mirror_arena_bouts(room)
             self._rooms[chat_key] = room
             self._by_id[room.id] = room
         msgs: list[str] = []
@@ -1065,6 +1066,30 @@ class GameEngine:
         """
         for p in room.humans:
             self._mirror_player(room, p)
+
+    def _mirror_arena_bouts(self, room: Room) -> None:
+        """Seed the arena's bout counter from the durable ledger.
+
+        The boss roll in ``BattleArenaGame._spawn_enemy`` fires on
+        every 10th bout (``_arena_bouts % 10 == 0``), but the counter
+        lived only in room state — and a room ends after one bout, so
+        it was always 1 at spawn and the boss never fired. The count
+        of finished arena bouts already lives per player in the
+        profile's ``per_game["arena"]["played"]`` (``record_outcome``
+        bumps it at every finish), so seed the room counter from
+        there at setup — the same snapshot-at-setup shape as
+        ``_mirror_inventory``, so game code stays pure. A failed read
+        leaves the state as ``new_state`` left it (no seed → bout 1,
+        today's behaviour); it must never break the start.
+        """
+        if room.game != "arena" or not room.humans:
+            return
+        try:
+            prof = self.store.get_for(room.humans[0])
+            played = (prof.per_game or {}).get("arena") or {}
+            room.state["_arena_bouts"] = int(played.get("played") or 0)
+        except Exception:  # noqa: BLE001
+            _log.debug("arena bouts seed failed", exc_info=True)
 
     def _mirror_player(self, room: Room, player: Player) -> None:
         """Mirror ONE player's inventory/gear/progression/skills into
