@@ -192,6 +192,20 @@ def _actionable_or_text(text: str, rows: list, *, session: str = "",
 #: taps spawned three messages).
 _STATS_SESSION = "stats"
 
+#: The skills flow's live-session name: the learnt-only list, the
+#: school catalogue, and the combos catalogue are views of ONE
+#: live message — Browse / Back taps edit it in place.
+_SKILLS_SESSION = "skills"
+
+#: The mastery flow's live-session name: the board and a game's
+#: detail are views of ONE live message.
+_MASTERY_SESSION = "mastery"
+
+#: The shop flow's live-session name: the shop shelf and the kit
+#: are views of ONE live message — Shop / Inventory / Back taps
+#: edit it in place.
+_SHOP_SESSION = "shop"
+
 #: Platforms whose inline-button taps edit the live message in
 #: place. Telegram's three endpoints edit; WhatsApp keeps fresh
 #: sends — the owner asked for Telegram only here, and WhatsApp's
@@ -202,13 +216,21 @@ _TELEGRAM_EDIT_PLATFORMS = frozenset(
     {"telegram", "telegram-bot", "telegram-personal"})
 
 
+def _edits_in_place(player: Any) -> bool:
+    """True when this player's taps edit the live message in place
+    — Telegram only (see ``_TELEGRAM_EDIT_PLATFORMS``). A player
+    with no platform (unit stubs, console calls) gets False: the
+    reply stays exactly today's fresh send."""
+    platform = str(getattr(player, "platform", "") or "").strip().lower()
+    return platform in _TELEGRAM_EDIT_PLATFORMS
+
+
 def _stats_edits_in_place(player: Any) -> bool:
     """True when the stats flow may declare its live session for
     this player — Telegram only (see ``_TELEGRAM_EDIT_PLATFORMS``).
     A player with no platform (unit stubs, console calls) gets
     False: the reply stays exactly today's fresh send."""
-    platform = str(getattr(player, "platform", "") or "").strip().lower()
-    return platform in _TELEGRAM_EDIT_PLATFORMS
+    return _edits_in_place(player)
 
 
 def _stats_rows(unspent: int) -> list:
@@ -657,11 +679,20 @@ class RuntimeGamesMixin:
                 live = (getattr(player, "name", "") or "").strip()
                 if live:
                     overrides[player.key] = live
+            # The board rides the stats live session with the profile
+            # and analysis: one message for the whole stats ↔ profile
+            # ↔ analysis ↔ board cluster, edited in place per tap.
+            # Back goes where the user came from: the profile hub.
+            _board_session = (
+                _STATS_SESSION if _edits_in_place(player) else "")
             return _actionable_or_text(
                 engine.board.render(10, game=game,
                                     name_overrides=overrides),
                 [[("🎮 Play", "game list"),
-                  ("📊 My stats", "game stats")]])
+                  ("📊 My stats", "game stats")],
+                 [("↩️ Back", "game profile")]],
+                session=_board_session,
+                session_edit=bool(_board_session))
         if verb == "profile":
             from ...games.players import render_full_profile
             from ...games.titles import TitleStore
@@ -675,7 +706,10 @@ class RuntimeGamesMixin:
                               ("🛒 Shop", "game shop"),
                               ("🏆 Leaderboard", "game leaderboard")],
                              [("📊 My stats", "stats"),
-                              ("📊 Analysis", "game analysis from:profile")]]
+                              ("📊 Analysis", "game analysis from:profile")],
+                             # Back goes where the user came from:
+                             # the stats sheet that opens the profile.
+                             [("↩️ Back", "stats")]]
             _profile_session = (
                 _STATS_SESSION
                 if _stats_edits_in_place(player) else "")
@@ -800,25 +834,47 @@ class RuntimeGamesMixin:
         if verb == "balance":
             if player is None:
                 return "balance needs a chat sender — run it where you play."
+            from ...social.chat.design import number as _design_number
             prof = engine.store.get_for(player)
             items = ", ".join(f"{k}×{v}" for k, v in (prof.items or {}).items()) or "none"
             return _actionable_or_text(
-                f"🪙 {prof.coins:,} · {prof.points:,} points · items: {items}",
+                f"🪙 {_design_number(f'{prof.coins:,}')} · "
+                f"{_design_number(f'{prof.points:,}')} points · items: {items}",
                 [[("🎮 Play", "game list")]])
         if verb == "shop":
             rest = " ".join(parts[1:]).strip()
+            _shop_session = (
+                _SHOP_SESSION if _edits_in_place(player) else "")
             if rest.startswith("buy ") and player is not None:
                 ok, msg = engine.economy.purchase(player, rest[4:].strip())
                 return _actionable_or_text(
                     msg,
                     [[("🛒 Shop", "game shop"),
-                      ("🎒 Inventory", "inventory")]])
+                      ("🎒 Inventory", "inventory")]],
+                    session=_shop_session,
+                    session_edit=bool(_shop_session))
             text = engine.economy.catalog_text("", player)
             items = [i for i in engine.economy.catalog("")
                      if i.slug not in ("gear_sword", "gear_armor")]
-            rows = [[(f"🛒 Buy {i.name}", f"game shop buy {i.slug}")
-                     for i in items]]
-            return _actionable_or_text(text, rows)
+            # One row per pair: a single row carrying every Buy
+            # button breaks Telegram's 8-buttons-per-row cap (the
+            # catalogue holds ~20 items), so the keyboard fails and
+            # the shop ships with no working buttons at all.
+            buy_pairs = [(f"🛒 Buy {i.name}", f"game shop buy {i.slug}")
+                         for i in items]
+            rows = [buy_pairs[i:i + 2]
+                    for i in range(0, len(buy_pairs), 2)]
+            # The gear header names /inventory — the kit is one tap
+            # away, never a command to guess. Back goes where the
+            # user came from: the profile hub that opens the shop.
+            rows.append([("🎒 Inventory", "inventory")])
+            rows.append([("↩️ Back", "game profile")])
+            # The shop OPENS the shop live session: kit / back taps
+            # edit this one message on Telegram.
+            return _actionable_or_text(
+                text, rows,
+                session=_shop_session,
+                session_edit=bool(_shop_session))
         if verb == "fair":
             # provable-fairness status for the live table in this chat
             from ...games.fairness import FAIR_GAMES, verify
@@ -1290,34 +1346,49 @@ class RuntimeGamesMixin:
         store, gear = engine.store, engine.gear
         prof = store.get_for(player)
         ref = (ref or "").strip().lower()
+        # The kit rides the shop live session: equip / unequip /
+        # repair confirmations edit the shop message in place on
+        # Telegram instead of spawning a follow-up per tap.
+        _kit_session = (
+            _SHOP_SESSION if _edits_in_place(player) else "")
 
         def _piece_line(inst: Any) -> str:
             from ...games.gear import GEAR_CATALOG, durability_display, effective_stats
+            from ...social.chat.design import name as _design_name
+            from ...social.chat.design import number as _design_number
             defn = GEAR_CATALOG.get(inst.slug)
             stats = ""
             if defn is not None:
                 atk, df = effective_stats(defn)
-                stats = (f"+{atk} atk" if defn.slot == "weapon"
-                         else f"+{df} def")
+                stats = (f"+{_design_number(atk)} atk" if defn.slot == "weapon"
+                         else f"+{_design_number(df)} def")
                 if defn.set_name:
-                    stats += f" · {defn.set_name} set"
+                    stats += f" · {_design_name(defn.set_name)} set"
             broken = " 💥 BROKEN" if inst.broken else ""
-            return (f"{inst.display_name()} [{inst.slug}] — {stats} · "
+            return (f"{_design_name(inst.display_name())} [{inst.slug}] — "
+                    f"{stats} · "
                     f"{durability_display(defn, inst.durability, inst.max_durability)}"
                     f"{broken}")
 
         if cmd == "inventory":
-            lines = [f"🎒 {player.name}'s kit — 🪙 {prof.coins}"]
+            from ...social.chat.design import divider as _design_divider
+            from ...social.chat.design import name as _design_name
+            from ...social.chat.design import number as _design_number
+            from ...social.chat.design import section as _design_section
+            lines = [f"🎒 {_design_name(player.name)}'s kit — "
+                     f"🪙 {_design_number(prof.coins)}"]
             worn = gear.equipped(player.key)
             if worn:
-                lines.append("equipped:")
+                lines.append(_design_section("EQUIPPED"))
                 for slot in ("weapon", "armor", "trinket"):
                     inst = worn.get(slot)
                     if inst:
                         lines.append(f"  [{slot}] {_piece_line(inst)}")
             pieces = [i for i in gear.list(player.key) if not i.equipped]
             if pieces:
-                lines.append("closet:")
+                if worn:
+                    lines.append(_design_divider())
+                lines.append(_design_section("CLOSET"))
                 for inst in pieces:
                     lines.append(f"  {_piece_line(inst)}")
             if not worn and not pieces:
@@ -1326,10 +1397,12 @@ class RuntimeGamesMixin:
             bonus = detect_set_bonus(worn)
             if bonus:
                 lines.append(
-                    f"✨ {bonus.set_name} set complete — {bonus.combo_name}! "
-                    f"(+{int(bonus.atk_pct * 100)}% atk, "
-                    f"+{int(bonus.def_pct * 100)}% def, combo every "
-                    f"{bonus.combo_every} attacks)")
+                    f"✨ {_design_name(bonus.set_name)} set complete — "
+                    f"{_design_name(bonus.combo_name)}! "
+                    f"(+{_design_number(int(bonus.atk_pct * 100))}% atk, "
+                    f"+{_design_number(int(bonus.def_pct * 100))}% def, "
+                    f"combo every {_design_number(bonus.combo_every)} "
+                    f"attacks)")
             consumables = ", ".join(
                 f"{k}×{v}" for k, v in prof.items.items()) or "none"
             lines.append(f"consumables: {consumables}")
@@ -1354,20 +1427,32 @@ class RuntimeGamesMixin:
                                   f"equip {inst.slug}"))
             if not worn and not pieces:
                 pairs.append(("🛒 Shop", "game shop"))
+            # Back goes where the user came from: the shop shelf
+            # that opens the kit.
+            pairs.append(("↩️ Back", "game shop"))
             rows = [pairs[i:i + 2] for i in range(0, len(pairs), 2)]
-            return _actionable_or_text("\n".join(lines), rows)
+            # The kit is a continuation of the shop live session:
+            # its taps edit the shop message in place on Telegram.
+            return _actionable_or_text(
+                "\n".join(lines), rows,
+                session=_kit_session,
+                session_edit=bool(_kit_session))
 
         if cmd == "equip":
             if not ref:
                 return "equip what? /inventory lists your gear."
             ok, msg = gear.equip(player.key, ref)
             return _actionable_or_text(
-                msg, [[("🎒 Inventory", "inventory")]])
+                msg, [[("🎒 Inventory", "inventory")]],
+                session=_kit_session,
+                session_edit=bool(_kit_session))
 
         if cmd == "unequip":
             ok, msg = gear.unequip(player.key, ref)
             return _actionable_or_text(
-                msg, [[("🎒 Inventory", "inventory")]])
+                msg, [[("🎒 Inventory", "inventory")]],
+                session=_kit_session,
+                session_edit=bool(_kit_session))
 
         if cmd == "repair":
             if not ref:
@@ -1375,7 +1460,9 @@ class RuntimeGamesMixin:
             ok, msg = gear.repair(player.key, ref)
             if not ok:
                 return _actionable_or_text(
-                    msg, [[("🎒 Inventory", "inventory")]])
+                    msg, [[("🎒 Inventory", "inventory")]],
+                    session=_kit_session,
+                    session_edit=bool(_kit_session))
             # msg is "DisplayName|cost" — deduct coins atomically, then apply.
             # spend_coins re-checks the balance inside its lock, so a stale
             # prof.coins read can't let two concurrent repairs overspend.
@@ -1392,7 +1479,9 @@ class RuntimeGamesMixin:
             if inst.durability >= inst.max_durability:
                 return _actionable_or_text(
                     f"{inst.display_name()} is already at full.",
-                    [[("🎒 Inventory", "inventory")]])
+                    [[("🎒 Inventory", "inventory")]],
+                    session=_kit_session,
+                    session_edit=bool(_kit_session))
             new_balance = store.spend_coins(player, cost,
                                             f"repair:{inst.slug}")
             if new_balance is None:
@@ -1400,17 +1489,23 @@ class RuntimeGamesMixin:
                 return _actionable_or_text(
                     (f"repairing {name} costs 🪙 {cost} — "
                      f"you have 🪙 {prof_now.coins}."),
-                    [[("🎒 Inventory", "inventory")]])
+                    [[("🎒 Inventory", "inventory")]],
+                    session=_kit_session,
+                    session_edit=bool(_kit_session))
             if gear.apply_repair(inst.id):
                 return _actionable_or_text(
                     f"🔧 {name} — good as new, 🪙 {cost}.",
-                    [[("🎒 Inventory", "inventory")]])
+                    [[("🎒 Inventory", "inventory")]],
+                    session=_kit_session,
+                    session_edit=bool(_kit_session))
             # repair failed after taking coins — refund, never lose coins.
             # (False also means a concurrent repair already fixed it.)
             store.add_coins(player, cost, f"repair-refund:{inst.slug}")
             return _actionable_or_text(
                 f"repair didn't go through — 🪙 {cost} refunded.",
-                [[("🎒 Inventory", "inventory")]])
+                [[("🎒 Inventory", "inventory")]],
+                session=_kit_session,
+                session_edit=bool(_kit_session))
 
         return f"unknown gear command {cmd!r}."
 
@@ -1496,6 +1591,9 @@ class RuntimeGamesMixin:
             bold as _design_bold,
         )
         from ...social.chat.design import (
+            divider as _design_divider,
+        )
+        from ...social.chat.design import (
             header as _design_header,
         )
         from ...social.chat.design import (
@@ -1503,6 +1601,9 @@ class RuntimeGamesMixin:
         )
         from ...social.chat.design import (
             number as _design_number,
+        )
+        from ...social.chat.design import (
+            section as _design_section,
         )
         engine = self._game_engine()
         store = engine.store
@@ -1597,7 +1698,7 @@ class RuntimeGamesMixin:
                         engine.db, player.key)
                 except Exception:  # noqa: BLE001
                     skill_used, combo_used = {}, {}
-                lines.append("learned:")
+                lines.append(_design_section("LEARNED"))
                 for slug in learned:
                     line = _learned_line(slug)
                     if line:
@@ -1610,7 +1711,8 @@ class RuntimeGamesMixin:
                     COMBO_CATALOG.items(), key=lambda kv: kv[1].name)
                     if k[0] in learned and k[1] in learned]
                 if mine:
-                    lines.append("your combos — both halves learned:")
+                    lines.append(_design_divider())
+                    lines.append(_design_section("YOUR COMBOS"))
                     for (first, second), combo in mine:
                         used = combo_used.get(combo.name, 0)
                         used_txt = (f" · hit {_design_number(used)}×"
@@ -1626,23 +1728,16 @@ class RuntimeGamesMixin:
                              "/skill upgrade <name>.")
             else:
                 lines.append("no skills learned yet.")
-            avail = [d for s, d in SKILL_CATALOG.items() if s not in learned]
-            if avail:
-                lines.append("the school teaches:")
-                for defn in avail:
-                    lines.append("  " + _skill_line(defn).replace("\n", "\n  "))
-                lines.append("learn one: /skill learn <name>")
-            # The list's own actions: Learn what the school
-            # teaches, Upgrade what's learned and has a next
-            # tier (a tap that can't pay, or a level short, fails
-            # honestly — the same rule the learn reply ships),
-            # and Cast the player's own combos when a fight is
-            # live in this chat (shared rule with the combos
-            # catalog — see _live_combo_pairs).
+            # The school catalogue lives BEHIND a tap, never in this
+            # view: the skills display shows only what the player
+            # has learnt. /skill school opens the catalogue.
+            # The list's own actions: Browse the school, Upgrade
+            # what's learned and has a next tier (a tap that can't
+            # pay, or a level short, fails honestly — the same rule
+            # the learn reply ships), and Cast the player's own
+            # combos when a fight is live in this chat (shared rule
+            # with the combos catalog — see _live_combo_pairs).
             pairs: list[tuple[str, str]] = []
-            for defn in avail:
-                pairs.append((f"📚 Learn {defn.name}",
-                              f"skill learn {defn.slug}"))
             for slug in learned:
                 defn = SKILL_CATALOG.get(slug)
                 if defn is None:
@@ -1654,11 +1749,55 @@ class RuntimeGamesMixin:
                         (f"⬆️ Upgrade {defn.name} (🪙 {nxt.cost})",
                          f"skill upgrade {defn.slug}"))
             pairs.extend(_live_combo_pairs(engine, chat_key, learned))
+            pairs.append(("📚 Browse the school", "skill school"))
+            # The list names the arena ("cast actives in the arena")
+            # — a stranger reaches it by tapping, never by guessing
+            # the command.
+            pairs.append(("⚔️ Arena", "game arena"))
             rows = [pairs[i:i + 2] for i in range(0, len(pairs), 2)]
-            return _actionable_or_text("\n".join(lines), rows)
+            # The list OPENS the skills live session: Browse / Back
+            # taps from here edit this one message on Telegram.
+            return _actionable_or_text(
+                "\n".join(lines), rows,
+                session=_SKILLS_SESSION
+                if _edits_in_place(player) else "")
 
         parts = tail.split(None, 1)
         verb = parts[0].lower()
+        if verb == "school":
+            # The school catalogue: every teachable skill, as its
+            # own view — reached from the skills list's Browse
+            # button, never printed into the learnt-only view.
+            lines = [f"📚 {_design_header('THE SCHOOL')} — "
+                     f"{_design_name(player.name)} · "
+                     f"🪙 {_design_number(prof.coins)}"]
+            avail = [d for s, d in SKILL_CATALOG.items()
+                     if s not in learned]
+            if avail:
+                lines.append(_design_section("TEACHES"))
+                for defn in avail:
+                    lines.append("  " + _skill_line(defn).replace(
+                        "\n", "\n  "))
+                lines.append("learn one: /skill learn <name>")
+            else:
+                lines.append("you've learned everything the school "
+                             "teaches.")
+            pairs: list[tuple[str, str]] = []
+            for defn in avail:
+                pairs.append((f"📚 Learn {defn.name}",
+                              f"skill learn {defn.slug}"))
+            # Back goes where the user came from: the learnt-only
+            # list that opened the school.
+            pairs.append(("↩️ Back", "skill"))
+            rows = [pairs[i:i + 2] for i in range(0, len(pairs), 2)]
+            # A continuation of the skills live session: the tap
+            # edits the list message in place on Telegram.
+            _school_session = (
+                _SKILLS_SESSION if _edits_in_place(player) else "")
+            return _actionable_or_text(
+                "\n".join(lines), rows,
+                session=_school_session,
+                session_edit=bool(_school_session))
         if verb == "combos":
             from ...games.skills import COMBO_CATALOG
             if not COMBO_CATALOG:
@@ -1679,26 +1818,40 @@ class RuntimeGamesMixin:
             text = "\n".join(lines)
             # Cast rides the live fight in THIS chat — the shared
             # rule with the skill list's "your combos" section
-            # (see _live_combo_pairs).
+            # (see _live_combo_pairs). The Arena button is the
+            # discovery half: a stranger with no live fight starts
+            # one by tapping, never by guessing the command.
             pairs = _live_combo_pairs(engine, chat_key, learned)
+            pairs.append(("⚔️ Arena", "game arena"))
+            # Back goes where the user came from: the learnt-only
+            # list that names the combos.
+            pairs.append(("↩️ Back", "skill"))
             rows = [pairs[i:i + 2] for i in range(0, len(pairs), 2)]
-            return _actionable_or_text(text, rows)
+            _combos_session = (
+                _SKILLS_SESSION if _edits_in_place(player) else "")
+            return _actionable_or_text(
+                text, rows,
+                session=_combos_session,
+                session_edit=bool(_combos_session))
         if verb not in ("learn", "upgrade") or len(parts) < 2:
             return ("usage: /skill  ·  /skill learn <name>  ·  "
-                    "/skill upgrade <name>  ·  /skill combos")
+                    "/skill upgrade <name>  ·  /skill combos  ·  "
+                    "/skill school")
         defn = resolve_skill(parts[1])
         if defn is None:
-            return (f"no such skill {parts[1]!r} — /skill lists the "
-                    f"school.")
+            return (f"no such skill {parts[1]!r} — /skill school lists "
+                    f"the school.")
         if verb == "learn":
             if defn.slug in learned:
-                return f"you already know {defn.name}."
+                return f"you already know {_design_name(defn.name)}."
             if level < defn.level_req:
-                return (f"{defn.name} needs level {defn.level_req} — "
-                        f"you're level {level}.")
+                return (f"{_design_name(defn.name)} needs level "
+                        f"{_design_number(defn.level_req)} — "
+                        f"you're level {_design_number(level)}.")
             if prof.coins < defn.cost:
-                return (f"{defn.name} costs 🪙 {defn.cost} — "
-                        f"you have 🪙 {prof.coins}.")
+                return (f"{_design_name(defn.name)} costs "
+                        f"🪙 {_design_number(defn.cost)} — "
+                        f"you have 🪙 {_design_number(prof.coins)}.")
             new_balance = store.spend_coins(player, defn.cost,
                                             f"skill:{defn.slug}")
             if new_balance is None:
@@ -1763,27 +1916,35 @@ class RuntimeGamesMixin:
             rows.append(second)
             try:
                 from ...social.chat.tgbot_buttons import actionable
-                return actionable(text, rows)
+                # The learn is a continuation of the skills live
+                # session: the confirmation edits the list/school
+                # message in place on Telegram.
+                _learn_session = (
+                    _SKILLS_SESSION if _edits_in_place(player) else "")
+                return actionable(text, rows, session=_learn_session,
+                                  session_edit=bool(_learn_session))
             except ValueError:
                 # A callback over the budget must never eat the
                 # reply — the text lands, keyboardless.
                 return text
         # ── upgrade ──
         if defn.slug not in learned:
-            return (f"you haven't learned {defn.name} yet — "
+            return (f"you haven't learned {_design_name(defn.name)} yet — "
                     f"/skill learn {defn.slug} first.")
         cur = tiers.get(defn.slug, 1)
         top = max_tier(defn)
         if cur >= top:
-            return f"{defn.name} is already at max tier."
+            return f"{_design_name(defn.name)} is already at max tier."
         up = defn.tiers[cur - 1]
         nxt_name = tier_name(defn, cur + 1)
         if level < up.level_req:
-            return (f"{nxt_name} needs level {up.level_req} — "
-                    f"you're level {level}.")
+            return (f"{_design_name(nxt_name)} needs level "
+                    f"{_design_number(up.level_req)} — "
+                    f"you're level {_design_number(level)}.")
         if prof.coins < up.cost:
-            return (f"{nxt_name} costs 🪙 {up.cost} to forge — "
-                    f"you have 🪙 {prof.coins}.")
+            return (f"{_design_name(nxt_name)} costs "
+                    f"🪙 {_design_number(up.cost)} to forge — "
+                    f"you have 🪙 {_design_number(prof.coins)}.")
         new_balance = store.spend_coins(player, up.cost,
                                         f"skill-up:{defn.slug}:{cur + 1}")
         if new_balance is None:
@@ -1933,6 +2094,7 @@ class RuntimeGamesMixin:
         if player is None:
             return "no player here — run this from the chat where you play."
         from ...games.stats import STAT_NAMES, StatStore, describe_stats, gear_stat_bonuses
+        from ...social.chat.design import name as _design_name
         engine = self._game_engine()
         store = StatStore(engine.db)
         # Display-only: points are granted at the actual level-up event
@@ -1950,7 +2112,7 @@ class RuntimeGamesMixin:
                 gear_bonus = gear_stat_bonuses(loadout)
             except Exception as e:
                 record_failure("runtime_games.RuntimeGamesMixin._control_stats", e)
-            lines.append(f"📊 {player.name}'s attributes")
+            lines.append(f"📊 {_design_name(player.name)}'s attributes")
             lines.append(describe_stats(stats, gear_bonus))
             lines.append("spend: /stats <strength|stamina|mana|intelligence> "
                          "[points]")
@@ -2291,13 +2453,28 @@ class RuntimeGamesMixin:
             if game is None:
                 return (f"no game {want!r} — /mastery alone lists your "
                         f"tiers.")
+            _detail_session = (
+                _MASTERY_SESSION if _edits_in_place(player) else "")
             return _actionable_or_text(
                 describe_game_mastery(engine.db, player.key, game.name),
                 [[(f"🎮 Play {game.name}", f"game {game.name}"),
-                  ("🏆 Mastery", "mastery")]])
+                  ("↩️ Back", "mastery")]],
+                session=_detail_session,
+                session_edit=bool(_detail_session))
+        from ...games.mastery import board_games
+        shown = board_games(engine.db, player.key)[:12]
+        pairs: list[tuple[str, str]] = [
+            (f"🏅 {game}", f"mastery {game}")
+            for _pts, game, _prog, _row in shown]
+        pairs.append(("🎮 Play", "game list"))
+        rows = [pairs[i:i + 2] for i in range(0, len(pairs), 2)]
+        # The board OPENS the mastery live session: a detail tap
+        # edits this one message on Telegram.
         return _actionable_or_text(
             describe_mastery(engine.db, player.key, player.name),
-            [[("🎮 Play", "game list")]])
+            rows,
+            session=_MASTERY_SESSION
+            if _edits_in_place(player) else "")
 
     def _is_relay_move(self, relay_room: Any, text: str) -> bool:
         """Does this message belong to the relayed game?
@@ -4003,10 +4180,16 @@ class RuntimeGamesMixin:
         # Prefer the live sender name (from the current message) over the
         # stored DB name, which can go stale after merges — this keeps
         # /game stats consistent with /inventory and /skill.
+        from ...social.chat.design import name as _design_name
+        from ...social.chat.design import number as _design_number
         name = (display_name or "").strip() or prof.name or prof.key
-        return (f"📊 {name} — {prof.wins}W {prof.losses}L "
-                f"{prof.draws}D · {pct}% · {streak}\n"
-                f"   {games} games · 🪙 {prof.coins} · {prof.points} points "
+        return (f"📊 {_design_name(name)} — {_design_number(prof.wins)}W "
+                f"{_design_number(prof.losses)}L "
+                f"{_design_number(prof.draws)}D · "
+                f"{_design_number(f'{pct}%')} · {streak}\n"
+                f"   {_design_number(games)} games · "
+                f"🪙 {_design_number(prof.coins)} · "
+                f"{_design_number(prof.points)} points "
                 f"· items: {items}")
 
     # ── arena ────────────────────────────────────────────────────────────────

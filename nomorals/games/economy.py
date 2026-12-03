@@ -118,19 +118,28 @@ class GameEconomy:
         return out
 
     def catalog_text(self, game: str = "any", player: Player | None = None) -> str:
+        from ..social.chat.design import divider as _divider
+        from ..social.chat.design import header as _header
+        from ..social.chat.design import name as _name
+        from ..social.chat.design import number as _number
         items = self.catalog(game)
         balance = ""
         if player is not None:
-            balance = f"  (you have 🪙 {self.balance(player)})"
-        lines = [f"🛒 shop{balance} — /game shop buy <slug>"]
+            balance = f"  (you have 🪙 {_number(self.balance(player))})"
+        # The shop is a table — one row per item, no space-padded
+        # slug columns (a proportional font breaks the alignment).
+        # The slug stays plain in parens: it is typed back in
+        # /game shop buy <slug>, and a styled slug is untypable.
+        lines = [f"🛒 {_header('SHOP')}{balance} — /game shop buy <slug>"]
         for item in items:
             if item.slug in ("gear_sword", "gear_armor"):
                 continue  # legacy one-shots: superseded by durable gear below
-            lines.append(f"  {item.slug:<12} {item.name} — 🪙 {item.cost}"
+            lines.append(f"  {_name(item.name)} ({item.slug}) — "
+                         f"🪙 {_number(item.cost)}"
                          + (f" · {item.effect}" if item.effect else ""))
         gear_lines = self.gear_catalog_text()
         if gear_lines:
-            lines.append("")
+            lines.append(_divider())
             lines.append(gear_lines)
         if len(lines) == 1:
             return "the shop is empty for this game."
@@ -138,11 +147,14 @@ class GameEconomy:
 
     def gear_catalog_text(self) -> str:
         """The durable-gear section of the shop."""
+        from ..social.chat.design import name as _name
+        from ..social.chat.design import number as _number
+        from ..social.chat.design import section as _section
         from .gear import GEAR_CATALOG, durability_display, effective_stats
         if not GEAR_CATALOG:
             return ""
-        lines = ["⚔️ arena gear — durable, wears with use, repairable "
-                 "(/inventory, /equip):"]
+        lines = [_section("ARENA GEAR") + " — durable, wears with use, "
+                 "repairable (/inventory, /equip):"]
         by_slot: dict[str, list] = {}
         for defn in GEAR_CATALOG.values():
             if defn.raid_only:
@@ -156,13 +168,15 @@ class GameEconomy:
             lines.append(f"  — {slot}s —")
             for defn in pieces:
                 atk, df = effective_stats(defn)
-                stats = f"+{atk} atk" if defn.slot == "weapon" else f"+{df} def"
-                set_tag = f" · {defn.set_name} set" if defn.set_name else ""
+                stats = (f"+{_number(atk)} atk" if defn.slot == "weapon"
+                         else f"+{_number(df)} def")
+                set_tag = f" · {_name(defn.set_name)} set" if defn.set_name else ""
                 dur_tag = ("∞ unbreakable"
                            if defn.unbreakable
-                           else f"{defn.max_durability} dur")
+                           else f"{_number(defn.max_durability)} dur")
                 lines.append(
-                    f"  {defn.slug:<20} {defn.name} — 🪙 {defn.cost} · "
+                    f"  {_name(defn.name)} ({defn.slug}) — "
+                    f"🪙 {_number(defn.cost)} · "
                     f"{stats}{set_tag} · {dur_tag}")
         return "\n".join(lines)
 

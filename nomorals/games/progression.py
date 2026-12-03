@@ -99,11 +99,15 @@ def level_stat_bonus(level: int) -> dict[str, int]:
 
 def describe_level_up(new_level: int) -> str:
     """The level-up fanfare with the concrete gains."""
+    from ..social.chat.design import header as _header
+    from ..social.chat.design import number as _number
     bonus = level_stat_bonus(new_level)
-    bits = [f"+{bonus['max_hp']} max HP", f"+{bonus['atk']} atk"]
+    bits = [f"+{_number(bonus['max_hp'])} max HP",
+            f"+{_number(bonus['atk'])} atk"]
     if bonus["def"]:
-        bits.append(f"+{bonus['def']} def")
-    return (f"⭐ LEVEL UP — you're level {new_level}! "
+        bits.append(f"+{_number(bonus['def'])} def")
+    return (f"⭐ {_header('LEVEL UP')} — you're level "
+            f"{_number(new_level)}! "
             f"({', '.join(bits)} in the arena)")
 
 

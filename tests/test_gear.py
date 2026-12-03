@@ -30,6 +30,8 @@ from nomorals.games.gear import (
 )
 from nomorals.games.players import Player, PlayerStore
 from nomorals.social.chat.design import name as styled_name
+from nomorals.social.chat.design import number as styled_number
+from nomorals.social.chat.design import section as styled_section
 from nomorals.storage.db import Database
 
 
@@ -210,7 +212,9 @@ class GearStoreTests(unittest.TestCase):
         self.assertIn("Katana", inst.display_name())
         bar = durability_bar(inst.durability, inst.max_durability)
         self.assertIn("█", bar)
-        self.assertIn(str(inst.max_durability), bar)
+        # durability numbers render double-struck per the design
+        # system since the format sweep, not ASCII digits.
+        self.assertIn(styled_number(inst.max_durability), bar)
 
     def test_legacy_migration(self):
         # old count-based items become real durable pieces on first list()
@@ -266,7 +270,9 @@ class ShopGearTests(unittest.TestCase):
     def test_catalog_lists_gear_section(self):
         text = self.engine.economy.catalog_text("arena", ADA)
         self.assertIn("katana_common", text)
-        self.assertIn("arena gear", text.lower())
+        # the gear section is a monospace header per the design
+        # system since the format sweep, not the plain label.
+        self.assertIn(styled_section("ARENA GEAR"), text)
 
 
 # ── arena integration ────────────────────────────────────────────────────────

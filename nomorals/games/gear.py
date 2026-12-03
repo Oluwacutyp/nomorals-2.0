@@ -302,11 +302,12 @@ def detect_set_bonus(equipped: dict[str, Any]) -> SetBonus | None:
 def durability_bar(durability: int, max_durability: int,
                    width: int = 10) -> str:
     """Text durability meter, e.g. ``██████░░░░ 12/20``."""
+    from ..social.chat.design import number as _number
     if max_durability <= 0:
         return "—"
     filled = int(round(width * max(0, durability) / max_durability))
     return ("█" * filled + "░" * (width - filled)
-            + f" {max(0, durability)}/{max_durability}")
+            + f" {_number(max(0, durability))}/{_number(max_durability)}")
 
 
 def durability_display(defn: GearDef | None = None, durability: int = 0,

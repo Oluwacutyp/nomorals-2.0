@@ -10,6 +10,7 @@ import unittest
 from nomorals.games.combat import (
     new_fighter, strike, skill_power_mult,
 )
+from nomorals.social.chat.design import number as styled_number
 from nomorals.games.stats import (
     StatBlock, apply_stats_to_fighter, describe_stats,
 )
@@ -59,8 +60,10 @@ class StatWiringTests(unittest.TestCase):
 
     def test_sheet_shows_real_numbers(self):
         text = describe_stats(StatBlock(intelligence=10))
-        self.assertIn("skill damage +20%", text)
-        self.assertIn("combo luck +10%", text)
+        # effect numbers render double-struck per the design
+        # system since the format sweep, not ASCII digits.
+        self.assertIn(f"skill damage +{styled_number(20)}%", text)
+        self.assertIn(f"combo luck +{styled_number(10)}%", text)
 
     def test_strength_vs_intelligence_differ(self):
         rng = _seeded_rng()

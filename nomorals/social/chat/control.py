@@ -2033,11 +2033,12 @@ def _menu_masthead_lines(sections: list, *,
     total = sum(1 for _e, _t, items in sections
                 for command, _d in items
                 if command.startswith("/"))
+    from .design import number as _number
     lines = [f"👋 {_whatsapp_daypart()} — here's what I can do"]
     if not public_only:
         lines.append("👑 owner: peacethefirst")
     lines.append("⚡ status: Online")
-    lines.append(f"📚 total commands: {total}")
+    lines.append(f"📚 total commands: {_number(total)}")
     lines.append("🔐 mode: public" if public_only
                  else "🔐 mode: owner-gated")
     return lines
@@ -2050,6 +2051,8 @@ def _menu_home_card(sections: list, *, public_only: bool):
     a divider rule between clusters — over the session note.
     Both platform renders and the text form compose THIS card;
     only the rendering differs."""
+    from .design import name as _name
+    from .design import number as _number
     from .typography import DIVIDER, Card
 
     card = Card("menu", title="Devon — command menu", icon="✨")
@@ -2063,7 +2066,7 @@ def _menu_home_card(sections: list, *, public_only: bool):
         if ci:
             card.block_lines([DIVIDER])
         card.block_lines(
-            [f"{emoji} {title} — {len(items)} commands"
+            [f"{emoji} {_name(title)} — {_number(len(items))} commands"
              for emoji, title, items in members],
             title=cluster_title)
     card.note("tap a category — every page lives in this one "

@@ -142,37 +142,59 @@ class S1MechanismTests(unittest.TestCase):
     def test_kind_none_falls_through_to_settle_pattern(self):
         # A game reply that declares nothing falls through to the
         # text patterns — a settle still earns its rematch.
+        # The strip gained rows since this pin was written: Profile
+        # (game-UX ship, the arena final carries a Profile button)
+        # and Analysis (analysis-chart ship, from:final backs to
+        # the game menu). The Rematch / Leaderboard pair is intact.
         kb = adaptive_buttons_for(
             output_kind="game", payload={"game": "trivia"},
             text=_settle_text("trivia"))
         self.assertEqual(kb, [[("🔁 Rematch trivia", "game rematch"),
-                               ("🏆 Leaderboard", "game leaderboard")]])
+                               ("🏆 Leaderboard", "game leaderboard")],
+                              [("👤 Profile", "game profile"),
+                               ("📊 Analysis",
+                                "game analysis from:final")]])
 
 
 class S2MechanismTests(unittest.TestCase):
     """The settle pattern (S2): names the game that settled."""
 
     def test_names_the_settled_game(self):
+        # The strip gained rows since this pin was written: Profile
+        # (game-UX ship) and Analysis from:final (analysis-chart
+        # ship). The Rematch / Leaderboard pair is intact.
         kb = buttons_for_text(_settle_text("trivia"))
         self.assertEqual(kb, [[("🔁 Rematch trivia", "game rematch"),
-                               ("🏆 Leaderboard", "game leaderboard")]])
+                               ("🏆 Leaderboard", "game leaderboard")],
+                              [("👤 Profile", "game profile"),
+                               ("📊 Analysis",
+                                "game analysis from:final")]])
 
     def test_fair_game_gets_fairness(self):
         kb = buttons_for_text(_settle_text("blackjack"))
         self.assertEqual(kb, [[("🔁 Rematch blackjack", "game rematch"),
                                ("🏆 Leaderboard", "game leaderboard")],
+                              [("👤 Profile", "game profile"),
+                               ("📊 Analysis",
+                                "game analysis from:final")],
                               [("🔒 Fairness", "game fair")]])
 
     def test_house_wins_without_head_is_plain_rematch(self):
         kb = buttons_for_text(
             "The House wins! 50 points and coins credited.")
         self.assertEqual(kb, [[("🔁 Rematch", "game rematch"),
-                               ("🏆 Leaderboard", "game leaderboard")]])
+                               ("🏆 Leaderboard", "game leaderboard")],
+                              [("👤 Profile", "game profile"),
+                               ("📊 Analysis",
+                                "game analysis from:final")]])
 
     def test_purse_trigger(self):
         kb = buttons_for_text(_settle_text("blackjack", purse=True))
         self.assertEqual(kb, [[("🔁 Rematch blackjack", "game rematch"),
                                ("🏆 Leaderboard", "game leaderboard")],
+                              [("👤 Profile", "game profile"),
+                               ("📊 Analysis",
+                                "game analysis from:final")],
                               [("🔒 Fairness", "game fair")]])
 
     def test_no_next_arena_expert_anywhere(self):
@@ -197,12 +219,17 @@ class ProfileExhibitTests(unittest.TestCase):
             # stats live session's second view, so it carries the
             # way back to the sheet (the exact list below is the
             # post-fix behaviour, not the pre-fix one).
+            # Two rows joined since: Analysis from:profile
+            # (analysis-chart ship) and Back to stats (format
+            # sweep — every connected view carries its way back).
             self.assertEqual(
                 _cmds(out),
                 [("⚔️ Arena", "game arena"),
                  ("🛒 Shop", "game shop"),
                  ("🏆 Leaderboard", "game leaderboard"),
-                 ("📊 My stats", "stats")])
+                 ("📊 My stats", "stats"),
+                 ("📊 Analysis", "game analysis from:profile"),
+                 ("↩️ Back", "stats")])
         finally:
             _engine(stub).shutdown()
 
@@ -232,11 +259,16 @@ class GameMomentTests(unittest.TestCase):
         engine = _engine(self.stub)
         items = [i for i in engine.economy.catalog("")
                  if i.slug not in ("gear_sword", "gear_armor")]
+        # The format sweep added Inventory + Back (to the profile)
+        # beside the Buy buttons — the buy set itself is unchanged.
         self.assertEqual(
-            set(_datas(out)),
+            {d for d in _datas(out) if d.startswith("game shop buy ")},
             {f"game shop buy {i.slug}" for i in items})
+        self.assertIn("inventory", _datas(out))
+        self.assertIn("game profile", _datas(out))
         self.assertTrue(all(label.startswith("🛒 Buy ")
-                            for label in _labels(out)))
+                            for label, data in _cmds(out)
+                            if data.startswith("game shop buy ")))
 
     # row 2b — shop buy result: Shop + Inventory
     def test_shop_buy_result_offers_shop_and_inventory(self):
@@ -251,13 +283,20 @@ class GameMomentTests(unittest.TestCase):
     # row 3 — leaderboard
     def test_leaderboard_offers_play_and_stats(self):
         out = self._game("leaderboard")
+        # The format sweep added a Back button to the profile —
+        # the Play / My stats pair is untouched.
         self.assertEqual(_cmds(out), [("🎮 Play", "game list"),
-                                      ("📊 My stats", "game stats")])
+                                      ("📊 My stats", "game stats"),
+                                      ("↩️ Back", "game profile")])
 
     # row 4 — stats list, no points: Profile only
     def test_stats_list_no_points_offers_profile(self):
         out = self.stub._control_stats("", player=self.alice)
-        self.assertEqual(_cmds(out), [("👤 Profile", "game profile")])
+        # The analysis-chart ship gave the stats sheet its own
+        # Analysis button (from:stats backs to the sheet).
+        self.assertEqual(_cmds(out), [("👤 Profile", "game profile"),
+                                      ("📊 Analysis",
+                                       "game analysis from:stats")])
 
     # row 4b — stats list, points to spend: +attr + Profile
     def test_stats_list_with_points_offers_spend(self):
@@ -267,7 +306,8 @@ class GameMomentTests(unittest.TestCase):
         self.assertEqual(
             _cmds(out),
             [(f"+{a}", f"stats {a} 1") for a in STAT_NAMES]
-            + [("👤 Profile", "game profile")])
+            + [("👤 Profile", "game profile"),
+               ("📊 Analysis", "game analysis from:stats")])
 
     # row 4c — stats spend result: remaining points still spendable
     def test_stats_spend_keeps_spend_buttons(self):
@@ -283,26 +323,39 @@ class GameMomentTests(unittest.TestCase):
         self.assertEqual(_cmds(out), [("🎮 Play", "game list"),
                                       ("📊 My stats", "game stats")])
 
-    # row 6 — skills list: Learn per unlearned skill
+    # row 6 — skills list: Learn per unlearned skill — behind the
+    # school tap now. The list itself shows ONLY learnt skills
+    # (owner order); the catalogue lives behind Browse the school,
+    # and Learn lives in that school view.
     def test_skills_list_offers_learn(self):
         out = self.stub._control_skills("", player=self.alice)
         datas = _datas(out)
-        self.assertIn("skill learn slaying_force", datas)
+        self.assertIn("skill school", datas)
+        self.assertNotIn("skill learn slaying_force", datas)
         self.assertNotIn("⏭️ Next", _labels(out))
+        school = self.stub._control_skills("school", player=self.alice)
+        self.assertIn("skill learn slaying_force", _datas(school))
 
     # row 6b — skills list with one learned: Upgrade for it
     def test_skills_list_offers_upgrade_for_learned(self):
         from nomorals.games.skills import SkillStore
         SkillStore(self.db).learn(self.alice.key, "slaying_force")
         out = self.stub._control_skills("", player=self.alice)
-        self.assertIn(("⬆️ Upgrade Slaying Force (9000c)",
+        # Coins render as the 🪙 emoji, never "9000c" (owner rule,
+        # game-UX ship) — the cost is the same 9000.
+        self.assertIn(("⬆️ Upgrade Slaying Force (🪙 9000)",
                        "skill upgrade slaying_force"), _cmds(out))
 
     # row 6c — combos with no live fight: no Cast, no strip
     def test_combos_without_fight_has_no_buttons(self):
         out = self.stub._control_skills(
             "combos", chat_key=self.chat, player=self.alice)
-        self.assertEqual(_cmds(out), [])
+        # The format sweep gave the combos view navigation (Arena
+        # + Back to the skills list) — still no Cast buttons with
+        # no live fight.
+        self.assertEqual(_cmds(out), [("⚔️ Arena", "game arena"),
+                                      ("↩️ Back", "skill")])
+        self.assertNotIn("Cast", " ".join(_labels(out)))
 
     # row 6d — combos mid-fight: Cast the combos this game accepts
     def test_combos_mid_fight_offers_cast(self):
@@ -392,9 +445,12 @@ class GameMomentTests(unittest.TestCase):
 
     def test_mastery_single_game_offers_play_and_list(self):
         out = self.stub._control_mastery("trivia", player=self.alice)
+        # The format sweep's back-button rule: the Mastery button
+        # became a Back button to the mastery board — same
+        # destination, one tap back instead of a named action.
         self.assertEqual(_cmds(out),
                          [("🎮 Play trivia", "game trivia"),
-                          ("🏆 Mastery", "mastery")])
+                          ("↩️ Back", "mastery")])
 
     # row 11 — gear inventory: Equip per closet piece
     def test_inventory_offers_equip(self):
@@ -407,7 +463,10 @@ class GameMomentTests(unittest.TestCase):
     # row 11b — gear inventory empty: Shop
     def test_inventory_empty_offers_shop(self):
         out = self.stub._control_gear("inventory", "", player=self.alice)
-        self.assertEqual(_cmds(out), [("🛒 Shop", "game shop")])
+        # The format sweep added a Back button (to the shop) —
+        # the Shop button is untouched.
+        self.assertEqual(_cmds(out), [("🛒 Shop", "game shop"),
+                                      ("↩️ Back", "game shop")])
 
     # row 11c — equip result: Inventory
     def test_equip_result_offers_inventory(self):

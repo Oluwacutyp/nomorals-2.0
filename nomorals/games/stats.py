@@ -136,23 +136,32 @@ def describe_stats(stats: StatBlock,
     gear_bonus = gear_bonus or {}
     int_total = int(getattr(stats, "intelligence")) \
         + int(gear_bonus.get("intelligence", 0))
-    lines = []
+    # The sheet is a table — it rides the design system's stat_block,
+    # never space-padded columns (a proportional font breaks the
+    # alignment). Totals and the unspent balance are key numbers.
+    from ..social.chat.design import (
+        number as _number,
+    )
+    from ..social.chat.design import (
+        stat_block as _stat_block,
+    )
     descs = {
         "strength": "physical attack (+1 atk/pt)",
         "stamina": "max HP + defense (+6 HP, +1 def/2pts)",
         "mana": "skill fuel (base 30 + 4/pt, +8 regen)",
-        "intelligence": (f"skill damage +{int_total * 2}% · "
-                         f"combo luck +{int_total}%"),
+        "intelligence": (f"skill damage +{_number(int_total * 2)}% · "
+                         f"combo luck +{_number(int_total)}%"),
     }
+    rows: list[tuple[str, str]] = []
     for name in STAT_NAMES:
         base = int(getattr(stats, name))
         bonus = int(gear_bonus.get(name, 0))
         total = base + bonus
-        extra = f" (+{bonus} gear)" if bonus else ""
-        lines.append(f"  {name.capitalize():<12} {total:<3} "
-                     f"— {descs[name]}{extra}")
-    lines.append(f"  Unspent points: {stats.unspent}")
-    return "\n".join(lines)
+        extra = f" (+{_number(bonus)} gear)" if bonus else ""
+        rows.append((name.capitalize(),
+                     f"{_number(total)} — {descs[name]}{extra}"))
+    rows.append(("Unspent points", _number(stats.unspent)))
+    return _stat_block(rows)
 
 
 class StatStore:
@@ -279,6 +288,7 @@ class StatStore:
         self._ensure()
         if self.db is None:
             return False, "stats storage is unavailable."
+        from ..social.chat.design import number as _number
         try:
             before = self.get(player_key)
             cursor = self.db.execute(
@@ -289,16 +299,17 @@ class StatStore:
             # rowcount 0 = insufficient funds (or a concurrent spend won).
             if cursor is not None and getattr(cursor, "rowcount", 1) == 0:
                 cur = self.get(player_key)
-                return False, (f"only {cur.unspent} unspent point(s) — "
-                               f"level up to earn more.")
+                return False, (f"only {_number(cur.unspent)} unspent "
+                               f"point(s) — level up to earn more.")
             fresh = self.get(player_key)
             # None cursor = mock DB: verify the spend actually landed.
             if fresh.unspent >= before.unspent:
-                return False, (f"only {fresh.unspent} unspent point(s) — "
-                               f"level up to earn more.")
+                return False, (f"only {_number(fresh.unspent)} unspent "
+                               f"point(s) — level up to earn more.")
             total = int(getattr(fresh, name))
-            return True, (f"{name.capitalize()} +{points} → {total} "
-                          f"({fresh.unspent} unspent left).")
+            return True, (f"{name.capitalize()} +{_number(points)} → "
+                          f"{_number(total)} "
+                          f"({_number(fresh.unspent)} unspent left).")
         except Exception:  # noqa: BLE001
             _log.warning("stat spend failed", exc_info=True)
             return False, "couldn't spend the points — try again."

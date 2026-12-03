@@ -29,6 +29,8 @@ from nomorals.social.chat.control import (
     menu_sections,
     menu_session_render,
 )
+from nomorals.social.chat.design import name as styled_name
+from nomorals.social.chat.design import number as styled_number
 from nomorals.social.chat.typography import DIVIDER, STAMP_TEXT_STYLED
 from nomorals.storage.db import Database
 
@@ -54,8 +56,12 @@ class SessionHomeCompositionTests(unittest.TestCase):
 
         for _emoji, title, items in menu_sections("telegram"):
             if items:
-                self.assertIn(escape(title), text)
-                self.assertIn(f"{len(items)} commands", text)
+                # section titles render in script and counts
+                # double-struck per the design system since the
+                # format sweep; the telegram layer escapes after.
+                self.assertIn(escape(styled_name(title)), text)
+                self.assertIn(
+                    f"{styled_number(len(items))} commands", text)
         # Stamp policy unchanged; no pin fallback anywhere.
         self.assertIn(STAMP_TEXT_STYLED, text)
         self.assertNotIn("📌", text)
@@ -73,7 +79,9 @@ class SessionHomeCompositionTests(unittest.TestCase):
         self.assertIn("╭━━〔", text)          # framed boxes
         self.assertIn("╰━━━━━━━━━━━━┈⊷", text)
         self.assertIn("┃ ✫ 👋", text)         # masthead fields ride ✫
-        self.assertIn("┃ ✫✧│ 🎬 media", text)  # rows ride ✫✧│
+        # category names render in script per the design system
+        # since the format sweep, not plain ASCII.
+        self.assertIn(f"┃ ✫✧│ 🎬 {styled_name('media')}", text)
         self.assertIn("ᴛᴀʟᴋ ᴛᴏ ᴍᴇ", text)     # cluster titles small-capped
         self.assertNotIn("📌", text)
         self.assertIn(f"_{STAMP_TEXT_STYLED}_", text)

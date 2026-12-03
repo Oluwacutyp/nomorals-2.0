@@ -225,85 +225,100 @@ def new_unlocks(game: str, old_index: int,
             if old_index < need <= new_index]
 
 
-def _fmt_num(n: int) -> str:
-    return f"{n:,}"
-
-
 def describe_game_mastery(db: Any, player_key: str, game: str) -> str:
     """Detail view for one game: tier, stats, progress, unlocks."""
+    from ..social.chat.design import name as _name
+    from ..social.chat.design import number as _number
+    from ..social.chat.design import section as _section
     stats = get_one_game_stats(db, player_key, game)
     prog = mastery_progress(game, stats)
     emoji = _TIER_EMOJI[prog["tier_index"]]
-    lines = [f"{emoji} {game} — {prog['tier_name']}"]
+    lines = [f"{emoji} {_name(game)} — {_name(prog['tier_name'])}"]
     if stats:
         wr = stats["win_rate"]
         lines.append(
-            f"{_fmt_num(prog['points'])} pts · {stats['played']} played · "
-            f"{stats['won']} won ({wr:.0%}) · best {stats['best_score']:,}")
+            f"{_number(prog['points'])} pts · "
+            f"{_number(stats['played'])} played · "
+            f"{_number(stats['won'])} won ({wr:.0%}) · "
+            f"best {_number(stats['best_score'])}")
     else:
         lines.append("no games yet — this is where the legend starts.")
     if prog["next_name"]:
         bar = "▓" * (prog["pct_to_next"] // 10) + \
               "░" * (10 - prog["pct_to_next"] // 10)
         lines.append(
-            f"next: {prog['next_name']} at "
-            f"{_fmt_num(prog['next_threshold'])} "
-            f"({_fmt_num(prog['to_next'])} to go) {bar}")
+            f"next: {_name(prog['next_name'])} at "
+            f"{_number(prog['next_threshold'])} "
+            f"({_number(prog['to_next'])} to go) {bar}")
     else:
         lines.append("max tier reached — untouchable. 🌟")
     have = unlocks_for(game, prog["tier_index"])
     locked = [desc for need, desc in UNLOCKS.get(game, [])
               if need > prog["tier_index"]]
     if have or locked:
-        lines.append("unlocks:")
+        lines.append(_section("UNLOCKS"))
         lines.extend(f"  ✅ {d}" for d in have)
         lines.extend(f"  🔒 {d}" for d in locked)
     return "\n".join(lines)
 
 
-def describe_mastery(db: Any, player_key: str,
-                     player_name: str = "you") -> str:
-    """The ``/mastery`` board: every played game's tier + next unlocks."""
+def board_games(db: Any, player_key: str) -> list:
+    """The mastery board's games, best first: (points, game, prog,
+    row). One rule for the board render and for its detail buttons
+    — a button exists for every game the board shows, so a stranger
+    reaches a game's detail by tapping, never by guessing the
+    ``/mastery <game>`` command."""
     try:
         from .achievements import get_game_stats
         rows = get_game_stats(db, player_key)
     except Exception:  # noqa: BLE001
         rows = []
-    if not rows:
-        return ("🏅 no mastery yet — play any game and your tiers start "
-                "building. /game list to pick your poison.")
     scored = []
     for row in rows:
         game = row["game"]
         prog = mastery_progress(game, row)
         scored.append((prog["points"], game, prog, row))
     scored.sort(key=lambda t: -t[0])
-    lines = [f"🏅 {player_name}'s mastery"]
+    return scored
+
+
+def describe_mastery(db: Any, player_key: str,
+                     player_name: str = "you") -> str:
+    """The ``/mastery`` board: every played game's tier + next unlocks."""
+    scored = board_games(db, player_key)
+    if not scored:
+        return ("🏅 no mastery yet — play any game and your tiers start "
+                "building. /game list to pick your poison.")
+    from ..social.chat.design import name as _name
+    from ..social.chat.design import number as _number
+    from ..social.chat.design import section as _section
+    lines = [f"🏅 {_name(player_name)}'s mastery"]
     shown = 0
     for _pts, game, prog, row in scored:
         if shown >= 12:
             break
         emoji = _TIER_EMOJI[prog["tier_index"]]
-        nxt = (f" → {prog['next_name']} "
-               f"({_fmt_num(prog['to_next'])} to go)"
+        nxt = (f" → {_name(prog['next_name'])} "
+               f"({_number(prog['to_next'])} to go)"
                if prog["next_name"] else " · MAX")
         lines.append(
-            f"  {emoji} {game} — {prog['tier_name']} "
-            f"({_fmt_num(prog['points'])} pts, {row['won']}/{row['played']} won)"
+            f"  {emoji} {_name(game)} — {_name(prog['tier_name'])} "
+            f"({_number(prog['points'])} pts, "
+            f"{_number(row['won'])}/{_number(row['played'])} won)"
             f"{nxt}")
         shown += 1
     rest = len(scored) - shown
     if rest > 0:
-        lines.append(f"  …and {rest} more game(s).")
+        lines.append(f"  …and {_number(rest)} more game(s).")
     # next unlocks across the top games, so the board always points forward
     upcoming: list[str] = []
     for _pts, game, prog, _row in scored[:6]:
         for need, desc in UNLOCKS.get(game, []):
             if need == prog["tier_index"] + 1:
-                upcoming.append(f"{game}: {desc}")
+                upcoming.append(f"{_name(game)}: {desc}")
                 break
     if upcoming:
-        lines.append("next unlocks:")
+        lines.append(_section("NEXT UNLOCKS"))
         lines.extend(f"  🔜 {u}" for u in upcoming[:4])
     lines.append("detail: /mastery <game>")
     return "\n".join(lines)

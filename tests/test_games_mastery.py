@@ -53,6 +53,8 @@ from nomorals.social.chat.control import (
     GAME_COMMANDS,
     parse_control,
 )
+from nomorals.social.chat.design import name as styled_name
+from nomorals.social.chat.design import section as styled_section
 from nomorals.storage.db import Database
 
 
@@ -177,9 +179,13 @@ class MasteryMathTests(unittest.TestCase):
         update_game_stats(db, ADA.key, "sudoku", True, 700)
         update_game_stats(db, ADA.key, "ttt", True, 30)
         text = describe_mastery(db, ADA.key, "Ada")
-        self.assertIn("Ada", text)
+        # player names render in script per the design system
+        # since the format sweep, not plain ASCII.
+        self.assertIn(styled_name("Ada"), text)
         self.assertIn("sudoku", text)
-        self.assertIn("ttt", text)
+        # game names render in script per the design system since
+        # the format sweep, not plain ASCII.
+        self.assertIn(styled_name("ttt"), text)
         self.assertIn("/mastery <game>", text)
 
     def test_describe_game_mastery(self):
@@ -188,9 +194,13 @@ class MasteryMathTests(unittest.TestCase):
         update_game_stats(db, ADA.key, "sudoku", True, 700)
         text = describe_game_mastery(db, ADA.key, "sudoku")
         self.assertIn("sudoku", text)
-        self.assertIn("Novice", text)
+        # tier names render in script per the design system
+        # since the format sweep, not plain ASCII.
+        self.assertIn(styled_name("Novice"), text)
         self.assertIn("next:", text)
-        self.assertIn("unlocks:", text)
+        # the unlocks section is a monospace header per the design
+        # system since the format sweep, not the plain label.
+        self.assertIn(styled_section("UNLOCKS"), text)
         # fresh game: no-games copy
         fresh = describe_game_mastery(db, ADA.key, "gomoku")
         self.assertIn("no games yet", fresh)

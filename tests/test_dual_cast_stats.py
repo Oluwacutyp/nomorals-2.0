@@ -6,6 +6,7 @@ from nomorals.games.skills import (
     SKILL_CATALOG, COMBO_CATALOG, find_combo, combo_success_chance,
     resolve_skill, effective_def,
 )
+from nomorals.social.chat.design import number as styled_number
 from nomorals.games.stats import (
     StatBlock, StatStore, apply_stats_to_fighter, gear_stat_bonuses,
     describe_stats, POINTS_PER_LEVEL,
@@ -161,7 +162,9 @@ class StatStoreTests(unittest.TestCase):
         store.grant_level_points("p1", 3)  # 6 points
         ok, msg = store.spend("p1", "strength", 2)
         self.assertTrue(ok)
-        self.assertIn("Strength +2", msg)
+        # stat gains render double-struck per the design system
+        # since the format sweep, not ASCII digits.
+        self.assertIn(f"Strength +{styled_number(2)}", msg)
         stats = store.get("p1")
         self.assertEqual(stats.strength, 2)
         self.assertEqual(stats.unspent, 6 - 2)

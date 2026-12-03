@@ -31,6 +31,8 @@ from nomorals.games.progression import (
     xp_for_level,
     xp_progress,
 )
+from nomorals.social.chat.design import header as styled_header
+from nomorals.social.chat.design import number as styled_number
 from nomorals.storage.db import Database
 
 
@@ -102,7 +104,9 @@ class StatGrowthTests(unittest.TestCase):
 
     def test_level_up_message_names_gains(self):
         msg = describe_level_up(4)
-        self.assertIn("4", msg)
+        # the level renders double-struck per the design system
+        # since the format sweep, not an ASCII digit.
+        self.assertIn(styled_number(4), msg)
         self.assertIn("max HP", msg)
 
 
@@ -206,11 +210,13 @@ class EngineXpTests(unittest.TestCase):
         game.on_move(room, ADA, "attack", GameMind(seed=1))
         msgs = self.engine._finish(room)
         text = "\n".join(msgs)
-        self.assertIn("LEVEL UP", text)
+        # the level-up line is a double-struck header per the
+        # design system since the format sweep.
+        self.assertIn(styled_header("LEVEL UP"), text)
         # XP economy may award enough to skip past 2; assert at least 2
         new_level = level_for_xp(self.engine.store.get(ADA.key).xp)
         self.assertGreaterEqual(new_level, 2)
-        self.assertIn(f"level {new_level}", text)
+        self.assertIn(f"level {styled_number(new_level)}", text)
 
     def test_arena_applies_level_stats(self):
         prof = self.engine.store.get(ADA.key)

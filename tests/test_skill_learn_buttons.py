@@ -120,9 +120,11 @@ class SkillLearnButtonFlowTests(unittest.TestCase):
         p, _ = _learn(stub, engine, "slaying_force", 5375, 4680)
         out = RuntimeGamesMixin._control_skills(
             stub, "upgrade slaying_force", player=p)
-        # coin amounts wear 🪙 (owner order 2026-12-03).
-        self.assertIn("🪙 9000", str(out))
-        self.assertIn("🪙 375", str(out))
+        # coin amounts wear 🪙 (owner order 2026-12-03); key
+        # numbers render double-struck per the font map (format
+        # sweep) — the cost is the same 9000, the purse the same 375.
+        self.assertIn("🪙 𝟡𝟘𝟘𝟘", str(out))
+        self.assertIn("🪙 𝟛𝟟𝟝", str(out))
         self.assertEqual(engine.store.get_for(p).coins, 375)
 
     def test_upgrade_button_succeeds_when_affordable(self):
@@ -175,13 +177,17 @@ class GameFallbackUnchangedTests(unittest.TestCase):
         # Leaderboard — Next / Arena / Expert were filler. No card
         # head here, so the rematch is plain. The strip gained a
         # Profile row (game-UX lane 2026-12-03, ask #2: the arena
-        # final carries a Profile button) — that row is the change,
-        # the Rematch / Leaderboard pair is untouched.
+        # final carries a Profile button) and an Analysis row
+        # (analysis-chart ship, from:final backs to the game
+        # menu) — those rows are the change, the Rematch /
+        # Leaderboard pair is untouched.
         kb = buttons_for_text(
             "The House wins! 50 points and coins credited.")
         self.assertEqual(kb, [[("🔁 Rematch", "game rematch"),
                                ("🏆 Leaderboard", "game leaderboard")],
-                              [("👤 Profile", "game profile")]])
+                              [("👤 Profile", "game profile"),
+                               ("📊 Analysis",
+                                "game analysis from:final")]])
 
     def test_adaptive_game_fallback_is_gone(self):
         # Hardcoded-buttons S1 fix: the kind handler no longer

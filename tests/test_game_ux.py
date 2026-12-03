@@ -34,6 +34,7 @@ from nomorals.games.titles import TitleStore
 from nomorals.social.chat.design import bold as styled_bold
 from nomorals.social.chat.design import name as styled_name
 from nomorals.social.chat.design import number as styled_number
+from nomorals.social.chat.design import section as styled_section
 from nomorals.social.chat.tgbot_buttons import buttons_for_text
 from nomorals.storage.db import Database
 
@@ -302,8 +303,10 @@ class GameUxTests(unittest.TestCase):
             f"cast: {styled_number(8)} mana · "
             f"{styled_number(3)}-turn cd", text)
         # the player's own combos: both halves learned, what the
-        # combo does, and how often it has landed in real fights
-        self.assertIn("your combos", text)
+        # combo does, and how often it has landed in real fights.
+        # (The combos label is a monospace section header per the
+        # design system since the format sweep, not plain text.)
+        self.assertIn(styled_section("YOUR COMBOS"), text)
         self.assertIn(styled_name("Dragon's Roar"), text)
         self.assertIn("war_cry → dragon_punch", text)
         states = _finished_arena_states(db, p.key)

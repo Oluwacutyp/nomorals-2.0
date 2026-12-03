@@ -1477,7 +1477,8 @@ class Leaderboard:
         title = f"🏆 {header('LEADERBOARD')}"
         if game:
             title += f" — {styled_name(game)}"
-        lines = [title]
+        from ..social.chat.design import divider as _divider
+        lines = [title, _divider()]
         medals = ("🥇", "🥈", "🥉")
         for i, row in enumerate(rows):
             mark = medals[i] if i < 3 else f"{i + 1}."
@@ -1599,7 +1600,8 @@ def render_full_profile(prof: "Profile", display_name: str = "",
                 rows.append((gname,
                              f"{_number(w)}W {_number(l)}L {_number(d)}D"))
         if rows:
-            lines.append(_stat_block(rows))
+            lines.append(_stat_block(
+                [(_dname(gname), val) for gname, val in rows]))
     # next-action CTA + copyable commands (Septorch-style output)
     lines.append("")
     if to_go > 0:
