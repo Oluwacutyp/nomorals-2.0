@@ -383,7 +383,7 @@ class DbAgent(Agent):
     ``database`` is the main ``Database`` (passed in, or opened from
     ``path`` via :func:`open_database`). :meth:`database_for` hands out
     one funneled ``Database`` per path for the organs that used to open
-    their own raw ``sqlite3.connect`` — every handle is supervised.
+    their own raw sqlite connections — every handle is supervised.
     """
 
     role = "db"
@@ -448,7 +448,7 @@ class DbAgent(Agent):
     def database_for(self, path: str, **kwargs: Any) -> Database:
         """One funneled ``Database`` per path, supervised by this agent.
 
-        Callers that used to open their own raw ``sqlite3.connect`` ask
+        Callers that used to open their own raw sqlite connections ask
         here instead: the handle they get routes its writes through the
         writer actor, with the reaper, the watchdog, and this agent's
         supervisor on top. Repeated calls for the same path return the

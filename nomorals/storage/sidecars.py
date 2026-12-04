@@ -986,6 +986,20 @@ _register(_S(
         "workspace-inbox / incidents)."),
 ))
 
+_register(_S(
+    name="osint-telegramdb", verdict="reader", kind="sqlite-file",
+    modules=("agents/osint_telegramdb.py",),
+    reason=(
+        "the live path is read-only: SELECT lookups and a "
+        "read-only verify against the telegramdb file. The file "
+        "itself is built by a bulk builder that writes a .tmp file "
+        "then os.replace — the atomic replace IS the point, so the "
+        "builder stays raw and is never routed through the writer "
+        "actor. duckdb is imports only and writes nothing here. "
+        "Classified in the DB-agent follow-ons lane so the drift "
+        "guard covers the module."),
+))
+
 # ── Database-class hybrids (own Database instance on an own file) ─────────
 
 _register(_S(
@@ -1128,6 +1142,27 @@ _register(_S(
         "derives from the module's final-shape DDL, so pre-ALTER "
         "rows import with the column defaulted. The native "
         "sqlite3 path serves the SQLite default."),
+))
+
+_register(_S(
+    name="commerce-price-history", verdict="ported", kind="sqlite-file",
+    modules=("commerce/price_history.py",),
+    tables=("price_watches", "price_points", "price_alert_log"),
+    reason=(
+        "ported in the DB-agent price_history rewire: "
+        "PriceHistoryStore routes through the seam "
+        "(commerce-price-history__price_watches) whenever a store "
+        "is resolved, behind its unchanged API; watches are "
+        "documents by their text id, and the PK-less price_points "
+        "and price_alert_log children ride put_raw with "
+        "caller-shaped ids (<watch_id>:<ordinal>) allocated by one "
+        "atomic counter per table on the meta document, seeded by "
+        "the imported maximum. The file's existing rows are "
+        "imported once, through the same mapping, at first "
+        "construction. The native path runs through the DB agent's "
+        "funnel (a Database opened directly — commerce is L4, so "
+        "the handle is opened here, not via database_for) and "
+        "serves the SQLite default."),
 ))
 
 _register(_S(
@@ -1872,6 +1907,33 @@ def _residue(name: str, module: str, tables: tuple[str, ...],
         name=name, verdict="residue", kind=kind, modules=(module,),
         tables=tables, follows=follows,
         reason=clause + _RESIDUE_TAIL))
+
+
+# DB-agent follow-ons lane: registered with a direct _register, not
+# _residue() — the helper's tail says "Classified in P5", which is not
+# true of this entry, and the reason below states the port shape in
+# full instead of borrowing it.
+_register(_S(
+    name="music-placements", verdict="residue", kind="sqlite-file",
+    modules=("music_sources/placements.py",),
+    tables=("placements",),
+    reason=(
+        "PlacementStore is an L0 (stdlib-only) module with its live "
+        "path on its own SQLite file: importing storage.db from L0 "
+        "would be a new layering violation, so the store cannot take "
+        "a Database handle as written. Production callers already "
+        "exist through open_store (the soundtrack CLI, the "
+        "soundtrack tool, and the chat media handler); the rewire "
+        "shape when a caller appears is constructor injection (a "
+        "db= kwarg from a caller that holds a Database) or a "
+        "layer-pin decision. Classified in the DB-agent follow-ons "
+        "lane with its live path still on the file: the port is the "
+        "P5 factory pattern (namespaced collections over the "
+        "resolved store, one-time lazy file import, native path on "
+        "the SQLite default) applied in a later domain pass. "
+        "Residue is a queue, not a verdict of unimportance, and "
+        "never a pin."),
+))
 
 
 _register(_S(

@@ -231,6 +231,27 @@ class TestSidecarRegistry:
             "a module opens durable state outside the central store "
             f"without a sidecar classification: {uncovered}")
 
+    def test_commerce_price_history_port_resolves(self, tmp_path):
+        # DB-agent follow-ons: PriceHistoryStore calls
+        # sidecar_port("commerce-price-history", ...) whenever a store
+        # resolves; with the name unregistered that raised KeyError
+        # instead of porting. A resolved store must yield a live seam
+        # round-trip through the store's own API.
+        from nomorals.commerce.price_history import PriceHistoryStore
+
+        scratch = Database(":memory:")
+        try:
+            store = PriceHistoryStore(
+                str(tmp_path / "price_history.db"),
+                store=SQLiteDocumentStore(scratch))
+            assert store._port is not None
+            watch = store.watch("B000TEST", "amazon")
+            assert store.get(watch.id) is not None
+            assert store.get(watch.id).product_ref == "B000TEST"
+            assert [w.id for w in store.list_watches()] == [watch.id]
+        finally:
+            scratch.close()
+
     def test_every_spec_is_complete_and_real(self):
         for name, spec in sidecars.SIDECAR_STORES.items():
             assert spec.verdict in sidecars.VERDICTS, name
@@ -283,6 +304,8 @@ class TestSidecarRegistry:
             # residue Batch 2, slice 5:
             "marketing-briefs", "marketing-competitor",
             "marketing-guardrails", "commerce-cart-recovery",
+            # DB-agent follow-ons lane (price_history rewire):
+            "commerce-price-history",
             # residue Batch 2, slice 8:
             "travel-watchers", "social-leads",
             # residue Batch 2, slice 7:
