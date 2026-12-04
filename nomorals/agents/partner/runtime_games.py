@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from ...core.logging_setup import get_logger
+from ...games.skills import COMBAT_GAMES
 from ...llm.brain import brain_for
 from ...social.chat.base import ChatKind, ChatRef
 from ..notifier import Notifier
@@ -192,7 +193,8 @@ def _live_combo_pairs(engine: Any, chat_key: str,
 #: defend / focus / potion / skill <name> / combo <a> + <b>) — the
 #: arena and its duel/raid siblings. Every other game keeps today's
 #: behaviour: no action menu, typed moves or its own buttons only.
-_COMBAT_GAMES = frozenset({"arena", "duel", "raid"})
+#: Lives in :mod:`nomorals.games.skills` now — one rule shared by
+#: the move path and the settle derivation (see COMBAT_GAMES there).
 
 #: The basic attacks every fighter has — no learning needed. A
 #: basic earns a menu key only when the live game accepts it as a
@@ -220,7 +222,7 @@ def _game_action_menu(engine: Any, chat_key: str) -> list[list[str]] | None:
     room = engine.live(chat_key) if chat_key else None
     if room is None:
         return None
-    if str(getattr(room, "game", "") or "") not in _COMBAT_GAMES:
+    if str(getattr(room, "game", "") or "") not in COMBAT_GAMES:
         return None
     game = engine.games.get(room.game)
     if game is None:
@@ -502,6 +504,19 @@ def _character_face_image(char: Any, target_path: str, *,
     if not path:
         return "", "", "face swap produced no image"
     return path, str(res.get("sidecar") or ""), ""
+
+
+def _game_text_derives_buttons(text: str) -> bool:
+    """True when the adapter would derive an inline strip from
+    *text* (the game-results derivation in tgbot_buttons). The
+    move and command keyboards ask this before hiding the menu:
+    a reply that derives buttons must not carry the hide verb,
+    or the strip dies with it."""
+    try:
+        from ...social.chat.tgbot_buttons import buttons_for_text
+        return buttons_for_text(text or "") is not None
+    except Exception:  # noqa: BLE001 - derivation never eats a reply
+        return False
 
 
 class RuntimeGamesMixin:
@@ -2912,7 +2927,8 @@ class RuntimeGamesMixin:
             return None
 
     # ── Game action menu ──────────────────────────────────────────────────
-    def _game_move_reply_keyboard(self, chat: Any) -> Any:
+    def _game_move_reply_keyboard(self, chat: Any,
+                                  reply: str | None = None) -> Any:
         """``reply_keyboard`` for a game-move reply in this chat.
 
         Telegram only (the owner asked for tap-to-play on Telegram;
@@ -2928,6 +2944,19 @@ class RuntimeGamesMixin:
         room closed on this move — the router only answers when a
         room was live, so a missing room now means the game just
         ended; None otherwise (leave the keyboard alone).
+
+        The finish is the exception to the hide: when the caller
+        passes the move's reply and that reply derives an inline
+        strip (the finish card — Rematch / Equip / Profile /
+        Analysis), the strip owns the message, so this returns
+        None and the hide is DEFERRED — recorded in
+        :meth:`_game_pending_menu_hides` and landed by
+        :meth:`_game_consume_pending_hide` on the next control
+        reply that carries no buttons. A hide verb riding the
+        finish would strip its inline buttons: on Telegram one
+        message carries one keyboard. A caller that passes no
+        reply keeps the old behaviour — hide the menu on a closed
+        room, show it on a live one.
         """
         platform = str(getattr(chat, "platform", "") or "")
         if platform not in _TELEGRAM_EDIT_PLATFORMS:
@@ -2947,13 +2976,62 @@ class RuntimeGamesMixin:
         engine = self._game_engine()
         menu = _game_action_menu(engine, chat_key)
         if menu is not None:
+            # A fresh menu supersedes a stale deferred hide.
+            self._game_pending_menu_hides().discard(chat_key)
             return menu
         try:
             if engine.live(chat_key) is None:
+                if reply is not None and _game_text_derives_buttons(reply):
+                    self._game_pending_menu_hides().add(chat_key)
+                    return None
                 return []
         except Exception:  # noqa: BLE001 - a dead lookup leaves the keyboard
             return None
         return None
+
+    def _game_pending_menu_hides(self) -> set:
+        """Chat keys whose deferred action-menu hide is still owed.
+
+        A finish message defers its hide (its inline strip owns
+        the message); the hide lands on the next control reply in
+        that chat that carries no buttons. The set is lazy on the
+        mixin instance — a bare mixin in a probe has none until
+        a finish defers one.
+        """
+        store = self.__dict__.get("_game_menu_hide_pending")
+        if not isinstance(store, set):
+            store = self.__dict__["_game_menu_hide_pending"] = set()
+        return store
+
+    def _game_consume_pending_hide(self, message: Any,
+                                   reply_keyboard: Any, buttons: Any,
+                                   text: str) -> Any:
+        """Resolve a deferred menu hide for this control reply.
+
+        Returns ``[]`` (and clears the flag) only when a hide is
+        pending for this chat AND this reply carries no keyboard
+        of its own — no caller keyboard, no authored buttons, and
+        no derivable strip. Any other reply leaves the flag
+        alone: the hide waits for the next buttonless reply. A
+        reply whose text derives buttons never consumes it —
+        attaching ``[]`` there would strip the strip, the same
+        bug one message later. Non-Telegram chats never owe a
+        hide (the menu gate is Telegram-only).
+        """
+        if reply_keyboard is not None or buttons:
+            return reply_keyboard
+        chat = getattr(message, "chat", None)
+        chat_key = str(getattr(chat, "key", "") or "")
+        pending = self._game_pending_menu_hides()
+        if chat_key not in pending:
+            return reply_keyboard
+        if str(getattr(chat, "platform", "") or ""
+               ) not in _TELEGRAM_EDIT_PLATFORMS:
+            return reply_keyboard
+        if _game_text_derives_buttons(text):
+            return reply_keyboard
+        pending.discard(chat_key)
+        return []
 
     def _game_command_reply_keyboard(
             self, message: Any, reply: Any, command: Any) -> Any:
@@ -2987,6 +3065,8 @@ class RuntimeGamesMixin:
         engine = self._game_engine()
         menu = _game_action_menu(engine, chat_key)
         if menu is not None:
+            # A fresh menu supersedes a stale deferred hide.
+            self._game_pending_menu_hides().discard(chat_key)
             return menu
         if getattr(command, "kind", "") != "game":
             return None
@@ -2997,6 +3077,14 @@ class RuntimeGamesMixin:
             return None
         try:
             if engine.live(chat_key) is None:
+                # The quit closed the table and the reply is the
+                # final card as plain text — the same deferral as
+                # the move path: when the card derives its strip,
+                # the strip owns the message and the hide waits
+                # for the next buttonless reply.
+                if _game_text_derives_buttons(reply):
+                    self._game_pending_menu_hides().add(chat_key)
+                    return None
                 return []
         except Exception:  # noqa: BLE001 - a dead lookup leaves the keyboard
             return None

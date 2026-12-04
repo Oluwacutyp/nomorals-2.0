@@ -735,11 +735,14 @@ KNOWN_VIOLATIONS: frozenset[tuple[str, str]] = frozenset({
     ("nomorals.os.update", "nomorals.os.verify_install"),
     # The button surface renders rows for game outcomes: rematch
     # eligibility from games.fairness and the title a settle unlocked
-    # from games.titles (View/Equip). The data has no lower home —
-    # both are game-domain data — and buttons_for_text is a pure
-    # text -> keyboard helper called from the whole chat layer, so
-    # injecting the catalogs would thread them through every caller.
+    # from games.titles (View/Equip), and the combat-game set from
+    # games.skills for the loss row (Browse skills / Shop gear).
+    # The data has no lower home — all three are game-domain data —
+    # and buttons_for_text is a pure text -> keyboard helper called
+    # from the whole chat layer, so injecting the catalogs would
+    # thread them through every caller.
     ("nomorals.social.chat.tgbot_buttons", "nomorals.games.fairness"),
+    ("nomorals.social.chat.tgbot_buttons", "nomorals.games.skills"),
     ("nomorals.social.chat.tgbot_buttons", "nomorals.games.titles"),
 })
 

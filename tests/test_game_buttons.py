@@ -43,12 +43,16 @@ class GameResultsButtonsTests(unittest.TestCase):
         # named only when the settle carries its card head (see
         # test_hardcoded_buttons_fix for the named + fairness cases).
         # The strip gained a Profile row (game-UX lane 2026-12-03,
-        # ask #2: the arena final carries a Profile button).
+        # ask #2: the arena final carries a Profile button) and an
+        # Analysis button beside it (the game-results section
+        # appends Profile + Analysis together — the pin below was
+        # stale on that pair; fixed 2026-12-04, game-end lane).
         kb = buttons_for_text(
             "The House wins! 50 points and coins credited.")
         self.assertEqual(kb, [[("🔁 Rematch", "game rematch"),
                                ("🏆 Leaderboard", "game leaderboard")],
-                              [("👤 Profile", "game profile")]])
+                              [("👤 Profile", "game profile"),
+                               ("📊 Analysis", "game analysis from:final")]])
 
     def test_menu_keyboard_unchanged(self):
         kb = buttons_for_text("modes & mastery\n/game <name> — start")

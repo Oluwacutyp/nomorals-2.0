@@ -33,10 +33,18 @@ __all__ = [
     "passive_bonuses", "resolve_skill",
     "max_tier", "effective_def", "tier_name",
     "ENEMY_SKILL_CATALOG", "lookup_skill", "is_enemy_skill",
-    "ComboDef", "COMBO_CATALOG", "find_combo",
+    "ComboDef", "COMBO_CATALOG", "find_combo", "COMBAT_GAMES",
 ]
 
 _log = get_logger(__name__)
+
+#: The combat games — the fights whose moves drive the bottom
+#: action menu while the fight runs and whose settle strip leans
+#: to getting stronger on a loss. One rule, two surfaces: the
+#: move path (runtime_games) and the settle derivation
+#: (tgbot_buttons) both read it from here, so a combat game can
+#: never drift into one list and out of the other.
+COMBAT_GAMES = frozenset({"arena", "duel", "raid"})
 
 #: Roman numerals for skill tiers (tier 1 is the base, unnamed).
 TIER_ROMAN = {1: "", 2: "II", 3: "III", 4: "IV", 5: "V"}

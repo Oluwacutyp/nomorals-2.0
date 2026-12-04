@@ -271,6 +271,7 @@ def buttons_for_text(text: str) -> Keyboard | None:
         import re as _re
 
         from ...games.fairness import FAIR_GAMES
+        from ...games.skills import COMBAT_GAMES
         from ...social.chat.design import plain as _plain
         game = ""
         m = _re.search(r"🏁 (.+?) — final", t)
@@ -303,6 +304,15 @@ def buttons_for_text(text: str) -> Keyboard | None:
                      ("📊 Analysis", "game analysis from:final")])
         if game.lower() in FAIR_GAMES:
             rows.append([("🔒 Fairness", "game fair")])
+        # A loss in a combat game leans to getting stronger, not
+        # titles: the next steps are the skill catalogue and the
+        # shop — both real commands — instead of an Equip row (no
+        # title was unlocked). Duel/raid losses can't be told from
+        # wins in pure text (the winner is a human name, not "The
+        # House"), so only the house-win line earns the row.
+        if "The House wins" in t and game.lower() in COMBAT_GAMES:
+            rows.append([("📚 Browse skills", "skill school"),
+                         ("🛒 Shop gear", "game shop")])
         return rows
 
     # ── gift flow ──

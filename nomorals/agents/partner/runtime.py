@@ -2162,7 +2162,7 @@ class PartnerRuntime(
                     result = self.gateway.send(
                         message.chat.platform, message.chat, move_reply,
                         reply_keyboard=self._game_move_reply_keyboard(
-                            message.chat))
+                            message.chat, move_reply))
                     ok = bool(getattr(result, "ok", False))
                     if not ok:
                         self._game_send_failed(
@@ -10568,6 +10568,14 @@ class PartnerRuntime(
                 message, result, text, buttons)
             self._note_control_answer(message, result)
             return result
+        # Deferred action-menu hide (game-end lane, 2026-12-04):
+        # a finish message defers its hide so its inline strip
+        # owns the message; the hide lands here, on the next
+        # control reply that carries no buttons of its own. Any
+        # other reply leaves the flag alone — see
+        # RuntimeGamesMixin._game_consume_pending_hide.
+        reply_keyboard = self._game_consume_pending_hide(
+            message, reply_keyboard, buttons, text)
         result = self.gateway.send(message.chat.platform, message.chat,
                                    text, buttons=buttons,
                                    parse_mode=parse_mode,
