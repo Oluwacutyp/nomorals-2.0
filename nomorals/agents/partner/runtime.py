@@ -2140,8 +2140,10 @@ class PartnerRuntime(
                 # re-typed move replays the stored reply instead of
                 # playing twice. On success mark it delivered.
                 try:
-                    result = self.gateway.send(message.chat.platform,
-                                               message.chat, move_reply)
+                    result = self.gateway.send(
+                        message.chat.platform, message.chat, move_reply,
+                        reply_keyboard=self._game_move_reply_keyboard(
+                            message.chat))
                     ok = bool(getattr(result, "ok", False))
                     if not ok:
                         self._game_send_failed(
@@ -2484,7 +2486,9 @@ class PartnerRuntime(
                         _okind, _ometa = self._control_output_kind(command)
                         result = self._send_control_reply(
                             message, reply, output_kind=_okind,
-                            output_meta=_ometa)
+                            output_meta=_ometa,
+                            reply_keyboard=self._game_command_reply_keyboard(
+                                message, reply, command))
                         if result is not None and not result.ok:
                             _log.warning("game reply send failed in %s: %s",
                                          message.chat.key, result.error)

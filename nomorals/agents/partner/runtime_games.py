@@ -126,6 +126,40 @@ def _game_live_move_rows(engine: Any, chat_key: str,
     return rows
 
 
+def _live_combo_moves(engine: Any, chat_key: str,
+                      learned: Any) -> list[str]:
+    """Move texts (``combo <first> + <second>``) for the combos the
+    player knows that the live game in this chat accepts as a move.
+    Only a combo the player knows AND the live game accepts earns
+    a move — a combo for a fight that isn't live, or a game that
+    takes no combos, earns none.
+
+    The one enumeration rule for known combos, shared by the inline
+    cast buttons (:func:`_live_combo_pairs`) and the bottom action
+    menu (:func:`_game_action_menu`) — one rule, two surfaces.
+    """
+    from ...games.skills import COMBO_CATALOG
+    moves: list[str] = []
+    room = engine.live(chat_key) if chat_key else None
+    if room is None:
+        return moves
+    game = engine.games.get(room.game)
+    if game is None:
+        return moves
+    for (first, second), _combo in sorted(
+            COMBO_CATALOG.items(), key=lambda kv: kv[1].name):
+        if first not in learned or second not in learned:
+            continue
+        move = f"combo {first} + {second}"
+        try:
+            accepts = bool(game.is_move_text(move))
+        except Exception:  # noqa: BLE001 - a game that can't
+            accepts = False  # answer takes none
+        if accepts:
+            moves.append(move)
+    return moves
+
+
 def _live_combo_pairs(engine: Any, chat_key: str,
                       learned: Any) -> list[tuple[str, str]]:
     """Cast buttons for combos the player knows that the live game
@@ -139,27 +173,111 @@ def _live_combo_pairs(engine: Any, chat_key: str,
     Shared by the skill list's "your combos" section and the
     ``/skill combos`` catalog — one rule, two surfaces.
     """
-    from ...games.skills import COMBO_CATALOG
+    from ...games.skills import find_combo
     pairs: list[tuple[str, str]] = []
     room = engine.live(chat_key) if chat_key else None
     if room is None:
         return pairs
+    for move in _live_combo_moves(engine, chat_key, learned):
+        first, _, second = move[len("combo "):].partition(" + ")
+        combo = find_combo(first.strip(), second.strip())
+        if combo is None:
+            continue
+        pairs.append((f"⚡ Cast {combo.name}",
+                      f"game move {room.revision} {move}"))
+    return pairs
+
+
+#: Games whose fights take the combat vocabulary (attack / fury /
+#: defend / focus / potion / skill <name> / combo <a> + <b>) — the
+#: arena and its duel/raid siblings. Every other game keeps today's
+#: behaviour: no action menu, typed moves or its own buttons only.
+_COMBAT_GAMES = frozenset({"arena", "duel", "raid"})
+
+#: The basic attacks every fighter has — no learning needed. A
+#: basic earns a menu key only when the live game accepts it as a
+#: move (``is_move_text``), so a combat game that drops one loses
+#: it from the menu instead of offering a dead key.
+_COMBAT_BASICS = ("attack", "fury", "defend", "focus", "potion")
+
+
+def _game_action_menu(engine: Any, chat_key: str) -> list[list[str]] | None:
+    """The bottom-keyboard action menu for a live combat game: the
+    current player's OWN moves, as plain move texts — basics, the
+    active skills they learned, and the combos both halves of which
+    they know. A tap on one sends exactly that text, so it flows
+    through the SAME typed-move path (``_route_game_move`` →
+    ``engine.move``) as typing it — no parallel execution path.
+
+    Returns None when there is no menu to show: no live room, a
+    non-combat game, or no human to move (an AI seat's turn, or a
+    room still waiting). The menu tracks the turn: in a duel it is
+    the current seat's moves, refreshed on every move reply.
+    Unlearnt skills never appear — neither as ``skill <name>`` nor
+    inside a combo. Passive skills never appear either: they are
+    always on, never cast.
+    """
+    room = engine.live(chat_key) if chat_key else None
+    if room is None:
+        return None
+    if str(getattr(room, "game", "") or "") not in _COMBAT_GAMES:
+        return None
     game = engine.games.get(room.game)
     if game is None:
-        return pairs
-    for (first, second), combo in sorted(
-            COMBO_CATALOG.items(), key=lambda kv: kv[1].name):
-        if first not in learned or second not in learned:
-            continue
-        move = f"combo {first} + {second}"
+        return None
+    cur = getattr(room, "current_human", None)
+    if cur is None:
+        return None
+    key = str(getattr(cur, "key", "") or "")
+    if not key:
+        return None
+
+    def _accepts(move: str) -> bool:
         try:
-            accepts = bool(game.is_move_text(move))
+            return bool(game.is_move_text(move))
         except Exception:  # noqa: BLE001 - a game that can't
-            accepts = False  # answer takes none
-        if accepts:
-            pairs.append((f"⚡ Cast {combo.name}",
-                          f"game move {room.revision} {move}"))
-    return pairs
+            return False  # answer takes none
+
+    # Learned skills, from the live store (the fight's own snapshot
+    # was mirrored from the same store when the room opened, so the
+    # two agree for the whole fight — and a skill learned between
+    # fights appears on the next game's menu). A stub engine with
+    # no store falls back to the room's mirrored list.
+    learned: list[str] = []
+    try:
+        db = getattr(engine, "db", None)
+        if db is not None:
+            from ...games.skills import SkillStore
+            learned = list(SkillStore(db).learned(key))
+    except Exception:  # noqa: BLE001 - the menu never breaks a turn
+        learned = []
+    if not learned:
+        learned = [str(s) for s in
+                   (room.state.get("skills", {}) or {}).get(key, [])]
+    from ...games.skills import SKILL_CATALOG
+    skill_moves: list[str] = []
+    for slug in learned:
+        defn = SKILL_CATALOG.get(slug)
+        if defn is None or defn.kind != "active":
+            continue
+        move = f"skill {slug}"
+        if _accepts(move):
+            skill_moves.append(move)
+    combo_moves = _live_combo_moves(engine, chat_key, learned)
+    basics = [verb for verb in _COMBAT_BASICS if _accepts(verb)]
+
+    rows: list[list[str]] = []
+    # Basics, three to a row, with the pass command riding the
+    # last cell — "/pass" is an engine command, not a move text,
+    # so it skips the is_move_text filter: it is always valid in
+    # a live room.
+    basic_cells = [*basics, "/pass"]
+    rows.extend(basic_cells[i:i + 3]
+                for i in range(0, len(basic_cells), 3))
+    rows.extend(skill_moves[i:i + 2]
+                for i in range(0, len(skill_moves), 2))
+    rows.extend([move] for move in combo_moves)
+    return rows or None
 
 
 def _actionable_or_text(text: str, rows: list, *, session: str = "",
@@ -2792,6 +2910,97 @@ class RuntimeGamesMixin:
         except Exception:  # noqa: BLE001 - a game bug must never eat the chat
             _log.exception("game move failed")
             return None
+
+    # ── Game action menu ──────────────────────────────────────────────────
+    def _game_move_reply_keyboard(self, chat: Any) -> Any:
+        """``reply_keyboard`` for a game-move reply in this chat.
+
+        Telegram only (the owner asked for tap-to-play on Telegram;
+        WhatsApp keeps typed commands — the gateway would forward
+        the keyboard to WhatsApp too, since it supports buttons,
+        so the gate lives here, not in the adapter). Relay duels
+        keep typed moves: their room is virtual, not an engine
+        room, so there is no turn to read. A games-disabled chat
+        gets nothing — the refusal carries no menu.
+
+        The menu itself (``_game_action_menu``) when a combat game
+        is live on a human turn; the hide verb (``[]``) when the
+        room closed on this move — the router only answers when a
+        room was live, so a missing room now means the game just
+        ended; None otherwise (leave the keyboard alone).
+        """
+        platform = str(getattr(chat, "platform", "") or "")
+        if platform not in _TELEGRAM_EDIT_PLATFORMS:
+            return None
+        chat_key = str(getattr(chat, "key", "") or "")
+        try:
+            if self._game_relay().get_relay_for_chat(chat_key) is not None:
+                return None
+        except Exception:  # noqa: BLE001 - relay lookup never eats a reply
+            return None
+        try:
+            from ...partner.chat_modes import is_games_disabled
+            if is_games_disabled(chat_key):
+                return None
+        except Exception:  # noqa: BLE001 - the mode check never eats a reply
+            return None
+        engine = self._game_engine()
+        menu = _game_action_menu(engine, chat_key)
+        if menu is not None:
+            return menu
+        try:
+            if engine.live(chat_key) is None:
+                return []
+        except Exception:  # noqa: BLE001 - a dead lookup leaves the keyboard
+            return None
+        return None
+
+    def _game_command_reply_keyboard(
+            self, message: Any, reply: Any, command: Any) -> Any:
+        """``reply_keyboard`` for a game-command reply.
+
+        Same Telegram-only gate as :meth:`_game_move_reply_keyboard`.
+        Only plain-string replies carry a keyboard: a reply with
+        authored inline buttons keeps them — a message carries one
+        keyboard, and on the Bot API adapter the reply keyboard
+        would strip the buttons (the start reply's Quit, the quit
+        reply's Play / My stats). So a buttoned reply leaves the
+        keyboard alone, and the menu arrives on the next move reply
+        instead.
+
+        A live combat game on a human turn refreshes the menu
+        (``/game status`` mid-fight, a plain quit…); a quit /
+        resign / leave that closed the table hides it.
+        """
+        if not isinstance(reply, str):
+            return None
+        chat = getattr(message, "chat", None)
+        platform = str(getattr(chat, "platform", "") or "")
+        if platform not in _TELEGRAM_EDIT_PLATFORMS:
+            return None
+        chat_key = str(getattr(chat, "key", "") or "")
+        try:
+            if self._game_relay().get_relay_for_chat(chat_key) is not None:
+                return None
+        except Exception:  # noqa: BLE001 - relay lookup never eats a reply
+            return None
+        engine = self._game_engine()
+        menu = _game_action_menu(engine, chat_key)
+        if menu is not None:
+            return menu
+        if getattr(command, "kind", "") != "game":
+            return None
+        tail = str(getattr(command, "tail", "") or ""
+                   ) or str(getattr(command, "arg", "") or "")
+        verb = (tail or "").split(None, 1)[0].lower() if tail else ""
+        if verb not in ("quit", "resign", "leave"):
+            return None
+        try:
+            if engine.live(chat_key) is None:
+                return []
+        except Exception:  # noqa: BLE001 - a dead lookup leaves the keyboard
+            return None
+        return None
 
     # ── Math Class ─────────────────────────────────────────────────────────
     def _math_handler(self) -> Any:
