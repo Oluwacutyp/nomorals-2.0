@@ -42,7 +42,6 @@ import contextlib
 import hashlib
 import io
 import re
-import sqlite3
 import time
 import uuid
 from collections.abc import Callable
@@ -50,6 +49,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..core.logging_setup import get_logger
+from ..storage.db import Database
 
 _log = get_logger(__name__)
 
@@ -839,16 +839,17 @@ class PriceHistoryStore:
                 after_import=seed_counters)
             self._port = port
             return
-        self._db = sqlite3.connect(path)
-        self._db.row_factory = sqlite3.Row
-        self._db.execute(_WATCHES_DDL)
-        self._db.execute(_POINTS_DDL)
+        # Native path through the DB agent's funnel: every write routes
+        # to the writer actor. Layering: commerce is L4, agents is L5,
+        # so the handle is a Database opened directly (the temp_mail
+        # shape), not database_for. The actor owns commits; rows come
+        # back as sqlite3.Row on the Database connection itself.
+        self._db = Database(path)
+        self._db.executescript(_DDL)
         self._db.execute(
             "CREATE INDEX IF NOT EXISTS idx_pp_watch "
             "ON price_points (watch_id, ts)"
         )
-        self._db.execute(_ALERT_LOG_DDL)
-        self._db.commit()
 
     # ── CRUD ──────────────────────────────────────────────────────────
 
@@ -907,7 +908,6 @@ class PriceHistoryStore:
              w.target_minor, w.threshold_pct, w.currency,
              w.cooldown_h, w.created_at),
         )
-        self._db.commit()
         return w
 
     def unwatch(self, watch_id: str) -> bool:
@@ -917,7 +917,6 @@ class PriceHistoryStore:
         cur = self._db.execute(
             "UPDATE price_watches SET active = 0 WHERE id = ?",
             (watch_id,))
-        self._db.commit()
         return cur.rowcount > 0
 
     def list_watches(self, *, active_only: bool = True
@@ -1006,14 +1005,18 @@ class PriceHistoryStore:
                         "commerce-price-history__price_points",
                         doc["_id"])
             return
-        self._db.execute(
-            "INSERT INTO price_points (watch_id, ts, series, "
-            "price_minor, currency, in_stock) VALUES (?, ?, ?, ?, ?, ?)",
-            (watch_id, point.ts, point.series, int(point.price_minor),
-             point.currency or "", int(bool(point.in_stock))))
-        self._db.execute(
-            "DELETE FROM price_points WHERE watch_id = ?"
-            " AND ts < ?", (watch_id, point.ts - 120 * 86400))
+        # Record + prune stay atomic, as they were under the old
+        # implicit transaction; the pair is adjacent and fast, so no
+        # idle-transaction risk.
+        with self._db.transaction():
+            self._db.execute(
+                "INSERT INTO price_points (watch_id, ts, series, "
+                "price_minor, currency, in_stock) VALUES (?, ?, ?, ?, ?, ?)",
+                (watch_id, point.ts, point.series, int(point.price_minor),
+                 point.currency or "", int(bool(point.in_stock))))
+            self._db.execute(
+                "DELETE FROM price_points WHERE watch_id = ?"
+                " AND ts < ?", (watch_id, point.ts - 120 * 86400))
 
     def history(self, watch_id: str, *, days: int = 60
                 ) -> list[PricePoint]:
@@ -1140,8 +1143,6 @@ class PriceHistoryStore:
                 "UPDATE price_watches SET last_checked = ? WHERE id = ?",
                 (now, watch.id))
         if fetch is None:
-            if self._port is None:
-                self._db.commit()
             return {"ok": False, "watch_id": watch.id, "alert": None,
                     "points": 0, "observed_series": [],
                     "fetch_error": "no price source wired — pass a "
@@ -1150,14 +1151,10 @@ class PriceHistoryStore:
             observations = fetch(watch.product_ref, watch.marketplace)
         except Exception as exc:  # noqa: BLE001 - fetch failure is a report
             _log.debug("price fetch failed", exc_info=True)
-            if self._port is None:
-                self._db.commit()
             return {"ok": False, "watch_id": watch.id, "alert": None,
                     "points": 0, "observed_series": [],
                     "fetch_error": f"price fetch failed: {exc}"}
         if not observations:
-            if self._port is None:
-                self._db.commit()
             return {"ok": False, "watch_id": watch.id, "alert": None,
                     "points": 0, "observed_series": [],
                     "fetch_error": "no price observed for this product "
@@ -1182,8 +1179,6 @@ class PriceHistoryStore:
                 followed = {"price_minor": price, "currency": currency,
                             "in_stock": in_stock}
         if followed is None:
-            if self._port is None:
-                self._db.commit()
             return {"ok": True, "watch_id": watch.id, "alert": None,
                     "points": points, "observed_series": observed,
                     "fetch_error": f"followed series {watch.series!r} "
@@ -1200,8 +1195,6 @@ class PriceHistoryStore:
                                      now)
         if alert is None and prev_stock is False and in_stock:
             alert = self._stock_alert(watch, current, currency, now)
-        if self._port is None:
-            self._db.commit()
         if alert is not None and self._sender is not None:
             with contextlib.suppress(Exception):
                 self._sender(alert.text)
