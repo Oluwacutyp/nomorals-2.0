@@ -105,6 +105,34 @@ class PowerMode:
         db = getattr(self.context, "db", None)
         if db is None:
             return
+        # The collection inbox first (this organ is in agents, so the
+        # agent is reachable directly); the direct execute below is the
+        # fallback when no agent is published or the drop fails. The
+        # audit must never break a reply either way.
+        try:
+            from .db_agent import get_db_agent
+
+            agent = get_db_agent()
+        except Exception:  # noqa: BLE001 - no agent, fall back
+            agent = None
+        if agent is not None:
+            try:
+                agent.drop(
+                    AUDIT_ACTOR,
+                    {"table": "audit_log", "fields": {
+                        "id": ulid_now(),
+                        "ts": time.time(),
+                        "actor": AUDIT_ACTOR,
+                        "action": action,
+                        "capability": "power-mode",
+                        "decision": (
+                            "allow" if action == "power.unlock" else "info"),
+                        "detail": json.dumps(detail),
+                    }},
+                    db=db)
+                return
+            except Exception as exc:  # noqa: BLE001 - fall back to execute
+                _log.warning("power-mode audit inbox drop failed: %s", exc)
         try:
             db.execute(
                 "INSERT INTO audit_log (id, ts, actor, action, capability, decision, detail) "

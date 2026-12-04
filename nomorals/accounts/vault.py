@@ -201,8 +201,14 @@ class CredentialVault:
         cred = vault.get("gmail", "user@example.com")
     """
     
-    def __init__(self, db: Database, master_passphrase: str) -> None:
+    def __init__(self, db: Database, master_passphrase: str, *,
+                 inbox: Any = None) -> None:
         self.db = db
+        # The collection inbox (a drop-callable — the DbAgent, or a test
+        # double). L2 must not import the agent (agents is L5), so the
+        # composition layer hands it in; without one the audit falls
+        # back to the direct execute below.
+        self._inbox = inbox
         self._master_key = derive_key(
             master_passphrase, salt=b"nomorals-vault-master",
             iterations=_KDF_ITERATIONS).hex()
@@ -298,19 +304,38 @@ class CredentialVault:
         detail: dict[str, Any] = {"via": via}
         if why:
             detail["why"] = why
-        try:
-            from ..core.ids import ulid_now
+        from ..core.ids import ulid_now
 
-            self.db.execute(
-                "INSERT INTO audit_log (id, ts, actor, action, capability,"
-                " decision, detail) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (ulid_now(), time.time(), actor or "vault",
-                 "vault.unlock" if ok else "vault.unlock_denied",
-                 "credential-vault", "allow" if ok else "deny",
-                 json.dumps(detail)),
-            )
-        except Exception:  # noqa: BLE001 - audit must never break an unlock
-            _log.debug("vault unlock audit write failed", exc_info=True)
+        fields: dict[str, Any] = {
+            "id": ulid_now(),
+            "ts": time.time(),
+            "actor": actor or "vault",
+            "action": "vault.unlock" if ok else "vault.unlock_denied",
+            "capability": "credential-vault",
+            "decision": "allow" if ok else "deny",
+            "detail": json.dumps(detail),
+        }
+        dropped = False
+        if self._inbox is not None:
+            try:
+                self._inbox.drop(
+                    "vault", {"table": "audit_log", "fields": fields},
+                    db=self.db)
+                dropped = True
+            except Exception:  # noqa: BLE001 - audit must never break an unlock
+                _log.debug("vault unlock audit inbox drop failed",
+                           exc_info=True)
+        if not dropped:
+            try:
+                self.db.execute(
+                    "INSERT INTO audit_log (id, ts, actor, action, capability,"
+                    " decision, detail) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (fields["id"], fields["ts"], fields["actor"],
+                     fields["action"], fields["capability"],
+                     fields["decision"], fields["detail"]),
+                )
+            except Exception:  # noqa: BLE001 - audit must never break an unlock
+                _log.debug("vault unlock audit write failed", exc_info=True)
         if ok:
             _log.info("vault unlocked via %s", via)
         else:
