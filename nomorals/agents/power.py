@@ -105,16 +105,13 @@ class PowerMode:
         db = getattr(self.context, "db", None)
         if db is None:
             return
-        # The collection inbox first (this organ is in agents, so the
-        # agent is reachable directly); the direct execute below is the
-        # fallback when no agent is published or the drop fails. The
-        # audit must never break a reply either way.
-        try:
-            from .db_agent import get_db_agent
-
-            agent = get_db_agent()
-        except Exception:  # noqa: BLE001 - no agent, fall back
-            agent = None
+        # The collection inbox first: the DB agent is published on the
+        # context (build_context starts it and sets context.db_agent),
+        # so no import is needed here — this organ stays a leaf (L2)
+        # and never reaches up to the agent layer. The direct execute
+        # below is the fallback when no agent is published or the drop
+        # fails. The audit must never break a reply either way.
+        agent = getattr(self.context, "db_agent", None)
         if agent is not None:
             try:
                 agent.drop(
