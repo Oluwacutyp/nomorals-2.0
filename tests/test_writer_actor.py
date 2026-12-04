@@ -478,6 +478,151 @@ class SlowWorkOutsideTransactionTests(unittest.TestCase):
             db.query("SELECT COUNT(*) c FROM probe")[0]["c"], 1)
 
 
+class IdleHolderReapTests(unittest.TestCase):
+    """Idle-holder reclaim (2026-12-03): an open transaction with no
+    statement in flight whose owner has issued nothing for
+    _IDLE_TXN_REAP_S is reclaimed in seconds, not at the 300s total
+    bound — the live sched-job-O1M87M2F shape, where the scheduler's
+    abandon interrupt could not free the holder (it only aborts a
+    step in flight, and an idle holder has none). The bounds are
+    patched small here so the tests run in seconds; the prove script
+    exercises the real 10s bound."""
+
+    def test_idle_transaction_reclaimed_queued_write_lands(self):
+        db = _mem_db()
+        self.addCleanup(db.close)
+        db.execute("CREATE TABLE t (a INTEGER)")
+        entered = threading.Event()
+        release = threading.Event()
+        outcome: list[str] = []
+        landed: list[float] = []
+
+        def holder() -> None:
+            try:
+                with db.transaction():
+                    db.execute("INSERT INTO t VALUES (1)")
+                    entered.set()
+                    release.wait(30)
+            except BaseException as exc:  # noqa: BLE001 - outcome asserted
+                outcome.append(str(exc))
+
+        def waiter() -> None:
+            try:
+                t0 = time.perf_counter()
+                db.insert("t", {"a": 2})
+                landed.append(time.perf_counter() - t0)
+            except BaseException as exc:  # noqa: BLE001 - outcome asserted
+                outcome.append(f"WAITER {exc!r}")
+
+        t = threading.Thread(target=holder, name="idle-holder",
+                             daemon=True)
+        t.start()
+        self.assertTrue(entered.wait(10))
+        try:
+            with mock.patch("nomorals.storage.db._IDLE_TXN_REAP_S", 1.0, create=True), \
+                    mock.patch("nomorals.storage.db._WATCHDOG_POLL_S", 0.2):
+                w = threading.Thread(target=waiter, daemon=True)
+                w.start()
+                # The holder sits idle; the reclaim must land the
+                # queued write in seconds — not at the 30s waiter
+                # bound and never at the 300s total bound.
+                w.join(timeout=10)
+                self.assertFalse(w.is_alive())
+                self.assertEqual(len(landed), 1)
+                self.assertLess(landed[0], 10)
+        finally:
+            release.set()
+            t.join(timeout=10)
+        self.assertFalse(t.is_alive())
+        # The holder's transaction was rolled back ATOMICALLY (its row
+        # never landed) and it failed LOUDLY on exit — never silent,
+        # never half-applied.
+        self.assertEqual(
+            db.query("SELECT a FROM t ORDER BY a"), [{"a": 2}])
+        self.assertTrue(
+            any("transaction was lost" in o for o in outcome),
+            f"expected loud 'transaction was lost' in {outcome}")
+        self.assertTrue(
+            any("rolled back by the stale-transaction watchdog" in o
+                for o in outcome),
+            f"expected watchdog rollback named in {outcome}")
+        self.assertIsNone(db.lock_state()["write_lock_holder"])
+        # The writer is healthy afterwards: a fresh transaction works.
+        with db.transaction():
+            db.execute("INSERT INTO t VALUES (3)")
+        self.assertEqual(
+            db.query("SELECT COUNT(*) c FROM t")[0]["c"], 2)
+
+    def test_active_transaction_not_reaped_by_idle_watch(self):
+        db = _mem_db()
+        self.addCleanup(db.close)
+        db.execute("CREATE TABLE t (a INTEGER)")
+        entered = threading.Event()
+        outcome: list[str] = []
+
+        def holder() -> None:
+            try:
+                with db.transaction():
+                    for k in range(10):
+                        db.execute("INSERT INTO t VALUES (?)", (k,))
+                        entered.set()
+                        time.sleep(0.3)
+            except BaseException as exc:  # noqa: BLE001 - outcome asserted
+                outcome.append(str(exc))
+
+        with mock.patch("nomorals.storage.db._IDLE_TXN_REAP_S", 1.0, create=True), \
+                mock.patch("nomorals.storage.db._WATCHDOG_POLL_S", 0.2):
+            t = threading.Thread(target=holder, name="active-holder",
+                                 daemon=True)
+            t.start()
+            self.assertTrue(entered.wait(10))
+            t.join(timeout=15)
+        self.assertFalse(t.is_alive())
+        # Ten statements 0.3s apart span 3s — past the 1s idle bound
+        # in total, but every statement refreshes the idle clock, so
+        # the transaction must commit whole, never be reaped mid-work.
+        self.assertEqual(outcome, [])
+        self.assertEqual(
+            db.query("SELECT COUNT(*) c FROM t")[0]["c"], 10)
+
+    def test_inflight_statement_not_reaped_by_idle_watch(self):
+        db = _mem_db()
+        self.addCleanup(db.close)
+        db.execute("CREATE TABLE t (a INTEGER)")
+        entered = threading.Event()
+        outcome: list[str] = []
+        seen: list[list[dict]] = []
+
+        def holder() -> None:
+            try:
+                with db.transaction():
+                    entered.set()
+                    # One statement in flight for ~2s (measured ~0.67s
+                    # per 1M rows on this box): the idle reaper must
+                    # never fire while _current is set — that is the
+                    # statement watchdog's job, at 300s.
+                    seen.append(db.query(
+                        "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL "
+                        "SELECT x+1 FROM c LIMIT 3000000) "
+                        "SELECT count(*) n FROM c"))
+                    db.execute("INSERT INTO t VALUES (1)")
+            except BaseException as exc:  # noqa: BLE001 - outcome asserted
+                outcome.append(str(exc))
+
+        with mock.patch("nomorals.storage.db._IDLE_TXN_REAP_S", 0.5, create=True), \
+                mock.patch("nomorals.storage.db._WATCHDOG_POLL_S", 0.1):
+            t = threading.Thread(target=holder, name="inflight-holder",
+                                 daemon=True)
+            t.start()
+            self.assertTrue(entered.wait(10))
+            t.join(timeout=15)
+        self.assertFalse(t.is_alive())
+        self.assertEqual(outcome, [])
+        self.assertEqual(seen, [[{"n": 3000000}]])
+        self.assertEqual(
+            db.query("SELECT COUNT(*) c FROM t")[0]["c"], 1)
+
+
 class CloseTests(unittest.TestCase):
     def test_close_then_write_raises(self):
         db = _mem_db()

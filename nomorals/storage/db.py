@@ -112,6 +112,26 @@ _STALE_TXN_REAP_S = 300.0
 #: (the caller gets "interrupted" and may retry) instead of wedging
 #: the process — the same trade the transaction reaper already makes.
 _STALE_STMT_S = 300.0
+#: Bound (seconds) for how long an OPEN transaction may sit IDLE — no
+#: statement in flight — before the actor reclaims it (see
+#: :meth:`_WriterActor._maybe_reap_stale_txn`). The 300s total bound
+#: above never fired on the live idle holder: a scheduler job
+#: (``sched-job-O1M87M2F``) held an open transaction with the writer
+#: idle for 4.8s and counting, while every waiter behind it burned its
+#: whole wait — the scheduler's abandon interrupt only aborts a SQLite
+#: step in flight, and an idle holder has no step to abort, so nothing
+#: could free it short of the 300s bound. An idle gap is not work: the
+#: 2026-11-17 survey found no transaction body does network,
+#: subprocess, sleep, LLM, or retry work, and the live bodies are tens
+#: of DML statements whose inter-statement gaps are sub-second, so 10s
+#: is >10x any legitimate gap and 30x tighter than the total bound —
+#: while still leaving a default 30s waiter time to land its write
+#: after the reclaim instead of failing. A transaction with a statement
+#: in flight is NEVER reaped by this bound (that is the statement
+#: watchdog's job at 300s). A reclaimed owner fails LOUDLY (the epoch
+#: bump makes its next call raise "transaction was lost") and the
+#: rollback is atomic — never silent, never half-applied.
+_IDLE_TXN_REAP_S = 10.0
 #: How often (seconds) the writer actor wakes from its queue wait to run
 #: the stale-transaction check, so a wedge is reaped within
 #: ``_STALE_TXN_REAP_S + _WATCHDOG_POLL_S`` even when the actor is idle.
@@ -1907,6 +1927,10 @@ class _WriterActor:
         self._txn_owner: int | None = None
         self._txn_owner_name: str = ""
         self._txn_since: float = 0.0
+        #: When the open transaction last applied a statement (monotonic).
+        #: The idle reaper reads this: a transaction whose owner has
+        #: issued nothing for _IDLE_TXN_REAP_S is idle, not working.
+        self._txn_last_activity: float = 0.0
         self._current: tuple[_WriteJob, float] | None = None
         self._generation = generation
         # Why the epoch last moved: "restart" (a fresh actor after a
@@ -2089,14 +2113,25 @@ class _WriterActor:
     def _maybe_reap_stale_txn(self) -> bool:
         """Roll back a transaction that can never close cleanly.
 
-        Two triggers, one action. The owner thread is DEAD (it opened
+        Three triggers, one action. The owner thread is DEAD (it opened
         the transaction and exited without closing — the wedge shape
         fix (a) closes for ``transaction()`` bodies, but a manual BEGIN
         has no such arm), or the transaction has been held longer than
         ``_STALE_TXN_REAP_S`` — live owner or not. The second trigger
         is the one that clears the 2026-11-17 wedge: its owner,
         ``chat-telegram``, was alive and still dispatching inbound
-        2800s in, so no liveness check could ever have freed it.
+        2800s in, so no liveness check could ever have freed it. The
+        third trigger is the idle holder: the transaction is open with
+        NO statement in flight and the owner has issued nothing for
+        longer than ``_IDLE_TXN_REAP_S`` — the live 2026-12-03 shape, a
+        scheduler job holding the writer idle while every waiter behind
+        it burned its whole wait. An idle gap is not work (surveyed
+        bodies are tens of DML statements with sub-second gaps), and the
+        scheduler's abandon interrupt cannot free it (it only aborts a
+        step in flight, and an idle holder has none) — so the actor
+        reclaims it in seconds instead of waiting out the 300s total
+        bound. A transaction with a statement in flight is never reaped
+        by the idle trigger; that is the statement watchdog's job.
 
         The rollback runs here, on the actor thread, directly on the
         writer connection — the actor's own close path, same shape as
@@ -2118,13 +2153,24 @@ class _WriterActor:
             owner_name = self._txn_owner_name
             held_s = (time.monotonic() - self._txn_since
                       if owner is not None else 0.0)
+            idle_s = (time.monotonic() - self._txn_last_activity
+                      if owner is not None and self._txn_last_activity
+                      else 0.0)
+            in_flight = self._current is not None
         if owner is None:
             return False
         dead = not any(t.ident == owner for t in threading.enumerate())
         stale = held_s > _STALE_TXN_REAP_S
-        if not dead and not stale:
+        idle = (not in_flight and idle_s > _IDLE_TXN_REAP_S)
+        if not dead and not stale and not idle:
             return False
-        trigger = "owner thread is dead" if dead else "held past the limit"
+        if dead:
+            trigger = "owner thread is dead"
+        elif stale:
+            trigger = "held past the limit"
+        else:
+            trigger = (f"idle for {idle_s:.1f}s with no statement in "
+                       "flight (writer idle)")
         _log.warning(
             "writer actor: rolling back transaction held by thread %s "
             "(ident %s) for %.1fs — %s",
@@ -2383,15 +2429,24 @@ class _WriterActor:
                 self._txn_owner = job.owner
                 self._txn_owner_name = job.owner_name
                 self._txn_since = time.monotonic()
+                self._txn_last_activity = self._txn_since
                 with db._all_lock:
                     db._write_lock_holder = {
                         "ident": job.owner,
                         "name": job.owner_name,
                         "since": self._txn_since,
                     }
+            elif in_txn and self._txn_owner is not None:
+                # A statement landed inside the open transaction: the
+                # owner is working, not idling — refresh the idle clock
+                # so the idle reaper never fires on live work. Only the
+                # owner's jobs apply while a transaction is open, so
+                # this refresh can only come from the owner itself.
+                self._txn_last_activity = time.monotonic()
             elif not in_txn and self._txn_owner is not None:
                 self._txn_owner = None
                 self._txn_owner_name = ""
+                self._txn_last_activity = 0.0
                 with db._all_lock:
                     db._write_lock_holder = None
 
