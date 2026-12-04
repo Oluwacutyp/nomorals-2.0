@@ -90,6 +90,9 @@ NEW_TOOLS = (
     "evidence_add", "evidence_verify", "evidence_export",
     "severity_score", "disclose_contacts", "disclose_draft",
     "report_build",
+    # 2026-12-04 hashchain lane: the general journal/audit chain
+    # verifier, registered on the same surface as evidence_verify.
+    "audit_verify",
 )
 NEW_VERBS = ("combo", "enum", "recon", "subbrute", "chain", "disclose")
 

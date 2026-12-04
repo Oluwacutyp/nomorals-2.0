@@ -45,6 +45,7 @@ from typing import Any
 from ..core.ids import ulid_now
 from ..core.logging_setup import get_logger
 from ..core.owner import seal_configured, verify_owner
+from ..storage.hashchain import append_chained
 from ..storage.kv import KVStore
 
 
@@ -131,19 +132,18 @@ class PowerMode:
             except Exception as exc:  # noqa: BLE001 - fall back to execute
                 _log.warning("power-mode audit inbox drop failed: %s", exc)
         try:
-            db.execute(
-                "INSERT INTO audit_log (id, ts, actor, action, capability, decision, detail) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (
-                    ulid_now(),
-                    time.time(),
-                    AUDIT_ACTOR,
-                    action,
-                    "power-mode",
-                    "allow" if action == "power.unlock" else "info",
-                    json.dumps(detail),
-                ),
-            )
+            # Fallback when no agent is published or the drop fails: the
+            # same row, hash-chained (append_chained degrades to a plain
+            # insert on an unmigrated table).
+            append_chained(db, "audit_log", {
+                "id": ulid_now(),
+                "ts": time.time(),
+                "actor": AUDIT_ACTOR,
+                "action": action,
+                "capability": "power-mode",
+                "decision": "allow" if action == "power.unlock" else "info",
+                "detail": json.dumps(detail),
+            })
         except Exception as exc:  # noqa: BLE001 - audit must never break a reply
             _log.warning("power-mode audit failed: %s", exc)
 

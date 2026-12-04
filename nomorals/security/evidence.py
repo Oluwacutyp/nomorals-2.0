@@ -23,11 +23,12 @@ from typing import Any, Optional
 from ..core.errors import ToolError
 from ..core.policy import Capability
 from ..core.logging_setup import get_logger
+from ..storage.hashchain import GENESIS as _GENESIS
+from ..storage.hashchain import chain_digest as _digest
 
 _log = get_logger(__name__)
 __all__ = ["EvidenceChain", "Finding", "mask", "verify_chain", "register"]
 
-_GENESIS = "0" * 64
 _SECRET_HEADERS = re.compile(
     r"^(authorization|cookie|set-cookie|x-api-key|api-key|x-auth-token|"
     r"x-csrf-token|proxy-authorization)$", re.I)
@@ -58,15 +59,6 @@ def mask(value: str) -> str:
     for shape in _SECRET_SHAPES:
         text = shape.sub(lambda m: _tail(m.group(0)), text)
     return text
-
-
-def _canonical(record: dict[str, Any]) -> bytes:
-    return json.dumps(record, sort_keys=True, separators=(",", ":"),
-                      ensure_ascii=False).encode("utf-8")
-
-
-def _digest(record: dict[str, Any], prev: str) -> str:
-    return hashlib.sha256(_canonical(record) + prev.encode()).hexdigest()
 
 
 @dataclass

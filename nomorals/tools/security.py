@@ -389,12 +389,14 @@ def register(registry: Any) -> None:
     # shadow the submodule (the recon() function is deliberately NOT
     # exported bare from nomorals/security for exactly this reason).
     from ..security.recon import register as _register_recon
+    from ..storage import hashchain as _hashchain
 
     _combo_checker.register(registry)
     _social_enum.register(registry)
     _register_recon(registry)
     _subbrute.register(registry)
     _evidence.register(registry)
+    _hashchain.register(registry)
     _disclose.register(registry)
     _report.register(registry)
 

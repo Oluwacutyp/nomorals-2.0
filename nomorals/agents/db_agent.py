@@ -64,6 +64,8 @@ from ..core.profile import (
     resolve_profile,
 )
 from ..storage.db import Database, open_database
+from ..storage.hashchain import CHAINED_TABLES, chain_lock, link_arranged
+from ..storage.hashchain import reset_head as _chain_reset_head
 from .base import Agent
 from .failures import record_failure
 from .runtime_profile import workers_for
@@ -900,7 +902,39 @@ class DbAgent(Agent):
 
         A submit that cannot even be enqueued — inside a transaction,
         readonly, closed — is an honest dead letter, not a silent loss.
+
+        A chained table's row is linked under the chain lock before the
+        submit, and the submit happens under the same lock: the link is
+        computed at submit time, the in-memory head advances on accept,
+        and submit order is landing order (the writer actor is FIFO),
+        so the chain follows it. A link that cannot be made (unmigrated
+        table, raw-SQL drop) submits the row unlinked, never blocks it.
         """
+        effective = arranged
+        prev_head: str | None = None
+        if arranged["table"] in CHAINED_TABLES:
+            with chain_lock():
+                linked = link_arranged(target, arranged)
+                if linked is not None:
+                    effective, prev_head = linked
+                try:
+                    target.submit(effective["sql"], effective["params"])
+                except Exception as exc:  # noqa: BLE001 - an unenqueueable write is dead, honestly
+                    if prev_head is not None:
+                        _chain_reset_head(target, arranged["table"], prev_head)
+                    _log.warning("db-agent inbox: could not hand %s to the writer "
+                                 "actor (%s)", receipt, exc)
+                    self._dead_letter(receipt, owner, arranged["table"],
+                                      f"could not hand the write to the writer "
+                                      f"actor: {exc}",
+                                      repr(effective["sql"])[:200], target)
+                    return
+            self._set_receipt(receipt, "accepted")
+            self._inbox_bump("accepted")
+            self._journal(receipt, owner, target, arranged["table"],
+                          arranged["row_key"], "accepted",
+                          dropped=arranged["dropped"])
+            return
         try:
             target.submit(arranged["sql"], arranged["params"])
         except Exception as exc:  # noqa: BLE001 - an unenqueueable write is dead, honestly

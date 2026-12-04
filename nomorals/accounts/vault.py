@@ -55,6 +55,7 @@ from ..core.cipher import CipherError, aes_decrypt, aes_encrypt, derive_key
 from ..core.errors import NotFound, StorageError
 from ..core.logging_setup import get_logger
 from ..storage.db import Database
+from ..storage.hashchain import append_chained
 
 __all__ = [
     "CredentialVault", "Credential", "AccountProfile",
@@ -327,13 +328,10 @@ class CredentialVault:
                            exc_info=True)
         if not dropped:
             try:
-                self.db.execute(
-                    "INSERT INTO audit_log (id, ts, actor, action, capability,"
-                    " decision, detail) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (fields["id"], fields["ts"], fields["actor"],
-                     fields["action"], fields["capability"],
-                     fields["decision"], fields["detail"]),
-                )
+                # Fallback when the inbox drop failed: the same row,
+                # hash-chained (append_chained degrades to a plain
+                # insert on an unmigrated table).
+                append_chained(self.db, "audit_log", fields)
             except Exception:  # noqa: BLE001 - audit must never break an unlock
                 _log.debug("vault unlock audit write failed", exc_info=True)
         if ok:

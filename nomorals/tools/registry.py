@@ -38,6 +38,7 @@ from ..core.ids import new_id
 from ..core.logging_setup import get_logger
 from ..core.policy import CapabilitySet
 from ..core.result import Err, Ok, Outcome
+from ..storage.hashchain import append_chained
 
 __all__ = ["ToolRegistry", "ToolSpec", "ToolHealth", "OpResult",
            "sanitize_tool_description", "annotations_for_kind",
@@ -4707,7 +4708,13 @@ class ToolRegistry:
         db = getattr(self.context, "db", None) if self.context else None
         if db is not None:
             try:
-                db.insert(
+                # The journal row is hash-chained (nomorals/storage/
+                # hashchain.py): each row commits to the previous row's
+                # hash. On an unmigrated table append_chained degrades
+                # to a plain insert; the in-memory entry carries the
+                # link when one was made.
+                stored = append_chained(
+                    db,
                     "tool_calls",
                     {
                         "id": entry["id"], "actor": actor, "tool": name,
@@ -4717,6 +4724,10 @@ class ToolRegistry:
                         "created_at": entry["ts"],
                     },
                 )
+                if "prev" in stored:
+                    with self._lock:
+                        entry["prev"] = stored["prev"]
+                        entry["hash"] = stored["hash"]
             except Exception as exc:  # noqa: BLE001 - auditing must never break a tool call
                 _log.debug("could not persist tool call: %s", exc)
 

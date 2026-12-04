@@ -1426,6 +1426,18 @@ CREATE INDEX IF NOT EXISTS idx_notifications_dedupe
 """
 
 
+_V91_HASHCHAIN_COLUMNS = """
+-- Hash-chain columns on the two audit records (journal/audit hash chain,
+-- 2026-12-04): each row commits to the previous row's hash. Rows written
+-- before this migration carry '' in both columns and verify as an
+-- unchained prefix, never as verified.
+ALTER TABLE tool_calls ADD COLUMN prev TEXT NOT NULL DEFAULT '';
+ALTER TABLE tool_calls ADD COLUMN hash TEXT NOT NULL DEFAULT '';
+ALTER TABLE audit_log ADD COLUMN prev TEXT NOT NULL DEFAULT '';
+ALTER TABLE audit_log ADD COLUMN hash TEXT NOT NULL DEFAULT '';
+"""
+
+
 _V84_NOTIFICATION_DELIVERIES = """
 -- Per-channel delivery attempts: every Notifier._deliver pass records one
 -- row per resolved owner target (state sent/failed/skipped, the platform's
@@ -3267,6 +3279,7 @@ MIGRATIONS: tuple[Migration, ...] = (
               fn=_apply_news_items_delivery_index),
     Migration(90, "notifications_dedupe_index",
               sql=_V90_NOTIFICATIONS_DEDUPE_INDEX),
+    Migration(91, "hashchain_columns", sql=_V91_HASHCHAIN_COLUMNS),
 )
 
 
