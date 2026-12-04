@@ -58,6 +58,14 @@ class AgentContext:
     blackboard: Any = None
     error_system: Any = None  # ErrorSystem bundle (journal/budgets/ladders)
     db_agent: Any = None  # DbAgent: owns all DB writes (supervises the writer actor)
+    # True only when this context OPENED its database. A context handed a
+    # database (explicit `db=` in build_context, or a child sharing its
+    # parent's) must never close it: closing a shared handle kills the
+    # live database for every other holder while the process runs on
+    # (2026-12-04: `core.trust` hammering a closed database every
+    # second — "database is closed" — because something closed the
+    # shared handle mid-process). `close()` honors this flag.
+    owns_db: bool = True
 
     started_at: float = field(default_factory=time.time)
     actor: str = "system"
@@ -154,6 +162,9 @@ class AgentContext:
             started_at=time.time(),
             actor=actor or f"{self.actor}.child",
             capabilities=grant,
+            # A child shares the parent's database — it must never close
+            # it (see `owns_db`).
+            owns_db=False,
             extras={**self.extras, **extras},
         )
 
@@ -193,10 +204,11 @@ class AgentContext:
                         shutdown()  # exotic executor without kwargs
             except Exception as exc:  # noqa: BLE001
                 _log.debug("executor shutdown: %s", exc)
-        try:
-            self.db.close()
-        except Exception as exc:  # noqa: BLE001
-            _log.debug("db close: %s", exc)
+        if self.owns_db:
+            try:
+                self.db.close()
+            except Exception as exc:  # noqa: BLE001
+                _log.debug("db close: %s", exc)
         self.bus.stop()
 
     def __enter__(self) -> AgentContext:
@@ -293,6 +305,9 @@ def build_context(
         db=database,
         bus=event_bus,
         db_agent=db_agent,
+        # Owns the database only when it opened it: a context handed a
+        # database must never close it out from under its owner.
+        owns_db=(db is None),
         policy=Policy(default_grant=capabilities or CapabilitySet.all()),
         capabilities=capabilities or CapabilitySet.all(),
         actor=actor,

@@ -106,6 +106,25 @@ _PROPOSALS_VERBS = frozenset({"show", "inspect", "view",
                               "approve", "deny"})
 
 
+def _reexec_or_exit() -> None:
+    """Re-exec this process, or exit if the re-exec fails.
+
+    Called after `PartnerRuntime.stop()` has already run (database
+    closed, gateway stopped): a failed `execv` must never leave a
+    half-stopped process serving with a closed database — the exact
+    shape behind the 2026-12-04 `core.trust` "database is closed"
+    errors repeating every second while the process lived on. Exit
+    instead; the supervisor (or the owner) restarts a clean process.
+    """
+    import os as _os
+    import sys as _sys
+
+    try:
+        _os.execv(_sys.executable, [_sys.executable, *_sys.argv])
+    except BaseException:  # noqa: BLE001 - a failed re-exec exits, always
+        _os._exit(1)
+
+
 def _update_recovery_notice(receipt: dict) -> tuple[str, str]:
     """Owner-facing (title, body) for an update crash recovery that acted.
 
@@ -4493,6 +4512,20 @@ class PartnerRuntime(
                 from ..cognition import autonomy_enabled as _auto_on
                 if _auto_on(self.context):
                     try:
+                        # Warm the tick's lazy imports on the main
+                        # thread, before any worker exists (2026-12-04
+                        # import-lock wedge: the tick imported
+                        # self_improvement / events / backends lazily
+                        # on the worker and wedged behind another
+                        # thread's import). Best-effort — a warm
+                        # failure never blocks registration.
+                        try:
+                            from ..cognition import warm_tick_imports
+
+                            warm_tick_imports()
+                        except Exception:  # noqa: BLE001 - warm is best-effort
+                            _log.debug("cognitive import warm failed",
+                                       exc_info=True)
                         have = [j for j in self._scheduler.list_jobs()
                                 if j.get("name") == "cognitive loop"]
                         if not have:
@@ -4510,7 +4543,25 @@ class PartnerRuntime(
                             self._scheduler.add(
                                 "cognitive loop", f"every {hours:g}h", "tool",
                                 {"tool": "autonomy", "args": {"action": "tick"}},
+                                # A wedged loop must never stack a second
+                                # worker behind the first (2026-12-04:
+                                # 1 → 2 → 3 abandoned workers). The
+                                # ghost gate is the hard backstop; skip
+                                # is the declared policy.
+                                overlap_policy="skip",
                             )
+                        else:
+                            # Reconcile the persisted row with the policy
+                            # the code now declares: add() only sets
+                            # overlap_policy on a fresh row, so a loop
+                            # registered months ago keeps the policy it
+                            # was born with (concurrent) forever — the
+                            # news poll needed the same reconcile.
+                            row = have[0]
+                            if ((row.get("overlap_policy") or "concurrent")
+                                    != "skip"):
+                                self._scheduler.set_overlap_policy(
+                                    row["id"], "skip")
                     except Exception as exc:  # noqa: BLE001 - optional
                         _log.warning(
                             "cognitive loop job not registered: %s", exc)
@@ -12654,16 +12705,15 @@ class PartnerRuntime(
                 # The reply goes out first; the restart thread stops the
                 # runtime and re-execs the same argv. Boot resumes from
                 # the checkpoints the controller just took.
-                import os as _os
-                import sys as _sys
-
                 def _restart() -> None:
                     try:
                         time.sleep(2.0)
                         self.stop()
                     finally:
-                        _os.execv(_sys.executable,
-                                  [_sys.executable, *_sys.argv])
+                        # Never a half-stopped zombie: if the re-exec
+                        # fails the process exits instead of serving
+                        # with a closed database.
+                        _reexec_or_exit()
                 threading.Thread(target=_restart, name="partner-restart",
                                  daemon=True).start()
             # A refusal that names something the owner can act on

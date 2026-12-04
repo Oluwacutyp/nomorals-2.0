@@ -1039,6 +1039,32 @@ class Database:
         finally:
             cursor.close()
 
+    def iter_query_rows(self, sql: str, params: Sequence[Any] | dict[str, Any] = (),
+                       *, chunk: int = 1000) -> Iterator[list[sqlite3.Row]]:
+        """Yield a read's rows in `chunk`-sized batches (fetchmany).
+
+        Same rows as :meth:`query_rows`, but no single ``fetchall()``
+        materializes the whole result: each batch is its own step, so
+        the watchdog's interrupt can abort between batches and memory
+        stays bounded on wide scans (2026-12-04: the news poll's
+        14-day title scan was the one unbounded read in the poll, and
+        its ``fetchall()`` was the frame the 300s watchdog caught).
+        The cursor is closed when the iterator is exhausted or
+        abandoned. A routed read (inside a transaction) materializes
+        its rows up front by construction — chunking still bounds what
+        the caller holds at once.
+        """
+        size = max(1, int(chunk))
+        cursor = self.execute(sql, params)
+        try:
+            while True:
+                rows = cursor.fetchmany(size)
+                if not rows:
+                    return
+                yield rows
+        finally:
+            cursor.close()
+
     def query_one(self, sql: str, params: Sequence[Any] | dict[str, Any] = ()) -> dict[str, Any] | None:
         cursor = self.execute(sql, params)
         try:

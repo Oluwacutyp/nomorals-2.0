@@ -1340,6 +1340,15 @@ class Scheduler:
             policy = "fire_now"
         too_stale = cutoff is not None and next_run < cutoff
         if policy == "fire_now" and not too_stale:
+            # Ghost gate (2026-12-04): this path calls _execute
+            # directly and never passes the tick's overlap check — a
+            # stale next_run would fire a second worker beside a live
+            # ghost. Defer instead; the re-check fires soon after the
+            # ghost dies.
+            if self.abandoned_count(job_id) > 0:
+                self._defer_ghost(row, now,
+                                  trigger_source=trigger_source)
+                return None
             # coalesce: one run now, no matter how many periods were missed
             _log.info("scheduler: job %s (%s) missed its firing by %ds — "
                       "firing now (missed_fire_policy=fire_now)",
@@ -1567,9 +1576,13 @@ class Scheduler:
             # without this check the next tick starts a second worker
             # while the first still runs, and the abandoned count grows
             # (2026-11-19: news poll 1 → 2 abandoned workers across two
-            # firings four minutes apart).  A ghost counts exactly like
-            # an active run under the job's own policy — skip skips,
-            # queue defers, concurrent still runs alongside.
+            # firings four minutes apart; 2026-12-04: cognitive loop
+            # 1 → 2 → 3 across three firings one minute apart).  A
+            # live ghost is a HARD gate: no second worker starts beside
+            # one under ANY overlap policy — the policy below governs
+            # genuinely-active overlaps only.  The deferred firing
+            # re-checks after _GHOST_RECHECK_S instead of sleeping out
+            # the whole cadence.
             with self._lock:
                 overlapping = job_id in self._active
             ghost = False
@@ -1579,13 +1592,15 @@ class Scheduler:
                 ghost = self.abandoned_count(job_id) > 0
                 overlapping = ghost
             if overlapping:
+                if ghost:
+                    self._defer_ghost(row, now)
+                    continue
                 policy = str(row.get("overlap_policy") or "concurrent").strip().lower()
                 if policy == "skip":
                     self._skip_overlap(
                         row, now,
-                        reason=("skipped: previous run abandoned, worker "
-                                "still alive (overlap_policy=skip)")
-                        if ghost else None)
+                        reason=("skipped: previous run still active "
+                                "(overlap_policy=skip)"))
                     continue
                 if policy == "queue":
                     # leave it for the next tick rather than dropping it
@@ -1655,6 +1670,37 @@ class Scheduler:
         except Exception as exc:  # noqa: BLE001 - telemetry never breaks the tick
             record_failure("scheduler.tick_heartbeat", exc)
         return results
+
+    def _defer_ghost(self, row: dict[str, Any], now: float, *,
+                     trigger_source: str = "tick") -> None:
+        """Defer this firing: a previous run's worker is still alive.
+
+        A live ghost is a HARD gate, independent of overlap_policy:
+        no second worker ever starts beside one (2026-12-04: the
+        cognitive loop stacked three live workers because its policy
+        was concurrent and the retry re-fired through the tick).  The
+        schedule advances only by the short re-check delay, not the
+        full interval — the job re-fires soon after the ghost dies
+        instead of sleeping out its whole cadence.  Recorded skipped
+        (never a failure, never paged, no retry consumed).  Safe
+        against permanent disablement: `abandoned_count()` prunes
+        dead threads, so the gate lifts the moment the ghost exits.
+        """
+        job_id = row["id"]
+        next_run = now + self._GHOST_RECHECK_S
+        with self.db.transaction():
+            self.db.execute(
+                "UPDATE schedule_jobs SET next_run = ?, updated_at = ? "
+                "WHERE id = ?",
+                (next_run, time.time(), job_id),
+            )
+        reason = ("skipped: previous run abandoned, worker still alive "
+                  "(ghost gate — no second worker while one lives)")
+        self._record_run(job_id, now, 0.0, False, reason, 0,
+                         trigger_source, status="skipped")
+        self._ledger("skipped", job_id, f"{row.get('name')}: {reason}")
+        _log.info("scheduler: job %s (%s) %s", job_id, row.get("name"),
+                  reason)
 
     def _skip_overlap(self, row: dict[str, Any], now: float,
                       *, reason: str | None = None) -> None:
@@ -2001,6 +2047,12 @@ class Scheduler:
     #: Watchdog slice: how often the guarded join samples the
     #: worker thread's stack while waiting out the wall.
     _WATCHDOG_SLICE_S = 5.0
+
+    #: Ghost re-check delay: how far a firing deferred by the ghost gate
+    #: is pushed out (2026-12-04). Short on purpose — the job re-fires
+    #: soon after the ghost dies instead of sleeping out its whole
+    #: cadence — and long enough that the tick does not spin on it.
+    _GHOST_RECHECK_S = 60.0
 
     @staticmethod
     def _sample_worker_stack(worker: threading.Thread) -> str:

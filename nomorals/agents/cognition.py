@@ -36,9 +36,51 @@ from .notifier import Notifier
 from .failures import record_failure
 
 __all__ = ["CognitiveLoop", "ModelBudget", "autonomy_enabled",
-           "set_autonomy_enabled", "SelfImprovementStatus", "register"]
+           "set_autonomy_enabled", "SelfImprovementStatus", "register",
+           "warm_tick_imports"]
 
 _log = get_logger(__name__)
+
+#: Modules the tick imports lazily, on the worker thread (2026-12-04
+#: import-lock wedge: the 8:40 worker wedged in `_path_join`, the 8:41
+#: and 8:42 workers in `_ModuleLock.acquire`, each waiting on another
+#: thread's import). `warm_tick_imports()` imports them once on the
+#: main thread at startup, so a worker never takes the import lock for
+#: them. Relative to this module (``nomorals.agents``).
+_TICK_IMPORTS = (
+    "..core.events",
+    ".watchers",
+    ".mission",
+    ".goals",
+    ".improvement",
+    ".projects",
+    "..self_improvement",
+    "..cognition.thinking",
+    "..cognition.trajectories",
+    ".autonomy_ledger",
+    "..training.backends",
+)
+
+
+def warm_tick_imports() -> None:
+    """Import everything the tick lazily imports, on the calling thread.
+
+    Called once at startup on the main thread, before any scheduler
+    worker exists (see the cognitive-loop registration in
+    ``partner/runtime.py``). A module already in ``sys.modules`` costs
+    nothing here; a module imported for the first time pays its import
+    cost once, up front, instead of wedging a worker behind another
+    thread's import lock mid-tick. Best-effort: one module failing to
+    import must not break boot or the tick — the tick's own lazy import
+    would raise the same error there.
+    """
+    import importlib
+
+    for name in _TICK_IMPORTS:
+        try:
+            importlib.import_module(name, package=__package__)
+        except Exception:  # noqa: BLE001 - warm is best-effort
+            _log.debug("tick import warm skipped %s", name, exc_info=True)
 
 #: Durable override so ``nm autonomy on`` survives process restarts. The
 #: config/env value is the default (ON); a kv flag (set by the CLI) wins.

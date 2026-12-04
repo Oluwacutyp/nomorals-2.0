@@ -1120,16 +1120,24 @@ class NewsAgent:
                 if items is not None:
                     rows = items.find(
                         {"created_at": {"$gte": time.time() - 14 * 86400}})
+                    row_iter = [rows or []]
                 else:
-                    rows = self.db.query(
+                    # Chunked, never one fetchall over the window
+                    # (2026-12-04: this scan was the poll's one
+                    # unbounded read, and its fetchall was the frame
+                    # the 300s watchdog caught). Same titles, same
+                    # dedup — the batches only bound one step at a
+                    # time.
+                    row_iter = self.db.iter_query_rows(
                         "SELECT title FROM news_items WHERE created_at >= ?",
                         (time.time() - 14 * 86400,))
-                for row in rows or []:
-                    raw = (row.get("title") if hasattr(row, "get")
-                           else row[0]) or ""
-                    key = re.sub(r"\W+", " ", str(raw).lower()).strip()
-                    if key:
-                        known_titles.add(key)
+                for batch in row_iter:
+                    for row in batch:
+                        raw = (row.get("title") if hasattr(row, "get")
+                               else row[0]) or ""
+                        key = re.sub(r"\W+", " ", str(raw).lower()).strip()
+                        if key:
+                            known_titles.add(key)
             except Exception as exc:  # noqa: BLE001
                 record_failure("news.known_titles", exc)
                 known_titles = set()

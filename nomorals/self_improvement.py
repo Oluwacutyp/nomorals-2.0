@@ -9,6 +9,7 @@ from their persisted state and a training run is reused rather than duplicated.
 
 from __future__ import annotations
 
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -38,6 +39,26 @@ __all__ = [
 ]
 
 PIPELINE_STEPS = ("collect", "curate", "train", "evaluate", "promote")
+
+#: Serializes the check→claim sequence in `SelfImprovementJob.run()`:
+#: liveness check, resume-claim, create-claim, all atomically
+#: (2026-12-04: three concurrent ticks each saw live={} and each
+#: created an automatic-training mission). Driving happens OUTSIDE the
+#: lock — a train run is long and must not serialize other claims
+#: behind it. Module-level, not per-instance: the live shape is three
+#: concurrent ticks each constructing their OWN job on one context.
+_RUN_LOCK = threading.Lock()
+
+#: Pipeline mission ids claimed by a `run()` / `resume()` in this
+#: process but not yet visible to liveness (a just-created mission has
+#: no heartbeat until its runner writes one). `_live_pipeline_mission_ids`
+#: unions this set in, so a mission is live from the moment it is
+#: claimed, not from its first heartbeat. An id leaves the set when its
+#: runner finishes (or raises).
+_IN_FLIGHT: set[str] = set()
+
+#: The pipeline tag every automatic-training mission carries.
+_PIPELINE_TAG = "collect-curate-train-evaluate-promote"
 
 
 @dataclass
@@ -178,7 +199,7 @@ class SelfImprovementJob:
         whose runner died (stale heartbeat, gone process) is *not* live:
         that one is a crash victim and stays resumable.
         """
-        live: set[str] = set()
+        live: set[str] = set(_IN_FLIGHT)
         for mission in self.store.list(active_only=True):
             if mission.metadata.get("pipeline") != "collect-curate-train-evaluate-promote":
                 continue
@@ -218,64 +239,130 @@ class SelfImprovementJob:
         ``base_model`` is the HF id the external backends finetune; required
         for anything but ``native``.
         """
-        # Never double-drive a live pipeline: an overlapping scheduler tick
-        # or a manual ``nm train --run`` while the automatic run is in flight
-        # must wait, not burn a second CPU-heavy train beside the first.
-        live = self._live_pipeline_mission_ids()
-        if live:
-            return TrainingJobResult(
-                status="skipped",
-                skipped=True,
-                reason="training already in flight "
-                f"(mission {sorted(live)[0]})",
-                decision=self.status()["decision"],
-            )
-        # A scheduler invocation after a process restart first gives interrupted
-        # pipeline missions their durable continuation.  This is important when
-        # the dataset was created just before the crash: trigger metrics alone
-        # cannot tell an unfinished run from a completed one.
-        resumed = self.resume_all(max_iterations=max_iterations)
-        if resumed:
-            return resumed[0]
-
-        status = self.status()
-        decision = status["decision"]
-        if not decision["data_available"] or (not force and not decision["should_retrain"]):
-            return TrainingJobResult(
-                status="skipped",
-                skipped=True,
-                reason="; ".join(decision["reasons"]),
-                decision=decision,
-            )
-
-        self.data_dir.mkdir(parents=True, exist_ok=True)
-        self.output_dir.mkdir(parents=True, exist_ok=True)
-        store = self.store
-        # A forced corpus (e.g. an account-history export) is seeded straight
-        # into the pipeline state; _step_collect reuses it without collecting.
-        # A backend/base model pinned for this run rides the same state so a
-        # crash-resume re-runs the SAME engine, not whatever the config says.
-        pipeline_state: dict[str, Any] = {"raw_dataset_id": dataset_id} if dataset_id else {}
-        if backend:
-            pipeline_state["backend"] = backend
-        if base_model:
-            pipeline_state["base_model"] = base_model
-        mission = store.create_new(
-            "self-improvement training loop",
-            name="automatic-training",
-            budget_wall=budget_wall,
-            budget_tokens=budget_tokens,
-            state={"plan": _pipeline_plan(), "pipeline": pipeline_state, "provider": self.provider},
-            metadata={"pipeline": "collect-curate-train-evaluate-promote", "provider": self.provider},
-        )
-        runner = _PipelineRunner(self, self.context, store=store)
-        mission_result = runner.run(mission, max_iterations=max_iterations, reflect=True)
+        # Claim exactly one pipeline under the run lock (2026-12-04):
+        # liveness check, resume-claim, create-claim, all atomically.
+        # Without the lock, concurrent ticks each saw live={} and each
+        # created an automatic-training mission. Driving happens OUTSIDE
+        # the lock — a train run is long and must not serialize other
+        # claims behind it. The claim is visible to liveness from the
+        # moment it is made (`_IN_FLIGHT`), not from the runner's
+        # first heartbeat.
+        to_resume: list[str] = []
+        mission = None
+        decision: dict[str, Any] | None = None
+        with _RUN_LOCK:
+            # Never double-drive a live pipeline: an overlapping
+            # scheduler tick or a manual ``nm train --run`` while the
+            # automatic run is in flight must wait, not burn a second
+            # CPU-heavy train beside the first.
+            live = self._live_pipeline_mission_ids()
+            if live:
+                return TrainingJobResult(
+                    status="skipped",
+                    skipped=True,
+                    reason="training already in flight "
+                    f"(mission {sorted(live)[0]})",
+                    decision=self.status()["decision"],
+                )
+            # A scheduler invocation after a process restart first gives
+            # interrupted pipeline missions their durable continuation.
+            # This is important when the dataset was created just before
+            # the crash: trigger metrics alone cannot tell an unfinished
+            # run from a completed one.
+            resumable = [m for m in self.store.resumable()
+                         if m.metadata.get("pipeline") == _PIPELINE_TAG
+                         and m.id not in live]
+            if resumable:
+                for m in resumable:
+                    _IN_FLIGHT.add(m.id)
+                to_resume = [m.id for m in resumable]
+            else:
+                status = self.status()
+                decision = status["decision"]
+                if not decision["data_available"] or (not force and not decision["should_retrain"]):
+                    return TrainingJobResult(
+                        status="skipped",
+                        skipped=True,
+                        reason="; ".join(decision["reasons"]),
+                        decision=decision,
+                    )
+                self.data_dir.mkdir(parents=True, exist_ok=True)
+                self.output_dir.mkdir(parents=True, exist_ok=True)
+                store = self.store
+                # A forced corpus (e.g. an account-history export) is
+                # seeded straight into the pipeline state; _step_collect
+                # reuses it without collecting. A backend/base model
+                # pinned for this run rides the same state so a
+                # crash-resume re-runs the SAME engine, not whatever the
+                # config says.
+                pipeline_state: dict[str, Any] = {"raw_dataset_id": dataset_id} if dataset_id else {}
+                if backend:
+                    pipeline_state["backend"] = backend
+                if base_model:
+                    pipeline_state["base_model"] = base_model
+                mission = store.create_new(
+                    "self-improvement training loop",
+                    name="automatic-training",
+                    budget_wall=budget_wall,
+                    budget_tokens=budget_tokens,
+                    state={"plan": _pipeline_plan(), "pipeline": pipeline_state, "provider": self.provider},
+                    metadata={"pipeline": _PIPELINE_TAG, "provider": self.provider},
+                )
+                _IN_FLIGHT.add(mission.id)
+        # Drive outside the lock.
+        if to_resume:
+            results: list[TrainingJobResult] = []
+            for mission_id in to_resume:
+                runner = _PipelineRunner(self, self.context,
+                                         store=self.store)
+                try:
+                    mission_result = runner.resume(
+                        mission_id, max_iterations=max_iterations,
+                        reflect=True)
+                    results.append(self._result(
+                        mission_result, self.status()["decision"]))
+                finally:
+                    _IN_FLIGHT.discard(mission_id)
+            return results[0]
+        # `mission` and `decision` are set here: the lock block returns
+        # on every other path (live skip, policy skip) or sets them.
+        runner = _PipelineRunner(self, self.context, store=self.store)
+        try:
+            mission_result = runner.run(mission, max_iterations=max_iterations, reflect=True)
+        finally:
+            _IN_FLIGHT.discard(mission.id)
         return self._result(mission_result, decision)
 
     def resume(self, mission_id: str, *, max_iterations: int = 8) -> TrainingJobResult:
-        """Resume a previously interrupted pipeline mission after a crash."""
+        """Resume a previously interrupted pipeline mission after a crash.
+
+        A pipeline mission another call already claimed (in flight) is
+        not driven twice: the caller gets a skipped result instead.
+        """
+        is_pipeline = False
+        try:
+            mission = self.store.get(mission_id)
+            is_pipeline = ((mission.metadata or {}).get("pipeline")
+                           == _PIPELINE_TAG)
+        except Exception:  # noqa: BLE001 - unknown id: drive as before
+            pass
+        if is_pipeline:
+            with _RUN_LOCK:
+                if mission_id in _IN_FLIGHT:
+                    return TrainingJobResult(
+                        status="skipped",
+                        skipped=True,
+                        reason="training already in flight "
+                        f"(mission {mission_id})",
+                        decision=self.status()["decision"],
+                    )
+                _IN_FLIGHT.add(mission_id)
         runner = _PipelineRunner(self, self.context, store=self.store)
-        mission_result = runner.resume(mission_id, max_iterations=max_iterations, reflect=True)
+        try:
+            mission_result = runner.resume(mission_id, max_iterations=max_iterations, reflect=True)
+        finally:
+            if is_pipeline:
+                _IN_FLIGHT.discard(mission_id)
         return self._result(mission_result, self.status()["decision"])
 
     def resume_all(self, *, max_iterations: int = 8) -> list[TrainingJobResult]:
@@ -283,18 +370,26 @@ class SelfImprovementJob:
 
         Missions that are genuinely still running (fresh heartbeat / live
         runner — see :meth:`_live_pipeline_mission_ids`) are left alone:
-        resuming one would drive it twice.
+        resuming one would drive it twice. The claim is atomic under the
+        run lock, so two concurrent callers cannot resume the same
+        mission.
         """
-        results: list[TrainingJobResult] = []
         live = self._live_pipeline_mission_ids()
-        for mission in self.store.resumable():
-            if mission.metadata.get("pipeline") != "collect-curate-train-evaluate-promote":
-                continue
-            if mission.id in live:
-                continue
+        with _RUN_LOCK:
+            targets = [m for m in self.store.resumable()
+                       if m.metadata.get("pipeline") == _PIPELINE_TAG
+                       and m.id not in live
+                       and m.id not in _IN_FLIGHT]
+            for m in targets:
+                _IN_FLIGHT.add(m.id)
+        results: list[TrainingJobResult] = []
+        for mission in targets:
             runner = _PipelineRunner(self, self.context, store=self.store)
-            mission_result = runner.resume(mission.id, max_iterations=max_iterations, reflect=True)
-            results.append(self._result(mission_result, self.status()["decision"]))
+            try:
+                mission_result = runner.resume(mission.id, max_iterations=max_iterations, reflect=True)
+                results.append(self._result(mission_result, self.status()["decision"]))
+            finally:
+                _IN_FLIGHT.discard(mission.id)
         return results
 
     # ── pipeline steps -----------------------------------------------------
