@@ -16,14 +16,20 @@ is the answer, and it is built on the crafts, not beside them:
   :func:`serialize_svg <nomorals.media.vector.svg.serialize_svg>`
   with part ids intact, so the page's seek hook can move the parts.
   NO name tag anywhere — the caption bar already names the speaker.
-* MOTION — every moving part is an AniCraft
-  :class:`MotionTrack <nomorals.media.animation.model.MotionTrack>`
-  (Penner easings from :mod:`nomorals.media.animation.easing`):
-  walk-in during the title lead, breathing, gestures tied to the
-  speaking window, head tilts, listener nods. The tracks are
-  evaluated per frame in Python and baked into the scene page as a
-  compact table; the page's ``__devon_seek`` applies it. The
-  document is the source of motion truth; the page is the renderer.
+* MOTION — every moving part is an AniCraft document
+  (:mod:`nomorals.media.videogen.movie_animation`): one layer per
+  part with motion tweens (Penner easings from
+  :mod:`nomorals.media.animation.easing`) — walk-in during the
+  title lead, walk cycles mid-take as the speaker steps toward the
+  listener, breathing, gestures tied to the speaking window, head
+  tilts, listener nods — plus a camera layer per scene (eased
+  pans) and classic shape tweens for the mouths (closed <-> smile,
+  closed <-> open <-> surprised). The document is evaluated per
+  frame through :func:`evaluate
+  <nomorals.media.animation.eval.evaluate>` and baked into the
+  scene page as a compact table; the page's ``__devon_seek``
+  applies it. The document is the source of motion truth; the
+  page is the renderer.
 
 The rig (local coords, origin at the ground between the feet, y
 negative up; total height 360):
@@ -45,13 +51,10 @@ from __future__ import annotations
 
 import base64
 import io
-import math
 from typing import Any
 
 from PIL import Image
 
-from ..animation.easing import Easing
-from ..animation.model import MotionTrack
 from ..material.library import fabric as _fabric_preset
 from ..material.library import wood as _wood_preset
 from ..textures.patterns import Procedural, ProceduralKind, procedural
@@ -252,21 +255,42 @@ def _brows(slug: str, hair: str) -> list[GroupNode]:
     ]
 
 
+#: Mouth states, as same-structure SVG paths so the organ's shape
+#: tween accepts them (``_morph_paths`` needs equal segment counts,
+#: ops and point counts). The closed curve is a straight line (its
+#: control point sits on the line); the smile is the same quad with
+#: its control point dropped. The open mouth is a 2-quad lens; the
+#: closed lens is degenerate (zero area — invisible) so the same
+#: element morphs closed <-> open <-> surprised. The document
+#: (movie_animation) builds its mouth layers from these same
+#: strings, so the SVG and the document can never disagree.
+MOUTH_CURVE_CLOSED = "M-7,-20 Q0,-20 7,-20"
+MOUTH_CURVE_SMILE = "M-8,-22 Q0,-13.5 8,-22"
+MOUTH_OPEN_CLOSED = "M-7,-20 Q0,-20 7,-20 Q0,-20 -7,-20 Z"
+MOUTH_OPEN_OPEN = "M-5,-21 Q0,-11 5,-21 Q0,-25 -5,-21 Z"
+MOUTH_OPEN_SURPRISED = "M-6,-18 Q0,-12 6,-18 Q0,-24 -6,-18 Z"
+
+
 def _mouths(slug: str) -> list[GroupNode]:
-    """Four mouths — the seek hook shows one at a time."""
+    """Two mouths, both shape-tweened — the seek hook sets their path
+    ``d`` and opacity per frame from the motion table, it never swaps
+    them. The two paths in each element share one structure (the
+    organ's shape tween needs equal segments), so the curve morphs
+    closed <-> smile and the open lens morphs closed <-> open <->
+    surprised: the closed curve is a straight line (its control
+    point sits on the line), the closed lens is degenerate (zero
+    area — invisible). The tongue rides inside the open group, so
+    it fades with the lens. Brows stay opacity-swapped — they are
+    three separate shapes, not a morph.
+    """
     return [
-        _g(f"mouth-closed-{slug}", [
-            _p("M-7,-20 L7,-20", stroke="#5a2d20", width=2.8),
-        ]),
+        _p(MOUTH_CURVE_CLOSED, stroke="#5a2d20", width=2.8,
+           node_id=f"mouth-curve-{slug}"),
         _g(f"mouth-open-{slug}", [
-            _e(0.0, -18.0, 5.0, 6.5, fill="#7a1f1f"),
-            _e(0.0, -15.5, 3.0, 2.2, fill="#c25a5a"),
-        ], opacity=0.0),
-        _g(f"mouth-smile-{slug}", [
-            _p("M-8,-22 Q0,-13.5 8,-22", stroke="#5a2d20", width=2.8),
-        ], opacity=0.0),
-        _g(f"mouth-surprised-{slug}", [
-            _c(0.0, -18.0, 6.0, fill="#7a1f1f"),
+            _p(MOUTH_OPEN_CLOSED, fill="#7a1f1f",
+               node_id=f"mouth-open-path-{slug}"),
+            _e(0.0, -15.5, 3.0, 2.2, fill="#c25a5a",
+               node_id=f"mouth-tongue-{slug}"),
         ], opacity=0.0),
     ]
 
@@ -515,165 +539,3 @@ def _extract_group(svg_bytes: bytes, group_id: str) -> str:
             return ET.tostring(el, encoding="unicode")
     raise ValueError(f"anime character group {group_id!r} did not "
                      "survive serialisation")
-
-# ---------------------------------------------------------------------------
-# Character motion — AniCraft timelines, baked per frame
-# ---------------------------------------------------------------------------
-
-#: Frames per walk-cycle step (at the render fps, a step is ~0.3s).
-_WALK_STEP_FRAMES = 3.5
-
-
-def _track(prop: str, keys: list[tuple[int, float, str]]) -> MotionTrack:
-    """A MotionTrack from (frame, value, easing-name) keys."""
-    return MotionTrack(
-        property=prop,
-        keys=[(int(f), float(v), Easing.named(e)) for f, v, e in keys])
-
-
-def _sampled_sine(frames: range, *, period: float, amp: float,
-                  phase: float = 0.0) -> list[tuple[int, float, str]]:
-    """A sine sampled every 2 frames with sine-in-out easing between
-    keys — the organ's easing smooths the samples into a real wave."""
-    keys: list[tuple[int, float, str]] = []
-    for f in frames:
-        if f % 2 == 0:
-            keys.append((f, amp * math.sin(2 * math.pi * f / period
-                                           + phase), "sine-in-out"))
-    return keys
-
-
-def build_character_motion(slug: str, *, lines: list[dict[str, Any]],
-                           fps: float, duration: float, lead: float,
-                           home_x: float, enter_from: str,
-                           facing: str) -> dict[str, Any]:
-    """A character's motion as an AniCraft timeline, evaluated per
-    frame into a compact table the scene page's seek hook applies.
-
-    ``lines`` are the scene's dialogue (scene-local windows, lead
-    included); ``enter_from`` is "left" / "right" / "none" — with a
-    lead the character walks in from that side during the title,
-    arriving at ``home_x`` as the first line starts. Returns
-    ``{"base": {part: [tx, ty]}, "root": [[x, y], ...], "rot":
-    {part: [deg, ...]}}`` — one entry per frame, root in page
-    coords, rotations in degrees about each part's joint.
-    """
-    fps = float(fps)
-    n_frames = int(round(float(duration) * fps)) + 1
-    lead_f = int(round(float(lead) * fps))
-    inner = "arm-r" if facing == "right" else "arm-l"
-    tilt = 4.0 if facing == "right" else -4.0
-
-    # --- root: walk-in during the lead, then stand at home. ---
-    if enter_from in ("left", "right") and lead_f > 0:
-        start_x = -80.0 if enter_from == "left" else 1360.0
-        x_track = _track("x", [(0, start_x, "quad-out"),
-                               (lead_f, home_x, "quad-out")])
-    else:
-        x_track = _track("x", [(0, home_x, "linear")])
-    # Root y: walk bounce during the lead, breathing after.
-    y_keys: list[tuple[int, float, str]] = []
-    if lead_f > 0:
-        y_keys += _sampled_sine(range(0, lead_f + 1),
-                                 period=2 * _WALK_STEP_FRAMES, amp=-3.0)
-    breathe = _sampled_sine(range(lead_f, n_frames),
-                            period=30.0, amp=-1.5,
-                            phase=-2 * math.pi * lead_f / 30.0)
-    y_keys += breathe
-    if not y_keys:
-        y_keys = [(0, 0.0, "linear")]
-    y_track = _track("y", y_keys)
-
-    # --- per-part rotation tracks. ---
-    tracks: dict[str, MotionTrack] = {}
-    for part in MOVING_PARTS:
-        tracks[part] = _track("rotation", [(0, 0.0, "linear")])
-
-    def _add(part: str, keys: list[tuple[int, float, str]]) -> None:
-        tracks[part] = _track("rotation", keys)
-
-    # Walk cycle during the lead: thighs swing opposite, shins
-    # counter, arms counter-swing. After arrival everything settles.
-    walk_upper: dict[str, list[tuple[int, float, str]]] = {}
-    if lead_f > 0:
-        period = 2 * _WALK_STEP_FRAMES
-        for side, phase in (("l", 0.0), ("r", math.pi)):
-            _add(f"leg-{side}-thigh",
-                 _sampled_sine(range(0, lead_f + 1), period=period,
-                               amp=22.0, phase=phase)
-                 + [(lead_f + 4, 0.0, "quad-in-out")])
-            _add(f"leg-{side}-shin",
-                 _sampled_sine(range(0, lead_f + 1), period=period,
-                               amp=14.0, phase=phase + math.pi)
-                 + [(lead_f + 4, 0.0, "quad-in-out")])
-            walk_upper[f"arm-{side}-upper"] = (
-                _sampled_sine(range(0, lead_f + 1), period=period,
-                              amp=10.0, phase=phase + math.pi)
-                + [(lead_f + 4, 0.0, "quad-in-out")])
-            _add(f"arm-{side}-upper", walk_upper[f"arm-{side}-upper"])
-    # Breathing: torso + head micro-motion for the whole take.
-    _add("torso", _sampled_sine(range(0, n_frames), period=30.0,
-                                amp=0.8, phase=0.0))
-    head_keys: list[tuple[int, float, str]] = _sampled_sine(
-        range(0, n_frames), period=30.0, amp=0.6, phase=1.0)
-
-    # Gestures: the speaker's inner arm raises toward the listener
-    # through their line; the listener nods at the line's middle.
-    # A (pointing) pose points; a (thinking) pose brings the hand
-    # to the chin; anything else gets an open-palm raise.
-    my_lines = [ln for ln in lines if _slug_of(ln) == slug]
-    other_lines = [ln for ln in lines if _slug_of(ln) != slug]
-    # The gesture track keeps the walk swing (frames < lead) and
-    # adds the speaking gestures after it.
-    gesture_keys: list[tuple[int, float, str]] = list(
-        walk_upper.get(f"{inner}-upper", [(0, 0.0, "linear")]))
-    fore_keys: list[tuple[int, float, str]] = [(0, 0.0, "linear")]
-    for ln in my_lines:
-        s0 = int(round(float(ln["start"]) * fps))
-        s1 = int(round((float(ln["start"]) + float(ln["speak"]))
-                       * fps))
-        s1 = max(s1, s0 + 4)
-        pose = str(ln.get("pose") or "standing")
-        peak = -52.0 if pose == "pointing" else -38.0
-        gesture_keys += [(s0, 0.0, "back-out"),
-                         (min(s0 + 4, s1), peak, "back-out"),
-                         (s1, peak, "quad-in-out"),
-                         (min(s1 + 5, n_frames - 1), 0.0, "quad-in-out")]
-        fore_peak = -95.0 if pose == "thinking" else -18.0
-        fore_keys += [(s0, 0.0, "back-out"),
-                      (min(s0 + 4, s1), fore_peak, "back-out"),
-                      (s1, fore_peak, "quad-in-out"),
-                      (min(s1 + 5, n_frames - 1), 0.0, "quad-in-out")]
-        head_keys += [(s0, 0.0, "quad-in-out"),
-                      (min(s0 + 4, s1), tilt, "quad-in-out"),
-                      (s1, tilt, "quad-in-out"),
-                      (min(s1 + 5, n_frames - 1), 0.0, "quad-in-out")]
-    _add(f"{inner}-upper", gesture_keys)
-    _add(f"{inner}-fore", fore_keys)
-    for ln in other_lines:
-        mid = int(round((float(ln["start"])
-                         + float(ln["speak"]) / 2) * fps))
-        head_keys += [(max(0, mid - 3), 0.0, "quad-in-out"),
-                      (mid, tilt * 0.75, "quad-in-out"),
-                      (min(mid + 3, n_frames - 1), 0.0, "quad-in-out")]
-    _add("head", sorted(head_keys))
-
-    # --- evaluate every frame through the organ. ---
-    root: list[list[float]] = []
-    rot: dict[str, list[float]] = {p: [] for p in MOVING_PARTS}
-    for f in range(n_frames):
-        root.append([round(x_track.value_at(f), 1),
-                     round(560.0 + y_track.value_at(f), 1)])
-        for part in MOVING_PARTS:
-            rot[part].append(round(tracks[part].value_at(f), 1))
-    return {
-        "base": {part: [tx, ty] for part, (tx, ty) in RIG.items()},
-        "root": root,
-        "rot": rot,
-    }
-
-
-def _slug_of(line: dict[str, Any]) -> str:
-    from .movie_scenes import _slug
-
-    return _slug(str(line.get("speaker", "")))

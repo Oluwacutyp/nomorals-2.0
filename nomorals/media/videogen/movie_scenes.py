@@ -27,9 +27,14 @@ import json
 import re
 from typing import Any
 
-from .anime_characters import anime_character_svg, build_character_motion
+from .anime_characters import anime_character_svg
 from .codegen import DEFAULT_SEEK_JS
 from .html_scenes import ACCENT
+from .movie_animation import (
+    build_camera_table,
+    build_character_document,
+    evaluate_character_document,
+)
 from .narration import _speakable
 
 #: Frames per second the character-motion tables are baked at. The
@@ -42,19 +47,27 @@ MOTION_FPS = 12.0
 def _motion_tables(cast: list[dict[str, Any]], dialogue: list[dict[str, Any]],
                    *, duration: float, lead: float, enter: bool
                    ) -> dict[str, Any]:
-    """One AniCraft motion table per character.
+    """One AniCraft document per character, evaluated to a table.
 
     ``enter`` walks the character in during the title lead (the
-    film path); the flat path's characters stand at home.
+    film path); the flat path's characters stand at home. Each
+    character's document gets the listener's home x, so the speaker
+    steps toward the listener through their line.
     """
     tables: dict[str, Any] = {}
+    homes = {member["slug"]: member["x"] for member in cast}
     for member in cast:
         facing = member["facing"]
-        tables[member["slug"]] = build_character_motion(
+        others = [x for slug, x in homes.items()
+                  if slug != member["slug"]]
+        doc = build_character_document(
             member["slug"], lines=dialogue, fps=MOTION_FPS,
             duration=duration, lead=lead, home_x=member["x"],
             enter_from=("left" if facing == "right" else "right")
-            if enter else "none", facing=facing)
+            if enter else "none", facing=facing,
+            other_x=others[0] if others else None)
+        tables[member["slug"]] = evaluate_character_document(
+            doc, int(round(duration * MOTION_FPS)) + 1)
     return tables
 
 __all__ = [
@@ -427,7 +440,11 @@ def movie_html(title: str, characters: list[dict[str, Any]],
         for j, w in enumerate(scene_windows))
     lines_json = json.dumps(dialogue)
     scenes_json = json.dumps(scene_windows)
-    cam_json = json.dumps(cam)
+    # The camera is a baked per-frame table, eased quad-in-out by the
+    # AniCraft camera layer (movie_animation.build_camera_table) —
+    # the page looks the box up by frame, it never lerps linearly.
+    cam_table = build_camera_table(cam, duration=dur, fps=MOTION_FPS)
+    cam_json = json.dumps(cam_table)
     chars_json = json.dumps(slugs)
     page = f"""<!doctype html>
 <html><head><meta charset="utf-8"><style>
@@ -495,18 +512,6 @@ def movie_html(title: str, characters: list[dict[str, Any]],
       const el = document.getElementById(id);
       if (el) el.setAttribute('opacity', v ? '1' : '0');
     }}
-    function camAt(t) {{
-      let k = CAM[0];
-      for (let i = 0; i < CAM.length; i++) {{
-        if (CAM[i][0] <= t) k = CAM[i]; else break;
-      }}
-      const j = CAM.indexOf(k) + 1;
-      if (j >= CAM.length) return k.slice(1);
-      const n = CAM[j];
-      const f = Math.min(1, Math.max(0, (t - k[0]) / (n[0] - k[0])));
-      return [k[1] + (n[1] - k[1]) * f, k[2] + (n[2] - k[2]) * f,
-              k[3] + (n[3] - k[3]) * f, k[4] + (n[4] - k[4]) * f];
-    }}
     window.__devon_seek = (t) => {{
       const p = Math.min(1, Math.max(0, t / DUR));
       let si = 0;
@@ -515,6 +520,8 @@ def movie_html(title: str, characters: list[dict[str, Any]],
       let li = -1;
       if (t >= LEAD && t < DUR) li = Math.min(LINES.length - 1, Math.floor((t - LEAD) / SLOT));
       const line = li >= 0 ? LINES[li] : null;
+      const fi = Math.min(MOTION_FRAMES - 1,
+                          Math.max(0, Math.floor(t * MOTION_FPS)));
       applyMotion(t);
       const sub = document.getElementById('subtitle');
       if (line) {{
@@ -528,19 +535,25 @@ def movie_html(title: str, characters: list[dict[str, Any]],
         const mine = line && _slug(line.speaker) === slug;
         const speaking = mine && t < line.start + line.speak;
         const expr = mine ? line.expression : 'neutral';
-        const flap = speaking && (((t - line.start) * 5) % 1 < 0.55);
-        setOp('mouth-open-' + slug, flap ? 1 : 0);
-        setOp('mouth-closed-' + slug,
-              (!flap && expr !== 'smile' && expr !== 'surprised') ? 1 : 0);
-        setOp('mouth-smile-' + slug, (!flap && expr === 'smile') ? 1 : 0);
-        setOp('mouth-surprised-' + slug,
-              (!flap && expr === 'surprised') ? 1 : 0);
+        // The mouth is a shape tween baked in the motion table: one
+        // curve path morphing closed <-> smile, one open path
+        // morphing closed <-> open <-> surprised, cross-faded.
+        const mo = MOTION[slug].mouth[fi];
+        if (mo) {{
+          const curve = document.getElementById('mouth-curve-' + slug);
+          if (curve) {{ curve.setAttribute('d', mo.curve);
+                        curve.setAttribute('opacity', mo.curve_op); }}
+          const openPath = document.getElementById('mouth-open-path-' + slug);
+          if (openPath) openPath.setAttribute('d', mo.open);
+          const openG = document.getElementById('mouth-open-' + slug);
+          if (openG) openG.setAttribute('opacity', mo.open_op);
+        }}
         setOp('brows-neutral-' + slug,
               (expr === 'neutral' || expr === 'smile') ? 1 : 0);
         setOp('brows-serious-' + slug, expr === 'serious' ? 1 : 0);
         setOp('brows-surprised-' + slug, expr === 'surprised' ? 1 : 0);
       }});
-      const vb = camAt(t);
+      const vb = CAM[fi] || CAM[CAM.length - 1];
       document.getElementById('stage').setAttribute(
         'viewBox', vb.map((v) => v.toFixed(1)).join(' '));
       document.getElementById('bar').style.width = (p * 84).toFixed(1) + 'vw';
@@ -663,18 +676,26 @@ def movie_scene_page(title: str, characters: list[dict[str, Any]],
       let li = -1;
       if (t >= LEAD && t < DUR) li = Math.min(LINES.length - 1, Math.floor((t - LEAD) / SLOT));
       const line = li >= 0 ? LINES[li] : null;
+      const fi = Math.min(MOTION_FRAMES - 1,
+                          Math.max(0, Math.floor(t * MOTION_FPS)));
       applyMotion(t);
       CHARS.forEach((slug) => {{
         const mine = line && _slug(line.speaker) === slug;
         const speaking = mine && t < line.start + line.speak;
         const expr = mine ? line.expression : 'neutral';
-        const flap = speaking && (((t - line.start) * 5) % 1 < 0.55);
-        setOp('mouth-open-' + slug, flap ? 1 : 0);
-        setOp('mouth-closed-' + slug,
-              (!flap && expr !== 'smile' && expr !== 'surprised') ? 1 : 0);
-        setOp('mouth-smile-' + slug, (!flap && expr === 'smile') ? 1 : 0);
-        setOp('mouth-surprised-' + slug,
-              (!flap && expr === 'surprised') ? 1 : 0);
+        // The mouth is a shape tween baked in the motion table: one
+        // curve path morphing closed <-> smile, one open path
+        // morphing closed <-> open <-> surprised, cross-faded.
+        const mo = MOTION[slug].mouth[fi];
+        if (mo) {{
+          const curve = document.getElementById('mouth-curve-' + slug);
+          if (curve) {{ curve.setAttribute('d', mo.curve);
+                        curve.setAttribute('opacity', mo.curve_op); }}
+          const openPath = document.getElementById('mouth-open-path-' + slug);
+          if (openPath) openPath.setAttribute('d', mo.open);
+          const openG = document.getElementById('mouth-open-' + slug);
+          if (openG) openG.setAttribute('opacity', mo.open_op);
+        }}
         setOp('brows-neutral-' + slug,
               (expr === 'neutral' || expr === 'smile') ? 1 : 0);
         setOp('brows-serious-' + slug, expr === 'serious' ? 1 : 0);

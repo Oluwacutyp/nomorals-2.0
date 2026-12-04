@@ -120,10 +120,12 @@ def _camera_tracks(scene: dict[str, Any], width: int, height: int
 
     The page is a 1280x720 drawing; the layer bitmap is the page at
     canvas size. A camera box (x, y, w, h) in page coords fills the
-    canvas at scale 1280/w, offset (-x*W/w, -y*H/h). Linear easing —
-    the track must match the flat path's camAt exactly, and camAt
-    lerps linearly between keys. A scene with no keys, or no key at
-    t=0, opens wide.
+    canvas at scale 1280/w, offset (-x*W/w, -y*H/h). Eased
+    quad-in-out — the track must match the flat path's baked camera
+    exactly, and the flat path bakes the AniCraft camera layer with
+    quad-in-out (movie_animation.build_camera_table), which is the
+    identical quadratic curve as the edit engine's ease_in_out. A
+    scene with no keys, or no key at t=0, opens wide.
     """
     keys = _normalize_camera_keys(scene.get("camera") or [], width, height)
     if not keys or keys[0][0] > 0:
@@ -131,9 +133,9 @@ def _camera_tracks(scene: dict[str, Any], width: int, height: int
     tracks = {name: PropertyTrack(name)
               for name in ("scale", "position_x", "position_y")}
     for (off, x, y, w, h) in keys:
-        tracks["scale"].add(off, _PAGE_W / w, "linear")
-        tracks["position_x"].add(off, -x * width / w, "linear")
-        tracks["position_y"].add(off, -y * height / h, "linear")
+        tracks["scale"].add(off, _PAGE_W / w, "ease_in_out")
+        tracks["position_x"].add(off, -x * width / w, "ease_in_out")
+        tracks["position_y"].add(off, -y * height / h, "ease_in_out")
     return tracks
 
 

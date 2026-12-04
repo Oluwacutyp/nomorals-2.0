@@ -172,8 +172,12 @@ def test_character_svg_carries_expression_and_pose_ids():
     scene = _movie("Ana (smile): Hi. | Ben (pointing): Yo.")
     html = scene["html"]
     # Anime-rig part ids (mouths, brows, head, arms, legs) plus the
-    # AniCraft motion table that drives them per dialogue line.
-    for fragment in ("mouth-smile-ana", "mouth-open-ana", "mouth-closed-ana",
+    # AniCraft motion table that drives them per dialogue line. The
+    # mouths are two shape-tweened paths now (curve + open lens),
+    # not four opacity-swapped groups — mouth-smile-ana and
+    # mouth-closed-ana are gone by design.
+    for fragment in ("mouth-curve-ana", "mouth-open-ana",
+                     "mouth-open-path-ana",
                      "brows-serious-ana", "head-ana", "arm-r-upper-ben",
                      "arm-l-fore-ben", "leg-r-thigh-ana", "char-ana",
                      "MOTION", "applyMotion"):

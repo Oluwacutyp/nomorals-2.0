@@ -11,7 +11,11 @@ from __future__ import annotations
 import json
 
 from nomorals.media.animation.model import Easing, MotionTrack
-from nomorals.media.videogen.anime_characters import anime_character_svg, build_character_motion
+from nomorals.media.videogen.anime_characters import anime_character_svg
+from nomorals.media.videogen.movie_animation import (
+    build_character_document,
+    evaluate_character_document,
+)
 from nomorals.media.videogen.movie_film import TITLE_LEAD, build_movie_project
 from nomorals.media.videogen.movie_scenes import (
     _background_svg,
@@ -42,7 +46,7 @@ def test_anime_character_is_a_rig_not_stick_figures():
     svg = anime_character_svg(CAST[0])
     for fragment in ("head-ana", "torso-ana", "arm-l-upper-ana",
                      "arm-r-fore-ana", "leg-l-thigh-ana",
-                     "leg-r-shin-ana", "mouth-smile-ana",
+                     "leg-r-shin-ana", "mouth-curve-ana",
                      "mouth-open-ana", "brows-serious-ana"):
         assert fragment in svg, fragment
     # A face, not a circle: big anime eyes with iris + highlights,
@@ -90,9 +94,13 @@ def test_characters_walk_in_during_the_lead_and_gesture():
              {"speaker": "Ben", "text": "Hello Ana.",
               "expression": "neutral", "pose": "standing",
               "start": 4.5, "end": 7.5, "speak": 1.6}]
-    motion = build_character_motion(
+    # The motion table comes from the character's AniCraft document
+    # now (movie_animation), not from hand-rolled tracks — the
+    # contract is the same: walk in, settle, raise the inner arm.
+    doc = build_character_document(
         "ana", lines=lines, fps=12.0, duration=7.5, lead=1.5,
         home_x=427.0, enter_from="left", facing="right")
+    motion = evaluate_character_document(doc, int(7.5 * 12) + 1)
     root = motion["root"]
     # Off-frame at the open, home by the time the first line starts.
     assert root[0][0] < 0
