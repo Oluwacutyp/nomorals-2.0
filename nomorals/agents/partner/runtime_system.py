@@ -4892,7 +4892,7 @@ class RuntimeSystemMixin:
         Internal ids never print — ordinals and subjects only.
         """
         from ..delegation import DelegationStore
-        from ..outcome_cases import OutcomeCaseStore
+        from ..outcome_cases import OutcomeCaseStore, StaleCaseGeneration
         from ..outcome_steward import (
             OutcomeSteward,
             case_board,
@@ -4980,7 +4980,21 @@ class RuntimeSystemMixin:
                 return card_for_text(
                     head + "\n" + detail(case), "briefing",
                     title=f"Case — {case.subject}")
-            result = OutcomeSteward(db).run_case(case.id)
+            try:
+                result = OutcomeSteward(db).run_case(case.id)
+            except StaleCaseGeneration:
+                # Another run claimed the case first — the generation
+                # fence did its job. The owner asked for a re-check
+                # while the sweep (or another verify) is already on
+                # the case; say so plainly instead of erroring, and
+                # let the other run's verdict land on the case.
+                from ...social.chat.typography import card_for_text
+
+                return card_for_text(
+                    "another run is already checking this case — "
+                    "nothing to re-check by hand; the case stays open "
+                    "and the other run's verdict lands on it.",
+                    "briefing", title=f"Case — {case.subject}")
             outcome = result.get("outcome", "")
             if outcome == "resolved":
                 head = (f"re-checked — resolved: "

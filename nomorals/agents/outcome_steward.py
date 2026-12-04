@@ -80,6 +80,7 @@ from .outcome_cases import (
     RESOLVABLE_VERDICTS,
     OutcomeCase,
     OutcomeCaseStore,
+    StaleCaseGeneration,
     ack_changed,
     ack_snapshot,
 )
@@ -1477,11 +1478,25 @@ class OutcomeSteward:
                                 "outcome": "acknowledged-held",
                                 "subject": case.subject})
                 continue
-            results.append(self.run_case(case.id, now=now))
+            try:
+                results.append(self.run_case(case.id, now=now))
+            except StaleCaseGeneration:
+                # Another run claimed the case first — the generation
+                # fence did its job. The other run owns the
+                # investigation; this cycle skips the case instead of
+                # dying on it, and the next cycle picks it up if it is
+                # still open. (2026-12-04: the sweep job failed on
+                # exactly this race — the exception used to kill the
+                # whole cycle, so one contested case stopped every
+                # other case from being investigated.)
+                results.append({"case_id": case.id,
+                                "outcome": "claimed-elsewhere",
+                                "subject": case.subject})
         report: dict[str, Any] = {"ran": len(results) - held,
                                   "results": results,
                                   "acknowledged_held": held}
-        for key in ("resolved", "closed-unknown", "incomplete"):
+        for key in ("resolved", "closed-unknown", "incomplete",
+                    "claimed-elsewhere"):
             report[key] = sum(1 for r in results
                               if r.get("outcome") == key)
         return report
