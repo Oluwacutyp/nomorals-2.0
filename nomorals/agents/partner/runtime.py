@@ -3562,14 +3562,20 @@ class PartnerRuntime(
                 send_text = part
                 result = self.gateway.send(
                     message.chat.platform, message.chat, send_text,
-                    # Quote anchoring (presentation Phase 1): the
-                    # reply chain already names ONE specific prior
-                    # message — the one this turn answers through —
-                    # or none. Groups have always anchored to it;
-                    # DMs now do the same instead of floating free.
-                    # Where the bridge never saw the target it
-                    # honestly sends unquoted.
-                    reply_to=message.reply_to or "",
+                    # Quote anchoring (presentation Phase 1): a
+                    # reply quotes the message it answers — the
+                    # TRIGGER's own id, the same rule as
+                    # _send_control_reply. message.reply_to is NOT
+                    # the trigger: on WhatsApp it is the id of the
+                    # message the trigger itself quoted, so anchoring
+                    # to it quoted the wrong message (often Devon's
+                    # own, or the owner's) — or nothing at all for a
+                    # plain trigger (2026-12-04, "The O-Fam" group).
+                    # reply_to survives only as a fallback when the
+                    # trigger carries no id (defensive; never in
+                    # practice).
+                    reply_to=(str(getattr(message, "message_id", "")
+                                  or "") or message.reply_to or ""),
                     # A live turn's reply, first dispatch attempt:
                     # send-once guards must never swallow it.
                     fresh=True,
