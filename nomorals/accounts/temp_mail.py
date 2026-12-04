@@ -30,7 +30,6 @@ import random
 import re
 import secrets
 import socketserver
-import sqlite3
 import string
 import threading
 import time
@@ -44,6 +43,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.logging_setup import get_logger
+from ..storage.db import Database
 
 _log = get_logger(__name__)
 
@@ -529,59 +529,68 @@ def _random_login(n: int = 12) -> str:
                                   k=n))
 
 
+#: The own-domain store's DDL — executed once at construction via the
+#: funneled Database handle (executescript), so the schema can never
+#: drift from the code that reads it.
+_OWN_DOMAIN_DDL = """CREATE TABLE IF NOT EXISTS mailboxes (
+    address TEXT PRIMARY KEY,
+    created_at REAL NOT NULL,
+    expires_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS messages (
+    id TEXT PRIMARY KEY,
+    address TEXT NOT NULL REFERENCES mailboxes(address) ON DELETE CASCADE,
+    sender TEXT NOT NULL DEFAULT '',
+    subject TEXT NOT NULL DEFAULT '',
+    date TEXT NOT NULL DEFAULT '',
+    body_text TEXT NOT NULL DEFAULT '',
+    body_html TEXT NOT NULL DEFAULT '',
+    received_at REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_messages_address ON messages(address)"""
+
+
 class OwnDomainStore:
     """SQLite mailbox store for the own-domain rung.
 
     Two tables, both keyed by address: ``mailboxes`` (one row per
     minted or first-seen address, with ``expires_at``) and
     ``messages`` (one row per received mail, deleted with its
-    mailbox). Short-lived connections per operation plus one lock,
-    so the SMTP listener thread and the provider never share a
-    connection across threads.
+    mailbox). One held ``Database`` handle plus one lock, so the SMTP
+    listener thread and the provider share the funnelled writer
+    actor instead of each opening a short-lived raw connection.
     """
 
     def __init__(self, path: str | None = None, *,
                  home: str | None = None) -> None:
         self.path = path or default_store_path(home)
         self._lock = threading.RLock()
+        self._db: Database | None = None
         self._init_db()
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.path, check_same_thread=False)
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA foreign_keys=ON")
-        return conn
+    def close(self) -> None:
+        """Close the held Database handle. Idempotent."""
+        with self._lock:
+            db, self._db = self._db, None
+        if db is not None:
+            db.close()
 
     def _init_db(self) -> None:
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
-        with self._lock, self._connect() as conn:
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS mailboxes ("
-                " address TEXT PRIMARY KEY,"
-                " created_at REAL NOT NULL,"
-                " expires_at REAL NOT NULL)")
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS messages ("
-                " id TEXT PRIMARY KEY,"
-                " address TEXT NOT NULL"
-                " REFERENCES mailboxes(address) ON DELETE CASCADE,"
-                " sender TEXT NOT NULL DEFAULT '',"
-                " subject TEXT NOT NULL DEFAULT '',"
-                " date TEXT NOT NULL DEFAULT '',"
-                " body_text TEXT NOT NULL DEFAULT '',"
-                " body_html TEXT NOT NULL DEFAULT '',"
-                " received_at REAL NOT NULL)")
-            conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_messages_address"
-                " ON messages(address)")
+        # One held handle: the writer actor funnels every op, with the
+        # reaper, the watchdog, and the DB agent's supervision on top
+        # when the handle comes from the agent. (Database's defaults
+        # already set WAL + foreign_keys, which _connect used to set
+        # by hand per connection.)
+        self._db = Database(str(self.path))
+        with self._lock:
+            self._db.executescript(_OWN_DOMAIN_DDL)
 
     def mint(self, address: str, *, ttl_s: float,
              now: float | None = None) -> float:
         """Record a minted address; returns its expires_at."""
         now = time.time() if now is None else now
         expires = now + ttl_s
-        with self._lock, self._connect() as conn:
-            conn.execute(
+        with self._lock:
+            self._db.execute(
                 "INSERT OR REPLACE INTO mailboxes"
                 " (address, created_at, expires_at) VALUES (?, ?, ?)",
                 (address, now, expires))
@@ -593,14 +602,15 @@ class OwnDomainStore:
         with a fresh TTL; a live one keeps its expiry; an expired one
         is revived with a fresh TTL from receipt."""
         now = time.time() if now is None else now
-        with self._lock, self._connect() as conn:
-            row = conn.execute(
+        with self._lock:
+            rows = self._db.query_rows(
                 "SELECT expires_at FROM mailboxes WHERE address = ?",
-                (address,)).fetchone()
+                (address,))
+            row = rows[0] if rows else None
             if row is not None and float(row[0]) > now:
                 return float(row[0])
             expires = now + ttl_s
-            conn.execute(
+            self._db.execute(
                 "INSERT OR REPLACE INTO mailboxes"
                 " (address, created_at, expires_at) VALUES (?, ?, ?)",
                 (address, now, expires))
@@ -610,10 +620,11 @@ class OwnDomainStore:
                 now: float | None = None) -> dict[str, Any] | None:
         """The mailbox row, or None when never seen or expired."""
         now = time.time() if now is None else now
-        with self._lock, self._connect() as conn:
-            row = conn.execute(
+        with self._lock:
+            rows = self._db.query_rows(
                 "SELECT address, created_at, expires_at FROM mailboxes"
-                " WHERE address = ?", (address,)).fetchone()
+                " WHERE address = ?", (address,))
+            row = rows[0] if rows else None
         if row is None or float(row[2]) <= now:
             return None
         return {"address": str(row[0]), "created_at": float(row[1]),
@@ -629,14 +640,13 @@ class OwnDomainStore:
         msg_id = secrets.token_hex(8)
         with self._lock:
             self.ensure_mailbox(address, ttl_s=_own_ttl_s(), now=now)
-            with self._connect() as conn:
-                conn.execute(
-                    "INSERT INTO messages (id, address, sender, subject,"
-                    " date, body_text, body_html, received_at)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    (msg_id, address, sender, subject, date,
-                     body_text[:OWN_DOMAIN_MAX_BODY_CHARS],
-                     body_html[:OWN_DOMAIN_MAX_BODY_CHARS], now))
+            self._db.execute(
+                "INSERT INTO messages (id, address, sender, subject,"
+                " date, body_text, body_html, received_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (msg_id, address, sender, subject, date,
+                 body_text[:OWN_DOMAIN_MAX_BODY_CHARS],
+                 body_html[:OWN_DOMAIN_MAX_BODY_CHARS], now))
         return msg_id
 
     def list_messages(self, address: str, *,
@@ -645,12 +655,12 @@ class OwnDomainStore:
         never-seen address reads as empty — never an error."""
         if self.mailbox(address, now=now) is None:
             return []
-        with self._lock, self._connect() as conn:
-            rows = conn.execute(
+        with self._lock:
+            rows = self._db.query_rows(
                 "SELECT id, sender, subject, date, body_text, body_html"
                 " FROM messages WHERE address = ?"
                 " ORDER BY received_at, id",
-                (address,)).fetchall()
+                (address,))
         return [{"id": str(r[0]), "sender": str(r[1]),
                  "subject": str(r[2]), "date": str(r[3]),
                  "body_text": str(r[4]), "body_html": str(r[5])}
@@ -658,8 +668,8 @@ class OwnDomainStore:
 
     def delete_message(self, address: str, msg_id: str) -> bool:
         """Delete one message. True when a row was removed."""
-        with self._lock, self._connect() as conn:
-            cur = conn.execute(
+        with self._lock:
+            cur = self._db.execute(
                 "DELETE FROM messages WHERE address = ? AND id = ?",
                 (address, msg_id))
             return cur.rowcount > 0
@@ -674,8 +684,8 @@ class OwnDomainStore:
         if box is None:
             return 0.0
         new_expires = box["expires_at"] + extra_s
-        with self._lock, self._connect() as conn:
-            conn.execute(
+        with self._lock:
+            self._db.execute(
                 "UPDATE mailboxes SET expires_at = ? WHERE address = ?",
                 (new_expires, address))
         return new_expires
@@ -683,38 +693,42 @@ class OwnDomainStore:
     def next_expiry(self, *, now: float | None = None) -> float:
         """Soonest live expires_at, or 0.0 when nothing is live."""
         now = time.time() if now is None else now
-        with self._lock, self._connect() as conn:
-            row = conn.execute(
+        with self._lock:
+            rows = self._db.query_rows(
                 "SELECT MIN(expires_at) FROM mailboxes"
-                " WHERE expires_at > ?", (now,)).fetchone()
+                " WHERE expires_at > ?", (now,))
+            row = rows[0] if rows else None
         return float(row[0]) if row and row[0] is not None else 0.0
 
     def counts(self, *, now: float | None = None) -> dict[str, int]:
         """Live mailboxes and the messages inside them."""
         now = time.time() if now is None else now
-        with self._lock, self._connect() as conn:
-            boxes = conn.execute(
+        with self._lock:
+            boxes = self._db.query_rows(
                 "SELECT COUNT(*) FROM mailboxes WHERE expires_at > ?",
-                (now,)).fetchone()[0]
-            msgs = conn.execute(
+                (now,))[0][0]
+            msgs = self._db.query_rows(
                 "SELECT COUNT(*) FROM messages WHERE address IN"
                 " (SELECT address FROM mailboxes WHERE expires_at > ?)",
-                (now,)).fetchone()[0]
+                (now,))[0][0]
         return {"mailboxes": int(boxes), "messages": int(msgs)}
 
     def sweep(self, *, now: float | None = None) -> dict[str, int]:
         """Delete expired mailboxes (their messages cascade) plus any
         orphan messages. Returns what was deleted — never archives."""
         now = time.time() if now is None else now
-        with self._lock, self._connect() as conn:
-            doomed = conn.execute(
+        # The two DELETEs were one implicit transaction before (the
+        # connection context manager committed on exit) — keep them
+        # atomic with an explicit transaction on the funneled handle.
+        with self._lock, self._db.transaction():
+            doomed = self._db.query_rows(
                 "SELECT COUNT(*) FROM messages WHERE address IN"
                 " (SELECT address FROM mailboxes WHERE expires_at <= ?)",
-                (now,)).fetchone()[0]
-            cur = conn.execute(
+                (now,))[0][0]
+            cur = self._db.execute(
                 "DELETE FROM mailboxes WHERE expires_at <= ?", (now,))
             mailboxes = cur.rowcount
-            cur = conn.execute(
+            cur = self._db.execute(
                 "DELETE FROM messages WHERE address NOT IN"
                 " (SELECT address FROM mailboxes)")
             messages = int(doomed) + cur.rowcount

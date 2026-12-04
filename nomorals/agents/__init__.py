@@ -5,6 +5,13 @@ from __future__ import annotations
 from .base import Agent, AgentResult, Budget
 from .blackboard import Blackboard
 from .context import AgentContext
+from .db_agent import (
+    DbAgent,
+    get_db_agent,
+    set_db_agent,
+    start_db_agent,
+    stop_db_agent,
+)
 from .orchestrator import MasterOrchestrator, Plan, Reevaluation
 from .runtime import ExecutionReport, HybridExecutor
 from .supervisor import Supervisor
@@ -32,6 +39,17 @@ __all__ = [
 from .runtime_vcpu import RuntimeVCPUAdapter
 
 __all__ += ["RuntimeVCPUAdapter"]
+
+# DB agent: the dedicated agent that owns all database writes (new file,
+# additive). The writer actor underneath it is in storage.db; this module
+# gives it a lifecycle, supervision, and an identity.
+__all__ += [
+    "DbAgent",
+    "get_db_agent",
+    "set_db_agent",
+    "start_db_agent",
+    "stop_db_agent",
+]
 
 # GROUPS Tier 0 — runtime profile envelope + autoscale (new file, additive).
 from .runtime_profile import (

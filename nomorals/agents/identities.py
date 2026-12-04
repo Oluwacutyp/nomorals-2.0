@@ -9,13 +9,14 @@ Every method never raises.
 
 from __future__ import annotations
 
-import sqlite3
 import threading
 import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from ..storage.db import Database
 from .identities_failures import record_failure
 
 
@@ -64,16 +65,19 @@ class AgentIdentity:
 class IdentityStore:
     """Persistence for agent identities. Never raises.
 
-    Native path: a SQLite file at ``db_path``. When a document store
-    is resolved (Mongo program P5 — an explicit ``store`` or the boot
-    ambient), the same API runs over the seam in the
-    ``agent-identities__identities`` collection instead (registered
-    in storage.sidecars), and the file's existing rows are imported
-    once, through the same mapping, at first construction.
+    Native path: a SQLite file at ``db_path``, reached through the DB
+    agent — the agent's ``database_for(path)`` when one is published,
+    else a ``Database`` opened directly (same writer-actor funnel, just
+    not agent-supervised). When a document store is resolved (Mongo
+    program P5 — an explicit ``store`` or the boot ambient), the same
+    API runs over the seam in the ``agent-identities__identities``
+    collection instead (registered in storage.sidecars), and the file's
+    existing rows are imported once, through the same mapping, at first
+    construction.
     """
 
     def __init__(self, db_path: str = "", *, store: Any = None) -> None:
-        self._db: sqlite3.Connection | None = None
+        self._db: Database | None = None
         self._port: Any = None
         self._lock = threading.Lock()
         try:
@@ -93,10 +97,15 @@ class IdentityStore:
                 port.ensure_imported({"identities": write_identities})
                 self._port = port
                 return
-            self._db = sqlite3.connect(path, check_same_thread=False)
-            self._db.row_factory = sqlite3.Row
-            self._db.execute(_DDL)
-            self._db.commit()
+            from .db_agent import get_db_agent
+
+            agent = get_db_agent()
+            self._db = (
+                agent.database_for(path)
+                if agent is not None
+                else Database(path)
+            )
+            self._db.executescript(_DDL)
         except Exception as e:
             record_failure("__init__", e)
             self._db = None
@@ -133,7 +142,6 @@ class IdentityStore:
                     (ident.id, ident.name, ident.email, ident.handle,
                      ident.purpose, ident.created_at),
                 )
-                self._db.commit()
             return ident
         except Exception as e:
             record_failure("create", e)
@@ -147,9 +155,10 @@ class IdentityStore:
                 row = self._port.tables["identities"].get(identity_id)
                 return self._row_to_identity(row) if row else None
             with self._lock:
-                row = self._db.execute(
+                rows = self._db.query_rows(
                     "SELECT * FROM identities WHERE id = ?", (identity_id,)
-                ).fetchone()
+                )
+                row = rows[0] if rows else None
             return self._row_to_identity(row) if row else None
         except Exception as e:
             record_failure("get", e)
@@ -164,9 +173,9 @@ class IdentityStore:
                 rows.sort(key=lambda r: r["created_at"])
                 return [self._row_to_identity(r) for r in rows]
             with self._lock:
-                rows = self._db.execute(
+                rows = self._db.query_rows(
                     "SELECT * FROM identities ORDER BY created_at"
-                ).fetchall()
+                )
             return [self._row_to_identity(r) for r in rows]
         except Exception as e:
             record_failure("list", e)
@@ -181,7 +190,6 @@ class IdentityStore:
                     return self._port.tables["identities"].delete(identity_id)
                 cur = self._db.execute(
                     "DELETE FROM identities WHERE id = ?", (identity_id,))
-                self._db.commit()
                 return cur.rowcount > 0
         except Exception as e:
             record_failure("remove", e)

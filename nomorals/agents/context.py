@@ -57,6 +57,7 @@ class AgentContext:
     tools: Any = None
     blackboard: Any = None
     error_system: Any = None  # ErrorSystem bundle (journal/budgets/ladders)
+    db_agent: Any = None  # DbAgent: owns all DB writes (supervises the writer actor)
 
     started_at: float = field(default_factory=time.time)
     actor: str = "system"
@@ -162,6 +163,19 @@ class AgentContext:
 
     def close(self) -> None:
         """Release resources this context owns. Idempotent."""
+        # Stop the DB agent's supervisor FIRST: it watches the database
+        # and must not outlive it (a supervision pass against a closed
+        # database would record a spurious failure). Unpublish it too:
+        # a stopped agent pointing at a closed database must never be
+        # handed out by get_db_agent() afterwards.
+        db_agent, self.db_agent = self.db_agent, None
+        if db_agent is not None:
+            try:
+                from .db_agent import stop_db_agent
+
+                stop_db_agent(db_agent)
+            except Exception as exc:  # noqa: BLE001
+                _log.debug("db agent stop: %s", exc)
         executor, self.executor = self.executor, None
         if executor is not None:
             try:
@@ -214,6 +228,7 @@ def build_context(
     with_router: bool = True,
     with_memory: bool = True,
     with_tools: bool = True,
+    with_db_agent: bool = True,
     capabilities: CapabilitySet | None = None,
     actor: str = "system",
 ) -> AgentContext:
@@ -255,12 +270,29 @@ def build_context(
     # draft queue) to pick up. attach itself never publishes: a
     # library-style attach must not leak a process-wide store.
     set_ambient_document_store(database.document_store)
+    # DB agent (the dedicated agent that owns all database writes): start
+    # it on the main database and publish it process-wide, so every other
+    # agent and worker writes through it. The supervisor thread polls the
+    # writer actor about once a second and restarts it explicitly — loudly
+    # — when it dies. The 5-minute WatchLoop stays as a second, slower
+    # supervisor; double-heal is a no-op (restart_writer_actor() returns
+    # False when the actor is alive). A test can pass with_db_agent=False.
+    db_agent = None
+    if with_db_agent and isinstance(database, Database):
+        from .db_agent import start_db_agent
+
+        db_agent = start_db_agent(database=database)
+    # NOTE: a non-Database handle (a test stub with only migrate()) gets
+    # no agent — there is no writer actor to supervise, and the agent's
+    # contract (lock_state / restart_writer_actor / _writer_actor) is
+    # Database's. build_context must still boot on such a handle.
     event_bus = bus or EventBus().start()
 
     context = AgentContext(
         settings=settings,
         db=database,
         bus=event_bus,
+        db_agent=db_agent,
         policy=Policy(default_grant=capabilities or CapabilitySet.all()),
         capabilities=capabilities or CapabilitySet.all(),
         actor=actor,

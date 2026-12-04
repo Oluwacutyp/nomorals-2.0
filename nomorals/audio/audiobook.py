@@ -28,7 +28,6 @@ import logging
 import os
 import re
 import shutil
-import sqlite3
 import subprocess
 import tempfile
 import threading
@@ -37,6 +36,8 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
+
+from ..storage.db import Database
 
 _log = logging.getLogger("nomorals.audio.audiobook")
 
@@ -690,7 +691,11 @@ _LIST_COLUMNS = ("book_id", "title", "author", "master_path", "duration_s",
 class AudiobookStore:
     """Persistence for audiobook runs. Never raises.
 
-    Native path: a SQLite file (``audiobooks.db``). When a document
+    Native path: a SQLite file (``audiobooks.db``), reached through the
+    central ``Database`` — its writer actor funnels the writes, with the
+    reaper, the watchdog, and the DB agent's supervision on top when the
+    handle comes from the agent (pass ``db=``; the composition layer can
+    hand over ``get_db_agent().database_for(path)``). When a document
     store is resolved (Mongo program P5 — an explicit ``store`` or
     the boot ambient), the same API runs over the seam in the
     ``audio-audiobooks__audiobooks`` collection instead (registered
@@ -698,8 +703,9 @@ class AudiobookStore:
     once, through the same mapping, at first construction.
     """
 
-    def __init__(self, db_path: str = "", *, store: Any = None) -> None:
-        self._db: sqlite3.Connection | None = None
+    def __init__(self, db_path: str = "", *, store: Any = None,
+                 db: Database | None = None) -> None:
+        self._db: Database | None = None
         self._port: Any = None
         self._lock = threading.Lock()
         try:
@@ -719,10 +725,8 @@ class AudiobookStore:
                 port.ensure_imported({"audiobooks": write_audiobooks})
                 self._port = port
                 return
-            self._db = sqlite3.connect(str(p), check_same_thread=False)
-            self._db.row_factory = sqlite3.Row
-            self._db.execute(_DDL)
-            self._db.commit()
+            self._db = db if db is not None else Database(str(p))
+            self._db.executescript(_DDL)
         except Exception as exc:  # noqa: BLE001
             _log.warning("AudiobookStore init failed: %s", exc)
             self._db = None
@@ -752,7 +756,6 @@ class AudiobookStore:
                     (book.book_id, book.title, book.author, book.master_path,
                      book.duration_s, ",".join(book.target_stores),
                      json.dumps(book.disclosure), book.created_at))
-                self._db.commit()
             return True
         except Exception:  # noqa: BLE001
             return False
@@ -770,11 +773,10 @@ class AudiobookStore:
                         for r in rows[: max(1, limit)]]
             if self._db is None:
                 return []
-            rows = self._db.execute(
+            return self._db.query(
                 "SELECT book_id, title, author, master_path, duration_s,"
                 " target_stores, created_at FROM audiobooks"
                 " ORDER BY created_at DESC LIMIT ?", (max(1, limit),))
-            return [dict(r) for r in rows.fetchall()]
         except Exception:  # noqa: BLE001
             return []
 
@@ -786,10 +788,9 @@ class AudiobookStore:
                 return dict(row) if row else None
             if self._db is None:
                 return None
-            row = self._db.execute(
+            return self._db.query_one(
                 "SELECT * FROM audiobooks WHERE book_id = ?",
-                ((book_id or "").strip(),)).fetchone()
-            return dict(row) if row else None
+                ((book_id or "").strip(),))
         except Exception:  # noqa: BLE001
             return None
 
