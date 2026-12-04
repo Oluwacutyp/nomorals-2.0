@@ -13,7 +13,7 @@ record.
 from .attribution import verify_attribution
 from .automation import AutomationLane
 from .edit import SessionEditor
-from .effects import Compressor, GainPlugin, Limiter, ParametricEQ, TonePlugin
+from .effects import Compressor, GainPlugin, Limiter, OnePoleHighpass, ParametricEQ, TonePlugin
 from .engine import RealtimeEngine
 from .errors import SoundError, SoundErrorKind
 from .hosts import HostKind, PluginHost, scan_plugins
@@ -32,6 +32,7 @@ __all__ = [
     "Limiter",
     "MixEngine",
     "Note",
+    "OnePoleHighpass",
     "ParametricEQ",
     "PluginHost",
     "RealtimeEngine",

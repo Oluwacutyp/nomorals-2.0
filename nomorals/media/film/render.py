@@ -43,8 +43,8 @@ from ..effects import effects as fx_effects
 from ..effects.composition import render_composition
 from ..effects.store import CompositionStore, effects_path
 from ..motion_studio._core import encode_frames, ffmpeg_path, find_font
+from ..sound.movie import mix_movie_audio
 from ..videogen.captions import captions_srt, draw_captions
-from .audio import mix_audio, normalize_loudness, write_wav
 from .project import Clip, FilmProject
 
 __all__ = ["export_srt", "render_project"]
@@ -510,12 +510,19 @@ def _render_project(project: FilmProject, out: Path, work: Path, *,
                 ducking = {"bed_index": bed_index, "speech": speech,
                            "duck_gain": float(
                                project.ducking.get("duck_gain", 0.25))}
-            mixed = mix_audio(audio_sources, duration_s=duration,
-                              workdir=audio_dir, ducking=ducking)
-            mixed_wav = write_wav(audio_dir / "mixed.wav", mixed)
-            norm = normalize_loudness(mixed_wav,
-                                      audio_dir / "mixed_norm.wav")
-            loudness = norm["after"]
+            # the mix is a SoundCraft session now (all-crafts lane
+            # 2): narration + bed render through the one DAW
+            # session, the bed ducking under the narration and the
+            # film loudness stage (-14 LUFS, -1 dBTP) as the
+            # session's own loudness stage. A failed mix refuses
+            # the render with the source named.
+            mixed = mix_movie_audio(audio_sources, duration_s=duration,
+                                    workdir=audio_dir, ducking=ducking)
+            if not mixed.get("ok"):
+                return {"ok": False,
+                        "error": str(mixed.get("reason")),
+                        "path": str(out), "project": project.name}
+            loudness = mixed["loudness"]
             out.parent.mkdir(parents=True, exist_ok=True)
             # The mux is cut to the project duration, not -shortest:
             # the mixed audio is already exactly `duration` long, but
@@ -523,11 +530,11 @@ def _render_project(project: FilmProject, out: Path, work: Path, *,
             # granularity and lopped the last ~0.25s of video off a
             # 9.25s movie (111 frames in, 108 out) even though audio
             # and video were the same length. -t keeps the full
-            # picture; the mix is padded to duration by mix_audio,
-            # so nothing trails.
+            # picture; the mix is padded to duration by the session
+            # render, so nothing trails.
             proc = subprocess.run(
                 [ffmpeg_path(), "-y", "-i", str(video_only),
-                 "-i", str(norm["path"]), "-c:v", "copy", "-c:a", "aac",
+                 "-i", str(mixed["path"]), "-c:v", "copy", "-c:a", "aac",
                  "-b:a", "160k", "-t", f"{duration:.6f}", str(out)],
                 capture_output=True, text=True, timeout=600)
             if proc.returncode != 0:
@@ -553,7 +560,7 @@ def _render_project(project: FilmProject, out: Path, work: Path, *,
             "srt": str(srt_path),
             "loudness": loudness,
             "profile": gate,
-            "rungs": {"video": "film", "audio": "mix+ducking",
+            "rungs": {"video": "film", "audio": "soundcraft-session+ducking",
                       "captions": "videogen/captions",
                       "titles": "film/find_font"},
             "engine": "film",

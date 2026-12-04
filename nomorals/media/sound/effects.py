@@ -24,14 +24,51 @@ import math
 import numpy as np
 
 from ...audio import dsp as _dsp
+from .errors import SoundError, SoundErrorKind
 
 __all__ = [
     "Compressor",
     "GainPlugin",
     "Limiter",
+    "OnePoleHighpass",
     "ParametricEQ",
     "TonePlugin",
 ]
+
+
+class OnePoleHighpass:
+    """One-pole high-pass insert — the label's vocal rumble filter.
+
+    The same one-pole filter the label's stem mixer used on the
+    vocal (``y[n] = a * (y[n-1] + x[n] - x[n-1])``), as a real
+    insert on the vocal track instead of a second DSP path: at
+    alpha 0.995 and 44.1 kHz the cutoff sits near 35 Hz — rumble
+    out, voice stays. Serialisable as ``one-pole-highpass`` with
+    its alpha, so a session carrying it re-renders the same way.
+    """
+
+    def __init__(self, alpha: float = 0.995):
+        alpha = float(alpha)
+        if not 0.0 < alpha < 1.0:
+            raise ValueError(f"highpass alpha {alpha} out of (0, 1)")
+        self.alpha = alpha
+
+    def info(self) -> dict[str, object]:
+        return {"id": "one-pole-highpass", "name": "One-Pole Highpass",
+                "params": {"alpha": self.alpha}}
+
+    def process(self, samples: np.ndarray,
+                sample_rate: int | None = None) -> np.ndarray:
+        try:
+            from scipy.signal import lfilter
+        except Exception as exc:  # noqa: BLE001
+            raise SoundError(
+                "one-pole highpass needs scipy",
+                kind=SoundErrorKind.UNSUPPORTED) from exc
+        x = np.asarray(samples, dtype=np.float64)
+        a = self.alpha
+        return np.asarray(lfilter([a, -a], [1.0, -a], x),
+                          dtype=np.float64)
 
 
 class ParametricEQ:

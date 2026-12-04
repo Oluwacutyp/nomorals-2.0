@@ -78,7 +78,7 @@ class MixEngine:
         self._resolve_inserts()
 
     def _resolve_inserts(self) -> None:
-        from .effects import Compressor, GainPlugin, Limiter, ParametricEQ
+        from .effects import Compressor, GainPlugin, Limiter, OnePoleHighpass, ParametricEQ
         for track in self.doc.tracks:
             chain = []
             for spec in track.inserts:
@@ -86,6 +86,9 @@ class MixEngine:
                 params = spec.get("params", {})
                 if kind == "gain":
                     chain.append(GainPlugin(float(params.get("gain_db", 0.0))))
+                elif kind == "one-pole-highpass":
+                    chain.append(OnePoleHighpass(
+                        float(params.get("alpha", 0.995))))
                 elif kind == "eq":
                     chain.append(ParametricEQ(
                         self.sample_rate, float(params.get("freq", 1000.0)),

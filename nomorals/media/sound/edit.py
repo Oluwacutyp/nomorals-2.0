@@ -23,7 +23,8 @@ def _plugin_spec(plugin: Any) -> dict[str, Any]:
     info = plugin.info() if hasattr(plugin, "info") else {}
     kind = str(info.get("id", ""))
     params = dict(info.get("params", {})) if isinstance(info.get("params"), dict) else {}
-    if kind in ("gain", "parametric-eq", "compressor", "limiter", "tone"):
+    if kind in ("gain", "parametric-eq", "compressor", "limiter", "tone",
+                "one-pole-highpass"):
         return {"kind": kind, "params": params}
     raise SoundError(
         f"plugin {kind!r} has no serialisable insert spec — attach "
@@ -112,6 +113,43 @@ class SessionEditor:
             "id": cid, "track_id": track_id, "name": name,
             "source_id": sid, "start": int(start), "offset": int(offset),
             "duration": int(len(samples) - offset), "gain_db": 0.0,
+        })
+        self.doc._mark_added(cid)
+        return cid
+
+    def add_clip_samples(self, track_id: int, name: str,
+                         samples: Any, sample_rate: int) -> int:
+        """Lay a clip down from an array, not a file — the session
+        builder's path for material already in memory (split stems,
+        rendered clips). Same bookkeeping as :meth:`add_clip`: the
+        source is embedded in the session, the clip points at it."""
+        import numpy as np
+
+        track = self._track_raw(track_id)
+        if track["kind"] != "audio":
+            raise SoundError("audio clips go on audio tracks",
+                             kind=SoundErrorKind.INVALID_ARGUMENT)
+        arr = np.asarray(samples, dtype=np.float64).reshape(-1)
+        if int(sample_rate) != self.doc.sample_rate:
+            raise SoundError(
+                f"source sample rate {sample_rate} does not match "
+                f"session {self.doc.sample_rate} — resample first",
+                kind=SoundErrorKind.INVALID_ARGUMENT)
+        sid = self.doc._alloc_id()
+        file = f"sources/{sid}.wav"
+        from .model import Source
+        self.doc._sources[sid] = Source(
+            id=sid, name=name, file=file, sample_rate=int(sample_rate),
+            samples=arr)
+        self.doc._data["sources"].append({
+            "id": sid, "name": name, "file": file,
+            "sample_rate": int(sample_rate), "frames": int(len(arr)),
+        })
+        cid = self.doc._alloc_id()
+        self.doc._data["clips"].append({
+            "id": cid, "track_id": track_id, "name": name,
+            "source_id": sid, "start": 0, "offset": 0,
+            "duration": int(len(arr)), "gain_db": 0.0,
         })
         self.doc._mark_added(cid)
         return cid

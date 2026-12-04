@@ -17,6 +17,16 @@ Also writes the beat-only mix (drums + bass + chords, same gains and
 ducking, no vocal) — that is the bed the listen-back ears judge, so
 the mix and the ears never drift apart.
 
+All-crafts lane 2: the summing is the SoundCraft session's job now
+(``media/sound`` — one DAW session for the whole system), and this
+module is the label's mixer on top of it: it still owns every mix
+decision above, but it expresses them as session data — per-stem
+levels as track gains, the chorus lift + fader ride + sidechain
+duck as one gain automation lane per track, the vocal high-pass as
+an insert — and ``MixEngine`` renders the mix and the beat from the
+same session. The record ``mix_stems`` returns still names the mix
+it made, with "engine" now "soundcraft-session".
+
 numpy + scipy (``lfilter``) do the DSP; the beat producer already
 requires both, so this module fails honestly with the reason when
 they are absent instead of pretending a stdlib mix is the same job.
@@ -280,34 +290,26 @@ def mix_stems(stems: dict[str, str], out_path: str, *,
         engaged = duck < 0.98
         if bool(np.any(engaged)):
             duck_db = float(np.mean(-20 * np.log10(duck[engaged])))
-    # per-stem sums: the beat (no vocal) and the full mix
-    beat = np.zeros((n, 2))
-    mix = np.zeros((n, 2))
+    # the mix is a SoundCraft session now (all-crafts lane 2): the
+    # summing loop that used to live here is MixEngine's job. The
+    # label still owns the mix decisions — per-stem levels, the
+    # chorus lift + fader ride, the sidechain duck, the vocal
+    # high-pass — but they arrive as session data (track gains,
+    # automation lanes, inserts), not as a second summing path.
     gain_arrs = {name: _stem_gain(n, sr, sections, name, crossfade_s)
                  for name in loaded}
-    for name, data in loaded.items():
-        padded = np.zeros((n, 2))
-        padded[:len(data)] = data
-        level = g.get(name, 1.0) * beat_gain
-        if name == "vocals":
-            # high-pass the vocal (rumble out) + chorus lift / ride
-            padded = _one_pole(padded, 0.995, highpass=True)
-            padded = padded * gain_arrs[name][:, None]
-            mix += padded * level
-        elif name in ("bass", "chords"):
-            padded = padded * duck[:, None]
-            padded = padded * gain_arrs[name][:, None]
-            beat += padded * level
-            mix += padded * level
-        else:  # drums
-            padded = padded * gain_arrs[name][:, None]
-            beat += padded * level
-            mix += padded * level
+    combined = {}
+    for name in loaded:
+        arr = gain_arrs[name]
+        if name in ("bass", "chords"):
+            arr = arr * duck
+        combined[name] = arr
     # clip-level blending: risers, fills, loops, one-shots — each
-    # rendered deterministically from (seed, id) and mixed on its
-    # own bus under its own gain curve. A clip that cannot render
-    # refuses the mix with the clip named.
+    # rendered deterministically from (seed, id); the render is
+    # session data (its own track pair, its gain curve a lane). A
+    # clip that cannot render refuses the mix with the clip named.
     clip_recs: list[dict[str, Any]] = []
+    clip_specs: list[dict[str, Any]] = []
     for clip in clips or []:
         rec = render_clip(clip, loaded, sr, seed=seed,
                           workdir=clip_workdir)
@@ -317,16 +319,34 @@ def mix_stems(stems: dict[str, str], out_path: str, *,
         clip_recs.append(rec)
         file_sr, data = _read_wav_stereo(str(rec["path"]))
         data = _resample(data, file_sr, sr)
-        padded = np.zeros((n, 2))
-        a = max(0, int(float(clip.get("start_s", 0) or 0) * sr))
-        m = min(len(data), n - a) if a < n else 0
-        if m > 0:
-            padded[a:a + m] = data[:m]
-        padded = padded * _clip_gain_array(n, sr, clip)[:, None]
-        padded = padded * beat_gain
-        mix += padded
-        if str(rec.get("bus") or "beat") == "beat":
-            beat += padded
+        clip_specs.append({
+            "id": str(clip.get("id") or rec.get("id") or rec.get("kind")),
+            "stereo": data,
+            "start_s": float(clip.get("start_s", 0) or 0),
+            "bus": str(rec.get("bus") or "beat"),
+            "gain_curve": clip.get("gain_curve") or [],
+        })
+    from .sound.label import build_label_session
+    from .sound.mix import MixEngine
+    doc, plan = build_label_session(
+        loaded, sr=sr, gains=g, sections=sections,
+        gain_arrays=combined, beat_gain=beat_gain, clips=clip_specs)
+    engine = MixEngine(doc)
+    left, right, _rep = engine.render(0, n)
+    mix = np.empty((n, 2), dtype=np.float64)
+    mix[:, 0] = left
+    mix[:, 1] = right
+    # the beat-only mix: the same session with the vocal and the
+    # mix-bus clips muted — the beat the ears judge, from the same
+    # session, never a second mix.
+    from .sound.edit import SessionEditor
+    ed = SessionEditor(doc)
+    for tid in plan["vocal_track_ids"] + plan["mix_bus_track_ids"]:
+        ed.mute_track(tid)
+    bleft, bright, _rep2 = MixEngine(doc).render(0, n)
+    beat = np.empty((n, 2), dtype=np.float64)
+    beat[:, 0] = bleft
+    beat[:, 1] = bright
     # peak normalize + tanh soft clip (headroom for the master)
     peak = float(np.max(np.abs(mix))) if n else 0.0
     if peak > 0:
@@ -342,7 +362,7 @@ def mix_stems(stems: dict[str, str], out_path: str, *,
         _write_wav_stereo(beat_path, beat, sr)
     except Exception as exc:  # noqa: BLE001 — unwritable out refuses
         return {"ok": False, "reason": f"stems mix: cannot write: {exc}"}
-    return {"ok": True, "engine": "stem-mix",
+    return {"ok": True, "engine": "soundcraft-session",
             "path": out_path, "beat_path": beat_path,
             "gains": {k: g[k] for k in sorted(g)},
             "duck_db": round(duck_db, 2),
@@ -409,7 +429,10 @@ def _clip_gain_array(n: int, sr: int, clip: dict[str, Any]) -> Any:
     """Per-sample gain for one clip: its gain_curve interpolated
     over clip-relative time, clamped at the ends. Flat (1.0) with
     no curve. The layer is silent outside the clip span, so the
-    gain there is irrelevant."""
+    gain there is irrelevant. This is the reference for the curve
+    semantics: the session builder dense-samples the same linear
+    curve into a dB lane, and the slice-4 fade test checks the
+    rendered fade against this array."""
     import numpy as np
     g = np.ones(n)
     curve = clip.get("gain_curve") or []

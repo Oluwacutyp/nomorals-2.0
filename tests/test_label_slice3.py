@@ -213,7 +213,11 @@ def test_stem_mix_reports_its_engine(tmp_path):
     voc = _sine_stem(str(tmp_path / "voc.wav"), 440, dur=2.0)
     rec = mix_stems({"drums": drums, "bass": bass, "vocals": voc},
                     str(tmp_path / "mix.wav"))
-    assert rec.get("engine") == "stem-mix", f"mix record: {rec}"
+    # the mixer is the SoundCraft session now (all-crafts lane 2):
+    # the label's mix renders through media/sound's MixEngine, not
+    # a second summing loop beside it — the engine pin names the
+    # mixer that factually rendered the mix.
+    assert rec.get("engine") == "soundcraft-session", f"mix record: {rec}"
 
 
 def test_stem_mix_honors_per_stem_gains(tmp_path):
