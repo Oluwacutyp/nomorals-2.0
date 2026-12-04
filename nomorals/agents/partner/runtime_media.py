@@ -2726,7 +2726,8 @@ class RuntimeMediaMixin:
                           on_sent: Any = None, title: str = "",
                           artist: str = "",
                           tracker: Any = None,
-                          claim_key: str = "") -> str:
+                          claim_key: str = "",
+                          max_elapsed_s: float | None = None) -> str:
         """Start a chat download+send as a background job behind ONE
         ack message, edited in place (presentation law, 2026-11-05).
 
@@ -3085,7 +3086,8 @@ class RuntimeMediaMixin:
                 _body, tool="play-download",
                 labels={"owner": self._PLAY_DL_JOB_OWNER,
                         "chat": chat_key or "",
-                        "title": (title or "")[:80]})
+                        "title": (title or "")[:80]},
+                max_elapsed_s=max_elapsed_s)
         except Exception as e:
             record_failure("runtime_media.RuntimeMediaMixin._play_download_bg:1118", e)
             from ...core.progress_events import (
@@ -4479,6 +4481,7 @@ class RuntimeMediaMixin:
         if chat is None:
             return (f"type /play {title} to fetch it again, then tap "
                     "🎬 Lyric video.")
+        from ...media.lyrics import lyric_job_bound_s
         from ...media.music_card import render_music_stage
 
         return self._play_download_bg(
@@ -4487,26 +4490,86 @@ class RuntimeMediaMixin:
             lambda: self._play_lyric_video_send(
                 title, artist, path, chat),
             title=f"{title} (lyric video)", artist=artist,
-            claim_key=claim_key)
+            claim_key=claim_key,
+            # Job bound = render deadline + send margin, scaled to
+            # the song (lyric_job_bound_s probes the audio; a flat
+            # 1800s would presume a full song dead mid-render).
+            # The render itself is bounded inside
+            # build_lyric_video; this is the backstop for anything
+            # outside it (fetch, send) — past it the dead-man's
+            # switch presumes the job dead even with heartbeats,
+            # and the harvest reports it.
+            max_elapsed_s=lyric_job_bound_s(path))
 
     def _play_lyric_video_send(self, title: str, artist: str,
-                               audio_path: str, chat: Any) -> str:
+                               audio_path: str, chat: Any) -> tuple[str, bool]:
         """Render a lyric-video edit and send the MP4 to the chat.
 
         Runs inside the background job the tap started. The MP4
         rides ``gateway.send_file`` kind ``"video"`` with a short
         lyric caption; a failed send or a missing-lyrics refusal is
         named honestly, never reported as delivered. Never raises.
+
+        Returns ``(text, sent)`` like every other
+        :meth:`_play_download_bg` body — the wrapper unpacks the
+        pair, so a bare string here crashed the wrapper AFTER the
+        file was sent (ValueError: too many values to unpack) and
+        the ack was never cleared: the second half of the hang.
         """
-        from ...media.lyrics import build_lyric_video
+        # Progress that moves the ack: the render reports per frame,
+        # throttled here to one stage update per 5s / 5% — the ack
+        # shows the render working instead of sitting at "making
+        # your lyric video…" for the whole song (the silence half
+        # of the hang). Cancel: /download cancel sets the flag the
+        # render loop polls per frame, so a lyric render stops.
+        import time as _time
+
+        from ...core.jobs import current_job, report_progress
+        from ...core.progress_events import emit_stage
+        from ...media.lyrics import (
+            LYRIC_RENDER_STALL_S,
+            build_lyric_video,
+        )
+
+        _progress_state: dict[str, float] = {"last_emit": 0.0,
+                                             "last_pct": -1.0}
+
+        def _render_progress(done: int, total: int) -> None:
+            if total <= 0:
+                return
+            pct = 100.0 * done / total
+            now = _time.monotonic()
+            if (now - _progress_state["last_emit"] < 5.0
+                    and pct - _progress_state["last_pct"] < 5.0):
+                return
+            _progress_state["last_emit"] = now
+            _progress_state["last_pct"] = pct
+            # Progress never breaks a render.
+            with contextlib.suppress(Exception):
+                emit_stage("rendering lyric video", note=f"{pct:.0f}%")
+            with contextlib.suppress(Exception):
+                report_progress(f"lyric video render {pct:.0f}%")
+
+        def _render_cancelled() -> bool:
+            try:
+                job = current_job()
+                return bool(job is not None and job.cancel_requested)
+            except Exception:  # noqa: BLE001 - fail open, the deadline still bounds
+                return False
 
         try:
+            # No explicit deadline: build_lyric_video scales it to
+            # the song (lyric_render_deadline_s) — a flat 1800s
+            # would kill a full song mid-render.
             video_path, record = build_lyric_video(
-                audio_path, title, artist)
+                audio_path, title, artist,
+                stall_s=LYRIC_RENDER_STALL_S,
+                progress_cb=_render_progress,
+                cancel_cb=_render_cancelled)
         except ValueError as exc:
-            return f"couldn't make the lyric video: {exc}"
+            return f"couldn't make the lyric video: {exc}", False
         except Exception as exc:  # noqa: BLE001
-            return f"couldn't make the lyric video: {exc}"
+            return f"couldn't make the lyric video: {exc}", False
         timing = record.get("timing") or "estimated"
         from ...media.music_card import render_music_caption
 
@@ -4523,12 +4586,12 @@ class RuntimeMediaMixin:
                 video_path, caption=caption[:1024], kind="video")
         except Exception as exc:  # noqa: BLE001
             return (f"had the video but couldn't send it: {exc} "
-                    f"(it's saved on the server at {video_path})")
+                    f"(it's saved on the server at {video_path})"), False
         if res is not None and getattr(res, "ok", True) is False:
             err = str(getattr(res, "error", "") or "send failed")
             return (f"had the video but couldn't send it: {err} "
-                    f"(it's saved on the server at {video_path})")
-        return caption
+                    f"(it's saved on the server at {video_path})"), False
+        return caption, True
 
     def _play_spotify_track_in_chat(self, track: Any, meta: Any,
                                     chat: Any, *,

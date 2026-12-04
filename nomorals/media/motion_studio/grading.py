@@ -165,6 +165,23 @@ def export(video: str | os.PathLike, out: str | os.PathLike | None = None, *,
         "portrait45": (pw, int(pw * 1.25)),
     }
     tw, th = targets[FORMAT_SIZES[key]]
+    # Fast path (lyric-video hang): the source already IS the target
+    # canvas — a scale+center-crop to the same size is a geometric
+    # no-op, and re-encoding it anyway doubles the render's encode
+    # cost (a second full libx264 pass over every frame). Probe the
+    # source; when its video stream already matches the target, hand
+    # it back untouched. A probe failure falls through to the
+    # re-encode below — never fail an export for a probe.
+    try:
+        _info = video_probe(src)
+        for _stream in _info.get("streams", []):
+            if _stream.get("type") == "video":
+                if (_stream.get("width") == tw
+                        and _stream.get("height") == th):
+                    return str(src)
+                break
+    except Exception:  # noqa: BLE001 - probe failure falls through
+        pass
     # scale to cover, then center-crop — never stretches, never pads bars
     vf = (f"scale={tw}:{th}:force_original_aspect_ratio=increase,"
           f"crop={tw}:{th}")

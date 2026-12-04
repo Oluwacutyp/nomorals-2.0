@@ -97,6 +97,14 @@ class Job:
     #: Heartbeat cadence for this job; the dead-man's switch fires after
     #: ``heartbeat_interval_s * MAX_MISSED_HEARTBEATS`` of silence.
     heartbeat_interval_s: float = HEARTBEAT_INTERVAL_S
+    #: Absolute bound (seconds) on a live job, opt-in per submit. A
+    #: worker blocked inside one call keeps heartbeating (its thread
+    #: is alive) so heartbeat silence never fires for it — the
+    #: lyric-video render ran 8+ hours this way. Past this bound the
+    #: dead-man's switch presumes the job dead even WITH heartbeats;
+    #: the worker, if it ever finishes, records a late result (never
+    #: overwrites the verdict). None = no bound (today's behaviour).
+    max_elapsed_s: float | None = None
     lock: threading.RLock = field(default_factory=threading.RLock,
                                   repr=False, compare=False)
 
@@ -125,6 +133,7 @@ class Job:
                 "last_heartbeat_at": self.last_heartbeat_at,
                 "heartbeat_count": self.heartbeat_count,
                 "heartbeat_interval_s": self.heartbeat_interval_s,
+                "max_elapsed_s": self.max_elapsed_s,
                 "last_progress": self.last_progress,
                 "late_result": self.late_result,
                 "collected": self.collected,
@@ -172,13 +181,15 @@ class JobRegistry:
     def submit(self, fn: Callable[[], Any], *, tool: str = "",
                args: dict[str, Any] | None = None,
                labels: dict[str, str] | None = None,
-               heartbeat_interval_s: float = HEARTBEAT_INTERVAL_S) -> Job:
+               heartbeat_interval_s: float = HEARTBEAT_INTERVAL_S,
+               max_elapsed_s: float | None = None) -> Job:
         """Start ``fn`` as a background job. Returns immediately."""
         from .ids import new_short_id
 
         job = Job(id=new_short_id("job"), tool=tool,
                   args=dict(args or {}), labels=dict(labels or {}),
-                  status="running")
+                  status="running",
+                  max_elapsed_s=max_elapsed_s)
         interval = max(1.0, float(heartbeat_interval_s))
         job.heartbeat_interval_s = interval
         stop = threading.Event()
@@ -282,7 +293,11 @@ class JobRegistry:
 
         Silence means the heartbeat stopped arriving — lost visibility
         into the job — not "the tool is slow". A slow job that keeps
-        heartbeating runs as long as it needs.
+        heartbeating runs as long as it needs — UNLESS the job carries
+        ``max_elapsed_s``: a worker blocked inside one call keeps its
+        thread alive, so it heartbeats forever while doing nothing
+        (the lyric-video render ran 8+ hours this way). Past the
+        absolute bound the job is presumed dead even with heartbeats.
         """
         with job.lock:
             if job.status != "running":
@@ -290,6 +305,24 @@ class JobRegistry:
             silent = now - job.last_heartbeat_at
             limit = job.heartbeat_interval_s * MAX_MISSED_HEARTBEATS
             if silent < limit:
+                if job.max_elapsed_s is None:
+                    return
+                if now - job.started_at < job.max_elapsed_s:
+                    return
+                job.status = "presumed-dead"
+                job.outcome_unknown = True
+                job.error = (
+                    f"ran past its {job.max_elapsed_s:.0f}s bound "
+                    f"({now - job.started_at:.0f}s elapsed) with the "
+                    f"worker still alive — outcome UNKNOWN "
+                    f"(outcome_unknown): the job may still be running; "
+                    f"check state before retrying, never re-issue blindly")
+                _log.warning(
+                    "job %s (%s) presumed dead after %.0fs past its bound",
+                    job.id, job.tool, now - job.started_at)
+                _publish("tool.job", {"job_id": job.id, "tool": job.tool,
+                                      "phase": "presumed-dead",
+                                      "silent_s": round(silent, 1)})
                 return
             job.status = "presumed-dead"
             job.outcome_unknown = True

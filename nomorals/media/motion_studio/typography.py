@@ -19,7 +19,7 @@ import math
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Sequence
+from typing import Callable, Sequence
 
 try:
     import numpy as np
@@ -323,16 +323,30 @@ class _Background:
             dark = Image.new("RGB", (self.w, self.h), (0, 0, 0))
             base = Image.blend(base, dark, 0.55)
         else:  # blobs
-            arr = np.tile(self.c0[None, None, :], (self.h, self.w, 1))
+            # Quarter-resolution background, upscaled: the blobs are
+            # soft by design, so the field sampled at quarter size
+            # and upscaled is visually identical (measured max diff
+            # 2/255, mean 0.27) at ~1/16 the cost. The full-res grid
+            # was 96% of a lyric frame's render time — 0.70s/frame
+            # at 1080x1920, 75+ minutes a song, with no bound: the
+            # lyric-video hang. Half resolution still measured
+            # ~0.5s/frame under load (a 3-min song past the 30-min
+            # render bound), so the scale is a quarter. All
+            # coordinates scale together, so the sampled field is
+            # the same field (d2 is scale-invariant here).
+            sw, sh = max(2, self.w // 4), max(2, self.h // 4)
+            arr = np.tile(self.c0[None, None, :], (sh, sw, 1))
             # blob positions are a pure function of t → deterministic drift
-            bxs = (self.bx + self.bvx * t) % self.w
-            bys = (self.by + self.bvy * t) % self.h
-            ys, xs = np.mgrid[0:self.h, 0:self.w].astype(np.float32)
-            for bx, by, br in zip(bxs, bys, self.br):
+            bxs = (self.bx * 0.25 + self.bvx * 0.25 * t) % sw
+            bys = (self.by * 0.25 + self.bvy * 0.25 * t) % sh
+            brs = self.br * 0.25
+            ys, xs = np.mgrid[0:sh, 0:sw].astype(np.float32)
+            for bx, by, br in zip(bxs, bys, brs):
                 d2 = ((xs - bx) ** 2 + (ys - by) ** 2) / (br ** 2)
                 m = np.exp(-d2 * 2.2)[..., None]
                 arr = arr * (1 - m * 0.5) + self.c1 * (m * 0.5)
             base = Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8))
+            base = base.resize((self.w, self.h), Image.LANCZOS)
         return base
 
 
@@ -517,12 +531,21 @@ def render_lyrics(lyrics: str | Sequence,
                   size: tuple[int, int] | None = None,
                   fps: float | None = None,
                   wpm: float = 150.0,
-                  seed: int = 21) -> str:
+                  seed: int = 21,
+                  deadline_s: float | None = None,
+                  stall_s: float | None = None,
+                  progress_cb: Callable[[int, int], None] | None = None,
+                  cancel_cb: Callable[[], bool] | None = None) -> str:
     """Render a kinetic lyric video. Returns the output path.
 
     ``lyrics``: plain text, or a timed word list (see :func:`to_words`).
     When ``audio`` is given it is muxed and the render lasts the audio
     (or ``duration``); otherwise ``duration`` is required.
+
+    ``deadline_s`` / ``stall_s`` / ``progress_cb`` / ``cancel_cb`` ride
+    through to :func:`render_sequence` — a render past its deadline,
+    or silent between frames past ``stall_s``, is killed and fails
+    loudly instead of running forever (the lyric-video hang).
     """
     spec = STYLE_PRESETS.get(preset)
     if spec is None:
@@ -548,7 +571,9 @@ def render_lyrics(lyrics: str | Sequence,
     out_path = Path(out) if out else new_render_path(f"lyric-{preset}")
     render_sequence(n, size[0], size[1], fps, out_path, renderer.frame,
                     audio=audio, crf=int(defaults["crf"]),
-                    preset=str(defaults["preset"]))
+                    preset=str(defaults["preset"]),
+                    deadline_s=deadline_s, stall_s=stall_s,
+                    progress_cb=progress_cb, cancel_cb=cancel_cb)
     record_ledger({"kind": "lyric_video", "path": str(out_path),
                    "preset": preset, "words": len(words),
                    "timing_sources": timing_sources(words),

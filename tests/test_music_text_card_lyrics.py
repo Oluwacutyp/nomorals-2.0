@@ -352,8 +352,13 @@ class TestLyricVideo:
                 "/tmp/lucid-lyric.mp4",
                 {"timing": "lrclib-synced"}))
         token = _store_record(rt, path="/tmp/lucid-dreams.mp3")
-        result = rt._play_lyric_video_button(token, "telegram:12345")
-        assert "lyric video" in result
+        # The send returns (text, sent) — the shape the real
+        # _play_download_bg wrapper unpacks (a bare string here
+        # crashed the wrapper AFTER the file was sent, leaving the
+        # ack stuck: the lyric-video hang's second half).
+        text, sent = rt._play_lyric_video_button(token, "telegram:12345")
+        assert sent is True
+        assert "lyric video" in text
         calls = rt.gateway.send_file.call_args_list
         assert len(calls) == 1, calls
         assert calls[0].args[2] == "/tmp/lucid-lyric.mp4"
@@ -376,8 +381,9 @@ class TestLyricVideo:
             lyrics, "build_lyric_video",
             mock.Mock(side_effect=ValueError(
                 "no lyrics for 'X' — no lyrics found on lrclib")))
-        reply = rt._play_lyric_video_send(
+        reply, sent = rt._play_lyric_video_send(
             "X", "", "/tmp/x.mp3", rt._chat)
+        assert sent is False
         assert "couldn't make the lyric video" in reply
         assert "no lyrics" in reply
         assert rt.gateway.send_file.call_count == 0

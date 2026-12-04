@@ -9,6 +9,7 @@ termux, laptop and workstation alike.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import os
@@ -486,10 +487,24 @@ def encode_frames(frames: Iterable[np.ndarray], out_path: str | os.PathLike,
                   width: int, height: int, fps: float,
                   *, audio: str | os.PathLike | None = None,
                   crf: int = 20, preset: str = "veryfast",
-                  pix_fmt: str = "yuv420p") -> Path:
+                  pix_fmt: str = "yuv420p",
+                  deadline_s: float | None = None,
+                  stall_s: float | None = None,
+                  progress_cb: Callable[[int, int], None] | None = None,
+                  cancel_cb: Callable[[], bool] | None = None) -> Path:
     """Encode an iterable of H×W×3 uint8 frames to H.264 via a raw pipe.
 
     Returns the output path. Raises :class:`MotionStudioError` on failure.
+
+    ``deadline_s`` bounds the whole pipe: past it the ffmpeg child is
+    killed and the render fails loudly instead of running forever (the
+    lyric-video hang: a full song at 1080x1920 rendered ~0.84s/frame
+    in pure Python — 75+ minutes a song — with no bound, no progress
+    and no cancellation, while the job kept heartbeating so nothing
+    ever reported it). ``stall_s`` bounds the silence between two
+    frames the same way. ``progress_cb(done, total)`` fires per frame
+    (callers throttle); ``cancel_cb`` is polled per frame and a True
+    answer stops the render at its next frame.
     """
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -506,11 +521,25 @@ def encode_frames(frames: Iterable[np.ndarray], out_path: str | os.PathLike,
                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     _require_pil()
     _require_numpy()
+    started = time.monotonic()
+    last_done = started
     try:
         assert proc.stdin is not None
         assert proc.stderr is not None
         n = 0
         for frame in frames:
+            now = time.monotonic()
+            if deadline_s is not None and now - started > deadline_s:
+                raise MotionStudioError(
+                    f"render timed out after {deadline_s:.0f}s "
+                    f"({n} frames in) — killed, not left running")
+            if stall_s is not None and now - last_done > stall_s:
+                raise MotionStudioError(
+                    f"render stalled — no frame for {stall_s:.0f}s "
+                    f"({n} frames in) — killed, not left running")
+            if cancel_cb is not None and cancel_cb():
+                raise MotionStudioError(
+                    f"render cancelled ({n} frames in)")
             arr = np.asarray(frame, dtype=np.uint8)
             if arr.shape != (height, width, 3):
                 arr = np.asarray(
@@ -521,9 +550,30 @@ def encode_frames(frames: Iterable[np.ndarray], out_path: str | os.PathLike,
                 # ffmpeg died mid-stream — collect its stderr below
                 break
             n += 1
-        proc.stdin.close()
-        err = proc.stderr.read()
-        proc.wait(timeout=600)
+            last_done = time.monotonic()
+            if progress_cb is not None:
+                try:
+                    progress_cb(n, -1)
+                except Exception:  # noqa: BLE001 - progress never breaks a render
+                    pass
+        # Drain stderr WHILE waiting: ffmpeg logs progress to stderr,
+        # and wait-then-read deadlocks once the stderr pipe fills —
+        # the child blocks on anon_pipe_write while the parent waits
+        # for it to exit (observed live: ffmpeg stuck in pipe_write,
+        # parent in wait, file fully written). communicate() reads
+        # stderr on a thread while waiting, with the same 600s bound
+        # (the same shape run_ffmpeg already uses). Do NOT close
+        # stdin first: communicate() flushes + closes it itself, and
+        # a pre-closed stdin makes it raise "flush of closed file".
+        try:
+            _, err_bytes = proc.communicate(timeout=600)
+        except subprocess.TimeoutExpired as exc:
+            with contextlib.suppress(Exception):
+                proc.kill()
+            raise MotionStudioError(
+                "ffmpeg encode timed out after 600s and was killed"
+            ) from exc
+        err = err_bytes or b""
         if proc.returncode != 0:
             raise MotionStudioError(
                 f"ffmpeg encode failed ({n} frames): "
@@ -531,12 +581,12 @@ def encode_frames(frames: Iterable[np.ndarray], out_path: str | os.PathLike,
         if n == 0:
             raise MotionStudioError("no frames rendered — nothing to encode")
     except MotionStudioError:
+        with contextlib.suppress(Exception):
+            proc.kill()
         raise
     except Exception as exc:  # noqa: BLE001
-        try:
+        with contextlib.suppress(Exception):
             proc.kill()
-        except Exception:  # noqa: BLE001
-            pass
         raise MotionStudioError(f"frame pipe failed: {exc}") from exc
     return out
 
@@ -545,11 +595,28 @@ def render_sequence(n_frames: int, width: int, height: int, fps: float,
                     out_path: str | os.PathLike,
                     frame_fn: Callable[[int, float], np.ndarray],
                     **encode_kw) -> Path:
-    """Render ``frame_fn(i, t)`` for ``n_frames`` and encode. ``t`` is seconds."""
+    """Render ``frame_fn(i, t)`` for ``n_frames`` and encode. ``t`` is seconds.
+
+    ``deadline_s`` / ``stall_s`` / ``progress_cb`` / ``cancel_cb`` ride
+    through to :func:`encode_frames` (see it); ``progress_cb`` receives
+    the real frame count here.
+    """
+    deadline_s = encode_kw.pop("deadline_s", None)
+    stall_s = encode_kw.pop("stall_s", None)
+    progress_cb = encode_kw.pop("progress_cb", None)
+    cancel_cb = encode_kw.pop("cancel_cb", None)
+
+    def _progress(done: int, _total: int) -> None:
+        if progress_cb is not None:
+            progress_cb(done, n_frames)
+
     def _gen():
         for i in range(n_frames):
             yield frame_fn(i, i / fps)
-    return encode_frames(_gen(), out_path, width, height, fps, **encode_kw)
+    return encode_frames(_gen(), out_path, width, height, fps,
+                         deadline_s=deadline_s, stall_s=stall_s,
+                         progress_cb=_progress, cancel_cb=cancel_cb,
+                         **encode_kw)
 
 
 # ---------------------------------------------------------------------------

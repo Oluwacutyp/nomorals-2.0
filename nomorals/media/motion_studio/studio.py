@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Sequence
+from typing import Callable, Sequence
 
 from ._core import (
     MotionStudioError,
@@ -88,16 +88,27 @@ def make_lyric_video(audio: str | os.PathLike,
                      format: str = "9:16",
                      wpm: float = 150.0,
                      size: tuple[int, int] | None = None,
-                     fps: float | None = None) -> str:
+                     fps: float | None = None,
+                     deadline_s: float | None = None,
+                     stall_s: float | None = None,
+                     progress_cb: Callable[[int, int], None] | None = None,
+                     cancel_cb: Callable[[], bool] | None = None) -> str:
     """Full lyric video: beat-snapped kinetic type over the song.
 
     ``lyrics`` is plain text or a timed word list. The audio is muxed;
     the video runs the song's full length. ``size``/``fps`` override the
     profile defaults (used by tests and low-power callers).
+
+    ``deadline_s`` / ``stall_s`` / ``progress_cb`` / ``cancel_cb`` ride
+    through to the frame pipe — a render past its deadline, or silent
+    between frames past ``stall_s``, is killed and fails loudly
+    instead of running forever (the lyric-video hang).
     """
     audio_p = _need(audio, "audio")
     path = render_lyrics(lyrics, None, audio=audio_p, preset=preset,
-                         image=image, wpm=wpm, size=size, fps=fps)
+                         image=image, wpm=wpm, size=size, fps=fps,
+                         deadline_s=deadline_s, stall_s=stall_s,
+                         progress_cb=progress_cb, cancel_cb=cancel_cb)
     path = _finish(path, out, grade_preset=grade_preset, format=format)
     record_ledger({"kind": "studio.lyric_video", "path": path,
                    "preset": preset, "format": format})

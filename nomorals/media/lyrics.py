@@ -67,6 +67,7 @@ import re
 import time
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 LRCLIB_BASE = "https://lrclib.net/api"
@@ -658,11 +659,73 @@ def chunk_lyrics(text: str, *, limit: int = 3500) -> list[str]:
     return chunks
 
 
+#: Bound (seconds) on one lyric-video render. A full song at the old
+#: full-resolution blobs background rendered ~0.84s/frame in pure
+#: Python — 75+ minutes a song — with no bound at all, while the job
+#: kept heartbeating so nothing ever reported it (the lyric-video
+#: hang: "making your lyric video…" for 8+ hours). The background now
+#: renders at quarter resolution (visually identical, max diff
+#: 2/255), so a frame costs ~0.42s — still ~13s of render per second
+#: of song at 30fps, so a flat budget cannot fit every song: the
+#: deadline SCALES with the song (``lyric_render_deadline_s``: floor
+#: ``LYRIC_RENDER_DEADLINE_S``, else duration x
+#: ``LYRIC_RENDER_SECONDS_PER_SONG_SECOND``). A render past it is
+#: killed and fails loudly instead of running forever.
+#: ``LYRIC_RENDER_STALL_S`` bounds the silence between two frames
+#: the same way — and the stall is what catches a stuck render
+#: within minutes, whatever the song length.
+LYRIC_RENDER_DEADLINE_S = 1800.0
+LYRIC_RENDER_STALL_S = 300.0
+#: Render seconds allowed per second of song, past the floor above.
+#: Measured: ~0.42s/frame at 30fps is ~12.6s of render per second
+#: of song, plus the encode tail; 18x leaves headroom for a loaded
+#: box. A 3-minute song gets 54 minutes; a 30-second clip keeps the
+#: 30-minute floor.
+LYRIC_RENDER_SECONDS_PER_SONG_SECOND = 18.0
+
+
+def lyric_render_deadline_s(duration_s: float | None,
+                           deadline_s: float | None = None) -> float:
+    """The render deadline for a song of ``duration_s`` seconds.
+
+    An explicit ``deadline_s`` always wins (tests, callers that know
+    better). Otherwise the floor ``LYRIC_RENDER_DEADLINE_S``, or the
+    duration scaled by ``LYRIC_RENDER_SECONDS_PER_SONG_SECOND`` —
+    whichever is larger — so a full song is never killed for being
+    long while a stuck render still dies on the stall bound.
+    """
+    if deadline_s is not None:
+        return float(deadline_s)
+    if duration_s is None or duration_s <= 0:
+        return LYRIC_RENDER_DEADLINE_S
+    return max(LYRIC_RENDER_DEADLINE_S,
+               float(duration_s) * LYRIC_RENDER_SECONDS_PER_SONG_SECOND)
+
+
+def lyric_job_bound_s(audio_path: str) -> float:
+    """The job-registry bound for a lyric-video render of this audio.
+
+    The render deadline for the song's probed duration, plus a 300s
+    margin for the fetch/send around it. Falls back to the flat
+    bound when the probe fails — never fail a tap for a probe.
+    """
+    try:
+        from .motion_studio._core import probe_duration
+        duration = probe_duration(audio_path)
+    except Exception:  # noqa: BLE001 - probe failure falls back
+        duration = None
+    return lyric_render_deadline_s(duration) + 300.0
+
+
 def build_lyric_video(audio_path: str, title: str, artist: str, *,
                       out: str | None = None,
                       preset: str = "neon_pop",
                       size: tuple[int, int] | None = None,
                       fps: float | None = None,
+                      deadline_s: float | None = None,
+                      stall_s: float | None = None,
+                      progress_cb: Callable[[int, int], None] | None = None,
+                      cancel_cb: Callable[[], bool] | None = None,
                       ) -> tuple[str, dict]:
     """Render the lyric-video edit for a downloaded song.
 
@@ -674,12 +737,20 @@ def build_lyric_video(audio_path: str, title: str, artist: str, *,
     song's audio muxed, the lyrics animated on screen in time with
     it, 9:16 vertical edit shape.
 
+    The render is BOUNDED (``deadline_s``, default
+    ``LYRIC_RENDER_DEADLINE_S``; ``stall_s``, default
+    ``LYRIC_RENDER_STALL_S``): past either bound the render is
+    killed and raises instead of running forever. ``progress_cb``
+    fires per frame (callers throttle); ``cancel_cb`` is polled per
+    frame. The record carries the render seconds.
+
     Returns ``(path, record)``. Raises ``ValueError`` with an honest
     reason when there is no audio file or no lyrics at all — the
     caller turns that into the honest refusal, never a video that
     pretends to have lyrics it does not.
     """
     import os
+    import time
 
     from .motion_studio import studio
 
@@ -700,11 +771,29 @@ def build_lyric_video(audio_path: str, title: str, artist: str, *,
     else:
         lyrics_arg = result.plain_text
         timing = "estimated"
+    started = time.monotonic()
+    # The deadline scales with the song (see lyric_render_deadline_s):
+    # a flat 1800s cannot fit a full song at ~0.42s/frame. The probe
+    # is cheap; a probe failure falls back to the lyrics duration,
+    # then the floor.
+    try:
+        from .motion_studio._core import probe_duration
+        song_duration = probe_duration(audio)
+    except Exception:  # noqa: BLE001 - probe failure falls back
+        song_duration = result.duration or None
     path = studio.make_lyric_video(audio, lyrics_arg, out=out,
-                                   preset=preset, size=size, fps=fps)
+                                   preset=preset, size=size, fps=fps,
+                                   deadline_s=lyric_render_deadline_s(
+                                       song_duration, deadline_s),
+                                   stall_s=(LYRIC_RENDER_STALL_S
+                                            if stall_s is None
+                                            else stall_s),
+                                   progress_cb=progress_cb,
+                                   cancel_cb=cancel_cb)
+    render_s = round(time.monotonic() - started, 2)
     record = {"path": path, "title": result.title, "artist": result.artist,
               "source": result.source, "timing": timing,
               "synced_lines": len(result.synced_lines),
               "plain_lines": len(result.plain_lines),
-              "duration": result.duration}
+              "duration": result.duration, "render_s": render_s}
     return path, record
