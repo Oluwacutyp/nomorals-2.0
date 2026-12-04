@@ -2192,23 +2192,7 @@ class RuntimeGroupMixin:
         notices = result.get("notices") or []
         if notices and self._system_send_ok(
                 surface, key, message, "notice"):
-            from ...social.chat.expression import (
-                classify_notice_moment)
-
-            for notice in notices:
-                if not self._claim_system_send(
-                        message.chat, "notice", str(notice),
-                        surface=surface, group_key=key):
-                    continue
-                self._send(message.chat, str(notice))
-                # Celebration notices carry a moment (§21): a
-                # finished quest / a season podium gets her
-                # media voice; every other notice stays text.
-                moment = classify_notice_moment(str(notice))
-                if moment:
-                    fire = getattr(self, "_fire_expression", None)
-                    if fire is not None:
-                        fire(message, moment)
+            self._post_notices(surface, key, message, notices)
         # §34 closes ride the same cycle: a timed math round
         # that expired in this room posts its answer + working
         # here, on the cycle's pass — not on the member's next
@@ -3320,6 +3304,35 @@ class RuntimeGroupMixin:
                          "items, oldest first.")
         return "\n".join(lines)
 
+    # ---- the notices drain (§21 celebrations + cycle posts) ----
+    def _post_notices(self, surface, key, message, notices) -> None:  # type: ignore[no-untyped-def]
+        """Post one cycle's notices (``(text, user_id)`` pairs
+        from the surface): each send tags its subject — the
+        season's champion, the quest's top contributor, the
+        auction's winner, the police action's member — through
+        the same ``_send`` channel as every other system post.
+        A pair with no subject posts untagged, as before.
+        Celebration notices carry a moment (§21): a finished
+        quest / a season podium gets her media voice; every
+        other notice stays text.
+        """
+        from ...social.chat.expression import classify_notice_moment
+
+        for notice in notices:
+            text, user_id = notice if isinstance(notice, tuple) \
+                else (str(notice), "")
+            if not self._claim_system_send(
+                    message.chat, "notice", str(text),
+                    surface=surface, group_key=key):
+                continue
+            self._send(message.chat, str(text),
+                       tag_user_id=str(user_id or ""))
+            moment = classify_notice_moment(str(text))
+            if moment:
+                fire = getattr(self, "_fire_expression", None)
+                if fire is not None:
+                    fire(message, moment)
+
     # ---- the conflict feed (§35 announcements) -------------------
     def _post_conflict_feed(self, surface, key, message) -> None:  # type: ignore[no-untyped-def]
         """Drain the surface's queued conflict announcements
@@ -3352,7 +3365,9 @@ class RuntimeGroupMixin:
                             surface=surface, group_key=key):
                         continue
                     self._send(message.chat, str(item.get("text")
-                                                 or ""))
+                                                 or ""),
+                               tag_user_id=str(
+                                   item.get("user_id") or ""))
                 elif item.get("kind") == "sysdrop":
                     drop = item.get("drop") or {}
                     text, buttons = self._sysdrop_render(

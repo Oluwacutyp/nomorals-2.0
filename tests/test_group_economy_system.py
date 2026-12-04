@@ -317,7 +317,7 @@ def test_season_rollover_crowns_and_archives(tmp_path):
     extras = surface._extras(KEY)
     extras["season_seen"] = season_key(old)
     note = surface.season_cycle(KEY, now=MIDDAY_TS)
-    assert note and "champions" in note and "Bola" in note, note
+    assert note and "champions" in note[0] and "Bola" in note[0], note
     assert extras["season_seen"] == season_key(MIDDAY_TS)
     archived = econ._load_json(KEY, f"archive-{season_key(old)}", [])
     assert len(archived) >= 1

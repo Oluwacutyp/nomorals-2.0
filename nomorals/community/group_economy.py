@@ -1582,6 +1582,52 @@ class GroupEconomy:
                              "complete": have >= quest["need"]}
         return out
 
+    def group_quest_top_contributor(
+            self, group_id: str, quest_id: str,
+            now: float | None = None) -> str:
+        """The member who did the most toward one group quest in
+        its current period — the person a completion notice
+        celebrates.  Mirrors :meth:`group_quest_progress`'s own
+        filters per measure (messages / attendances / earned),
+        so the subject is the member the quest's own counting
+        would credit.  "" when nobody contributed, or the quest
+        id is unknown: a collective quest with no top
+        contributor has no one person to tag.
+        """
+        quest = GROUP_QUESTS.get(quest_id)
+        if quest is None:
+            return ""
+        now = now if now is not None else time.time()
+        key = _period_key(quest["period"], now)
+        counts: dict[str, int] = {}
+        if quest["measure"] in ("messages", "attends"):
+            kind = ("message" if quest["measure"] == "messages"
+                    else "event_attend")
+            for a in self._load_json(group_id, "activities",
+                                     []) or []:
+                if a.get("kind") != kind:
+                    continue
+                if _period_key(quest["period"],
+                               float(a.get("ts") or 0)) != key:
+                    continue
+                member = str(a.get("member") or "")
+                if member:
+                    counts[member] = counts.get(member, 0) + 1
+        else:  # earned
+            for e in self._ledger(group_id):
+                if e.kind not in ("earn", "mining") \
+                        or e.amount <= 0:
+                    continue
+                if self.is_pseudo_member(e.member):
+                    continue
+                if _period_key(quest["period"], e.ts) != key:
+                    continue
+                counts[e.member] = counts.get(e.member, 0) \
+                    + int(e.amount)
+        if not counts:
+            return ""
+        return max(counts.items(), key=lambda kv: kv[1])[0]
+
     def treasury_bonus(self, group_id: str, amount: int, reason: str,
                        now: float | None = None) -> bool:
         """Mint a bonus into the treasury (group-quest completion).

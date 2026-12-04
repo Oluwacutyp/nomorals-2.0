@@ -375,24 +375,42 @@ def run_group_rhythm_tick_once(*, context: Any = None,
                 continue
         try:
             summary["groups"] += 1
-            notices: list[str] = []
+            notices: list[tuple[str, str]] = []
             notices.extend(surface.estate_cycle(key, now=now))
             notices.extend(surface.rhythm_cycle(key, now=now))
             if notices and surface.rhythm_silent(key, now=now):
-                for held_text in notices:
+                for held_text, _held_uid in notices:
                     surface.rhythm_hold(key, "cycle", held_text,
                                         now=now)
                 summary["held"] += len(notices)
                 notices = []
             chat = ChatRef.parse(key, kind="group")
-            for text in notices:
+            for text, user_id in notices:
                 if claim is not None and not _claim(
                         claim, _notice_key(key, "notice", text), own):
                     continue
-                if _sent_ok(send(
-                        platform, chat, text,
-                        parse_mode=("HTML" if platform.startswith(
-                            "telegram") and "<" in text else ""))):
+                # The tick's send contract is (platform, chat,
+                # text, *, buttons, parse_mode) — no ping list
+                # rides it, so the tag renders as text only:
+                # Telegram gets a real tg:// mention, WhatsApp
+                # the @<local> text without the JID ping (the
+                # caption limit, recorded in the tagging
+                # survey).  The turn path carries the full ping.
+                mode = ("HTML" if platform.startswith(
+                    "telegram") and "<" in text else "")
+                if user_id:
+                    from ...social.chat.mentions import tag_text
+
+                    member = surface.member(key, user_id) or {}
+                    text, _pings, _real = tag_text(
+                        platform, text, user_id,
+                        username=str(member.get("username") or ""),
+                        display_name=str(member.get("name") or ""))
+                    if platform.startswith("telegram") \
+                            and "<a " in text:
+                        mode = "HTML"
+                if _sent_ok(send(platform, chat, text,
+                                parse_mode=mode)):
                     summary["posted"] += 1
             _drain_proposal_feed(surface, key, platform, chat,
                                  send, claim, own, now, summary)

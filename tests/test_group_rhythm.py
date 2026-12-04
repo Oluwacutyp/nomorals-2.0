@@ -300,8 +300,8 @@ def test_silent_hours_hold_cycle_output_and_release_digest(
     assert "rhythm_held" in audits
     # morning: the next message releases ONE digest carrying it
     res = _msg(surface, "8", "morning all", MORNING)
-    digests = [n for n in res["notices"]
-               if "While the room was quiet" in n]
+    digests = [t for t, _u in res["notices"]
+               if "While the room was quiet" in t]
     assert len(digests) == 1
     assert "Poll closed" in digests[0]
     assert surface._extras(KEY).get("rhythm_held") == []
@@ -426,9 +426,9 @@ def test_briefing_composes_from_ledger_facts(tmp_path):
     assert "Treasury +500" in text   # ledger delta
     # and the cycle posts it exactly once at/after its hour
     out = surface.rhythm_cycle(KEY, now=BRIEF_NOW)
-    assert any("Yesterday" in t for t in out)
+    assert any("Yesterday" in t for t, _u in out)
     out = surface.rhythm_cycle(KEY, now=BRIEF_NOW + 3600)
-    assert not any("Yesterday" in t for t in out)
+    assert not any("Yesterday" in t for t, _u in out)
 
 
 def test_briefing_honest_when_empty(tmp_path):
@@ -458,7 +458,7 @@ def test_opinion_poll_lifecycle(tmp_path):
     assert not out["ok"] and out["reason"] == "locked"
     # the cycle closes it at the deadline and posts the result
     texts = surface.rhythm_cycle(KEY, now=DAY + 3700)
-    closed = [t for t in texts if "Poll closed" in t]
+    closed = [t for t, _u in texts if "Poll closed" in t]
     assert closed and "Yes" in closed[0]
     assert surface.get_poll(KEY, poll["id"])["closed"]
     out = surface.vote_poll(KEY, poll["id"], "10", 0,
@@ -506,7 +506,7 @@ def test_treasury_poll_executes_through_governance_on_pass(
                                  now=DAY + 60)["ok"]
     before = surface.economy.balance(KEY, "10")
     texts = surface.rhythm_cycle(KEY, now=DAY + 700)
-    result = [t for t in texts if "Poll closed" in t]
+    result = [t for t, _u in texts if "Poll closed" in t]
     assert result and "executed" in result[0]
     assert surface.economy.balance(KEY, "10") == before + 500
     assert surface.get_poll(KEY, poll["id"])["result"]["executed"]
@@ -532,7 +532,7 @@ def test_treasury_poll_fail_and_quorum_miss_execute_nothing(
                           now=DAY + 60)
     before = surface.economy.balance(KEY, "10")
     texts = surface.rhythm_cycle(KEY, now=DAY + 700)
-    assert any("Did not pass" in t for t in texts)
+    assert any("Did not pass" in t for t, _u in texts)
     assert surface.economy.balance(KEY, "10") == before
     assert not surface.open_proposals(KEY)   # lapsed, not open
     assert any(a["kind"] == "proposal_lapsed"
@@ -549,7 +549,7 @@ def test_treasury_poll_fail_and_quorum_miss_execute_nothing(
     surface.vote_poll(KEY, poll2["id"], "7", 0, now=DAY + 1060)
     surface.vote_poll(KEY, poll2["id"], "8", 0, now=DAY + 1060)
     texts = surface.rhythm_cycle(KEY, now=DAY + 1700)
-    assert any("Did not pass" in t for t in texts)
+    assert any("Did not pass" in t for t, _u in texts)
     assert surface.economy.balance(KEY, "10") == before
 
 

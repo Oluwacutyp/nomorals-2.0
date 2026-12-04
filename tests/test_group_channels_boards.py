@@ -235,7 +235,7 @@ def test_trigger_season_podium_crossposts(tmp_path):
     extras = surface._extras(G)
     extras["season_seen"] = season_key(old)
     note = surface.season_cycle(G, now=MIDDAY_TS)
-    assert note and "champions" in note
+    assert note and "champions" in note[0]
     queue = surface.channel_queue(C)
     assert len(queue) == 1
     assert queue[0]["kind"] == "trigger"
@@ -470,19 +470,20 @@ def test_boards_cycle_publishes_on_cadence(tmp_path):
     result = surface.handle_message(
         G, "55", username="bola", name="Bola", text="beat",
         message_id="b1", ts=day)
-    notices = "\n".join(result.get("notices") or [])
+    notices = "\n".join(t for t, _u in (result.get("notices") or []))
     assert "sparks held" in notices
     # same local day: the beat does not fire twice
     result = surface.handle_message(
         G, "55", username="bola", name="Bola", text="again",
         message_id="b2", ts=day + 600)
     assert "sparks held" not in "\n".join(
-        result.get("notices") or [])
+        t for t, _u in (result.get("notices") or []))
     # next local day: it fires again
     result = surface.handle_message(
         G, "55", username="bola", name="Bola", text="next day",
         message_id="b3", ts=day + 86400)
-    assert "sparks held" in "\n".join(result.get("notices") or [])
+    assert "sparks held" in "\n".join(
+        t for t, _u in (result.get("notices") or []))
 
 
 def test_boards_cycle_holds_through_silent_hours(tmp_path):
@@ -512,7 +513,7 @@ def test_boards_cycle_holds_through_silent_hours(tmp_path):
         G, "55", username="bola", name="Bola", text="late one",
         message_id="n1", ts=night)
     assert "sparks held" not in "\n".join(
-        result.get("notices") or [])
+        t for t, _u in (result.get("notices") or []))
     held = surface._extras(G).get("rhythm_held") or []
     assert any("sparks held" in str(h.get("text") or "")
                for h in held)
@@ -520,7 +521,7 @@ def test_boards_cycle_holds_through_silent_hours(tmp_path):
     result = surface.handle_message(
         G, "55", username="bola", name="Bola", text="morning",
         message_id="n2", ts=morning)
-    digest = "\n".join(result.get("notices") or [])
+    digest = "\n".join(t for t, _u in (result.get("notices") or []))
     assert "While the room was quiet" in digest
     assert "sparks held" in digest
 

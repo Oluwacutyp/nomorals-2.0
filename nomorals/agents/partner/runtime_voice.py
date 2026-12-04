@@ -399,7 +399,8 @@ class RuntimeVoiceMixin:
         chat = self._ref_from_key(chat_key)
         return self._send_long_checked(chat.platform, chat, text[:6000])
 
-    def _control_speak(self, tail: str, chat_key: str) -> str:
+    def _control_speak(self, tail: str, chat_key: str,
+                       message: Any = None) -> str:
         """`/speak text` — I say it: neural TTS voice note sent back here."""
         text = (tail or "").strip()
         if not text:
@@ -422,16 +423,24 @@ class RuntimeVoiceMixin:
         v = outcome.value
         backend = v.get("backend", "?")
         return self._deliver_voice_note(chat_key, v["path"], text, backend,
-                                        size_kb=v["bytes"] // 1024)
+                                        size_kb=v["bytes"] // 1024,
+                                        message=message)
 
     def _deliver_voice_note(self, chat_key: str, path: str, text: str,
-                            backend: str, size_kb: int = 0) -> str:
+                            backend: str, size_kb: int = 0, *,
+                            message: Any = None) -> str:
         """Send a wav back into the chat as a voice note; reply text.
 
         Delivery goes through the surface's voice transport (conversion
         + native voice send). The reply only claims "voice note" when a
         real bubble landed; a degraded file delivery is labelled as a
         file, with the reason.
+
+        ``message`` is the command that asked for the voice (the
+        dispatch passes it): in a group, the long-transcript
+        follow-up tags the requester through the shared renderer,
+        so the room sees whose words they are.  A DM, or a caller
+        that does not know the message, sends untagged, as before.
         """
         ref = self._ref_from_key(chat_key)
         gateway = self.context.extras.get("gateway")
@@ -451,7 +460,45 @@ class RuntimeVoiceMixin:
                 delivery = None
             if delivery is not None and delivery.ok and len(text) > 1024:
                 try:
-                    gateway.send(ref.platform, ref, text)
+                    # The transcript follow-up tags its requester
+                    # (groups only): the requester is the message's
+                    # sender, folded the same way the play owner
+                    # key is.  The ref carries no kind — the group
+                    # check reads the message's own chat.
+                    body = str(text)
+                    pings: list[str] | None = None
+                    mode = ""
+                    if message is not None and str(getattr(
+                            getattr(message, "chat", None), "kind",
+                            "") or "") == "group":
+                        from ...social.chat.mentions import render_mention, tag_text
+                        from .runtime import _pick_owner_key
+
+                        requester = _pick_owner_key(message)
+                        username = str(getattr(
+                            message, "sender_username", "") or "")
+                        display_name = str(getattr(
+                            message, "sender", "") or "")
+                        mention = render_mention(
+                            ref.platform, requester,
+                            username=username,
+                            display_name=display_name)
+                        if mention.text.startswith("<a "):
+                            # The anchor needs HTML parse mode, and
+                            # the transcript is user text — escape
+                            # it so a raw "<" cannot break the send
+                            # (tag_text does not escape the body).
+                            import html as _html
+
+                            body = _html.escape(body)
+                            mode = "HTML"
+                        body, pings, _real = tag_text(
+                            ref.platform, body, requester,
+                            username=username,
+                            display_name=display_name)
+                    gateway.send(ref.platform, ref, body,
+                                 mentions=pings or None,
+                                 parse_mode=mode)
                 except Exception as e:
                     record_failure("runtime_voice.RuntimeVoiceMixin._deliver_voice_note:324", e)
                     _log.debug("voice-note transcript send failed",
@@ -587,7 +634,8 @@ class RuntimeVoiceMixin:
             except Exception as exc:  # noqa: BLE001
                 return f"voice say failed: {exc}"
             return self._deliver_voice_note(chat_key, out["path"], text,
-                                            out.get("backend", "?"))
+                                            out.get("backend", "?"),
+                                            message=message)
 
         if verb == "clone":
             cparts = rest.strip().split(None, 1)
@@ -829,7 +877,8 @@ class RuntimeVoiceMixin:
             if not result.get("ok") or not result.get("path"):
                 return result.get("text", "conversion failed")
             return self._deliver_voice_note(
-                chat_key, result["path"], result["text"], "realtime")
+                chat_key, result["path"], result["text"], "realtime",
+                message=message)
 
         return (f"usage: /voice list | use <name> | say [voice] text | "
                 f"clone <name> [path] | match <path> | "
@@ -894,7 +943,7 @@ class RuntimeVoiceMixin:
                 f"/voice say {voice.name} hello there")
 
     def _control_say_tts(self, voice_name: str, text: str,
-                         chat_key: str) -> str:
+                         chat_key: str, message: Any = None) -> str:
         """TTS path for /say: /say voice text speaks as a voice note.
 
         Never raises — unknown voices and engine failures return text.
@@ -913,7 +962,8 @@ class RuntimeVoiceMixin:
         if not path:
             return "say failed: no audio produced"
         return self._deliver_voice_note(chat_key, path, text,
-                                        out.get("backend", "?"))
+                                        out.get("backend", "?"),
+                                        message=message)
 
     def _finish_voice_clone(self, chat_key: str, chat, name: str,
                             audio_path: str) -> str:

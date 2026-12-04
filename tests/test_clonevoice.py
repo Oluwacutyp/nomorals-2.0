@@ -195,7 +195,7 @@ class SayTTSTests(unittest.TestCase):
                 self._delivered = None
 
             def _deliver_voice_note(self, chat_key, path, text, backend,
-                                    size_kb=0):
+                                    size_kb=0, *, message=None):
                 self._delivered = (chat_key, path, text, backend)
                 return f"delivered {backend}"
 

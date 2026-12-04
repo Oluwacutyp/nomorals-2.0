@@ -2255,8 +2255,17 @@ class PartnerRuntime(
                 self._bump("controls")
                 _bare_error = ""
                 try:
-                    _bare_reply = self._control_download(
-                        _bare_url, chat_key=message.chat.key)
+                    # The owner key rides the same ContextVar as
+                    # /play: a bare-link download is the same
+                    # /download contract, and its harvest tags the
+                    # requester from it.
+                    _btok = play_owner_var.set(
+                        _pick_owner_key(message))
+                    try:
+                        _bare_reply = self._control_download(
+                            _bare_url, chat_key=message.chat.key)
+                    finally:
+                        play_owner_var.reset(_btok)
                 except Exception as e:  # noqa: BLE001
                     record_failure(
                         "runtime.PartnerRuntime._process_inner.bare_url",
@@ -12742,7 +12751,8 @@ class PartnerRuntime(
                         "or /say [direction] [accent=…] <text> for rich voice")
             if ":" not in target:
                 # TTS path: /say <voice> <text> — voice names never contain ":"
-                return self._control_say_tts(target, payload, chat_key)
+                return self._control_say_tts(target, payload, chat_key,
+                                             message=message)
             platform, _, chat_id = target.partition(":")
             if not chat_id:
                 return "usage: /say telegram:123 the text to send"
@@ -13597,14 +13607,29 @@ class PartnerRuntime(
             return self._control_anime(
                 kind, command.tail or arg, chat_key=chat_key,
                 message=message)
-        if kind == "download":
-            return self._control_download(command.tail or arg, chat_key=chat_key)
-        if kind in {"tiktok", "ttdl"}:
-            return self._control_tiktok(command.tail or arg, chat_key=chat_key)
-        if kind == "instagram":
-            return self._control_instagram(command.tail or arg, chat_key=chat_key)
-        if kind == "spotify":
-            return self._control_spotify(command.tail or arg, chat_key=chat_key)
+        if kind in {"download", "tiktok", "ttdl", "instagram",
+                    "spotify"}:
+            # The owner key rides the same ContextVar as /play:
+            # these commands all download+send in the background,
+            # and the harvest tags the requester from it when the
+            # job's own report never lands.
+            _owner = _pick_owner_key(message) \
+                if message is not None else ""
+            _tok = play_owner_var.set(_owner)
+            try:
+                if kind == "download":
+                    return self._control_download(
+                        command.tail or arg, chat_key=chat_key)
+                if kind in {"tiktok", "ttdl"}:
+                    return self._control_tiktok(
+                        command.tail or arg, chat_key=chat_key)
+                if kind == "instagram":
+                    return self._control_instagram(
+                        command.tail or arg, chat_key=chat_key)
+                return self._control_spotify(
+                    command.tail or arg, chat_key=chat_key)
+            finally:
+                play_owner_var.reset(_tok)
         if kind == "aio":
             return self._control_aio(command.tail or arg, chat_key=chat_key)
         if kind == "video":
@@ -14312,7 +14337,9 @@ class PartnerRuntime(
                 chat = getattr(message, "chat", None) or chat
             return self._control_upgrade(command.tail or arg, _chat=chat)
         if kind == "speak":
-            return self._control_speak(command.tail or arg, chat_key=chat_key)
+            return self._control_speak(command.tail or arg,
+                                       chat_key=chat_key,
+                                       message=message)
         if kind == "voice":
             return self._control_voice(command.tail, chat_key,
                                        message=message)

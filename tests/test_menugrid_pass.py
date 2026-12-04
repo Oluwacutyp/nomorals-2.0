@@ -204,7 +204,7 @@ def _open_gift_proposal(surface: GroupSurface,
         out = surface.handle_message(
             KEY, "7", username="u7", name="User 7", text=text,
             message_id=f"m7-w{week}-{i}", ts=base + i * 3600)
-        notices.extend(out.get("notices") or [])
+        notices.extend(t for t, _u in (out.get("notices") or []))
     proposals = surface.open_proposals(KEY)
     gift = [pid for pid, p in proposals.items()
             if p.get("by") == "rhythm"]

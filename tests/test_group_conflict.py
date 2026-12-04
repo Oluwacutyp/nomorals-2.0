@@ -726,7 +726,7 @@ def test_police_jail_notice_and_undo_lifts_only_the_jail(
     bank_before = surface.economy.bank_balance(KEY, "66")
     notices = surface.conflict_cycle(KEY, rng=_Rng(0.99),
                                      now=now)
-    assert any("🚔" in n for n in notices), notices
+    assert any("🚔" in t for t, _u in notices), notices
     jail = surface.jail_state(KEY, "66", now=now)
     assert jail, "the crackdown rung jails through the surface"
     # the raid already settled: undo must not refund it

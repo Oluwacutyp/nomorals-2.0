@@ -523,7 +523,7 @@ def test_public_property_through_governance_and_its_rent(tmp_path):
     # public rent: room yields 1 💎/day → 10 sparks/day, ×3 days
     notices = surface.estate_cycle(G, rng=_quiet_rng(),
                                    now=now)
-    assert any("public property paid" in n for n in notices)
+    assert any("public property paid" in t for t, _u in notices)
     assert econ.treasury_balance(G) == 5000 - 120 + 30
 
 

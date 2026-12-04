@@ -2637,7 +2637,10 @@ class GroupSurface:
         sensors → escalation spine → fines / economy / notices.
         Returns ``{"changes", "actions", "notices"}``; actions
         are dicts for the caller to execute (delete / warn / mute
-        / kick / ban).  A message any stage deletes earns NO
+        / kick / ban); notices are ``(text, user_id)`` pairs —
+        the subject id travels with the notice so the sender
+        tags them, never a name re-derived from the text.
+        A message any stage deletes earns NO
         economy credit and fires no quest/season notices.
         ``game_input`` is the caller's verdict (from real game
         room state) that this message is a seated player's input
@@ -2879,7 +2882,7 @@ class GroupSurface:
                 for action in actions:
                     if action.get("kind") == "mute":
                         self.apply_fine(group_key, user_id, now=now)
-            notices: list[str] = []
+            notices: list[tuple[str, str]] = []
             if not blocked:
                 self._economy_activity(group_key, user_id, now)
                 season_note = self.season_cycle(group_key, now=now)
@@ -2887,12 +2890,13 @@ class GroupSurface:
                     notices.append(season_note)
                 for paid in self.group_quest_cycle(group_key,
                                                    now=now):
-                    notices.append(notice_line(
+                    notices.append((notice_line(
                         "🎉",
                         f"group quest complete: "
                         f"<b>{paid['name']}</b> — "
                         f"+{sparks(paid['bonus'])} to the "
-                        f"treasury!"))
+                        f"treasury!"),
+                        str(paid.get("top_contributor") or "")))
                 notices.extend(self.estate_cycle(group_key,
                                                  now=now))
                 # The conflict beat (§23/§24/§35): system
@@ -2947,8 +2951,11 @@ class GroupSurface:
                     # never travels this list — warnings ride the
                     # actions and their §31 notices — and the
                     # acceptance warning below is enforcement
-                    # too: neither is ever held.
-                    for held_text in notices:
+                    # too: neither is ever held.  The hold keeps
+                    # the TEXT only (a pair's repr would be the
+                    # held text — the welcome-hold lesson): the
+                    # digest releases plain text, untagged.
+                    for held_text, _held_uid in notices:
                         self.rhythm_hold(group_key, "cycle",
                                          held_text, now=now)
                     notices = []
@@ -2992,13 +2999,13 @@ class GroupSurface:
                                 action=action["kind"], text=text,
                                 now=now)
                 if acc_event and acc_event.get("warn"):
-                    notices.append(notice_line(
+                    notices.append((notice_line(
                         "🚪",
                         f"{who} — this group requires a "
                         f"username. Restore yours within "
                         f"{acc_event.get('grace_minutes', 60)} "
                         f"minutes or you'll be muted until you "
-                        f"do."))
+                        f"do."), user_id))
             self.store.save()
             return {"changes": changes, "actions": out_actions,
                     "notices": notices, "suppressed": n_suppressed}
@@ -3790,7 +3797,10 @@ class GroupSurface:
         public rent lands, the day's district event fires.
         Returns group-worthy announcement lines (personal
         outcomes — one member's auto-collected rent, a mortgage
-        paid off — stay off the group feed)."""
+        paid off — stay off the group feed) as ``(text, user_id)``
+        pairs: an auction names its winner, the rest name no one
+        person and carry "".
+        """
         import random
 
         now = now if now is not None else time.time()
@@ -3800,7 +3810,7 @@ class GroupSurface:
             return []
         from ...community.group_real_estate import DISTRICTS, TIERS
 
-        notices: list[str] = []
+        notices: list[tuple[str, str]] = []
         try:
             events = self.estate.tick(
                 group_key, rng=rng or random.Random(),
@@ -3813,58 +3823,59 @@ class GroupSurface:
                 if event.get("winner"):
                     who = self._member_label(
                         group_key, str(event["winner"]))
-                    notices.append(notice_line(
+                    notices.append((notice_line(
                         "🔨",
                         f"auction settled: "
                         f"<b>{TIERS[event['tier']]['name']}</b> "
                         f"went to {who} for "
-                        f"{sparks(event['price'])}"))
+                        f"{sparks(event['price'])}"),
+                        str(event["winner"])))
                 else:
-                    notices.append(notice_line(
+                    notices.append((notice_line(
                         "🔨", "an auction closed with no bids — "
                               "the property is back with its "
-                              "owner."))
+                              "owner."), ""))
             elif kind == "repossession":
                 self._audit(group_key, "estate_repossession",
                             mortgage=event.get("mortgage"),
                             property=event.get("property"),
                             written_off=event.get("written_off"))
-                notices.append(notice_line(
+                notices.append((notice_line(
                     "🏛️",
                     f"mortgage default: a property was "
                     f"repossessed into public stock "
                     f"({sparks(event.get('written_off') or 0)} "
-                    f"of debt written off, on the record)."))
+                    f"of debt written off, on the record)."), ""))
             elif kind == "public_rent":
-                notices.append(notice_line(
+                notices.append((notice_line(
                     "🏛️",
                     f"public property paid "
                     f"{sparks(event['sparks'])} of rent into "
-                    f"the treasury."))
+                    f"the treasury."), ""))
             elif kind == "district_event":
                 name = DISTRICTS[event["district"]]["name"]
                 if event["event"] == "boom":
-                    notices.append(notice_line(
+                    notices.append((notice_line(
                         "📈", f"<b>{name}</b> is booming — "
                               f"property prices there are up "
-                              f"(index {event.get('index')})."))
+                              f"(index {event.get('index')})."), ""))
                 elif event["event"] == "bust":
-                    notices.append(notice_line(
+                    notices.append((notice_line(
                         "📉", f"<b>{name}</b> is in a slump — "
                               f"property prices there are down "
-                              f"(index {event.get('index')})."))
+                              f"(index {event.get('index')})."), ""))
                 elif event["event"] == "tenants":
-                    notices.append(notice_line(
+                    notices.append((notice_line(
                         "🛋️", f"tenant trouble in <b>{name}</b> "
                               f"— rents there pay 25% less for "
-                              f"3 days."))
+                              f"3 days."), ""))
                 elif event["event"] == "repairs":
-                    notices.append(notice_line(
+                    notices.append((notice_line(
                         "🔧", f"repair wave in <b>{name}</b> — "
                               f"{sparks(event.get('billed') or 0)} "
                               f"of repair bills paid, "
                               f"{sparks(event.get('covered') or 0)} "
-                              f"covered by insurance."))
+                              f"covered by insurance."), ""))
         return notices
 
     def _economy_activity(self, group_key: str, user_id: str,
@@ -4933,16 +4944,34 @@ class GroupSurface:
                 paid_state[quest_id] = key
                 self._audit(group_key, "group_quest_paid",
                             quest=quest_id, bonus=quest["bonus"])
-                paid.append(quest)
+                # The completion notice celebrates the member
+                # who did the most toward this quest — the
+                # subject rides the paid record, never a name
+                # re-derived from the notice text.
+                paid.append({
+                    **quest,
+                    "id": quest_id,
+                    "top_contributor":
+                        self.economy.group_quest_top_contributor(
+                            group_key, quest_id, now=now)})
         if paid:
             self.store.save()
         return paid
 
     def season_cycle(self, group_key: str, *,
-                     now: float | None = None) -> str | None:
+                     now: float | None = None
+                     ) -> tuple[str, str] | None:
         """Season rollover (DESIGN §5): when the season turns,
         archive the ended season's ledger, crown its champions,
-        and return the announcement (None when nothing turned)."""
+        and return the announcement (None when nothing turned).
+
+        The return is a ``(text, user_id)`` pair — the tag
+        travels with the notice, never as a name re-derived
+        from the text: the subject is the season's 🥇 champion,
+        the person being celebrated first.  The 🥈/🥉 champions,
+        the gem rewards and the landlord stay named in the text
+        (one tag per send); "" when the podium is empty.
+        """
         from ...community.group_economy import season_key
 
         if not self.system_output_allowed(group_key):
@@ -4997,7 +5026,7 @@ class GroupSurface:
         # their posting queue.
         self._channel_trigger(group_key, "season_podium", text,
                               now=now)
-        return text
+        return text, str(champs[0][0])
 
     def apply_fine(self, group_key: str, user_id: str, *,
                    amount: int | None = None,
@@ -7991,11 +8020,15 @@ class GroupSurface:
         Undo, the settlements (fines, raids, bounties) posted
         plainly as final.  Claimed rooms only (§33): in a
         foreign room the conflict layer neither speaks nor
-        accrues."""
+        accrues.  Returns ``(text, user_id)`` pairs: a police
+        action names its member, the rest (war rounds,
+        territory, scores) are gang-level and carry "" — no
+        single person to tag.
+        """
         import random as _random
         now = now if now is not None else time.time()
         rng = rng if rng is not None else _random
-        notices: list[str] = []
+        notices: list[tuple[str, str]] = []
         # §36: first contact with a claimed room seeds the
         # flagship chapter (lazy, once per process) — even
         # while the street itself sleeps.
@@ -8033,10 +8066,10 @@ class GroupSurface:
                 name_b = (gangs.get(str(war.get("b"))) or {}).get(
                     "name", "a crew")
                 if event.get("kind") == "war_expired":
-                    notices.append(notice_line(
+                    notices.append((notice_line(
                         "🏳️", f"the war between <b>{name_a}</b> "
                         f"and <b>{name_b}</b> was never answered "
-                        f"— escrow returned."))
+                        f"— escrow returned."), ""))
                 elif event.get("finished"):
                     war_text = notice_line(
                         "⚔️", f"<b>{event['winner_gang']['name']}"
@@ -8049,31 +8082,31 @@ class GroupSurface:
                            "/war spoils <district>."
                            if event.get("spoils_pending")
                            else ""))
-                    notices.append(war_text)
+                    notices.append((war_text, ""))
                     self._channel_trigger(group_key, "war_result",
                                           war_text, now=now)
                 else:
-                    notices.append(notice_line(
+                    notices.append((notice_line(
                         "⚔️", f"war round {event.get('round')}: "
                         f"<b>{event['winner_gang']['name']}</b> "
                         f"takes it "
                         f"({event.get('power_a', 0):.0f} vs "
-                        f"{event.get('power_b', 0):.0f})."))
+                        f"{event.get('power_b', 0):.0f})."), ""))
             state = organ._load_state(group_key)
             for event in organ.cycle_territory(
                     group_key, now=now, cfg=cfg,
                     free_treasury=max(0, free)):
                 if event.get("kind") == "territory_lost":
-                    notices.append(notice_line(
+                    notices.append((notice_line(
                         "🏚️", f"<b>{event['gang']}</b> lost "
                         f"<b>{DISTRICTS.get(event['district'], event['district'])}</b>"
-                        f" — the upkeep went unpaid."))
+                        f" — the upkeep went unpaid."), ""))
                 elif int(event.get("amount") or 0) > 0:
-                    notices.append(notice_line(
+                    notices.append((notice_line(
                         "🏙️", f"<b>{event['gang']}</b> collects "
                         f"{sparks(int(event['amount']))} from "
                         f"<b>{DISTRICTS.get(event['district'], event['district'])}</b>"
-                        f" today."))
+                        f" today."), ""))
             self._conflict_cycle_inter(group_key, notices,
                                        rng=rng, now=now, cfg=cfg)
             if cfg.get("police"):
@@ -8133,12 +8166,12 @@ class GroupSurface:
                 # "line" and "sysdrop" items there, so a score
                 # entry would be swallowed unposted, and the
                 # feed's drop count is exact by test
-                notices.append(notice_line(
+                notices.append((notice_line(
                     "💰", f"a score is open: "
                           f"<b>{spawned.get('name')}</b> — "
                           f"{sparks(int(spawned.get('prize') or 0))} "
                           f"on the table. /heist targets to case "
-                          f"it."))
+                          f"it."), ""))
                 self._audit(group_key, "score_opened",
                             score=str(spawned.get("id") or ""),
                             score_kind=str(spawned.get("kind") or ""))
@@ -8147,12 +8180,14 @@ class GroupSurface:
 
     def _police_notice(self, group_key: str,
                        action: dict[str, Any], *,
-                       now: float) -> str:
+                       now: float) -> tuple[str, str]:
         """Render one police action: apply its jail here (the
         surface owns jail), record the §31 notice — Undo
         reverses the JAIL only; fines, raids and bounties are
         settlements and the notice says so by carrying no
-        reversible flag for them."""
+        reversible flag for them.  Returns the ``(text, user_id)``
+        pair — the member the action is about is the subject.
+        """
         member = str(action.get("member") or "")
         record = self.member(group_key, member) or {}
         label = record.get("name") or (
@@ -8201,10 +8236,11 @@ class GroupSurface:
                     stars=action.get("stars"),
                     action=action.get("action"),
                     index=action.get("index"))
-        return notice_line("🚔", text)
+        return notice_line("🚔", text), member
 
     def _conflict_cycle_inter(self, group_key: str,
-                              notices: list[str], *, rng: Any,
+                              notices: list[tuple[str, str]], *,
+                              rng: Any,
                               now: float,
                               cfg: dict[str, Any]) -> None:
         """Inter-group wars on this group's beat: rounds fall
@@ -8227,9 +8263,25 @@ class GroupSurface:
                     and not war.get("notified_b"):
                 war["notified_b"] = True
                 self.war_book.update(war)
+                # The line's subject is OUR gang's leader — the
+                # person the notice addresses ("leadership
+                # answers with /war accept or /war decline").
+                # The declaring gang's leader lives in the other
+                # group's store and is not resolvable from this
+                # room; their gang is named in the text.
+                leader = ""
+                try:
+                    state = organ._load_state(group_key)
+                    mine_gang = (state.get("gangs") or {}).get(
+                        str((war.get("b") or {}).get("gang") or ""))
+                    if mine_gang is not None:
+                        leader = str(mine_gang.get("leader") or "")
+                except GroupConflictError:
+                    leader = ""
                 feed = list(extras.get("conflict_feed") or [])
                 feed.append({
                     "kind": "line",
+                    "user_id": leader,
                     "text": notice_line(
                         "⚔️", f"<b>{(war.get('a') or {}).get('gang_name', 'a gang')}</b>"
                         f" has declared war on your gang "
@@ -8260,17 +8312,17 @@ class GroupSurface:
                 self.war_book.update(war)
                 winner = (war.get("a") if event["winner_side"]
                           == "a" else war.get("b") or {})
-                notices.append(notice_line(
+                notices.append((notice_line(
                     "⚔️", f"inter-group war round "
                     f"{event['round']}: <b>{winner.get('gang_name', 'a gang')}</b>"
                     f" takes it ({event['power_a']:.0f} vs "
-                    f"{event['power_b']:.0f})."))
+                    f"{event['power_b']:.0f})."), ""))
                 if event.get("finished"):
                     war_text = notice_line(
                         "🏆", f"<b>{(war.get(war.get('winner') or 'a') or {}).get('gang_name', 'a gang')}</b>"
                         f" wins the inter-group war against "
                         f"<b>{enemy.get('gang_name', 'the enemy')}</b>!")
-                    notices.append(war_text)
+                    notices.append((war_text, ""))
                     self._channel_trigger(group_key, "war_result",
                                           war_text, now=now)
             if war.get("status") == "done" and not (
@@ -8289,12 +8341,12 @@ class GroupSurface:
                     self._gangs_note_settled(group_key, war,
                                              now=now)
                 if settled and settled.get("won"):
-                    notices.append(notice_line(
+                    notices.append((notice_line(
                         "💰", f"<b>{settled.get('gang', 'your gang')}</b>"
                         f" collects the war spoils: "
                         f"{sparks(int(settled.get('escrow') or 0))}"
                         f" escrow returned, and the same again "
-                        f"paid to its leader as spoils."))
+                        f"paid to its leader as spoils."), ""))
 
     # ---- read models ----------------------------------------------
     def member(self, group_key: str, user_id: str
@@ -8515,7 +8567,8 @@ class GroupSurface:
             days.pop(old, None)
 
     def rhythm_cycle(self, group_key: str, *,
-                     now: float | None = None) -> list[str]:
+                     now: float | None = None
+                     ) -> list[tuple[str, str]]:
         """The rhythm beat on the message cycle: release the
         digest when the quiet ends, close due polls (treasury
         polls execute through governance), detect milestones,
@@ -8523,7 +8576,11 @@ class GroupSurface:
         weekly, when §26 review is on — surface the reviewed
         rankers as a gift proposal for admins to decide.
         Claimed rooms only (§33): abroad, rhythm neither speaks
-        nor accrues."""
+        nor accrues.  Returns ``(text, user_id)`` pairs — the
+        rhythm beat names no one person, so every pair carries
+        "" (the shape is the notices list's, the subject is
+        nobody's).
+        """
         now = now if now is not None else time.time()
         if not self.system_output_allowed(group_key):
             return []
@@ -8561,7 +8618,7 @@ class GroupSurface:
         if gift:
             out.append(gift)
         self.store.save()
-        return [text for text in out if text]
+        return [(text, "") for text in out if text]
 
     def _rhythm_digest_text(self, held: list[dict[str, Any]]
                             ) -> str:
@@ -10873,13 +10930,17 @@ class GroupSurface:
                            settings=None).text
 
     def boards_cycle(self, group_key: str, *,
-                     now: float | None = None) -> list[str]:
+                     now: float | None = None
+                     ) -> list[tuple[str, str]]:
         """The board beat on the message cycle: at the group's
         local publish hour, post its configured daily boards
         (and weekly boards on the local Monday), each render
         publishing its snapshot.  Cycle posts travel the
         caller's notices list, so silent hours hold them like
-        every other cycle post; §33 gates the beat itself."""
+        every other cycle post; §33 gates the beat itself.
+        Returns ``(text, user_id)`` pairs — a board names no
+        one person, so every pair carries "".
+        """
         now = now if now is not None else time.time()
         if not self.system_output_allowed(group_key):
             return []
@@ -10922,7 +10983,7 @@ class GroupSurface:
                             board=board_id)
         if due:
             self.store.save()
-        return out
+        return [(text, "") for text in out]
 
 
 def default_surface(workspace_dir: str | Path) -> GroupSurface:

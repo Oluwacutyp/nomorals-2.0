@@ -200,8 +200,8 @@ def test_quest_completion_suppressed_until_claimed(tmp_path):
     out = surface.handle_message(
         USER_KEY, "55", username="bola", name="Bola",
         text="anyone here?", ts=now + 20)
-    assert not any("quest complete" in n
-                   for n in out["notices"])
+    assert not any("quest complete" in t
+                   for t, _u in out["notices"])
     assert econ.treasury_balance(USER_KEY) == 0
     # claim the room and the very same state completes + pays
     surface.set_designated(USER_KEY, True, by="99")

@@ -430,7 +430,7 @@ def test_conflict_cycle_announces_a_score(tmp_path):
     surface = _rig(tmp_path, MIDDAY_TS)
     now = MIDDAY_TS
     notices = surface.conflict_cycle(KEY, rng=_Rng(0.0), now=now)
-    assert any("score is open" in n for n in notices), notices
+    assert any("score is open" in t for t, _u in notices), notices
     assert surface.conflict.open_scores(KEY, now=now)
 
 

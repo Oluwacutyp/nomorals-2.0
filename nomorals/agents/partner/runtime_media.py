@@ -64,6 +64,28 @@ def _send_kind_for(path: str) -> str:
     return ""
 
 
+def _harvest_tag(platform: str, chat: Any, text: str,
+                 requester_id: str) -> tuple[str, Any, str]:
+    """Tag one harvest follow-up for the member who asked for
+    the download (groups only): the shared renderer puts the
+    mention in the text and returns the ping list + parse mode
+    for the send.  A DM, or an unknown requester, sends
+    untagged — the harvest never invents a subject.
+    """
+    from ...social.chat.mentions import tag_text
+
+    kind = str(getattr(chat, "kind", "") or "").strip().lower()
+    requester = str(requester_id or "").strip()
+    if kind != "group" or not requester:
+        return str(text), None, ""
+    tagged, pings, _real = tag_text(platform, text, requester)
+    mode = ""
+    if str(platform or "").startswith("telegram") \
+            and "<a " in tagged:
+        mode = "HTML"
+    return tagged, pings or None, mode
+
+
 #: The ack-message handle of the background download job running on
 #: this context: ``(chat_ref, ack_message_id)``.  Set by
 #: ``_play_download_bg`` around the job body so bodies can edit the
@@ -859,11 +881,13 @@ class RuntimeMediaMixin:
         try:
             engine = PlaybackEngine(self.context)
             if action == "pick":
-                return self._play_pick(rest, chat_key)
+                return self._play_pick(rest, chat_key,
+                                       owner_key=owner_key)
             if action == "ver":
                 # A version-button tap — the token carries the song.
                 return self._play_version_button(
-                    rest, chat_key, claim_key=claim_key)
+                    rest, chat_key, claim_key=claim_key,
+                    owner_key=owner_key)
             if action == "lyrics":
                 # A Lyrics-button tap (``play lyrics <token>``) or the
                 # typed path (``/play lyrics <song>``) — the handler
@@ -877,7 +901,8 @@ class RuntimeMediaMixin:
             if action == "video":
                 # A Lyric-video-button tap — the token carries the song.
                 return self._play_lyric_video_button(
-                    rest, chat_key, claim_key=claim_key)
+                    rest, chat_key, claim_key=claim_key,
+                    owner_key=owner_key)
             if action in ("play", "add"):
                 if not rest:
                     st = engine.status()
@@ -907,7 +932,8 @@ class RuntimeMediaMixin:
                             lambda: self._play_send_in_chat_result(
                                 engine, added[0], chat),
                             title=yt_title, artist=yt_artist,
-                            claim_key=claim_key)
+                            claim_key=claim_key,
+                            requester_id=owner_key)
                     # CLI: play the item _add_youtube just enqueued.
                     # Do NOT call engine.play_youtube(rest) — it
                     # re-adds the same video, double-enqueuing it.
@@ -1020,7 +1046,8 @@ class RuntimeMediaMixin:
                             versions_after=versions_after),
                         title=rest, artist=artist_q,
                         tracker=_play_tracker,
-                        claim_key=claim_key)
+                        claim_key=claim_key,
+                        requester_id=owner_key)
                 resolution = SourceResolver(self.context).resolve(search_q)
                 if not resolution.ok:
                     # Step 6: never a dead end — tried + why + hint via
@@ -1218,7 +1245,7 @@ class RuntimeMediaMixin:
                 artist, "", "⏳ finding a random album…"),
             lambda: self._play_album_send(engine, artist, chat),
             title=f"album: {artist}", artist=artist, tracker=tracker,
-            claim_key=claim_key)
+            claim_key=claim_key, requester_id=owner_key)
 
     def _play_album_send(self, engine: Any, artist: str,
                          chat: Any) -> tuple[str, bool]:
@@ -1381,7 +1408,8 @@ class RuntimeMediaMixin:
             return f"couldn't queue {title!r}: {exc}", False
         return "", True
 
-    def _play_pick(self, rest: str, chat_key: str = "") -> str:
+    def _play_pick(self, rest: str, chat_key: str = "", *,
+                      owner_key: str = "") -> str:
         """`/play pick <token> <n>` — download+send pick-list choice n.
 
         The token comes from a Telegram inline button, a WhatsApp
@@ -1455,7 +1483,8 @@ class RuntimeMediaMixin:
                     engine, fallbacks, chat),
                 on_sent=lambda: PickCache.consume(token),
                 title=str(first.title or ""),
-                artist=str(first.artist or ""))
+                artist=str(first.artist or ""),
+                requester_id=owner_key)
         try:
             engine._enqueue(
                 first.path_or_url, first.kind,
@@ -2727,9 +2756,20 @@ class RuntimeMediaMixin:
                           artist: str = "",
                           tracker: Any = None,
                           claim_key: str = "",
+                          requester_id: str = "",
                           max_elapsed_s: float | None = None) -> str:
         """Start a chat download+send as a background job behind ONE
         ack message, edited in place (presentation law, 2026-11-05).
+
+        ``requester_id`` is the member who asked for the download
+        (the dispatch's in-flight owner, or the /play handler's
+        normalized owner key): it rides the job's labels and the
+        restart ledger, so :meth:`_harvest_play_downloads` can tag
+        them when the job's own report never lands.  Callers that
+        do not know the requester leave it "" — the harvest then
+        sends untagged, as before.  The ContextVar fallback covers
+        the dispatch paths that set ``play_owner_var`` without
+        passing the id explicitly.
 
         This wrapper sends *ack* itself and captures its message id;
         ``produce()`` — the synchronous download+send body, run on
@@ -2756,6 +2796,11 @@ class RuntimeMediaMixin:
         MEDIA_DELIVERED).  Never raises.
         """
         from ...core.jobs import current_job, report_progress, shared_registry
+
+        # The requester rides the job: explicit id first, then the
+        # dispatch's in-flight owner, else "" (untagged harvest).
+        requester = (str(requester_id or "").strip()
+                     or str(play_owner_var.get("") or "").strip())
 
         def _display_title_artist() -> tuple[str, str]:
             """The track as the card names it right now.
@@ -3086,7 +3131,8 @@ class RuntimeMediaMixin:
                 _body, tool="play-download",
                 labels={"owner": self._PLAY_DL_JOB_OWNER,
                         "chat": chat_key or "",
-                        "title": (title or "")[:80]},
+                        "title": (title or "")[:80],
+                        "requester": requester},
                 max_elapsed_s=max_elapsed_s)
         except Exception as e:
             record_failure("runtime_media.RuntimeMediaMixin._play_download_bg:1118", e)
@@ -3103,7 +3149,8 @@ class RuntimeMediaMixin:
             tracker.finish("delivered" if _sent else "failed")
             return str(text or "")
         holder["job_id"] = job.id
-        self._play_dl_record_start(job.id, chat_key, title)
+        self._play_dl_record_start(job.id, chat_key, title,
+                                   requester=requester)
         # Link the card to its job so the restart harvester can
         # close the exact card a lost download belonged to.
         try:
@@ -3238,22 +3285,25 @@ class RuntimeMediaMixin:
             return db
         try:
             submit = getattr(db, "submit", None)
-            if submit is not None:
-                submit(
-                    "CREATE TABLE IF NOT EXISTS play_download_jobs ("
-                    "job_id TEXT PRIMARY KEY, chat_key TEXT NOT NULL "
-                    "DEFAULT '', title TEXT NOT NULL DEFAULT '', "
-                    "boot_id TEXT NOT NULL DEFAULT '', status TEXT NOT "
-                    "NULL DEFAULT 'running', created_at REAL NOT NULL "
-                    "DEFAULT 0)")
-            else:
-                db.execute(
-                    "CREATE TABLE IF NOT EXISTS play_download_jobs ("
-                    "job_id TEXT PRIMARY KEY, chat_key TEXT NOT NULL "
-                    "DEFAULT '', title TEXT NOT NULL DEFAULT '', "
-                    "boot_id TEXT NOT NULL DEFAULT '', status TEXT NOT "
-                    "NULL DEFAULT 'running', created_at REAL NOT NULL "
-                    "DEFAULT 0)")
+            _write = submit if submit is not None else db.execute
+            _write(
+                "CREATE TABLE IF NOT EXISTS play_download_jobs ("
+                "job_id TEXT PRIMARY KEY, chat_key TEXT NOT NULL "
+                "DEFAULT '', title TEXT NOT NULL DEFAULT '', "
+                "boot_id TEXT NOT NULL DEFAULT '', status TEXT NOT "
+                "NULL DEFAULT 'running', created_at REAL NOT NULL "
+                "DEFAULT 0)")
+            # Stores created before the requester column existed
+            # get it via a guarded ALTER (the agency_initiatives
+            # lease-token precedent): the read checks the live
+            # table, the ALTER rides the actor queue after the
+            # CREATE above, so it never races the table's birth.
+            cols = {r.get("name") for r in db.table_info(
+                "play_download_jobs")}
+            if "requester" not in cols:
+                _write(
+                    "ALTER TABLE play_download_jobs "
+                    "ADD COLUMN requester TEXT NOT NULL DEFAULT ''")
             self._play_dl_table_submitted = True
         except Exception as e:
             record_failure("runtime_media.RuntimeMediaMixin._play_dl_db", e)
@@ -3261,7 +3311,15 @@ class RuntimeMediaMixin:
         return db
 
     def _play_dl_record_start(self, job_id: str, chat_key: str,
-                              title: str) -> None:
+                              title: str, *,
+                              requester: str = "") -> None:
+        """Insert a ``play_download_jobs`` row for the job, or
+        ensure one exists if a later stage (the harvester, a
+        re-record) starts from an empty store.  Upsert via
+        INSERT OR REPLACE so the same job never gets two rows.
+        The requester rides the row so the harvester can tag
+        them after a restart without the job's labels.
+        """
         import time
 
         db = self._play_dl_db()
@@ -3275,10 +3333,12 @@ class RuntimeMediaMixin:
             _write = submit if submit is not None else db.execute
             _write(
                 "INSERT OR REPLACE INTO play_download_jobs "
-                "(job_id, chat_key, title, boot_id, status, created_at) "
-                "VALUES (?,?,?,?,?,?)",
+                "(job_id, chat_key, title, boot_id, status, "
+                "created_at, requester) "
+                "VALUES (?,?,?,?,?,?,?)",
                 (job_id, chat_key or "", (title or "")[:120],
-                 self._play_dl_boot_id(), "running", time.time()))
+                 self._play_dl_boot_id(), "running", time.time(),
+                 str(requester or "")[:80]))
             # Prune finished rows older than a week — the table is a
             # restart ledger, not an archive.
             _write(
@@ -3441,21 +3501,30 @@ class RuntimeMediaMixin:
                     # to invent for a deliberate stand-down.
                 title = str(job.labels.get("title")
                             or res.get("title") or "download")
+                requester = str(job.labels.get("requester") or "")
                 if job.status == "failed":
-                    self.gateway.send(
-                        chat.platform, target,
+                    text, mentions, mode = _harvest_tag(
+                        chat.platform, chat,
                         f"⚠️ the background download “{title}” broke "
                         f"before it could report: "
-                        f"{job.error or 'unknown error'}")
+                        f"{job.error or 'unknown error'}",
+                        requester)
+                    self.gateway.send(chat.platform, target, text,
+                                      mentions=mentions,
+                                      parse_mode=mode)
                 elif job.status == "presumed-dead" \
                         and not job.late_result:
-                    self.gateway.send(
-                        chat.platform, target,
+                    text, mentions, mode = _harvest_tag(
+                        chat.platform, chat,
                         f"⏳ “{title}” went quiet while downloading "
                         "(no heartbeat) — outcome unknown: it may "
                         "still be running, so I won't retry it "
                         "blindly. Run /play again if you want it "
-                        "re-queued.")
+                        "re-queued.",
+                        requester)
+                    self.gateway.send(chat.platform, target, text,
+                                      mentions=mentions,
+                                      parse_mode=mode)
                 else:
                     # done-but-undelivered, or a late finish whose own
                     # outcome never landed: the outcome REPLACES the
@@ -3470,7 +3539,16 @@ class RuntimeMediaMixin:
                     ack_id = str(res.get("ack_id") or "")
                     if not (ack_id and self._edit_chat_message(
                             chat, ack_id, text)):
-                        self.gateway.send(chat.platform, target, text)
+                        # No ack to edit: the outcome posts as a
+                        # fresh message, tagged for the requester
+                        # (groups only).  The ack edit above stays
+                        # untagged — the edit verbs carry no parse
+                        # mode, so an HTML anchor would render raw.
+                        text, mentions, mode = _harvest_tag(
+                            chat.platform, chat, text, requester)
+                        self.gateway.send(chat.platform, target, text,
+                                          mentions=mentions,
+                                          parse_mode=mode)
             except Exception as e:
                 record_failure("runtime_media.RuntimeMediaMixin._harvest_play_downloads:1311", e)
                 continue
@@ -3481,22 +3559,40 @@ class RuntimeMediaMixin:
         if db is not None:
             try:
                 rows = db.query(
-                    "SELECT job_id, title FROM play_download_jobs "
+                    "SELECT job_id, title, requester "
+                    "FROM play_download_jobs "
                     "WHERE chat_key = ? AND status = 'running' "
                     "AND boot_id != ?",
                     (chat_key or "", self._play_dl_boot_id()))
-            except Exception as e:
-                record_failure("runtime_media.RuntimeMediaMixin._harvest_play_downloads:1324", e)
-                rows = []
+            except Exception:
+                # A store whose ALTER has not landed yet (the
+                # first harvest of the boot on a pre-requester
+                # store — the ALTER rides the actor queue and the
+                # read runs on the caller's connection): fall
+                # back to the old column list — the loss still
+                # reports, untagged, instead of vanishing.
+                try:
+                    rows = db.query(
+                        "SELECT job_id, title FROM play_download_jobs "
+                        "WHERE chat_key = ? AND status = 'running' "
+                        "AND boot_id != ?",
+                        (chat_key or "", self._play_dl_boot_id()))
+                except Exception as e:
+                    record_failure("runtime_media.RuntimeMediaMixin._harvest_play_downloads:1324", e)
+                    rows = []
             for row in rows or []:
                 lost_title = str(row.get("title") or "download")
                 try:
-                    self.gateway.send(
-                        chat.platform, target,
+                    text, mentions, mode = _harvest_tag(
+                        chat.platform, chat,
                         f"⚠️ the download “{lost_title}” was lost when "
                         "I restarted — it never finished. Ask me again "
                         "and I'll redo it. (If the file did reach you "
-                        "before the restart, ignore this.)")
+                        "before the restart, ignore this.)",
+                        str(row.get("requester") or ""))
+                    self.gateway.send(chat.platform, target, text,
+                                      mentions=mentions,
+                                      parse_mode=mode)
                     # Fire-and-forget: the ledger mark needs no
                     # result, and a synchronous write here would
                     # burn the full write-lock timeout while the
@@ -4252,7 +4348,8 @@ class RuntimeMediaMixin:
         return sent
 
     def _play_version_button(self, rest: str, chat_key: str = "",
-                             *, claim_key: str = "") -> str:
+                             *, claim_key: str = "",
+                             owner_key: str = "") -> str:
         """A version-button tap — ``/play ver <token> <version>``.
         The token resolves to the song the button rode on (never
         re-derived from chat history); the version is fetched
@@ -4304,7 +4401,7 @@ class RuntimeMediaMixin:
                 engine, version, search_q, title, title, artist, chat,
                 resolution),
             title=f"{title} ({label} version)", artist=artist,
-            claim_key=claim_key)
+            claim_key=claim_key, requester_id=owner_key)
 
     def _play_lyrics_text(self, title: str, artist: str) -> str:
         """The lyrics for a song, dressed in the text-art card.
@@ -4452,7 +4549,8 @@ class RuntimeMediaMixin:
         return line
 
     def _play_lyric_video_button(self, rest: str, chat_key: str = "",
-                                 *, claim_key: str = "") -> str:
+                                 *, claim_key: str = "",
+                                 owner_key: str = "") -> str:
         """A Lyric-video-button tap — ``/play video <token>``.
 
         The token resolves to the song the button rode on; the
@@ -4490,7 +4588,7 @@ class RuntimeMediaMixin:
             lambda: self._play_lyric_video_send(
                 title, artist, path, chat),
             title=f"{title} (lyric video)", artist=artist,
-            claim_key=claim_key,
+            claim_key=claim_key, requester_id=owner_key,
             # Job bound = render deadline + send margin, scaled to
             # the song (lyric_job_bound_s probes the audio; a flat
             # 1800s would presume a full song dead mid-render).
