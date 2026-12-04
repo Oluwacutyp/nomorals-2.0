@@ -20,6 +20,7 @@ import inspect
 import threading
 import time
 import weakref
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -31,6 +32,18 @@ from .games.base import GAME_COMMANDS, MultiGame, Room, parse_command
 from .players import AI_PLAYER, Leaderboard, Player, PlayerStore
 from .purse import BoundPurse, StorePurseBackend
 from .engine_failures import record_failure
+
+# How long one room persist may wait on the DB writer before it
+# fails fast. A persist is a restart-restore snapshot: the live
+# state stays in memory and the next move re-persists it, so a
+# missed persist self-heals. What it must never do is hold a
+# command's reply hostage — a held writer used to make every move
+# burn the full 30s write-lock timeout here (and the reply with
+# it). Half a second bounds the damage well inside the reply
+# budget (a move can persist twice — the player's turn and the
+# house's — so the bound is paid twice) while a healthy persist
+# still takes milliseconds.
+_PERSIST_WRITE_TIMEOUT_S = 0.5
 
 
 def _collapse_dup_lines(items: list[str]) -> list[str]:
@@ -820,7 +833,18 @@ class GameEngine:
         # state mid-dumps would otherwise raise or persist a torn room
         with room.guard:
             try:
-                self._persist_inner(room)
+                # Bound the writer wait: when the DB writer is held
+                # (a scheduler job's transaction, a long statement),
+                # the persist fails fast instead of burning the full
+                # write-lock timeout on the reply path. The room
+                # state lives in memory and the next move re-persists
+                # the current state, so a missed persist self-heals;
+                # the failure is counted below, never silent.
+                _timeout = getattr(self.db, "write_timeout", None)
+                _ctx = (_timeout(_PERSIST_WRITE_TIMEOUT_S)
+                        if _timeout is not None else nullcontext())
+                with _ctx:
+                    self._persist_inner(room)
             except Exception as exc:  # noqa: BLE001
                 self._persist_stats["failed"] += 1
                 self._persist_stats["last_error"] = \
@@ -1861,7 +1885,24 @@ class GameEngine:
         engine lock) to keep lock order engine → room everywhere.
         """
         with room.guard:
-            msgs, rematch_mem, fair_mem = self._finish_inner(room, extra)
+            # Bound every DB wait in the settle: a held writer
+            # used to make a finishing move burn the full 30s
+            # write-lock timeout per write (the settle DDL, the
+            # transaction begin, the credits) — minutes for one
+            # move, and the legacy settle could lose the reply
+            # entirely. The first wait costs the bound; later
+            # waits in the same block fail fast while the writer
+            # is still held, so the whole settle stays inside the
+            # reply budget. A settle that cannot begin takes the
+            # abort path inside (room back to active, recovery
+            # sweep retries); credits that cannot land are
+            # retried by the player store.
+            _wt = getattr(self.db, "write_timeout", None) \
+                if self.db is not None else None
+            _ctx = _wt(_PERSIST_WRITE_TIMEOUT_S) \
+                if callable(_wt) else nullcontext()
+            with _ctx:
+                msgs, rematch_mem, fair_mem = self._finish_inner(room, extra)
         if getattr(room, "_settle_aborted", False):
             # the settle rolled back and the room was restored to
             # active (see _finish_inner): it stays live so the
@@ -1991,11 +2032,16 @@ class GameEngine:
             # transaction with the settlement flip, so the settle
             # lands whole or not at all. Entered by hand because
             # the block it wraps predates it; exited explicitly on
-            # both paths below.
-            if settle_active:
-                settle_cm = self.db.transaction()
-                settle_cm.__enter__()
+            # both paths below. The begin runs INSIDE the try: a
+            # held writer used to make it burn the full 30s
+            # write-lock timeout and kill the turn outright — now
+            # the begin fails fast (the _finish wrapper bounds it)
+            # and the abort path below restores the room to active
+            # so the recovery sweep re-runs this finish.
             try:
+                if settle_active:
+                    settle_cm = self.db.transaction()
+                    settle_cm.__enter__()
                 winner = game.winner(room)
                 # §34 forfeit: the turn-clock law already decided
                 # this table (see _forfeit_staller) — the settle

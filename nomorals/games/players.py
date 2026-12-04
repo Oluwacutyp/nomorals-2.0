@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+from contextlib import nullcontext as _nullcontext
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -33,6 +34,17 @@ __all__ = ["AI_PLAYER", "Player", "PlayerStore", "Leaderboard",
            "canonical_whatsapp_sender_id", "sender_id_label"]
 
 _log = get_logger(__name__)
+
+# How long one profile write may wait on the DB writer before it
+# fails fast (see _write). A settle's credit is real money — it
+# must never hold a command's reply hostage, and it must never be
+# silently lost either (the old code waited the full 30s lock
+# timeout, then swallowed the failure at debug level). So a write
+# that cannot land now is retried in the background (see
+# _retry_write_later) until it lands, for up to this long — the
+# longest writer hold seen live is ~950s.
+_WRITE_TIMEOUT_S = 0.5
+_WRITE_RETRY_S = 30 * 60
 
 def _caller_sets_username(caller_platform: str,
                           stored_username: str) -> bool:
@@ -151,7 +163,7 @@ def sender_id_label(sender_id: str) -> str:
 
     A member whose display name genuinely never arrived is shown
     as their number/id — a real fact about them — never as the
-    literal placeholder \"unknown\" (register #29).
+    literal placeholder "unknown" (register #29).
     """
     s = (sender_id or "").strip()
     if not s:
@@ -1197,15 +1209,16 @@ class PlayerStore:
         amount = max(0, int(amount))
         with self._lock:
             self.get(player_key)  # ensure the row exists
-            try:
-                with self.db.transaction():
-                    self.db.execute(
-                        "UPDATE game_players SET xp = xp + ?, "
-                        "updated_at = ? WHERE player_key = ?",
-                        (amount, time.time(), player_key),
-                    )
-            except Exception:  # noqa: BLE001
-                _log.debug("game_players add_xp failed", exc_info=True)
+            if not self._add_xp_once(player_key, amount):
+                # the writer is held: the XP lands in the
+                # background instead of holding the reply for
+                # the full lock timeout (and being silently lost
+                # after it, as before). A single UPDATE in one
+                # transaction is atomic, so a retry after a
+                # rollback applies it exactly once.
+                self._retry_write_later(
+                    "game_players add_xp",
+                    lambda: self._add_xp_once(player_key, amount))
                 return 0
             try:
                 row = self.db.query_one(
@@ -1216,6 +1229,26 @@ class PlayerStore:
             except Exception as exc:  # noqa: BLE001
                 record_failure("players.add_xp", exc)
                 return 0
+
+    def _add_xp_once(self, player_key: str, amount: int) -> bool:
+        """One bounded attempt at the XP increment. Returns whether
+        it landed. Caller must hold ``self._lock``."""
+        if self.db is None:
+            return True
+        try:
+            _wt = getattr(self.db, "write_timeout", None)
+            _ctx = _wt(_WRITE_TIMEOUT_S) \
+                if callable(_wt) else _nullcontext()
+            with _ctx, self.db.transaction():
+                self.db.execute(
+                    "UPDATE game_players SET xp = xp + ?, "
+                    "updated_at = ? WHERE player_key = ?",
+                    (amount, time.time(), player_key),
+                )
+            return True
+        except Exception:  # noqa: BLE001
+            _log.debug("game_players add_xp failed", exc_info=True)
+            return False
 
     def record_outcome(self, player: Player, *, won: bool | None,
                        game: str, points: int = 0, coins: int = 0,
@@ -1360,15 +1393,67 @@ class PlayerStore:
         with self._lock:
             self._write(p)
 
-    def _write(self, p: Profile,
-               ledger: list[tuple[int, str]] | None = None) -> None:
-        """Write one profile plus optional wallet rows in a single DB
-        transaction. Caller must hold ``self._lock`` (``_upsert`` takes
-        it; the write methods above already hold it)."""
+    def _retry_write_later(self, label: str, fn: Any) -> None:
+        """Retry a failed profile write in the background until it
+        lands (or the retry window ends, which is logged loudly).
+
+        Each failed write gets its own daemon retry thread, which
+        re-takes the store lock per attempt. The snapshot it writes
+        is the profile as the failed attempt saw it (the upsert
+        writes absolute values, so a retry after a rollback lands
+        the same row — and a retry never runs after a commit,
+        because a committed write returns True and never enqueues).
+        Residual risk, named honestly: if a LATER settle for the
+        same player lands (from a profile read before this write
+        ever landed) while this retry is still queued, the retry
+        writes the older snapshot over it. That needs two settles
+        for one player inside a single writer hold — rare — and
+        the loss is bounded to one settle's award, where the old
+        code lost the award on EVERY held settle after a 30s
+        wait. The window is the price of never holding a reply.
+        """
+        def _run() -> None:
+            deadline = time.time() + _WRITE_RETRY_S
+            while True:
+                with self._lock:
+                    try:
+                        if fn():
+                            return
+                    except Exception:  # noqa: BLE001 - retry, don't die
+                        pass
+                if time.time() >= deadline:
+                    record_failure(
+                        f"players.retry:{label}",
+                        RuntimeError("write never landed"))
+                    _log.warning(
+                        "player write %s never landed after retry", label)
+                    return
+                time.sleep(1.0)
+
+        threading.Thread(target=_run, name=f"player-retry-{label}",
+                         daemon=True).start()
+
+    def _write_once(self, p: Profile,
+                    ledger: list[tuple[int, str]] | None = None) -> bool:
+        """One bounded attempt at writing a profile (plus optional
+        wallet rows) in a single transaction. Returns whether the
+        row landed. Caller must hold ``self._lock``.
+
+        The transaction is bounded: a held writer fails fast
+        instead of holding the caller's reply for the full 30s
+        lock timeout. The upsert writes absolute values, so a
+        retry after a rollback is idempotent — and the wallet
+        rows ride the same transaction, so they land exactly
+        once with it (or not at all, and the retry inserts
+        them).
+        """
         if self.db is None:
-            return
+            return True
         try:
-            with self.db.transaction():
+            _wt = getattr(self.db, "write_timeout", None)
+            _ctx = _wt(_WRITE_TIMEOUT_S) \
+                if callable(_wt) else _nullcontext()
+            with _ctx, self.db.transaction():
                 self.db.execute(
                     "INSERT INTO game_players (player_key, platform, display, username, "
                     "deleted_at, coins, "
@@ -1403,8 +1488,25 @@ class PlayerStore:
                         "VALUES (?, ?, ?, ?)",
                         (p.key, amount, reason[:80], time.time()),
                     )
+            return True
         except Exception:  # noqa: BLE001
             _log.debug("game_players upsert failed", exc_info=True)
+            return False
+
+    def _write(self, p: Profile,
+               ledger: list[tuple[int, str]] | None = None) -> None:
+        """Write one profile plus optional wallet rows in a single DB
+        transaction. Caller must hold ``self._lock`` (``_upsert`` takes
+        it; the write methods above already hold it).
+
+        A write that cannot land now (a held writer) is retried in
+        the background until it lands — the reply is never held for
+        it, and the credit is never silently lost.
+        """
+        if not self._write_once(p, ledger):
+            self._retry_write_later(
+                "game_players upsert",
+                lambda: self._write_once(p, ledger))
 
 
 class Leaderboard:

@@ -280,6 +280,29 @@ _TABLE_SQL = (
     "updated_at REAL NOT NULL DEFAULT 0)")
 
 
+def _matches_query(card: Card, where: str, params: tuple) -> bool:
+    """Whether ``card`` satisfies one of ``CardStore._query``'s
+    predicates — the same shapes the SQL arms express, in Python.
+    An unrecognized shape matches nothing: a pending card must
+    never leak into a query it does not belong to. A new query
+    shape extends this function first."""
+    if where.startswith("chat_key = ? AND terminal = 0"):
+        return card.chat_key == params[0] and not card.terminal
+    if where.startswith("family = ?"):
+        return card.family == params[0] and (
+            len(params) <= 1 or card.chat_key == params[1])
+    return False
+
+
+#: Read-your-writes overlay cap. A submitted card stays in the
+#: overlay until a read confirms the durable row caught up (or a
+#: newer revision superseded it); the cap bounds the overlay on a
+#: long-lived process where cards are saved and never read again.
+#: Eviction only loses the read-your-writes guarantee for the
+#: evicted card — the durable write still lands via the actor.
+_PENDING_CAP = 2048
+
+
 class CardStore:
     """Durable card records (SQLite via the context db), with an
     in-memory fallback for db-less contexts (CLI, tests).
@@ -288,12 +311,22 @@ class CardStore:
     write lands only when the stored revision is N, so two
     writers can never silently overwrite each other's revision —
     the loser learns its copy was stale.
+
+    Read-your-writes: a save handed to the writer actor
+    (``db.submit``) returns before the durable row lands, so a
+    read that followed it would see the old row — a tap arriving
+    right after a save would resolve against a missing or stale
+    card. ``_pending`` holds every submitted card until a read
+    confirms the durable row caught up; reads consult it first.
+    The overlay is in-memory only: a restart re-reads the durable
+    rows, which is the restart-restore contract.
     """
 
     def __init__(self, db: Any = None) -> None:
         self._db = db
         self._lock = threading.Lock()
         self._mem: dict[str, Card] = {}
+        self._pending: dict[str, Card] = {}
         self._table_ready = False
         if db is not None:
             try:
@@ -324,7 +357,27 @@ class CardStore:
                     return False
             if self._db is not None and self._table_ready:
                 try:
-                    self._db.execute(
+                    # Fire-and-forget: the card is a display
+                    # surface — its render is delivered
+                    # synchronously by the caller, and the durable
+                    # row is only the restart-restore record. A
+                    # synchronous write here made every game move
+                    # burn the full write-lock timeout (30s) on the
+                    # reply path while the writer was held (the
+                    # table sink revises the live card on every
+                    # move, before the reply is sent). The revision
+                    # check above stays synchronous under the lock,
+                    # so concurrent revises still serialize; the
+                    # actor applies queued writes FIFO, so the
+                    # newest revise still wins. The submitted card
+                    # goes into the read-your-writes overlay so
+                    # the very next read — the CAS check of the
+                    # next save, a tap resolving a second later —
+                    # sees it before the durable row lands.
+                    _submit = getattr(self._db, "submit", None)
+                    _write = _submit if _submit is not None \
+                        else self._db.execute
+                    _write(
                         "INSERT OR REPLACE INTO living_cards "
                         "(card_id, family, chat_key, owner_key, "
                         "revision, terminal, payload, updated_at) "
@@ -333,6 +386,15 @@ class CardStore:
                          card.owner_key, card.revision,
                          1 if card.terminal else 0,
                          json.dumps(card.to_dict()), card.updated_at))
+                    if _submit is not None:
+                        self._pending[card.card_id] = \
+                            Card.from_dict(card.to_dict())
+                        if len(self._pending) > _PENDING_CAP:
+                            oldest = min(
+                                self._pending,
+                                key=lambda k:
+                                self._pending[k].updated_at)
+                            del self._pending[oldest]
                 except Exception as exc:  # noqa: BLE001
                     _log.debug("living card save failed: %s", exc)
                     return False
@@ -343,6 +405,7 @@ class CardStore:
     # ── reads ───────────────────────────────────────────────────
 
     def _read(self, card_id: str) -> Card | None:
+        pending = self._pending.get(card_id)
         if self._db is not None and self._table_ready:
             try:
                 row = self._db.query_one(
@@ -350,13 +413,23 @@ class CardStore:
                     "WHERE card_id = ?", (card_id,))
             except Exception as exc:  # noqa: BLE001
                 _log.debug("living card read failed: %s", exc)
-                return None
-            if not row:
-                return None
-            try:
-                return Card.from_dict(json.loads(row["payload"]))
-            except (TypeError, ValueError):
-                return None
+                row = None
+            stored = None
+            if row:
+                try:
+                    stored = Card.from_dict(json.loads(row["payload"]))
+                except (TypeError, ValueError):
+                    stored = None
+            if pending is not None:
+                if stored is None or stored.revision < pending.revision:
+                    # the submitted revise has not landed yet (or
+                    # the durable row is older) — serve the pending
+                    # card, the newest intent
+                    return Card.from_dict(pending.to_dict())
+                # the durable row caught up (or a newer revision
+                # superseded it) — reconcile the overlay
+                del self._pending[card_id]
+            return stored
         card = self._mem.get(card_id)
         return Card.from_dict(card.to_dict()) if card else None
 
@@ -367,35 +440,44 @@ class CardStore:
     def _query(self, where: str, params: tuple,
                limit: int) -> list[Card]:
         if self._db is not None and self._table_ready:
+            # Pending cards that match this query's predicate ride
+            # along: the SQL limit is widened by their count so a
+            # newer pending card cannot be squeezed out by the
+            # limit before the merge sorts it into place.
+            matching = [c for c in self._pending.values()
+                        if _matches_query(c, where, params)]
             try:
                 rows = self._db.query(
                     "SELECT payload FROM living_cards WHERE "
                     + where + " ORDER BY updated_at DESC LIMIT ?",
-                    (*params, int(limit)))
+                    (*params, int(limit) + len(matching)))
             except Exception as exc:  # noqa: BLE001
                 _log.debug("living card query failed: %s", exc)
-                return []
-            out = []
+                rows = []
+            by_id: dict[str, Card] = {}
             for row in rows or []:
                 try:
-                    out.append(Card.from_dict(
-                        json.loads(row["payload"])))
+                    card = Card.from_dict(json.loads(row["payload"]))
                 except (TypeError, ValueError):
                     continue
-            return out
+                by_id[card.card_id] = card
+            for card in matching:
+                stored = by_id.get(card.card_id)
+                if stored is None or stored.revision < card.revision:
+                    by_id[card.card_id] = \
+                        Card.from_dict(card.to_dict())
+                else:
+                    # durable row caught up — reconcile the overlay
+                    self._pending.pop(card.card_id, None)
+            out = sorted(by_id.values(), key=lambda c: -c.updated_at)
+            return out[:int(limit)]
         # The in-memory path filters in Python (same predicates
         # the SQL arms express).
         out = []
         for card in sorted(self._mem.values(),
                            key=lambda c: -c.updated_at):
-            if where.startswith("chat_key = ? AND terminal = 0"):
-                if card.chat_key != params[0] or card.terminal:
-                    continue
-            elif where.startswith("family = ?"):
-                if card.family != params[0]:
-                    continue
-                if len(params) > 1 and card.chat_key != params[1]:
-                    continue
+            if not _matches_query(card, where, params):
+                continue
             out.append(Card.from_dict(card.to_dict()))
             if len(out) >= limit:
                 break

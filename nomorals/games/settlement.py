@@ -77,15 +77,64 @@ class SettlementStore:
         self._db = db
         self._ready = False
         if db is not None:
+            self._ensure_table()
+
+    def _ensure_table(self) -> bool:
+        """Create the settlements table if it is missing.
+
+        Fire-and-forget: the DDL must never hold the reply path.
+        A held writer used to make the FIRST settle burn the full
+        30s write-lock timeout here (the store is built lazily, so
+        the DDL ran on the move that ended the game). The table
+        lands when the writer frees; :attr:`available` re-probes
+        it with a cheap read (reads don't wait on the writer), so
+        the ledger comes into force on the next settle.
+        """
+        if self._ready or self._db is None:
+            return self._ready
+        submit = getattr(self._db, "submit", None)
+        if callable(submit):
             try:
-                db.execute(_TABLE_SQL)
-                self._ready = True
+                submit(_TABLE_SQL)
             except Exception as exc:  # noqa: BLE001 - degrade honestly
-                _log.debug("game_settlements table unavailable: %s", exc)
+                _log.debug("game_settlements submit failed: %s", exc)
+                return False
+            return self._probe_table()
+        try:
+            from contextlib import nullcontext as _nc
+            _wt = getattr(self._db, "write_timeout", None)
+            _ctx = _wt(0.5) if callable(_wt) else _nc()
+            with _ctx:
+                self._db.execute(_TABLE_SQL)
+            self._ready = True
+        except Exception as exc:  # noqa: BLE001 - degrade honestly
+            _log.debug("game_settlements table unavailable: %s", exc)
+        return self._ready
+
+    def _probe_table(self) -> bool:
+        """True when the settlements table exists (a read — it
+        never waits on the writer)."""
+        if self._ready or self._db is None:
+            return self._ready
+        try:
+            self._db.query_one(
+                "SELECT room_id FROM game_settlements LIMIT 1")
+            self._ready = True
+        except Exception:  # noqa: BLE001 - table not there yet
+            pass
+        return self._ready
 
     @property
     def available(self) -> bool:
-        return self._ready and self._db is not None
+        if self._db is None:
+            return False
+        if not self._ready:
+            # the first settle may have run while the writer was
+            # held (the DDL was submitted, not yet applied) — a
+            # cheap read re-probes, so the ledger comes into force
+            # on the next settle once the table has landed.
+            self._probe_table()
+        return self._ready
 
     def get(self, room_id: str) -> dict[str, Any] | None:
         """The settlement record for one room, or None."""

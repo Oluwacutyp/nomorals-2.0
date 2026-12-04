@@ -703,6 +703,16 @@ class Database:
         effective = max(0.0, float(seconds))
         if prev_timeout is not None:
             effective = min(effective, float(prev_timeout))
+        # Inherit the wedged flag when nested inside a wedged outer
+        # block: a nested block's first wait would otherwise pay the
+        # full bound again even though the writer is still held (the
+        # outer block already proved it) — a finishing move used to
+        # pay the bound once per nested write (persist, settle,
+        # credit, XP) instead of once per turn. _wait_job re-probes
+        # the writer before trusting the flag, so an idle writer
+        # still un-wedges and runs the job.
+        if prev_state is not None and prev_state.wedged:
+            state.wedged = True
         self._local.write_timeout_s = effective
         self._local.write_timeout_state = state
         try:

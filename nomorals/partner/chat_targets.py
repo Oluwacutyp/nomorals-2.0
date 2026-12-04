@@ -36,6 +36,7 @@ from __future__ import annotations
 import re
 import time
 from collections.abc import Iterable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -96,14 +97,61 @@ class ChatTargetResolution:
 
 # ── the title index ────────────────────────────────────────────────────────
 
+#: Read-your-writes overlay cap, same reasoning as the card
+#: store's: a noted title stays in the overlay until a read
+#: confirms the durable row caught up.
+_TITLE_OVERLAY_CAP = 2048
+
+
+def _title_overlay(db: Any) -> dict[str, tuple[str, float]]:
+    """Pending title notes for ``db`` — notes handed to the writer
+    actor that reads must see before the durable row lands.
+    Stored on the db object so each database carries its own
+    overlay and a fresh db starts empty. A db that cannot carry
+    attributes yields a throwaway dict (no overlay — the durable
+    write still lands via the actor, reads may lag until it does).
+    """
+    overlay = getattr(db, "_chat_title_overlay", None)
+    if isinstance(overlay, dict):
+        return overlay
+    overlay = {}
+    with suppress(Exception):
+        db._chat_title_overlay = overlay
+    return overlay
+
+
 def _ensure_index(db: Any) -> None:
-    db.execute(
+    """Ensure the title-index table exists — once per db, off the
+    synchronous path.
+
+    The DDL used to run through ``db.execute`` on EVERY titled
+    message, so a held DB writer made every inbound message burn
+    the full write-lock timeout (30s) here before the reply path
+    even started. The table is a best-effort hint store: the DDL
+    goes through the writer actor's fire-and-forget hand-off
+    (``submit``) when one exists, and is only ever enqueued once
+    per db — a later read that lands before the DDL applies just
+    reads as "no title yet", which the callers already treat as
+    "skip this message". Fakes without ``submit`` keep the old
+    synchronous DDL.
+    """
+    if getattr(db, "_chat_title_index_ensured", False) is True:
+        return
+    ddl = (
         """CREATE TABLE IF NOT EXISTS chat_title_index (
             chat_key TEXT PRIMARY KEY,
             title TEXT NOT NULL DEFAULT '',
             updated_at REAL NOT NULL DEFAULT 0
         )"""
     )
+    submit = getattr(db, "submit", None)
+    if submit is not None:
+        submit(ddl)
+    else:
+        db.execute(ddl)
+    # fakes may not allow attributes
+    with suppress(Exception):
+        db._chat_title_index_ensured = True
 
 
 def note_chat_title(db: Any, chat: Any) -> None:
@@ -123,29 +171,92 @@ def note_chat_title(db: Any, chat: Any) -> None:
         return
     try:
         _ensure_index(db)
-        row = db.query_one(
-            "SELECT title FROM chat_title_index WHERE chat_key = ?",
-            (key,))
+        overlay = _title_overlay(db)
+        noted = overlay.get(key)
+        if noted is not None and noted[0] == title:
+            return
+        try:
+            row = db.query_one(
+                "SELECT title FROM chat_title_index WHERE chat_key = ?",
+                (key,))
+        except Exception:
+            # the DDL may still be queued behind the writer
+            # actor, so the read cannot answer yet — proceed to
+            # the write (queued after the DDL, so it lands) rather
+            # than dropping the note
+            row = None
         if row is not None and str(row.get("title") or "") == title:
             return
-        db.execute(
-            "INSERT OR REPLACE INTO chat_title_index "
-            "(chat_key, title, updated_at) VALUES (?, ?, ?)",
-            (key, title, time.time()))
+        now = time.time()
+        # Fire-and-forget: the title hint needs no result, and a
+        # synchronous write here would burn the full write-lock
+        # timeout on every title change while the writer is held.
+        # The note goes into the read-your-writes overlay so the
+        # very next resolution sees it before the durable row
+        # lands — a title noted and then named in the same turn
+        # must resolve.
+        submit = getattr(db, "submit", None)
+        if submit is not None:
+            submit(
+                "INSERT OR REPLACE INTO chat_title_index "
+                "(chat_key, title, updated_at) VALUES (?, ?, ?)",
+                (key, title, now))
+        else:
+            db.execute(
+                "INSERT OR REPLACE INTO chat_title_index "
+                "(chat_key, title, updated_at) VALUES (?, ?, ?)",
+                (key, title, now))
+        overlay[key] = (title, now)
+        if len(overlay) > _TITLE_OVERLAY_CAP:
+            oldest = min(overlay, key=lambda k: overlay[k][1])
+            del overlay[oldest]
     except Exception:  # noqa: BLE001 - a hint store never breaks intake
         pass
 
 
 def chat_title_index(db: Any) -> list[tuple[str, str]]:
-    """Every (chat_key, title) pair the index holds. Never raises."""
+    """Every (chat_key, title) pair the index holds. Never raises.
+
+    Pending notes (handed to the writer actor, durable row not
+    yet landed) read back through the overlay: the overlay wins
+    while its stamp is at-or-newer than the durable row's, and an
+    entry is dropped once the durable row carries the same title
+    at the same-or-newer stamp, or a newer stamp from another
+    writer — so a note is never invisible to the very next
+    resolution, and never overrides a newer durable row.
+    """
     if db is None:
         return []
     try:
         _ensure_index(db)
-        rows = db.query(
-            "SELECT chat_key, title FROM chat_title_index") or []
-        return [(str(r["chat_key"]), str(r["title"]))
-                for r in rows if str(r["title"] or "").strip()]
+        try:
+            rows = db.query(
+                "SELECT chat_key, title, updated_at "
+                "FROM chat_title_index") or []
+        except Exception:  # noqa: BLE001
+            rows = []
+        merged: dict[str, tuple[str, float]] = {}
+        for r in rows:
+            title = str(r["title"] or "").strip()
+            if title:
+                merged[str(r["chat_key"])] = (
+                    title, float(r.get("updated_at") or 0))
+        overlay = _title_overlay(db)
+        for key, (title, stamp) in list(overlay.items()):
+            cur = merged.get(key)
+            if cur is not None and cur[1] > stamp:
+                # durable row is newer — another writer moved on
+                with suppress(Exception):
+                    del overlay[key]
+                continue
+            if cur is not None and cur[0] == title \
+                    and cur[1] >= stamp:
+                # the note landed
+                with suppress(Exception):
+                    del overlay[key]
+                continue
+            merged[key] = (title, stamp)
+        return [(k, t) for k, (t, _s) in merged.items() if t.strip()]
     except Exception:  # noqa: BLE001
         return []
 

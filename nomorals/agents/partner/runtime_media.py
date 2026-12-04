@@ -3216,19 +3216,43 @@ class RuntimeMediaMixin:
         return bid
 
     def _play_dl_db(self) -> Any | None:
-        """The context DB with the downloads table ensured, or None."""
+        """The context DB with the downloads table ensured, or None.
+
+        The table DDL used to run through ``db.execute`` on EVERY
+        call — and this runs on every inbound message (the harvest)
+        plus every download start/finish. A held DB writer made
+        every one of those burn the full write-lock timeout (30s)
+        before the reply path even started. The DDL is now
+        fire-and-forget (``submit``) and enqueued at most once per
+        runtime: the actor applies it in FIFO order, so a record
+        write submitted after it lands after it. A submit that
+        raises (actor dead) still returns None, as before.
+        """
         ctx = getattr(self, "context", None)
         db = getattr(ctx, "db", None) if ctx is not None else None
         if db is None:
             return None
+        if getattr(self, "_play_dl_table_submitted", False) is True:
+            return db
         try:
-            db.execute(
-                "CREATE TABLE IF NOT EXISTS play_download_jobs ("
-                "job_id TEXT PRIMARY KEY, chat_key TEXT NOT NULL "
-                "DEFAULT '', title TEXT NOT NULL DEFAULT '', "
-                "boot_id TEXT NOT NULL DEFAULT '', status TEXT NOT "
-                "NULL DEFAULT 'running', created_at REAL NOT NULL "
-                "DEFAULT 0)")
+            submit = getattr(db, "submit", None)
+            if submit is not None:
+                submit(
+                    "CREATE TABLE IF NOT EXISTS play_download_jobs ("
+                    "job_id TEXT PRIMARY KEY, chat_key TEXT NOT NULL "
+                    "DEFAULT '', title TEXT NOT NULL DEFAULT '', "
+                    "boot_id TEXT NOT NULL DEFAULT '', status TEXT NOT "
+                    "NULL DEFAULT 'running', created_at REAL NOT NULL "
+                    "DEFAULT 0)")
+            else:
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS play_download_jobs ("
+                    "job_id TEXT PRIMARY KEY, chat_key TEXT NOT NULL "
+                    "DEFAULT '', title TEXT NOT NULL DEFAULT '', "
+                    "boot_id TEXT NOT NULL DEFAULT '', status TEXT NOT "
+                    "NULL DEFAULT 'running', created_at REAL NOT NULL "
+                    "DEFAULT 0)")
+            self._play_dl_table_submitted = True
         except Exception as e:
             record_failure("runtime_media.RuntimeMediaMixin._play_dl_db", e)
             return None
@@ -3242,7 +3266,12 @@ class RuntimeMediaMixin:
         if db is None or not job_id:
             return
         try:
-            db.execute(
+            # Fire-and-forget: the restart ledger needs no result,
+            # and a synchronous write here would burn the full
+            # write-lock timeout while the writer is held.
+            submit = getattr(db, "submit", None)
+            _write = submit if submit is not None else db.execute
+            _write(
                 "INSERT OR REPLACE INTO play_download_jobs "
                 "(job_id, chat_key, title, boot_id, status, created_at) "
                 "VALUES (?,?,?,?,?,?)",
@@ -3250,7 +3279,7 @@ class RuntimeMediaMixin:
                  self._play_dl_boot_id(), "running", time.time()))
             # Prune finished rows older than a week — the table is a
             # restart ledger, not an archive.
-            db.execute(
+            _write(
                 "DELETE FROM play_download_jobs WHERE status != "
                 "'running' AND created_at < ?",
                 (time.time() - 7 * 24 * 3600,))
@@ -3262,7 +3291,10 @@ class RuntimeMediaMixin:
         if db is None or not job_id:
             return
         try:
-            db.execute(
+            # Fire-and-forget, same reason as _play_dl_record_start.
+            submit = getattr(db, "submit", None)
+            _write = submit if submit is not None else db.execute
+            _write(
                 "UPDATE play_download_jobs SET status = 'done' "
                 "WHERE job_id = ? AND status = 'running'", (job_id,))
         except Exception as e:
@@ -3463,7 +3495,13 @@ class RuntimeMediaMixin:
                         "I restarted — it never finished. Ask me again "
                         "and I'll redo it. (If the file did reach you "
                         "before the restart, ignore this.)")
-                    db.execute(
+                    # Fire-and-forget: the ledger mark needs no
+                    # result, and a synchronous write here would
+                    # burn the full write-lock timeout while the
+                    # writer is held.
+                    _submit = getattr(db, "submit", None)
+                    _write = _submit if _submit is not None else db.execute
+                    _write(
                         "UPDATE play_download_jobs SET status = "
                         "'lost-reported' WHERE job_id = ?",
                         (row.get("job_id"),))

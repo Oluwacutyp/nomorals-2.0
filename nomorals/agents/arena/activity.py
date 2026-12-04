@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import re
 import time
+from contextlib import nullcontext as _nullcontext
 from typing import Any
 
 from ...storage.kv import KVStore
@@ -155,17 +156,51 @@ VERB_CATEGORY: dict[str, str] = {
 }
 
 
+_TABLE_SQL = (
+    "CREATE TABLE IF NOT EXISTS arena_activity "
+    "(ts REAL, kind TEXT, detail TEXT)")
+_INDEX_SQL = (
+    "CREATE INDEX IF NOT EXISTS idx_arena_activity_ts "
+    "ON arena_activity (ts)")
+
+# Dbs whose DDLs have already been handed to the writer actor.
+_ensured_dbs: set[int] = set()
+
+
 def _ensure_table(db: Any) -> bool:
+    """Hand the activity table's DDLs to the writer actor, once.
+
+    Fire-and-forget: the DDLs used to run inside a synchronous
+    transaction on EVERY record() call, so a held writer made a
+    control command (and any message routed through the control
+    path, like a game move typed after its table finished) burn
+    the full 30s write-lock timeout here — despite record()'s
+    own contract ("never blocks the caller"). The actor applies
+    jobs FIFO, so an INSERT submitted after the DDLs lands once
+    the table exists.
+    """
     if db is None:
         return False
+    key = id(db)
+    if key in _ensured_dbs:
+        return True
+    submit = getattr(db, "submit", None)
+    if callable(submit):
+        try:
+            submit(_TABLE_SQL)
+            submit(_INDEX_SQL)
+        except Exception as exc:  # noqa: BLE001
+            record_failure("activity._ensure_table", exc)
+            return False
+        _ensured_dbs.add(key)
+        return True
     try:
-        with db.transaction():
-            db.execute(
-                """CREATE TABLE IF NOT EXISTS arena_activity
-                   (ts REAL, kind TEXT, detail TEXT)""")
-            db.execute(
-                "CREATE INDEX IF NOT EXISTS idx_arena_activity_ts "
-                "ON arena_activity (ts)")
+        _wt = getattr(db, "write_timeout", None)
+        _ctx = _wt(0.5) if callable(_wt) else _nullcontext()
+        with _ctx:
+            db.execute(_TABLE_SQL)
+            db.execute(_INDEX_SQL)
+        _ensured_dbs.add(key)
         return True
     except Exception as exc:  # noqa: BLE001
         record_failure("activity._ensure_table", exc)
@@ -173,11 +208,28 @@ def _ensure_table(db: Any) -> bool:
 
 
 def record(db: Any, kind: str, detail: str = "") -> None:
-    """Log one activity event. Never raises, never blocks the caller."""
+    """Log one activity event. Never raises, never blocks the caller.
+
+    The INSERT is fire-and-forget (the writer actor applies it
+    FIFO behind the DDLs above), so a held writer never holds a
+    command's reply for it.
+    """
     if not _ensure_table(db):
         return
+    submit = getattr(db, "submit", None)
+    if callable(submit):
+        try:
+            submit(
+                "INSERT INTO arena_activity (ts, kind, detail) VALUES (?, ?, ?)",
+                (time.time(), str(kind)[:40], str(detail)[:300]),
+            )
+        except Exception as exc:  # noqa: BLE001
+            record_failure("activity.record", exc)
+        return
     try:
-        with db.transaction():
+        _wt = getattr(db, "write_timeout", None)
+        _ctx = _wt(0.5) if callable(_wt) else _nullcontext()
+        with _ctx:
             db.execute(
                 "INSERT INTO arena_activity (ts, kind, detail) VALUES (?, ?, ?)",
                 (time.time(), str(kind)[:40], str(detail)[:300]),
