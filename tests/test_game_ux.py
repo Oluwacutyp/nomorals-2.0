@@ -483,7 +483,9 @@ class TitleEffectEquipOnlyTests(unittest.TestCase):
         datas = [data for row in (reply.buttons or [])
                  for _label, data in row]
         self.assertNotIn("title set immortal", datas)
-        self.assertIn("title", datas)
+        # "My titles" opens the earned-only mine view, not the
+        # catalogue (owner correction 2026-12-03).
+        self.assertIn("title mine", datas)
 
     def test_unlocked_title_grants_no_bonus_until_equipped(self):
         engine, db, stub = _make()
@@ -519,6 +521,90 @@ class TitleEffectEquipOnlyTests(unittest.TestCase):
         self.assertIn("⚔️ active: +𝟙𝟚 atk, +𝟚𝟘 max HP",
                       "\n".join(msgs))
         engine.quit(KEY)
+
+
+class TitleMineViewTests(unittest.TestCase):
+    """MY TITLES — the earned-only view (owner correction
+    2026-12-03: "my titles is meant to be different from title").
+
+    /title itself stays exactly as it was — the full catalogue,
+    locked + unlocked, with /title view still working. The mine
+    view lists ONLY unlocked titles, each with its real effect
+    line inline (active live, the rest "when equipped", buffs
+    and debuffs both), and is reached from the "👑 My titles"
+    button and by typing /title mine.
+    """
+
+    def tearDown(self):
+        while _ENGINES:
+            _ENGINES.pop().shutdown()
+        super().tearDown()
+
+    def _mine_player(self, unlock=(), active=None):
+        engine, db, stub = _make()
+        p = _setup_player(engine, stub)
+        for tid in unlock:
+            TitleStore(db).unlock(p.key, tid)
+        if active is not None:
+            self.assertTrue(TitleStore(db).set_active(p.key, active))
+        return engine, db, stub, p
+
+    def test_mine_lists_only_unlocked_titles(self):
+        engine, db, stub, p = self._mine_player(
+            unlock=("perfect_weave", "untouched"))
+        text = _text(RuntimeGamesMixin._control_titles(
+            stub, "mine", player=p))
+        self.assertIn(styled_bold("Perfect Weave"), text)
+        self.assertIn(styled_bold("Untouched"), text)
+        self.assertIn(styled_bold("Novice"), text)
+        self.assertNotIn(styled_bold("Gladiator"), text)
+        self.assertNotIn(styled_bold("Immortal"), text)
+        self.assertNotIn(styled_section("STILL TO EARN"), text)
+        self.assertNotIn("🔒", text)
+
+    def test_mine_rows_carry_effects_active_reads_live(self):
+        engine, db, stub, p = self._mine_player(
+            unlock=("perfect_weave", "untouched"),
+            active="perfect_weave")
+        text = _text(RuntimeGamesMixin._control_titles(
+            stub, "mine", player=p))
+        # the equipped title reads live, header + row; the rest
+        # read "when equipped", debuff included; Novice is honest.
+        self.assertIn("⚔️ active: +𝟙𝟘% dual-cast", text)
+        self.assertEqual(text.count("⚔️ active:"), 2)
+        self.assertIn("⚔️ when equipped: -𝟛 atk, +𝟠 def", text)
+        self.assertIn("⚔️ collection only — no battle effect", text)
+
+    def test_my_titles_button_opens_mine(self):
+        from nomorals.social.chat.design import header as _header
+        engine, db, stub, p = self._mine_player(
+            unlock=("perfect_weave",), active="perfect_weave")
+        equipped = RuntimeGamesMixin._control_titles(
+            stub, "set perfect_weave", player=p)
+        self.assertIn(("👑 My titles", "title mine"),
+                      [(label, data) for row in (equipped.buttons or [])
+                       for label, data in row])
+        reply = RuntimeGamesMixin._control_titles(
+            stub, "mine", player=p)
+        self.assertIn(_header("MY TITLES"), _text(reply))
+        self.assertIn(("👑 All titles", "title"),
+                      [(label, data) for row in (reply.buttons or [])
+                       for label, data in row])
+
+    def test_title_list_and_view_unchanged(self):
+        engine, db, stub, p = self._mine_player(
+            unlock=("perfect_weave",))
+        text = _text(RuntimeGamesMixin._control_titles(
+            stub, "", player=p))
+        # the catalogue still hides effects under earned rows and
+        # still points at the preview command.
+        self.assertNotIn("⚔️ when equipped", text)
+        self.assertIn("preview one: /title view <name>", text)
+        self.assertEqual(text.count("⚔️"), 1)
+        view = _text(RuntimeGamesMixin._control_titles(
+            stub, "view perfect_weave", player=p))
+        self.assertIn("⚔️ when equipped: +𝟙𝟘% dual-cast", view)
+        self.assertIn("not equipped yet", view)
 
 
 if __name__ == "__main__":

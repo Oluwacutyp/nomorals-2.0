@@ -398,13 +398,15 @@ class GameMomentTests(unittest.TestCase):
         datas = _datas(out)
         self.assertIn(f"title set {tid}", datas)
 
-    # row 7b — title set result: My titles
+    # row 7b — title set result: My titles (opens the earned-only
+    # mine view, owner correction 2026-12-03 — "My titles" is the
+    # player's own titles, not the full catalogue).
     def test_title_set_result_offers_my_titles(self):
         from nomorals.games.titles import TITLE_CATALOG, TitleStore
         tid = TITLE_CATALOG[0].id
         TitleStore(self.db).unlock(self.alice.key, tid)
         out = self.stub._control_titles(f"set {tid}", player=self.alice)
-        self.assertEqual(_cmds(out), [("👑 My titles", "title")])
+        self.assertEqual(_cmds(out), [("👑 My titles", "title mine")])
 
     # row 8 — gift preview: Confirm / Cancel
     def test_gift_preview_offers_confirm_cancel(self):

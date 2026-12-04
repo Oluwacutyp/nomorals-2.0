@@ -2013,6 +2013,46 @@ class RuntimeGamesMixin:
             # the unlock line only: the effect stays off until the
             # title is equipped, so it never reads as already on.
             lines.append(f"👑 new title unlocked: {_bold(name)}!")
+        if tail.lower() == "mine":
+            # MY TITLES — the earned-only view (owner 2026-12-03):
+            # unlocked titles only, each with its real effect line
+            # inline — the equipped one live ("⚔️ active: ..."),
+            # the rest "⚔️ when equipped: ..." — buffs and debuffs
+            # both. Locked titles never appear here; the full
+            # catalogue (locked + unlocked) stays /title, untouched.
+            # Reached from the "👑 My titles" button and by typing
+            # /title mine.
+            from ...games.titles import title_block
+            cmap = {t.id: t for t in TITLE_CATALOG}
+            unlocked = store.unlocked(player.key)
+            active = store.active(player.key)
+            if active:
+                lines.append(title_block(active, player.name))
+                _fx = title_effect_line(active, live=True)
+                if _fx:
+                    lines.append(_fx)
+            lines.append(f"👑 {_header('MY TITLES')} — {_dname(player.name)}")
+            lines.append(_divider())
+            for tid in unlocked:
+                t = cmap.get(tid)
+                if not t:
+                    continue
+                mark = " ⭐ active" if t.name == active else ""
+                lines.append(f"  ✅ {_bold(t.name)}{mark}")
+                lines.append(f"     {_digits(t.desc)}")
+                fx_line = title_effect_line(
+                    t.name, live=(t.name == active))
+                if fx_line:
+                    lines.append(f"     {fx_line}")
+            lines.append(_divider())
+            lines.append("wear one: /title set <name>")
+            pairs = [(f"👑 {t.name}", f"title set {t.id}")
+                     for tid in unlocked
+                     if (t := cmap.get(tid)) is not None
+                     and t.name != active]
+            pairs.append(("👑 All titles", "title"))
+            rows = [pairs[i:i + 2] for i in range(0, len(pairs), 2)]
+            return _actionable_or_text("\n".join(lines), rows)
         if not tail or tail.lower() in ("list", "show"):
             cmap = {t.id: t for t in TITLE_CATALOG}
             unlocked = store.unlocked(player.key)
@@ -2083,7 +2123,7 @@ class RuntimeGamesMixin:
                 fx_line = title_effect_line(match.name, live=True)
                 note = ("you fight as this now — its effects apply "
                         "in every fight.")
-                rows = [[("👑 My titles", "title")]]
+                rows = [[("👑 My titles", "title mine")]]
             else:
                 fx_line = title_effect_line(match.name)
                 if is_unlocked:
@@ -2091,11 +2131,11 @@ class RuntimeGamesMixin:
                             "this on.")
                     rows = [[(f"⚔️ Equip {match.name}",
                               f"title set {match.id}"),
-                             ("👑 My titles", "title")]]
+                             ("👑 My titles", "title mine")]]
                 else:
                     note = ("not equipped yet — earn it first, then "
                             "equipping turns this on.")
-                    rows = [[("👑 My titles", "title")]]
+                    rows = [[("👑 My titles", "title mine")]]
             return _actionable_or_text(
                 f"{block}\n" + (f"{fx_line}\n" if fx_line else "") + note,
                 rows)
@@ -2114,7 +2154,7 @@ class RuntimeGamesMixin:
             f"{block}\n" + (f"{fx_line}\n" if fx_line else "") +
             f"👑 you now fight as {_bold(match.name)} — "
             f"its effects apply in every fight.",
-            [[("👑 My titles", "title")]])
+            [[("👑 My titles", "title mine")]])
 
     def _control_stats(self, tail: str, *, player: Any = None) -> str:
         """RPG attributes: /stats | /stats <attr> [points].
