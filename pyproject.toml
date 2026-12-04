@@ -131,6 +131,10 @@ addopts = "-q"
 [tool.ruff]
 line-length = 100
 target-version = "py311"
+# Vendored third-party code is not ours to lint: the RVC-Project
+# inference math (MIT, voice/rvc_runtime) ships as published, with
+# import paths rewritten only. Its findings are upstream's, not new.
+exclude = ["nomorals/voice/rvc_runtime"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM"]

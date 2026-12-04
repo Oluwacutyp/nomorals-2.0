@@ -12,7 +12,7 @@ REFUSAL, never a silent fallback to the default bank. A character
 with no RVC model, a model that is not installed, a name that
 matches nothing — each refuses honestly, naming what was tried and
 where the missing piece comes from (``RVC_HOME/models`` for a model,
-``pip install rvc-python`` for the runtime). The old shared
+``nm music rvc install`` for the runtime and its models). The old shared
 ``DiffSingerBackend.sing`` silently sings the base bank when a named
 RVC model is absent — that leniency belongs to the TTS path, where
 a voice name doubles as a hopeful RVC name; the label checks BEFORE
@@ -105,7 +105,7 @@ def require_rvc_model(name: str, *, models_dir: str = "") -> Any:
         f"({len(models)} installed: "
         f"{', '.join(m.name for m in models) or 'none'}). "
         f"Train or place a .pth there; if the RVC runtime itself is "
-        f"missing, install it (`pip install rvc-python`).")
+        f"missing, install it (`nm music rvc install`).")
 
 
 def resolve_label_voice(requested: str = "", *,

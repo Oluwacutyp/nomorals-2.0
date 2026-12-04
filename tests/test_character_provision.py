@@ -62,6 +62,13 @@ def test_provision_all_success_shape(monkeypatch):
     monkeypatch.setattr(prov, "_detect_faceswap", lambda: False)
     monkeypatch.setattr(prov, "_warm_faceswap_models",
                         lambda: {"ok": True, "detail": "warmed"})
+    # the RVC provision fetches its HuBERT asset + voice model — the
+    # test mocks those downloads (the real fetch is SHA-verified and
+    # proven by the slice-5 prove, not by this unit test)
+    monkeypatch.setattr("nomorals.voice.rvc_models.install_hubert_asset",
+                        lambda **k: "/tmp/hubert")
+    monkeypatch.setattr("nomorals.voice.rvc_models.install_rvc_model",
+                        lambda *a, **k: "/tmp/Miku")
     result = prov.provision_backends()
     assert result["ok"] is True
     assert set(result["backends"]) == {"xtts", "rvc", "faceswap"}
@@ -135,6 +142,12 @@ def test_small_box_xtts_unavailable_with_numbers(monkeypatch):
     monkeypatch.setattr(prov, "_detect_faceswap", lambda: False)
     monkeypatch.setattr(prov, "_warm_faceswap_models",
                         lambda: {"ok": True, "detail": "warmed"})
+    # the RVC provision fetches its HuBERT asset + voice model — the
+    # test mocks those downloads (see test_provision_all_success_shape)
+    monkeypatch.setattr("nomorals.voice.rvc_models.install_hubert_asset",
+                        lambda **k: "/tmp/hubert")
+    monkeypatch.setattr("nomorals.voice.rvc_models.install_rvc_model",
+                        lambda *a, **k: "/tmp/Miku")
     result = prov.provision_backends()
     xtts = result["backends"]["xtts"]
     assert xtts["status"] == "unavailable"

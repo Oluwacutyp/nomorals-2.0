@@ -14,17 +14,22 @@ while swapping the identity. That makes it the universal carrier for:
   RVC swaps in the user's timbre.
 
 Design: this module owns *detection + invocation* only. It shells to the
-installed RVC (the reference WebUI CLI or `rvc-python`), never reimplements
-the model. When RVC is absent, every caller gets an honest
+installed RVC (the reference WebUI CLI or `rvc-python`), or drives the
+vendored RVC-Project inference runtime (``voice.rvc_runtime`` — the
+supported path on Python 3.12, where ``rvc-python`` cannot install:
+it pins ``faiss-cpu==1.7.3``, which has no cp312 wheel, and
+``numpy<=1.23.5``), never reimplements the model. When RVC is absent, every caller gets an honest
 :class:`RVCUnavailable` — never a fake conversion. All audio I/O is
 16-bit PCM wav via stdlib `wave`, so nothing here needs numpy.
 """
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import wave
 from array import array
@@ -66,17 +71,32 @@ def _rvc_root() -> str:
 def detect_rvc() -> dict[str, Any]:
     """Probe for a usable RVC install. Never raises.
 
-    Returns {"ok": bool, "method": "cli"|"python"|"", "detail": str}.
+    Returns {"ok": bool, "method": "cli"|"webui"|"runtime"|"python"|"",
+    "detail": str}. Methods, in order: an `rvc`/`rvc-infer` binary
+    on PATH; the vendored RVC-Project runtime (``voice.rvc_runtime``,
+    the supported path — torch + transformers HuBERT, CPU); a legacy
+    RVC WebUI checkout; importable `rvc_python` (unmaintained pins —
+    it cannot install on Python 3.12, kept last for old boxes).
     """
     # Method 1: rvc-python / the RVC WebUI infer CLI on PATH
     for exe in ("rvc", "rvc-infer"):
         if shutil.which(exe):
             return {"ok": True, "method": "cli", "detail": exe}
-    # Method 2: RVC WebUI checkout with infer-web.py
+    # Method 2: the vendored RVC-Project inference runtime
+    try:
+        from .rvc_runtime import runtime_status
+        status = runtime_status()
+        if status.get("ok"):
+            return {"ok": True, "method": "runtime",
+                    "detail": str(status.get("detail") or "")}
+        _runtime_detail = str(status.get("detail") or "")
+    except Exception as exc:  # noqa: BLE001 — runtime unusable, keep probing
+        _runtime_detail = f"vendored runtime unusable: {exc}"
+    # Method 3: RVC WebUI checkout with infer-web.py (legacy layout)
     webui = os.path.join(_rvc_root(), "infer-web.py")
     if os.path.exists(webui):
         return {"ok": True, "method": "webui", "detail": webui}
-    # Method 3: importable rvc_python
+    # Method 4: importable rvc_python
     try:
         import importlib.util
         if importlib.util.find_spec("rvc_python") is not None:
@@ -85,9 +105,8 @@ def detect_rvc() -> dict[str, Any]:
         record_failure('rvc_bridge.detect_rvc:83', e)
     return {
         "ok": False, "method": "",
-        "detail": ("RVC not installed. Install RVC-Project/Retrieval-based-"
-                   "Voice-Conversion-WebUI (MIT) and set RVC_HOME, or "
-                   "`pip install rvc-python`."),
+        "detail": ("RVC not installed. " + _runtime_detail + " "
+                   "Install it with `nm music rvc install` (or /models)."),
     }
 
 
@@ -167,15 +186,178 @@ def _write_wav(path: str, samples: array, sr: int) -> None:
         w.writeframes(samples.tobytes())
 
 
+def _tree_root() -> str:
+    """The repo root (the tree this file lives in) — the worker's
+    cwd and PYTHONPATH, so ``-m nomorals.voice.rvc_worker`` imports
+    the same tree the caller runs from."""
+    return os.path.dirname(os.path.dirname(
+        os.path.dirname(os.path.abspath(__file__))))
+
+
+def _convert_runtime_worker(input_wav: str, pth: str, *,
+                           index_path: str = "",
+                           index_rate: float = 0.75,
+                           f0_up_key: int = 0,
+                           protect: float = 0.33,
+                           resample_sr: int = 0,
+                           out_path: str = "") -> dict[str, Any]:
+    """Convert via the worker subprocess (``voice.rvc_worker``).
+
+    The conversion's stack peaks at ~4.6 GB on a full vocal while
+    the DiffSinger render that precedes it peaks at ~2.1 GB
+    (measured 2026-12-03) — holding both in one process OOMs a
+    small box. The worker holds only the conversion stack and
+    exits when it is done; the caller holds only the render stack.
+    Same result shape as ``rvc_runtime.convert_wav``; any worker
+    failure raises RuntimeError with the worker's own stderr tail.
+
+    Three phases (slice 5's OOM fix, measured): the worker never
+    holds more than one segment's synthesis at once. Phase A
+    (``--phase features``, HuBERT only, 1.5 GB) extracts the
+    features to an .npz; one ``--phase synth-seg`` worker per
+    segment (net_g + index only, ~1.8 GB each — the synthesis
+    ACCUMULATES ~1.4 GB per segment in a single process, reaching
+    5.8 GB over four segments and dying on a 6 GB cell, with or
+    without the index); ``--phase assemble`` (concatenate +
+    resample + int16, no torch model) writes the wav. The .npz is
+    reused across the retries, so phase A runs once.
+
+    If a segment worker is KILLED (rc=-9 — the OOM killer) with
+    the retrieval index loaded, that segment retries once WITHOUT
+    the index (index_rate=0): the index (faiss + its reconstructed
+    vectors, ~0.45 GB) is the one piece that can be dropped
+    without changing the voice — the generator + speaker embedding
+    still sing as the character, just without the retrieval
+    refinement. The retry is recorded in the result ("index_rate"
+    + "index_fallback") so the fallback is visible, never silent.
+    Any other failure raises at once; a second kill raises too.
+    A kill in phase A raises at once: phase A is the light phase,
+    and if it cannot fit, the box is out of room for the
+    conversion at all.
+    """
+    import json
+
+    def _run(cmd, result_path) -> dict[str, Any]:
+        tree = _tree_root()
+        env = dict(os.environ)
+        env["PYTHONPATH"] = tree + os.pathsep + env.get("PYTHONPATH", "")
+        proc = subprocess.run(cmd, cwd=tree, env=env, capture_output=True,
+                              text=True, encoding="utf-8", errors="replace",
+                              timeout=1800)
+        if proc.returncode != 0 or not os.path.isfile(result_path):
+            tail = (proc.stderr or proc.stdout or "")[-600:]
+            raise RuntimeError(
+                f"RVC conversion worker failed (rc={proc.returncode}): "
+                f"{tail}")
+        with open(result_path, encoding="utf-8") as fh:
+            out = json.load(fh)
+        with contextlib.suppress(OSError):
+            os.remove(result_path)
+        return out
+
+    def _worker_base():
+        return [sys.executable, "-m", "nomorals.voice.rvc_worker"]
+
+    def _synth_seg(i: int, seg_path: str, seg_result: str,
+                   rate: float) -> dict[str, Any]:
+        # Defined once, outside the loop (B023): the segment's
+        # number and paths ride as parameters, never as loop
+        # variables closed over.
+        out = _run(_worker_base() + [
+            "--phase", "synth-seg",
+            "--features", features_path, "--pth", pth,
+            "--segment", str(i),
+            "--index", index_path or "",
+            "--out", seg_path, "--result", seg_result,
+            "--index-rate", str(float(rate)),
+            "--protect", str(float(protect))],
+            seg_result)
+        if not out.get("ok") or not os.path.isfile(out.get("path", "")):
+            raise RuntimeError(
+                "RVC segment worker returned no audio: "
+                f"{out}")
+        return out
+
+    features_path = out_path + ".features.npz"
+    features_result = out_path + ".features.json"
+    feat = _run(_worker_base() + [
+        "--phase", "features",
+        "--input", input_wav, "--pth", pth,
+        "--features", features_path, "--result", features_result,
+        "--f0-up-key", str(int(f0_up_key))],
+        features_result)
+    n_segments = int(feat.get("n_segments") or 0)
+    if n_segments < 1:
+        raise RuntimeError(
+            f"RVC features phase returned no segments: {feat}")
+
+    segment_paths: list[str] = []
+    fell_back = False
+    infer_s = 0.0
+    try:
+        for i in range(n_segments):
+            seg_path = f"{out_path}.seg{i}.wav"
+            seg_result = f"{out_path}.seg{i}.json"
+
+            try:
+                seg_out = _synth_seg(i, seg_path, seg_result,
+                                     float(index_rate))
+            except RuntimeError as exc:
+                # Killed (OOM) with the index loaded: retry this
+                # segment without it. Anything else (bad model,
+                # bad wav, a second kill) raises.
+                if "rc=-9" not in str(exc) or float(index_rate) == 0.0:
+                    raise
+                _log.warning("rvc worker OOM-killed on segment %s "
+                             "with index_rate=%s; retrying without "
+                             "the retrieval index", i, index_rate)
+                seg_out = _synth_seg(i, seg_path, seg_result, 0.0)
+                fell_back = True
+            infer_s += float((seg_out.get("times") or [0, 0, 0])[2])
+            segment_paths.append(seg_path)
+
+        result_path = out_path + ".worker.json"
+        out = _run(_worker_base() + [
+            "--phase", "assemble",
+            "--features", features_path,
+            "--segments", ",".join(segment_paths),
+            "--out", out_path, "--result", result_path,
+            "--resample-sr", str(int(resample_sr or 0))],
+            result_path)
+        if not out.get("ok") or not os.path.isfile(out.get("path", "")):
+            raise RuntimeError(
+                f"RVC conversion worker returned no audio: {out}")
+        out["index_rate"] = float(index_rate)
+        # The assemble worker only knows phase A's times; the
+        # inference time is the sum of the segment workers'.
+        feat_times = feat.get("times") or [0.0, 0.0, 0.0]
+        out["times"] = [round(float(feat_times[0]), 2),
+                        round(float(feat_times[1]), 2),
+                        round(float(infer_s), 2)]
+        if fell_back:
+            out["index_fallback"] = True
+        return out
+    finally:
+        with contextlib.suppress(OSError):
+            os.remove(features_path)
+        for seg_path in segment_paths:
+            with contextlib.suppress(OSError):
+                os.remove(seg_path)
+
+
 def convert(input_wav: str, model: RVCModel | str, *,
             f0_up_key: int = 0,
             index_rate: float = 0.75,
             protect: float = 0.33,
+            resample_sr: int = 0,
             out_path: str = "") -> dict[str, Any]:
     """Convert input_wav's identity to the RVC model, preserving delivery.
 
     ``model``: RVCModel or a model name resolvable by list_models().
-    Returns {"ok", "path", "method"} or raises RVCUnavailable / RuntimeError
+    ``resample_sr``: when >= 16000, the output is resampled to it
+    (the label passes its bank rate so the vocal keeps the mix rate;
+    0 = the model's native rate). Returns {"ok", "path", "method",
+    "model", "sample_rate"} or raises RVCUnavailable / RuntimeError
     (honest — the caller falls back).
     """
     probe = detect_rvc()
@@ -219,6 +401,20 @@ def convert(input_wav: str, model: RVCModel | str, *,
             if r.returncode != 0 or not os.path.exists(dest):
                 raise RuntimeError(
                     f"RVC WebUI failed: {(r.stderr or r.stdout or '')[:300]}")
+        elif method == "runtime":
+            out = _convert_runtime_worker(
+                input_wav, model.pth,
+                index_path=model.index if model.index else "",
+                index_rate=index_rate if model.index else 0.0,
+                f0_up_key=f0_up_key,
+                protect=protect,
+                resample_sr=resample_sr,
+                out_path=dest,
+            )
+            return {"ok": True, "path": out["path"], "method": method,
+                    "model": model.name,
+                    "sample_rate": int(out["sample_rate"]),
+                    "index_fallback": bool(out.get("index_fallback"))}
         else:  # python
             from rvc_python import RVCInference  # type: ignore
             inf = RVCInference(model.pth, index_path=model.index or None)
@@ -231,4 +427,12 @@ def convert(input_wav: str, model: RVCModel | str, *,
     except Exception as exc:
         raise RuntimeError(f"RVC conversion failed: {exc}") from exc
     _log.info("rvc convert ok: %s -> %s (%s)", input_wav, dest, model.name)
-    return {"ok": True, "path": dest, "method": method, "model": model.name}
+    # The converted file's own rate (the CLI/WebUI/python paths write
+    # at the model's target rate; the runtime reports it above).
+    try:
+        with wave.open(dest, "rb") as w:
+            out_sr = int(w.getframerate())
+    except Exception:  # noqa: BLE001 — rate is a nicety, not the result
+        out_sr = 0
+    return {"ok": True, "path": dest, "method": method, "model": model.name,
+            "sample_rate": out_sr}

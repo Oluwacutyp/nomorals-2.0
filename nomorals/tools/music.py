@@ -716,13 +716,25 @@ def _sing_label_vocal(notes: list[Any], tone: Any, steps: int = 20) -> dict[str,
         if getattr(tone, "rvc_model", ""):
             require_rvc_model(str(tone.rvc_model))
         backend = DiffSingerBackend(voicebank=tone.voice, steps=steps)
-        return backend.sing(notes, rvc_model=tone.rvc_model or "")
+        res = backend.sing(notes, rvc_model=tone.rvc_model or "")
     except Exception as exc:  # noqa: BLE001 — provision named, no fallback
         raise RuntimeError(
             "the vocal couldn't render: " + str(exc) +
             " — provision the DiffSinger voicebank + onnxruntime "
             "(/models), the label never falls back to spoken "
             "pitch-shift inside this slice.") from exc
+    # A named voice that did not apply is a refusal, never the base
+    # bank vocal in silence: the shared backend stays lenient for the
+    # TTS path, so the label checks the flag itself — outside the
+    # try, so the provision named is the RVC one, not the bank's.
+    if getattr(tone, "rvc_model", "") and not res.get("rvc_applied"):
+        raise RuntimeError(
+            f"RVC voice {tone.rvc_model!r} did not apply — the vocal "
+            f"rendered in the base bank instead. Provision the "
+            f"runtime (`nm music rvc install`) and the model, then "
+            f"re-run; the label never ships a track in the wrong "
+            f"voice.")
+    return res
 
 
 def _anr_verdict(crit: dict[str, Any], lb: Any, tone: Any,
@@ -1413,7 +1425,9 @@ def run_label(topic: str, *, style: str = "afrobeats", ctx: Any = None,
                       "bank": voice_res.get("bank", ""),
                       "rvc_model": voice_res.get("rvc_model", ""),
                       "source": voice_res.get("source", "default"),
-                      "rvc": rvc_status()},
+                      "rvc": rvc_status(),
+                      "rvc_index_fallback": bool(
+                          vocal_res.get("rvc_index_fallback", False))},
             # the blend: the clip plan + what each clip measured.
             # The plan is session data (the session re-renders it);
             # the clips are the rendered facts.

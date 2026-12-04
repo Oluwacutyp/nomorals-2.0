@@ -6868,6 +6868,7 @@ def _parser() -> argparse.ArgumentParser:
     music = sub.add_parser("music", aliases=CLI_ALIASES["music"], help="Music player + generation")
     music.add_argument("action", nargs="?", default="styles",
                        choices=["styles", "compose", "songs", "soundfont",
+                                "rvc",
                                 "play", "pause", "resume", "stop", "next",
                                 "prev", "status", "now", "queue", "add",
                                 "remove", "move", "clear", "shuffle",
@@ -6883,7 +6884,8 @@ def _parser() -> argparse.ArgumentParser:
                                 "unlike", "liked", "search", "stats",
                                 "sources", "enrich", "health", "play-registry"],
                        help=("styles | compose <topic> | songs [name] | "
-                             "soundfont [status|install] | play [n|files…] | "
+                             "soundfont [status|install] | "
+                             "rvc [status|install [name]] | play [n|files…] | "
                              "prev | status | now | queue | add <files…> | "
                              "remove <n> | move <n> <m> | clear | "
                              "shuffle [on|off] | repeat [off|one|all] | "

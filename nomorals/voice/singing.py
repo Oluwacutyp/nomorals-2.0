@@ -558,10 +558,22 @@ class DiffSingerBackend:
         import onnxruntime as ort
         if self._sessions is not None:
             return self._sessions
+        # No CPU memory arena: onnxruntime's arena holds the render's
+        # peak (~3.3 GB on a full vocal) for reuse and never returns
+        # it to the OS, so a later RVC conversion in the same process
+        # (or a worker beside it) OOMs a small box. Without the
+        # arena the memory is freed when the sessions are dropped
+        # (see sing(): the sessions are released before the RVC
+        # conversion). One-shot rendering, so the arena buys
+        # nothing here.
+        opts = ort.SessionOptions()
+        opts.enable_cpu_mem_arena = False
         sess = {"acoustic": ort.InferenceSession(
-            self._files["acoustic"], providers=["CPUExecutionProvider"])}
+            self._files["acoustic"], providers=["CPUExecutionProvider"],
+            sess_options=opts)}
         sess["vocoder"] = ort.InferenceSession(
-            self._files["vocoder"], providers=["CPUExecutionProvider"])
+            self._files["vocoder"], providers=["CPUExecutionProvider"],
+            sess_options=opts)
         self._sessions = sess
         return sess
 
@@ -685,20 +697,64 @@ class DiffSingerBackend:
             w.setsampwidth(2)
             w.setframerate(sr)
             w.writeframes(samples.tobytes())
-        # Optional: user's timbre sings via RVC
+        # Release the ONNX sessions before the RVC conversion: the
+        # conversion loads torch + HuBERT + the RVC generator, and
+        # holding both stacks at once OOMs a small box (measured
+        # 2026-12-03 — the slice-5 prove died at 6 GB with both live).
+        # The sessions reload lazily on the next sing() call
+        # (_load_sessions), so nothing is lost — the wav is already
+        # on disk.
+        if rvc_model:
+            self._sessions = None
+            import gc
+            gc.collect()
+            # Return the freed heap to the OS before the RVC
+            # workers spawn: the ONNX sessions' arenas can sit
+            # in glibc's free lists after gc.collect() and the
+            # stage child would otherwise hold ~1 GB while a
+            # segment worker peaks beside it (measured 2026-12-03
+            # — the flagship conversion died at 6 GB with the
+            # stage child at 0.9 GB and a 4.7 GB worker).
+            # Best-effort: a platform without malloc_trim just
+            # keeps the memory.
+            try:
+                import ctypes
+                ctypes.CDLL("libc.so.6").malloc_trim(0)
+            except Exception:  # noqa: BLE001 - best effort only
+                pass
+        # Optional: user's timbre sings via RVC. The result says
+        # honestly whether the timbre applied — the label refuses a
+        # track whose named voice did not apply, instead of shipping
+        # the base bank vocal in silence (the shared backend stays
+        # lenient for the TTS path, which reads rvc_applied itself).
+        rvc_applied = False
+        rvc_index_fallback = False
         if rvc_model:
             try:
                 models = rvc_bridge.list_models()
                 model = next((m for m in models if m.name == rvc_model),
                              None)
                 if model is not None:
-                    conv = rvc_bridge.convert(out, model)
+                    conv = rvc_bridge.convert(out, model,
+                                              resample_sr=sr)
                     out = conv["path"]
+                    rvc_applied = True
+                    rvc_index_fallback = bool(conv.get("index_fallback"))
             except Exception as exc:  # noqa: BLE001 — bank voice is fine
                 _log.info("singing: RVC timbre unavailable: %s", exc)
+        out_sr = sr
+        if rvc_applied:
+            try:
+                with wave.open(out, "rb") as w:
+                    out_sr = int(w.getframerate())
+            except Exception:  # noqa: BLE001 — rate is a nicety
+                out_sr = sr
         _log.info("diffsinger sing ok: %d notes -> %s", len(notes), out)
         return {"ok": True, "path": out, "backend": "diffsinger",
-                "notes": len(notes), "sample_rate": sr}
+                "notes": len(notes), "sample_rate": out_sr,
+                "rvc_applied": rvc_applied,
+                "rvc_model": rvc_model if rvc_applied else "",
+                "rvc_index_fallback": rvc_index_fallback}
 
     def synthesize(self, text: str, voice: Optional[Any],
                    *, instruct: str = "") -> Any:

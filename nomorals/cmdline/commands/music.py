@@ -190,6 +190,52 @@ def _cmd_music(args: argparse.Namespace, context: Any) -> int:
                          f"{offer['install_command']}")
         return show(choice.describe(), "\n".join(lines))
 
+    # ── RVC voice conversion ─────────────────────────────────────────────
+    if action == "rvc":
+        from ...voice import rvc_bridge, rvc_models
+        sub = (topic or "").strip().split()
+        if sub and sub[0].lower() == "install":
+            def _prog(msg: str) -> None:
+                print(f"\r  {msg}", end="", file=sys.stderr, flush=True)
+
+            try:
+                if len(sub) > 1:
+                    name = sub[1]
+                    offer = rvc_models.rvc_model_offer(name)
+                    print(f"downloading {offer['name']} "
+                          f"(~{offer['size_mb']:.0f} MB)…",
+                          file=sys.stderr)
+                    print(f"license: {offer['license']}", file=sys.stderr)
+                    path = rvc_models.install_rvc_model(name, progress=_prog)
+                    print(f"\ninstalled: {path}", file=sys.stderr)
+                    return show({"path": path, **offer},
+                                f"RVC voice model installed: {path}\n"
+                                f"sing with it: nm music label "
+                                f"<topic> voice:{name}")
+                from ...characters.provision import provision_backends
+                result = provision_backends(["rvc"])
+                rvc = result.get("rvc", {})
+                print(f"\n{rvc.get('detail', '')}", file=sys.stderr)
+                return show(rvc, rvc.get("detail", ""))
+            except Exception as exc:  # noqa: BLE001 - honest failure
+                print(f"\nmusic: RVC install failed: {exc}", file=sys.stderr)
+                return 1
+        probe = rvc_bridge.detect_rvc()
+        models = rvc_bridge.list_models()
+        hubert = rvc_models.rvc_assets_dir() / "hubert_base"
+        lines = [f"RVC runtime: {probe.get('method') or '(not installed)'}",
+                 f"  detail: {probe.get('detail', '')}"]
+        lines.append(f"HuBERT asset: {'present' if (hubert / 'pytorch_model.bin').is_file() else '(missing)'}")
+        lines.append(f"voice models: {', '.join(m.name for m in models) or '(none installed)'}")
+        if not probe.get("ok"):
+            offer = rvc_models.rvc_runtime_offer()
+            lines.append(f"to install ({offer['name']}, "
+                         f"~{offer['size_mb']:.0f} MB HuBERT + voice): "
+                         f"{offer['install_command']}")
+        return show({"ok": probe.get("ok"), "method": probe.get("method"),
+                     "models": [m.name for m in models]},
+                    "\n".join(lines))
+
     # ── transport ──────────────────────────────────────────────────────────
     if action in ("play", "add", "pause", "resume", "stop", "next", "prev",
                   "status", "now"):

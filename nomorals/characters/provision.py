@@ -317,20 +317,69 @@ def _provision_xtts(box: dict[str, Any]) -> dict[str, Any]:
             "steps": steps}
 
 
+def _pip_index(packages: list[str], index_url: str, label: str,
+               steps: list[str],
+               extra_index_url: str = "") -> tuple[bool, str]:
+    """pip-install from a non-default index (torch's CPU wheel index).
+    Same shape as _pip — failure tail rides in the steps."""
+    args = [sys.executable, "-m", "pip", "install", "-q",
+            "--index-url", index_url]
+    if extra_index_url:
+        args += ["--extra-index-url", extra_index_url]
+    args += packages
+    try:
+        proc = _run(args, timeout=1800)
+    except Exception as exc:  # noqa: BLE001 - a failed launch is a step
+        steps.append(f"{label}: launch failed: {exc}")
+        return False, str(exc)
+    steps.append(f"{label}: rc={proc.returncode}")
+    if proc.returncode != 0:
+        tail = (proc.stderr or proc.stdout or "")[-300:]
+        steps.append(f"{label} output: {tail}")
+        return False, tail
+    return True, ""
+
+
 def _provision_rvc(box: dict[str, Any]) -> dict[str, Any]:
+    """Provision RVC end-to-end: the vendored RVC-Project inference
+    runtime's dependencies (torch CPU + transformers + librosa +
+    parselmouth + faiss-cpu + soundfile), the HuBERT content-encoder
+    asset, and the first real character voice model (Miku).
+
+    The old ``rvc-python`` path is dead and is not offered: it pins
+    ``faiss-cpu==1.7.3`` (no cp312 wheel — no Python 3.12 install at
+    all, measured 2026-12-03) and ``numpy<=1.23.5`` (which would
+    break the census numpy pin). The vendored runtime (MIT,
+    ``voice.rvc_runtime``) is the supported shape.
+    """
     steps: list[str] = []
     if _detect_rvc():
         return {"ok": True, "status": "already-installed",
-                "detail": "RVC runtime is already installed",
+                "detail": "RVC runtime is already installed "
+                          "(vendored RVC-Project inference, CPU)",
                 "steps": steps}
     refusal = _gate("rvc", box)
     if refusal:
         return {"ok": False, "status": "unavailable", "detail": refusal,
                 "steps": steps}
-    ok, tail = _pip(["rvc-python"], "pip install rvc-python", steps)
+    ok, tail = _pip_index(
+        ["torch==2.4.1+cpu", "torchaudio==2.4.1+cpu"],
+        "https://download.pytorch.org/whl/cpu",
+        "pip install torch CPU", steps,
+        extra_index_url="https://pypi.org/simple")
     if not ok:
         return {"ok": False, "status": "failed",
-                "detail": "pip install rvc-python failed: "
+                "detail": "pip install torch CPU failed: "
+                          + (tail or "see steps"),
+                "steps": steps}
+    ok, tail = _pip(
+        ["transformers==4.49.0", "librosa==0.10.2", "praat-parselmouth",
+         "faiss-cpu==1.10.0", "soundfile"],
+        "pip install transformers/librosa/parselmouth/faiss/soundfile",
+        steps)
+    if not ok:
+        return {"ok": False, "status": "failed",
+                "detail": "pip install RVC deps failed: "
                           + (tail or "see steps"),
                 "steps": steps}
     try:
@@ -340,30 +389,51 @@ def _provision_rvc(box: dict[str, Any]) -> dict[str, Any]:
     except Exception:  # noqa: BLE001 - cache refresh is best-effort
         pass
     ok, tail = _verify(
-        ["import rvc_python; print('rvc-ok')"],
-        "verify rvc_python import", steps, 300)
+        ["import torch, transformers, librosa, parselmouth, faiss, "
+         "soundfile; print('rvc-deps-ok')"],
+        "verify RVC deps import", steps, 300)
     if not ok:
         return {"ok": False, "status": "failed",
-                "detail": "rvc-python import failed: " + tail,
+                "detail": "RVC deps import failed: " + tail,
                 "steps": steps}
+    # The HuBERT asset + the first voice model (both SHA-verified).
     try:
-        root = Path(os.path.expanduser("~")) / ".nomorals" / "rvc" / "models"
-        root.mkdir(parents=True, exist_ok=True)
-        steps.append(f"models dir ready: {root}")
-    except Exception as exc:  # noqa: BLE001 - the dir is a nicety
-        steps.append(f"models dir not created: {exc}")
+        from ..voice import rvc_models
+
+        hubert_dir = rvc_models.install_hubert_asset(
+            progress=lambda m: steps.append("hubert: " + m))
+        steps.append(f"hubert asset ready: {hubert_dir}")
+        model_dir = rvc_models.install_rvc_model(
+            "Miku", progress=lambda m: steps.append("miku: " + m))
+        steps.append(f"voice model ready: {model_dir}")
+    except Exception as exc:  # noqa: BLE001 - a failed fetch is a report
+        return {"ok": False, "status": "failed",
+                "detail": f"RVC asset download failed: {exc}",
+                "steps": steps}
+    ok, tail = _verify(
+        ["from nomorals.voice import rvc_bridge; "
+         "d = rvc_bridge.detect_rvc(); "
+         "assert d.get('ok') and d.get('method') == 'runtime', d; "
+         "print('rvc-runtime-ok')"],
+        "verify vendored RVC runtime", steps, 600)
+    if not ok:
+        return {"ok": False, "status": "failed",
+                "detail": "vendored RVC runtime check failed: " + tail,
+                "steps": steps}
     try:
         from ..voice import rvc_bridge
 
         known = [m.name for m in rvc_bridge.list_models()]
     except Exception:  # noqa: BLE001 - listing is a nicety
         known = []
-    detail = ("RVC runtime installed (rvc-python). Character voice "
-              "models (.pth) are NOT downloadable — each character's "
-              "model is trained/supplied by the owner under "
-              "~/.nomorals/rvc/models")
+    detail = ("RVC runtime installed (vendored RVC-Project inference, "
+              "CPU fp32, parselmouth f0; HuBERT base asset + Miku voice "
+              "model, both SHA-verified). "
+              "More catalogue voices: `nm music rvc install <name>`; "
+              "a model outside the catalogue is placed by the owner "
+              "under ~/.nomorals/rvc/models")
     if known:
-        detail += f"; models already there: {', '.join(known)}"
+        detail += f"; models installed: {', '.join(known)}"
     return {"ok": True, "status": "installed", "detail": detail,
             "steps": steps}
 
@@ -461,12 +531,16 @@ def backend_status() -> dict[str, dict[str, Any]]:
     try:
         from ..voice import rvc_bridge
 
+        # The boolean goes through the module detector, like xtts
+        # and faceswap above — one source of truth, and the one the
+        # tests patch. (The probe still supplies the detail.)
+        installed = _detect_rvc()
         probe = rvc_bridge.detect_rvc()
         known = [m.name for m in rvc_bridge.list_models()]
         detail = str(probe.get("detail") or "")
         if known:
             detail += f" — models: {', '.join(known)}"
-        out["rvc"] = {"installed": bool(probe.get("ok")), "detail": detail}
+        out["rvc"] = {"installed": installed, "detail": detail}
     except Exception as exc:  # noqa: BLE001 - detection is best-effort
         out["rvc"] = {"installed": False, "detail": f"probe failed: {exc}"}
     try:
