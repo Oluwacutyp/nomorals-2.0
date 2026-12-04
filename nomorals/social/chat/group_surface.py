@@ -141,6 +141,15 @@ CHANGE_RING = 200
 IDENTITY_HISTORY_CAP = 50
 MSG_CACHE_RING = 200
 
+#: Durable deleted-message store, per group: the FULL original of
+#: every message sensed deleted (or deleted by the bot under a
+#: moderation rule), tombstoned — never trimmed to the audit's
+#: 200-char excerpt, never evicted by the live-cache ring. A
+#: deletion hides the message from the room; it never destroys
+#: Devon's copy. The owner and the group's admins/mods retrieve
+#: it through /glog deleted; ordinary members cannot.
+DELETED_RING = 200
+
 #: Platforms that ARE Devon-the-bot — her own bot identities
 #: (DESIGN §33).  A group key on one of these exists only
 #: because her bot is in that room receiving its traffic.
@@ -2590,7 +2599,8 @@ class GroupSurface:
     # ---- the message pipeline ------------------------------------
     def _cache_message(self, group_key: str, *, message_id: str,
                        user_id: str, text: str, sticker_key: str,
-                       now: float) -> None:
+                       now: float, username: str = "",
+                       name: str = "") -> None:
         """Bounded per-group message cache — the evidentiary
         basis for antidelete/antiedit (in-memory by design: it
         covers the live session, it is not an archive)."""
@@ -2600,7 +2610,8 @@ class GroupSurface:
             group_key, deque(maxlen=MSG_CACHE_RING))
         cache.append({"message_id": str(message_id),
                       "user_id": user_id, "text": text or "",
-                      "ts": now, "sticker_key": sticker_key or ""})
+                      "ts": now, "sticker_key": sticker_key or "",
+                      "username": username or "", "name": name or ""})
 
     def _cached(self, group_key: str, message_id: str
                 ) -> dict[str, Any] | None:
@@ -2737,7 +2748,7 @@ class GroupSurface:
         self._cache_message(
             group_key, message_id=message_id, user_id=user_id,
             text=text, sticker_key=(env.sticker or {}).get("key")
-            or "", now=now)
+            or "", now=now, username=username, name=name)
 
         actions: list[dict[str, Any]] = []
         strike_counts: dict[str, int] = {}
@@ -3246,6 +3257,68 @@ class GroupSurface:
                     if member.get("username") else "")
                 or user_id or "someone")
 
+    # ---- durable deleted-message store -------------------------
+    def record_deleted(self, group_key: str, *, message_id: str,
+                       user_id: str = "", username: str = "",
+                       name: str = "", text: str = "",
+                       sticker_key: str = "",
+                       media: list[dict[str, Any]] | None = None,
+                       ts: float = 0.0,
+                       deleted_ts: float | None = None,
+                       deleted_by: str = "",
+                       kind: str = "user", rule: str = "",
+                       reason: str = "",
+                       recovered: bool = True) -> dict[str, Any]:
+        """Keep the FULL original of a deleted message, tombstoned.
+
+        ``kind`` is ``"user"`` (someone deleted it in the room) or
+        ``"moderation"`` (the bot deleted it under a rule — ``rule``
+        names the rule that fired, ``"manual"`` when an admin asked
+        for the delete). The record lives in the durable GroupStore,
+        separate from the audit ring and the live-cache ring, so a
+        deletion never evicts it and a room never sees it. Oldest
+        drops only when the ring itself is full.
+        """
+        entry = self.store.group(group_key)
+        deleted = entry.setdefault("deleted", [])
+        record = {
+            "message_id": str(message_id),
+            "user_id": str(user_id or ""),
+            "username": str(username or ""),
+            "name": str(name or ""),
+            "text": str(text or ""),
+            "sticker_key": str(sticker_key or ""),
+            "media": list(media or []),
+            "ts": float(ts or 0.0),
+            "deleted_ts": float(
+                deleted_ts if deleted_ts is not None
+                else time.time()),
+            "deleted_by": str(deleted_by or ""),
+            "kind": str(kind or "user"),
+            "rule": str(rule or ""),
+            "reason": str(reason or ""),
+            "recovered": bool(recovered),
+        }
+        deleted.append(record)
+        del deleted[:-DELETED_RING]
+        self.store.save()
+        return record
+
+    def deleted_messages(self, group_key: str, limit: int = 20
+                         ) -> list[dict[str, Any]]:
+        """Deleted messages for the group, newest first."""
+        entry = self.store.group(group_key)
+        kept = list(entry.get("deleted") or [])
+        return list(reversed(kept))[:max(1, int(limit))]
+
+    def deleted_message(self, group_key: str, message_id: str
+                        ) -> dict[str, Any] | None:
+        """One deleted message by id, or None when never recorded."""
+        for record in self.store.group(group_key).get("deleted") or ():
+            if str(record.get("message_id") or "") == str(message_id):
+                return record
+        return None
+
     def handle_delete(self, group_key: str, *,
                       message_id: str, by_user_id: str = "",
                       ts: float | None = None) -> dict[str, Any]:
@@ -3261,6 +3334,23 @@ class GroupSurface:
         cached = self._cached(group_key, message_id)
         author = str(cached["user_id"]) if cached else ""
         excerpt = (cached["text"][:200] if cached else "")
+        # The durable store keeps the FULL original before the
+        # live-cache entry is dropped below: a deletion hides
+        # the message from the room, it never destroys Devon's
+        # copy. An id never cached is recorded honestly as
+        # unrecovered — she cannot show what she never saw.
+        self.record_deleted(
+            group_key, message_id=str(message_id),
+            user_id=author,
+            username=(str(cached.get("username") or "")
+                      if cached else ""),
+            name=(str(cached.get("name") or "") if cached else ""),
+            text=(str(cached["text"]) if cached else ""),
+            sticker_key=(str(cached.get("sticker_key") or "")
+                         if cached else ""),
+            ts=float(cached.get("ts") or 0) if cached else 0.0,
+            deleted_ts=now, deleted_by=str(by_user_id or ""),
+            kind="user", recovered=cached is not None)
         if cached:
             cache = self._msg_cache.get(group_key)
             if cache is not None:

@@ -347,6 +347,158 @@ class DevonAgent:
             plan_error=plan_error,
         )
 
+    #: What "deeper" means per tool: the stored step ran with
+    #: summary args; a dive re-runs it with the full read.
+    _DEEP_ARGS: dict[str, dict[str, Any]] = {
+        "logs_tail": {"n": 200},
+        "git_status": {"full": True},
+        "env": {"all": True},
+    }
+
+    def _collect_deep(self, outcome: StepOutcome) -> StepOutcome:
+        """A dive is one tool and the owner is waiting on it:
+        collect the parked job within the step budget instead of
+        handing back the parked notice. A job still running
+        afterwards stays parked honestly — the observation says
+        so, never a fake result."""
+        if not outcome.parked or not outcome.job_id:
+            return outcome
+        job = self.jobs.collect(outcome.job_id,
+                                timeout=self.step_timeout)
+        if job is None or not job.done():
+            return outcome
+        return self._job_outcome(job)
+
+    def run_tool_deep(self, run_id: str, tool: str,
+                      chat_key: str = "") -> dict[str, Any]:
+        """Dive deeper into one step of a stored run: re-run the
+        step's tool with deepened args and return the fuller
+        observation. With no run id the tool runs deep fresh
+        under a NEW run id, so the dive itself is a run the
+        owner can come back to. The deep step is journaled into
+        the run (step band 1000+ for a stored run, step 1 for a
+        fresh one) — every step stays on record. Never raises:
+        an unknown run or tool is an honest ``ok: False`` with
+        the reason in words.
+        """
+        tool = (tool or "").strip()
+        if not tool or tool not in self._tools:
+            return {"ok": False, "tool": tool, "run_id": run_id,
+                    "observation": (
+                        f"no such tool {tool!r} — the dive runs "
+                        "one of Devon's tools deeper; try "
+                        "logs_tail, git_status or env.")}
+        if not run_id:
+            # No run to dive into: run the tool deep fresh and
+            # journal the dive as its own one-step run.
+            fresh_id = new_short_id("devon")
+            deep_args = dict(self._DEEP_ARGS.get(tool, {}))
+            outcome = self._collect_deep(self._execute(tool, deep_args))
+            try:
+                self._remember(fresh_id, chat_key,
+                               f"deep dive: {tool}", 1, outcome)
+            except Exception:  # noqa: BLE001 - the dive still counts
+                _log.debug("devon deep-dive journal write failed",
+                           exc_info=True)
+            return {"ok": bool(outcome.ok), "tool": tool,
+                    "run_id": fresh_id,
+                    "observation": outcome.observation,
+                    "args": deep_args}
+        try:
+            rows = self.context.db.query(
+                "SELECT task, chat_key, step, args FROM devon_memory "
+                "WHERE run_id = ? AND status = 'step' AND tool = ? "
+                "ORDER BY step ASC LIMIT 1",
+                (run_id, tool),
+            )
+        except Exception:  # noqa: BLE001 - no box yet on a fresh db
+            _log.debug("devon_memory not readable for deep dive",
+                       exc_info=True)
+            return {"ok": False, "tool": tool, "run_id": run_id,
+                    "observation": (
+                        "the memory box is not readable right now — "
+                        "the run's steps cannot be found.")}
+        if not rows:
+            return {"ok": False, "tool": tool, "run_id": run_id,
+                    "observation": (
+                        f"no step {tool!r} in that run — the run "
+                        "never used that tool.")}
+        row = rows[0]
+        try:
+            args = json.loads(row["args"] or "{}")
+            if not isinstance(args, dict):
+                args = {}
+        except (TypeError, ValueError):
+            args = {}
+        deep_args = dict(args)
+        deep_args.update(self._DEEP_ARGS.get(tool, {}))
+        outcome = self._collect_deep(self._execute(tool, deep_args))
+        try:
+            self._remember(run_id, row["chat_key"], row["task"],
+                           int(row["step"] or 0) + 1000, outcome)
+        except Exception:  # noqa: BLE001 - the dive still counts
+            _log.debug("devon deep-dive journal write failed",
+                       exc_info=True)
+        return {"ok": bool(outcome.ok), "tool": tool,
+                "run_id": run_id,
+                "observation": outcome.observation,
+                "args": deep_args}
+
+    def redigest_run(self, run_id: str) -> dict[str, Any]:
+        """Re-render a stored run from the memory box: its digest
+        plus one detail line per step. No model call — the digest
+        on record is the answer; the dive buttons do the fresh
+        work. A run with steps but no digest yet (a lone deep
+        dive) renders from its steps. Honest when the run is not
+        on record.
+        """
+        run_id = (run_id or "").strip()
+        try:
+            digest_rows = self.context.db.query(
+                "SELECT task, digest FROM devon_memory "
+                "WHERE run_id = ? AND status IN ('done', 'failed') "
+                "AND digest != '' ORDER BY ts DESC LIMIT 1",
+                (run_id,),
+            )
+            step_rows = self.context.db.query(
+                "SELECT tool, observation FROM devon_memory "
+                "WHERE run_id = ? AND status = 'step' "
+                "ORDER BY step ASC",
+                (run_id,),
+            )
+        except Exception:  # noqa: BLE001 - no box yet on a fresh db
+            _log.debug("devon_memory not readable for redigest",
+                       exc_info=True)
+            return {"ok": False, "run_id": run_id,
+                    "observation": (
+                        "the memory box is not readable right now.")}
+        if not digest_rows and not step_rows:
+            return {"ok": False, "run_id": run_id,
+                    "observation": (
+                        f"no such run {run_id!r} on record.")}
+        task = (str(digest_rows[0]["task"]) if digest_rows
+                else f"deep dive: {step_rows[0]['tool']}"
+                if step_rows else "")
+        digest = str(digest_rows[0]["digest"]) if digest_rows else ""
+        lines = [f"🔧 devon — {task} (run {run_id})"]
+        if digest:
+            lines.append(digest)
+        tools: list[str] = []
+        detail: list[str] = []
+        for row in step_rows:
+            tool = str(row["tool"] or "")
+            if tool and tool not in tools:
+                tools.append(tool)
+            obs = str(row["observation"] or "").replace("\n", " ").strip()
+            detail.append(f"· {tool}: {obs[:160]}"
+                          + ("…" if len(obs) > 160 else ""))
+        if detail:
+            lines.append("")
+            lines.append("Detail — one line per tool:")
+            lines.extend(detail)
+        return {"ok": True, "run_id": run_id, "task": task,
+                "tools": tools, "text": "\n".join(lines)}
+
     def recent_digests(self, limit: int = _DIGEST_MEMORY) -> list[dict[str, Any]]:
         """His last digested answers — the short-form of his memory box."""
         limit = max(1, int(limit))
@@ -595,7 +747,7 @@ class DevonAgent:
             add("message_flow", limit=14)
             add("find_code", grep="def handle_message|def deliver_reply|def _send_reply", path="nomorals/agents")
             add("read_code", path="nomorals/agents/partner/runtime.py", grep="def _process")
-        elif has("log", "crash", "error", "exception", "traceback", "stack"):
+        elif has("log", "logs", "crash", "error", "exception", "traceback", "stack"):
             add("logs_tail", n=60)
             add("find_code", grep="Traceback|Exception", path="logs")
         elif has("trace", "turn-by-turn"):
@@ -1138,12 +1290,25 @@ class DevonAgent:
         except (OSError, subprocess.SubprocessError) as exc:
             return f"git unavailable: {describe_exc(exc)}"
         dirty_lines = [ln for ln in (dirty.stdout or "").splitlines() if ln.strip()]
-        return (
+        full = bool(args.get("full"))
+        shown = dirty_lines if full else dirty_lines[:20]
+        out = (
             f"branch: {branch.stdout.strip()}\n"
             f"commit: {commit.stdout.strip()}\n"
             f"dirty files: {len(dirty_lines)}"
-            + (f"\n{chr(10).join(dirty_lines[:20])}" if dirty_lines else " (clean)")
+            + (f"\n{chr(10).join(shown)}" if shown else " (clean)")
         )
+        if full:
+            # The deep read: how much each file actually changed,
+            # not just that it changed.
+            try:
+                stat = subprocess.run(["git", "diff", "--stat"],
+                                      cwd=str(self.repo_root), capture_output=True, text=True, timeout=15)
+                stat_text = (stat.stdout or "").strip()
+            except (OSError, subprocess.SubprocessError):
+                stat_text = ""
+            out += "\n" + (stat_text or "(no diff stat — nothing unstaged)")
+        return out
 
     def _tool_logs_tail(self, args: dict[str, Any]) -> str:
         n = _as_int(args.get("n"), 40, lo=1, hi=200)
@@ -1257,6 +1422,16 @@ class DevonAgent:
         except Exception as exc:  # noqa: BLE001
             power_line = f"power mode: ? ({describe_exc(exc)})"
         chain = [llm.provider] + [c for c in (llm.fallback_chain or []) if c and c != llm.provider]
+        if args.get("all"):
+            # The deep read: every feature with its state, not
+            # just the ones that are on.
+            all_feats = feats.list()
+            feat_line = (", ".join(
+                f"{f['name']}: {'on' if f['on'] else 'off'}"
+                for f in all_feats) or "(none)")
+            features_part = f"features: {feat_line}"
+        else:
+            features_part = f"features on: {', '.join(on) or '(defaults)'}"
         return (
             f"home: {settings.home}\n"
             f"profile: {settings.profile}\n"
@@ -1265,7 +1440,7 @@ class DevonAgent:
             f"autonomy: {settings.partner.autonomy_mode}\n"
             f"{power_line}\n"
             f"rate limit: {settings.chat.max_per_hour}/h per chat\n"
-            f"features on: {', '.join(on) or '(defaults)'}"
+            f"{features_part}"
         )
 
     def _tool_history(self, args: dict[str, Any]) -> str:

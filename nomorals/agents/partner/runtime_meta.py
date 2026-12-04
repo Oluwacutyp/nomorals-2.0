@@ -4122,11 +4122,25 @@ class RuntimeMetaMixin:
         own memory box, and digests the findings into a plain-English reply.
 
         With no task, it's a status line: what he's on and his last digests.
+
+        The report carries a detail block — one line per tool step — and a
+        dive-deeper button per tool used (``/devon deep <tool> <run>``).
+        ``/devon deep <tool> [run]`` re-runs that tool with the full read;
+        ``/devon redigest <run>`` re-renders a stored run. The subcommand
+        shapes are strict: anything else is a task, not a dive.
         """
+        from ...social.chat.tgbot_buttons import actionable
         from ..devon import DevonAgent
 
         task = (tail or "").strip()
         agent = DevonAgent(self.context, brain=self.brain, gateway=self.gateway)
+        parts = task.split()
+        if parts and parts[0] == "deep" and 2 <= len(parts) <= 3:
+            return self._control_devon_deep(
+                parts[1], parts[2] if len(parts) == 3 else "",
+                chat_key)
+        if len(parts) == 2 and parts[0] == "redigest":
+            return self._control_devon_redigest(parts[1], chat_key)
         if not task:
             digests = agent.recent_digests(3)
             if not digests:
@@ -4160,9 +4174,84 @@ class RuntimeMetaMixin:
             except Exception:  # noqa: BLE001 - telemetry never breaks a reply
                 _log.debug("devon plan-error telemetry failed", exc_info=True)
         text = f"{header}\n{result.digest}"
+        # Detail block: one line per tool step, so the report
+        # shows what each tool actually found — and a
+        # dive-deeper button per tool used, so he can open any
+        # one of them in full without retyping the task.
+        detail = []
+        for step in result.steps:
+            obs = (step.observation or "").replace("\n", " ").strip()
+            detail.append(f"· {step.tool}: {obs[:160]}"
+                          + ("…" if len(obs) > 160 else ""))
+        if detail:
+            text += "\n\nDetail — one line per tool:\n" + "\n".join(detail)
+        buttons = []
+        for tool in dict.fromkeys(s.tool for s in result.steps):
+            cmd = f"/devon deep {tool} {result.run_id}"
+            # The callback budget is 47 bytes once the leading
+            # slash is stripped; a tool too long for it keeps
+            # its detail line, just no button.
+            if len(cmd[1:].encode("utf-8")) <= 47:
+                buttons.append((f"🔍 {tool} deeper", cmd))
         if len(text) > 1800:
             chat = self._ref_from_key(chat_key)
             return self._send_long_checked(chat.platform, chat, text)  # report already delivered in chunks
+        if buttons:
+            return actionable(text, buttons, session="devon",
+                              session_edit=True)
+        return text
+
+    def _control_devon_deep(self, tool: str, run_id: str,
+                            chat_key: str) -> str:
+        """``/devon deep <tool> [run]`` — the fuller read of one
+        reported thing. With a run it re-runs that run's step
+        with deepened args; without one it runs the tool deep
+        fresh and the dive itself becomes the run. The reply
+        edits the report in place (session "devon") and carries
+        a ↩ Report button back to the run.
+        """
+        from ...social.chat.tgbot_buttons import actionable
+        from ..devon import DevonAgent
+
+        agent = DevonAgent(self.context, brain=self.brain, gateway=self.gateway)
+        deep = agent.run_tool_deep(run_id, tool, chat_key=chat_key)
+        if not deep["ok"]:
+            return str(deep["observation"])
+        text = f"🔍 {tool} — deeper:\n{deep['observation']}"
+        if len(text) > 1800:
+            chat = self._ref_from_key(chat_key)
+            self._send_long_checked(chat.platform, chat, text)
+            return ""
+        return actionable(
+            text, [("↩ Report", f"/devon redigest {deep['run_id']}")],
+            session="devon", session_edit=True)
+
+    def _control_devon_redigest(self, run_id: str, chat_key: str) -> str:
+        """``/devon redigest <run>`` — re-render a stored run from
+        the memory box: its digest plus the detail block, with
+        the dive buttons again. No model call; the digest on
+        record is the answer. Edits the report in place.
+        """
+        from ...social.chat.tgbot_buttons import actionable
+        from ..devon import DevonAgent
+
+        agent = DevonAgent(self.context, brain=self.brain, gateway=self.gateway)
+        rendered = agent.redigest_run(run_id)
+        if not rendered["ok"]:
+            return str(rendered["observation"])
+        text = str(rendered["text"])
+        buttons = []
+        for tool in rendered["tools"]:
+            cmd = f"/devon deep {tool} {run_id}"
+            if len(cmd[1:].encode("utf-8")) <= 47:
+                buttons.append((f"🔍 {tool} deeper", cmd))
+        if len(text) > 1800:
+            chat = self._ref_from_key(chat_key)
+            self._send_long_checked(chat.platform, chat, text)
+            return ""
+        if buttons:
+            return actionable(text, buttons, session="devon",
+                              session_edit=True)
         return text
 
     # ── reasoning: /think — explicit, auditable multi-step thought ──────────

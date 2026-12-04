@@ -3769,7 +3769,10 @@ class RuntimeGroupMixin:
              "and boosts are Telegram systems — WhatsApp has "
              "none of them."),
             cmd("/glog") + " — the group audit log (I keep it; "
-            "I only show it when an admin asks)",
+            "I only show it when an admin asks). "
+            + cmd("/glog deleted") + " reads back messages that "
+            "were deleted in the group — my copy stays even "
+            "though the room lost it; admins and moderators only.",
             cmd("/setlog <channel id>") + " — designate the log "
             "channel: nothing is ever posted there; an admin "
             "asks in that channel with " + cmd("/glog")
@@ -6445,6 +6448,75 @@ class RuntimeGroupMixin:
                 return True
         return False
 
+    def _deleted_read_ok(self, message, key: str) -> bool:  # type: ignore[no-untyped-def]
+        """Who may read a deleted message: a group admin/mod, or
+        the owner / one of his deputies in the owner registry
+        (they moderate the group on his behalf). Ordinary
+        members cannot — a deleted message stays invisible to
+        the room, it is only ever visible to those who guard it.
+        """
+        try:
+            if self._group_admin_ok(message):
+                return True
+        except Exception:  # noqa: BLE001 - fall to the registry check
+            pass
+        try:
+            platform = str(key).split(":", 1)[0]
+            registry = self._owner_registry()
+            if registry is None:
+                return False
+            role = registry.role_of(
+                platform, str(message.sender_id or ""),
+                group_key=key)
+        except Exception:  # noqa: BLE001 - no registry word, no access
+            return False
+        return bool(role)
+
+    def _control_glog_deleted(self, arg, message, key):  # type: ignore[no-untyped-def]
+        """``/glog deleted`` — read Devon's copy of what was
+        deleted in this group. ``/glog deleted`` lists the
+        recent ones, newest first; ``/glog deleted N`` lists
+        the recent N; ``/glog deleted <id>`` shows one message
+        in full, tombstoned. Admins and moderators only.
+
+        Plain text, deliberately not a Card: the single view
+        carries the FULL original, and no render step may wrap
+        or trim it.
+        """
+        if not self._deleted_read_ok(message, key):
+            return ("deleted messages are for the group's admins "
+                    "and moderators.")
+        surface = self._group_surface()
+        rest = arg.strip()[len("deleted"):].strip()
+        if rest:
+            record = surface.deleted_message(key, rest)
+            if record is not None:
+                lines = _deleted_body(record)
+                text = "\n".join(lines)
+                if len(text) > 1800:
+                    # The full original, however long — a long
+                    # message is still one message, delivered in
+                    # the platform's own long form.
+                    self._send_long_checked(
+                        message.chat.platform, message.chat,
+                        text, intent="glog deleted")
+                    return ""
+                return text
+            try:
+                n = max(1, min(50, int(rest)))
+            except ValueError:
+                return ("no deleted message with that id on "
+                        "record — `/glog deleted` lists the "
+                        "recent ones.")
+            records = surface.deleted_messages(key, limit=n)
+        else:
+            records = surface.deleted_messages(key, limit=10)
+        if not records:
+            return "no deleted messages on record for this group."
+        lines = (["deleted messages — most recent first:"]
+                 + [_deleted_line(record) for record in records])
+        return "\n".join(lines)
+
     def _control_glog(self, arg, message) -> str:  # type: ignore[no-untyped-def]
         from ...social.chat.base import ChatKind
 
@@ -6457,6 +6529,16 @@ class RuntimeGroupMixin:
             key = message.chat.key
         if key is None:
             return "that's a group command — run it inside the group."
+        if arg.strip().lower().startswith("deleted"):
+            # The deleted-message read has its own gate (admins
+            # + owner-registry deputies), so it branches before
+            # the strict admin gate below. In a log channel the
+            # read runs inside the group, not the channel.
+            if message is not None \
+                    and message.chat.kind == ChatKind.CHANNEL:
+                return ("deleted messages are read inside the "
+                        "group, not the log channel.")
+            return self._control_glog_deleted(arg, message, key)
         if not self._group_admin_ok(message):
             return "the group log is for admins."
         surface = self._group_surface()
@@ -24893,6 +24975,31 @@ class RuntimeGroupMixin:
                 group_id=key, banned_by="flood")
         surface._audit(key, "moderation_executed", action=kind,
                        rule=action.get("rule"), user_id=user_id)
+        if kind == "delete":
+            # The bot deleted this message: the room loses it,
+            # Devon keeps the FULL original in the durable
+            # deleted store — kind "moderation", rule = the rule
+            # that fired ("manual" when an admin asked for the
+            # delete, "captcha" for a held member) — so the
+            # group's admins/mods can still read it via
+            # /glog deleted. The delete already landed; a
+            # record failure must never undo it.
+            try:
+                surface.record_deleted(
+                    key, message_id=str(message.message_id or ""),
+                    user_id=str(message.sender_id or user_id),
+                    username=str(message.sender_username or ""),
+                    name=str(message.sender or ""),
+                    text=str(message.text or ""),
+                    ts=float(message.ts or 0.0),
+                    kind="moderation",
+                    rule=str(action.get("rule") or "manual"),
+                    reason=str(action.get("reason") or ""))
+            except Exception as exc:  # noqa: BLE001 - record never undoes the delete
+                from ...social.chat.failures import record_failure
+
+                record_failure(
+                    "runtime_group.record_moderation_delete", exc)
         surface.store.save()
         return True
 
@@ -24951,6 +25058,66 @@ def _fmt_ts(ts) -> str:
                              time.gmtime(float(ts)))
     except (TypeError, ValueError):
         return "?"
+
+
+def _deleted_author(record: dict) -> str:
+    """Who wrote a deleted message, by the best name on record."""
+    if record.get("name"):
+        return str(record["name"])
+    if record.get("username"):
+        return "@" + str(record["username"])
+    return str(record.get("user_id") or "?")
+
+
+def _deleted_line(record: dict) -> str:
+    """One deleted message in a list: id, author, kind/rule,
+    when — and the first 80 chars of the original so the
+    reader knows which one it is without opening it."""
+    when = _fmt_ts(record.get("deleted_ts") or record.get("ts") or 0)
+    kind = str(record.get("kind") or "user")
+    rule = str(record.get("rule") or "")
+    head = f"🗑 {record.get('message_id')} · {_deleted_author(record)}"
+    head += f" · {kind}" + (f" ({rule})" if rule else "")
+    head += f" · {when}"
+    text = str(record.get("text") or "")
+    if record.get("sticker_key"):
+        text = "[sticker]" + ((" " + text) if text else "")
+    if not text:
+        text = ("[never seen — Devon never saw this message]"
+                if not record.get("recovered")
+                else "[no text]")
+    if len(text) > 80:
+        text = text[:77] + "…"
+    return head + f'\n  "{text}"'
+
+
+def _deleted_body(record: dict) -> list[str]:
+    """The full deleted message, tombstoned: who wrote it, when
+    it was deleted and by whom (when known), what rule took it
+    down — then the FULL original, never an excerpt."""
+    when = _fmt_ts(record.get("deleted_ts") or record.get("ts") or 0)
+    written = _fmt_ts(record.get("ts") or 0)
+    kind = str(record.get("kind") or "user")
+    rule = str(record.get("rule") or "")
+    lines = [f"from {_deleted_author(record)} · written {written}",
+             f"deleted {when}"]
+    if record.get("deleted_by"):
+        lines[-1] += f" by {record['deleted_by']}"
+    lines.append(f"kind: {kind}" + (f" · rule: {rule}" if rule else ""))
+    if record.get("reason"):
+        lines.append(f"reason: {record['reason']}")
+    if record.get("sticker_key"):
+        lines.append(f"sticker: {record['sticker_key']}")
+    lines.append("")
+    text = str(record.get("text") or "")
+    if text:
+        lines.append(text)
+    elif not record.get("recovered"):
+        lines.append("Devon never saw this message — it was "
+                     "deleted before she could keep a copy.")
+    else:
+        lines.append("[no text kept]")
+    return lines
 
 
 def _member_card(surface, key: str, member: dict) -> str:
