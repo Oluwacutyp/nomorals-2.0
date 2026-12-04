@@ -835,10 +835,14 @@ class RuntimeMemoryMixin:
         card · /a2a send <agent> <text> [--wait N] [--skill id] —
         one delegation · /a2a task <agent> <task-id> — state +
         answer · /a2a cancel <agent> <task-id> — cancel · /a2a
-        close [agent] — drop connections.
+        close [agent] — drop connections · /a2a identity
+        [name-or-id] — Devon's signed identity card · /a2a trust
+        [peer] — peer reputation.
         """
-        from ...tools.a2a_client import control_a2a
-        return control_a2a(tail or "", self.settings)
+        from ...tools.a2a_client import control_a2a, default_trust_store
+
+        return control_a2a(tail or "", self.settings,
+                           trust_store=default_trust_store())
 
     def _control_llmguard(self, tail: str, *, chat_key: str = "") -> str:
         """The LLM I/O guardrails in chat. Owner-only.

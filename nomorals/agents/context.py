@@ -58,6 +58,11 @@ class AgentContext:
     blackboard: Any = None
     error_system: Any = None  # ErrorSystem bundle (journal/budgets/ladders)
     db_agent: Any = None  # DbAgent: owns all DB writes (supervises the writer actor)
+    # Signed identities + peer reputation (AgentStamp): the store the
+    # A2A tools read for signing Devon's card and recording peer
+    # observations. Published here so the tools never construct their
+    # own store against the live path in tests.
+    agent_identity_store: Any = None
     # True only when this context OPENED its database. A context handed a
     # database (explicit `db=` in build_context, or a child sharing its
     # parent's) must never close it: closing a shared handle kills the
@@ -366,6 +371,18 @@ def build_context(
         # failed with "unknown tool 'web_search'; available: []" while the CLI
         # looked perfectly healthy. register_builtins() is idempotent.
         context.tools.register_builtins()
+
+        # Signed identity + peer reputation (AgentStamp): publish the
+        # store on the context so the A2A tools read it instead of
+        # constructing their own. Never raises (IdentityStore
+        # swallows its own construction errors); without it the
+        # tools report "no identity store configured".
+        try:
+            from .identities import IdentityStore
+
+            context.agent_identity_store = IdentityStore()
+        except Exception:
+            context.agent_identity_store = None
 
         # Wire up the SideChatManager for the side_chat tool. Without this,
         # the tool is registered but raises "SideChatManager not initialized"

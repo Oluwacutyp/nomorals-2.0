@@ -393,6 +393,7 @@ MODULE_PINS: dict[str, int] = {
     # composes integrations.naija_deals — and none has a static importer
     # below L5 (the registry loads tool modules by name at runtime).
     "nomorals.tools.agents": 5,        # agent-tool bridge -> agents.*
+    "nomorals.tools.a2a_client": 5,    # A2A client -> agents.identities
     "nomorals.tools.fleet": 5,         # fleet tool surface -> agents.fleet
     "nomorals.tools.control": 5,       # tool surface over hub.control (the F3 control plane)
     "nomorals.tools.code_executor": 5, # plan executor -> agents.coding

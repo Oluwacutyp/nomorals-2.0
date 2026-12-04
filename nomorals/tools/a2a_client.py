@@ -79,7 +79,7 @@ import urllib.error
 import urllib.request
 import uuid
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from ..core.logging_setup import get_logger
@@ -100,6 +100,7 @@ __all__ = [
     "A2AClientManager",
     "effective_a2a_agents",
     "control_a2a",
+    "default_trust_store",
     "register",
 ]
 
@@ -362,6 +363,12 @@ class AgentCard:
     security_requirements: list[dict[str, Any]]
     raw: dict[str, Any]
     card_path: str = _A2A_CARD_PATH
+    # Signed identity (AgentStamp): the peer's ``identity`` block from
+    # its card, verified at parse time. Unsigned cards stay usable —
+    # unverified, never rejected; trust is additive, not a gate.
+    identity: dict[str, Any] = field(default_factory=dict)
+    identity_verified: bool = False
+    identity_error: str = "unsigned"
 
     @property
     def family(self) -> str:
@@ -429,6 +436,18 @@ class AgentCard:
         if not isinstance(requirements, list):
             requirements = []
         requirements = [r for r in requirements if isinstance(r, dict)]
+        identity_block = raw.get("identity")
+        identity: dict[str, Any] = (
+            identity_block if isinstance(identity_block, dict) else {})
+        identity_verified = False
+        identity_error = "unsigned"
+        if identity:
+            # Lazy import: agents/__init__ is heavy and this module is
+            # loaded by the tool registry; the trust helpers are pure.
+            from ..agents.identity_trust import verify_signed_card
+
+            identity_verified, identity_error = verify_signed_card(
+                {"identity": identity})
         return cls(
             name=name,
             description=str(raw.get("description") or ""),
@@ -442,6 +461,9 @@ class AgentCard:
             security_requirements=requirements,
             raw=raw,
             card_path=card_path,
+            identity=identity,
+            identity_verified=identity_verified,
+            identity_error=identity_error,
         )
 
 
@@ -1064,7 +1086,8 @@ class A2AClientManager:
     shuts them all down.
     """
 
-    def __init__(self, settings: Any = None) -> None:
+    def __init__(self, settings: Any = None, *,
+                 trust_store: Any = None) -> None:
         self._settings = settings
         self._registry = effective_a2a_agents(settings)
         self._enabled = _a2a_enabled(settings)
@@ -1076,10 +1099,74 @@ class A2AClientManager:
             _a2a_max_agents(settings) or DEFAULT_MAX_AGENTS)
         self._clients: dict[str, A2AClient] = {}
         self._lock = threading.RLock()
+        # Identity store for peer reputation (AgentStamp). None means
+        # no recording: the manager works exactly as before, and a
+        # test-built manager never touches the live store.
+        self._trust_store = trust_store
 
     @classmethod
-    def from_settings(cls, settings: Any) -> A2AClientManager:
-        return cls(settings)
+    def from_settings(cls, settings: Any, *,
+                      trust_store: Any = None) -> A2AClientManager:
+        return cls(settings, trust_store=trust_store)
+
+    # ── peer reputation (AgentStamp) ──────────────────────────────────
+    def _note_peer(self, name: str, card: AgentCard | None, *,
+                   outcome: str, error: str = "") -> None:
+        """Record one real interaction with a peer. Bookkeeping only:
+        a failure here is logged, never raised into the call."""
+        store = self._trust_store
+        if store is None or card is None or outcome not in (
+                "success", "failure"):
+            return
+        try:
+            from ..agents.identity_trust import peer_key_for_card
+
+            key = peer_key_for_card({
+                "identity": card.identity,
+                "endpoint_url": card.endpoint_url,
+                "name": card.name,
+            })
+            store.observe_peer(
+                key, name=card.name, outcome=outcome,
+                identity_verified=card.identity_verified, error=error)
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("a2a[%s]: reputation note failed: %s", name, exc)
+
+    def _note_endpoint_failure(self, url: str, name: str,
+                               error: str) -> None:
+        """A discovery that failed before any card arrived: keyed by
+        endpoint URL, since there is no card to key on."""
+        store = self._trust_store
+        if store is None:
+            return
+        try:
+            store.observe_peer(url, name=name, outcome="failure",
+                               error=error)
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("a2a[%s]: reputation note failed: %s", name, exc)
+
+    def _reputation_for(self, card: AgentCard | None
+                        ) -> dict[str, Any] | None:
+        """The read view over one peer's observed record, or None
+        when no store is configured."""
+        store = self._trust_store
+        if store is None or card is None:
+            return None
+        try:
+            from ..agents.identity_trust import (
+                peer_key_for_card,
+                reputation_summary,
+            )
+
+            key = peer_key_for_card({
+                "identity": card.identity,
+                "endpoint_url": card.endpoint_url,
+                "name": card.name,
+            })
+            return reputation_summary(store.peer_reputation(key))
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("a2a: reputation read failed: %s", exc)
+            return None
 
     # ── registry ──
     def agents(self) -> list[A2AAgentConfig]:
@@ -1106,12 +1193,19 @@ class A2AClientManager:
             client = self._clients.get(cfg.name)
             card: dict[str, Any] | None = None
             error = ""
+            identity: dict[str, Any] | None = None
+            reputation: dict[str, Any] | None = None
             if client is not None and client.connected and client.card:
                 card = {
                     "name": client.card.name,
                     "protocol_version": client.card.protocol_version,
                     "skills": client.card.skill_ids(),
                 }
+                identity = {
+                    "verified": client.card.identity_verified,
+                    "error": client.card.identity_error,
+                }
+                reputation = self._reputation_for(client.card)
             out["agents"][cfg.name] = {
                 "enabled": cfg.enabled,
                 "url": cfg.url,
@@ -1119,6 +1213,8 @@ class A2AClientManager:
                 "card": card,
                 "error": error,
                 "notes": cfg.notes,
+                "identity": identity,
+                "reputation": reputation,
             }
         return out
 
@@ -1127,7 +1223,9 @@ class A2AClientManager:
         """Connect (or return the cached connection) to one agent.
 
         Refuses honestly: master off, agent unknown, agent disabled,
-        or the connection budget spent.
+        or the connection budget spent. A fresh connection records
+        the discovery in reputation; a cached one records nothing
+        (no fetch happened).
         """
         with self._lock:
             if not self._enabled:
@@ -1152,7 +1250,12 @@ class A2AClientManager:
                 max_payload_bytes=self._max_payload)
             self._clients[name] = client
         # Connect outside the manager lock (fetching the card is I/O).
-        client.connect()
+        try:
+            client.connect()
+        except A2AClientError as exc:
+            self._note_endpoint_failure(cfg.url, name, str(exc))
+            raise
+        self._note_peer(name, client.card, outcome="success")
         return client
 
     def close(self, name: str | None = None) -> None:
@@ -1169,7 +1272,9 @@ class A2AClientManager:
     # ── operations (connect on first use) ──
     def discover(self, name: str) -> dict[str, Any]:
         """The agent's card as a plain summary: name, description,
-        protocol version, endpoint, streaming, and its skills."""
+        protocol version, endpoint, streaming, its skills, whether
+        its signed identity verified, and its observed reputation
+        (None when no identity store is configured)."""
         client = self.connect(name)
         card = client.card
         if card is None:  # pragma: no cover - connect sets the card
@@ -1182,6 +1287,9 @@ class A2AClientManager:
             "endpoint": card.endpoint_url,
             "streaming": card.streaming,
             "push_notifications": card.push_notifications,
+            "identity_verified": card.identity_verified,
+            "identity_error": card.identity_error,
+            "reputation": self._reputation_for(card),
             "skills": [{
                 "id": str(s.get("id") or ""),
                 "name": str(s.get("name") or ""),
@@ -1194,14 +1302,41 @@ class A2AClientManager:
         }
 
     def send(self, agent: str, text: str, **kwargs: Any) -> dict[str, Any]:
-        return self.connect(agent).send_message(text, **kwargs)
+        client = self.connect(agent)
+        try:
+            result = client.send_message(text, **kwargs)
+        except A2AClientError as exc:
+            self._note_peer(agent, client.card, outcome="failure",
+                            error=str(exc))
+            raise
+        self._note_send_outcome(agent, client.card, task_state(result))
+        return result
 
     def send_and_wait(self, agent: str, text: str, *,
                       wait_s: float = DEFAULT_WAIT_S,
                       poll_s: float = 2.0,
                       **kwargs: Any) -> dict[str, Any]:
-        return self.connect(agent).send_and_wait(
-            text, wait_s=wait_s, poll_s=poll_s, **kwargs)
+        client = self.connect(agent)
+        try:
+            out = client.send_and_wait(
+                text, wait_s=wait_s, poll_s=poll_s, **kwargs)
+        except A2AClientError as exc:
+            self._note_peer(agent, client.card, outcome="failure",
+                            error=str(exc))
+            raise
+        self._note_send_outcome(agent, client.card, str(out.get("state", "")))
+        return out
+
+    def _note_send_outcome(self, agent: str, card: AgentCard | None,
+                           state: str) -> None:
+        """A send's outcome in reputation: completed / input-required
+        is a success (the peer answered); failed is a failure;
+        canceled is ours, not the peer's — no observation."""
+        if state == "failed":
+            self._note_peer(agent, card, outcome="failure",
+                            error="task failed")
+        elif state in ("completed", "input-required"):
+            self._note_peer(agent, card, outcome="success")
 
     def send_stream(self, agent: str, text: str,
                     **kwargs: Any) -> Iterator[dict[str, Any]]:
@@ -1226,13 +1361,48 @@ class A2AClientManager:
 
 # ── tool registry wiring ──────────────────────────────────────────────────
 
+_trust_store: Any = None
+_trust_store_ready = False
+
+
+def default_trust_store() -> Any | None:
+    """The process default identity store for A2A trust, built once.
+
+    Used by the chat path (which has no registry context to read a
+    store from). Never raises: None means trust reads/recording are
+    off and the client works exactly as before.
+    """
+    global _trust_store, _trust_store_ready
+    if _trust_store_ready:
+        return _trust_store
+    _trust_store_ready = True
+    try:
+        from ..agents.identities import IdentityStore
+
+        _trust_store = IdentityStore()
+    except Exception as exc:  # noqa: BLE001
+        _log.warning("a2a: identity store unavailable: %s", exc)
+        _trust_store = None
+    return _trust_store
+
+
+def _registry_trust_store(registry: Any) -> Any | None:
+    """The identity store published on the registry context by
+    build_context, or None when this registry was built without one
+    (tests, CLI probes) — recording stays off there, never a
+    best-effort construction against the live store."""
+    context = getattr(registry, "context", None)
+    return getattr(context, "agent_identity_store", None)
+
+
 def _manager(registry: Any) -> A2AClientManager:
     """The manager for this registry, built once from its settings."""
     manager = getattr(registry, "_a2a_client_manager", None)
     if manager is None:
         context = getattr(registry, "context", None)
         settings = getattr(context, "settings", None)
-        manager = A2AClientManager.from_settings(settings)
+        manager = A2AClientManager.from_settings(
+            settings, trust_store=_registry_trust_store(registry))
         # Caching is best-effort.
         with contextlib.suppress(Exception):  # noqa: BLE001
             registry._a2a_client_manager = manager  # noqa: SLF001
@@ -1400,6 +1570,97 @@ def register(registry: Any) -> None:
     def _a2a_status() -> dict[str, Any]:
         return {"ok": True, "status": _manager(registry).status()}
 
+    @registry.register(
+        "a2a_identity",
+        description=(
+            "Devon's own signed identity card (AgentStamp): the "
+            "identity she presents to peer agents — name, handle, "
+            "purpose, Ed25519 public key, and the signature over "
+            "those claims — plus a self-check that the signature "
+            "verifies. No peer is contacted. identity_id names the "
+            "identity to sign as; omit it for her first identity. "
+            "A peer verifies this card the same way Devon verifies "
+            "theirs."
+        ),
+        capability=Capability.NET_OUT,
+        parameters={
+            "identity_id": "str (optional) — the identity to sign as; "
+                         "omit for Devon's first identity",
+        },
+    )
+    def _a2a_identity(identity_id: str = "") -> dict[str, Any]:
+        store = _registry_trust_store(registry)
+        if store is None:
+            return {"ok": False,
+                    "error": "no identity store configured"}
+        try:
+            from ..agents.identity_trust import (
+                sign_card,
+                verify_signed_card,
+            )
+
+            if identity_id:
+                ident = store.get(identity_id)
+                if ident is None:
+                    return {"ok": False,
+                            "error": f"unknown identity {identity_id!r}"}
+            else:
+                identities = store.list()
+                if not identities:
+                    return {"ok": False,
+                            "error": "no agent identity exists yet"}
+                ident = identities[0]
+            card = sign_card(store, ident.id)
+            if card is None:
+                return {"ok": False,
+                        "error": f"could not sign as {ident.id}"}
+            ok, reason = verify_signed_card(card)
+            return {"ok": True, "verified": ok, "reason": reason,
+                    "card": card}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": str(exc)}
+
+    @registry.register(
+        "a2a_trust",
+        description=(
+            "Peer reputation from observed A2A interactions "
+            "(AgentStamp): per peer, how many interactions Devon has "
+            "had, how many succeeded, the score (successes over "
+            "interactions — none before the first one), and the label "
+            "(unseen / new / reliable / mixed / unreliable). Scores "
+            "come only from real discovery and send outcomes, never "
+            "from guesses. peer names one peer (key, name, or "
+            "endpoint); omit it to list every observed peer."
+        ),
+        capability=Capability.NET_OUT,
+        parameters={
+            "peer": "str (optional) — peer key, name, or endpoint; "
+                    "omit to list every observed peer",
+        },
+    )
+    def _a2a_trust(peer: str = "") -> dict[str, Any]:
+        store = _registry_trust_store(registry)
+        if store is None:
+            return {"ok": False,
+                    "error": "no identity store configured"}
+        try:
+            from ..agents.identity_trust import reputation_summary
+
+            if peer:
+                peers = store.all_peer_reputation()
+                match = next(
+                    (p for p in peers
+                     if p["peer_key"] == peer or p["peer_name"] == peer),
+                    None)
+                if match is None:
+                    return {"ok": True, "peers": [
+                        reputation_summary(store.peer_reputation(peer))]}
+                return {"ok": True, "peers": [reputation_summary(match)]}
+            return {"ok": True, "peers": [
+                reputation_summary(p) for p in store.all_peer_reputation()]}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": str(exc)}
+
 
 # ── /a2a chat command ─────────────────────────────────────────────────────
 
@@ -1413,6 +1674,8 @@ _A2A_USAGE = (
     "/a2a task <agent> <task-id> — a task's state and answer\n"
     "/a2a cancel <agent> <task-id> — cancel a running task\n"
     "/a2a close [agent] — drop a connection (bare closes all)\n"
+    "/a2a identity [name-or-id] — Devon's signed identity card\n"
+    "/a2a trust [peer] — peer reputation from observed interactions\n"
     "Agents are opt-in in config (a2a.enabled + a2a.agents.<name>.enabled); "
     "nothing connects until enabled. A2A is peer work — delegation and "
     "collaboration with other agents — never a substitute for a skill "
@@ -1424,16 +1687,19 @@ _A2A_USAGE = (
 _A2A_CHAT_TEXT_CAP = 4000
 
 
-def control_a2a(tail: str, settings: Any = None) -> str:
+def control_a2a(tail: str, settings: Any = None, *,
+                trust_store: Any = None) -> str:
     """The /a2a command. Owner-only (CONTROL_COMMANDS, never public).
 
     /a2a — status · /a2a list — agents · /a2a card <agent> — the
     card · /a2a send <agent> <text> [--wait N] [--skill id] — one
     delegation · /a2a task <agent> <task-id> — state + answer ·
     /a2a cancel <agent> <task-id> — cancel · /a2a close [agent] —
-    drop connections.
+    drop connections · /a2a identity [name-or-id] — Devon's signed
+    identity card · /a2a trust [peer] — peer reputation.
     """
-    manager = A2AClientManager.from_settings(settings)
+    manager = A2AClientManager.from_settings(
+        settings, trust_store=trust_store)
     parts = (tail or "").split()
     verb = parts[0].lower() if parts else "status"
 
@@ -1451,7 +1717,16 @@ def control_a2a(tail: str, settings: Any = None) -> str:
                         f"(protocol {info['card']['protocol_version']}, "
                         f"{len(info['card']['skills'])} skills)")
             notes = f" ({info['notes']})" if info["notes"] else ""
-            lines.append(f"· {name}: {state} — {info['url']}{card}{notes}")
+            trust = ""
+            if info.get("identity") is not None:
+                trust += (", identity verified" if info["identity"]["verified"]
+                          else f", identity unverified ({info['identity']['error']})")
+            if info.get("reputation") is not None:
+                rep = info["reputation"]
+                trust += f", trust: {rep['label']}"
+                if rep["score"] is not None:
+                    trust += f" ({rep['score']:.2f} over {rep['interactions']})"
+            lines.append(f"· {name}: {state} — {info['url']}{card}{notes}{trust}")
         if not st["enabled"]:
             lines.append("Enable it in config (a2a.enabled = true) and "
                          "enable an agent under a2a.agents to connect.")
@@ -1477,13 +1752,99 @@ def control_a2a(tail: str, settings: Any = None) -> str:
         lines = [f"{card['name']} — {card['description']}",
                  f"protocol {card['protocol_version']} · "
                  f"{card['endpoint']} · "
-                 f"streaming: {'yes' if card['streaming'] else 'no'}"]
+                 f"streaming: {'yes' if card['streaming'] else 'no'}",
+                 "identity: " + (
+                     "verified (ed25519)"
+                     if card["identity_verified"]
+                     else f"unverified ({card['identity_error']})")]
+        rep = card.get("reputation")
+        if rep is not None:
+            lines.append("trust: " + rep["label"] + (
+                f" — score {rep['score']:.2f} over "
+                f"{rep['interactions']} interactions"
+                if rep["score"] is not None else " — unseen"))
         for skill in card["skills"]:
             lines.append(f"· {skill['id']}: {skill['name']} — "
                          f"{skill['description']}")
             if skill["examples"]:
                 lines.append(f"  e.g. {skill['examples'][0]}")
         return "\n".join(lines)
+
+    if verb == "identity":
+        store = trust_store or default_trust_store()
+        if store is None:
+            return "a2a identity: no identity store available."
+        try:
+            from ..agents.identity_trust import (
+                sign_card,
+                verify_signed_card,
+            )
+
+            arg = parts[1] if len(parts) > 1 else ""
+            ident = None
+            if arg:
+                ident = store.get(arg)
+                if ident is None:
+                    for cand in store.list():
+                        if cand.name == arg or cand.handle == arg:
+                            ident = cand
+                            break
+                if ident is None:
+                    return f"a2a identity: no identity {arg!r}."
+            else:
+                identities = store.list()
+                if not identities:
+                    ident = store.create(
+                        "Devon",
+                        purpose="Devon's signed identity for peer agents")
+                    if ident is None:
+                        return ("a2a identity: could not create an "
+                                "identity.")
+                else:
+                    ident = identities[0]
+            card = sign_card(store, ident.id)
+            if card is None:
+                return f"a2a identity: could not sign as {ident.id}."
+            ok, reason = verify_signed_card(card)
+            pub = str(card["identity"]["publicKey"])
+            lines = [f"{ident.label()} — signed identity {ident.id}",
+                     f"public key: {pub[:16]}…{pub[-8:]}",
+                     "signature: " + (
+                         "verified" if ok else f"FAILED ({reason})")]
+            return "\n".join(lines)
+        except Exception as exc:  # noqa: BLE001
+            return f"a2a identity failed: {exc}"
+
+    if verb == "trust":
+        store = trust_store or default_trust_store()
+        if store is None:
+            return "a2a trust: no identity store available."
+        try:
+            from ..agents.identity_trust import reputation_summary
+
+            arg = parts[1] if len(parts) > 1 else ""
+            peers = store.all_peer_reputation()
+            if arg:
+                peers = [p for p in peers
+                         if p["peer_key"] == arg or p["peer_name"] == arg]
+                if not peers:
+                    return f"a2a trust: no observations for {arg!r}."
+            if not peers:
+                return "a2a trust: no peers observed yet."
+            lines = ["A2A peer trust (observed counts only):"]
+            for peer in peers:
+                summary = reputation_summary(peer)
+                line = (f"· {peer['peer_name'] or peer['peer_key']}: "
+                        f"{summary['label']}")
+                if summary["score"] is not None:
+                    line += (f" — score {summary['score']:.2f} over "
+                             f"{summary['interactions']} interactions")
+                if peer["identity_verified"]:
+                    line += " · identity verified"
+                lines.append(line)
+            return "\n".join(lines)
+        except Exception as exc:  # noqa: BLE001
+            return f"a2a trust failed: {exc}"
 
     if verb == "send":
         if len(parts) < 3:
