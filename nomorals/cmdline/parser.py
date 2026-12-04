@@ -849,12 +849,12 @@ def _parser() -> argparse.ArgumentParser:
 
     skill = sub.add_parser("skill", aliases=CLI_ALIASES["skill"],
                            help="Executable skill packages: "
-                                "list/install/enable/disable/run/benchmark "
+                                "list/install/enable/disable/run/benchmark/compile/compiled "
                                 "(library/create/show/delete/prune/restore/stats "
                                 "= knowledge-skill library)")
     skill.add_argument("action", nargs="?", default="list",
                       choices=["list", "install", "enable", "disable", "run",
-                               "benchmark", "library", "create", "show",
+                               "benchmark", "compile", "compiled", "library", "create", "show",
                                "delete", "prune", "restore", "stats"],
                       help="Action to perform")
     skill.add_argument("name", nargs="?", default="",
@@ -875,7 +875,11 @@ def _parser() -> argparse.ArgumentParser:
     skill.add_argument("--input", default="",
                        help="run: JSON object of skill inputs")
     skill.add_argument("--version", default="",
-                       help="run: execute a specific installed version")
+                       help="run/compile: execute/compile a specific installed version")
+    skill.add_argument("--min-runs", type=int, default=20,
+                       help="compile: bench runs required (default 20)")
+    skill.add_argument("--min-success-rate", type=float, default=0.95,
+                       help="compile: bench success rate required (default 0.95)")
     skill.add_argument("--json", action="store_true", help="Output as JSON")
 
     control = sub.add_parser("control",

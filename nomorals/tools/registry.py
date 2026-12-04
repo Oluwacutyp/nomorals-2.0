@@ -3144,6 +3144,7 @@ class ToolRegistry:
             "music", "studio", "songrecon",
             "network", "osint", "osint_people", "parsers",
             "prompt_compiler",
+            "skill_compiler",
             "proxy", "proxy_rotation", "proxylab", "pytest_runner", "robot",
             "sandbox_code", "scriptgen",
             "trace_view",

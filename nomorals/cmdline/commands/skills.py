@@ -1,9 +1,10 @@
 """``nm skill`` — executable skill packages.
 
 New-system verbs (this module): list | install | enable | disable | run |
-benchmark.  The legacy knowledge-skill library verbs (create/show/delete/
-prune/restore/stats) still live in ``nomorals/cmdline/commands/games.py``;
-``nm skill library`` reaches the library's list view.
+benchmark | compile | compiled.  The legacy knowledge-skill library verbs
+(create/show/delete/prune/restore/stats) still live in
+``nomorals/cmdline/commands/games.py``; ``nm skill library`` reaches the
+library's list view.
 """
 
 from __future__ import annotations
@@ -42,7 +43,7 @@ def _read_manifest_arg(raw: str) -> dict[str, Any]:
 
 
 def _cmd_skill_pkg(args: argparse.Namespace, context: Any) -> int:
-    """`nm skill <list|install|enable|disable|run|benchmark|library>`."""
+    """`nm skill <list|install|enable|disable|run|benchmark|compile|compiled|library>`."""
     from ...skills.bench import SkillBench
     from ...skills.manifest import ManifestError, SkillManifest
     from ...skills.repair import RepairTicketStore
@@ -170,6 +171,61 @@ def _cmd_skill_pkg(args: argparse.Namespace, context: Any) -> int:
                          f"{summary['avg_latency_ms']:.1f}")
         _emit(args, {"skills": overview}, "skill benchmarks:\n" +
               "\n".join(lines))
+        return 0
+
+    if action == "compile":
+        from ...skills.compiler import compile_skill
+
+        if not name:
+            print("skill compile needs a name — nm skill compile <name>",
+                  file=sys.stderr)
+            return 2
+        version = (getattr(args, "version", "") or "").strip() or None
+        tools = context.tools.register_builtins()
+        outcome = compile_skill(
+            registry, SkillBench(db), name, version=version,
+            min_runs=int(getattr(args, "min_runs", 20) or 20),
+            min_success_rate=float(
+                getattr(args, "min_success_rate", 0.95) or 0.95),
+            tools=tools)
+        payload = {
+            "status": outcome.status,
+            "reason": outcome.reason,
+            "compiled": (outcome.compiled.to_dict()
+                         if outcome.compiled is not None else None),
+            "report": (outcome.report.to_dict()
+                       if outcome.report is not None else None),
+        }
+        if outcome.status == "compiled":
+            _emit(args, payload, outcome.reason)
+            return 0
+        print(f"skill compile: {outcome.reason}", file=sys.stderr)
+        _emit(args, payload, outcome.reason)
+        return 1
+
+    if action == "compiled":
+        from ...skills.compiler import CompiledSkillStore
+
+        rows = CompiledSkillStore().list_skills()
+        if name:
+            rows = [row for row in rows if row["name"] == name]
+        if not rows:
+            _emit(args, {"skills": []},
+                  f"no compiled skill {name!r} — "
+                  "nm skill compile <name>" if name else
+                  "no skills compiled yet — nm skill compile <name>")
+            return 0
+        lines = []
+        for row in rows:
+            report = row.get("report") or {}
+            lines.append(
+                f"  {row['name']:<28} compiled v{row['version']} "
+                f"(source v{row['skill_version']}, "
+                f"bench {report.get('bench_runs', 0)} runs, "
+                f"{report.get('bench_success_rate', 0):.0%} success, "
+                f"verified={'yes' if report.get('verified') else 'no'})")
+        _emit(args, {"skills": rows},
+              "compiled skills:\n" + "\n".join(lines))
         return 0
 
     if action == "library":
