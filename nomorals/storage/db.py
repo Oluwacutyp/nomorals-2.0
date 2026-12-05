@@ -132,6 +132,16 @@ _STALE_STMT_S = 300.0
 #: bump makes its next call raise "transaction was lost") and the
 #: rollback is atomic — never silent, never half-applied.
 _IDLE_TXN_REAP_S = 10.0
+#: The same idle reclaim, but when a waiter is queued behind the holder
+#: (2026-12-04: an arena move hit a StorageError behind an idle
+#: transaction held 3.0s while the move's bound is 0.5s — the 10s idle
+#: bound is far too slow for a waiter that fails in half a second).
+#: An idle gap past this bound WITH a waiter queued is not work:
+#: surveyed transaction bodies have sub-second gaps between
+#: statements, and the holder fails loudly on its next call either
+#: way (the epoch bump). The 10s bound above still governs the
+#: no-waiter case, so a quiet box never reaps a merely-slow owner.
+_IDLE_TXN_REAP_WAITING_S = 1.0
 #: How often (seconds) the writer actor wakes from its queue wait to run
 #: the stale-transaction check, so a wedge is reaped within
 #: ``_STALE_TXN_REAP_S + _WATCHDOG_POLL_S`` even when the actor is idle.
@@ -2136,7 +2146,7 @@ class _WriterActor:
             self._fail_all(StorageError(f"database writer actor died: {exc}"))
             _log.error("writer actor died: %s", exc, exc_info=True)
 
-    def _maybe_reap_stale_txn(self) -> bool:
+    def _maybe_reap_stale_txn(self, *, waiter_waiting: bool = False) -> bool:
         """Roll back a transaction that can never close cleanly.
 
         Three triggers, one action. The owner thread is DEAD (it opened
@@ -2158,6 +2168,13 @@ class _WriterActor:
         reclaims it in seconds instead of waiting out the 300s total
         bound. A transaction with a statement in flight is never reaped
         by the idle trigger; that is the statement watchdog's job.
+
+        ``waiter_waiting`` tightens the idle trigger to
+        ``_IDLE_TXN_REAP_WAITING_S`` (2026-12-04: a move's write is
+        bounded at 0.5s, so a holder idle 3.0s already killed the move
+        long before the 10s bound would have freed it). The tighter
+        bound applies ONLY when a non-owner job is queued behind the
+        holder — a quiet box still gives a slow owner the full 10s.
 
         The rollback runs here, on the actor thread, directly on the
         writer connection — the actor's own close path, same shape as
@@ -2187,7 +2204,9 @@ class _WriterActor:
             return False
         dead = not any(t.ident == owner for t in threading.enumerate())
         stale = held_s > _STALE_TXN_REAP_S
-        idle = (not in_flight and idle_s > _IDLE_TXN_REAP_S)
+        idle_bound = (_IDLE_TXN_REAP_WAITING_S if waiter_waiting
+                      else _IDLE_TXN_REAP_S)
+        idle = (not in_flight and idle_s > idle_bound)
         if not dead and not stale and not idle:
             return False
         if dead:
@@ -2314,7 +2333,11 @@ class _WriterActor:
             with self._state_lock:
                 owner = self._txn_owner
             if owner is not None and job.owner != owner:
-                if self._maybe_reap_stale_txn():
+                # A waiter is queued behind this holder: the idle
+                # trigger tightens (see _IDLE_TXN_REAP_WAITING_S), so
+                # a move's 0.5s-bounded write is freed in ~1s instead
+                # of burning its whole bound behind an idle holder.
+                if self._maybe_reap_stale_txn(waiter_waiting=True):
                     # The owner's transaction is gone; this job applies now.
                     pass
                 else:

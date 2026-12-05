@@ -1902,7 +1902,31 @@ class GameEngine:
             _ctx = _wt(_PERSIST_WRITE_TIMEOUT_S) \
                 if callable(_wt) else nullcontext()
             with _ctx:
-                msgs, rematch_mem, fair_mem = self._finish_inner(room, extra)
+                try:
+                    msgs, rematch_mem, fair_mem = self._finish_inner(
+                        room, extra)
+                except Exception as exc:  # noqa: BLE001
+                    # A settle failure must NEVER escape the move
+                    # (2026-12-04: a StorageError out of the finish
+                    # left the room stranded "finished"-in-memory —
+                    # never settled, never popped — so every later
+                    # move answered [] and the chat fell through to
+                    # the brain). _finish_inner flips the room to
+                    # "finished" before the settle reads, so restore
+                    # it to active here: the table stays open, the
+                    # player gets the honest abort line, and the
+                    # recovery sweep re-finishes it (is_over is
+                    # still true) once the fault clears. The
+                    # settlement ledger's replay path keeps a
+                    # re-finish from double-paying.
+                    record_failure("_finish", exc)
+                    _log.exception("game finish failed: %s", room.game)
+                    room.status = "active"
+                    room._settle_aborted = True
+                    msgs = ["⚠ the settle failed — nothing was paid. "
+                            "the table stays open; the settle will "
+                            "retry on its own."]
+                    rematch_mem, fair_mem = None, None
         if getattr(room, "_settle_aborted", False):
             # the settle rolled back and the room was restored to
             # active (see _finish_inner): it stays live so the

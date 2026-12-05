@@ -231,6 +231,13 @@ class Profile:
     items: dict[str, int] = field(default_factory=dict)
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
+    # Runtime-only provenance, never persisted (see to_dict/from_row):
+    # True when this profile was fabricated because its DB read
+    # failed — the row may still hold a real level-27 record. A
+    # fabricated profile must NEVER be written over a real row
+    # (2026-12-04: exactly that clobbered the owner's profile to
+    # level 1). Mutators check it and replay their delta instead.
+    _read_failed: bool = field(default=False, compare=False, repr=False)
 
     @property
     def win_rate(self) -> float:
@@ -339,12 +346,22 @@ class PlayerStore:
             # to it via Player.from_sender.
             self._merge_all_legacy_names(key, name, platform, username)
             row = None
+            read_failed = False
             try:
                 row = self.db.query_one(
                     "SELECT * FROM game_players WHERE player_key = ?", (key,)
                 )
-            except Exception:  # noqa: BLE001
-                _log.debug("game_players read failed", exc_info=True)
+            except Exception as exc:  # noqa: BLE001
+                # LOUD, never a debug-log swallow (2026-12-04): a
+                # failed read used to return a fresh xp=0 profile
+                # that the next write persisted over the real row.
+                # The failure is recorded and the fabrication is
+                # flagged, so no mutator can mistake it for a new
+                # player.
+                read_failed = True
+                record_failure("players.get_read", exc)
+                _log.warning("game_players read failed for %s: %s",
+                             key, exc)
             if row is not None:
                 prof = Profile.from_row(row)
                 if prof.deleted_at:
@@ -401,6 +418,11 @@ class PlayerStore:
                             ),
                         )
                 except Exception:  # noqa: BLE001
+                    # The create did not land: the row's existence is
+                    # unproven, so the fresh profile below carries
+                    # the fabrication flag (see the read failure
+                    # above) instead of reading as a new player.
+                    read_failed = True
                     _log.debug("game_players create failed", exc_info=True)
                 # Re-read: another thread may have created it first.
                 try:
@@ -409,9 +431,11 @@ class PlayerStore:
                     )
                 except Exception as exc:  # noqa: BLE001
                     record_failure("players.get_reread", exc)
+                    read_failed = True
                     row = None
                 if row is not None:
                     return Profile.from_row(row)
+            prof._read_failed = read_failed
             return prof
 
     def get_for(self, player: "Player") -> Profile:
@@ -1240,15 +1264,75 @@ class PlayerStore:
             _ctx = _wt(_WRITE_TIMEOUT_S) \
                 if callable(_wt) else _nullcontext()
             with _ctx, self.db.transaction():
+                # Upsert, not a bare UPDATE: a new player whose row
+                # was never created (the ensure-row in add_xp could
+                # not land while the writer was held) must still
+                # receive the XP — a bare UPDATE would match zero
+                # rows and report success with the XP silently lost.
+                # On conflict only xp/updated_at move; every other
+                # column keeps the stored value.
                 self.db.execute(
-                    "UPDATE game_players SET xp = xp + ?, "
-                    "updated_at = ? WHERE player_key = ?",
-                    (amount, time.time(), player_key),
+                    "INSERT INTO game_players (player_key, platform, "
+                    "display, username, deleted_at, coins, points, "
+                    "wins, losses, draws, streak, best_streak, "
+                    "games_played, xp, per_game, items, created_at, "
+                    "updated_at) VALUES (?, '', '', '', 0.0, 0, 0, 0, "
+                    "0, 0, 0, 0, 0, ?, '{}', '{}', ?, ?) "
+                    "ON CONFLICT(player_key) DO UPDATE SET "
+                    "xp = game_players.xp + excluded.xp, "
+                    "updated_at = excluded.updated_at",
+                    (player_key, amount, time.time(), time.time()),
                 )
             return True
         except Exception:  # noqa: BLE001
             _log.debug("game_players add_xp failed", exc_info=True)
             return False
+
+    @staticmethod
+    def _apply_outcome(prof: Profile, *, won: bool | None,
+                       game: str, points: int = 0, coins: int = 0,
+                       score: int = 0) -> None:
+        """Apply one finished game's delta onto a profile (pure
+        mutation — the caller owns the read and the write, so the
+        same delta can be replayed onto a freshly re-read row)."""
+        prof.games_played += 1
+        prof.points += max(0, points)
+        prof.coins = max(0, prof.coins + coins)
+        stats = prof.per_game.setdefault(
+            game, {"played": 0, "wins": 0, "points": 0, "best": 0}
+        )
+        stats["played"] = int(stats.get("played") or 0) + 1
+        stats["points"] = int(stats.get("points") or 0) + max(0, points)
+        stats["best"] = max(int(stats.get("best") or 0), score)
+        if won is True:
+            prof.wins += 1
+            stats["wins"] = int(stats.get("wins") or 0) + 1
+            prof.streak = prof.streak + 1 if prof.streak > 0 else 1
+            prof.best_streak = max(prof.best_streak, prof.streak)
+        elif won is False:
+            prof.losses += 1
+            prof.streak = prof.streak - 1 if prof.streak < 0 else -1
+        else:
+            prof.draws += 1
+        prof.updated_at = time.time()
+
+    def _replay_outcome(self, player: Player, *, won: bool | None,
+                        game: str, points: int = 0, coins: int = 0,
+                        score: int = 0) -> bool:
+        """One attempt at landing a deferred outcome: re-read the row
+        fresh under the lock and apply the delta onto the REAL row.
+        Returns whether it landed. Caller: the retry loop (which
+        re-takes the lock per attempt). A read that still fails
+        returns False so the loop tries again — the credit is never
+        landed on a fabrication."""
+        prof = self.get(player.key, name=player.name,
+                        platform=player.platform,
+                        username=getattr(player, "username", ""))
+        if prof._read_failed:
+            return False
+        self._apply_outcome(prof, won=won, game=game, points=points,
+                            coins=coins, score=score)
+        return self._write_once(prof)
 
     def record_outcome(self, player: Player, *, won: bool | None,
                        game: str, points: int = 0, coins: int = 0,
@@ -1262,26 +1346,24 @@ class PlayerStore:
             prof = self.get(player.key, name=player.name,
                             platform=player.platform,
                             username=getattr(player, "username", ""))
-            prof.games_played += 1
-            prof.points += max(0, points)
-            prof.coins = max(0, prof.coins + coins)
-            stats = prof.per_game.setdefault(
-                game, {"played": 0, "wins": 0, "points": 0, "best": 0}
-            )
-            stats["played"] = int(stats.get("played") or 0) + 1
-            stats["points"] = int(stats.get("points") or 0) + max(0, points)
-            stats["best"] = max(int(stats.get("best") or 0), score)
-            if won is True:
-                prof.wins += 1
-                stats["wins"] = int(stats.get("wins") or 0) + 1
-                prof.streak = prof.streak + 1 if prof.streak > 0 else 1
-                prof.best_streak = max(prof.best_streak, prof.streak)
-            elif won is False:
-                prof.losses += 1
-                prof.streak = prof.streak - 1 if prof.streak < 0 else -1
-            else:
-                prof.draws += 1
-            prof.updated_at = time.time()
+            if prof._read_failed:
+                # The read failed: this profile is a fabrication, and
+                # persisting it would zero the real row (2026-12-04:
+                # a level-27 profile came back level 1 this way).
+                # Never write it — replay the delta onto the real row
+                # in the background once the writer frees.
+                self._retry_write_later(
+                    "game_players record_outcome",
+                    lambda: self._replay_outcome(
+                        player, won=won, game=game, points=points,
+                        coins=coins, score=score))
+                _log.warning(
+                    "game outcome for %s deferred: profile read "
+                    "failed; the delta replays onto the real row",
+                    player.key)
+                return prof
+            self._apply_outcome(prof, won=won, game=game, points=points,
+                                coins=coins, score=score)
             self._write(prof)
             return prof
 
@@ -1320,6 +1402,25 @@ class PlayerStore:
             return False
         return row is not None
 
+    def _replay_add_coins(self, player: Player, amount: int,
+                          reason: str = "") -> bool:
+        """One attempt at landing a deferred coin credit: re-read the
+        row fresh and apply the credit onto the REAL balance. The
+        gift-ref check re-runs here, so a replay after a restart can
+        never double-send a gift that already landed."""
+        prof = self.get(player.key, name=player.name,
+                        platform=player.platform,
+                        username=getattr(player, "username", ""))
+        if prof._read_failed:
+            return False
+        if reason.startswith("gift:") \
+                and self._gift_ref_seen(player.key, reason):
+            return True
+        prof.coins = max(0, prof.coins + amount)
+        prof.updated_at = time.time()
+        return self._write_once(
+            prof, ledger=[(amount, reason)] if reason else [])
+
     def add_coins(self, player: Player, amount: int, reason: str = "") -> int:
         with self._lock:
             prof = self.get(player.key, name=player.name,
@@ -1330,6 +1431,19 @@ class PlayerStore:
                 # Idempotent replay (gift-ref design follow-up): this
                 # credit already landed — moving the coins again would
                 # double-send. Return the balance as it stands.
+                return prof.coins
+            if prof._read_failed:
+                # Fabrication: crediting it would zero the real
+                # balance (same shape as the 2026-12-04 clobber).
+                # Replay the credit onto the real row instead.
+                self._retry_write_later(
+                    "game_players add_coins",
+                    lambda: self._replay_add_coins(player, amount,
+                                                    reason))
+                _log.warning(
+                    "coin credit for %s deferred: profile read "
+                    "failed; the credit replays onto the real row",
+                    player.key)
                 return prof.coins
             prof.coins = max(0, prof.coins + amount)
             prof.updated_at = time.time()
@@ -1357,6 +1471,21 @@ class PlayerStore:
                 # never None (that would read as "can't afford" and
                 # trigger a cancel/refund of a gift that went through).
                 return prof.coins
+            if prof._read_failed:
+                # The balance is unproven: spending from a fabrication
+                # would either refuse a rich player or, worse, persist
+                # the fabrication over the real row. Refuse loudly —
+                # the player retries the purchase when the writer
+                # frees. (Fail closed, never clobber.)
+                record_failure(
+                    "players.spend_coins_read",
+                    RuntimeError(
+                        f"spend refused for {player.key}: profile "
+                        "read failed"))
+                _log.warning(
+                    "coin spend for %s refused: profile read failed",
+                    player.key)
+                return None
             if prof.coins < amount:
                 return None
             prof.coins -= amount
@@ -1364,11 +1493,34 @@ class PlayerStore:
             self._write(prof, ledger=[(-amount, reason)] if reason else [])
             return prof.coins
 
+    def _replay_grant_item(self, player: Player, item: str,
+                           count: int = 1) -> bool:
+        """One attempt at landing a deferred item grant: re-read the
+        row fresh and apply the grant onto the REAL inventory."""
+        prof = self.get(player.key, name=player.name,
+                        platform=player.platform,
+                        username=getattr(player, "username", ""))
+        if prof._read_failed:
+            return False
+        prof.items[item] = int(prof.items.get(item) or 0) + count
+        prof.updated_at = time.time()
+        return self._write_once(prof)
+
     def grant_item(self, player: Player, item: str, count: int = 1) -> dict[str, int]:
         with self._lock:
             prof = self.get(player.key, name=player.name,
                             platform=player.platform,
                             username=getattr(player, "username", ""))
+            if prof._read_failed:
+                # Fabrication: granting onto it would zero the real
+                # inventory. Replay the grant onto the real row.
+                self._retry_write_later(
+                    "game_players grant_item",
+                    lambda: self._replay_grant_item(player, item, count))
+                _log.warning(
+                    "item grant for %s deferred: profile read failed; "
+                    "the grant replays onto the real row", player.key)
+                return prof.items
             prof.items[item] = int(prof.items.get(item) or 0) + count
             prof.updated_at = time.time()
             self._write(prof)
@@ -1380,6 +1532,20 @@ class PlayerStore:
             prof = self.get(player.key, name=player.name,
                             platform=player.platform,
                             username=getattr(player, "username", ""))
+            if prof._read_failed:
+                # The inventory is unproven: consuming from a
+                # fabrication would persist it over the real row.
+                # Refuse loudly — the player retries when the writer
+                # frees.
+                record_failure(
+                    "players.consume_item_read",
+                    RuntimeError(
+                        f"item consume refused for {player.key}: "
+                        "profile read failed"))
+                _log.warning(
+                    "item consume for %s refused: profile read failed",
+                    player.key)
+                return False
             if int(prof.items.get(item) or 0) <= 0:
                 return False
             prof.items[item] = int(prof.items.get(item) or 0) - 1
@@ -1433,6 +1599,24 @@ class PlayerStore:
         threading.Thread(target=_run, name=f"player-retry-{label}",
                          daemon=True).start()
 
+    @staticmethod
+    def _row_has_progress(row: dict[str, Any] | None) -> bool:
+        """True when a stored row holds real progress (any counter
+        non-zero, or any per-game record). A row of pure zeros is
+        indistinguishable from a fresh profile, so it is safe to
+        overwrite."""
+        if row is None:
+            return False
+        if any(int(row.get(c) or 0) for c in (
+                "coins", "xp", "wins", "losses", "draws",
+                "games_played")):
+            return True
+        try:
+            per_game = json.loads(row.get("per_game") or "{}")
+        except (TypeError, ValueError):
+            per_game = {}
+        return bool(per_game)
+
     def _write_once(self, p: Profile,
                     ledger: list[tuple[int, str]] | None = None) -> bool:
         """One bounded attempt at writing a profile (plus optional
@@ -1454,6 +1638,37 @@ class PlayerStore:
             _ctx = _wt(_WRITE_TIMEOUT_S) \
                 if callable(_wt) else _nullcontext()
             with _ctx, self.db.transaction():
+                if getattr(p, "_read_failed", False):
+                    # Backstop (2026-12-04): a fabricated snapshot
+                    # must NEVER be persisted over a real row, whatever
+                    # the caller — direct writes and background retries
+                    # alike pass through here. Re-read inside this
+                    # same transaction and refuse loudly unless the row
+                    # is proven absent or empty. The refusal returns
+                    # False, so the retry loop tries again later (when
+                    # the writer frees, the re-read may prove the row
+                    # absent and the write lands); a snapshot refused
+                    # over a real row never lands, on any attempt.
+                    try:
+                        stored = self.db.query_one(
+                            "SELECT coins, xp, wins, losses, draws, "
+                            "games_played, per_game FROM game_players "
+                            "WHERE player_key = ?",
+                            (p.key,))
+                    except Exception as exc:  # noqa: BLE001
+                        record_failure(
+                            "players.write_guard_read", exc)
+                        return False
+                    if self._row_has_progress(stored):
+                        record_failure(
+                            "players.write_refused_fresh_over_real",
+                            RuntimeError(
+                                "refusing to persist fabricated "
+                                f"profile for {p.key} over a real row"))
+                        _log.warning(
+                            "refusing to persist fabricated profile "
+                            "for %s over a real row", p.key)
+                        return False
                 self.db.execute(
                     "INSERT INTO game_players (player_key, platform, display, username, "
                     "deleted_at, coins, "

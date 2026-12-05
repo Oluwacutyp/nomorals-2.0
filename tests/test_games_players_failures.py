@@ -365,7 +365,11 @@ def test_pin_get_reread():
     store = PlayerStore(FakeDB(fail={"SELECT * FROM game_players": True}))
     prof = store.get("telegram:Mary")
     assert prof.key == "telegram:Mary"
-    assert _sites() == ["players.get_reread"]
+    # 2026-12-04 arena profile clobber: the initial read failure is now
+    # recorded loudly too ("players.get_read") — before, it vanished to
+    # a debug log and the fabricated profile clobbered the real row.
+    # The pin lists both sites, newest first (recent_failures order).
+    assert _sites() == ["players.get_reread", "players.get_read"]
 
 
 def test_pin_find_by_username():
