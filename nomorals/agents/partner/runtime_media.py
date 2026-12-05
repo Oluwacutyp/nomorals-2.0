@@ -3981,9 +3981,16 @@ class RuntimeMediaMixin:
         from ...media.download_orchestrator import DownloadOrchestrator
         acc = DownloadOrchestrator().verify(
             path, "song",
-            expected_duration=float(item.get("duration") or 0))
+            expected_duration=float(item.get("duration") or 0),
+            expected_title=str(item.get("title") or ""),
+            expected_artist=str(item.get("artist") or ""))
         if not acc.ok:
             self._drop_matching_queued(engine, item)
+            # The URL served the wrong file — remember it, so the
+            # next attempt does not download the same wrong file
+            # again (mirrors the fall-through branch).
+            self._play_record_wrong_file(
+                str(item.get("path") or ""), str(item.get("kind") or ""))
             return (f"that download wasn't the song — "
                     f"{acc.reason}. I won't pass it off as the "
                     "track."), False
@@ -4060,8 +4067,12 @@ class RuntimeMediaMixin:
         from ...media.download_orchestrator import DownloadOrchestrator
         acc = DownloadOrchestrator().verify(
             path, "song",
-            expected_duration=float(item.get("duration") or 0))
+            expected_duration=float(item.get("duration") or 0),
+            expected_title=str(item.get("title") or ""),
+            expected_artist=str(item.get("artist") or ""))
         if not acc.ok:
+            self._play_record_wrong_file(
+                str(item.get("path") or ""), str(item.get("kind") or ""))
             return "", (f"that download wasn't the song — "
                        f"{acc.reason}. I won't pass it off as the "
                        "track.")
@@ -5435,6 +5446,22 @@ class RuntimeMediaMixin:
             pass
 
     @staticmethod
+    def _play_record_wrong_file(path: str, kind: str) -> None:
+        """Remember that a URL served the wrong file, so the next
+        attempt does not download it again.  Only http(s) URLs are
+        recorded — a local path is not a source to demote.  Never
+        raises."""
+        try:
+            if not str(path or "").lower().startswith(
+                    ("http://", "https://")):
+                return
+            from ...media.download_failures import record_url_failure
+
+            record_url_failure(path, "wrong_file", source=kind or "")
+        except Exception:  # noqa: BLE001 - memory never breaks delivery
+            pass
+
+    @staticmethod
     def _play_verify_full_track_state(path: str,
                                       item: Any) -> tuple[str, str]:
         """Three-valued full-track verdict (doc 7, §2):
@@ -5450,7 +5477,10 @@ class RuntimeMediaMixin:
             expected = 0.0
         from ...media.library import full_track_verdict
 
-        return full_track_verdict(path, expected)
+        return full_track_verdict(
+            path, expected,
+            expected_title=str((item or {}).get("title") or ""),
+            expected_artist=str((item or {}).get("artist") or ""))
 
     @staticmethod
     def _play_verify_full_track(path: str, item: Any) -> str:
@@ -5774,7 +5804,9 @@ class RuntimeMediaMixin:
                 from ...media.download_orchestrator import DownloadOrchestrator
                 acc = DownloadOrchestrator().verify(
                     path, "song",
-                    expected_duration=float(item.get("duration") or 0))
+                    expected_duration=float(item.get("duration") or 0),
+                    expected_title=str(item.get("title") or ""),
+                    expected_artist=str(item.get("artist") or ""))
                 if not acc.ok:
                     if acc.facts.get("verify_state") == "rejected":
                         outcomes[name] = (

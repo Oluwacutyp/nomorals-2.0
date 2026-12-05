@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -173,16 +174,119 @@ def read_metadata(path: str) -> dict[str, Any]:
     return meta
 
 
+_BRACKETED = re.compile(r"\([^)]*\)|\[[^\]]*\]")
+_FEAT_TAIL = re.compile(r"\b(?:feat\.?|ft\.?|featuring)\b.*$",
+                        re.IGNORECASE)
+_DASH_SPLIT = re.compile(r"\s+[-–—]\s+")
+
+#: A filename that says nothing about the track — never tag evidence
+#: on its own.  A file literally named "audio.mp3" is not a different
+#: track; it is an unnamed one.
+_GENERIC_TITLES = frozenset({
+    "audio", "track", "download", "video", "file", "song", "music",
+    "untitled", "unknown", "output", "tmp", "temp", "sound",
+})
+
+
+def _normalize_track_text(text: str) -> str:
+    """One comparable form of a title/artist: bracketed segments
+    ("(Visualizer)", "[Official Video]") and feat. tails dropped,
+    lowercased, punctuation collapsed to spaces."""
+    t = (text or "")
+    t = _BRACKETED.sub(" ", t)
+    t = _FEAT_TAIL.sub("", t)
+    t = t.lower()
+    t = re.sub(r"[^a-z0-9]+", " ", t)
+    return " ".join(t.split())
+
+
+def _expected_title_variants(title: str, artist: str) -> set[str]:
+    """Normalized forms of an expected title.  YouTube titles carry
+    the artist up front ("Khaid - WACKO PLAY (Visualizer)"), so the
+    last dash segment is a variant too — the file's tags usually
+    carry the bare title."""
+    raw = (title or "")
+    raw = _BRACKETED.sub(" ", raw)
+    raw = _FEAT_TAIL.sub("", raw)
+    variants = {_normalize_track_text(raw)}
+    parts = [p for p in _DASH_SPLIT.split(raw.strip()) if p.strip()]
+    if len(parts) >= 2:
+        variants.add(_normalize_track_text(parts[-1]))
+    return {v for v in variants if v}
+
+
+def _titles_match(tag_title: str, expected_title: str,
+                  expected_artist: str) -> bool:
+    """Do the file's tag title and the expected title name the same
+    track?  Lenient by design: substring containment or at least half
+    the tokens of the longer side shared counts as a match — a
+    remix/edit suffix or a missing word must never refuse a real
+    copy.  Only a clearly different title fails."""
+    tag = _normalize_track_text(tag_title)
+    if not tag:
+        return False
+    for var in _expected_title_variants(expected_title, expected_artist):
+        if tag == var or tag in var or var in tag:
+            return True
+        tt, vt = set(tag.split()), set(var.split())
+        if tt and vt and len(tt & vt) * 2 >= max(len(tt), len(vt)):
+            return True
+    return False
+
+
+def _artists_match(tag_artist: str, expected_artist: str) -> bool:
+    """Do the two artist names share anything?  One shared token
+    counts — "lil khaid" is still Khaid."""
+    tag = _normalize_track_text(tag_artist)
+    exp = _normalize_track_text(expected_artist)
+    if not tag or not exp:
+        return False
+    if tag == exp or tag in exp or exp in tag:
+        return True
+    return bool(set(tag.split()) & set(exp.split()))
+
+
+def _tag_evidence(path: str, meta: dict[str, Any]) -> tuple[str, str]:
+    """The file's own title/artist as tag evidence, or ("", "") when
+    there is none worth judging by.
+
+    Embedded tags always count.  A title that only comes from the
+    file NAME counts too — YouTube downloads carry the video title
+    in the name — but only when the name actually names something:
+    at least two informative words ("Khaid - WACKO PLAY
+    (Visualizer)" does; "x.mp3", "clip.mp3", "track 01.mp3" do
+    not).  A meaningless stem is absence of evidence, not a
+    different track."""
+    title = str(meta.get("title") or "")
+    artist = str(meta.get("artist") or "")
+    if not title:
+        return "", artist
+    stem = os.path.splitext(os.path.basename(path or ""))[0]
+    if _normalize_track_text(title) == _normalize_track_text(stem):
+        # The title is the file name, not an embedded tag.
+        informative = [t for t in _normalize_track_text(title).split()
+                       if t not in _GENERIC_TITLES and not t.isdigit()]
+        if len(informative) < 2:
+            return "", artist
+    return title, artist
+
+
 def full_track_verdict(path: str,
-                       expected_duration: float) -> tuple[str, str]:
+                       expected_duration: float,
+                       expected_title: str = "",
+                       expected_artist: str = "") -> tuple[str, str]:
     """Three-valued full-track verdict for a downloaded file.
 
     Returns ``(state, why)`` with state one of:
 
     * ``"verified"`` — an expected duration exists and the file's own
-      probed duration corroborates it (not preview-length);
+      probed duration corroborates it, and the file's tags do not
+      name a different track;
     * ``"rejected"`` — the file probed as preview-length against a
-      known full-track expectation: it is a clip, not the track;
+      known full-track expectation, or MUCH LONGER than expected
+      (a different recording, not this track — a 211s file for a
+      151s track is the wrong song), or its tags name a clearly
+      different title/artist than the request;
     * ``"unverified"`` — the check could not run: no expected
       duration to compare against, or the file's own duration is
       unprobeable.  Unverified is NOT a pass — callers must label it
@@ -195,13 +299,35 @@ def full_track_verdict(path: str,
         expected = float(expected_duration or 0)
     except (TypeError, ValueError):
         expected = 0.0
+    try:
+        meta = read_metadata(path)
+    except Exception:  # noqa: BLE001 - probing is best-effort
+        meta = _blank_meta()
+    try:
+        actual = float(meta.get("duration") or 0)
+    except (TypeError, ValueError):
+        actual = 0.0
+    # Tag identity first: positive evidence of a different track
+    # rejects even when no duration expectation exists.
+    exp_title = (expected_title or "").strip()
+    exp_artist = (expected_artist or "").strip()
+    tag_title, tag_artist = _tag_evidence(path, meta)
+    if exp_title and tag_title \
+            and not _titles_match(tag_title, exp_title, exp_artist):
+        return ("rejected",
+                f"the file's tags name a different track "
+                f"({tag_title}"
+                f"{' by ' + tag_artist if tag_artist else ''}) — "
+                f"not {exp_title}"
+                f"{' by ' + exp_artist if exp_artist else ''}")
+    if not tag_title and exp_artist and tag_artist \
+            and not _artists_match(tag_artist, exp_artist):
+        return ("rejected",
+                f"the file's tags name a different artist "
+                f"({tag_artist}) — not {exp_artist}")
     if expected < 90:
         return ("unverified",
                 "no full-track duration on record to check against")
-    try:
-        actual = float(read_metadata(path).get("duration") or 0)
-    except Exception:  # noqa: BLE001 - probing is best-effort
-        actual = 0.0
     if actual <= 0:
         return ("unverified",
                 "the file's own duration could not be probed")
@@ -210,6 +336,11 @@ def full_track_verdict(path: str,
                 f"the file that came down is only {actual:.0f}s "
                 f"long — a preview-length clip, not the full "
                 f"{expected:.0f}s track")
+    if actual > max(expected * 1.25, expected + 30.0):
+        return ("rejected",
+                f"the file that came down is {actual:.0f}s "
+                f"long — much longer than the {expected:.0f}s "
+                f"track, a different recording, not this track")
     return ("verified",
             f"duration corroborated ({actual:.0f}s of "
             f"{expected:.0f}s expected)")

@@ -176,7 +176,9 @@ class _LiveJourney:
         result = DownloadOrchestrator().run(
             fetchable, _retrieve, kind="song",
             label_of=lambda c: str(c.kind or "source"),
-            expected_duration_of=lambda c: float(c.duration or 0.0))
+            expected_duration_of=lambda c: float(c.duration or 0.0),
+            expected_title_of=lambda c: str(c.title or ""),
+            expected_artist_of=lambda c: str(c.artist or ""))
         failures.extend(
             f"{a.label}: {a.reason}" for a in result.attempts if not a.ok)
         if result.ok and result.candidate is not None:

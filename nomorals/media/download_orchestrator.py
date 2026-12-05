@@ -360,7 +360,9 @@ def _accept_archive(path: str, fmt: str, acc: Acceptance) -> Acceptance:
 
 def _accept_song(acc: Acceptance, p: Path,
                  expected_duration: float,
-                 min_bytes: int) -> Acceptance:
+                 min_bytes: int,
+                 expected_title: str = "",
+                 expected_artist: str = "") -> Acceptance:
     """The song/audio contract: the full-track verdict judges first.
 
     `media.library.full_track_verdict` is the identity authority the
@@ -388,10 +390,13 @@ def _accept_song(acc: Acceptance, p: Path,
             acc.reason = (f"only {size} bytes — below the "
                           f"{min_bytes}-byte floor for a {acc.kind}")
             return acc
-    if expected_duration:
+    if expected_duration or expected_title or expected_artist:
         from .library import full_track_verdict
 
-        state, why = full_track_verdict(path, expected_duration)
+        state, why = full_track_verdict(
+            path, expected_duration,
+            expected_title=expected_title,
+            expected_artist=expected_artist)
         acc.facts["verify_state"] = state
         acc.facts["verify_why"] = why
         if state == "rejected":
@@ -424,7 +429,9 @@ def _accept_song(acc: Acceptance, p: Path,
 def accept_artifact(path: str, kind: str, *,
                     expected_duration: float = 0.0,
                     min_bytes: int = 0,
-                    expected_format: str = "") -> Acceptance:
+                    expected_format: str = "",
+                    expected_title: str = "",
+                    expected_artist: str = "") -> Acceptance:
     """Check one landed file against its type's contract.
 
     For non-song kinds the common gate runs first: the file must
@@ -443,7 +450,8 @@ def accept_artifact(path: str, kind: str, *,
             # identity authority the chat handlers have always used,
             # and it judges from metadata even where the byte-level
             # probes cannot run.
-            return _accept_song(acc, p, expected_duration, min_bytes)
+            return _accept_song(acc, p, expected_duration, min_bytes,
+                                expected_title, expected_artist)
         if not p.is_file():
             acc.reason = "the file is missing — the download produced nothing"
             return acc
@@ -772,7 +780,9 @@ class DownloadOrchestrator:
     def verify(self, path: str, kind: str, *,
                expected_duration: float = 0.0,
                min_bytes: int = 0,
-               expected_format: str = "") -> Acceptance:
+               expected_format: str = "",
+               expected_title: str = "",
+               expected_artist: str = "") -> Acceptance:
         """Run one type contract, journaled on the stream: the
         VERIFYING stage opens, and a rejection lands as a tracker
         note carrying its reason — the stream is the journal the
@@ -782,7 +792,9 @@ class DownloadOrchestrator:
             tracker.set_stage(VERIFYING, note="checking the landed file")
         acc = accept_artifact(
             path, kind, expected_duration=expected_duration,
-            min_bytes=min_bytes, expected_format=expected_format)
+            min_bytes=min_bytes, expected_format=expected_format,
+            expected_title=expected_title,
+            expected_artist=expected_artist)
         if tracker is not None and not acc.ok:
             tracker.note(f"rejected: {acc.reason}")
         return acc
@@ -792,6 +804,8 @@ class DownloadOrchestrator:
             *, kind: str,
             label_of: Callable[[Any], str] | None = None,
             expected_duration_of: Callable[[Any], float] | None = None,
+            expected_title_of: Callable[[Any], str] | None = None,
+            expected_artist_of: Callable[[Any], str] | None = None,
             process_steps: Iterable[tuple[str, Callable[[str], str]]] = (),
             manage_sources: bool = True) -> OrchestrationResult:
         """Try candidates in order until one retrieves AND verifies.
@@ -824,7 +838,21 @@ class DownloadOrchestrator:
                     expected = float(expected_duration_of(cand) or 0.0)
                 except (TypeError, ValueError):
                     expected = 0.0
-            acc = self.verify(path, kind, expected_duration=expected)
+            exp_title = ""
+            if expected_title_of is not None:
+                try:
+                    exp_title = str(expected_title_of(cand) or "")
+                except Exception:  # noqa: BLE001 - identity is best-effort
+                    exp_title = ""
+            exp_artist = ""
+            if expected_artist_of is not None:
+                try:
+                    exp_artist = str(expected_artist_of(cand) or "")
+                except Exception:  # noqa: BLE001 - identity is best-effort
+                    exp_artist = ""
+            acc = self.verify(path, kind, expected_duration=expected,
+                              expected_title=exp_title,
+                              expected_artist=exp_artist)
             if not acc.ok:
                 result.attempts.append(CandidateAttempt(
                     label=label, ok=False, reason=acc.reason, path=path))
