@@ -39,6 +39,7 @@ send path then passes them through untouched.
 from __future__ import annotations
 
 import html as _html
+import re as _re
 from dataclasses import dataclass
 from typing import Any
 
@@ -51,6 +52,7 @@ __all__ = [
     "DEFAULT_PRESENTATION", "DEFAULT_STAMP_TEXT",
     "STAMP_CLASSES", "STAMP_HTML", "STAMP_HTML_LEGACY",
     "STAMP_TEXT_STYLED", "apply_stamp",
+    "TELEGRAM_HTML_TAGS", "escape_unknown_html_tags",
     "ResolvedStyle", "resolve_style",
     "WATERMARK_MODES", "DEFAULT_WATERMARK_MODE",
     "MediaMark", "resolve_media_mark",
@@ -195,6 +197,40 @@ def apply_stamp(text: str, *, light: bool = False) -> str:
     if not body.strip() or _closes_with_stamp(body):
         return body
     return body + ("\n" if light else "\n\n") + STAMP_HTML
+
+
+#: Telegram's allowed HTML tags (Bot API). Any other ``<...>`` in a
+#: text sent as HTML is an unsupported start tag and the whole send
+#: is refused — the live defect was a prose placeholder (``<name>``)
+#: in a skills view, riding HTML mode because the stamp is ``<i>``.
+TELEGRAM_HTML_TAGS = frozenset({
+    "b", "strong", "i", "em", "u", "ins", "s", "strike", "del",
+    "a", "code", "pre", "blockquote", "tg-spoiler",
+})
+
+_TAG_START_RE = _re.compile(r"<(/?)([A-Za-z][A-Za-z0-9_-]*)")
+
+
+def escape_unknown_html_tags(text: str) -> str:
+    """Escape ``<...>`` sequences Telegram would refuse as HTML.
+
+    A text sent with parse_mode HTML is parsed WHOLE: one stray
+    ``<name>`` (a prose placeholder, not markup) refuses the
+    entire send. Whitelisted tags pass through untouched —
+    including their attributes (``<blockquote expandable>``,
+    ``<a href="...">``) — and a bare ``<`` that does not start a
+    tag (``a < b``) is left alone. Never raises: on any surprise
+    the text passes through unchanged.
+    """
+    try:
+        def _sub(m: Any) -> str:
+            if m.group(2).lower() in TELEGRAM_HTML_TAGS:
+                return m.group(0)
+            return "&lt;" + m.group(0)[1:]
+
+        return _TAG_START_RE.sub(_sub, str(text or ""))
+    except Exception:  # noqa: BLE001 - styling never eats a message
+        return str(text or "")
 
 
 @dataclass(frozen=True)

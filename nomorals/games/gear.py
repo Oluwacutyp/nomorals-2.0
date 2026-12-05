@@ -478,6 +478,33 @@ class GearStore:
                 out.setdefault(defn.slot, inst)
         return out
 
+    def loadout(self, player_key: str) -> dict[str, dict[str, Any]]:
+        """slot → RPG stat bonuses for what's currently worn.
+
+        The shape ``gear_stat_bonuses`` reads: each piece is a dict
+        keyed ``stat_<attribute>``. Base bonuses come from the
+        catalog definition; loot affixes add on top (via
+        :func:`instance_stats`, whose keys are the bare attribute
+        names). Broken or unequipped pieces contribute nothing.
+        """
+        out: dict[str, dict[str, Any]] = {}
+        for slot, inst in self.equipped(player_key).items():
+            defn = GEAR_CATALOG.get(inst.slug)
+            if defn is None:
+                continue
+            affix = instance_stats(inst)
+            out[slot] = {
+                "stat_strength": int(defn.stat_strength)
+                + int(affix.get("strength", 0)),
+                "stat_stamina": int(defn.stat_stamina)
+                + int(affix.get("stamina", 0)),
+                "stat_mana": int(defn.stat_mana)
+                + int(affix.get("mana", 0)),
+                "stat_intelligence": int(defn.stat_intelligence)
+                + int(affix.get("intelligence", 0)),
+            }
+        return out
+
     def find(self, player_key: str, ref: str) -> GearInstance | None:
         """Resolve a piece by id prefix, slug, or (fuzzy) name."""
         ref = (ref or "").strip().lower()

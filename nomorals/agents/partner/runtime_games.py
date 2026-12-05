@@ -1855,10 +1855,10 @@ class RuntimeGamesMixin:
                             f"     {first} → {second} — "
                             f"{combo.desc}{used_txt}")
                     lines.append("cast one in a live fight with "
-                                 "combo <first> + <second>.")
+                                 "combo first + second.")
                 lines.append("cast actives in the arena with "
-                             "skill <name>; upgrade with "
-                             "/skill upgrade <name>.")
+                             "skill name; upgrade with "
+                             "/skill upgrade name.")
             else:
                 lines.append("no skills learned yet.")
             # The school catalogue lives BEHIND a tap, never in this
@@ -1917,7 +1917,7 @@ class RuntimeGamesMixin:
                 for defn in avail:
                     lines.append("  " + _skill_line(defn).replace(
                         "\n", "\n  "))
-                lines.append("learn one: /skill learn <name>")
+                lines.append("learn one: /skill learn name")
             else:
                 lines.append("you've learned everything the school "
                              "teaches.")
@@ -1953,7 +1953,7 @@ class RuntimeGamesMixin:
                     f"     {first} → {second}\n"
                     f"     {combo.desc}\n"
                     f"     costs: {costs}")
-            lines.append("cast with: combo <first> + <second>")
+            lines.append("cast with: combo first + second")
             text = "\n".join(lines)
             # Cast rides the live fight in THIS chat — the shared
             # rule with the skill list's "your combos" section
@@ -1973,8 +1973,8 @@ class RuntimeGamesMixin:
                 session=_combos_session,
                 session_edit=bool(_combos_session))
         if verb not in ("learn", "upgrade") or len(parts) < 2:
-            return ("usage: /skill  ·  /skill learn <name>  ·  "
-                    "/skill upgrade <name>  ·  /skill combos  ·  "
+            return ("usage: /skill  ·  /skill learn name  ·  "
+                    "/skill upgrade name  ·  /skill combos  ·  "
                     "/skill school")
         defn = resolve_skill(parts[1])
         if defn is None:

@@ -1144,7 +1144,12 @@ class GameEngine:
                          "max_durability": inst.max_durability,
                          "set": defn.set_name,
                          "unbreakable": bool(defn.unbreakable),
-                         "equipped": inst.equipped}
+                         "equipped": inst.equipped,
+                         "stat_strength": int(defn.stat_strength),
+                         "stat_stamina": int(defn.stat_stamina),
+                         "stat_mana": int(defn.stat_mana),
+                         "stat_intelligence": int(
+                             defn.stat_intelligence)}
                 owned.append(entry)
                 if inst.equipped and not inst.broken:
                     worn.setdefault(defn.slot, entry)

@@ -62,6 +62,22 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+// sessionStoreDSN builds the DSN for the whatsmeow session store
+// (whatsmeow.db): foreign keys on, WAL journaling, and a 5s busy
+// timeout — a transient writer lock WAITS instead of failing the
+// save with SQLITE_BUSY (live defect 2026-12-05: a status reaction
+// died on "database is locked (5)" because the default busy timeout
+// is 0). The `=` in busy_timeout=5000 rides URL-encoded (%3d): it
+// sits inside the _pragma query value. A retry above the store
+// would be wrong — the send may already have landed — so the wait
+// lives here, at the store.
+func sessionStoreDSN(dbPath string) string {
+	return "file:" + filepath.ToSlash(dbPath) +
+		"?_pragma=foreign_keys(1)" +
+		"&_pragma=busy_timeout%3d5000" +
+		"&_pragma=journal_mode(WAL)"
+}
+
 // Build identity, surfaced by --version (the supervisor's probe).
 const (
 	bridgeVersion  = "gobridge/1.0.0"
@@ -291,7 +307,7 @@ func main() {
 	ctx := context.Background()
 	dbPath := filepath.ToSlash(filepath.Join(credsAbs, sessionDBName))
 	container, err := sqlstore.New(ctx, "sqlite",
-		"file:"+dbPath+"?_pragma=foreign_keys(1)", nil)
+		sessionStoreDSN(dbPath), nil)
 	if err != nil {
 		logf("failed to open session store: %v", err)
 		os.Exit(1)

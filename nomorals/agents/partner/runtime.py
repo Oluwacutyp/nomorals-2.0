@@ -29,6 +29,7 @@ from ...partner.presence import Presence, decide_presence, human_typing_seconds
 from ...social.chat.base import ChatKind, ChatMessage, ChatRef
 from ...social.chat.gateway import ChatGateway
 from ...social.chat.typography import apply_stamp
+from ...social.chat.typography import escape_unknown_html_tags
 from ...storage.kv import KVStore
 from .brain import PartnerBrain
 from .approvals import _direct_approve, _direct_deny, _key_set
@@ -10319,6 +10320,11 @@ class PartnerRuntime(
             record_failure("runtime.PartnerRuntime._send_control_reply.stamp", e)
         parse_mode = "HTML" if ("<b>" in text or "<code>" in text
                                 or "<i>" in text) else ""
+        if parse_mode:
+            # A stray <name> (prose placeholder) in an HTML send
+            # refuses the whole message — escape what Telegram
+            # does not allow, keep the authored markup.
+            text = escape_unknown_html_tags(text)
         if _progress_state is not None:
             # The turn posted a working message: the final render
             # replaces it in place — one message for the whole
@@ -10505,6 +10511,10 @@ class PartnerRuntime(
                                 or "<i>" in text or "<a " in text
                                 or "<a>" in text
                                 or "<blockquote" in text) else ""
+        if parse_mode:
+            # Same guard as the progress branch above: a stray
+            # <name> in an HTML send refuses the whole message.
+            text = escape_unknown_html_tags(text)
         if session:
             _was_media = self._live_session_registry().is_media(
                 str(message.chat.key or ""), session)
