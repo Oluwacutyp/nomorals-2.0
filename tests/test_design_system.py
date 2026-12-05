@@ -158,13 +158,19 @@ class PicklistDesignTests(unittest.TestCase):
                                "418b837d")
 
     def test_list_is_designed_but_the_load_bearing_lines_hold(self):
+        from nomorals.social.chat.design import name as _name
+
         text = self._list()
         self.assertIn("𝕄𝕌𝕊𝕀ℂ ℙ𝕀ℂ𝕂", text)
         self.assertIn("— pick one", text)
         # Row numbers stay ASCII (the button derivation regex
-        # reads ^(\d{1,2})\. ) and the token stays plain.
-        self.assertIn("1. Lose My Mind — I&T (4:08) [SoundCloud]",
-                      text)
+        # reads ^(\d{1,2})\. ) and the token stays plain. The ROWS
+        # themselves wear the design now (owner order 2026-12-05):
+        # title and artist are names in script.
+        self.assertIn(
+            f"1. {_name('Lose My Mind')} — {_name('I&T')} (4:08) "
+            "[SoundCloud]",
+            text)
         self.assertIn("pick:418b837d", text)
 
     def test_buttons_still_derive_from_the_designed_list(self):

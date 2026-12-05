@@ -208,11 +208,19 @@ class TestFormatDuration:
 
 class TestFormatPicklist:
     def test_compact_lines(self):
+        # Rows wear the design now (owner order 2026-12-05): the
+        # title and artist are names in script. The row NUMBERS stay
+        # plain ASCII and the pick marker stays plain (asserted
+        # below) — those are the load-bearing lines.
+        from nomorals.social.chat.design import name as _name
+
         cands = [_cand("Lifestyle", "Ya Man", 204),
                  _cand("Lifestyle", "Other", 180)]
         msg = format_picklist(cands, "lifestyle", "a1b2c3d4")
-        assert "1. Lifestyle — Ya Man (3:24)" in msg
-        assert "2. Lifestyle — Other (3:00)" in msg
+        assert (f"1. {_name('Lifestyle')} — {_name('Ya Man')} (3:24)"
+                in msg)
+        assert (f"2. {_name('Lifestyle')} — {_name('Other')} (3:00)"
+                in msg)
         assert "pick:a1b2c3d4" in msg
         # compact: no wall of text
         # The design system adds two lines (divider + header),
@@ -220,8 +228,12 @@ class TestFormatPicklist:
         assert len(msg.splitlines()) <= len(cands) + 5
 
     def test_no_artist_no_duration(self):
+        # The row number stays plain ASCII; the title wears the
+        # design (owner order 2026-12-05).
+        from nomorals.social.chat.design import name as _name
+
         msg = format_picklist([_cand("X", "", 0)], "x", "a1b2c3d4")
-        assert "1. X" in msg
+        assert f"1. {_name('X')}" in msg
 
     def test_never_raises(self):
         assert isinstance(format_picklist(None, None, None), str)

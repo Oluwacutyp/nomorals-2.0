@@ -48,7 +48,7 @@ from .download_failures import (
     record_search_failure,
 )
 from .failures import record_failure
-from .picklist import is_confident_match
+from .picklist import is_confident_match, is_junk_track_title
 
 _log = get_logger(__name__)
 
@@ -775,6 +775,14 @@ class SourceResolver:
         for r in out:
             title = (r.title or "").strip()
             if not title:
+                continue
+            # Page/site strings a grown rung returns as "titles"
+            # (freesound chrome: "resend the verification email",
+            # "Collections", "Random sound") are not tracks — they
+            # never reach a pick list, the fall-through, or the
+            # resolve chain.  The attempts trail above still records
+            # that the source was tried.
+            if is_junk_track_title(title):
                 continue
             # Non-downloadable hits (metadata-only / protected
             # streams) are not candidates — nothing can download

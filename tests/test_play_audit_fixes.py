@@ -371,8 +371,13 @@ def test_picklist_shows_source_and_preview():
     assert "30s preview" in msg
     assert "[iTunes" in msg
     assert "[Bandcamp]" in msg
-    # Button parsing still works: lines start "N. ".
-    assert "1. Full Song" in msg
+    # Button parsing still works: lines start "N. ". The row
+    # itself wears the design now (owner order 2026-12-05): the
+    # title is a name in script — the row NUMBER stays plain
+    # ASCII, which is what the parsing keys on.
+    from nomorals.social.chat.design import name as _name
+
+    assert f"1. {_name('Full Song')}" in msg
     assert "pick:a1b2c3d4" in msg
 
 

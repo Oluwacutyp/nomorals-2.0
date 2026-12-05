@@ -43,6 +43,7 @@ __all__ = [
     "match_confidence",
     "is_confident_match",
     "artists_contradict",
+    "is_junk_track_title",
     "parse_title_artist",
     "search_query_for",
     "format_picklist",
@@ -534,6 +535,37 @@ _KIND_LABELS = {
 }
 
 
+#: Page/site strings a grown freesound rung returns as "titles" —
+#: the site's chrome, not a track (owner screenshot 2026-12-05:
+#: "resend the verification email", "Collections", "Random sound"
+#: [grown:cdn.freesound.org]).  A candidate carrying one never
+#: reaches a pick list.
+_JUNK_TRACK_TITLES = frozenset({
+    "resend the verification email",
+    "collections",
+    "random sound",
+})
+
+
+def is_junk_track_title(title: Any) -> bool:
+    """True when ``title`` is a page/site string, not a track.
+
+    Normalized (lowercased, whitespace collapsed); a trailing
+    ``[...]`` bracket suffix (the grown source's domain tag) is
+    stripped first, so ``"Collections [grown:cdn.freesound.org]"``
+    is junk exactly like ``"Collections"``.  A real track that
+    merely shares a word (``"Collections of Love"``,
+    ``"Random Sound Waves"``) is not junk — the match is on the
+    whole title, never a substring.  Never raises.
+    """
+    try:
+        t = re.sub(r"\s+", " ", str(title or "")).strip().lower()
+        t = re.sub(r"\s*\[[^\]]*\]\s*$", "", t).strip()
+        return t in _JUNK_TRACK_TITLES
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def format_picklist(candidates: list[Any], query: str, token: str) -> str:
     """Compact numbered pick-list.  Never raises.
 
@@ -542,7 +574,8 @@ def format_picklist(candidates: list[Any], query: str, token: str) -> str:
 
     The list is one rung of the message design system
     (``social.chat.design``): the house divider, the double-struck
-    ``MUSIC PICK`` header, the requested song as a name in script.
+    ``MUSIC PICK`` header, the requested song as a name in script —
+    and the ROWS wear it too (title and artist as names in script).
     Two lines are load-bearing and stay byte-identical plain ASCII:
 
     * the row numbers (``1. …``) — the adapters derive the tappable
@@ -566,7 +599,7 @@ def format_picklist(candidates: list[Any], query: str, token: str) -> str:
             title = (getattr(c, "title", "") or "untitled").strip()
             artist = (getattr(c, "artist", "") or "").strip()
             dur = format_duration(getattr(c, "duration", 0))
-            who = f" — {artist}" if artist else ""
+            who = f" — {name(artist)}" if artist else ""
             when = f" ({dur})" if dur and dur != "0:00" else ""
             kind = str(getattr(c, "kind", "") or "").lower()
             label = _KIND_LABELS.get(kind, "") or kind
@@ -582,7 +615,9 @@ def format_picklist(candidates: list[Any], query: str, token: str) -> str:
                 tag = f" [{label}]"
             else:
                 tag = ""
-            lines.append(f"{i}. {title}{who}{when}{tag}")
+            # The row number stays plain ASCII (the derivation keys
+            # on it); the title and artist wear the design.
+            lines.append(f"{i}. {name(title)}{who}{when}{tag}")
         lines.append("tap a button below 👇")
         if token:
             lines.append(f"pick:{token}")

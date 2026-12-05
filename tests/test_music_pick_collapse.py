@@ -161,11 +161,15 @@ def test_telegram_offer_collapses_blocked_lines():
     assert "only as a 30-second preview" in offer
     # The pick list itself is untouched and up front: the styled
     # header, ASCII rows, the pick token the adapters derive
-    # buttons from.
+    # buttons from. The rows wear the design now (owner order
+    # 2026-12-05): the title is a name in script — the row NUMBER
+    # stays plain ASCII, which is what the derivation keys on.
     from nomorals.social.chat.design import header as _header
+    from nomorals.social.chat.design import name as _name
 
     assert _header("MUSIC PICK") in offer
-    assert re.search(r"^1\. Some Song", offer, re.M)
+    assert re.search(rf"^1\. {re.escape(_name('Some Song'))}", offer,
+                     re.M)
     assert re.search(r"pick:[0-9a-f]{8}", offer)
 
 

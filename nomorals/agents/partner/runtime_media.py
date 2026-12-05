@@ -2635,7 +2635,8 @@ class RuntimeMediaMixin:
 
     def _edit_chat_message(self, chat: Any, message_id: str,
                            text: str, *, progress: bool = False,
-                           buttons: Any = _EDIT_BUTTONS_UNSET) -> bool:
+                           buttons: Any = _EDIT_BUTTONS_UNSET,
+                           parse_mode: str = "") -> bool:
         """Edit one of Devon's own messages in *chat* in place.
 
         Verb ladder: ``edit_message`` (the unthrottled final edit —
@@ -2655,6 +2656,17 @@ class RuntimeMediaMixin:
         tappable rows instead of losing its keyboard; a list passes
         through as-is, and an explicit empty list clears the
         keyboard.
+
+        ``parse_mode`` renders the edit exactly like the send it
+        replaces (the live-session path passes the same mode its
+        send would have used, so styled text survives the edit
+        instead of showing raw tags): the /play failure/offer edit
+        passes ``"HTML"`` when the text carries a blockquote, so
+        the collapse renders as a real expandable blockquote
+        instead of literal ``<blockquote expandable>`` tags.  ``""``
+        keeps today's plain behaviour.  An adapter whose edit verb
+        takes no ``parse_mode`` kwarg falls back (``TypeError`` →
+        retry without it), so old adapters keep landing.
         """
         if not message_id:
             return False
@@ -2674,10 +2686,19 @@ class RuntimeMediaMixin:
             try:
                 if name == "edit_message":
                     try:
-                        out = verb(chat, str(message_id), text,
-                                   buttons=buttons)
+                        if parse_mode:
+                            out = verb(chat, str(message_id), text,
+                                       buttons=buttons,
+                                       parse_mode=parse_mode)
+                        else:
+                            out = verb(chat, str(message_id), text,
+                                       buttons=buttons)
                     except TypeError:
-                        out = verb(chat, str(message_id), text)
+                        try:
+                            out = verb(chat, str(message_id), text,
+                                       buttons=buttons)
+                        except TypeError:
+                            out = verb(chat, str(message_id), text)
                 else:
                     out = verb(chat, str(message_id), text)
             except Exception as e:  # noqa: BLE001 - best-effort edit
@@ -3075,8 +3096,14 @@ class RuntimeMediaMixin:
                 from ...media.picklist import PICK_MARKER_RE
 
                 if PICK_MARKER_RE.search(final):
+                    # The offer carries a real blockquote when the
+                    # failure detail collapsed behind one: the edit
+                    # must carry parse_mode HTML, or Telegram shows
+                    # the literal tags (owner screenshot 2026-12-05).
                     edited = self._edit_chat_message(
-                        chat, ack_id, final, buttons=None)
+                        chat, ack_id, final, buttons=None,
+                        parse_mode="HTML" if "<blockquote" in final
+                        else "")
                 elif not sent:
                     # A failure final rides the designed card like
                     # every other stage message, never plain text.
@@ -3089,7 +3116,9 @@ class RuntimeMediaMixin:
                     edited = self._edit_chat_message(
                         chat, ack_id,
                         render_music_stage(_shown_title,
-                                           _shown_artist, final))
+                                           _shown_artist, final),
+                        parse_mode="HTML" if "<blockquote" in final
+                        else "")
                 else:
                     # Success but the ack could not be deleted
                     # (no delete verb on the surface): the raw
