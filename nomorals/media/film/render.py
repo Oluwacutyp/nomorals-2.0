@@ -40,7 +40,7 @@ from ..edit_engine.render_queue import (
     segments_for_ranges,
 )
 from ..effects import effects as fx_effects
-from ..effects.composition import render_composition
+from ..effects.composition import flatten_rgba, render_composition
 from ..effects.store import CompositionStore, effects_path
 from ..motion_studio._core import encode_frames, ffmpeg_path, find_font
 from ..sound.movie import mix_movie_audio
@@ -189,8 +189,12 @@ class _Sampler:
             frame[:, :] = color
         elif clip.kind == "composition":
             comp = self.comp_store.load(clip.source)
-            frame = np.asarray(render_composition(
-                comp, media_t, html_frame=self._html_frame))
+            # render_composition returns RGBA (a keyed layer is
+            # transparent where the screen was); the film frame is
+            # RGB, flattened over the composition's background.
+            frame = np.asarray(flatten_rgba(render_composition(
+                comp, media_t, html_frame=self._html_frame),
+                comp.background))
             if frame.shape[:2] != (self.height, self.width):
                 frame = np.asarray(
                     Image.fromarray(frame).resize(

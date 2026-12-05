@@ -2,15 +2,22 @@
 
 EffectCraft ships 308 named effects; Devon's registry carries the
 families that have a real, deterministic raster implementation here
-(21 effects), each one a pure function ``PIL.Image -> PIL.Image``.
-The upstream catalogue is named honestly in the survey — effects
-with no real implementation are NOT listed, so a name in
-``list_effects()`` always does what it says.
+(43 effects: the original 21, plus the 15-effect keying family and
+the 7-effect LUT/OCIO family), each one a pure function
+``PIL.Image -> PIL.Image``. The upstream catalogue is named honestly
+in the survey — effects with no real implementation are NOT listed,
+so a name in ``list_effects()`` always does what it says.
 
 Every effect validates its parameters (unknown name or an
 out-of-range value is an :class:`EffectError`, never a silent
 clamp) and is deterministic: the same input + params give the same
 pixels, every time.
+
+The original 21 effects validate numbers only (``_check``); the
+keying and LUT families take richer parameters — colours, enums,
+booleans, file paths, points and rects — validated by
+``nomorals.media.effects._params`` and rendered by
+:func:`effect_params` with a ``kind`` per parameter.
 """
 
 from __future__ import annotations
@@ -22,6 +29,14 @@ from typing import Any
 import numpy as np
 from PIL import Image, ImageEnhance, ImageFilter, ImageOps
 
+from ._params import EffectError, public_params
+from .keying import EFFECTS as _KEYING_EFFECTS
+from .keying import PARAM_SPECS as _KEYING_SPECS
+from .keying import UPSTREAM_IDS as _KEYING_IDS
+from .lut import EFFECTS as _LUT_EFFECTS
+from .lut import PARAM_SPECS as _LUT_SPECS
+from .lut import UPSTREAM_IDS as _LUT_IDS
+
 __all__ = [
     "EffectError",
     "apply_effect",
@@ -29,9 +44,8 @@ __all__ = [
     "list_effects",
 ]
 
-
-class EffectError(ValueError):
-    """Unknown effect, unknown parameter, or an out-of-range value."""
+# Upstream EffectCraft ids, by Devon effect name (keying + LUT families).
+UPSTREAM_IDS = {**_KEYING_IDS, **_LUT_IDS}
 
 
 # -- helpers ---------------------------------------------------------------
@@ -267,6 +281,13 @@ _EFFECTS: dict[str, Callable[[Image.Image, dict[str, Any]], Image.Image]] = {
     "levels": _levels,
     "chroma_key": _chroma_key,
     "unsharp_mask": _unsharp_mask,
+    **_KEYING_EFFECTS,
+    **_LUT_EFFECTS,
+}
+
+_TYPED_SPECS: dict[str, dict[str, dict[str, Any]]] = {
+    **_KEYING_SPECS,
+    **_LUT_SPECS,
 }
 
 _PARAM_SPECS: dict[str, dict[str, tuple[Any, Any, Any]]] = {
@@ -307,7 +328,15 @@ def list_effects() -> list[str]:
 
 
 def effect_params(name: str) -> dict[str, dict[str, Any]]:
-    """Parameter spec for ``name``: {param: {default, min, max}}."""
+    """Parameter spec for ``name``.
+
+    The original 21 effects render ``{param: {default, min, max}}``;
+    the keying and LUT families render the typed spec from
+    ``_params.public_params`` (each parameter carries a ``kind``:
+    number, color, enum, boolean, string, point or rect).
+    """
+    if name in _TYPED_SPECS:
+        return public_params(_TYPED_SPECS[name])
     if name not in _PARAM_SPECS:
         raise EffectError(f"unknown effect {name!r}")
     return {k: {"default": d, "min": lo, "max": hi}

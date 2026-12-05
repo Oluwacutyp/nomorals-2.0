@@ -31,6 +31,7 @@ __all__ = [
     "Composition",
     "CompositionError",
     "Layer",
+    "flatten_rgba",
     "render_composition",
     "render_composition_video",
 ]
@@ -62,6 +63,52 @@ def _value(track_or_float: float | PropertyTrack, t: float) -> float:
     return float(track_or_float)
 
 
+def _serialise_effect(effect: dict[str, Any]) -> dict[str, Any]:
+    """An effect for ``to_dict``: track-valued params become
+    ``{"track": ...}`` so the document stays JSON-safe."""
+    out = dict(effect)
+    params = effect.get("params") or {}
+    out["params"] = {
+        k: ({"track": v.to_dict()} if isinstance(v, PropertyTrack) else v)
+        for k, v in params.items()}
+    return out
+
+
+def _restore_effect(effect: dict[str, Any]) -> dict[str, Any]:
+    """An effect from ``from_dict``: ``{"track": ...}`` params become
+    :class:`PropertyTrack` objects again."""
+    out = dict(effect)
+    params = effect.get("params") or {}
+    out["params"] = {
+        k: (PropertyTrack.from_dict(v["track"])
+            if isinstance(v, dict) and "track" in v else v)
+        for k, v in params.items()}
+    return out
+
+
+def _resolve_effect_params(params: dict[str, Any], t: float) -> dict[str, Any]:
+    """Effect params at time ``t``: track values are sampled, every
+    other value (numbers, colours, names, paths, points, rects)
+    passes through untouched."""
+    return {k: (float(v.sample(t)) if isinstance(v, PropertyTrack) else v)
+            for k, v in params.items()}
+
+
+def flatten_rgba(img: Image.Image,
+                 background: tuple[int, int, int] = (0, 0, 0)) -> Image.Image:
+    """Composite an RGBA image over an opaque ``background`` and
+    return RGB. ``render_composition`` returns RGBA — a keyed layer is
+    transparent where the screen was — and the composition's
+    ``background`` is the flatten backdrop: the video frame, the film
+    clip and the camera all see the flattened frame, never the
+    transparent canvas."""
+    if img.mode != "RGBA":
+        return img.convert("RGB")
+    base = Image.new("RGBA", img.size, (*background, 255))
+    base.alpha_composite(img)
+    return base.convert("RGB")
+
+
 @dataclass
 class Layer:
     """One layer of a composition.
@@ -71,7 +118,9 @@ class Layer:
     ``rotation`` (degrees, default 0). Each value is a plain number
     or a :class:`~.keyframes.PropertyTrack`. ``opacity`` is a number
     or a track too. ``effects`` is a list of ``{"name": ..., "params":
-    {...}}`` raster effects, applied bottom-to-top in order.
+    {...}}`` raster effects, applied bottom-to-top in order; an
+    effect parameter may itself be a :class:`PropertyTrack`, sampled
+    at the frame time — so a keyer's tolerance can open over a shot.
 
     An ``html`` layer carries a whole HTML page in ``html`` (inline,
     no network): the page is rendered in a browser tab at the layer's
@@ -151,7 +200,7 @@ class Layer:
                           for k, v in self.transform.items()},
             "opacity": _serialise(self.opacity),
             "blend": self.blend,
-            "effects": list(self.effects),
+            "effects": [_serialise_effect(e) for e in self.effects],
             "visible": self.visible,
         }
 
@@ -176,7 +225,7 @@ class Layer:
                        for k, v in (data.get("transform") or {}).items()},
             opacity=_restore(data.get("opacity", 1.0)),
             blend=str(data.get("blend", "normal")),
-            effects=list(data.get("effects") or []),
+            effects=[_restore_effect(e) for e in (data.get("effects") or [])],
             visible=bool(data.get("visible", True)),
         )
 
@@ -314,14 +363,19 @@ def _blend(base: np.ndarray, layer: np.ndarray, mode: str) -> np.ndarray:
 
 def render_composition(comp: Composition, t: float,
                        *, html_frame=None) -> Image.Image:
-    """The composition's frame at time ``t`` (seconds), RGB.
+    """The composition's frame at time ``t`` (seconds), RGBA.
+
+    The canvas starts transparent: a keyed layer is transparent
+    where the screen was, and the composition's ``background`` is
+    only the flatten backdrop (see :func:`flatten_rgba`), not a
+    layer. Effect parameters that are :class:`PropertyTrack` objects
+    are sampled at ``t``.
 
     ``html_frame`` is the browser-backed frame source for ``html``
     layers (see :func:`_render_layer_bitmap`); compositions without
     one render exactly as before.
     """
-    canvas = Image.new("RGBA", (comp.width, comp.height),
-                       (*comp.background, 255))
+    canvas = Image.new("RGBA", (comp.width, comp.height), (0, 0, 0, 0))
     for layer in comp.layers:
         if not layer.visible:
             continue
@@ -337,9 +391,12 @@ def render_composition(comp: Composition, t: float,
             bitmap = bitmap.rotate(rotation, resample=Image.BICUBIC,
                                    expand=False)
         for effect in layer.effects:
-            bitmap = fx_effects.apply_effect(
-                effect["name"], bitmap.convert("RGB"),
-                effect.get("params") or {}).convert("RGBA")
+            params = _resolve_effect_params(effect.get("params") or {}, t)
+            result = fx_effects.apply_effect(effect["name"], bitmap, params)
+            # RGB effects come back RGB; RGBA effects (the keyers)
+            # keep the matte — the canvas stays RGBA either way.
+            bitmap = result if result.mode == "RGBA" \
+                else result.convert("RGBA")
         opacity = _value(layer.opacity, t)
         if not 0.0 <= opacity <= 1.0:
             raise CompositionError(
@@ -374,9 +431,13 @@ def render_composition(comp: Composition, t: float,
         patch = Image.fromarray(
             np.clip(merged, 0, 255).astype(np.uint8), mode="RGB")
         canvas.paste(patch, (cx0, cy0))
-    out = canvas.convert("RGB")
+    out = canvas
     if comp.camera is not None:
-        out = apply_camera(out, comp.camera, background=comp.background)
+        # The camera works on a flat RGB plate: flatten over the
+        # background, warp, and return RGBA (the warp flattens).
+        out = apply_camera(flatten_rgba(out, comp.background),
+                           comp.camera,
+                           background=comp.background).convert("RGBA")
     return out
 
 
@@ -394,8 +455,9 @@ def render_composition_video(comp: Composition, out: str | Path, *,
         Path(workdir).mkdir(parents=True, exist_ok=True)
     n = comp.n_frames
     render_sequence(n, comp.width, comp.height, comp.fps, out_path,
-                    lambda i, t: np.asarray(
-                        render_composition(comp, t, html_frame=html_frame)),
+                    lambda i, t: np.asarray(flatten_rgba(
+                        render_composition(comp, t, html_frame=html_frame),
+                        comp.background)),
                     audio=audio)
     return {"ok": True, "path": str(out_path), "frames": n,
             "duration": comp.duration, "fps": comp.fps,
