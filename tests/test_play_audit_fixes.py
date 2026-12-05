@@ -517,7 +517,12 @@ def test_control_play_not_found_uses_short_cookies_hint():
         def __init__(self, context):
             pass
 
-        def resolve(self, query):
+        # Mirrors SourceResolver.resolve's optional kwargs
+        # (budget_s / match): the play path passes the parsed
+        # (title, artist) as match, and a double that rejects the
+        # kwarg dies with TypeError before the honest failure line
+        # is composed.
+        def resolve(self, query, **kwargs):
             return failed
 
         def search_candidates(self, query, limit=8):

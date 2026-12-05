@@ -455,8 +455,15 @@ def _download_python_api(
         # retired *_PROXY env window and wins over the ambient env.
         options["proxy"] = proxy
     if audio_only:
+        # FFmpegMetadata rides after the extraction: the downloaded
+        # file carries the source's title/artist tags, so the
+        # full-track verdict has tags to judge — a tagless download
+        # (SoundCloud's shape before this) left the verdict with
+        # nothing but duration, and a wrong-artist file of its own
+        # length verified (owner report 2026-12-04).
         options["postprocessors"] = [
-            {"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "192"}
+            {"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "192"},
+            {"key": "FFmpegMetadata", "add_metadata": True},
         ]
     def hook(state: dict[str, Any]) -> None:
         if _cancel_requested():
@@ -625,7 +632,10 @@ def _download_cli(
         "--no-playlist", "--retries", "3", "--newline",
     ] + _cookie_args + (["--proxy", proxy] if proxy else []) + [url]
     if audio_only:
-        argv += ["-x", "--audio-format", "mp3"]
+        # --embed-metadata: same reason as the FFmpegMetadata
+        # postprocessor on the Python-API path — the file must carry
+        # its title/artist tags for the verdict to judge.
+        argv += ["-x", "--audio-format", "mp3", "--embed-metadata"]
     if which("ffmpeg"):
         argv += ["--ffmpeg-location", which("ffmpeg") or "ffmpeg"]
     if _cancel_requested():

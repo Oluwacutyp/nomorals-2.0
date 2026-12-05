@@ -8,6 +8,10 @@ compared the file's own tags against the request.
 Pinned here:
 - a much-longer file is REJECTED (duration is two-sided now);
 - a file whose tags name a different track is REJECTED;
+- a same-title file whose tags name a different artist is
+  REJECTED — a cover is pick-list material, never auto-delivery
+  as the original (changed 2026-12-05, owner report: Deezy
+  Blaze's "Lose My Mind" served for T.I. Blaze);
 - a refused file falls through to the next candidate, never sent;
 - when no candidate verifies, the reply is the honest absence, never
   a wrong song served;
@@ -155,19 +159,26 @@ def test_verdict_does_not_reject_on_absent_tags():
     assert state == "verified"
 
 
-def test_verdict_does_not_reject_a_cover_on_artist_alone():
-    """Same title, different artist is a cover, not a different
-    track — duration decides, tags alone do not refuse it."""
+def test_verdict_rejects_a_cover_on_artist_alone():
+    """CHANGED 2026-12-05 (owner report: "Lose My Mind" by Deezy
+    Blaze served for T.I. Blaze): same title, different artist is
+    a cover — and a cover is pick-list material, never auto-delivery
+    as the original.  The old pin ("duration decides, tags alone do
+    not refuse it") WAS the hole: a wrong-artist file of its own
+    length verified.  Duration still decides when there is no
+    artist tag to judge (see
+    test_verdict_does_not_reject_on_absent_tags)."""
     from nomorals.media.library import full_track_verdict
 
     with mock.patch("nomorals.media.library.read_metadata",
                     return_value={"duration": 150.0,
                                   "title": "WACKO PLAY",
                                   "artist": "Someone Else"}):
-        state, _why = full_track_verdict(
+        state, why = full_track_verdict(
             "/tmp/x.mp3", 151.0,
             expected_title="WACKO PLAY", expected_artist="Khaid")
-    assert state == "verified"
+    assert state == "rejected"
+    assert "Someone Else" in why
 
 
 def test_verdict_still_unverified_with_nothing_to_check_against():

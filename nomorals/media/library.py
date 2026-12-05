@@ -40,6 +40,7 @@ from urllib.parse import urlsplit
 from ..core.errors import NoMoralsError, ToolError
 from ..core.logging_setup import get_logger
 from ..core.policy import Capability
+from .picklist import artists_contradict
 
 _log = get_logger(__name__)
 
@@ -234,18 +235,6 @@ def _titles_match(tag_title: str, expected_title: str,
     return False
 
 
-def _artists_match(tag_artist: str, expected_artist: str) -> bool:
-    """Do the two artist names share anything?  One shared token
-    counts — "lil khaid" is still Khaid."""
-    tag = _normalize_track_text(tag_artist)
-    exp = _normalize_track_text(expected_artist)
-    if not tag or not exp:
-        return False
-    if tag == exp or tag in exp or exp in tag:
-        return True
-    return bool(set(tag.split()) & set(exp.split()))
-
-
 def _tag_evidence(path: str, meta: dict[str, Any]) -> tuple[str, str]:
     """The file's own title/artist as tag evidence, or ("", "") when
     there is none worth judging by.
@@ -320,8 +309,19 @@ def full_track_verdict(path: str,
                 f"{' by ' + tag_artist if tag_artist else ''}) — "
                 f"not {exp_title}"
                 f"{' by ' + exp_artist if exp_artist else ''}")
-    if not tag_title and exp_artist and tag_artist \
-            and not _artists_match(tag_artist, exp_artist):
+    if exp_artist and tag_artist and artists_contradict(
+            tag_artist, exp_artist):
+        # The file's own tags name a different artist than the one
+        # requested — a cover, a re-upload, a namesake — never the
+        # original, however well the title and duration agree.  A
+        # cover is pick-list material, never auto-delivery as the
+        # original (owner report 2026-12-04: "Lose My Mind" by
+        # Deezy Blaze served for T.I. Blaze).  This fires with or
+        # without title evidence: the old shape only checked the
+        # artist when the file carried no title at all, so a
+        # same-title wrong-artist file sailed through as a "cover".
+        # An absent artist tag is absence of evidence, not a
+        # contradiction.
         return ("rejected",
                 f"the file's tags name a different artist "
                 f"({tag_artist}) — not {exp_artist}")

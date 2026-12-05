@@ -48,6 +48,7 @@ from .download_failures import (
     record_search_failure,
 )
 from .failures import record_failure
+from .picklist import is_confident_match
 
 _log = get_logger(__name__)
 
@@ -557,12 +558,21 @@ class SourceResolver:
     # ── public API ────────────────────────────────────────────────────
 
     def resolve(self, query: Any, *,
-                budget_s: float | None = None) -> ResolvedAudio:
+                budget_s: float | None = None,
+                match: tuple[str, str] | None = None) -> ResolvedAudio:
         """Resolve anything playable.  Never raises.
 
         ``budget_s`` bounds the whole chain (default
         :func:`resolver_budget`): no NEW strategy starts once the
         budget is spent, and the truncation is recorded on the result.
+
+        ``match`` is the request's parsed ``(title, artist)`` when
+        the caller parsed one (``/play <title> by <artist>``): a
+        chain win must then also be a confident match for it, so a
+        non-matching hit from an early source does not stop the
+        chain before the source holding the real track is tried.
+        ``None`` (vague queries, URLs, paths, plain lookups) keeps
+        today's first-downloadable-hit behaviour.
         """
         result = ResolvedAudio()
         q = query.strip() if isinstance(query, str) else ""
@@ -587,7 +597,8 @@ class SourceResolver:
                 # Not actually a file — fall through to text search,
                 # keeping the attempt log so the report stays truthful.
                 result.ok = False
-            return self._resolve_text(q, result, deadline=deadline)
+            return self._resolve_text(q, result, deadline=deadline,
+                                      match=match)
         except Exception as exc:  # noqa: BLE001 — resolve() never raises
             result.errors.append(f"resolver crashed: {exc}")
             _log.warning("SourceResolver.resolve crashed on %r: %s",
@@ -1102,7 +1113,8 @@ class SourceResolver:
 
     def _run_chain(self, result: ResolvedAudio,
                    strategies: list[tuple[str, Callable[[], ResolvedAudio]]],
-                   *, deadline: float | None = None
+                   *, deadline: float | None = None,
+                   match: tuple[str, str] | None = None
                    ) -> ResolvedAudio:
         """Try each strategy in order; first DOWNLOADABLE success wins.
 
@@ -1118,12 +1130,26 @@ class SourceResolver:
         full attempt log, so the caller can explain what was found and
         why it can't be delivered instead of "couldn't find".
 
+        ``match`` is the request's parsed ``(title, artist)``: when
+        set, a downloadable hit must ALSO be a confident match for
+        it to win — a non-confident hit is recorded and the chain
+        keeps going, so an early source's wrong-artist hit does not
+        stop the chain before the source holding the real track is
+        tried (owner report 2026-12-04: SoundCloud's wrong-artist
+        "Lose My Mind" winning before Audiomack was tried).  When
+        nothing confident exists, the FIRST non-confident
+        downloadable hit is returned instead of a failure — today's
+        pick-list fallback, unchanged.  The workspace scan is
+        exempt: a local file is the user's own library, never a
+        substitution.
+
         ``deadline`` (a ``time.monotonic()`` stamp) stops STARTING new
         strategies once the budget is spent: the truncation is recorded
         in the attempt trail and on ``result.truncated`` instead of
         pretending every source was tried.
         """
         first_blocked: ResolvedAudio | None = None
+        first_nonconfident: ResolvedAudio | None = None
         for name, fn in strategies:
             if deadline is not None and time.monotonic() >= deadline:
                 result.truncated = True
@@ -1156,6 +1182,19 @@ class SourceResolver:
                 if first_blocked is None:
                     first_blocked = out
                 continue
+            if match is not None and name != "workspace-scan" \
+                    and not is_confident_match(
+                        out.title, out.artist, match[0], match[1]):
+                # A downloadable hit that is not a confident match
+                # for the parsed request does not win the chain —
+                # record it and keep going.  The first such hit is
+                # the fallback when nothing confident exists.
+                result.attempts.append(
+                    f"{name} — ok ({out.source_name}; not a "
+                    f"confident match for the request)")
+                if first_nonconfident is None:
+                    first_nonconfident = out
+                continue
             result.attempts.append(f"{name} — ok ({out.source_name})")
             result.ok = True
             result.path_or_url = out.path_or_url
@@ -1170,6 +1209,24 @@ class SourceResolver:
             result.extra_tracks = out.extra_tracks
             if out.hint and not result.hint:
                 result.hint = out.hint
+            return result
+        if first_nonconfident is not None:
+            # Nothing confident anywhere — today's pick-list
+            # fallback: the first downloadable hit, so the caller
+            # can present it instead of a bare failure.
+            result.ok = True
+            result.path_or_url = first_nonconfident.path_or_url
+            result.title = first_nonconfident.title
+            result.artist = first_nonconfident.artist
+            result.duration = first_nonconfident.duration
+            result.kind = first_nonconfident.kind
+            result.source_name = first_nonconfident.source_name
+            result.downloadable = first_nonconfident.downloadable
+            result.preview_only = first_nonconfident.preview_only
+            result.block_reason = first_nonconfident.block_reason
+            result.extra_tracks = first_nonconfident.extra_tracks
+            if first_nonconfident.hint and not result.hint:
+                result.hint = first_nonconfident.hint
             return result
         if first_blocked is not None:
             # Nothing downloadable — return the first found-but-blocked
@@ -1275,7 +1332,9 @@ class SourceResolver:
 
     def _resolve_text(self, query: str,
                       result: ResolvedAudio, *,
-                      deadline: float | None = None) -> ResolvedAudio:
+                      deadline: float | None = None,
+                      match: tuple[str, str] | None = None
+                      ) -> ResolvedAudio:
         # MANY sources, in chain order (see MUSIC_SEARCH_SOURCES).
         # Downloadable/full-track sources first; MP3.pm and the
         # MP3Juice mirror first among the remote sources (owner
@@ -1355,7 +1414,8 @@ class SourceResolver:
         # exactly the list above, in this order.
         reg = self._registry()
         if reg is None:
-            return self._run_chain(result, strategies, deadline=deadline)
+            return self._run_chain(result, strategies, deadline=deadline,
+                                   match=match)
         items: list[tuple[str, Any, Any]] = []
         for name, fn in strategies:
             desc = self._desc_for_strategy(reg, name)
@@ -1370,7 +1430,7 @@ class SourceResolver:
         ordered = self._order_music(reg, items)
         return self._run_chain(
             result, [(name, fn) for name, fn, _desc in ordered],
-            deadline=deadline)
+            deadline=deadline, match=match)
 
     def _s_blog_search(self, query: str, cls_name: str,
                        kind: str) -> ResolvedAudio:

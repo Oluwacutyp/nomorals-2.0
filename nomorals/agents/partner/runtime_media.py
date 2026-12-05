@@ -3759,7 +3759,14 @@ class RuntimeMediaMixin:
         """
         from ...media.resolver import SourceResolver
 
-        resolution = SourceResolver(self.context).resolve(search_q)
+        # A parsed (title, artist) rides into the chain: a
+        # non-confident hit from an early source must not stop it
+        # before the source holding the real track is tried (owner
+        # report 2026-12-04).  No parsed title — vague query or
+        # URL — keeps today's first-hit behaviour.
+        resolution = SourceResolver(self.context).resolve(
+            search_q,
+            match=((title_q, artist_q) if title_q else None))
         if not resolution.ok:
             # Never a dead end — tried + why + hint via PlayService
             # (pure formatting, no extra network).
@@ -5802,11 +5809,21 @@ class RuntimeMediaMixin:
                 # route; an UNVERIFIED property rides the facts and
                 # the plain identity line claims no verification.
                 from ...media.download_orchestrator import DownloadOrchestrator
+                # Gated (a parsed request): the file must be the
+                # REQUESTED track, not merely agree with the
+                # candidate that served it — a wrong-artist file of
+                # its own length verifies against its own
+                # candidate's identity and would otherwise be sent
+                # as the original (owner report 2026-12-04).
+                # Ungated (a pick, a URL): the item's own identity
+                # stays the expectation — the user chose that copy.
                 acc = DownloadOrchestrator().verify(
                     path, "song",
                     expected_duration=float(item.get("duration") or 0),
-                    expected_title=str(item.get("title") or ""),
-                    expected_artist=str(item.get("artist") or ""))
+                    expected_title=(q_title if gated else
+                                    str(item.get("title") or "")),
+                    expected_artist=(q_artist if gated else
+                                     str(item.get("artist") or "")))
                 if not acc.ok:
                     if acc.facts.get("verify_state") == "rejected":
                         outcomes[name] = (

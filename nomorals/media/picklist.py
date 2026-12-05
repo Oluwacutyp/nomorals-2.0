@@ -42,6 +42,7 @@ __all__ = [
     "is_specific",
     "match_confidence",
     "is_confident_match",
+    "artists_contradict",
     "parse_title_artist",
     "search_query_for",
     "format_picklist",
@@ -382,6 +383,36 @@ def _match_tokens(text: str) -> list[str]:
         return []
 
 
+def _squash_name(name: str) -> str:
+    """A name with case, punctuation and spacing erased: "T.I.",
+    "TI" and "t.i" are the same name.  Artist identity only, never
+    titles."""
+    return re.sub(r"[^a-z0-9]", "", (name or "").lower())
+
+
+def artists_contradict(artist_a: str, artist_b: str) -> bool:
+    """Do two artist names name DIFFERENT artists?
+
+    Agreeing names are equal once squashed, or one contains the
+    other ("lil khaid" is still Khaid; a channel called
+    "T.I Blaze_Music" is still T.I. Blaze).  Anything else
+    contradicts — "Deezy Blaze" is not "T.I Blaze" for sharing the
+    token "blaze", and "A.Ti" is not "ti blaze" for sharing "ti"
+    (owner report 2026-12-04: SoundCloud re-uploads of "Lose My
+    Mind" by other artists served as T.I. Blaze).  An empty name
+    never contradicts: no artist was stated, so there is nothing to
+    contradict.  Never raises.
+    """
+    try:
+        a = _squash_name(artist_a)
+        b = _squash_name(artist_b)
+        if not a or not b:
+            return False
+        return not (a == b or a in b or b in a)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def match_confidence(cand_title: str, cand_artist: str,
                      query_title: str, query_artist: str) -> float:
     """How well a candidate matches a parsed request, 0.0–1.0.
@@ -419,6 +450,11 @@ def is_confident_match(cand_title: str, cand_artist: str,
       shares the parenthetical ("Ya Man Ain't Me" for "Lifestyle
       (YA MAN)") is a different song, however many words overlap;
     * title recall clears :data:`MATCH_RECALL_FLOOR`;
+    * the candidate's artist field, when it names an artist, does
+      not contradict the requested artist — a re-upload, a cover,
+      a namesake is never auto-delivery as the original, however
+      many tokens the title shares (an empty artist field keeps the
+      title-evidence fallback below);
     * when the request named an artist, the candidate's
       title/artist covers at least half of it;
     * the F1 clears :data:`MATCH_SCORE_FLOOR`.
@@ -438,6 +474,9 @@ def is_confident_match(cand_title: str, cand_artist: str,
         if len(qset & hay) / len(qset) < MATCH_RECALL_FLOOR:
             return False
         qa = set(_match_tokens(query_artist))
+        if qa and _match_tokens(cand_artist) and artists_contradict(
+                cand_artist, query_artist):
+            return False
         if qa and len(qa & hay) / len(qa) < 0.5:
             return False
         return match_confidence(
