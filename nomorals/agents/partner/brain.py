@@ -1236,6 +1236,16 @@ class PartnerBrain:
         landing once she's free. Returns the turn's outcome (parts +
         the brain-quality flag), like :meth:`handle_message`.
         """
+        # Own-message echo (shared-account mode): the delayed half
+        # of handle_message's step 0 — an echo must never generate,
+        # even if a delayed reply was ever scheduled for it. Live
+        # defect 2026-12-05: the abstention text answered the
+        # owner's own message seven minutes after he sent it,
+        # because this half had no own-message guard at all.
+        if message.meta.get("own_message"):
+            self._persist_inbound(message)
+            self._refresh_profile_async(message.chat.key)
+            return PresenceOutcome()
         # Owner-replied re-check (register #28): the owner may have
         # answered while this reply waited out the busy delay — hold
         # it rather than talk over him.

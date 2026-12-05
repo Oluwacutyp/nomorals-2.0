@@ -2075,6 +2075,23 @@ class PartnerRuntime(
         except Exception as exc:  # noqa: BLE001 - the turn must go on
             record_failure(
                 "runtime.PartnerRuntime._process_inner:cycle_sweep", exc)
+        # Own-echoes are ledger bookkeeping (+ the slash deferral
+        # above) ONLY — never a turn, never a brain call, never a
+        # send. Live defect 2026-12-05: Devon-as-him answered the
+        # owner's own "yeah sorry, got buried in a bug. what's up?"
+        # in a DM with the brain's abstention text. Every consumer
+        # below requires incoming except the brain seam, which called
+        # handle_message unconditionally and let the delayed half
+        # generate on the echo. The self-chat path is untouched: it
+        # builds incoming=True with no own_message meta, so it never
+        # matches this. The sweep above stays: an echo still drives
+        # the failover second hand.
+        if ((message.meta or {}).get("own_message")
+                and not message.incoming):
+            self._bump("own_echo_observed")
+            _log.info("own-echo in %s observed only — never a turn",
+                      message.chat.key)
+            return
         # Plain-text defer-and-observe for groups (dupfix4 fix 2):
         # when the shared conversational claim is unavailable, a
         # plain-text group turn DEFERS briefly instead of answering
