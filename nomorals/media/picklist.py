@@ -44,6 +44,8 @@ __all__ = [
     "is_confident_match",
     "artists_contradict",
     "is_junk_track_title",
+    "title_names_artist",
+    "title_claims_cover",
     "parse_title_artist",
     "search_query_for",
     "format_picklist",
@@ -414,6 +416,49 @@ def artists_contradict(artist_a: str, artist_b: str) -> bool:
         return False
 
 
+def title_names_artist(cand_title: str, query_artist: str) -> bool:
+    """Does the candidate title itself name the requested artist?
+
+    The squashed requested name appears inside the squashed title:
+    "T.I. Blaze - Lose My Mind" names "T.I. Blaze", "Sailor Song
+    slowed - Gigi Perez" names "Gigi Perez".  The squash is the
+    same notion artists_contradict uses for agreement, so a dotted
+    name counts ("TI" is "T.I.") while one shared token does not
+    ("Blaze - Lose My Mind" does not name "T.I. Blaze" — the
+    tokeniser drops the dotted "T.I." entirely, so a token test
+    would pass it).  An empty artist is never named: there is
+    nothing to name.  Never raises.
+    """
+    try:
+        a = _squash_name(query_artist)
+        if not a:
+            return False
+        t = _squash_name(cand_title)
+        if not t:
+            return False
+        return a in t
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def title_claims_cover(cand_title: str, query_title: str) -> bool:
+    """Does the candidate title carry an explicit standalone "cover"
+    token the request did not ask for?
+
+    "(cover)", "cover by X", "X cover" name a cover version, never
+    the original — pick-list material even when the title names the
+    requested artist and the artist field agrees.  The token test is
+    exact ("discover" is not "cover"), and a request that itself
+    asked for a cover is not a cover surprise.  Never raises.
+    """
+    try:
+        if "cover" not in set(_match_tokens(cand_title)):
+            return False
+        return "cover" not in set(_match_tokens(query_title))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def match_confidence(cand_title: str, cand_artist: str,
                      query_title: str, query_artist: str) -> float:
     """How well a candidate matches a parsed request, 0.0–1.0.
@@ -452,10 +497,14 @@ def is_confident_match(cand_title: str, cand_artist: str,
       (YA MAN)") is a different song, however many words overlap;
     * title recall clears :data:`MATCH_RECALL_FLOOR`;
     * the candidate's artist field, when it names an artist, does
-      not contradict the requested artist — a re-upload, a cover,
-      a namesake is never auto-delivery as the original, however
-      many tokens the title shares (an empty artist field keeps the
-      title-evidence fallback below);
+      not contradict the requested artist — UNLESS the title itself
+      names the requested artist: a re-upload carries the artist
+      in its title ("T.I. Blaze - Lose My Mind" by a fan uploader
+      is the song, not a namesake), so the veto fires only when
+      the title carries no trace of the requested artist (an empty
+      artist field keeps the title-evidence fallback below);
+    * an explicit "cover" in the title is never the original,
+      unless the request itself asked for a cover;
     * when the request named an artist, the candidate's
       title/artist covers at least half of it;
     * the F1 clears :data:`MATCH_SCORE_FLOOR`.
@@ -475,8 +524,15 @@ def is_confident_match(cand_title: str, cand_artist: str,
         if len(qset & hay) / len(qset) < MATCH_RECALL_FLOOR:
             return False
         qa = set(_match_tokens(query_artist))
+        # An explicit "cover" in the title names a cover version,
+        # never the original — pick-list material, unless the
+        # request itself asked for a cover (owner report 2026-12-05:
+        # the re-upload allowance must not open a cover hole).
+        if title_claims_cover(cand_title, query_title):
+            return False
         if qa and _match_tokens(cand_artist) and artists_contradict(
-                cand_artist, query_artist):
+                cand_artist, query_artist) and not title_names_artist(
+                    cand_title, query_artist):
             return False
         if qa and len(qa & hay) / len(qa) < 0.5:
             return False

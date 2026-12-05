@@ -40,7 +40,7 @@ from urllib.parse import urlsplit
 from ..core.errors import NoMoralsError, ToolError
 from ..core.logging_setup import get_logger
 from ..core.policy import Capability
-from .picklist import artists_contradict
+from .picklist import artists_contradict, title_claims_cover, title_names_artist
 
 _log = get_logger(__name__)
 
@@ -309,19 +309,32 @@ def full_track_verdict(path: str,
                 f"{' by ' + tag_artist if tag_artist else ''}) — "
                 f"not {exp_title}"
                 f"{' by ' + exp_artist if exp_artist else ''}")
+    if exp_title and tag_title and title_claims_cover(
+            tag_title, exp_title):
+        # The file's own title says it is a cover — a cover is
+        # pick-list material, never auto-delivery as the original,
+        # even when the title names the requested artist and the
+        # artist tag agrees (owner report 2026-12-05: the re-upload
+        # allowance must not open a cover hole).  The check reads
+        # the raw tag title: the normaliser drops bracketed
+        # segments, so "(cover)" only survives here.
+        return ("rejected",
+                f"the file's tags say it is a cover "
+                f"({tag_title}) — not the original {exp_title}")
     if exp_artist and tag_artist and artists_contradict(
-            tag_artist, exp_artist):
+            tag_artist, exp_artist) and not title_names_artist(
+                tag_title, exp_artist):
         # The file's own tags name a different artist than the one
-        # requested — a cover, a re-upload, a namesake — never the
-        # original, however well the title and duration agree.  A
-        # cover is pick-list material, never auto-delivery as the
-        # original (owner report 2026-12-04: "Lose My Mind" by
-        # Deezy Blaze served for T.I. Blaze).  This fires with or
-        # without title evidence: the old shape only checked the
-        # artist when the file carried no title at all, so a
-        # same-title wrong-artist file sailed through as a "cover".
-        # An absent artist tag is absence of evidence, not a
-        # contradiction.
+        # requested, and its title does not itself name the
+        # requested artist — a namesake, never the original,
+        # however well the title and duration agree.  A re-upload
+        # carries the artist in its title ("T.I. Blaze - Lose My
+        # Mind" by a fan uploader is the song), so the veto fires
+        # only when the title carries no trace of the requested
+        # artist (owner report 2026-12-05: "Lose My Mind" by
+        # Deezy Blaze served for T.I. Blaze — its title names no
+        # one).  An absent artist tag is absence of evidence, not
+        # a contradiction.
         return ("rejected",
                 f"the file's tags name a different artist "
                 f"({tag_artist}) — not {exp_artist}")

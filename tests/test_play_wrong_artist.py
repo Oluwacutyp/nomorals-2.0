@@ -129,18 +129,22 @@ def test_gate_vetoes_nayeli_blaze():
                                   Q_TITLE, Q_ARTIST)
 
 
-def test_gate_vetoes_title_carrying_artist():
-    """The re-upload shape in general: the TITLE carries the
-    requested artist while the artist field names someone else
-    entirely. (The same shape also passes on YouTube today:
-    'T.I Blaze - Lose My Mind (Lyrics)' / 'Naijahotstars TV',
-    conf 0.667.)"""
+def test_gate_keeps_title_carrying_artist():
+    """CHANGED 2026-12-05 (owner report: the R1 veto blocked fan
+    re-uploads of the correct song — "Sailor Song slowed - Gigi
+    Perez" by lvnr.eclipsaudios). The re-upload shape in general:
+    the TITLE carries the requested artist while the artist field
+    names someone else entirely. That is the song, not a namesake
+    — the veto now fires only when the title carries no trace of
+    the requested artist (see test_gate_vetoes_deezy_blaze). The
+    same shape also passes on YouTube today: 'T.I Blaze - Lose My
+    Mind (Lyrics)' / 'Naijahotstars TV', conf 0.667."""
     from nomorals.media.picklist import is_confident_match
 
-    assert not is_confident_match("T.I Blaze - Lose My Mind (Lyrics)",
-                                  "Naijahotstars TV", Q_TITLE, Q_ARTIST)
-    assert not is_confident_match("T.I BLAZE – Lose My Mind",
-                                  "New Jamz", Q_TITLE, Q_ARTIST)
+    assert is_confident_match("T.I Blaze - Lose My Mind (Lyrics)",
+                              "Naijahotstars TV", Q_TITLE, Q_ARTIST)
+    assert is_confident_match("T.I BLAZE – Lose My Mind",
+                              "New Jamz", Q_TITLE, Q_ARTIST)
 
 
 def test_gate_keeps_real_artist():
@@ -465,3 +469,143 @@ def test_audio_download_embeds_metadata_cli(tmp_path, monkeypatch):
     assert "--embed-metadata" in captured["argv"]
     assert "-x" in captured["argv"]
     assert result["path"].endswith(".mp3")
+
+
+# ── R2: a re-upload whose title names the artist IS the song ─────────
+# (owner report 2026-12-05: the R1 veto blocked fan re-uploads of the
+# correct song — "Sailor Song slowed - Gigi Perez" by lvnr.eclipsaudios
+# on SoundCloud. The artist-field veto now fires only when the title
+# carries no trace of the requested artist. A namesake's title names
+# no one, so it stays out — and an explicit "cover" in the title is
+# still never the original, even when the title names the artist.)
+
+
+def test_gate_keeps_sailor_song_slowed_reupload():
+    """The pasted card: correct song, fan uploader. The title names
+    the requested artist, so the uploader mismatch is a re-upload
+    shape — confident under either request form."""
+    from nomorals.media.picklist import is_confident_match
+
+    assert is_confident_match("Sailor Song slowed - Gigi Perez",
+                              "lvnr.eclipsaudios",
+                              "Sailor Song", "Gigi Perez")
+    assert is_confident_match("Sailor Song slowed - Gigi Perez",
+                              "lvnr.eclipsaudios",
+                              "Sailor Song slowed", "Gigi Perez")
+
+
+def test_gate_keeps_ti_blaze_reupload():
+    """Same shape for the song the R1 lane was built on: the title
+    carries "T.I. Blaze", the uploader is a fan account."""
+    from nomorals.media.picklist import is_confident_match
+
+    assert is_confident_match("T.I. Blaze - Lose My Mind", "fan123",
+                              Q_TITLE, Q_ARTIST)
+
+
+def test_gate_vetoes_single_token_title_artist():
+    """One shared token is not naming: a title carrying only
+    "Blaze" does not name "T.I. Blaze" — the namesake stays out
+    even though the tokeniser drops the dotted "T.I." entirely."""
+    from nomorals.media.picklist import is_confident_match
+
+    assert not is_confident_match("Blaze - Lose My Mind", "Deezy Blaze",
+                                  Q_TITLE, Q_ARTIST)
+
+
+def test_gate_vetoes_explicit_cover():
+    """An explicit "cover" token in the title names a cover version,
+    never the original — even when the title names the requested
+    artist, and even when the artist field agrees. Unless the
+    request itself asked for a cover."""
+    from nomorals.media.picklist import is_confident_match
+
+    assert not is_confident_match("Gigi Perez - Sailor Song (cover)",
+                                  "somefan",
+                                  "Sailor Song", "Gigi Perez")
+    assert not is_confident_match("Sailor Song (cover)", "Gigi Perez",
+                                  "Sailor Song", "Gigi Perez")
+    assert is_confident_match("Sailor Song (cover)", "Gigi Perez",
+                              "Sailor Song cover", "Gigi Perez")
+
+
+def test_verdict_accepts_sailor_reupload_tag():
+    """The pasted card's file, tagged: title names the requested
+    artist, artist tag is the fan uploader — duration decides, and
+    it corroborates."""
+    from nomorals.media.library import full_track_verdict
+
+    with mock.patch("nomorals.media.library.read_metadata",
+                    return_value={"duration": 151.0,
+                                  "title": "Sailor Song slowed - "
+                                           "Gigi Perez",
+                                  "artist": "lvnr.eclipsaudios"}):
+        state, _why = full_track_verdict(
+            "/tmp/sailor.mp3", 151.0,
+            expected_title="Sailor Song", expected_artist="Gigi Perez")
+    assert state == "verified"
+
+
+def test_verdict_accepts_ti_blaze_reupload_tag():
+    """Same shape for the R1 song: the file's title names T.I.
+    Blaze, its artist tag is a fan account."""
+    from nomorals.media.library import full_track_verdict
+
+    with mock.patch("nomorals.media.library.read_metadata",
+                    return_value={"duration": 151.0,
+                                  "title": "T.I. Blaze - Lose My Mind",
+                                  "artist": "fan123"}):
+        state, _why = full_track_verdict(
+            "/tmp/ti.mp3", 151.0,
+            expected_title="Lose My Mind", expected_artist="ti blaze")
+    assert state == "verified"
+
+
+def test_verdict_accepts_sailor_reupload_real_file(tmp_path):
+    """End to end on real bytes: a 151s MP3 tagged Sailor Song slowed
+    - Gigi Perez / lvnr.eclipsaudios, expected at its own 151s. (A
+    5s file cannot verify: the verdict needs a full-track duration
+    on record, so the short-file shape can only reject, never
+    accept.)"""
+    from nomorals.media.library import full_track_verdict
+
+    ffmpeg = pytest.importorskip("shutil").which("ffmpeg")
+    if not ffmpeg:
+        pytest.skip("ffmpeg absent")
+    out = tmp_path / "sailor.mp3"
+    subprocess.run([ffmpeg, "-y", "-v", "error", "-f", "lavfi",
+                    "-i", "sine=frequency=440:duration=151", "-b:a", "32k",
+                    "-metadata", "title=Sailor Song slowed - Gigi Perez",
+                    "-metadata", "artist=lvnr.eclipsaudios", str(out)],
+                   check=True, capture_output=True, timeout=120)
+    state, _why = full_track_verdict(str(out), 151.0,
+                                     expected_title="Sailor Song",
+                                     expected_artist="Gigi Perez")
+    assert state == "verified"
+
+
+def test_verdict_rejects_explicit_cover_tag():
+    """A file whose title says it is a cover is never the original
+    — even when the artist tag agrees, and even when the title names
+    the requested artist."""
+    from nomorals.media.library import full_track_verdict
+
+    with mock.patch("nomorals.media.library.read_metadata",
+                    return_value={"duration": 151.0,
+                                  "title": "Sailor Song (cover)",
+                                  "artist": "Gigi Perez"}):
+        state, why = full_track_verdict(
+            "/tmp/sailor.mp3", 151.0,
+            expected_title="Sailor Song", expected_artist="Gigi Perez")
+    assert state == "rejected"
+    assert "cover" in why
+    with mock.patch("nomorals.media.library.read_metadata",
+                    return_value={"duration": 151.0,
+                                  "title": "Gigi Perez - Sailor Song "
+                                           "(cover)",
+                                  "artist": "somefan"}):
+        state, why = full_track_verdict(
+            "/tmp/sailor.mp3", 151.0,
+            expected_title="Sailor Song", expected_artist="Gigi Perez")
+    assert state == "rejected"
+    assert "cover" in why
