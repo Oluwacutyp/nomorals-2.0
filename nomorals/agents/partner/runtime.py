@@ -2676,7 +2676,8 @@ class PartnerRuntime(
                             _okind, _ometa = self._control_output_kind(command)
                             self._send_control_reply(
                                 message, reply, output_kind=_okind,
-                                output_meta=_ometa)
+                                output_meta=_ometa,
+                                command_kind=command.kind)
                         except Exception:  # noqa: BLE001
                             _log.warning("public-bot reply send failed")
                     return
@@ -2753,7 +2754,8 @@ class PartnerRuntime(
                             _okind, _ometa = self._control_output_kind(command)
                             self._send_control_reply(
                                 message, reply, output_kind=_okind,
-                                output_meta=_ometa)
+                                output_meta=_ometa,
+                                command_kind=command.kind)
                         except Exception:  # noqa: BLE001
                             _log.warning("group command reply send failed")
                     return
@@ -8773,7 +8775,7 @@ class PartnerRuntime(
                 _okind, _ometa = self._control_output_kind(_cmd)
                 self._send_control_reply(
                     message, reply, output_kind=_okind,
-                    output_meta=_ometa)
+                    output_meta=_ometa, command_kind=_kind)
             except Exception as exc:  # noqa: BLE001
                 _log.warning("control reply send failed: %s", exc)
 
@@ -10275,7 +10277,7 @@ class PartnerRuntime(
                 "runtime.PartnerRuntime._note_control_answer", exc)
 
     def _send_control_reply(self, message, reply, *,  # type: ignore[no-untyped-def]
-                            reply_keyboard=None,
+                            reply_keyboard=None, command_kind=None,
                             output_kind=None, output_meta=None):
         """The ONE send channel for control-command replies, on
         every bot and surface (presentation build, owner order
@@ -10440,6 +10442,23 @@ class PartnerRuntime(
             record_failure(
                 "runtime.PartnerRuntime._send_control_reply.present",
                 e)
+        # The command frame (format sweep phase 2, owner order
+        # 2026-12-06 — every output wears the design): a qualifying
+        # multi-line control reply opens with its command name as
+        # the design header plus the house divider. Applied here —
+        # after the dialect conversion, before the stamp — so every
+        # downstream send/edit path carries the same framed text.
+        # Replies that already wear the design, one-line acks, game
+        # replies and replies with no command kind pass through
+        # unchanged (see design.frame_command_reply).
+        try:
+            from ...social.chat.design import frame_command_reply as _frame_command_reply
+            text = _frame_command_reply(
+                text, str(command_kind or ""),
+                game=(output_kind == "game"))
+        except Exception as e:  # noqa: BLE001 - framing never eats a reply
+            record_failure(
+                "runtime.PartnerRuntime._send_control_reply.frame", e)
         try:
             text = apply_stamp(
                 text, light=not buttons and "<" not in text)

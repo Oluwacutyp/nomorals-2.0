@@ -479,54 +479,59 @@ class FormatSweepRegistryTests(unittest.TestCase):
     is designed); "spot-check" = the module imports design
     somewhere, individual replies unverified; "plain-known" =
     the backlog, recorded in
-    ~/workspace/devon-status-format-verify/INVENTORY.md."""
+    ~/workspace/devon-status-format-verify/INVENTORY.md;
+    "cannot-wear-frame" = the module's outputs cannot ride the
+    command frame by design (Card/preset renders, scheduler-tick
+    posts, game surfaces, or the render machinery itself) — the
+    reason is recorded per module in
+    ~/workspace/devon-format-sweep-phase2-verify/INVENTORY.md."""
 
     PRODUCER_VERDICTS = {
         # designed surfaces rendered + asserted below
         "nomorals/agents/partner/runtime.py": "designed-surface",
         "nomorals/agents/partner/runtime_meta.py": "designed-surface",
         "nomorals/social/chat/control.py": "designed-surface",
+        "nomorals/agents/partner/runtime_anime.py": "designed-surface",
+        "nomorals/agents/partner/runtime_build.py": "designed-surface",
+        "nomorals/agents/partner/runtime_camwall.py": "designed-surface",
+        "nomorals/agents/partner/runtime_chatops.py": "designed-surface",
+        "nomorals/agents/partner/runtime_env.py": "designed-surface",
+        "nomorals/agents/partner/runtime_expression.py": "designed-surface",
+        "nomorals/agents/partner/runtime_fonts.py": "designed-surface",
+        "nomorals/agents/partner/runtime_fun.py": "designed-surface",
+        "nomorals/agents/partner/runtime_grill.py": "designed-surface",
+        "nomorals/agents/partner/runtime_intel.py": "designed-surface",
+        "nomorals/agents/partner/runtime_live.py": "designed-surface",
+        "nomorals/agents/partner/runtime_makers.py": "designed-surface",
+        "nomorals/agents/partner/runtime_media.py": "designed-surface",
+        "nomorals/agents/partner/runtime_memory.py": "designed-surface",
+        "nomorals/agents/partner/runtime_mission.py": "designed-surface",
+        "nomorals/agents/partner/runtime_mocap.py": "designed-surface",
+        "nomorals/agents/partner/runtime_mock_screens.py": "designed-surface",
+        "nomorals/agents/partner/runtime_plan.py": "designed-surface",
+        "nomorals/agents/partner/runtime_provision.py": "designed-surface",
+        "nomorals/agents/partner/runtime_reach.py": "designed-surface",
+        "nomorals/agents/partner/runtime_robot.py": "designed-surface",
+        "nomorals/agents/partner/runtime_schedule.py": "designed-surface",
+        "nomorals/agents/partner/runtime_search.py": "designed-surface",
+        "nomorals/agents/partner/runtime_smarthome.py": "designed-surface",
+        "nomorals/agents/partner/runtime_system.py": "designed-surface",
+        "nomorals/agents/partner/runtime_voice.py": "designed-surface",
+        "nomorals/agents/partner/runtime_wisdom.py": "designed-surface",
+        "nomorals/agents/partner/runtime_workflow.py": "designed-surface",
+        "nomorals/goals/surface.py": "designed-surface",
         # import design somewhere; replies not all verified
         "nomorals/agents/partner/runtime_games.py": "spot-check",
         "nomorals/agents/partner/runtime_group.py": "spot-check",
-        # the backlog — recorded, not yet designed
-        "nomorals/agents/group_rhythm.py": "plain-known",
-        "nomorals/agents/partner/runtime_anime.py": "plain-known",
-        "nomorals/agents/partner/runtime_build.py": "plain-known",
-        "nomorals/agents/partner/runtime_camwall.py": "plain-known",
-        "nomorals/agents/partner/runtime_chatops.py": "plain-known",
-        "nomorals/agents/partner/runtime_env.py": "plain-known",
-        "nomorals/agents/partner/runtime_expression.py": "plain-known",
-        "nomorals/agents/partner/runtime_fonts.py": "plain-known",
-        "nomorals/agents/partner/runtime_fun.py": "plain-known",
-        "nomorals/agents/partner/runtime_grill.py": "plain-known",
-        "nomorals/agents/partner/runtime_intel.py": "plain-known",
-        "nomorals/agents/partner/runtime_live.py": "plain-known",
-        "nomorals/agents/partner/runtime_makers.py": "plain-known",
-        "nomorals/agents/partner/runtime_media.py": "plain-known",
-        "nomorals/agents/partner/runtime_memory.py": "plain-known",
-        "nomorals/agents/partner/runtime_mission.py": "plain-known",
-        "nomorals/agents/partner/runtime_mocap.py": "plain-known",
-        "nomorals/agents/partner/runtime_mock_screens.py": "plain-known",
-        "nomorals/agents/partner/runtime_plan.py": "plain-known",
-        "nomorals/agents/partner/runtime_provision.py": "plain-known",
-        "nomorals/agents/partner/runtime_reach.py": "plain-known",
-        "nomorals/agents/partner/runtime_robot.py": "plain-known",
-        "nomorals/agents/partner/runtime_schedule.py": "plain-known",
-        "nomorals/agents/partner/runtime_search.py": "plain-known",
-        "nomorals/agents/partner/runtime_smarthome.py": "plain-known",
-        "nomorals/agents/partner/runtime_system.py": "plain-known",
-        "nomorals/agents/partner/runtime_voice.py": "plain-known",
-        "nomorals/agents/partner/runtime_wisdom.py": "plain-known",
-        "nomorals/agents/partner/runtime_workflow.py": "plain-known",
-        "nomorals/anime/present.py": "plain-known",
-        "nomorals/games/table.py": "plain-known",
-        "nomorals/goals/surface.py": "plain-known",
-        "nomorals/security/cards.py": "plain-known",
-        "nomorals/social/chat/group_surface.py": "plain-known",
-        "nomorals/social/chat/living_cards.py": "plain-known",
-        "nomorals/social/chat/packs.py": "plain-known",
-        "nomorals/social/chat/typography.py": "plain-known",
+        # cannot ride the command frame by design — see INVENTORY.md
+        "nomorals/agents/group_rhythm.py": "cannot-wear-frame",
+        "nomorals/anime/present.py": "cannot-wear-frame",
+        "nomorals/games/table.py": "cannot-wear-frame",
+        "nomorals/security/cards.py": "cannot-wear-frame",
+        "nomorals/social/chat/group_surface.py": "cannot-wear-frame",
+        "nomorals/social/chat/living_cards.py": "cannot-wear-frame",
+        "nomorals/social/chat/packs.py": "cannot-wear-frame",
+        "nomorals/social/chat/typography.py": "cannot-wear-frame",
     }
 
     def test_audited_surfaces_wear_the_design(self):
@@ -580,6 +585,399 @@ class FormatSweepRegistryTests(unittest.TestCase):
             missing, [],
             "producer modules with no format verdict — record one "
             "in PRODUCER_VERDICTS (and INVENTORY.md) before shipping")
+
+
+# ── phase 2: the command frame ─────────────────────────────────────
+# Owner order 2026-12-06 — every output wears the design. The frame
+# is applied once, in _send_control_reply (the one funnel): a
+# qualifying multi-line control reply opens with its command name as
+# the design header plus the house divider. Everything else passes
+# through byte-identical.
+
+
+class CommandReplyFrameTests(unittest.TestCase):
+    def test_multi_line_plain_reply_gets_the_frame(self):
+        from nomorals.social.chat.design import divider
+        from nomorals.social.chat.design import frame_command_reply
+        from nomorals.social.chat.design import header as design_header
+
+        out = frame_command_reply("first line\nsecond line", "balance")
+        self.assertEqual(
+            out,
+            f"{design_header('balance')}\n{divider()}\n"
+            "first line\nsecond line")
+
+    def test_single_line_ack_passes_through_unchanged(self):
+        from nomorals.social.chat.design import frame_command_reply
+
+        self.assertEqual(frame_command_reply("muted.", "mute"), "muted.")
+        self.assertEqual(frame_command_reply("", "mute"), "")
+
+    def test_already_designed_head_is_never_framed_twice(self):
+        from nomorals.social.chat.design import divider
+        from nomorals.social.chat.design import frame_command_reply
+        from nomorals.social.chat.design import header as design_header
+
+        headed = f"{design_header('status')}\n{divider()}\nState  ok"
+        self.assertEqual(frame_command_reply(headed, "status"), headed)
+        divider_led = f"{divider()}\n{design_header('music pick')}\n1. Song"
+        self.assertEqual(frame_command_reply(divider_led, "play"),
+                         divider_led)
+        card = "<b>Title</b>\nplain body line\nsecond line"
+        self.assertEqual(frame_command_reply(card, "status"), card)
+
+    def test_game_replies_keep_their_settled_design(self):
+        from nomorals.social.chat.design import frame_command_reply
+
+        self.assertEqual(
+            frame_command_reply("first\nsecond", "trivia", game=True),
+            "first\nsecond")
+
+    def test_no_title_means_no_frame(self):
+        from nomorals.social.chat.design import frame_command_reply
+
+        self.assertEqual(frame_command_reply("first\nsecond", ""),
+                         "first\nsecond")
+        self.assertEqual(frame_command_reply("first\nsecond", "   "),
+                         "first\nsecond")
+
+    def test_looks_designed_spots_the_music_pick_list_head(self):
+        from nomorals.social.chat.design import divider
+        from nomorals.social.chat.design import header as design_header
+        from nomorals.social.chat.design import looks_designed
+
+        pick = (f"{divider()}\n{design_header('music pick')}\n"
+                "1. Song — Artist")
+        self.assertTrue(looks_designed(pick))
+        self.assertFalse(looks_designed("plain first\nplain second"))
+
+    def test_looks_designed_ignores_a_plain_body(self):
+        from nomorals.social.chat.design import looks_designed
+
+        self.assertFalse(looks_designed("no variables with prefix 'NM_'\n"
+                                        "  NM_FOO=bar"))
+
+
+class _FrameFakeAdapter:
+    def __init__(self):
+        self.edits: list = []
+
+    def edit_message(self, chat, message_id, text, buttons=None,
+                     parse_mode=""):
+        self.edits.append((message_id, text, buttons))
+        return {"ok": True}
+
+
+class _FrameFakeGateway:
+    def __init__(self, adapter, platform="telegram-bot"):
+        self.adapters = {platform: adapter}
+        self.sent: list = []
+
+    def send(self, platform, chat, text, **kw):
+        self.sent.append(text)
+        from nomorals.social.chat.base import SendResult
+
+        return SendResult(ok=True, platform=platform, message_id="777")
+
+
+def _frame_runtime(platform="telegram-bot"):
+    """A live PartnerRuntime with a capturing gateway (same shape as
+    test_commandbuttons._live_runtime), plus the stats the dispatch
+    tail bumps."""
+    import threading
+
+    from nomorals.agents.partner_runtime import PartnerRuntime
+    from nomorals.storage.db import Database
+
+    rt = PartnerRuntime.__new__(PartnerRuntime)
+    db = Database(":memory:")
+    db.migrate()
+    rt.context = SimpleNamespace(
+        db=db,
+        settings=SimpleNamespace(workspace_dir=".",
+                                 typing_in_groups=False))
+    rt.settings = SimpleNamespace(
+        partner=SimpleNamespace(typing_in_groups=False))
+    rt._typing_enabled = lambda chat: False
+    rt._owner_chats = {"telegram-bot:1"}
+    rt.gateway = _FrameFakeGateway(_FrameFakeAdapter(), platform)
+    rt._stats_lock = threading.Lock()
+    rt.stats = {}
+    return rt
+
+
+def _frame_chat(key="telegram-bot:1", platform="telegram-bot"):
+    from nomorals.social.chat.base import ChatKind
+
+    return SimpleNamespace(key=key, platform=platform, kind=ChatKind.DM)
+
+
+def _frame_msg(chat, text="/env list", **kw):
+    return SimpleNamespace(chat=chat, text=text, sender_id="u1",
+                           sender="u1", message_id="10",
+                           meta=kw.get("meta") or {},
+                           reply_to=kw.get("reply_to") or "")
+
+
+class CommandReplyFrameFunnelTests(unittest.TestCase):
+    def test_funnel_frames_a_multi_line_plain_reply(self):
+        from nomorals.social.chat.design import divider
+        from nomorals.social.chat.design import header as design_header
+
+        rt = _frame_runtime()
+        msg = _frame_msg(_frame_chat(), text="/balance")
+        rt._send_control_reply(msg, "first line\nsecond line",
+                               command_kind="balance")
+        sent = rt.gateway.sent[-1]
+        self.assertTrue(
+            sent.startswith(
+                f"{design_header('balance')}\n{divider()}\n"
+                "first line\nsecond line"),
+            f"frame missing from funnel send: {sent!r}")
+
+    def test_funnel_leaves_game_replies_alone(self):
+        from nomorals.social.chat.design import header as design_header
+
+        rt = _frame_runtime()
+        msg = _frame_msg(_frame_chat(), text="/trivia")
+        rt._send_control_reply(msg, "first\nsecond",
+                               command_kind="trivia", output_kind="game")
+        sent = rt.gateway.sent[-1]
+        self.assertNotIn(design_header("trivia"), sent)
+        self.assertTrue(sent.startswith("first\nsecond"))
+
+    def test_funnel_leaves_untitled_replies_alone(self):
+        from nomorals.social.chat.design import divider
+
+        rt = _frame_runtime()
+        msg = _frame_msg(_frame_chat(), text="/stop")
+        rt._send_control_reply(msg, "first\nsecond")
+        sent = rt.gateway.sent[-1]
+        self.assertNotIn(divider(), sent)
+        self.assertTrue(sent.startswith("first\nsecond"))
+
+    def test_funnel_leaves_single_line_acks_alone(self):
+        from nomorals.social.chat.design import divider
+
+        rt = _frame_runtime()
+        msg = _frame_msg(_frame_chat(), text="/mute")
+        rt._send_control_reply(msg, "muted.", command_kind="mute")
+        sent = rt.gateway.sent[-1]
+        self.assertNotIn(divider(), sent)
+
+    def test_dispatch_threads_the_command_kind(self):
+        """End to end: /env list through _run_control_command lands
+        framed — the dispatch tail, not just the funnel, names the
+        frame's title."""
+        import os
+
+        from nomorals.social.chat.control import parse_control
+        from nomorals.social.chat.design import divider
+        from nomorals.social.chat.design import header as design_header
+
+        rt = _frame_runtime("telegram-personal")
+        msg = _frame_msg(
+            _frame_chat("telegram-personal:1", "telegram-personal"),
+            text="/env list", meta={"is_owner": True})
+        with mock.patch.dict(os.environ, {"NM_TEST_FRAME": "1"}):
+            rt._run_control_command(msg, parse_control("/env list"))
+        framed = [s for s in rt.gateway.sent if "NM_TEST_FRAME" in s]
+        self.assertEqual(len(framed), 1)
+        self.assertTrue(
+            framed[0].startswith(
+                f"{design_header('env')}\n{divider()}\n"),
+            f"frame missing from dispatched /env list: {framed[0]!r}")
+
+
+# One command kind per swept handler module (phase 2 probe,
+# prove/probe.json + probe2.json): the funnel frames a multi-line
+# body under every one of these kinds, so every multi-line reply
+# from these modules wears the frame — whether or not the module's
+# own representative reply happens to be multi-line today.
+PHASE2_FRAMED_KINDS = (
+    "genre", "py", "catalog", "env", "emoji", "fonts", "riddle",
+    "grill-me", "cipher", "tz", "qr", "music", "recall", "mission",
+    "mocap", "mock", "plan", "keys", "tempmail", "robot", "task",
+    "searchhist", "smarthome", "workspace", "voice", "wisdom",
+    "workflow", "goals", "camwall",
+)
+
+
+class CommandReplyFrameKindsTests(unittest.TestCase):
+    def test_every_swept_kind_frames_a_multi_line_body(self):
+        from nomorals.social.chat.design import divider
+        from nomorals.social.chat.design import header as design_header
+
+        rt = _frame_runtime()
+        msg = _frame_msg(_frame_chat(), text="/x")
+        for kind in PHASE2_FRAMED_KINDS:
+            with self.subTest(kind=kind):
+                before = len(rt.gateway.sent)
+                rt._send_control_reply(msg, "first line\nsecond line",
+                                       command_kind=kind)
+                sent = rt.gateway.sent[before:]
+                self.assertEqual(len(sent), 1)
+                self.assertTrue(
+                    sent[0].startswith(
+                        f"{design_header(kind)}\n{divider()}\n"
+                        "first line\nsecond line"),
+                    f"kind {kind!r} did not frame: {sent[0]!r}")
+
+
+def _dispatched_text(rt, command, env=None):
+    """One command through _run_control_command on the personal
+    surface (owner), returning the final text — an edit wins over
+    a send, because slow commands answer by editing the working
+    message in place."""
+    import os
+
+    from nomorals.social.chat.control import parse_control
+
+    msg = _frame_msg(
+        _frame_chat("telegram-personal:1", "telegram-personal"),
+        text=command, meta={"is_owner": True})
+    adapter = rt.gateway.adapters["telegram-personal"]
+    # Snapshot BEFORE the dispatch: slow commands answer by editing
+    # the working message, fast ones by a fresh send — taking
+    # edits[-1]/sent[-1] blindly would read the PREVIOUS command's
+    # answer when this one took the other path.
+    edits_before = len(adapter.edits)
+    sent_before = len(rt.gateway.sent)
+    if env:
+        with mock.patch.dict(os.environ, env):
+            rt._run_control_command(msg, parse_control(command))
+    else:
+        rt._run_control_command(msg, parse_control(command))
+    if len(adapter.edits) > edits_before:
+        return adapter.edits[-1][1]
+    if len(rt.gateway.sent) > sent_before:
+        return rt.gateway.sent[-1]
+    return ""
+
+
+def _content_lines(text):
+    """Non-empty lines minus the stamp (its own last line, styled)."""
+    return [ln for ln in str(text or "").splitlines()
+            if ln.strip() and not ln.strip().startswith("<i>")]
+
+
+# Phase 2 guard: one live surface per swept handler module (probe,
+# prove/probe.json + probe2.json). Framed = the dispatch lands with
+# the command header + divider. Already-designed = the module wears
+# its own <b> title, which the frame correctly never doubles.
+# Single-line = the module's representative reply is a one-line
+# ack/usage/redirect/error, which the frame correctly leaves alone
+# (the kinds test above proves the frame reaches its kind).
+FRAMED_SURFACES = [
+    ("nomorals/agents/partner/runtime_camwall.py", "/camwall", "camwall",
+     None),
+    ("nomorals/agents/partner/runtime_env.py", "/env list", "env",
+     {"NM_TEST_FRAME": "1"}),
+    ("nomorals/agents/partner/runtime_intel.py",
+     "/cipher enc hello with secret", "cipher", None),
+    ("nomorals/agents/partner/runtime_media.py", "/music", "music", None),
+    ("nomorals/agents/partner/runtime_plan.py", "/plan build a treehouse",
+     "plan", None),
+    ("nomorals/agents/partner/runtime_provision.py", "/keys", "keys", None),
+    ("nomorals/agents/partner/runtime_reach.py", "/tempmail", "tempmail",
+     None),
+    ("nomorals/agents/partner/runtime_robot.py", "/robot", "robot", None),
+    ("nomorals/agents/partner/runtime_system.py", "/workspace", "workspace",
+     None),
+    ("nomorals/agents/partner/runtime_voice.py", "/voice", "voice", None),
+    ("nomorals/agents/partner/runtime_wisdom.py", "/wisdom", "wisdom", None),
+]
+
+ALREADY_DESIGNED_SURFACES = [
+    ("nomorals/agents/partner/runtime_anime.py", "/genres",
+     "🎌 <b>Anime</b>"),
+    ("nomorals/agents/partner/runtime_fonts.py", "/fonts",
+     "🔤 <b>Font library</b>"),
+    ("nomorals/agents/partner/runtime_mock_screens.py", "/mock",
+     "📱 <b>Mock screens"),
+    ("nomorals/goals/surface.py", "/goals", "🏆 <b>Goals</b>"),
+]
+
+SINGLE_LINE_SURFACES = [
+    ("nomorals/agents/partner/runtime_build.py", "/py"),
+    ("nomorals/agents/partner/runtime_chatops.py", "/gstatus"),
+    ("nomorals/agents/partner/runtime_expression.py", "/emoji"),
+    ("nomorals/agents/partner/runtime_fun.py", "/riddle"),
+    ("nomorals/agents/partner/runtime_grill.py",
+     "/grill-me finish the treehouse"),
+    ("nomorals/agents/partner/runtime_live.py", "/tz list"),
+    ("nomorals/agents/partner/runtime_makers.py", "/qr hello"),
+    ("nomorals/agents/partner/runtime_mission.py", "/mission list"),
+    ("nomorals/agents/partner/runtime_mocap.py", "/mocap status"),
+    ("nomorals/agents/partner/runtime_schedule.py", "/task list"),
+    ("nomorals/agents/partner/runtime_search.py", "/searchhist"),
+    ("nomorals/agents/partner/runtime_smarthome.py", "/smarthome list"),
+    ("nomorals/agents/partner/runtime_workflow.py", "/workflow list"),
+]
+
+
+class FramedSurfacesTests(unittest.TestCase):
+    def test_framed_surfaces_open_with_the_command_frame(self):
+        from nomorals.social.chat.design import divider
+        from nomorals.social.chat.design import header as design_header
+
+        rt = _frame_runtime("telegram-personal")
+        for module, command, kind, env in FRAMED_SURFACES:
+            with self.subTest(module=module):
+                text = _dispatched_text(rt, command, env=env)
+                self.assertTrue(
+                    text.startswith(
+                        f"{design_header(kind)}\n{divider()}\n"),
+                    f"{module} {command!r} did not frame: "
+                    f"{text[:120]!r}")
+
+    def test_recall_with_records_is_framed(self):
+        """memory.py: a recall that finds records is a multi-line
+        list, so the frame lands. The harness has no memory store,
+        so one record is faked in."""
+        import time
+
+        from nomorals.social.chat.design import divider
+        from nomorals.social.chat.design import header as design_header
+
+        rt = _frame_runtime("telegram-personal")
+        rec = SimpleNamespace(
+            kind="note", tags="", content="the treehouse plan",
+            created_at=time.time(), score=0.9, id="abcdef123456")
+        rt.context.memory = SimpleNamespace(
+            recall=lambda query, limit=5, scope="":
+            SimpleNamespace(records=[rec]))
+        text = _dispatched_text(rt, "/recall treehouse")
+        self.assertTrue(
+            text.startswith(
+                f"{design_header('recall')}\n{divider()}\nfrom memory:"),
+            f"/recall did not frame: {text[:120]!r}")
+
+    def test_already_designed_surfaces_are_never_framed_twice(self):
+        from nomorals.social.chat.design import looks_designed
+
+        rt = _frame_runtime("telegram-personal")
+        for module, command, head in ALREADY_DESIGNED_SURFACES:
+            with self.subTest(module=module):
+                text = _dispatched_text(rt, command)
+                self.assertTrue(looks_designed(text),
+                                f"{module} lost its design: {text[:80]!r}")
+                self.assertTrue(text.startswith(head),
+                                f"{module} head changed: {text[:80]!r}")
+
+    def test_single_line_surfaces_stay_exactly_as_they_were(self):
+        from nomorals.social.chat.design import divider
+
+        rt = _frame_runtime("telegram-personal")
+        for module, command in SINGLE_LINE_SURFACES:
+            with self.subTest(module=module):
+                text = _dispatched_text(rt, command)
+                content = _content_lines(text)
+                self.assertEqual(
+                    len(content), 1,
+                    f"{module} {command!r} is multi-line but unframed — "
+                    f"the frame missed it: {content!r}")
+                self.assertNotIn(divider(), text)
 
 
 if __name__ == "__main__":

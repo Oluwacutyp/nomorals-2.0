@@ -63,6 +63,8 @@ __all__ = [
     "button_tone",
     "tone_label",
     "tone_keyboard",
+    "looks_designed",
+    "frame_command_reply",
 ]
 
 #: The house divider — the music card's rule, shared by every
@@ -492,3 +494,65 @@ def tone_keyboard(keyboard) -> list[list[tuple[str, str]]] | None:
                 for row in keyboard]
     except Exception:  # noqa: BLE001 - styling never eats a button
         return keyboard
+
+
+#: Styled-alphabet characters, built lazily from the same bases
+#: :func:`plain` inverts — the detector half of styling: a reply
+#: head carrying any of these already wears the design.
+_STYLED_CHARS: frozenset[str] | None = None
+
+
+def _styled_chars() -> frozenset[str]:
+    global _STYLED_CHARS
+    if _STYLED_CHARS is None:
+        chars: set[str] = set()
+        for key in _PLAIN_BASES:
+            for styled_ch in (base_map(key) or {}).values():
+                chars.add(styled_ch)
+        _STYLED_CHARS = frozenset(chars)
+    return _STYLED_CHARS
+
+
+def looks_designed(text: str) -> bool:
+    """Whether the head of ``text`` already wears the design — the
+    house divider, a styled-alphabet character, or a ``<b>`` title
+    in the first three non-empty lines. Plain producer text never
+    carries any of those, so this is a fact about the render, not
+    a guess at its meaning. Never raises."""
+    try:
+        head = [ln for ln in str(text or "").splitlines()
+                if ln.strip()][:3]
+        for line in head:
+            if DIVIDER in line or "<b>" in line:
+                return True
+            if any(ch in _styled_chars() for ch in line):
+                return True
+        return False
+    except Exception:  # noqa: BLE001 - detection never eats a reply
+        return False
+
+
+def frame_command_reply(text: str, title: str, *, game: bool = False) -> str:
+    """A control reply wearing the command frame — its command name
+    as the design header plus the house divider above the body,
+    unchanged: ``("a\\nb", "balance")`` → ``"𝔹𝔸𝕃𝔸ℕℂ𝔼\\n✦•┈๑⋅⋯ ⋯⋅๑┈•✦\\na\\nb"``.
+
+    The frame lands only when the reply is a report: a title is
+    known, the body is multi-line, it is not a game reply (games
+    keep their settled design), and its head carries no design
+    already. Anything else passes through byte-identical — a
+    one-line ack stays exactly as it was (framing a one-word ack
+    is noise), and a reply that already wears the design is never
+    framed twice. Never raises."""
+    try:
+        body = str(text or "")
+        name = str(title or "").strip()
+        if not name or game:
+            return body
+        if len([ln for ln in body.splitlines() if ln.strip()]) < 2:
+            return body
+        if looks_designed(body):
+            return body
+        return f"{header(name)}\n{divider()}\n{body}"
+    except Exception:  # noqa: BLE001 - framing never eats a reply
+        return str(text or "")
