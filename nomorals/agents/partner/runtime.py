@@ -1892,12 +1892,16 @@ class PartnerRuntime(
         # the shape that needs it (the userbot's echo is the only
         # copy that can fail over when the bot never answers).
         # An echo slash command from the operator arbitrates and
-        # DEFERS — never executes at once (Route-1 holds: the
-        # primary's own live copy is the one that answers now).
-        # "down" stands down (provably answered); anything else
-        # registers the deferral. Unkeyable stands down silently
-        # (the primary holds its own live copy). Non-command and
-        # unknown-slash echoes flow on as today.
+        # DEFERS — except a bot-less DM with a proven-human peer,
+        # which executes at once (Route-1 holds only where a
+        # primary's own live copy exists to answer: in a DM with
+        # no bot copy there is no primary, so deferring waits on
+        # nothing and the command dies). "down" stands down
+        # (provably answered); anything else registers the
+        # deferral. Unkeyable stands down silently ONLY in a peer
+        # bot's DM (the primary holds its own live copy there);
+        # anywhere else it handles at once instead of vanishing.
+        # Non-command and unknown-slash echoes flow on as today.
         if ((message.meta or {}).get("own_message")
                 and not message.incoming
                 and isinstance(message.text, str)
@@ -1933,11 +1937,44 @@ class PartnerRuntime(
                     # the command key — the primary's incoming
                     # copy claims and handles it, and an echo
                     # that claimed would mute the primary.
-                    if self._command_arbitration(
-                            message, _echo_cmd,
-                            claim=False) == "down":
+                    _echo_verdict = self._command_arbitration(
+                        message, _echo_cmd, claim=False)
+                    if _echo_verdict == "down":
                         return
-                    self._defer_peer_command(message, _echo_cmd)
+                    if (_echo_verdict == "handle"
+                            and message.chat.kind == ChatKind.DM
+                            and (message.meta or {}).get(
+                                "peer_is_bot") is False
+                            and self._peer_bot_dm(message) is None):
+                        # No bot copy exists in this DM: the
+                        # adapter positively stamped the peer a
+                        # human (telegram _deliver_owner_echo
+                        # stamps peer_is_bot False for a human
+                        # peer), and no bot id is known for the
+                        # peer — there is no primary whose live
+                        # copy could answer. Deferring would wait
+                        # on a primary that is not in this chat
+                        # and end, blind, in an honest failure.
+                        # Execute at once, the same path the
+                        # failover sweep uses (step 4). The stamp
+                        # must be EXPLICITLY False: an unstamped
+                        # echo cannot prove the peer is human,
+                        # and the pinned Route-1 test (the
+                        # personal bot's DM, unstamped) still
+                        # defers.
+                        self._run_control_command(message, _echo_cmd)
+                        return
+                    if not self._defer_peer_command(message, _echo_cmd):
+                        # Unkeyable: no deferral was registered,
+                        # so nothing will ever fail over — handle
+                        # at once instead of vanishing, unless
+                        # the peer is a bot whose own intake owns
+                        # the command (the callee's contract: the
+                        # caller must NOT stand down on an
+                        # unregistered deferral).
+                        if not self._peer_dm_owns_command(message):
+                            self._run_control_command(message, _echo_cmd)
+                        return
                     return
             except Exception as exc:  # noqa: BLE001 - an echo never eats a turn
                 record_failure(
@@ -7879,16 +7916,80 @@ class PartnerRuntime(
         except Exception:  # noqa: BLE001 - unproven: not answered
             return False
 
+    def _honest_line_stays_in_room(self, message) -> bool:  # type: ignore[no-untyped-def]
+        """True when the room a deferred command came from IS itself
+        one of the owner's own destinations, so an honest-failure
+        line about it may stay in-room: a self-chat (the DM peer IS
+        the owner — the chat id equals the sender id) or a DM with
+        one of Devon's bots. Anything else — a third person's DM, a
+        group — is not an owner destination, and the line must go to
+        the owner's own destinations instead (owner-delivery,
+        2026-12-06: the line reached the owner's girlfriend's DM
+        four times). Unproven standing routes owner-only: a peer
+        that cannot be shown to be the owner or one of Devon's bots
+        is treated as a third person. Never raises."""
+        try:
+            chat = getattr(message, "chat", None)
+            if chat is None or getattr(chat, "kind", None) != ChatKind.DM:
+                return False
+            peer = str(getattr(chat, "chat_id", "") or "")
+            sender = str(getattr(message, "sender_id", "") or "")
+            if peer and sender and peer == sender:
+                return True
+            if self._peer_bot_dm(message) is not None:
+                return True
+            return bool(peer and peer in self._bot_account_ids())
+        except Exception:  # noqa: BLE001 - unproven: route owner-only
+            return False
+
+    def _send_owner_only_line(self, text: str, *, platform: str,
+                              message) -> bool:  # type: ignore[no-untyped-def]
+        """Send an owner-directed line to the owner's own
+        destinations ONLY — never to another person's chat. Saved
+        Messages on the record's platform first, else the bot DM
+        via the owner registry, else nothing (the line is already
+        journaled by the caller). The room itself counts only when
+        it IS an owner destination
+        (:meth:`_honest_line_stays_in_room`). Returns True when the
+        line was sent. Never raises."""
+        try:
+            if self._honest_line_stays_in_room(message):
+                self.gateway.send(platform, message.chat, text)
+                return True
+        except Exception:  # noqa: BLE001 - fall through to owner routes
+            pass
+        try:
+            adapters = getattr(getattr(self, "gateway", None),
+                               "adapters", {}) or {}
+            adapter = adapters.get(str(platform or ""))
+            saved = getattr(adapter, "saved_messages_ref", None)
+            if callable(saved):
+                ref = saved()
+                if ref is not None:
+                    self.gateway.send(platform, ref, text)
+                    return True
+        except Exception:  # noqa: BLE001 - fall through to the bot DM
+            pass
+        try:
+            if self._notify_owner(text, platform=platform):
+                return True
+        except Exception:  # noqa: BLE001 - journal-only below
+            pass
+        return False
+
     def _honest_failover_failure(self, record, message, *,  # type: ignore[no-untyped-def]
                                  reason: str) -> None:
         """End a blind deferral in an honest failure (dupfix6):
         the command was never answered and this surface cannot
         prove the primary is down, so it must not answer — but
         the owner ordered that a command never vanish silently.
-        One line in the room, naming the reason (a down shared
+        One line to the OWNER, naming the reason (a down shared
         store, an unreliable key, or a stale build that cannot
-        prove its answers), plus the failure journal. Never
-        raises."""
+        prove its answers), plus the failure journal. The line
+        goes to the owner's own destinations only — Saved
+        Messages, else the bot DM — never to the triggering chat
+        when that chat belongs to another person (owner-delivery,
+        2026-12-06). Never raises."""
         kind = str(record.get("kind") or "command")
         chat_key = str(record.get("chat_key") or "")
         if reason == "stale_build":
@@ -7918,7 +8019,13 @@ class PartnerRuntime(
                     f"unanswered: {reason}"))
         try:
             platform = str(record.get("platform") or "")
-            self.gateway.send(platform, message.chat, text)
+            if not self._send_owner_only_line(
+                    text, platform=platform, message=message):
+                _log.warning(
+                    "dupfix6 honest failure: no owner-only "
+                    "destination for /%s in %s — line journaled "
+                    "only, never sent to the triggering chat",
+                    kind, chat_key)
         except Exception as exc:  # noqa: BLE001 - the line is best-effort
             record_failure(
                 "runtime.PartnerRuntime._sweep_peer_deferrals:"
