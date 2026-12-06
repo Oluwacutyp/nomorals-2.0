@@ -1,0 +1,580 @@
+"""The /apps double send, reproduced end to end (owner report
+2026-12-06 ~13:51 MST): /apps sends twice — ALWAYS in groups,
+SOMETIMES in the bot DMs. gapfix192's "down" fires only when the
+bot's presence in the group is VERIFIED on the deciding runtime;
+the live userbot never verifies it (its probe needs bot ids from
+the shared registry, and the live userbot carries no companion
+ids), so its copy DEFERS — and the sweep fails over onto the
+bot's answer when none of its proofs is visible.
+
+The tests below drive the exact live sequence on the two-runtime
+rig (bot + bare userbot, split homes): userbot copy first
+(MTProto-fast) -> defer; bot copy -> handle + reply; the bot's
+reply delivered to the userbot runtime the way the stream would;
+sweep past the window. Exactly ONE /apps reply total, on every
+shape where the bot is actually in the room.
+"""
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import random
+import tempfile
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from nomorals.agents.context import build_context
+from nomorals.agents.partner.failures import clear_failures
+from nomorals.agents.partner_runtime import PartnerRuntime
+from nomorals.core.config import load_settings
+from nomorals.social.chat.base import (
+    ChatAdapter,
+    ChatKind,
+    ChatMessage,
+    ChatRef,
+    SendResult,
+)
+from nomorals.social.chat.gateway import ChatGateway
+from tests.frozen_clock import MIDDAY_TS
+
+_TEST_TMPDIR = os.environ.get("NM_TEST_TMPDIR") or None
+
+BOT_TG_ID = "8133295902"
+OWNER_TG_ID = "5478650254"
+TG_GROUP_ID = "-1001234567890"
+TG_GROUP_KEY_BOT = f"telegram-bot:{TG_GROUP_ID}"
+TG_GROUP_KEY_USER = f"telegram:{TG_GROUP_ID}"
+
+
+class RecordingAdapter(ChatAdapter):
+    def __init__(self, name: str) -> None:
+        super().__init__(media_dir="/tmp/nm-test-media")
+        self.name = name
+        self.sent: list[tuple[str, Any]] = []
+
+    def run(self, handler) -> None:
+        pass
+
+    def send(self, chat: ChatRef, text: str, *, reply_to: str = "",
+             buttons: Any = None, reply_keyboard: Any = None,
+             parse_mode: str = "") -> SendResult:
+        self.sent.append((text, buttons))
+        return SendResult(ok=True, platform=self.name,
+                          message_id=f"m{len(self.sent)}")
+
+
+class TgBotAdapter(RecordingAdapter):
+    """The public bot surface: a Bot API account."""
+
+    def __init__(self) -> None:
+        super().__init__("telegram-bot")
+        self._bot_id = BOT_TG_ID
+        self._bot_username = "Nomorals_bot"
+
+
+class TgUserAdapter(RecordingAdapter):
+    """The owner's own account (userbot): MTProto, no _bot_id,
+    no companion ids — the documented live shape."""
+
+    def __init__(self) -> None:
+        super().__init__("telegram")
+        self._me_id = OWNER_TG_ID
+        self._me_username = "Peacethefirst"
+
+
+def _context(home: str):
+    settings = load_settings(overrides={
+        "home": home,
+        "partner.platforms": "local",
+        "chat.local_enabled": "true",
+        "partner.enabled": "false",
+    })
+    context = build_context(settings, with_executor=False,
+                            with_tools=False)
+    ws = Path(context.settings.workspace_dir)
+    for marker in ("pulse_last_run.json",
+                   "pulse_last_run_afternoon.json",
+                   "pulse_last_run_evening.json",
+                   "pulse_last_run_midnight.json"):
+        (ws / marker).write_text(
+            json.dumps({"ts": MIDDAY_TS, "delivered_text": True}),
+            encoding="utf-8")
+    context.db.execute(
+        "INSERT OR REPLACE INTO briefings (id, date, sections_json,"
+        " generated_at) VALUES (?, ?, '[]', ?)",
+        ("double-send-apps", "2000-01-01", MIDDAY_TS))
+    return context
+
+
+def _runtime(context, adapters):
+    gateway = ChatGateway(adapters, db=context.db)
+    runtime = PartnerRuntime(context, gateway=gateway)
+    runtime.brain.presence_rng = random.Random(34)
+    runtime._typing_enabled = lambda chat: False
+    # The owner registry seeds from this attribute: the live shape
+    # knows the owner's Telegram id.
+    runtime._owner_sender_ids = (OWNER_TG_ID,)
+    return runtime
+
+
+def _texts(adapter):
+    return [t for t, _b in adapter.sent]
+
+
+def _apps_replies(adapter):
+    """Sends that carry the /apps answer (the list reply names
+    the command). The ⏳ working message is not the answer — it
+    names the command too, so it is excluded here."""
+    return [t for t in _texts(adapter)
+            if "apps" in t.lower() and not t.startswith("⏳")]
+
+
+def _tg_group_msg(text: str, message_id: str, *, platform: str,
+                  sender_id: str = OWNER_TG_ID,
+                  sender: str = "death") -> ChatMessage:
+    chat = ChatRef(platform=platform, chat_id=TG_GROUP_ID,
+                   kind=ChatKind.GROUP)
+    msg = ChatMessage(chat=chat, incoming=True, text=text,
+                      sender=sender, message_id=message_id,
+                      meta={"is_owner": True})
+    msg.sender_id = sender_id
+    return msg
+
+
+def _bot_group_answer(text: str, message_id: str, *,
+                      reply_to: str, peer_post: bool = False
+                      ) -> ChatMessage:
+    """The bot's /apps reply, as the userbot's MTProto stream
+    delivers it back into the group: an incoming post from the
+    bot account, quoting the command. peer_post=True is the
+    shape the adapter delivers when it recognises the sender
+    as a bot; False is the missed-recognition shape (an
+    ordinary incoming post — the journal is its only proof)."""
+    chat = ChatRef(platform="telegram", chat_id=TG_GROUP_ID,
+                   kind=ChatKind.GROUP)
+    meta: dict = {"is_owner": False, "reply_to": reply_to}
+    if peer_post:
+        meta["service"] = "peer_post"
+        meta["observe_only"] = True
+        meta["peer_is_bot"] = True
+    msg = ChatMessage(chat=chat, incoming=True, text=text,
+                      sender="", message_id=message_id,
+                      meta=meta, reply_to=reply_to)
+    msg.sender_id = BOT_TG_ID
+    return msg
+
+
+def _dm_msg(text: str, message_id: str, *, platform: str,
+            chat_id: str, incoming: bool = True,
+            own: bool = False, peer_is_bot: bool = False
+            ) -> ChatMessage:
+    chat = ChatRef(platform=platform, chat_id=chat_id,
+                   kind=ChatKind.DM, peer=chat_id)
+    meta: dict = {"is_owner": True}
+    if own:
+        meta["own_message"] = True
+        meta["from_owner"] = True
+    if peer_is_bot:
+        meta["peer_is_bot"] = True
+    msg = ChatMessage(chat=chat, incoming=incoming, text=text,
+                      sender="death", message_id=message_id,
+                      meta=meta)
+    msg.sender_id = OWNER_TG_ID
+    return msg
+
+
+@pytest.fixture()
+def shared_claims_file(monkeypatch):
+    """One temp shared-claims file, via the env override both
+    runtimes read."""
+    tmp = tempfile.TemporaryDirectory(prefix="nm-dsa-shared-",
+                                      dir=_TEST_TMPDIR)
+    path = str(Path(tmp.name) / "claims.db")
+    monkeypatch.setenv("NM_SHARED_CLAIMS", path)
+    yield path
+    tmp.cleanup()
+
+
+def _make_pair(shared: bool):
+    """Two runtimes, separate homes. shared=True: one claims
+    file (NM_SHARED_CLAIMS already set by the fixture);
+    shared=False: the env override removed, so each runtime's
+    shared path derives from its own HOME — two files that
+    never meet (the divergent live shape)."""
+    clear_failures()
+    tmp_bot = tempfile.TemporaryDirectory(prefix="nm-dsa-bot-",
+                                          dir=_TEST_TMPDIR)
+    tmp_user = tempfile.TemporaryDirectory(prefix="nm-dsa-user-",
+                                           dir=_TEST_TMPDIR)
+    ctx_bot = _context(tmp_bot.name)
+    ctx_user = _context(tmp_user.name)
+    ad_bot = {"telegram-bot": TgBotAdapter()}
+    ad_user = {"telegram": TgUserAdapter()}
+    rt_bot = _runtime(ctx_bot, ad_bot)
+    rt_user = _runtime(ctx_user, ad_user)
+    return ((rt_bot, ad_bot, ctx_bot, tmp_bot),
+            (rt_user, ad_user, ctx_user, tmp_user))
+
+
+def _teardown_pair(pair):
+    for _rt, _ad, context, tmp in pair:
+        with contextlib.suppress(Exception):  # teardown only
+            _rt.stop()
+        context.close()
+        tmp.cleanup()
+
+
+@pytest.fixture()
+def split_shared(shared_claims_file):
+    pair = _make_pair(shared=True)
+    yield pair
+    _teardown_pair(pair)
+
+
+@pytest.fixture()
+def split_divergent(monkeypatch):
+    """Two runtimes whose claims stores never meet: NM_SHARED_CLAIMS
+    removed, HOME pointed at a neutral temp dir (each runtime
+    derives its shared path from its own home — the divergent
+    live shape)."""
+    monkeypatch.delenv("NM_SHARED_CLAIMS", raising=False)
+    pair = _make_pair(shared=False)
+    yield pair
+    _teardown_pair(pair)
+
+
+def _sweep_both(rt_bot, rt_user, seconds: float) -> None:
+    rt_bot._sweep_peer_deferrals(now=time.time() + seconds)
+    rt_user._sweep_peer_deferrals(now=time.time() + seconds)
+
+
+# ── group: the live shape (presence unverified) ─────────────────
+
+def test_group_apps_unproven_presence_bot_answers_once(
+        split_shared):
+    """The owner's case, shared store: the userbot copy defers
+    (presence unproven — its probe never stamps), the bot copy
+    handles and answers, the bot's reply arrives on the userbot
+    stream quoting the command, the +9s sweep stands down.
+    Exactly ONE /apps reply total."""
+    (rt_bot, ad_bot, _c_b, _t_b), (rt_user, ad_user, _c_u, _t_u) = \
+        split_shared
+    assert rt_user._group_surface().claim_state(
+        TG_GROUP_KEY_USER)["bot_present"] is None
+    # MTProto copy first (it routinely arrives before the poll).
+    rt_user._process_inner(
+        _tg_group_msg("/apps", "a1", platform="telegram"))
+    assert _texts(ad_user["telegram"]) == []
+    assert rt_user._peer_deferral().pending_count() == 1
+    # The bot's copy: claims, handles, answers.
+    rt_bot._process_inner(
+        _tg_group_msg("/apps", "a1", platform="telegram-bot"))
+    bot_replies = _apps_replies(ad_bot["telegram-bot"])
+    assert len(bot_replies) == 1, bot_replies
+    # The bot's reply lands on the userbot stream, quoting the
+    # command (missed-recognition shape: an ordinary post). The
+    # quote is noted as the primary's answer — the post never
+    # becomes a brain turn — but the deferral stays pending:
+    # the journal proves at sweep time, not at delivery (the
+    # pinned journal law). (No pending assertion here: the
+    # background sweeper thread fires on wall-clock time, and
+    # the bot's copy is slow enough that it may already have
+    # stood the deferral down by the time the post lands —
+    # the sweep assertions below hold either way.)
+    rt_user._process_inner(_bot_group_answer(
+        bot_replies[0], "m1", reply_to="a1", peer_post=False))
+    assert _texts(ad_user["telegram"]) == []
+    _sweep_both(rt_bot, rt_user, 9.0)
+    assert rt_user._peer_deferral().pending_count() == 0
+    assert _apps_replies(ad_user["telegram"]) == []
+    assert _apps_replies(ad_bot["telegram-bot"]) == bot_replies
+
+
+def test_group_apps_unproven_presence_no_observation(
+        split_shared):
+    """Same, but the bot's reply never reaches the userbot
+    runtime (stream miss): the shared-ledger answer claim alone
+    must stand the sweep down. One reply total, never a
+    failover onto an answered command."""
+    (rt_bot, ad_bot, _c_b, _t_b), (rt_user, ad_user, _c_u, _t_u) = \
+        split_shared
+    rt_user._process_inner(
+        _tg_group_msg("/apps", "a1", platform="telegram"))
+    assert rt_user._peer_deferral().pending_count() == 1
+    rt_bot._process_inner(
+        _tg_group_msg("/apps", "a1", platform="telegram-bot"))
+    bot_replies = _apps_replies(ad_bot["telegram-bot"])
+    assert len(bot_replies) == 1, bot_replies
+    _sweep_both(rt_bot, rt_user, 9.0)
+    assert _apps_replies(ad_user["telegram"]) == []
+    assert _apps_replies(ad_bot["telegram-bot"]) == bot_replies
+
+
+def test_group_apps_divergent_store_with_observation(
+        split_divergent):
+    """Divergent stores (two files that never meet): the ledger
+    proof is invisible, so the room itself must carry it — the
+    bot's reply quoting the command, journalled on arrival,
+    stands the sweep down. One reply total."""
+    (rt_bot, ad_bot, _c_b, _t_b), (rt_user, ad_user, _c_u, _t_u) = \
+        split_divergent
+    rt_user._process_inner(
+        _tg_group_msg("/apps", "a1", platform="telegram"))
+    assert rt_user._peer_deferral().pending_count() == 1
+    rt_bot._process_inner(
+        _tg_group_msg("/apps", "a1", platform="telegram-bot"))
+    bot_replies = _apps_replies(ad_bot["telegram-bot"])
+    assert len(bot_replies) == 1, bot_replies
+    rt_user._process_inner(_bot_group_answer(
+        bot_replies[0], "m1", reply_to="a1", peer_post=False))
+    assert _texts(ad_user["telegram"]) == []
+    _sweep_both(rt_bot, rt_user, 9.0)
+    assert rt_user._peer_deferral().pending_count() == 0
+    assert _apps_replies(ad_user["telegram"]) == []
+    assert _apps_replies(ad_bot["telegram-bot"]) == bot_replies
+
+
+def test_group_apps_divergent_store_no_observation(
+        split_divergent):
+    """Divergent stores AND the observation missed: the sweep
+    has no proof the bot answered — it must still not double.
+    A failover onto a command the bot took (its claim row is
+    invisible here, but the room holds the bot) ends in an
+    honest failure naming the split, never in a second answer.
+    One reply total."""
+    (rt_bot, ad_bot, _c_b, _t_b), (rt_user, ad_user, _c_u, _t_u) = \
+        split_divergent
+    rt_user._process_inner(
+        _tg_group_msg("/apps", "a1", platform="telegram"))
+    assert rt_user._peer_deferral().pending_count() == 1
+    rt_bot._process_inner(
+        _tg_group_msg("/apps", "a1", platform="telegram-bot"))
+    bot_replies = _apps_replies(ad_bot["telegram-bot"])
+    assert len(bot_replies) == 1, bot_replies
+    _sweep_both(rt_bot, rt_user, 9.0)
+    assert _apps_replies(ad_user["telegram"]) == []
+    assert _apps_replies(ad_bot["telegram-bot"]) == bot_replies
+
+
+def test_group_ping_unproven_presence_bot_answers_once(
+        split_shared):
+    """The same mechanism, a second command: /ping through the
+    same unproven-presence shape is one reply total — the fix
+    is the shared path, not an /apps special case."""
+    (rt_bot, ad_bot, _c_b, _t_b), (rt_user, ad_user, _c_u, _t_u) = \
+        split_shared
+    rt_user._process_inner(
+        _tg_group_msg("/ping", "p1", platform="telegram"))
+    assert rt_user._peer_deferral().pending_count() == 1
+    rt_bot._process_inner(
+        _tg_group_msg("/ping", "p1", platform="telegram-bot"))
+    bot_texts = _texts(ad_bot["telegram-bot"])
+    pong = [t for t in bot_texts if "pong" in t]
+    assert len(pong) == 1, bot_texts
+    rt_user._process_inner(_bot_group_answer(
+        pong[0], "m1", reply_to="p1", peer_post=False))
+    _sweep_both(rt_bot, rt_user, 9.0)
+    assert _texts(ad_user["telegram"]) == []
+    assert _texts(ad_bot["telegram-bot"]) == bot_texts
+
+
+# ── DM: the intermittent shape ─────────────────────────────────
+
+def test_dm_apps_main_bot_echo_defers_then_stands_down(
+        split_shared):
+    """The owner's DM case, shared store: the echo defers (the
+    bot's copy may not have answered yet), the bot copy handles
+    and answers, the +21s sweep stands down on the proven
+    answer. One /apps reply total."""
+    (rt_bot, ad_bot, _c_b, _t_b), (rt_user, ad_user, _c_u, _t_u) = \
+        split_shared
+    # The own-echo arrives first (MTProto round-trip beats the
+    # Bot API poll): it defers, it must not handle.
+    rt_user._process_inner(_dm_msg(
+        "/apps", "d1", platform="telegram", chat_id=BOT_TG_ID,
+        incoming=False, own=True, peer_is_bot=True))
+    assert _texts(ad_user["telegram"]) == []
+    assert rt_user._peer_deferral().pending_count() == 1
+    # The bot's copy: handles, answers.
+    rt_bot._process_inner(_dm_msg(
+        "/apps", "d1", platform="telegram-bot", chat_id=OWNER_TG_ID))
+    bot_replies = _apps_replies(ad_bot["telegram-bot"])
+    assert len(bot_replies) == 1, bot_replies
+    _sweep_both(rt_bot, rt_user, 21.0)
+    assert _apps_replies(ad_user["telegram"]) == []
+    assert _apps_replies(ad_bot["telegram-bot"]) == bot_replies
+
+
+def test_dm_apps_main_bot_copy_first_echo_stands_down(
+        split_shared):
+    """The same DM, bot copy first: the echo arrives after the
+    bot already answered — it stands down at once (proven
+    answer), never arming a failover. One reply total."""
+    (rt_bot, ad_bot, _c_b, _t_b), (rt_user, ad_user, _c_u, _t_u) = \
+        split_shared
+    rt_bot._process_inner(_dm_msg(
+        "/apps", "d1", platform="telegram-bot", chat_id=OWNER_TG_ID))
+    bot_replies = _apps_replies(ad_bot["telegram-bot"])
+    assert len(bot_replies) == 1, bot_replies
+    rt_user._process_inner(_dm_msg(
+        "/apps", "d1", platform="telegram", chat_id=BOT_TG_ID,
+        incoming=False, own=True, peer_is_bot=True))
+    assert _texts(ad_user["telegram"]) == []
+    assert rt_user._peer_deferral().pending_count() == 0
+    _sweep_both(rt_bot, rt_user, 21.0)
+    assert _apps_replies(ad_user["telegram"]) == []
+    assert _apps_replies(ad_bot["telegram-bot"]) == bot_replies
+
+
+def test_dm_apps_echo_unstamped_peer_must_not_handle(split_shared):
+    """DM, shared store, the echo WITHOUT the adapter's
+    peer_is_bot stamp (the peer entity unresolved — the 'sometimes
+    in the bot DMs' shape): the echo is still the owner's own
+    message in a DM with a bot, so the userbot must NOT handle it
+    at once — it defers and watches for the bot's answer. FAILS on
+    pristine if the echo falls through to the claim race and
+    answers immediately, doubling the bot's reply."""
+    (rt_bot, ad_bot, _c_b, _t_b), (rt_user, ad_user, _c_u, _t_u) = \
+        split_shared
+    # The echo, exactly as the stream delivers it when the adapter
+    # did NOT stamp peer_is_bot (no stamp, empty registry).
+    rt_user._process_inner(_dm_msg(
+        "/apps", "d1", platform="telegram", chat_id=BOT_TG_ID,
+        incoming=False, own=True))
+    assert _texts(ad_user["telegram"]) == []
+    assert rt_user._peer_deferral().pending_count() == 1
+    rt_bot._process_inner(_dm_msg(
+        "/apps", "d1", platform="telegram-bot", chat_id=OWNER_TG_ID))
+    bot_replies = _apps_replies(ad_bot["telegram-bot"])
+    assert len(bot_replies) == 1, bot_replies
+    _sweep_both(rt_bot, rt_user, 21.0)
+    assert _apps_replies(ad_user["telegram"]) == []
+    assert _apps_replies(ad_bot["telegram-bot"]) == bot_replies
+
+
+def test_group_apps_late_answer_is_not_a_turn(split_shared):
+    """Group, shared store, the LATE shape: the bot's answer post
+    lands on the userbot stream only AFTER the sweep already
+    stood the echo down on the answer claim (MTProto delivery
+    lagged past the 8s window, so no deferral is pending when
+    the post lands). The post quotes the answered command, so it
+    is the primary's answer, never a turn — the userbot sends
+    nothing. FAILS on pristine: the post flows to the brain,
+    which answers the bot's own output in the group."""
+    (rt_bot, ad_bot, _c_b, _t_b), (rt_user, ad_user, _c_u, _t_u) = \
+        split_shared
+    rt_user._process_inner(
+        _tg_group_msg("/apps", "a1", platform="telegram"))
+    assert rt_user._peer_deferral().pending_count() == 1
+    rt_bot._process_inner(
+        _tg_group_msg("/apps", "a1", platform="telegram-bot"))
+    bot_replies = _apps_replies(ad_bot["telegram-bot"])
+    assert len(bot_replies) == 1, bot_replies
+    # The answer post is NOT delivered while the echo is pending.
+    _sweep_both(rt_bot, rt_user, 9.0)
+    assert rt_user._peer_deferral().pending_count() == 0
+    # ... it lands late, as an ordinary post quoting the command.
+    rt_user._process_inner(_bot_group_answer(
+        bot_replies[0], "m1", reply_to="a1", peer_post=False))
+    assert _texts(ad_user["telegram"]) == []
+    assert _apps_replies(ad_bot["telegram-bot"]) == bot_replies
+
+
+def test_dm_apps_late_answer_is_not_a_turn(split_shared):
+    """DM, shared store, the same LATE shape as the group test:
+    the bot's answer post arrives after the sweep stood the echo
+    down on the answer claim (the 'sometimes in the bot DMs'
+    shape). It quotes the answered command, so it is the
+    primary's answer, never a turn — the userbot sends nothing.
+    FAILS on pristine: the post flows to the brain, which answers
+    the bot's own output in the DM."""
+    (rt_bot, ad_bot, _c_b, _t_b), (rt_user, ad_user, _c_u, _t_u) = \
+        split_shared
+    rt_user._process_inner(_dm_msg(
+        "/apps", "d1", platform="telegram", chat_id=BOT_TG_ID,
+        incoming=False, own=True, peer_is_bot=True))
+    assert rt_user._peer_deferral().pending_count() == 1
+    rt_bot._process_inner(_dm_msg(
+        "/apps", "d1", platform="telegram-bot", chat_id=OWNER_TG_ID))
+    bot_replies = _apps_replies(ad_bot["telegram-bot"])
+    assert len(bot_replies) == 1, bot_replies
+    # The answer post is NOT delivered while the echo is pending.
+    _sweep_both(rt_bot, rt_user, 21.0)
+    assert rt_user._peer_deferral().pending_count() == 0
+    # ... it lands late: an incoming DM post from the bot,
+    # quoting the command (no peer_is_bot stamp — the missed
+    # shape, as in the group tests).
+    late = _dm_msg(bot_replies[0], "m1", platform="telegram",
+                   chat_id=BOT_TG_ID, incoming=True)
+    late.sender_id = BOT_TG_ID
+    late.meta["reply_to"] = "d1"
+    late.meta["is_owner"] = False
+    rt_user._process_inner(late)
+    assert _texts(ad_user["telegram"]) == []
+    assert _apps_replies(ad_bot["telegram-bot"]) == bot_replies
+
+
+# ── the DM stamp: the adapter must not call an unknown peer human ──
+
+def _owner_echo(adapter, *, chat_entity, chat_id=BOT_TG_ID):
+    """One _deliver_owner_echo call, capturing the ChatMessage."""
+    delivered: list = []
+    event = SimpleNamespace(
+        chat=chat_entity, chat_id=chat_id,
+        message=SimpleNamespace(id=77, action=None, message="/apps",
+                                reply_to=None, date=None))
+    adapter._deliver_owner_echo(event, delivered.append)
+    assert len(delivered) == 1, delivered
+    return delivered[0]
+
+
+def _telegram_adapter(*, companions=None):
+    from nomorals.social.chat.telegram import TelegramAdapter
+    return TelegramAdapter(api_id=1, api_hash="test",
+                           companion_bot_ids=companions)
+
+
+def test_dm_echo_stamp_unresolved_peer_is_unknown():
+    """The adapter's peer_is_bot stamp is tri-state: an
+    unresolved peer entity with an empty companion set is
+    UNKNOWN — the stamp must be absent, never False. False
+    means 'proven human' to the runtime's echo branch, which
+    executes the echo at once: the DM double. FAILS on
+    pristine (stamps False)."""
+    adapter = _telegram_adapter()
+    msg = _owner_echo(adapter, chat_entity=None)
+    assert "peer_is_bot" not in (msg.meta or {})
+
+
+def test_dm_echo_stamp_unresolved_peer_not_in_companions_is_unknown():
+    """Same, with a companion set that does not contain this
+    peer: not-in-set proves nothing (the set may be
+    incomplete), so the stamp stays absent. FAILS on pristine."""
+    adapter = _telegram_adapter(companions={111111111})
+    msg = _owner_echo(adapter, chat_entity=None)
+    assert "peer_is_bot" not in (msg.meta or {})
+
+
+def test_dm_echo_stamp_resolved_bot_peer_is_true():
+    adapter = _telegram_adapter()
+    msg = _owner_echo(adapter,
+                      chat_entity=SimpleNamespace(bot=True))
+    assert (msg.meta or {}).get("peer_is_bot") is True
+
+
+def test_dm_echo_stamp_resolved_human_peer_is_false():
+    adapter = _telegram_adapter()
+    msg = _owner_echo(adapter,
+                      chat_entity=SimpleNamespace(bot=False))
+    assert (msg.meta or {}).get("peer_is_bot") is False
+
+
+def test_dm_echo_stamp_unresolved_peer_in_companions_is_true():
+    adapter = _telegram_adapter(companions={int(BOT_TG_ID)})
+    msg = _owner_echo(adapter, chat_entity=None)
+    assert (msg.meta or {}).get("peer_is_bot") is True

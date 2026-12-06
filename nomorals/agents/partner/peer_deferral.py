@@ -143,6 +143,21 @@ class PeerAnswerDeferral:
             return any(key[0] == chat_key
                        for key in self._pending)
 
+    def has_pending_for_reply(self, chat_key: str,
+                              reply_to: str) -> bool:
+        """True when this chat has a deferral still waiting for
+        the command with this message id (double-send-apps,
+        2026-12-06): the quote gate the intake uses — a post
+        quoting that command is the primary's answer, whoever
+        sent it. Read-only: it never resolves the deferral."""
+        chat_key = str(chat_key or "")
+        reply_to = str(reply_to or "")
+        if not chat_key or not reply_to:
+            return False
+        with self._lock:
+            return any(key[0] == chat_key and key[1] == reply_to
+                       for key in self._pending)
+
     # -- resolution by observation ------------------------------------
 
     def resolve_for_chat(self, chat_key: str, *,

@@ -2032,6 +2032,18 @@ class PartnerRuntime(
                 if _dm_pending and self._is_peer_dm_sender(message):
                     self._peer_post_observed(message)
                     return
+            # double-send-apps (2026-12-06): a late primary
+            # answer — it landed after the deferral was already
+            # stood down, so no deferral is pending, but the post
+            # quotes a command the observation memory knows was
+            # answered. The quote proves it is the primary's
+            # answer, never a turn — noted, not resolved (there
+            # is nothing pending to resolve), and never a brain
+            # turn. No registry, no stamp.
+            if message.chat.kind == ChatKind.DM \
+                    and self._quotes_answered_command(message):
+                self._note_peer_answer_observed(message)
+                return
         # Group peer recognition (dupfix4 fix 1): a post from one
         # of Devon's own surfaces is an OBSERVATION, never a turn
         # — for EVERY group post, not only when a peer deferral
@@ -2108,6 +2120,31 @@ class PartnerRuntime(
                 _pending = False
             if _pending and self._is_peer_surface_group_post(message):
                 self._peer_post_observed(message)
+                return
+            # double-send-apps (2026-12-06): the quote is the
+            # proof — but ONLY as a note, never as a resolution
+            # at delivery. The sender registry is empty on this
+            # runtime and the .bot flag is never consulted here,
+            # so a missed-recognition answer otherwise becomes a
+            # brain turn. This gate runs AFTER every recognised
+            # path above (registry, own-surface, edit link,
+            # identified sender — those still resolve at once,
+            # as today), and it only NOTES the observation: the
+            # deferral stays pending, and the sweep stands it
+            # down on the noted proof, exactly as the pinned
+            # journal law requires ("the journal proves at sweep
+            # time, not at delivery"). Consuming the post here
+            # keeps it from ever becoming a brain turn. Same
+            # accepted trade as the sweep's journal proof: a
+            # member quoting the command to comment on it inside
+            # the window is noted as an answer — the cost of one
+            # missed answer against the live double. A normal
+            # comment quotes the ANSWER, not the command, so it
+            # is untouched; a slash-led post quoting the command
+            # is a new command and never reaches this gate.
+            if self._quotes_pending_command(message) \
+                    or self._quotes_answered_command(message):
+                self._note_peer_answer_observed(message)
                 return
         # Failover clock, second hand (cmdsilence): the sweeper
         # thread is the primary clock, but a deferred command
@@ -7776,6 +7813,33 @@ class PartnerRuntime(
         except Exception:  # noqa: BLE001 - unproven on a probe fault
             return None
 
+    def _note_answered_command(self, chat_key: str,
+                               command_id: str) -> None:
+        """Remember that a command was answered in ``chat_key``,
+        keyed by (chat, command id) in the observation memory
+        (double-send-apps, 2026-12-06): the sweep proved the
+        answer from the ledger or the room, and a late copy of
+        the answer post must still read as the primary's answer,
+        never a turn. Same keying and 300s window as the
+        observation memory below. Never raises."""
+        try:
+            chat_key = str(chat_key or "")
+            command_id = str(command_id or "")
+            if not chat_key or not command_id:
+                return
+            now = time.time()
+            mem = getattr(self, "_recent_peer_answers", None)
+            if mem is None:
+                mem = self._recent_peer_answers = {}
+            mem[(chat_key, command_id)] = now
+            for old_key in [k for k, ts in mem.items()
+                            if now - ts > 300.0]:
+                mem.pop(old_key, None)
+        except Exception as exc:  # noqa: BLE001 - memory never dies
+            record_failure(
+                "runtime.PartnerRuntime._note_answered_command",
+                exc)
+
     def _note_peer_answer_observed(self, message) -> None:  # type: ignore[no-untyped-def]
         """Remember a peer post that answered a command, keyed by
         (chat, reply_to) (dupfix6): the fast-bot/late-echo race —
@@ -7799,18 +7863,67 @@ class PartnerRuntime(
             chat_key = str(getattr(message.chat, "key", "") or "")
             if not chat_key:
                 return
-            now = time.time()
-            mem = getattr(self, "_recent_peer_answers", None)
-            if mem is None:
-                mem = self._recent_peer_answers = {}
-            mem[(chat_key, reply_to)] = now
-            for old_key in [k for k, ts in mem.items()
-                            if now - ts > 300.0]:
-                mem.pop(old_key, None)
+            self._note_answered_command(chat_key, reply_to)
         except Exception as exc:  # noqa: BLE001 - memory never dies
             record_failure(
                 "runtime.PartnerRuntime._note_peer_answer_observed",
                 exc)
+
+    def _quotes_pending_command(self, message) -> bool:
+        """True when this post quotes a command this runtime has
+        a deferral pending for, in this chat (double-send-apps,
+        2026-12-06): the quote is the proof — the primary's
+        answer is recognisable from the room itself, without the
+        sender registry, the companion set, the .bot flag, or
+        the shared store. The reply_to is resolved the same way
+        _peer_post_observed resolves it (meta, else the gapfix170
+        journal edit link). A slash-led post quoting the command
+        is a new command, never an answer — it never matches
+        here, so it still reaches arbitration. Never raises."""
+        try:
+            text = str(getattr(message, "text", "") or "")
+            if text.strip().startswith("/"):
+                return False
+            reply_to = str((message.meta or {}).get("reply_to") or "")
+            if not reply_to:
+                reply_to = self._room_peer_edit_reply_to(message)
+            if not reply_to:
+                return False
+            chat_key = str(getattr(message.chat, "key", "") or "")
+            if not chat_key:
+                return False
+            return bool(self._peer_deferral().has_pending_for_reply(
+                chat_key, reply_to))
+        except Exception:  # noqa: BLE001 - unproven: not an answer
+            return False
+
+    def _quotes_answered_command(self, message) -> bool:
+        """True when this post quotes a command the observation
+        memory knows was answered in this chat (double-send-apps):
+        a late primary answer — it landed after the deferral was
+        already stood down, so no deferral is pending, but the
+        quote still proves it is the primary's answer, never a
+        turn. A normal comment quotes the ANSWER, not the
+        command, so it is untouched. A slash-led post quoting
+        the command is a new command, never an answer — it never
+        matches here, so it still reaches arbitration. Never
+        raises."""
+        try:
+            text = str(getattr(message, "text", "") or "")
+            if text.strip().startswith("/"):
+                return False
+            reply_to = str((message.meta or {}).get("reply_to") or "")
+            if not reply_to:
+                reply_to = self._room_peer_edit_reply_to(message)
+            if not reply_to:
+                return False
+            chat_key = str(getattr(message.chat, "key", "") or "")
+            if not chat_key:
+                return False
+            return bool(self._already_answered_in_room(
+                chat_key, reply_to))
+        except Exception:  # noqa: BLE001 - unproven: not an answer
+            return False
 
     def _already_answered_in_room(self, chat_key: str,
                                   message_id: str) -> bool:
@@ -8456,6 +8569,13 @@ class PartnerRuntime(
                         "answer_stamp=%s]",
                         record.get("kind"), record.get("chat_key"),
                         self._claims_are_shared(), ans_stamp)
+                    # double-send-apps: the proof outlives the
+                    # deferral — a late copy of the answer post
+                    # must still read as the primary's answer.
+                    self._note_answered_command(
+                        str(record.get("chat_key") or ""),
+                        str(getattr(message, "message_id", "")
+                            or ""))
                     continue
                 # (1b) The same proof, read off the room instead
                 # of the ledger (helpdup): a peer post quoting
@@ -8478,6 +8598,10 @@ class PartnerRuntime(
                         "shared=%s]",
                         record.get("kind"), record.get("chat_key"),
                         self._claims_are_shared())
+                    self._note_answered_command(
+                        str(record.get("chat_key") or ""),
+                        str(getattr(message, "message_id", "")
+                            or ""))
                     continue
                 # (1b-bis) The same proof, read off the room
                 # journal (helpdup2 Q1-4): the journal fills for
@@ -8498,6 +8622,10 @@ class PartnerRuntime(
                         "[helpdup2 shared=%s]",
                         record.get("kind"), record.get("chat_key"),
                         self._claims_are_shared())
+                    self._note_answered_command(
+                        str(record.get("chat_key") or ""),
+                        str(getattr(message, "message_id", "")
+                            or ""))
                     continue
                 # (2) A live claim by another surface — but a
                 # claim is not an answer. Re-arm the deferral to

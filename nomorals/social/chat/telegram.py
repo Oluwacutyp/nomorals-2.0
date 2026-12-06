@@ -2307,17 +2307,35 @@ class TelegramAdapter(ChatAdapter):
             # trusting companion ids that a long-running adapter
             # may predate. The peer entity is right here on the
             # event; the companion set is only the fallback.
-            peer_is_bot = False
+            # dupfix2 / double-send-apps: the peer-is-a-bot stamp
+            # is tri-state, and the runtime reads it that way —
+            # True is proven bot, False is proven human (the echo
+            # branch executes at once on it), and ABSENT is
+            # unknown (the echo defers). The old code stamped
+            # False whenever the peer entity was unresolved and
+            # the companion set was empty — the live shape — so
+            # the runtime read 'not proven a bot' as 'proven
+            # human' and executed the echo at once while the
+            # bot's own copy also handled it: the DM double.
+            # A chat id NOT in the companion set proves nothing
+            # either (the set may be incomplete) — only
+            # membership proves bot-ness.
+            peer_is_bot: bool | None = None
             _peer = getattr(event, "chat", None)
+            # getattr: half-built adapters in tests never ran
+            # __init__, so the set may not exist — the stamp is
+            # best-effort, never a reason to drop an echo.
+            _companion = getattr(self, "_companion_bot_ids", None) or ()
             if _peer is not None:
                 peer_is_bot = bool(getattr(_peer, "bot", False))
-            if not peer_is_bot:
-                # getattr: half-built adapters in tests never ran
-                # __init__, so the set may not exist — the stamp
-                # is best-effort, never a reason to drop an echo.
-                _companion = getattr(self, "_companion_bot_ids", None)
-                if _companion and str(chat_id).lstrip("-").isdigit():
-                    peer_is_bot = int(chat_id) in _companion
+            elif str(chat_id).lstrip("-").isdigit() \
+                    and int(chat_id) in _companion:
+                peer_is_bot = True
+            echo_meta: dict = {"own_message": True,
+                               "from_owner": True,
+                               "reply_to": reply_to}
+            if peer_is_bot is not None:
+                echo_meta["peer_is_bot"] = bool(peer_is_bot)
             echo = ChatMessage(
                 chat=ChatRef(platform=self.name, chat_id=chat_id,
                              kind=kind),
@@ -2329,9 +2347,7 @@ class TelegramAdapter(ChatAdapter):
                 message_id=str(mid or getattr(message, "id", "") or ""),
                 ts=(time.time() if not getattr(message, "date", None)
                     else message.date.timestamp()),
-                meta={"own_message": True, "from_owner": True,
-                      "reply_to": reply_to,
-                      "peer_is_bot": bool(peer_is_bot)},
+                meta=echo_meta,
             )
             self._deliver(handler, echo)
         except Exception as exc:  # noqa: BLE001 - echo is bookkeeping, never fatal
