@@ -46,6 +46,7 @@ __all__ = [
     "is_junk_track_title",
     "title_names_artist",
     "title_claims_cover",
+    "pick_list_eligible",
     "parse_title_artist",
     "search_query_for",
     "format_picklist",
@@ -69,6 +70,112 @@ _STOPWORDS = frozenset({
     "the", "a", "an", "of", "and", "or", "in", "on", "to", "for",
     "with", "by", "ft", "feat", "featuring", "vs", "x",
 })
+
+#: Leading words that name a SPEED, not a song: "fast Ava" is the
+#: sped-up Ava, "slow Ava" the slowed one (owner report 2026-12-06:
+#: "fast Ava by Amy" never matched anything because the head-word
+#: gate demanded the word "fast" in the candidate). They are stripped
+#: from the QUERY title for matching only — the display keeps the
+#: user's words, and no version is requested here: mapping a bare
+#: "fast" to the "sped up" version would mis-render a genuine
+#: "Fast Car" as sped-up, while the version buttons on the delivered
+#: card offer "sped up" one tap away.
+_LEADING_SPEED_MODIFIERS = frozenset({"fast", "slow"})
+
+
+def _match_query_tokens(query_title: str) -> list[str]:
+    """Significant tokens of a REQUESTED title, in order — as
+    :func:`_match_tokens`, minus a leading speed modifier ("fast",
+    "slow") when more title remains. Never raises."""
+    try:
+        toks = _match_tokens(query_title)
+        if len(toks) > 1 and toks[0] in _LEADING_SPEED_MODIFIERS:
+            return toks[1:]
+        return toks
+    except Exception:  # noqa: BLE001
+        return []
+
+
+#: A word of a name, with its span in the raw string: words are
+#: alnum runs joined by dots/apostrophes ("T.I.", "McDonald's").
+#: Dots inside a word are separators UNLESS the word is dot-separated
+#: single letters (initials), which merge into one token.
+_NAME_WORD_RE = re.compile(r"[A-Za-z0-9]+(?:[.'\u2019][A-Za-z0-9]+)*")
+_INITIALS_RE = re.compile(r"^[A-Za-z](?:\.[A-Za-z])+\.?$")
+
+
+def _name_token_stream(name: str) -> list[tuple[str, int, int]]:
+    """(token, start, end) for every word of a NAME, in order.
+
+    "T.I. Blaze" -> [("ti", …), ("blaze", …)] — dotted initials are
+    one token, so "TI" is "T.I."; "A.Ti" -> [("a", …), ("ti", …)] —
+    the second part is two letters, so it stays two tokens;
+    "Blaze_Music" -> [("blaze", …), ("music", …)] — the underscore
+    is a word separator. Sub-tokens of one word share the word's
+    span. Never raises.
+    """
+    try:
+        out: list[tuple[str, int, int]] = []
+        for m in _NAME_WORD_RE.finditer(name or ""):
+            word = m.group(0)
+            if _INITIALS_RE.match(word):
+                out.append((re.sub(r"[^A-Za-z0-9]", "", word).lower(),
+                            m.start(), m.end()))
+            else:
+                for w in re.findall(r"[A-Za-z0-9]+", word):
+                    out.append((w.lower(), m.start(), m.end()))
+        return out
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _name_tokens(name: str) -> list[str]:
+    """Words of a name, in order (see :func:`_name_token_stream`).
+    Never raises."""
+    return [t for t, _, _ in _name_token_stream(name)]
+
+
+#: Words that mark a name's tail as channel/label chrome, not the
+#: artist: "T.I Blaze_Music" is still T.I. Blaze, "REFLEKTOR
+#: RECORDS" is a label. Stripped from either end before agreement
+#: is judged — never from the middle ("Amy Root" keeps "root").
+_CHANNEL_AFFIXES = frozenset({
+    "music", "official", "channel", "tv", "records", "record",
+    "vevo", "audio", "lyrics", "lyric", "hd", "hq",
+    "productions", "production", "entertainment",
+})
+
+
+def _names_agree(artist_a: str, artist_b: str) -> bool:
+    """Do two artist names name the SAME artist?
+
+    Word-boundary identity, not substring: "Famy" is not "Amy"
+    ("amy" merely sits inside "famy"), "Amy Root" is not "Amy"
+    (the name continues past "Amy"). Agreement is equality after
+    channel-affix stripping, or one name being a SUFFIX of the
+    other — "lil khaid" is still Khaid, "Khaid" is still lil khaid.
+    Never raises.
+    """
+    try:
+        ta = _name_tokens(artist_a)
+        tb = _name_tokens(artist_b)
+        while ta and ta[0] in _CHANNEL_AFFIXES:
+            ta.pop(0)
+        while ta and ta[-1] in _CHANNEL_AFFIXES:
+            ta.pop()
+        while tb and tb[0] in _CHANNEL_AFFIXES:
+            tb.pop(0)
+        while tb and tb[-1] in _CHANNEL_AFFIXES:
+            tb.pop()
+        if not ta or not tb:
+            return False
+        if ta == tb:
+            return True
+        if len(ta) < len(tb):
+            return ta == tb[-len(ta):]
+        return tb == ta[-len(tb):]
+    except Exception:  # noqa: BLE001
+        return False
 
 #: Marker embedded in the pick-list message so the adapters can
 #: derive tappable buttons from the reply text (see
@@ -386,57 +493,83 @@ def _match_tokens(text: str) -> list[str]:
         return []
 
 
-def _squash_name(name: str) -> str:
-    """A name with case, punctuation and spacing erased: "T.I.",
-    "TI" and "t.i" are the same name.  Artist identity only, never
-    titles."""
-    return re.sub(r"[^a-z0-9]", "", (name or "").lower())
-
-
 def artists_contradict(artist_a: str, artist_b: str) -> bool:
     """Do two artist names name DIFFERENT artists?
 
-    Agreeing names are equal once squashed, or one contains the
-    other ("lil khaid" is still Khaid; a channel called
-    "T.I Blaze_Music" is still T.I. Blaze).  Anything else
+    Word-boundary identity (see :func:`_names_agree`): agreeing names
+    are equal once channel affixes are stripped, or one is a suffix
+    of the other ("lil khaid" is still Khaid; a channel called
+    "T.I Blaze_Music" is still T.I. Blaze). Anything else
     contradicts — "Deezy Blaze" is not "T.I Blaze" for sharing the
-    token "blaze", and "A.Ti" is not "ti blaze" for sharing "ti"
-    (owner report 2026-12-04: SoundCloud re-uploads of "Lose My
-    Mind" by other artists served as T.I. Blaze).  An empty name
-    never contradicts: no artist was stated, so there is nothing to
-    contradict.  Never raises.
+    token "blaze", "A.Ti" is not "ti blaze" for sharing "ti", "Famy"
+    is not "Amy" for containing "amy" as a substring, and "Amy Root"
+    is not "Amy" for starting with it (owner report 2026-12-06:
+    "fast Ava by Amy" offered Famy and Amy Root as Amy). An empty
+    name never contradicts: no artist was stated, so there is nothing
+    to contradict. Never raises.
     """
     try:
-        a = _squash_name(artist_a)
-        b = _squash_name(artist_b)
-        if not a or not b:
+        if not (artist_a or "").strip() or not (artist_b or "").strip():
             return False
-        return not (a == b or a in b or b in a)
+        return not _names_agree(artist_a, artist_b)
     except Exception:  # noqa: BLE001
         return False
+
+
+def _is_boundary(gap: str, adjacent_token: str | None) -> bool:
+    """Does the text beside a name match end the name there?
+
+    A boundary is the string edge (no adjacent token), a stopword
+    ("by", "ft", "feat" — "Ava by Amy" names Amy), or a gap holding
+    anything but plain spaces (" - ", " (", "|" — "T.I. Blaze - Lose
+    My Mind" names T.I. Blaze). A plain space before another word is
+    NOT a boundary: "Amy Root" does not end at "Amy".
+    """
+    if adjacent_token is None:
+        return True
+    if adjacent_token in _STOPWORDS:
+        return True
+    return gap.strip(" ") != ""
 
 
 def title_names_artist(cand_title: str, query_artist: str) -> bool:
     """Does the candidate title itself name the requested artist?
 
-    The squashed requested name appears inside the squashed title:
-    "T.I. Blaze - Lose My Mind" names "T.I. Blaze", "Sailor Song
-    slowed - Gigi Perez" names "Gigi Perez".  The squash is the
-    same notion artists_contradict uses for agreement, so a dotted
-    name counts ("TI" is "T.I.") while one shared token does not
-    ("Blaze - Lose My Mind" does not name "T.I. Blaze" — the
-    tokeniser drops the dotted "T.I." entirely, so a token test
-    would pass it).  An empty artist is never named: there is
-    nothing to name.  Never raises.
+    The requested name must appear as a CONTIGUOUS run of whole
+    words, delimited on both sides by a boundary (see
+    :func:`_is_boundary`): "T.I. Blaze - Lose My Mind" names
+    "T.I. Blaze", "Sailor Song slowed - Gigi Perez" names
+    "Gigi Perez". A squashed-substring test is NOT enough — "Famy"
+    is not "Amy" (the word differs) and "Amy Root - AVA" does not
+    name "Amy" (the name continues past "Amy" into "Root"), so the
+    r2 veto must fire on both (owner report 2026-12-06). The squash
+    is kept only for the dotted-name notion inside the tokeniser
+    ("TI" is "T.I."). An empty artist is never named: there is
+    nothing to name. Never raises.
     """
     try:
-        a = _squash_name(query_artist)
-        if not a:
+        want = _name_tokens(query_artist)
+        if not want:
             return False
-        t = _squash_name(cand_title)
-        if not t:
-            return False
-        return a in t
+        raw = cand_title or ""
+        stream = _name_token_stream(raw)
+        toks = [t for t, _, _ in stream]
+        n = len(want)
+        for i in range(len(toks) - n + 1):
+            if toks[i:i + n] != want:
+                continue
+            if i > 0:
+                prev_tok, _, prev_end = stream[i - 1]
+                if not _is_boundary(raw[prev_end:stream[i][1]],
+                                    prev_tok):
+                    continue
+            if i + n < len(toks):
+                next_tok, next_start, _ = stream[i + n]
+                if not _is_boundary(
+                        raw[stream[i + n - 1][2]:next_start], next_tok):
+                    continue
+            return True
+        return False
     except Exception:  # noqa: BLE001
         return False
 
@@ -459,6 +592,23 @@ def title_claims_cover(cand_title: str, query_title: str) -> bool:
         return False
 
 
+#: Words that name a VERSION of a recording, not the song itself
+#: ("Speed Up", "Slowed", "Nightcore", "Reverb", "Remix", "Version"
+#: — the same family as the edit markers in
+#: ``runtime_media._EDIT_MARKER_TOKENS`` plus the speed words).
+#: They carry no identifying weight in a candidate title, so
+#: :func:`match_confidence` does not let them dilute precision:
+#: "Ava (Speed Up Version)" is the song "Ava", and a user who asked
+#: for the fast Ava asked for exactly that variant. A cover is NOT
+#: in this set — covers are vetoed outright by
+#: :func:`title_claims_cover`, never merely unscored.
+_VERSION_MARKER_TOKENS = frozenset({
+    "speed", "up", "sped", "spedup", "slowed", "slow", "fast",
+    "nightcore", "reverb", "remix", "remixed", "bootleg", "mashup",
+    "edit", "flip", "remake", "parody", "daycore", "version",
+})
+
+
 def match_confidence(cand_title: str, cand_artist: str,
                      query_title: str, query_artist: str) -> float:
     """How well a candidate matches a parsed request, 0.0–1.0.
@@ -467,18 +617,25 @@ def match_confidence(cand_title: str, cand_artist: str,
     requested title the candidate covers (its artist counts toward
     coverage — uploaders put the artist in the title and the title
     in the channel name), precision = how much of the candidate's
-    title is actually the requested title.  This is the same
-    word-overlap notion the resolver's workspace scan thresholds
-    local files with, applied to search candidates.  Never raises.
+    title is actually the requested title. Version-marker tokens
+    ("Speed Up", "Version", "Nightcore"…) are stripped from the
+    candidate side of precision only — they name a variant, never a
+    different song, so "Ava (Speed Up Version)" scores as "Ava"
+    while "Ava Maria (Official Video)" still scores as a different
+    song (its extra word is a title word, not a version marker).
+    This is the same word-overlap notion the resolver's workspace
+    scan thresholds local files with, applied to search candidates.
+    Never raises.
     """
     try:
-        qt = set(_match_tokens(query_title))
+        qt = set(_match_query_tokens(query_title))
         if not qt:
             return 0.0
         ct = set(_match_tokens(cand_title))
         hay = ct | set(_match_tokens(cand_artist))
         recall = len(qt & hay) / len(qt)
-        precision = (len(qt & ct) / len(ct)) if ct else 0.0
+        pct = ct - _VERSION_MARKER_TOKENS
+        precision = (len(qt & pct) / len(pct)) if pct else 0.0
         if recall <= 0.0 or precision <= 0.0:
             return 0.0
         return round(2.0 * recall * precision / (recall + precision), 3)
@@ -513,7 +670,7 @@ def is_confident_match(cand_title: str, cand_artist: str,
     Never raises.
     """
     try:
-        qt = _match_tokens(query_title)
+        qt = _match_query_tokens(query_title)
         if not qt:
             return False
         ct = set(_match_tokens(cand_title))
@@ -594,13 +751,21 @@ _KIND_LABELS = {
 #: Page/site strings a grown freesound rung returns as "titles" —
 #: the site's chrome, not a track (owner screenshot 2026-12-05:
 #: "resend the verification email", "Collections", "Random sound"
-#: [grown:cdn.freesound.org]).  A candidate carrying one never
-#: reaches a pick list.
+#: [grown:cdn.freesound.org]; owner report 2026-12-06: "free sounds").
+#: A candidate carrying one never reaches a pick list.
 _JUNK_TRACK_TITLES = frozenset({
     "resend the verification email",
     "collections",
     "random sound",
+    "free sounds",
 })
+
+#: Words that are only pagination, never a track ("next →" from a
+#: grown source's page links). A title of nothing but these words is
+#: junk ONLY when an arrow/symbol is present too — a bare real title
+#: "Next" has no arrow and is never junked by shape.
+_NAV_WORDS = frozenset({"next", "prev", "previous", "page"})
+_NAV_ARROWS = ("→", "←", "↔", "⇒", "⇐", "»", "«", "›", "‹", "▶", "◀")
 
 
 def is_junk_track_title(title: Any) -> bool:
@@ -609,15 +774,57 @@ def is_junk_track_title(title: Any) -> bool:
     Normalized (lowercased, whitespace collapsed); a trailing
     ``[...]`` bracket suffix (the grown source's domain tag) is
     stripped first, so ``"Collections [grown:cdn.freesound.org]"``
-    is junk exactly like ``"Collections"``.  A real track that
+    is junk exactly like ``"Collections"``. A real track that
     merely shares a word (``"Collections of Love"``,
     ``"Random Sound Waves"``) is not junk — the match is on the
-    whole title, never a substring.  Never raises.
+    whole title, never a substring — and a navigation row needs its
+    arrow (``"next →"`` is junk, a bare ``"Next"`` is a title).
+    Never raises.
     """
     try:
         t = re.sub(r"\s+", " ", str(title or "")).strip().lower()
         t = re.sub(r"\s*\[[^\]]*\]\s*$", "", t).strip()
-        return t in _JUNK_TRACK_TITLES
+        if t in _JUNK_TRACK_TITLES:
+            return True
+        words = re.findall(r"[a-z0-9]+", t)
+        return bool(words) \
+            and all(w in _NAV_WORDS for w in words) \
+            and any(a in t for a in _NAV_ARROWS)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def pick_list_eligible(cand_title: str, cand_artist: str,
+                       query_title: str, query_artist: str) -> bool:
+    """May this NON-confident candidate appear on a pick list for the
+    request?
+
+    A pick list is a choice between plausible tracks, not a dump of
+    everything the sweep found (owner report 2026-12-06: "fast Ava
+    by Amy" offered Famy, Add Me Up, a contradicting artist and
+    freesound chrome as picks). Three gates, all cheap, all
+    fail-closed:
+
+    * not a junk page/site title;
+    * shares at least one requested title token (``match_confidence``
+      above zero) — "Add Me Up" for "Ava" is not a pick;
+    * the artist field, when it names an artist, does not contradict
+      the requested artist — "BURN feat. Ava Max" by BigXthaPlug is
+      not a pick for "Ava" by Amy.
+
+    An empty artist field keeps the title test only (the
+    title-evidence fallback). Never raises.
+    """
+    try:
+        if is_junk_track_title(cand_title):
+            return False
+        if (query_title or "").strip() \
+                and match_confidence(cand_title, cand_artist,
+                                     query_title, query_artist) <= 0:
+            return False
+        return not ((query_artist or "").strip()
+                    and (cand_artist or "").strip()
+                    and artists_contradict(cand_artist, query_artist))
     except Exception:  # noqa: BLE001
         return False
 

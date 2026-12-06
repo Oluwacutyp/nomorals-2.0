@@ -972,6 +972,13 @@ class RuntimeMediaMixin:
                 # background job. A requested version is the answer,
                 # never a fallback.
                 version, clean_rest = self._play_parse_version(rest)
+                # A bare leading "fast"/"slow" is a speed hint, not
+                # part of the song's name ("fast Ava by Amy" searched
+                # the literal "Amy fast Ava" and the sources answered
+                # junk).  The hint steers the search; the display
+                # keeps the user's words.
+                speed_hint, clean_rest = self._play_strip_speed_hint(
+                    clean_rest)
                 if (chat is not None and not _is_urlish and not _is_pathish
                         and not is_specific(clean_rest)):
                     # Vague query in chat → old-school pick-list instead of
@@ -1043,6 +1050,7 @@ class RuntimeMediaMixin:
                             chat,
                             sweep=(not _is_urlish and not _is_pathish),
                             version=version,
+                            speed_hint=speed_hint,
                             versions_after=versions_after),
                         title=rest, artist=artist_q,
                         tracker=_play_tracker,
@@ -3770,6 +3778,7 @@ class RuntimeMediaMixin:
                                rest: str, title_q: str, artist_q: str,
                                chat: Any, *, sweep: bool = True,
                                version: str | None = None,
+                               speed_hint: str | None = None,
                                versions_after: tuple[str, ...] | None = None
                                ) -> tuple[str, bool]:
         """Background body for a chat /play — resolve + sweep + send.
@@ -3784,7 +3793,11 @@ class RuntimeMediaMixin:
         ``versions_after`` (``/play R``) sends those versions after
         the original lands — the original goes out first, each
         version is its own message, a failed version is skipped
-        silently. Never raises.
+        silently.  ``speed_hint`` ("sped up" / "slowed", from a bare
+        leading "fast"/"slow" in the query) is a search steer only:
+        the version upload is sought from the sources first, and the
+        original is delivered when no version upload is found — the
+        version is never rendered blindly. Never raises.
         """
         from ...media.resolver import SourceResolver
 
@@ -3792,10 +3805,22 @@ class RuntimeMediaMixin:
         # non-confident hit from an early source must not stop it
         # before the source holding the real track is tried (owner
         # report 2026-12-04).  No parsed title — vague query or
-        # URL — keeps today's first-hit behaviour.
-        resolution = SourceResolver(self.context).resolve(
-            search_q,
-            match=((title_q, artist_q) if title_q else None))
+        # URL — keeps today's first-hit behaviour.  A speed hint
+        # seeks the version upload FIRST — the user asked for the
+        # version, so it is the answer when a source holds it; the
+        # clean resolve below is the fallback when no source does.
+        resolution = None
+        if speed_hint:
+            version_search = self._PLAY_VERSIONS[speed_hint]["search"]
+            version_resolution = SourceResolver(self.context).resolve(
+                f"{search_q} {version_search}",
+                match=((title_q, artist_q) if title_q else None))
+            if version_resolution.ok:
+                resolution = version_resolution
+        if resolution is None:
+            resolution = SourceResolver(self.context).resolve(
+                search_q,
+                match=((title_q, artist_q) if title_q else None))
         if not resolution.ok:
             # Never a dead end — tried + why + hint via PlayService
             # (pure formatting, no extra network).
@@ -3868,9 +3893,17 @@ class RuntimeMediaMixin:
         # download failure, not success — keep trying until one both
         # finds AND downloads.  The helper renders the full
         # tried-list, so don't append the resolver's partial list here.
+        # The sweep runs at its full depth (25 — the resolver's own
+        # cap; owner report 2026-12-06: it "barely tried", truncated
+        # to 8 in chain order, so the pool held junk before the source
+        # holding the real track was reached).  The fall-through sorts
+        # the pool by relevance, so the best candidates are attempted
+        # first; the pick list still shows at most PICK_LIMIT rows.
+        # The global 60s resolver budget is unchanged.
         try:
             cands, detailed = SourceResolver(
-                self.context).search_candidates_detailed(search_q)
+                self.context).search_candidates_detailed(
+                    search_q, limit=25)
         except Exception as e:
             record_failure("runtime_media.RuntimeMediaMixin._play_resolve_and_send.sweep", e)
             cands, detailed = [], []
@@ -3935,7 +3968,8 @@ class RuntimeMediaMixin:
             return self._play_preview_line(first_item), False
         text, sent = self._play_send_with_fallthrough(
             engine, first_item, fallbacks, merged,
-            chat, match=(title_q, artist_q), query=rest)
+            chat, match=(title_q, artist_q), query=rest,
+            speed_hint=speed_hint)
         if sent and versions_after:
             self._play_send_versions(
                 engine, search_q, rest, title_q, artist_q, chat,
@@ -5016,17 +5050,60 @@ class RuntimeMediaMixin:
         except Exception:  # noqa: BLE001 - unparsable input is plain /play
             return None, (rest or "")
 
+    @classmethod
+    def _play_strip_speed_hint(cls, rest: str) -> tuple[str | None, str]:
+        """Split a bare leading speed word off the query.
+
+        "fast Ava" / "slow Ava" are TikTok parlance for the sped-up /
+        slowed version, not part of the song's name (owner report
+        2026-12-06: "fast Ava by Amy" searched the literal string
+        "Amy fast Ava" and the sources answered junk).  Returns
+        ``(hint_key | None, clean_query)`` — the hint is a
+        ``_PLAY_VERSIONS`` key ("sped up" / "slowed") so the version
+        upload is SOUGHT from the sources, never rendered blindly:
+        when no version upload is found the original is delivered
+        with its version buttons, exactly as today.
+
+        Guard (heuristic, named as such): a genuine title can start
+        with "Fast" ("Fast Car"), so the hint only fires on the
+        TikTok shape — a "by <single-word artist>" split is present
+        ("fast Ava by Amy").  Without that shape the word is left
+        alone here; the matcher still strips it for matching only
+        (picklist ``_match_query_tokens``), so "Fast Car" is found as
+        the original.  The display keeps the user's words.  Never
+        raises.
+        """
+        try:
+            parts = str(rest or "").split()
+            if len(parts) < 3 or parts[0].lower() not in ("fast", "slow"):
+                return None, rest
+            lower = str(rest or "").lower()
+            by_idx = lower.find(" by ")
+            if by_idx < 0:
+                return None, rest
+            artist = str(rest or "")[by_idx + 4:].strip()
+            if not artist or len(artist.split()) != 1:
+                return None, rest
+            hint = "sped up" if parts[0].lower() == "fast" else "slowed"
+            return hint, " ".join(parts[1:])
+        except Exception:  # noqa: BLE001 - no hint on garbage
+            return None, rest
+
     @staticmethod
     def _play_version_marker_match(version: str, title: str) -> bool:
         """Does *title* carry the requested version's marker? The
         combined version needs BOTH markers; "sped up" is a
-        two-token marker. Never raises."""
+        two-token marker.  Uploads spell it "sped up", "speed up"
+        and "spedup" alike — all three are the same version.  Never
+        raises."""
         try:
             tokens = re.findall(r"[a-z0-9]+", str(title or "").lower())
             if version == "slowed + reverb":
                 return "slowed" in tokens and "reverb" in tokens
             if version == "sped up":
-                return "sped" in tokens and "up" in tokens
+                return ("sped" in tokens and "up" in tokens) \
+                    or ("speed" in tokens and "up" in tokens) \
+                    or "spedup" in tokens
             return version in tokens
         except Exception:  # noqa: BLE001 - no match on garbage
             return False
@@ -5038,7 +5115,8 @@ class RuntimeMediaMixin:
         marker; the rest are single tokens."""
         try:
             tokens = re.findall(r"[a-z0-9]+", str(title or "").lower())
-            if "sped" in tokens and "up" in tokens:
+            if (("sped" in tokens or "speed" in tokens)
+                    and "up" in tokens) or "spedup" in tokens:
                 return "sped up"
             for tok in tokens:
                 if tok in cls._EDIT_MARKER_TOKENS:
@@ -5584,7 +5662,8 @@ class RuntimeMediaMixin:
             self, engine: Any, first_item: dict[str, Any],
             fallbacks: Any, search_attempts: Any,
             chat: Any, *, match: Any = None,
-            query: str = "", version_buttons: bool = True
+            query: str = "", version_buttons: bool = True,
+            speed_hint: str | None = None
             ) -> tuple[str, bool]:
         """Chat path: try candidates in order until one DOWNLOADS.
 
@@ -5692,7 +5771,7 @@ class RuntimeMediaMixin:
         q_title = ""
         q_artist = ""
         if gated:
-            from ...media.picklist import is_confident_match, match_confidence
+            from ...media.picklist import is_confident_match, match_confidence, pick_list_eligible
 
             q_title = str((match or ("", ""))[0] or "")
             q_artist = str((match or ("", ""))[1] or "")
@@ -5704,7 +5783,17 @@ class RuntimeMediaMixin:
                                       q_title, q_artist):
                     confident.append((match_confidence(
                         it_title, it_artist, q_title, q_artist), it))
-                elif it.get("downloadable") is not False:
+                # Pick-list relevance floor (owner report 2026-12-06:
+                # "fast Ava by Amy" offered Famy, Add Me Up, a
+                # contradicting artist and freesound chrome as picks):
+                # a non-confident candidate still reaches the list
+                # only when it shares a title token with the request
+                # and does not name a different artist — otherwise the
+                # list is noise and the owner gets an honest absence
+                # instead.
+                elif it.get("downloadable") is not False \
+                        and pick_list_eligible(it_title, it_artist,
+                                               q_title, q_artist):
                     pick_items.append(it)
             # Right-artifact law: the canonical recording first —
             # edit-marked candidates (Nightcore/remix/cover…) sort
@@ -5715,12 +5804,33 @@ class RuntimeMediaMixin:
             # attempted first and mdundo surfaces only when nothing
             # real matches.  An edit may still win, but only when
             # no original is obtainable — and then it is labeled as
-            # an edit (see the success path below).
+            # an edit (see the success path below).  The one
+            # exception is a speed hint: the user ASKED for that
+            # version, so the upload carrying the requested marker
+            # sorts first, the original second, any other edit
+            # last.
+            def _confident_class(title: str) -> int:
+                if speed_hint and self._play_version_marker_match(
+                        speed_hint, title):
+                    return 0
+                if self._edit_marker_of(title):
+                    return 2 if speed_hint else 1
+                return 1 if speed_hint else 0
+
             confident.sort(key=lambda pair: (
-                1 if self._edit_marker_of(
-                    str(pair[1].get("title", "") or "")) else 0,
+                _confident_class(
+                    str(pair[1].get("title", "") or "")),
                 -pair[0],
                 self._music_chain_index(str(pair[1].get("kind", "")))))
+            # The pick list holds the most relevant real candidates
+            # first (owner report 2026-12-06: the search "barely
+            # tried" — the list showed chain order, junk and all,
+            # not the best matches).  Stable: chain order breaks
+            # ties.
+            pick_items.sort(key=lambda it: -match_confidence(
+                str(it.get("title", "") or ""),
+                str(it.get("artist", "") or ""),
+                q_title, q_artist))
             attempt_items = [it for _score, it in confident]
         outcomes: dict[str, str] = {}
         # Failure memory (lane 26): source kinds that already failed
