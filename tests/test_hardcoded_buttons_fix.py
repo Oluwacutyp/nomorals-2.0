@@ -129,8 +129,8 @@ class S1MechanismTests(unittest.TestCase):
             payload={"actions": [("⚔️ Cast in Arena", "game arena"),
                                  ("🥋 My skills", "skill")]},
             text="learned!")
-        self.assertEqual(kb, [[("⚪ ⚔️ Cast in Arena", "game arena"),
-                               ("🔵 🥋 My skills", "skill")]])
+        self.assertEqual(kb, [[("⚔️ Cast in Arena", "game arena"),
+                               ("🥋 My skills", "skill")]])
 
     def test_declared_all_over_budget_is_none(self):
         kb = adaptive_buttons_for(
@@ -149,10 +149,10 @@ class S1MechanismTests(unittest.TestCase):
         kb = adaptive_buttons_for(
             output_kind="game", payload={"game": "trivia"},
             text=_settle_text("trivia"))
-        self.assertEqual(kb, [[("🟢 🔁 Rematch trivia", "game rematch"),
-                               ("🔵 🏆 Leaderboard", "game leaderboard")],
-                              [("⚪ 👤 Profile", "game profile"),
-                               ("⚪ 📊 Analysis",
+        self.assertEqual(kb, [[("🔁 Rematch trivia", "game rematch"),
+                               ("🏆 Leaderboard", "game leaderboard")],
+                              [("👤 Profile", "game profile"),
+                               ("📊 Analysis",
                                 "game analysis from:final")]])
 
 
@@ -164,38 +164,38 @@ class S2MechanismTests(unittest.TestCase):
         # (game-UX ship) and Analysis from:final (analysis-chart
         # ship). The Rematch / Leaderboard pair is intact.
         kb = buttons_for_text(_settle_text("trivia"))
-        self.assertEqual(kb, [[("🟢 🔁 Rematch trivia", "game rematch"),
-                               ("🔵 🏆 Leaderboard", "game leaderboard")],
-                              [("⚪ 👤 Profile", "game profile"),
-                               ("⚪ 📊 Analysis",
+        self.assertEqual(kb, [[("🔁 Rematch trivia", "game rematch"),
+                               ("🏆 Leaderboard", "game leaderboard")],
+                              [("👤 Profile", "game profile"),
+                               ("📊 Analysis",
                                 "game analysis from:final")]])
 
     def test_fair_game_gets_fairness(self):
         kb = buttons_for_text(_settle_text("blackjack"))
-        self.assertEqual(kb, [[("🟢 🔁 Rematch blackjack", "game rematch"),
-                               ("🔵 🏆 Leaderboard", "game leaderboard")],
-                              [("⚪ 👤 Profile", "game profile"),
-                               ("⚪ 📊 Analysis",
+        self.assertEqual(kb, [[("🔁 Rematch blackjack", "game rematch"),
+                               ("🏆 Leaderboard", "game leaderboard")],
+                              [("👤 Profile", "game profile"),
+                               ("📊 Analysis",
                                 "game analysis from:final")],
-                              [("⚪ 🔒 Fairness", "game fair")]])
+                              [("🔒 Fairness", "game fair")]])
 
     def test_house_wins_without_head_is_plain_rematch(self):
         kb = buttons_for_text(
             "The House wins! 50 points and coins credited.")
-        self.assertEqual(kb, [[("🟢 🔁 Rematch", "game rematch"),
-                               ("🔵 🏆 Leaderboard", "game leaderboard")],
-                              [("⚪ 👤 Profile", "game profile"),
-                               ("⚪ 📊 Analysis",
+        self.assertEqual(kb, [[("🔁 Rematch", "game rematch"),
+                               ("🏆 Leaderboard", "game leaderboard")],
+                              [("👤 Profile", "game profile"),
+                               ("📊 Analysis",
                                 "game analysis from:final")]])
 
     def test_purse_trigger(self):
         kb = buttons_for_text(_settle_text("blackjack", purse=True))
-        self.assertEqual(kb, [[("🟢 🔁 Rematch blackjack", "game rematch"),
-                               ("🔵 🏆 Leaderboard", "game leaderboard")],
-                              [("⚪ 👤 Profile", "game profile"),
-                               ("⚪ 📊 Analysis",
+        self.assertEqual(kb, [[("🔁 Rematch blackjack", "game rematch"),
+                               ("🏆 Leaderboard", "game leaderboard")],
+                              [("👤 Profile", "game profile"),
+                               ("📊 Analysis",
                                 "game analysis from:final")],
-                              [("⚪ 🔒 Fairness", "game fair")]])
+                              [("🔒 Fairness", "game fair")]])
 
     def test_no_next_arena_expert_anywhere(self):
         for game in ("trivia", "blackjack", "slots", "ttt"):
@@ -585,9 +585,9 @@ class GameMomentTests(unittest.TestCase):
         kb = buttons_for_text(out)
         self.assertIsNotNone(kb)
         flat = [pair for row in kb for pair in row]
-        self.assertIn(("🟢 🔁 Rematch trivia", "game rematch"), flat)
-        self.assertIn(("🔵 🏆 Leaderboard", "game leaderboard"), flat)
-        self.assertIn(("⚪ 👤 Profile", "game profile"), flat)
+        self.assertIn(("🔁 Rematch trivia", "game rematch"), flat)
+        self.assertIn(("🏆 Leaderboard", "game leaderboard"), flat)
+        self.assertIn(("👤 Profile", "game profile"), flat)
 
     # row 19b — quit with no game live keeps the fallback
     def test_quit_with_no_game_live_offers_play_and_stats(self):

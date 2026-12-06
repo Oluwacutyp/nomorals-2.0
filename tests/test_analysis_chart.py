@@ -289,7 +289,7 @@ class AnalysisChartTests(unittest.TestCase):
         settle, _attempts = _play_to_weave_win(engine, p)
         rows = buttons_for_text(settle)
         flat = [pair for row in rows for pair in row]
-        self.assertIn(("⚪ 📊 Analysis", "game analysis from:final"), flat)
+        self.assertIn(("📊 Analysis", "game analysis from:final"), flat)
 
     def test_analysis_button_on_profile_stats_and_back(self):
         engine, db, stub = _make()

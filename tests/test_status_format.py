@@ -34,16 +34,16 @@ from nomorals.agents.partner.failures import (
 )
 from nomorals.agents.partner.runtime_meta import RuntimeMetaMixin
 from nomorals.social.chat.design import (
-    digits as design_digits,
+    surface_digits as design_digits,
 )
 from nomorals.social.chat.design import (
-    header as design_header,
+    surface_header as design_header,
 )
 from nomorals.social.chat.design import (
-    number as design_number,
+    surface_number as design_number,
 )
 from nomorals.social.chat.design import (
-    section as design_section,
+    surface_section as design_section,
 )
 from nomorals.social.chat.tgbot_buttons import personal_buttons_for
 
@@ -100,7 +100,7 @@ class FailuresBlockTests(unittest.TestCase):
         # the total still reads (styled digits; plain() reads the fact)
         from nomorals.social.chat.design import plain as design_plain
 
-        self.assertIn(design_number(6), out)
+        self.assertIn(design_number("status", 6), out)
         self.assertIn("6 total", design_plain(out))
         # the identical five are ONE line, with the count
         # (styled digits — "×5" reads through plain())
@@ -127,14 +127,16 @@ class StatusCardDesignTests(unittest.TestCase):
     def test_card_wears_the_design(self):
         _seed_ledger()
         out = _status_out(_status_instance())
-        # double-struck header, monospace sections, double-struck digits
-        self.assertIn(design_header("Devon — status"), out)
-        self.assertIn(design_section("State"), out)
-        self.assertIn(design_section("Traffic"), out)
-        self.assertIn(design_number(28), out)
-        self.assertIn(design_number(6), out)  # the failures total
+        # the status surface's own fonts: serif-bold header,
+        # sans-bold sections, serif-bold digits — never the games map
+        self.assertIn(design_header("status", "Devon — status"), out)
+        self.assertIn(design_section("status", "State"), out)
+        self.assertIn(design_section("status", "Traffic"), out)
+        self.assertIn(design_number("status", 28), out)
+        self.assertIn(design_number("status", 6), out)  # the failures total
         # the facts survive, styled digits and all
         self.assertIn(design_digits(
+            "status",
             "😌 calm (affection 56, energy 66, frustration 7)"), out)
         # the deduped failures block rides the card
         # (the ×5 count is styled digits — read it via plain())
@@ -160,8 +162,8 @@ class StatusCardDesignTests(unittest.TestCase):
         self.assertNotIn("**", text)
         self.assertNotIn("`28`", text)
         self.assertIn("<b>", text)
-        self.assertIn(design_header("Devon — status"), text)
-        self.assertIn(design_number(28), text)
+        self.assertIn(design_header("status", "Devon — status"), text)
+        self.assertIn(design_number("status", 28), text)
 
 
 class SendPathConversionTests(unittest.TestCase):
@@ -200,7 +202,7 @@ class SendPathConversionTests(unittest.TestCase):
             self.assertNotIn("`28`", text)
             self.assertEqual(kw.get("parse_mode"), "HTML")
             self.assertIn("<b>", text)
-            self.assertIn(design_header("Devon — status"), text)
+            self.assertIn(design_header("status", "Devon — status"), text)
             from nomorals.social.chat.design import plain as design_plain
 
             self.assertIn("×5", design_plain(text))
@@ -283,18 +285,20 @@ class StatusErrorsButtonTests(unittest.TestCase):
         _seed_ledger()
         out = _status_out(_status_instance())
         flat = self._flat(personal_buttons_for(out, "/status"))
-        # buttons wear their tone (owner, 2026-12-06): 🟡 warning
-        # for the errors drill-in, 🔵 info for status/providers
-        self.assertIn(("🟡 All errors", "status errors"), flat)
+        # labels stay plain — color rides the real button style
+        # in the adapter now, never an emoji marker (owner
+        # correction, 2026-12-06); the ⚠️ is the button's own
+        # domain icon, not a tone marker
+        self.assertIn(("⚠️ All errors", "status errors"), flat)
         # the existing cross-links keep working
-        self.assertIn(("🔵 ⚡ Power status", "power status"), flat)
-        self.assertIn(("🔵 📊 Providers", "providers"), flat)
+        self.assertIn(("⚡ Power status", "power status"), flat)
+        self.assertIn(("📊 Providers", "providers"), flat)
 
     def test_healthy_card_earns_no_all_errors_button(self):
         out = _status_out(_status_instance())
         flat = self._flat(personal_buttons_for(out, "/status"))
-        self.assertNotIn(("🟡 All errors", "status errors"), flat)
-        self.assertIn(("🔵 ⚡ Power status", "power status"), flat)
+        self.assertNotIn(("⚠️ All errors", "status errors"), flat)
+        self.assertIn(("⚡ Power status", "power status"), flat)
 
     def test_detail_view_earns_paging_plus_back(self):
         for i in range(6):
@@ -302,8 +306,8 @@ class StatusErrorsButtonTests(unittest.TestCase):
         detail = _status_instance()._control_status("errors 2")
         flat = self._flat(
             personal_buttons_for(detail, "/status errors 2"))
-        self.assertIn(("🟡 ⬅️ Previous", "status errors 1"), flat)
-        self.assertIn(("🔵 📊 Status", "status"), flat)
+        self.assertIn(("⬅️ Previous", "status errors 1"), flat)
+        self.assertIn(("📊 Status", "status"), flat)
 
 
 class PlatformsViewTests(unittest.TestCase):
@@ -356,17 +360,16 @@ class PlatformsViewTests(unittest.TestCase):
                                  message=_owner_msg())
 
     def test_platforms_listing_wears_the_design(self):
-        from nomorals.social.chat.design import header as design_header
-        from nomorals.social.chat.design import liveness_mark
-        from nomorals.social.chat.design import name as design_name
+        from nomorals.social.chat.design import liveness_mark, surface_header, surface_name
         from nomorals.social.chat.design import plain as design_plain
 
         reply = self._platforms_reply()
-        # double-struck header, liveness marks, script names
-        self.assertIn(design_header("Platforms"), reply)
+        # the platforms surface's own fonts: sans-bold header,
+        # sans-bold-italic names — never the games map
+        self.assertIn(surface_header("platforms", "Platforms"), reply)
         self.assertIn(liveness_mark(True), reply)
         self.assertIn(liveness_mark(False), reply)
-        self.assertIn(design_name("whatsapp"), reply)
+        self.assertIn(surface_name("platforms", "whatsapp"), reply)
         # the facts survive — state words, bridge build, start verb
         plain = design_plain(reply)
         self.assertIn("whatsapp: running", plain)
@@ -379,83 +382,70 @@ class PlatformsViewTests(unittest.TestCase):
         self.assertNotIn("**", reply)
 
 
-class ButtonToneTests(unittest.TestCase):
-    """Colored inline buttons (owner, 2026-12-06): no platform
-    carries a native button color (Telegram/WhatsApp: label +
-    callback only; the Discord adapter drops buttons entirely),
-    so color rides as the leading tone marker — 🟢 go, 🔴 stop,
-    🔵 info, 🟡 warning, ⚪ neutral — derived from the callback's
-    action verb through the shared builders, never hand-picked
-    per button."""
+class ButtonStyleTests(unittest.TestCase):
+    """Real colored buttons (owner correction, 2026-12-06): the
+    phase-1 emoji-circle tone markers are REJECTED — "you putting
+    emojis like the circle blue emoji, the yellow circle emoji,
+    that's what you are doing, that's not what I asked you to do."
+    Color rides Telegram Bot API 9.4 ``style`` (primary blue /
+    success green / danger red), derived from the callback's action
+    verb in the adapter — the labels stay exactly as authored.
+    The 4 tone classes collapse onto the 3 styles Telegram offers
+    (warning joins primary: there is no yellow style)."""
 
-    def test_tone_comes_from_the_action_verb(self):
-        from nomorals.social.chat.design import button_tone, tone_label
+    def test_style_comes_from_the_action_verb(self):
+        from nomorals.social.chat.design import button_style
 
-        self.assertEqual(button_tone("power status"), "🔵")
-        self.assertEqual(button_tone("power off"), "🔴")
-        self.assertEqual(button_tone("status errors"), "🟡")
-        self.assertEqual(button_tone("status errors 2"), "🟡")
-        self.assertEqual(button_tone("game join"), "🟢")
-        self.assertEqual(button_tone("game quit"), "🔴")
-        self.assertEqual(button_tone("play pause"), "🟡")
-        self.assertEqual(button_tone("research approve latest"), "🟢")
-        self.assertEqual(button_tone("checkpoints"), "⚪")
+        self.assertEqual(button_style("power status"), "primary")
+        self.assertEqual(button_style("power off"), "danger")
+        self.assertEqual(button_style("status errors"), "primary")
+        self.assertEqual(button_style("status errors 2"), "primary")
+        self.assertEqual(button_style("game join"), "success")
+        self.assertEqual(button_style("game quit"), "danger")
+        self.assertEqual(button_style("play pause"), "primary")
+        self.assertEqual(button_style("research approve latest"),
+                         "success")
+        self.assertEqual(button_style("checkpoints"), "")
         # the ACTION verb wins over the command noun: "quit
         # confirm" confirms (go), it does not quit (stop)
-        self.assertEqual(button_tone("quit confirm"), "🟢")
-        self.assertEqual(button_tone("quit cancel"), "🔴")
-        self.assertEqual(tone_label("✅ Confirm", "quit confirm"),
-                         "🟢 Confirm")
+        self.assertEqual(button_style("quit confirm"), "success")
+        self.assertEqual(button_style("quit cancel"), "danger")
 
-    def test_tone_label_is_idempotent_and_swaps_equivalents(self):
-        from nomorals.social.chat.design import tone_label
+    def test_builders_emit_plain_labels(self):
+        from nomorals.social.chat.adaptive_buttons import _btn
+        from nomorals.social.chat.tgbot_buttons import buttons_for_text
 
-        self.assertEqual(tone_label("Power status", "power status"),
-                         "🔵 Power status")
-        # a domain icon stays, the tone leads
-        self.assertEqual(tone_label("⚡ Power status", "power status"),
-                         "🔵 ⚡ Power status")
-        # a tone-equivalent emoji is swapped for its circle
-        self.assertEqual(tone_label("⚠️ All errors", "status errors"),
-                         "🟡 All errors")
-        self.assertEqual(tone_label("✅ Approve", "approve"), "🟢 Approve")
-        self.assertEqual(tone_label("❌ Cancel", "cancel"), "🔴 Cancel")
-        # already toned — second pass changes nothing
-        self.assertEqual(tone_label("🔵 Power status", "power status"),
-                         "🔵 Power status")
+        # the domain icon stays; no tone marker leads the label
+        btn = _btn("⚔️ Attack", "game attack")
+        assert btn is not None
+        self.assertEqual(btn, ("⚔️ Attack", "game attack"))
+        btn = _btn("🎮 Join", "game join")
+        assert btn is not None
+        self.assertEqual(btn, ("🎮 Join", "game join"))
+        # the shared text patterns keep their rows plain too
+        kb = buttons_for_text("🎵 “Lagos Nights”\nby Someone")
+        assert kb is not None
+        labels = [label for row in kb for label, _ in row]
+        self.assertEqual(labels, ["⏸️ Pause", "⏭️ Next"])
+        for label in labels:
+            self.assertFalse(label.startswith(
+                ("🟢", "🔴", "🔵", "🟡", "⚪")), label)
 
-    def test_personal_buttons_all_wear_a_tone(self):
-        from nomorals.social.chat.design import tone_label
-
+    def test_personal_buttons_are_plain(self):
         _seed_ledger()
         out = _status_out(_status_instance())
         kb = personal_buttons_for(out, "/status")
         assert kb is not None
         for row in kb:
             for label, data in row:
-                self.assertTrue(
+                self.assertFalse(
                     label.startswith(("🟢", "🔴", "🔵", "🟡", "⚪")),
-                    f"untoned button: {label!r} ({data})")
-                # the tone matches the verb, not the old icon
-                self.assertEqual(label, tone_label(label, data))
-
-    def test_game_and_text_buttons_wear_a_tone(self):
-        from nomorals.social.chat.adaptive_buttons import _btn
-        from nomorals.social.chat.tgbot_buttons import buttons_for_text
-
-        btn = _btn("⚔️ Attack", "game attack")
-        assert btn is not None
-        self.assertTrue(btn[0].startswith("🔴"))
-        btn = _btn("🎮 Join", "game join")
-        assert btn is not None
-        self.assertTrue(btn[0].startswith("🟢"))
-        # the shared text patterns tone their rows too
-        kb = buttons_for_text("🎵 “Lagos Nights”\nby Someone")
-        assert kb is not None
-        labels = [label for row in kb for label, _ in row]
-        self.assertTrue(all(
-            label.startswith(("🟢", "🔴", "🔵", "🟡", "⚪"))
-            for label in labels), labels)
+                    f"button still wears a tone marker: {label!r} "
+                    f"({data})")
+        # the domain icons stay — only the tone marker is gone
+        flat = [(label, data) for row in kb for label, data in row]
+        self.assertIn(("⚡ Power status", "power status"), flat)
+        self.assertIn(("⚠️ All errors", "status errors"), flat)
 
     def test_signal_and_mood_vocabulary(self):
         from nomorals.social.chat.design import mood_mark, signal
@@ -537,27 +527,27 @@ class FormatSweepRegistryTests(unittest.TestCase):
     def test_audited_surfaces_wear_the_design(self):
         from nomorals.social.chat.control import list_catalog
         from nomorals.social.chat.design import divider as design_divider
-        from nomorals.social.chat.design import header as design_header
         from nomorals.social.chat.design import liveness_mark
+        from nomorals.social.chat.design import surface_header as design_header
 
         clear_failures()
         try:
             _seed_ledger()
             status = _status_out(_status_instance())
-            self.assertIn(design_header("Devon — status"), status)
+            self.assertIn(design_header("status", "Devon — status"), status)
             # the house divider rule between the sections, and the
             # mood mark on the mood line
             self.assertIn(design_divider(), status)
             self.assertIn("😌 calm", status)
             detail = _status_instance()._control_status("errors")
-            self.assertIn(design_header("Partner failures"), detail)
+            self.assertIn(design_header("errors", "Partner failures"), detail)
             self.assertIn(design_divider(), detail)
             platforms = PlatformsViewTests()._platforms_reply()
-            self.assertIn(design_header("Platforms"), platforms)
+            self.assertIn(design_header("platforms", "Platforms"), platforms)
             self.assertIn(liveness_mark(True), platforms)
             self.assertIn(design_divider(), platforms)
             catalog = list_catalog()
-            self.assertIn(design_header("Devon — commands"), catalog)
+            self.assertIn(design_header("help", "Devon — commands"), catalog)
         finally:
             clear_failures()
 
@@ -599,12 +589,12 @@ class CommandReplyFrameTests(unittest.TestCase):
     def test_multi_line_plain_reply_gets_the_frame(self):
         from nomorals.social.chat.design import divider
         from nomorals.social.chat.design import frame_command_reply
-        from nomorals.social.chat.design import header as design_header
+        from nomorals.social.chat.design import surface_header as design_header
 
         out = frame_command_reply("first line\nsecond line", "balance")
         self.assertEqual(
             out,
-            f"{design_header('balance')}\n{divider()}\n"
+            f"{design_header('balance', 'balance')}\n{divider()}\n"
             "first line\nsecond line")
 
     def test_single_line_ack_passes_through_unchanged(self):
@@ -801,7 +791,7 @@ def _frame_msg(chat, text="/env list", **kw):
 class CommandReplyFrameFunnelTests(unittest.TestCase):
     def test_funnel_frames_a_multi_line_plain_reply(self):
         from nomorals.social.chat.design import divider
-        from nomorals.social.chat.design import header as design_header
+        from nomorals.social.chat.design import surface_header as design_header
 
         rt = _frame_runtime()
         msg = _frame_msg(_frame_chat(), text="/balance")
@@ -810,7 +800,7 @@ class CommandReplyFrameFunnelTests(unittest.TestCase):
         sent = rt.gateway.sent[-1]
         self.assertTrue(
             sent.startswith(
-                f"{design_header('balance')}\n{divider()}\n"
+                f"{design_header('balance', 'balance')}\n{divider()}\n"
                 "first line\nsecond line"),
             f"frame missing from funnel send: {sent!r}")
 
@@ -852,7 +842,7 @@ class CommandReplyFrameFunnelTests(unittest.TestCase):
 
         from nomorals.social.chat.control import parse_control
         from nomorals.social.chat.design import divider
-        from nomorals.social.chat.design import header as design_header
+        from nomorals.social.chat.design import surface_header as design_header
 
         rt = _frame_runtime("telegram-personal")
         msg = _frame_msg(
@@ -864,7 +854,7 @@ class CommandReplyFrameFunnelTests(unittest.TestCase):
         self.assertEqual(len(framed), 1)
         self.assertTrue(
             framed[0].startswith(
-                f"{design_header('env')}\n{divider()}\n"),
+                f"{design_header('env', 'env')}\n{divider()}\n"),
             f"frame missing from dispatched /env list: {framed[0]!r}")
 
 
@@ -885,7 +875,7 @@ PHASE2_FRAMED_KINDS = (
 class CommandReplyFrameKindsTests(unittest.TestCase):
     def test_every_swept_kind_frames_a_multi_line_body(self):
         from nomorals.social.chat.design import divider
-        from nomorals.social.chat.design import header as design_header
+        from nomorals.social.chat.design import surface_header as design_header
 
         rt = _frame_runtime()
         msg = _frame_msg(_frame_chat(), text="/x")
@@ -898,7 +888,7 @@ class CommandReplyFrameKindsTests(unittest.TestCase):
                 self.assertEqual(len(sent), 1)
                 self.assertTrue(
                     sent[0].startswith(
-                        f"{design_header(kind)}\n{divider()}\n"
+                        f"{design_header(kind, kind)}\n{divider()}\n"
                         "first line\nsecond line"),
                     f"kind {kind!r} did not frame: {sent[0]!r}")
 
@@ -998,7 +988,7 @@ SINGLE_LINE_SURFACES = [
 class FramedSurfacesTests(unittest.TestCase):
     def test_framed_surfaces_open_with_the_command_frame(self):
         from nomorals.social.chat.design import divider
-        from nomorals.social.chat.design import header as design_header
+        from nomorals.social.chat.design import surface_header as design_header
 
         rt = _frame_runtime("telegram-personal")
         for module, command, kind, env in FRAMED_SURFACES:
@@ -1006,7 +996,7 @@ class FramedSurfacesTests(unittest.TestCase):
                 text = _dispatched_text(rt, command, env=env)
                 self.assertTrue(
                     text.startswith(
-                        f"{design_header(kind)}\n{divider()}\n"),
+                        f"{design_header(kind, kind)}\n{divider()}\n"),
                     f"{module} {command!r} did not frame: "
                     f"{text[:120]!r}")
 
@@ -1017,7 +1007,7 @@ class FramedSurfacesTests(unittest.TestCase):
         import time
 
         from nomorals.social.chat.design import divider
-        from nomorals.social.chat.design import header as design_header
+        from nomorals.social.chat.design import surface_header as design_header
 
         rt = _frame_runtime("telegram-personal")
         rec = SimpleNamespace(
@@ -1029,7 +1019,7 @@ class FramedSurfacesTests(unittest.TestCase):
         text = _dispatched_text(rt, "/recall treehouse")
         self.assertTrue(
             text.startswith(
-                f"{design_header('recall')}\n{divider()}\nfrom memory:"),
+                f"{design_header('recall', 'recall')}\n{divider()}\nfrom memory:"),
             f"/recall did not frame: {text[:120]!r}")
 
     def test_already_designed_surfaces_are_never_framed_twice(self):
@@ -1072,7 +1062,7 @@ class LongCheckedFrameTests(unittest.TestCase):
 
     def test_frame_title_frames_a_multi_line_plain_report(self):
         from nomorals.social.chat.design import divider
-        from nomorals.social.chat.design import header as design_header
+        from nomorals.social.chat.design import surface_header as design_header
 
         rt = _frame_runtime()
         chat = _frame_chat()
@@ -1082,7 +1072,7 @@ class LongCheckedFrameTests(unittest.TestCase):
         sent = self._sent_text(rt)
         self.assertTrue(
             sent.startswith(
-                f"{design_header('swarm')}\n{divider()}\n"
+                f"{design_header('swarm', 'swarm')}\n{divider()}\n"
                 "first line\nsecond line"),
             f"frame_title did not frame: {sent!r}")
 
@@ -1100,13 +1090,13 @@ class LongCheckedFrameTests(unittest.TestCase):
 
     def test_frame_title_leaves_single_line_and_designed_alone(self):
         from nomorals.social.chat.design import divider
-        from nomorals.social.chat.design import header as design_header
+        from nomorals.social.chat.design import surface_header as design_header
 
         rt = _frame_runtime()
         chat = _frame_chat()
         rt._send_long_checked("telegram-bot", chat, "one line ack",
                               intent="inline", frame_title="swarm")
-        headed = (f"{design_header('vision')}\n{divider()}\n"
+        headed = (f"{design_header('vision', 'vision')}\n{divider()}\n"
                   "first\nsecond")
         rt._send_long_checked("telegram-bot", chat, headed,
                               intent="inline", frame_title="vision")
@@ -1124,7 +1114,7 @@ class LongCheckedFrameTests(unittest.TestCase):
         funnel put on upstream, never a second "control reply"
         head."""
         from nomorals.social.chat.design import divider
-        from nomorals.social.chat.design import header as design_header
+        from nomorals.social.chat.design import surface_header as design_header
 
         body = "line one\n" + "filler text here\n" * 300
         self.assertGreater(len(body), 4096)
@@ -1134,7 +1124,7 @@ class LongCheckedFrameTests(unittest.TestCase):
                                output_kind="game")
         sent = self._sent_text(rt)
         self.assertNotIn(divider(), sent)
-        self.assertNotIn(design_header("control reply"), sent)
+        self.assertNotIn(design_header("control reply", "control reply"), sent)
         # The long path routes through the reader (the intro names
         # the delivery "control reply" in plain text), so the body
         # is inside the reader view, not at the head of the send.
@@ -1143,16 +1133,16 @@ class LongCheckedFrameTests(unittest.TestCase):
         msg2 = _frame_msg(_frame_chat(), text="/balance")
         rt2._send_control_reply(msg2, body, command_kind="balance")
         sent2 = self._sent_text(rt2)
-        self.assertIn(design_header("balance"), sent2,
+        self.assertIn(design_header("balance", "balance"), sent2,
                       f"long plain reply lost its frame: {sent2[:200]!r}")
         self.assertIn(divider(), sent2)
-        self.assertEqual(sent2.count(design_header("control reply")), 0)
+        self.assertEqual(sent2.count(design_header("control reply", "control reply")), 0)
 
 
 class SearchReportBodyTests(unittest.TestCase):
     def test_source_lists_wear_the_section_header(self):
         from nomorals.agents.partner.runtime_search import RuntimeSearchMixin
-        from nomorals.social.chat.design import section as design_section
+        from nomorals.social.chat.design import surface_section as design_section
 
         report = {"pages_read": ["a", "b"], "sub_queries": [],
                   "summary": "the gist",
@@ -1160,14 +1150,14 @@ class SearchReportBodyTests(unittest.TestCase):
                                "url": "https://example.test/1"}]}
         out = RuntimeSearchMixin._format_search_report(
             report, "query", "deep", 3.0)
-        self.assertIn(design_section("sources"), out)
+        self.assertIn(design_section("search", "sources"), out)
         report2 = {"pages_read": [], "sub_queries": [],
                    "summary": "the gist",
                    "results": [{"title": "First",
                                 "url": "https://example.test/1"}]}
         out2 = RuntimeSearchMixin._format_search_report(
             report2, "query", "quick", 1.0)
-        self.assertIn(design_section("main sources"), out2)
+        self.assertIn(design_section("search", "main sources"), out2)
 
 
 # (module, enclosing function) -> verdict for every

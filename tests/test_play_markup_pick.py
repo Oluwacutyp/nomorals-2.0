@@ -248,8 +248,8 @@ def test_styled_pick_rows_still_derive_buttons():
     assert kb is not None
     flat = [b for row in kb for b in row]
     assert len(flat) == 8
-    assert ("🟢 1", f"play pick {token} 1") in flat
-    assert ("🟢 8", f"play pick {token} 8") in flat
+    assert ("1", f"play pick {token} 1") in flat
+    assert ("8", f"play pick {token} 8") in flat
 
 
 def test_styled_pick_rows_resolve_taps_to_the_same_candidate():

@@ -168,16 +168,17 @@ class RuntimeSearchMixin:
         if summary:
             lines.append("")
             lines.append(summary)
-        # Format sweep phase 3 (body-level): the source list wears
-        # the design system's section header, like every other
-        # report's sections — the frame above it is the command
-        # head, this is the body's own section.
-        from ...social.chat.design import section as _section
+        # Format sweep correction (owner, 2026-12-06 — per-surface
+        # fonts): the source list wears the SEARCH surface's own
+        # section header, like every other report's sections — the
+        # frame above it is the command head, this is the body's
+        # own section.
+        from ...social.chat.design import surface_section as _section
 
         numbered = report.get("sources")
         if numbered:
             lines.append("")
-            lines.append(_section("sources"))
+            lines.append(_section("search", "sources"))
             for s in numbered[:8]:
                 title = (s.get("title") or "").strip()
                 lines.append(f"  [{s.get('n')}] {title[:70]}\n      {s.get('url')}")
@@ -185,7 +186,7 @@ class RuntimeSearchMixin:
             sources = report.get("results") or []
             if sources:
                 lines.append("")
-                lines.append(_section("main sources"))
+                lines.append(_section("search", "main sources"))
                 for s in sources[:6]:
                     lines.append(f"  • {s.get('title') or s.get('url')}\n    {s.get('url')}")
         return "\n".join(lines)

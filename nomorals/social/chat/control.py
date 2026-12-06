@@ -2035,12 +2035,12 @@ def _menu_masthead_lines(sections: list, *,
     total = sum(1 for _e, _t, items in sections
                 for command, _d in items
                 if command.startswith("/"))
-    from .design import number as _number
+    from .design import surface_number as _number
     lines = [f"👋 {_whatsapp_daypart()} — here's what I can do"]
     if not public_only:
         lines.append("👑 owner: peacethefirst")
     lines.append("⚡ status: Online")
-    lines.append(f"📚 total commands: {_number(total)}")
+    lines.append(f"📚 total commands: {_number('help', total)}")
     lines.append("🔐 mode: public" if public_only
                  else "🔐 mode: owner-gated")
     return lines
@@ -2053,8 +2053,8 @@ def _menu_home_card(sections: list, *, public_only: bool):
     a divider rule between clusters — over the session note.
     Both platform renders and the text form compose THIS card;
     only the rendering differs."""
-    from .design import name as _name
-    from .design import number as _number
+    from .design import surface_name as _name
+    from .design import surface_number as _number
     from .typography import DIVIDER, Card
 
     card = Card("menu", title="Devon — command menu", icon="✨")
@@ -2068,7 +2068,8 @@ def _menu_home_card(sections: list, *, public_only: bool):
         if ci:
             card.block_lines([DIVIDER])
         card.block_lines(
-            [f"{emoji} {_name(title)} — {_number(len(items))} commands"
+            [f"{emoji} {_name('help', title)} — "
+             f"{_number('help', len(items))} commands"
              for emoji, title, items in members],
             title=cluster_title)
     card.note("tap a category — every page lives in this one "
@@ -6423,9 +6424,9 @@ def list_catalog(topic: str = "", *, public_only: bool = False) -> str:
         groups = [(g, ks) for g, ks in LIST_GROUPS
                   if t in g.lower().replace(" — ", " ") or g.lower() == want
                   or any(t == k for k in ks)]
-    from .design import header as _header
-    from .design import number as _number
-    from .design import section as _section
+    from .design import surface_header as _header
+    from .design import surface_number as _number
+    from .design import surface_section as _section
     from .style import cmd, cta, escape
     from .typography import Card, card_text
 
@@ -6436,10 +6437,10 @@ def list_catalog(topic: str = "", *, public_only: bool = False) -> str:
     # gateway converts per platform at send.  The "no group"
     # answer below stays a plain honest line — an error, not a
     # catalog, so it has no card shape.  The title and group
-    # sections wear the design (owner, 2026-12-06 — the catalog
-    # is the most-seen surface after /status); the command rows
-    # stay plain ASCII — the reader must type them.
-    card = Card("menu", title=_header("Devon — commands"), icon="🥷")
+    # sections wear the HELP surface's own fonts (owner correction,
+    # 2026-12-06 — per-surface fonts, never the games map); the
+    # command rows stay plain ASCII — the reader must type them.
+    card = Card("menu", title=_header("help", "Devon — commands"), icon="🥷")
     card.line(f"tap any {cmd('/command')} to run it")
     shown = 0
     for group, kinds in groups:
@@ -6455,7 +6456,7 @@ def list_catalog(topic: str = "", *, public_only: bool = False) -> str:
             rows.append(f"  {cmd('/' + k)} — {escape(one)}")
             shown += 1
         if rows:
-            card.block_lines(rows, title=_section(f"{emoji} {group}"))
+            card.block_lines(rows, title=_section("help", f"{emoji} {group}"))
     if not shown:
         if public_only:
             avail = " | ".join(
@@ -6467,7 +6468,7 @@ def list_catalog(topic: str = "", *, public_only: bool = False) -> str:
         all_groups = " | ".join(dict.fromkeys(_LIST_GROUP_ALIASES.values()))
         return (f"no group '{t}' — available: {escape(all_groups)}")
     card.block_lines([
-        f"📦 <b>{_number(shown)} commands</b>",
+        f"📦 <b>{_number('help', shown)} commands</b>",
         f"  {cmd('/help')} &lt;command&gt; — full page  ·  {cmd('/help')} topics — subject guides",
         cta("try /game arena or /search to start"),
     ])

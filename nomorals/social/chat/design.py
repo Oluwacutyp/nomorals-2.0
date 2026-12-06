@@ -2,7 +2,8 @@
 system text she sends.
 
 The settled look (owner, 2026-12-02 ~07:22 MST — the font map is
-locked, do not re-design it here):
+locked, do not re-design it here) belongs to the game+music surface
+ONLY:
 
 * headers in double-struck (``𝔸ℝ𝔼ℕ𝔸``),
 * section headers in monospace (``𝙱𝙰𝚃𝚃𝙻𝙴 𝚁𝙴𝙿𝙾𝚁𝚃``),
@@ -10,6 +11,16 @@ locked, do not re-design it here):
 * key numbers in double-struck digits (``𝟚𝟞``, ``𝟝𝟜𝟘``, ``𝟡𝟘%``),
 * the story in italic serif (``𝑃𝑒𝑎𝑐𝑒𝑡ℎ𝑒𝑓𝑖𝑟𝑠𝑡 𝑟𝑎𝑖𝑠𝑒𝑠…``),
 * labels plain, so they scan fast.
+
+Every OTHER surface carries its OWN font identity (owner correction,
+2026-12-06 — "everything should have different fonts", "not copying
+the font from Games and Arena"): :data:`SURFACE_FONTS` maps each
+surface to its (header, section, name, number, story) styles, and
+the :func:`surface_*` helpers render in a surface's fonts. No two
+surfaces share a treatment; the settled map above is the games /
+music / arena entry and nothing else. The full map, with the reason
+each surface gets its fonts, lives in
+``~/workspace/devon-format-fonts-colors-verify/DESIGN_MAP.md``.
 
 Text art in the message (Unicode, kaomoji, emoji) — never an image.
 The house footer (``Powered by peacethefirst``) is NOT styled here:
@@ -60,11 +71,19 @@ __all__ = [
     "liveness_mark",
     "signal",
     "mood_mark",
-    "button_tone",
-    "tone_label",
-    "tone_keyboard",
+    "button_style",
     "looks_designed",
     "frame_command_reply",
+    "SETTLED_FONTS",
+    "DEFAULT_FONTS",
+    "SURFACE_FONTS",
+    "fonts_for",
+    "surface_header",
+    "surface_section",
+    "surface_name",
+    "surface_number",
+    "surface_digits",
+    "surface_story",
 ]
 
 #: The house divider — the music card's rule, shared by every
@@ -137,6 +156,191 @@ def story(text: str) -> str:
     return _styled(text, "italic")
 
 
+#: ── per-surface fonts (owner correction, 2026-12-06) ─────────────
+#: One font identity per surface: (header, section, name, number,
+#: story) style names, each a resolvable :mod:`.text_styles`
+#: catalogue name. The settled 2026-12-02 map is the games /
+#: music / arena entry and NOTHING else — every other surface gets
+#: its own treatment, and the test suite pins that no two entries
+#: are equal. The number slot always carries a digit alphabet, so
+#: a surface's key numbers render in its own digits (never plain,
+#: never another surface's). The reason each surface gets its
+#: fonts lives in ``~/workspace/devon-format-fonts-colors-verify/
+#: DESIGN_MAP.md``.
+SETTLED_FONTS: tuple[str, str, str, str, str] = (
+    "double_struck", "monospace", "script", "double_struck", "italic")
+#: The fallback for a surface with no entry — its own treatment,
+#: never the settled map and never another surface's.
+DEFAULT_FONTS: tuple[str, str, str, str, str] = (
+    "sans_bold_italic", "sans_italic", "sans_bold", "sans",
+    "smallcaps")
+
+#: Surface → (header, section, name, number, story). Keys are the
+#: command kind / surface name as the funnel and the call sites
+#: spell it ("status", "platforms", "errors", "help", "wisdom",
+#: "providers", "search", every framed kind). Games, music and
+#: arena are ONE surface by the owner's own 2026-12-02 order —
+#: the settled design was settled for game+music messages, and
+#: arena is a game — so they share the settled entry deliberately.
+SURFACE_FONTS: dict[str, tuple[str, str, str, str, str]] = {
+    # ── the settled surface ──
+    "games": SETTLED_FONTS,
+    "music": SETTLED_FONTS,
+    "arena": SETTLED_FONTS,
+    # ── the named surfaces ──
+    # status: the system report — formal bold serif, its own digits
+    "status": ("serif_bold", "sans_bold", "serif_bold_italic",
+               "serif_bold", "sans_italic"),
+    # platforms: the platform list — clean sans, typewriter sections
+    "platforms": ("sans_bold", "monospace", "sans_bold_italic",
+                  "sans_bold", "sans_italic"),
+    # errors: the forensic ledger — heavy blackletter, circled counts
+    "errors": ("fraktur_bold", "serif_bold", "fraktur", "circled",
+               "serif_bold_italic"),
+    # help: the catalog you browse — friendly circled caps
+    "help": ("circled", "sans", "script_bold", "negative_circled",
+             "sans"),
+    # wisdom: the reading room — literary script, fullwidth counts
+    "wisdom": ("script_bold", "serif_bold_italic", "script",
+               "fullwidth", "italic"),
+    # providers: the diagnostic probe — terminal monospace
+    "providers": ("monospace", "serif_bold", "sans", "monospace",
+                  "sans_italic"),
+    # search: the research report — bold-italic serif head
+    "search": ("serif_bold_italic", "sans", "fraktur_bold",
+               "sans_bold", "script"),
+    # ── the framed kinds (one entry per funnel kind) ──
+    "genre": ("squared", "circled", "fraktur_bold", "fullwidth",
+              "fraktur"),
+    "py": ("negative_squared", "sans_bold", "sans_italic",
+           "monospace", "sans_bold_italic"),
+    "catalog": ("fullwidth", "squared", "serif_bold", "circled",
+                "sans"),
+    "env": ("smallcaps", "serif_bold", "sans_bold", "sans",
+            "serif_bold_italic"),
+    "emoji": ("negative_circled", "fullwidth", "circled",
+              "negative_circled", "script_bold"),
+    "fonts": ("parenthesized", "smallcaps", "sans_bold_italic",
+              "superscript", "sans"),
+    "riddle": ("fraktur", "parenthesized", "script_bold",
+               "subscript", "fraktur"),
+    "grill-me": ("sans", "fraktur_bold", "serif_bold_italic",
+                 "sans_bold", "script"),
+    "cipher": ("serif_bold_italic", "sans_bold", "sans",
+               "monospace", "italic"),
+    "tz": ("sans_italic", "circled", "negative_squared", "sans",
+           "smallcaps"),
+    "qr": ("sans_bold_italic", "negative_circled", "parenthesized",
+           "circled", "fraktur"),
+    "recall": ("serif_bold_italic", "monospace", "fraktur",
+               "serif_bold", "script"),
+    "mission": ("smallcaps", "sans", "serif_bold", "sans_bold",
+                "italic"),
+    "mocap": ("squared", "sans_bold_italic", "smallcaps",
+              "fullwidth", "sans_italic"),
+    "mock": ("fullwidth", "monospace", "negative_circled", "sans",
+             "serif_bold_italic"),
+    "plan": ("circled", "serif_bold", "sans_italic",
+             "negative_circled", "sans_bold_italic"),
+    "keys": ("negative_squared", "circled", "monospace",
+             "subscript", "script"),
+    "tempmail": ("fraktur_bold", "smallcaps", "squared",
+                 "superscript", "smallcaps"),
+    "robot": ("sans_bold", "negative_squared", "circled",
+              "monospace", "fraktur"),
+    "task": ("serif_bold", "circled", "smallcaps", "serif_bold",
+             "script_bold"),
+    "searchhist": ("monospace", "fullwidth", "serif_bold_italic",
+                   "sans_bold", "sans"),
+    "smarthome": ("script_bold", "sans_bold", "fraktur_bold",
+                  "fullwidth", "sans"),
+    "workspace": ("sans", "smallcaps", "script", "circled",
+                  "italic"),
+    "voice": ("fraktur", "sans_italic", "sans_bold",
+              "negative_circled", "monospace"),
+    "workflow": ("negative_circled", "serif_bold_italic",
+                 "fullwidth", "sans", "script"),
+    "goals": ("parenthesized", "fraktur", "serif_bold",
+              "fullwidth", "sans_bold_italic"),
+    "camwall": ("sans_italic", "squared", "sans", "monospace",
+                "fraktur"),
+}
+
+#: Surface aliases: spellings that resolve to a mapped surface.
+_SURFACE_ALIASES: dict[str, str] = {
+    "game": "games",
+}
+
+
+def fonts_for(surface: str) -> tuple[str, str, str, str, str]:
+    """A surface's (header, section, name, number, story) styles —
+    its entry in :data:`SURFACE_FONTS`, an alias, or
+    :data:`DEFAULT_FONTS` for an unmapped surface. Never raises;
+    an unmapped surface gets the default, never the settled map."""
+    try:
+        key = str(surface or "").strip().lower()
+        key = _SURFACE_ALIASES.get(key, key)
+        return SURFACE_FONTS.get(key, DEFAULT_FONTS)
+    except Exception:  # noqa: BLE001 - styling never eats a message
+        return DEFAULT_FONTS
+
+
+def surface_header(surface: str, text: str) -> str:
+    """A message header in a surface's own header font, uppercased
+    — the settled :func:`header` shape, in that surface's alphabet.
+    ``("status", "Devon — status")`` → the status header, never the
+    double-struck games one."""
+    return _styled(str(text or "").upper(), fonts_for(surface)[0])
+
+
+def surface_section(surface: str, text: str) -> str:
+    """A section header in a surface's own section font, uppercased."""
+    return _styled(str(text or "").upper(), fonts_for(surface)[1])
+
+
+def surface_name(surface: str, text: str) -> str:
+    """A name in a surface's own name font."""
+    return _styled(text, fonts_for(surface)[2])
+
+
+def _styled_digits(value: object, style: str) -> str:
+    """A value with only its digits in ``style`` — every other
+    character passes through plain. A style with no digit map
+    leaves the digits plain, so a number can never vanish."""
+    try:
+        digits = base_map(style) or {}
+        return "".join(digits.get(ch, ch) if ch.isdigit() else ch
+                       for ch in str(value))
+    except Exception:  # noqa: BLE001 - styling never eats a message
+        return str(value)
+
+
+def surface_number(surface: str, value: object) -> str:
+    """A key number in a surface's own digit font: ``("status", 28)``
+    → serif-bold digits, ``("platforms", 28)`` → sans-bold digits —
+    never the games double-struck."""
+    return _styled_digits(value, fonts_for(surface)[3])
+
+
+def surface_digits(surface: str, text: str) -> str:
+    """Digit runs in ``text`` in a surface's own digit font,
+    everything else untouched — the :func:`digits` shape, in that
+    surface's digits. Never raises."""
+    try:
+        import re as _re
+        style = fonts_for(surface)[3]
+        return _re.sub(r"[0-9]+",
+                       lambda m: _styled_digits(int(m.group(0)), style),
+                       str(text or ""))
+    except Exception:  # noqa: BLE001 - styling never eats a message
+        return str(text or "")
+
+
+def surface_story(surface: str, text: str) -> str:
+    """Narration in a surface's own story font."""
+    return _styled(text, fonts_for(surface)[4])
+
+
 def bold(text: str) -> str:
     """A name in mathematical bold: ``Perfect Weave`` →
     ``𝐏𝐞𝐫𝐟𝐞𝐜𝐭 𝐖𝐞𝐚𝐯𝐞``. Bold is the owner's word for titles:
@@ -171,9 +375,16 @@ def centered(line: str, width: int = 36) -> str:
 
 #: Base maps :func:`plain` inverts — exactly the alphabets this
 #: module styles with, so a styled word maps back to the word it
-#: was styled from. Built once, lazily.
-_PLAIN_BASES = ("serif_bold", "double_struck", "script",
-                "monospace", "serif_italic")
+#: was styled from. Built once, lazily. Covers the settled map AND
+#: every alphabet any surface in :data:`SURFACE_FONTS` uses, so
+#: ``plain()`` inverts every surface's render.
+_PLAIN_BASES = ("serif_bold", "serif_italic", "serif_bold_italic",
+                "double_struck", "script", "script_bold",
+                "monospace", "sans", "sans_bold", "sans_italic",
+                "sans_bold_italic", "fraktur", "fraktur_bold",
+                "circled", "negative_circled", "squared",
+                "negative_squared", "parenthesized", "fullwidth",
+                "smallcaps", "superscript", "subscript")
 _PLAIN_MAP: dict[str, str] | None = None
 
 
@@ -191,6 +402,13 @@ def plain(text: str) -> str:
             rev: dict[str, str] = {}
             for key in _PLAIN_BASES:
                 for plain_ch, styled_ch in (base_map(key) or {}).items():
+                    # A styled value that IS plain ASCII carries no
+                    # design signal (smallcaps maps 's'/'x' to
+                    # themselves; parenthesized maps '0' to '?') —
+                    # inverting it would corrupt plain text, so it
+                    # is never an inversion entry.
+                    if styled_ch.isascii():
+                        continue
                     rev.setdefault(styled_ch, plain_ch)
             _PLAIN_MAP = rev
         return "".join(_PLAIN_MAP.get(ch, ch) for ch in str(text or ""))
@@ -390,110 +608,81 @@ def mood_mark(label: str) -> str:
         return ""
 
 
-#: Button tones (owner, 2026-12-06 — "inline buttons should start
-#: having colors"): Telegram and WhatsApp inline buttons carry NO
-#: native color attribute — both APIs take label + callback only
-#: (the codebase's own ``Button = (label, data)`` tuples throughout;
-#: the Discord adapter drops the ``buttons`` argument entirely and
-#: sends text only, so no native Discord style is in use either).
-#: Color therefore rides as the LEADING tone marker, one per
-#: button, with a fixed meaning — 🟢 go/safe/live · 🔴 stop/danger ·
-#: 🔵 info/view · 🟡 warning/attention · ⚪ neutral. The marker is
-#: derived from the callback's action verbs, never hand-picked per
-#: button, so every button inherits it through the shared builders
-#: (:func:`tone_label`, applied in ``_personal_btn``,
-#: ``adaptive_buttons._btn``, ``hub.keyboard_for_screen`` and the
-#: ``buttons_for_text`` wrapper). A leading emoji that already IS
-#: a tone (⚠️ ✅ ❌ 🛑 ⛔) is swapped for its circle, so every
-#: button wears exactly one marker.
-_BUTTON_TONE_WORDS: dict[str, frozenset[str]] = {
-    "🔴": frozenset({
+#: Button styles (owner correction, 2026-12-06 — REAL color, not
+#: emoji markers): Telegram Bot API 9.4 gives inline AND reply
+#: buttons a ``style`` field — "danger" (red), "success" (green),
+#: "primary" (blue); omitted = the app default (transparent
+#: inline, white reply). The style is derived from the callback's
+#: action verbs, never hand-picked per button, so every button
+#: inherits it through the adapter (:meth:`TelegramBotAdapter.
+#: _button_from_item` / the reply-keyboard cells) — the builders
+#: below it stay plain ``(label, data)`` pairs and carry no color
+#: of their own. Four tone classes collapse onto the three styles
+#: Telegram offers: danger → danger, go → success, info → primary,
+#: warning → primary — there is NO yellow style, so a warning joins
+#: the blue attention family. WhatsApp offers no button color at
+#: all (text-only reply buttons); Discord styles are real but
+#: Devon's Discord adapter drops buttons entirely and has no
+#: interaction path, so no colored Discord button ships — both
+#: documented in ``~/workspace/devon-format-fonts-colors-verify/
+#: WORKLOG.md`` with the doc evidence. The old emoji-circle markers
+#: (``tone_label`` / ``tone_keyboard``) are DELETED, not kept: the
+#: owner rejected them outright, and a marker is not a color.
+_BUTTON_STYLE_WORDS: dict[str, frozenset[str]] = {
+    "danger": frozenset({
         "off", "stop", "cancel", "delete", "remove", "ban", "kick",
         "mute", "quit", "leave", "purge", "block", "deny", "reject",
         "attack", "fury", "strike", "slay", "hit", "fight", "battle",
     }),
-    "🟡": frozenset({
+    "warning": frozenset({
         "errors", "error", "warn", "warning", "warnings", "appeal",
         "pause", "hold", "report", "flag", "review",
     }),
-    "🟢": frozenset({
+    "go": frozenset({
         "start", "join", "confirm", "approve", "save", "send",
         "play", "resume", "run", "refresh", "retry", "equip",
         "claim", "collect", "accept", "yes", "ok", "unban",
         "unmute", "create", "add", "open", "cast", "use", "rematch",
     }),
-    "🔵": frozenset({
+    "info": frozenset({
         "status", "providers", "help", "stats", "info", "list",
         "history", "view", "show", "detail", "details", "back",
         "menu", "hub", "search", "settings", "next", "prev",
         "previous", "more", "skill", "skills", "leaderboard",
     }),
 }
-#: Tone priority when several verbs match: danger first — a
-#: button that both views and warns IS the warning.
-_BUTTON_TONE_PRIORITY: tuple[str, ...] = ("🔴", "🟡", "🟢", "🔵")
-#: Leading emoji that already carry a tone — swapped for the
-#: circle so the button wears exactly one marker.
-_TONE_EQUIVALENTS: dict[str, str] = {
-    "⚠️": "🟡", "✅": "🟢", "❌": "🔴", "🛑": "🔴", "⛔": "🔴",
+#: The 4 tone classes onto Telegram's 3 styles (Bot API 9.4).
+_BUTTON_STYLE_FOR_TONE: dict[str, str] = {
+    "danger": "danger",
+    "warning": "primary",
+    "go": "success",
+    "info": "primary",
 }
-_TONE_MARKERS: tuple[str, ...] = ("🟢", "🔴", "🔵", "🟡", "⚪")
+#: Style priority when several verbs match: danger first — a
+#: button that both views and warns IS the warning (primary).
+_BUTTON_STYLE_PRIORITY: tuple[str, ...] = (
+    "danger", "warning", "go", "info")
 
 
-#: Tone lookup order: the action verb is the LAST tone word in
+#: Style lookup order: the action verb is the LAST style word in
 #: the callback — the command noun comes first ("quit confirm"
 #: is a go, not a stop; "research approve latest" approves).
 #: A button that both views and warns IS the warning only when
 #: the warning word is the action.
-def button_tone(data: str) -> str:
-    """The tone marker for a button's callback ``data`` — the
-    last action verb inside it wins. No verb matches → ⚪
-    (neutral, never a guessed color). Never raises."""
+def button_style(data: str) -> str:
+    """The real button style for a callback ``data`` — ``"danger"``
+    (red), ``"success"`` (green), ``"primary"`` (blue), or ``""``
+    (no verb matches: the app default, never a guessed color).
+    Never raises."""
     try:
         words = re.findall(r"[a-z]+", str(data or "").lower())
         for word in reversed(words):
-            for tone in _BUTTON_TONE_PRIORITY:
-                if word in _BUTTON_TONE_WORDS[tone]:
-                    return tone
-        return "⚪"
+            for tone in _BUTTON_STYLE_PRIORITY:
+                if word in _BUTTON_STYLE_WORDS[tone]:
+                    return _BUTTON_STYLE_FOR_TONE[tone]
+        return ""
     except Exception:  # noqa: BLE001 - styling never eats a button
-        return "⚪"
-
-
-def tone_label(label: str, data: str = "") -> str:
-    """A button label wearing its tone marker (``"Power status"`` +
-    ``"power status"`` → ``"🔵 ⚡ Power status"`` — the domain
-    icon stays, the tone leads). Idempotent: a label that already
-    starts with a tone marker passes through unchanged; a leading
-    tone-equivalent emoji (⚠️ ✅ ❌) is swapped for its circle.
-    Never raises; an empty label renders as the bare marker."""
-    try:
-        text = str(label or "")
-        marker = button_tone(data)
-        for mark in _TONE_MARKERS:
-            if text.startswith(mark):
-                return text
-        for equiv, tone in _TONE_EQUIVALENTS.items():
-            if text.startswith(equiv):
-                rest = text[len(equiv):].lstrip()
-                use = marker if marker != "⚪" else tone
-                return f"{use} {rest}" if rest else use
-        return f"{marker} {text}" if text else marker
-    except Exception:  # noqa: BLE001 - styling never eats a button
-        return str(label or "")
-
-
-def tone_keyboard(keyboard) -> list[list[tuple[str, str]]] | None:
-    """A whole keyboard wearing its tones — every button through
-    :func:`tone_label`. ``None`` passes through; the input is never
-    mutated. Never raises."""
-    try:
-        if not keyboard:
-            return keyboard
-        return [[(tone_label(label, data), data) for label, data in row]
-                for row in keyboard]
-    except Exception:  # noqa: BLE001 - styling never eats a button
-        return keyboard
+        return ""
 
 
 #: Styled-alphabet characters, built lazily from the same bases
@@ -508,6 +697,12 @@ def _styled_chars() -> frozenset[str]:
         chars: set[str] = set()
         for key in _PLAIN_BASES:
             for styled_ch in (base_map(key) or {}).values():
+                # ASCII values are not design signal (smallcaps
+                # maps 's'/'x' to themselves; parenthesized maps
+                # '0' to '?') — counting them would flag plain
+                # producer text as designed.
+                if styled_ch.isascii():
+                    continue
                 chars.add(styled_ch)
         _STYLED_CHARS = frozenset(chars)
     return _STYLED_CHARS
@@ -532,10 +727,19 @@ def looks_designed(text: str) -> bool:
         return False
 
 
-def frame_command_reply(text: str, title: str, *, game: bool = False) -> str:
+def frame_command_reply(text: str, title: str, *, game: bool = False,
+                        surface: str = "") -> str:
     """A control reply wearing the command frame — its command name
     as the design header plus the house divider above the body,
-    unchanged: ``("a\\nb", "balance")`` → ``"𝔹𝔸𝕃𝔸ℕℂ𝔼\\n✦•┈๑⋅⋯ ⋯⋅๑┈•✦\\na\\nb"``.
+    unchanged: ``("a\\nb", "balance")`` → the balance surface's
+    header + divider + body (the header font is the surface's own
+    — see :func:`fonts_for` — never the games double-struck unless
+    the surface IS games/music/arena).
+
+    ``surface`` names the surface whose fonts the frame wears; it
+    defaults to the title (the command kind), so the funnel and the
+    long-checked helper — which pass the kind as the title — need
+    no change. An explicit surface overrides the title's default.
 
     The frame lands only when the reply is a report: a title is
     known, the body is multi-line, it is not a game reply (games
@@ -553,7 +757,8 @@ def frame_command_reply(text: str, title: str, *, game: bool = False) -> str:
             return body
         if looks_designed(body):
             return body
-        return f"{header(name)}\n{divider()}\n{body}"
+        return (f"{surface_header(surface or name, name)}\n"
+                f"{divider()}\n{body}")
     except Exception:  # noqa: BLE001 - framing never eats a reply
         return str(text or "")
 

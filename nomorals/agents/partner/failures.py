@@ -167,9 +167,10 @@ def format_failures(limit: int = 20) -> str:
     newest timestamp — five identical burst-guard holds read as one
     line, not five (owner, 2026-12-06). The message speaks plain
     words, never a raw ``ExcType:`` prefix or raw guard jargon; the
-    total stays visible, in the design's double-struck digits."""
-    from ...social.chat.design import digits as _digits
-    from ...social.chat.design import number as _number
+    total stays visible, in the status surface's serif-bold digits
+    (owner correction, 2026-12-06 — per-surface fonts)."""
+    from ...social.chat.design import surface_digits as _digits
+    from ...social.chat.design import surface_number as _number
 
     items = recent_failures(limit=1000)
     if not items:
@@ -179,13 +180,13 @@ def format_failures(limit: int = 20) -> str:
     # straddling the window edge (five identical holds + one
     # newer distinct failure read as ×4, not ×5).
     groups = group_failures(items)[:limit]
-    lines = [f"⚠️ partner failures ({_number(failure_count())} total, "
+    lines = [f"⚠️ partner failures ({_number('status', failure_count())} total, "
              f"showing {len(groups)} newest):"]
     for f, count in groups:
         ts = time.strftime("%m-%d %H:%M", time.localtime(f.ts))
         plain = _plain_failure_message(f.site, f.exc_type, f.message)
         if len(plain) > _SUMMARY_MESSAGE_CHARS:
             plain = plain[:_SUMMARY_MESSAGE_CHARS - 1].rstrip() + "…"
-        mark = f" ×{_number(count)}" if count > 1 else ""
-        lines.append(f"• {ts} {f.site}{mark}: {_digits(plain)}")
+        mark = f" ×{_number('status', count)}" if count > 1 else ""
+        lines.append(f"• {ts} {f.site}{mark}: {_digits('status', plain)}")
     return "\n".join(lines)

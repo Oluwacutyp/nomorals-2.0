@@ -12508,22 +12508,24 @@ class PartnerRuntime(
             return self._control_rminactive(command.tail, message)
 
         if kind == "platforms":
-            # The listing wears the design (owner, 2026-12-06 — the
-            # pasted /platforms output had no format at all):
-            # double-struck header, liveness mark + script name
-            # per platform, plain state words. The /start way back
-            # stays plain ASCII — the reader must type it.
+            # The listing wears the PLATFORMS surface's own fonts
+            # (owner correction, 2026-12-06 — per-surface fonts,
+            # never the games map): sans-bold header, liveness mark
+            # + sans-bold-italic name per platform, plain state
+            # words. The /start way back stays plain ASCII — the
+            # reader must type it.
             from ...social.chat.design import divider as _divider
-            from ...social.chat.design import header as _header
             from ...social.chat.design import liveness_mark as _live
-            from ...social.chat.design import name as _pname
+            from ...social.chat.design import surface_header as _header
+            from ...social.chat.design import surface_name as _pname
 
             def _pline(pname: str, phrase: str,
                        running: bool = False) -> str:
-                return (f"  {_live(running)} {_pname(pname)}: "
+                return (f"  {_live(running)} "
+                        f"{_pname('platforms', pname)}: "
                         f"{phrase}")
 
-            lines = [_header("Platforms"), _divider()]
+            lines = [_header("platforms", "Platforms"), _divider()]
             status = self.gateway.status()
             # Platforms under an owner stop order render AS stopped
             # — a distinct truth from merely "not running": the

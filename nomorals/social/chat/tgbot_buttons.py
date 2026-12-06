@@ -403,13 +403,12 @@ def _buttons_for_text_inner(text: str) -> Keyboard | None:
 
 def buttons_for_text(text: str) -> Keyboard | None:
     """The public face of :func:`_buttons_for_text_inner`: the same
-    contextual keyboard, with every button wearing its tone marker
-    (owner, 2026-12-06 — inline buttons carry color; the tone comes
-    from each callback's action verb, applied here so no pattern
-    branch has to tone its own rows)."""
-    from .design import tone_keyboard as _tone_keyboard
-
-    return _tone_keyboard(_buttons_for_text_inner(text))
+    contextual keyboard, labels exactly as authored. Color rides
+    the real platform style (Telegram Bot API 9.4 ``style``,
+    derived from each callback's action verb in the adapter),
+    never an emoji marker in the label (owner correction,
+    2026-12-06)."""
+    return _buttons_for_text_inner(text)
 
 
 # ── personal bot (USER-ONLY) — contextual keyboards ─────────────────────
@@ -435,17 +434,15 @@ def buttons_for_text(text: str) -> Keyboard | None:
 def _personal_btn(label: str, data: str) -> Button | None:
     """One personal button, or None when its payload exceeds budget.
 
-    The label wears its tone marker (owner, 2026-12-06 — inline
-    buttons carry color): the tone comes from the callback's action
-    verb via :func:`design.tone_label`, so every personal button
-    inherits it through this one constructor."""
+    The label stays exactly as authored — color rides the real
+    platform style (Telegram Bot API 9.4 ``style``, derived from
+    the callback's action verb in the adapter), never an emoji
+    marker (owner correction, 2026-12-06)."""
     try:
         check_callback_data(data)
     except ValueError:
         return None
-    from .design import tone_label as _tone_label
-
-    return (_tone_label(label, data), data)
+    return (str(label), data)
 
 
 def _personal_row(*pairs: tuple[str, str]) -> list[Button]:

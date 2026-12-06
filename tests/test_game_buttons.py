@@ -49,16 +49,16 @@ class GameResultsButtonsTests(unittest.TestCase):
         # stale on that pair; fixed 2026-12-04, game-end lane).
         kb = buttons_for_text(
             "The House wins! 50 points and coins credited.")
-        self.assertEqual(kb, [[("🟢 🔁 Rematch", "game rematch"),
-                               ("🔵 🏆 Leaderboard", "game leaderboard")],
-                              [("⚪ 👤 Profile", "game profile"),
-                               ("⚪ 📊 Analysis", "game analysis from:final")]])
+        self.assertEqual(kb, [[("🔁 Rematch", "game rematch"),
+                               ("🏆 Leaderboard", "game leaderboard")],
+                              [("👤 Profile", "game profile"),
+                               ("📊 Analysis", "game analysis from:final")]])
 
     def test_menu_keyboard_unchanged(self):
         kb = buttons_for_text("modes & mastery\n/game <name> — start")
         self.assertEqual(kb, [
-            [("🟢 🎮 Join Game", "game join"), ("🔵 📊 Stats", "game stats")],
-            [("🔵 🏆 Leaderboard", "game leaderboard")],
+            [("🎮 Join Game", "game join"), ("📊 Stats", "game stats")],
+            [("🏆 Leaderboard", "game leaderboard")],
         ])
 
     def test_plain_text_has_no_buttons(self):

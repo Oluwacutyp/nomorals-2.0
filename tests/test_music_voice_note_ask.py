@@ -122,8 +122,8 @@ class AskButtonsTest(unittest.TestCase):
         kb = adaptive_buttons_for(output_kind="music-ask")
         self.assertIsNotNone(kb)
         flat = {label: data for row in (kb or []) for label, data in row}
-        self.assertEqual(flat["⚪ 🔍 Find this music"], "musicnote find")
-        self.assertEqual(flat["🟢 🎵 Create a song"], "musicnote create")
+        self.assertEqual(flat["🔍 Find this music"], "musicnote find")
+        self.assertEqual(flat["🎵 Create a song"], "musicnote create")
         self.assertEqual(len(flat), 2)
         self._all_callbacks_valid(kb)
 
@@ -317,8 +317,8 @@ class MusicHookProcessTest(unittest.TestCase):
         self.assertIsNotNone(buttons)
         flat = {label: data for row in (buttons or [])
                 for label, data in row}
-        self.assertEqual(flat["⚪ 🔍 Find this music"], "musicnote find")
-        self.assertEqual(flat["🟢 🎵 Create a song"], "musicnote create")
+        self.assertEqual(flat["🔍 Find this music"], "musicnote find")
+        self.assertEqual(flat["🎵 Create a song"], "musicnote create")
         # Pending clip stashed for the tap.
         pending = mn.PENDING.peek("telegram:999")
         self.assertIsNotNone(pending)

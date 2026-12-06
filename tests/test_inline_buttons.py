@@ -60,7 +60,7 @@ def test_check_callback_data_boundary():
 
 def test_proxy_pool_empty():
     kb = buttons_for_text("pool empty — /proxy refresh to scrape+test")
-    assert kb == [[("🟢 🔄 Refresh pool", "proxy refresh")]]
+    assert kb == [[("🔄 Refresh pool", "proxy refresh")]]
 
 
 def test_research_approve_deny():
@@ -68,24 +68,24 @@ def test_research_approve_deny():
             "· abc123  0.85  [pending] tech — something\n"
             "approve: /research approve <id|latest>   deny: /research deny <id|latest>")
     kb = buttons_for_text(text)
-    assert kb == [[("🟢 Approve latest", "research approve latest"),
-                   ("🔴 Deny latest", "research deny latest")]]
+    assert kb == [[("✅ Approve latest", "research approve latest"),
+                   ("❌ Deny latest", "research deny latest")]]
 
 
 def test_build_failure_coding_bot():
     kb = buttons_for_text("❌ coding bot gave up after 3 iteration(s), 42s\nsome error\n"
                           "it's in the workspace if you want to take over.")
-    assert kb == [[("⚪ 📋 Checkpoints", "checkpoints")]]
+    assert kb == [[("📋 Checkpoints", "checkpoints")]]
 
 
 def test_build_failure_builder():
     kb = buttons_for_text("❌ the builder gave up after 0 iteration(s): model returned no code block")
-    assert kb == [[("⚪ 📋 Checkpoints", "checkpoints")]]
+    assert kb == [[("📋 Checkpoints", "checkpoints")]]
 
 
 def test_music_track_transport():
     kb = buttons_for_text("🎵 \u201cMidnight Drive\u201d  [uk-drill, A minor, 143 bpm]\nchorus: ...")
-    assert kb == [[("🟡 ⏸️ Pause", "play pause"), ("🔵 ⏭️ Next", "play next")]]
+    assert kb == [[("⏸️ Pause", "play pause"), ("⏭️ Next", "play next")]]
 
 
 def test_music_error_gets_no_buttons():
@@ -97,7 +97,7 @@ def test_tour_results():
     kb = buttons_for_text("🧪 tour — 213 commands probed\n"
                           "✅ 142 OK · ❌ 4 broken · ⏭️ 67 skipped\n"
                           "deep-probe one: /tour <command>")
-    assert kb == [[("⚪ 🔁 Re-run tour", "tour")]]
+    assert kb == [[("🔁 Re-run tour", "tour")]]
 
 
 # ── no false positives ────────────────────────────────────────────────

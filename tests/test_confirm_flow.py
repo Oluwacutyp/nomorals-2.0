@@ -140,15 +140,15 @@ class ConfirmButtonsTests(unittest.TestCase):
         kb = buttons_for_text(
             "⚠️ confirm: /quit — this will shut Devon down.\n"
             "Send /quit confirm to go ahead, or /quit cancel to drop it.")
-        self.assertEqual(kb, [[("🔴 Cancel", "quit cancel"),
-                               ("🟢 Confirm", "quit confirm")]])
+        self.assertEqual(kb, [[("❌ Cancel", "quit cancel"),
+                               ("✅ Confirm", "quit confirm")]])
 
     def test_forget_prompt_buttons(self):
         kb = buttons_for_text(
             "⚠️ confirm: /forget — this will forget 'abc'.\n"
             "Send /forget confirm to go ahead, or /forget cancel to drop it.")
-        self.assertEqual(kb, [[("🔴 Cancel", "forget cancel"),
-                               ("🟢 Confirm", "forget confirm")]])
+        self.assertEqual(kb, [[("❌ Cancel", "forget cancel"),
+                               ("✅ Confirm", "forget confirm")]])
 
     def test_plain_text_has_no_confirm_buttons(self):
         self.assertIsNone(buttons_for_text("hello world"))

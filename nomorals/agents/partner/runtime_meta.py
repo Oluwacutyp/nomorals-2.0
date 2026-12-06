@@ -217,10 +217,10 @@ class RuntimeMetaMixin:
         Phase 3): the same facts the old eight-line dump carried,
         composed as titled State + Traffic stat blocks, with the
         degradation and failure-ledger lines surfacing ONLY when
-        real. The card wears the design system (owner, 2026-12-06 —
-        the screenshot showed plain text with literal ``**`` markers):
-        double-struck header, monospace section titles, double-struck
-        digits for the key numbers. The degradation line stays
+        real. The card wears the STATUS surface's own fonts (owner
+        correction, 2026-12-06 — per-surface fonts, never the games
+        map): serif-bold header, sans-bold section titles,
+        serif-bold digits for the key numbers. The degradation line stays
         VERBATIM prose (its copy is pinned); the failure ledger is
         deduped + plain-words by :func:`failures.format_failures`.
         Rendered in the canonical house dialect; the gateway
@@ -246,43 +246,45 @@ class RuntimeMetaMixin:
             and info.get("running_in_session")
         ) or "none"
         stats = self._stats_snapshot()
-        from ...social.chat.design import digits as _digits
         from ...social.chat.design import divider as _divider
-        from ...social.chat.design import header as _header
         from ...social.chat.design import mood_mark as _mood_mark
-        from ...social.chat.design import number as _number
-        from ...social.chat.design import section as _section
+        from ...social.chat.design import surface_digits as _digits
+        from ...social.chat.design import surface_header as _header
+        from ...social.chat.design import surface_number as _number
+        from ...social.chat.design import surface_section as _section
         from ...social.chat.typography import Card, card_text
 
-        card = Card("settings", title=_header("Devon — status"))
+        card = Card("settings", title=_header("status", "Devon — status"))
         mood_mark = _mood_mark(mood.label)
         mood_label = (f"{mood_mark} {mood.label}" if mood_mark
                       else mood.label)
         card.stats([
-            ("mood", _digits(f"{mood_label} (affection "
+            ("mood", _digits("status",
+                             f"{mood_label} (affection "
                              f"{mood.values.get('affection', 0):.0f}, "
                              f"energy {mood.values.get('energy', 0):.0f}, "
                              f"frustration "
                              f"{mood.values.get('frustration', 0):.0f})")),
-            ("relationship", _digits(f"{rel.stage}, trust {rel.trust:.0f}, "
+            ("relationship", _digits("status",
+                                     f"{rel.stage}, trust {rel.trust:.0f}, "
                                      f"{len(rel.milestones)} milestones, "
                                      f"{len(rel.fights)} fights logged")),
-            ("autonomy", _digits(f"{aut.get('mode', 'off')}, "
+            ("autonomy", _digits("status", f"{aut.get('mode', 'off')}, "
                                  f"{aut.get('pending_proposals', 0)} "
                                  "pending")),
             ("model", self._model_status_line()),
             ("platforms running", platforms),
             ("power mode", power_state),
-        ], title=_section("State"))
+        ], title=_section("status", "State"))
         # The house divider rule between the sections — the card
         # reads as two finished blocks, not one run-on list.
         card.line(_divider())
         card.stats([
-            ("messages", _number(stats["messages"])),
-            ("replies", _number(stats["replies"])),
-            ("errors", _number(stats["errors"])),
-            ("commands", _number(stats.get("controls", 0))),
-        ], title=_section("Traffic"))
+            ("messages", _number("status", stats["messages"])),
+            ("replies", _number("status", stats["replies"])),
+            ("errors", _number("status", stats["errors"])),
+            ("commands", _number("status", stats.get("controls", 0))),
+        ], title=_section("status", "Traffic"))
         # Degradation ladders: surfaced ONLY when a subsystem is
         # actually serving from a fallback rung — silence when healthy.
         degradation = self._degradation_status()
@@ -320,9 +322,9 @@ class RuntimeMetaMixin:
         import time as _time
 
         from ...social.chat.design import divider as _divider
-        from ...social.chat.design import header as _header
-        from ...social.chat.design import number as _number
-        from ...social.chat.design import section as _section
+        from ...social.chat.design import surface_header as _header
+        from ...social.chat.design import surface_number as _number
+        from ...social.chat.design import surface_section as _section
         from ...social.chat.typography import Card, card_text
         from .failures import (
             failure_count,
@@ -340,11 +342,12 @@ class RuntimeMetaMixin:
         per_page = self._STATUS_ERRORS_PER_PAGE
         pages = max(1, (len(groups) + per_page - 1) // per_page)
         page = max(1, min(page, pages))
-        card = Card("settings", title=_header("Partner failures"),
+        card = Card("settings", title=_header("errors", "Partner failures"),
                     icon="⚠️")
-        card.line(f"{_number(total)} total · {_number(len(groups))} "
-                  f"distinct failures · page {_number(page)} of "
-                  f"{_number(pages)}")
+        card.line(f"{_number('errors', total)} total · "
+                  f"{_number('errors', len(groups))} "
+                  f"distinct failures · page {_number('errors', page)} of "
+                  f"{_number('errors', pages)}")
         card.line(_divider())
         if not groups:
             card.block_lines(["no partner failures recorded."])
@@ -353,11 +356,11 @@ class RuntimeMetaMixin:
         for f, count in groups[(page - 1) * per_page:page * per_page]:
             ts = _time.strftime(
                 "%m-%d %H:%M", _time.localtime(f.ts))
-            mark = f" ×{_number(count)}" if count > 1 else ""
+            mark = f" ×{_number('errors', count)}" if count > 1 else ""
             lines.append(f"• {ts} {f.site} · {f.exc_type}{mark}")
             lines.extend(f"  {ln}" for ln in
                          str(f.message or "").splitlines() or [""])
-        card.block_lines(lines, title=_section("Failures"))
+        card.block_lines(lines, title=_section("errors", "Failures"))
         nav: list[str] = []
         if page > 1:
             nav.append(f"← prev: /status errors {page - 1}")

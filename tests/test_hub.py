@@ -146,10 +146,10 @@ class ScreenTests(unittest.TestCase):
         # Back labels name the parent screen
         labels = [label for row in keyboard_for_screen("proxy_result")
                   for label, _ in row]
-        self.assertIn("⚪ « Back to Proxy", labels)
+        self.assertIn("« Back to Proxy", labels)
         labels = [label for row in keyboard_for_screen("bin_result")
                   for label, _ in row]
-        self.assertIn("⚪ « Back to BIN", labels)
+        self.assertIn("« Back to BIN", labels)
 
     def test_is_hub_screen(self):
         self.assertTrue(is_hub_screen(hub_text()))

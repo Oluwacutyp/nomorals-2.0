@@ -109,6 +109,18 @@ def _plain_keyboard(markup: dict[str, Any]) -> dict[str, Any]:
     return {"inline_keyboard": rows}
 
 
+def _plain_reply_keyboard(markup: dict[str, Any]) -> dict[str, Any]:
+    """The same reply keyboard with every rich field stripped —
+    the twin a refused rich reply-keyboard send retries with."""
+    rows = [[{key: value for key, value in cell.items()
+              if key not in ("style", "icon_custom_emoji_id")}
+             for cell in row]
+            for row in (markup.get("keyboard") or [])]
+    out = dict(markup)
+    out["keyboard"] = rows
+    return out
+
+
 #: Bot API HTML tags the gateway can emit, mapped to the entity
 #: type they become when a chunk is converted to the entities
 #: form (see :func:`telegram_html_to_entities`). Tags Telegram
@@ -3269,6 +3281,8 @@ class TelegramAdapter(ChatAdapter):
             from telethon import Button
         except Exception:  # noqa: BLE001 - no Telethon, no buttons
             return None
+        from .design import button_style as _button_style
+
         rows: list[list[Any]] = []
         for row in buttons:
             built: list[Any] = []
@@ -3283,6 +3297,20 @@ class TelegramAdapter(ChatAdapter):
                         "telegram: dropping button %r — callback data "
                         "%d bytes (Telegram limit 64)", label, len(raw))
                     continue
+                # Real color (MTProto layer 224+, Telethon 1.43.2+):
+                # Button.inline takes the same primary/success/
+                # danger style as the Bot API. Older Telethon
+                # rejects the kwarg — the button still goes out,
+                # plain, never a crash (owner correction,
+                # 2026-12-06: color, not emoji markers).
+                style = _button_style(data)
+                if style:
+                    try:
+                        built.append(Button.inline(
+                            str(label), raw, style=style))
+                        continue
+                    except TypeError:
+                        pass
                 built.append(Button.inline(str(label), raw))
             if built:
                 rows.append(built)
@@ -3319,8 +3347,34 @@ class TelegramAdapter(ChatAdapter):
             try:
                 from telethon.tl.types import (
                     KeyboardButton, ReplyKeyboardMarkup)
+                # Real color on the reply-keyboard cells too
+                # (MTProto layer 224 keyboardButtonStyle): the
+                # styled TL construction is attempted per Telethon
+                # version — older layers (no style field) and the
+                # 1.45 layer-229 rewrite (different keyboard
+                # constructors) fall back to the plain cell, never
+                # a failed send. Unverified against a live
+                # Telethon install (none in any workspace venv);
+                # the Bot API path is the tested one.
+                from .design import button_style as _button_style
+
+                def _reply_cell(t: str) -> Any:
+                    style = _button_style(t)
+                    if not style:
+                        return KeyboardButton(text=t)
+                    try:
+                        from telethon.tl.types import KeyboardButtonStyle as _KBS
+                        tl_style = {
+                            "primary": _KBS(bg_primary=True),
+                            "success": _KBS(bg_success=True),
+                            "danger": _KBS(bg_danger=True),
+                        }[style]
+                        return KeyboardButton(text=t, style=tl_style)
+                    except Exception:  # noqa: BLE001 - plain fallback
+                        return KeyboardButton(text=t)
+
                 markup = ReplyKeyboardMarkup(
-                    rows=[[KeyboardButton(text=t) for t in row]
+                    rows=[[_reply_cell(t) for t in row]
                           for row in reply_keyboard if row],
                     resize=True, single_use=False)
             except Exception:  # noqa: BLE001 - keyboard is cosmetic
@@ -7548,8 +7602,9 @@ class TelegramBotAdapter(ChatAdapter):
         ``style`` (Bot API 9.4: primary / success / danger) colors
         the button and ``icon_custom_emoji_id`` shows a custom
         emoji before its text — on callback AND url buttons alike.
-        Both are eligibility-gated (owner Premium / Fragment
-        usernames): an unknown style or a malformed id is DROPPED
+        Only the icon is eligibility-gated (owner Premium /
+        Fragment usernames); the style is a plain 9.4 field, no
+        gating. An unknown style or a malformed id is DROPPED
         here with a debug line, never allowed to fail the send,
         and a live refusal retries the message with a plain
         keyboard (see :meth:`send`).
@@ -7581,11 +7636,22 @@ class TelegramBotAdapter(ChatAdapter):
         pair, a gateway-normalized ``{label, data, style,
         icon_custom_emoji_id}`` dict, or a rich ``Action`` — the
         same button either way. An Action's ``emoji`` cue prefixes
-        its label, exactly as ``render_card``'s tuple path does."""
+        its label, exactly as ``render_card``'s tuple path does.
+
+        The REAL color (Bot API 9.4 ``style``) is derived from the
+        callback's action verb via :func:`design.button_style`
+        whenever the item carries no explicit style — the builders
+        below hand plain pairs and the adapter owns the color, so
+        no label ever carries an emoji marker (owner correction,
+        2026-12-06)."""
+        from .design import button_style as _button_style
+
         if isinstance(item, dict):
+            style = (str(item.get("style", "") or "")
+                     or _button_style(str(item.get("data", ""))))
             return self._button_json(
                 str(item.get("label", "")), str(item.get("data", "")),
-                style=str(item.get("style", "") or ""),
+                style=style,
                 icon_custom_emoji_id=str(
                     item.get("icon_custom_emoji_id", "") or ""))
         if hasattr(item, "to_legacy"):
@@ -7594,13 +7660,16 @@ class TelegramBotAdapter(ChatAdapter):
             emoji = str(getattr(item, "emoji", "") or "")
             if emoji and emoji not in label:
                 label = f"{emoji} {label}"
+            style = (str(getattr(item, "style", "") or "")
+                     or _button_style(str(data)))
             return self._button_json(
                 label, data,
-                style=str(getattr(item, "style", "") or ""),
+                style=style,
                 icon_custom_emoji_id=str(
                     getattr(item, "icon_custom_emoji_id", "") or ""))
         label, data = item
-        return self._button_json(str(label), str(data))
+        return self._button_json(str(label), str(data),
+                                 style=_button_style(str(data)))
 
     def _verify_callback(self, signed: str) -> str | None:
         """Verify signature, return the original data or None."""
@@ -8389,8 +8458,21 @@ class TelegramBotAdapter(ChatAdapter):
                 # actions of its own.
                 keyboard = {"remove_keyboard": True}
             elif reply_keyboard:
+                # Bot API 9.4: reply-keyboard cells carry the same
+                # real ``style`` as inline buttons — derived from
+                # the cell text's action verb, never an emoji
+                # marker (owner correction, 2026-12-06).
+                from .design import button_style as _button_style
+
+                def _cell(t: str) -> dict[str, str]:
+                    cell: dict[str, str] = {"text": t}
+                    style = _button_style(t)
+                    if style:
+                        cell["style"] = style
+                    return cell
+
                 keyboard = {
-                    "keyboard": [[{"text": t} for t in row]
+                    "keyboard": [[_cell(t) for t in row]
                                  for row in reply_keyboard if row],
                     "resize_keyboard": True,
                     "one_time_keyboard": False,
@@ -8455,12 +8537,19 @@ class TelegramBotAdapter(ChatAdapter):
             # A rich inline keyboard (style/icon on some button)
             # carries its plain twin: if Telegram refuses the rich
             # fields, the chunk retries with the plain keyboard
-            # instead of eating the message.
+            # instead of eating the message. A rich REPLY keyboard
+            # carries the same twin (style stripped from its cells).
             plain_keyboard: dict[str, Any] | None = None
             if keyboard and reply_keyboard is None:
                 markup = {"inline_keyboard": keyboard}
                 if _keyboard_has_rich(markup):
                     plain_keyboard = _plain_keyboard(markup)
+            elif (keyboard and reply_keyboard is not None
+                    and isinstance(keyboard, dict)
+                    and keyboard.get("keyboard")):
+                stripped = _plain_reply_keyboard(keyboard)
+                if stripped != keyboard:
+                    plain_keyboard = stripped
             chunks = _chunk_text(text, self.MAX_TEXT)
             plain_fallback = False
             for i, chunk in enumerate(chunks):

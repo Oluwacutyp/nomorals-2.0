@@ -80,12 +80,11 @@ class HubRuleTests(unittest.TestCase):
                             f"{screen} has a self-button: {data}")
 
     def test_r2_r4_back_buttons_land_on_the_parent_they_name(self):
-        # Button labels wear a leading tone marker (owner,
-        # 2026-12-06) — strip one marker before reading the
-        # "« Back to X" wording the test is about.
+        # Button labels are plain since the 2026-12-06 correction
+        # (real Bot API style, never an emoji-circle marker) — the
+        # "« Back to X" wording reads straight off the label.
         def _bare(label):
-            return (label[2:].lstrip()
-                    if label[:1] in "🟢🔴🔵🟡⚪" else label)
+            return label
 
         for screen, parent in PARENT.items():
             backs = [(label, data)

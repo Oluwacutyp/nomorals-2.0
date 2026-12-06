@@ -49,17 +49,16 @@ Keyboard = list[list[Button]]
 def _btn(label: str, data: str) -> Button | None:
     """One button, or None when its payload exceeds the callback budget.
 
-    The label wears its tone marker (owner, 2026-12-06 — inline
-    buttons carry color): the tone comes from the callback's action
-    verb via :func:`design.tone_label`, so every game/adaptive button
-    inherits it through this one constructor."""
+    The label stays exactly as authored — color rides the real
+    platform style (Telegram Bot API 9.4 ``style``, derived from
+    the callback's action verb by :func:`design.button_style` in
+    the adapter), never an emoji marker in the label (owner
+    correction, 2026-12-06)."""
     try:
         check_callback_data(data)
     except ValueError:
         return None
-    from .design import tone_label as _tone_label
-
-    return (_tone_label(label, data), data)
+    return (str(label), data)
 
 
 def _row(*pairs: tuple[str, str]) -> list[Button]:

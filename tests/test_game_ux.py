@@ -251,12 +251,12 @@ class GameUxTests(unittest.TestCase):
         rows = buttons_for_text(settle)
         self.assertIsNotNone(rows)
         flat = [pair for row in rows for pair in row]
-        self.assertIn(("⚪ 👑 View titles", "title"), flat)
-        self.assertIn(("⚪ ⚔️ Equip Perfect Weave",
+        self.assertIn(("👑 View titles", "title"), flat)
+        self.assertIn(("⚔️ Equip Perfect Weave",
                        "title set perfect_weave"), flat)
-        self.assertIn(("⚪ 👤 Profile", "game profile"), flat)
-        self.assertIn(("🔵 🏆 Leaderboard", "game leaderboard"), flat)
-        self.assertTrue(any(label.startswith("🟢 🔁 Rematch")
+        self.assertIn(("👤 Profile", "game profile"), flat)
+        self.assertIn(("🏆 Leaderboard", "game leaderboard"), flat)
+        self.assertTrue(any(label.startswith("🔁 Rematch")
                             for label, _ in flat))
         # equip through the handler the button calls — the title
         # state itself must change. The equip reply opens with the
@@ -284,7 +284,7 @@ class GameUxTests(unittest.TestCase):
         settle, _attempts = _play_to_weave_win(engine, p)
         rows = buttons_for_text(settle)
         flat = [pair for row in rows for pair in row]
-        self.assertIn(("⚪ 👤 Profile", "game profile"), flat)
+        self.assertIn(("👤 Profile", "game profile"), flat)
         # the profile the button opens carries the way back to the
         # analysis — the records surface lives there
         reply = RuntimeGamesMixin._control_game(

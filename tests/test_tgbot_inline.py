@@ -21,9 +21,9 @@ def test_game_menu_buttons():
     kb = buttons_for_text(text)
     assert kb is not None
     labels = [b[0] for row in kb for b in row]
-    assert "🟢 🎮 Join Game" in labels
-    assert "🔵 📊 Stats" in labels
-    assert "🔵 🏆 Leaderboard" in labels
+    assert "🎮 Join Game" in labels
+    assert "📊 Stats" in labels
+    assert "🏆 Leaderboard" in labels
     datas = [b[1] for row in kb for b in row]
     assert "game join" in datas
     assert all(len(d.encode()) <= CALLBACK_PAYLOAD_LIMIT for d in datas)
@@ -31,7 +31,7 @@ def test_game_menu_buttons():
 
 def test_mafia_blurb_join_button():
     kb = buttons_for_text("Mafia is live — /game join to sit at the table (3/7)")
-    assert kb == [[("🟢 🎮 Join", "game join")]]
+    assert kb == [[("🎮 Join", "game join")]]
 
 
 def test_live_game_leave_button():
@@ -166,7 +166,7 @@ def test_send_attaches_enriched_buttons_last_chunk_only():
     assert "reply_markup" in sent[1]
     kb = sent[1]["reply_markup"]["inline_keyboard"]
     flat = [b for row in kb for b in row]
-    assert any(b["text"] == "🟢 🎮 Join Game" for b in flat)
+    assert any(b["text"] == "🎮 Join Game" for b in flat)
     # Callback data is signed.
     assert "|" in flat[0]["callback_data"]
 
