@@ -681,7 +681,9 @@ class RuntimeScheduleMixin:
             if not result.get("ok"):
                 return f"task: {result.get('error')}"
             text = f"✅ {result['id'][:8]} done:\n{str(result.get('result', ''))[:3000]}"
-            return self._send_long_checked(chat.platform, chat, text)
+            return self._send_long_checked(
+                chat.platform, chat, text,
+                title="task", frame_title="task")
         if verb == "list":
             return agent.format_list(agent.list(15))
         return "usage: /task add <instruction> | /task run [id] | /task list"

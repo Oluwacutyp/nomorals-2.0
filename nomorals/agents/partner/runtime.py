@@ -1535,11 +1535,22 @@ class PartnerRuntime(
                         message, self._surface_account_id(_platform))
                     if not _key or not self._command_claims().has_answer(
                             _key):
+                        # Format sweep phase 3: the stale-command
+                        # notice is a control reply sent directly,
+                        # so it wears the frame here. The kind is
+                        # the command word itself (no `command` in
+                        # scope at this site).
+                        from ...social.chat.design import frame_command_reply as _frame_notice
+
+                        _kind = ((message.text or "").strip()
+                                 .lstrip("/").split(None, 1)[0]
+                                 .split("@", 1)[0])
                         self.gateway.send(
                             message.chat.platform, message.chat,
-                            "that command arrived while I was away, "
-                            "so I didn't run it — send it again and "
-                            "I'll pick it up.")
+                            _frame_notice(
+                                "that command arrived while I was away, "
+                                "so I didn't run it — send it again and "
+                                "I'll pick it up.", _kind))
                         self._record_command_answer(message)
                 except Exception as exc:  # noqa: BLE001 - a notice never eats a turn
                     record_failure(
@@ -2477,10 +2488,16 @@ class PartnerRuntime(
                 if _stacked is not None and len(_stacked) > 1:
                     self._bump("controls")
                     try:
+                        # Format sweep phase 3: the stack refusal is
+                        # sent directly, so it wears the frame here.
+                        from ...social.chat.design import frame_command_reply as _frame_refusal
+
                         self.gateway.send(
                             message.chat.platform, message.chat,
-                            "stacks can't include games — send one game "
-                            "command per message. Nothing ran.")
+                            _frame_refusal(
+                                "stacks can't include games — send one game "
+                                "command per message. Nothing ran.",
+                                command.kind))
                         self._record_command_answer(message)
                     except Exception as e:
                         record_failure("runtime.PartnerRuntime._process_inner:1126", e)
@@ -2706,6 +2723,12 @@ class PartnerRuntime(
                         f"chats with you: your personal bot chat, "
                         f"your userbot DM, or your WhatsApp "
                         f"self-chat.")
+                # Format sweep phase 3: the gate refusal is sent
+                # directly, so it wears the frame here — the
+                # command kind, the same head the funnel would use.
+                from ...social.chat.design import frame_command_reply as _frame_refusal
+
+                refusal = _frame_refusal(refusal, command.kind)
                 try:
                     self._typing_for(message.chat, refusal)
                     self.gateway.send(message.chat.platform, message.chat,
@@ -2764,11 +2787,16 @@ class PartnerRuntime(
                           command.kind, message.sender or "?",
                           message.chat.key)
                 try:
+                    # Format sweep phase 3: the group-gate refusal
+                    # is sent directly, so it wears the frame here.
+                    from ...social.chat.design import frame_command_reply as _frame_refusal
+
                     self.gateway.send(
                         message.chat.platform, message.chat,
-                        "that one's owner-only — I run it in the owner's "
-                        "own chats. Games and the public list work here: "
-                        "/game list shows what's on.")
+                        _frame_refusal(
+                            "that one's owner-only — I run it in the owner's "
+                            "own chats. Games and the public list work here: "
+                            "/game list shows what's on.", command.kind))
                     self._record_command_answer(message)
                 except Exception:  # noqa: BLE001
                     _log.warning("group gate reply failed")
@@ -15278,7 +15306,8 @@ class PartnerRuntime(
                            kind: str = "", title: str = "",
                            buttons=None, parse_mode: str = "",
                            reply_to: str = "",
-                           mentions=None) -> str:
+                           mentions=None,
+                           frame_title: str = "") -> str:
         """Send a long text; ``""`` when delivered, an honest failure note
         when NOTHING got through.
 
@@ -15304,7 +15333,23 @@ class PartnerRuntime(
         reply keeps its actions, its formatting and its command
         quote (the 192 proof); the chunked fallback keeps the
         quote and the parse mode.
+
+        Format sweep phase 3: ``frame_title`` is the command frame
+        for the self-sending handlers that bypass
+        :meth:`_send_control_reply` — the command kind, the same
+        string the funnel frames with, so a handler's short path
+        and long path wear the same head.  It is a separate opt-in
+        from ``title`` on purpose: the funnel itself calls this
+        helper with ``title="control reply"`` for over-long
+        replies, and that is a delivery label, not a command name
+        — game replies flow through it unframed by rule, and a
+        title-based frame would frame them with a bogus head.
+        Callers that pass nothing are byte-identical to before.
         """
+        if frame_title:
+            from ...social.chat.design import frame_command_reply as _frame_long_reply
+
+            text = _frame_long_reply(text, frame_title)
         if (text or "").strip() and intent != "inline" and \
                 self._send_long_routed(platform, chat, text,
                                        limit=limit, kind=kind,
@@ -15998,4 +16043,9 @@ class PartnerRuntime(
         from ..job_reports import tool_result_doc
 
         text = canonical_text(tool_result_doc(tool, outcome.value))
-        return self._send_long_checked(chat.platform, chat, text[:6000])
+        # Format sweep phase 3: a /proxy tool result is a command
+        # report — it wears the frame here, where the funnel never
+        # reaches it (the helper sends during dispatch).
+        return self._send_long_checked(
+            chat.platform, chat, text[:6000],
+            title="proxy", frame_title="proxy")

@@ -2534,8 +2534,13 @@ class RuntimeLiveMixin:
             return f"research failed: {type(exc).__name__}: {exc}"
         brief = (result.get("brief") or "").strip()
         if brief:
+            # Format sweep phase 3: the research brief bypasses the
+            # funnel, so it wears the frame here ("research" — the
+            # same head the funnel uses for the short path).
             return self._send_long_checked(
-                chat.platform, chat, brief[:6000]) if chat is not None else brief
+                chat.platform, chat, brief[:6000],
+                title="research",
+                frame_title="research") if chat is not None else brief
         n_find = len((result.get("report") or {}).get("findings") or [])
         if n_find:
             return f"researched {topic!r}: {n_find} findings, brief empty."

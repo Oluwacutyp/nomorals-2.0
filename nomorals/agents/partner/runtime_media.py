@@ -7059,8 +7059,12 @@ class RuntimeMediaMixin:
         def _send(text: str) -> str:
             chat = self._ref_from_key(chat_key) if chat_key else None
             if chat is not None:
-                return self._send_long_checked(chat.platform, chat,
-                                               text[:6000])
+                # Format sweep phase 3: the brief bypasses the
+                # funnel, so it wears the frame here ("video" — the
+                # same head the funnel uses for the short path).
+                return self._send_long_checked(
+                    chat.platform, chat, text[:6000],
+                    title="video", frame_title="video")
             return text[:6000]
 
         if message is not None:
@@ -7145,8 +7149,12 @@ class RuntimeMediaMixin:
         def _send(text: str) -> str:
             chat = self._ref_from_key(chat_key) if chat_key else None
             if chat is not None:
-                return self._send_long_checked(chat.platform, chat,
-                                               text[:6000])
+                # Format sweep phase 3: the watch report bypasses
+                # the funnel, so it wears the frame here ("video" —
+                # the same head the funnel uses for the short path).
+                return self._send_long_checked(
+                    chat.platform, chat, text[:6000],
+                    title="video", frame_title="video")
             return text[:6000]
 
         if message is not None:
@@ -9469,8 +9477,12 @@ class RuntimeMediaMixin:
         def _send(text: str) -> str:
             chat = self._ref_from_key(chat_key) if chat_key else None
             if chat is not None:
-                return self._send_long_checked(chat.platform, chat,
-                                               text[:6000])
+                # Format sweep phase 3: the vision reply bypasses
+                # the funnel, so it wears the frame here ("vision" —
+                # the same head the funnel uses for the short path).
+                return self._send_long_checked(
+                    chat.platform, chat, text[:6000],
+                    title="vision", frame_title="vision")
             return text[:6000]
 
         def _fail(text: str) -> str:

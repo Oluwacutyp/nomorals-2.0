@@ -693,7 +693,7 @@ def _frame_runtime(platform="telegram-bot"):
     db = Database(":memory:")
     db.migrate()
     rt.context = SimpleNamespace(
-        db=db,
+        db=db, extras={},
         settings=SimpleNamespace(workspace_dir=".",
                                  typing_in_groups=False))
     rt.settings = SimpleNamespace(
@@ -714,8 +714,8 @@ def _frame_chat(key="telegram-bot:1", platform="telegram-bot"):
 
 def _frame_msg(chat, text="/env list", **kw):
     return SimpleNamespace(chat=chat, text=text, sender_id="u1",
-                           sender="u1", message_id="10",
-                           meta=kw.get("meta") or {},
+                           sender="u1", message_id="10", incoming=True,
+                           media=[], meta=kw.get("meta") or {},
                            reply_to=kw.get("reply_to") or "")
 
 
@@ -978,6 +978,394 @@ class FramedSurfacesTests(unittest.TestCase):
                     f"{module} {command!r} is multi-line but unframed — "
                     f"the frame missed it: {content!r}")
                 self.assertNotIn(divider(), text)
+
+
+# Phase 3 guard: the bypass paths — self-sending handlers that return
+# "" after sending through _send_long_checked, and the direct
+# gateway.send refusals. The shared mechanism is the helper's
+# frame_title (the command kind, the same head the funnel uses);
+# the registry below pins every _send_long_checked call site, so a
+# new bypass path without a title fails a test instead of shipping
+# plain.
+class LongCheckedFrameTests(unittest.TestCase):
+    def _sent_text(self, rt):
+        return "\n".join(rt.gateway.sent)
+
+    def test_frame_title_frames_a_multi_line_plain_report(self):
+        from nomorals.social.chat.design import divider
+        from nomorals.social.chat.design import header as design_header
+
+        rt = _frame_runtime()
+        chat = _frame_chat()
+        rt._send_long_checked("telegram-bot", chat,
+                              "first line\nsecond line",
+                              intent="inline", frame_title="swarm")
+        sent = self._sent_text(rt)
+        self.assertTrue(
+            sent.startswith(
+                f"{design_header('swarm')}\n{divider()}\n"
+                "first line\nsecond line"),
+            f"frame_title did not frame: {sent!r}")
+
+    def test_no_frame_title_means_no_frame(self):
+        from nomorals.social.chat.design import divider
+
+        rt = _frame_runtime()
+        chat = _frame_chat()
+        rt._send_long_checked("telegram-bot", chat,
+                              "first line\nsecond line",
+                              intent="inline")
+        sent = self._sent_text(rt)
+        self.assertNotIn(divider(), sent)
+        self.assertTrue(sent.startswith("first line\nsecond line"))
+
+    def test_frame_title_leaves_single_line_and_designed_alone(self):
+        from nomorals.social.chat.design import divider
+        from nomorals.social.chat.design import header as design_header
+
+        rt = _frame_runtime()
+        chat = _frame_chat()
+        rt._send_long_checked("telegram-bot", chat, "one line ack",
+                              intent="inline", frame_title="swarm")
+        headed = (f"{design_header('vision')}\n{divider()}\n"
+                  "first\nsecond")
+        rt._send_long_checked("telegram-bot", chat, headed,
+                              intent="inline", frame_title="vision")
+        sent = self._sent_text(rt)
+        self.assertIn("one line ack", sent)
+        self.assertEqual(sent.count(divider()), 1,
+                         f"designed text was framed twice: {sent!r}")
+
+    def test_funnel_long_path_never_wears_a_control_reply_head(self):
+        """The funnel itself calls _send_long_checked with
+        title="control reply" for over-long replies — that is a
+        delivery label, not a command name. A long game reply
+        through the funnel must stay exactly as it was (no frame
+        at all), and a long plain reply keeps the command head the
+        funnel put on upstream, never a second "control reply"
+        head."""
+        from nomorals.social.chat.design import divider
+        from nomorals.social.chat.design import header as design_header
+
+        body = "line one\n" + "filler text here\n" * 300
+        self.assertGreater(len(body), 4096)
+        rt = _frame_runtime()
+        msg = _frame_msg(_frame_chat(), text="/trivia")
+        rt._send_control_reply(msg, body, command_kind="trivia",
+                               output_kind="game")
+        sent = self._sent_text(rt)
+        self.assertNotIn(divider(), sent)
+        self.assertNotIn(design_header("control reply"), sent)
+        # The long path routes through the reader (the intro names
+        # the delivery "control reply" in plain text), so the body
+        # is inside the reader view, not at the head of the send.
+        self.assertIn("line one\n", sent)
+        rt2 = _frame_runtime()
+        msg2 = _frame_msg(_frame_chat(), text="/balance")
+        rt2._send_control_reply(msg2, body, command_kind="balance")
+        sent2 = self._sent_text(rt2)
+        self.assertIn(design_header("balance"), sent2,
+                      f"long plain reply lost its frame: {sent2[:200]!r}")
+        self.assertIn(divider(), sent2)
+        self.assertEqual(sent2.count(design_header("control reply")), 0)
+
+
+class SearchReportBodyTests(unittest.TestCase):
+    def test_source_lists_wear_the_section_header(self):
+        from nomorals.agents.partner.runtime_search import RuntimeSearchMixin
+        from nomorals.social.chat.design import section as design_section
+
+        report = {"pages_read": ["a", "b"], "sub_queries": [],
+                  "summary": "the gist",
+                  "sources": [{"n": 1, "title": "First",
+                               "url": "https://example.test/1"}]}
+        out = RuntimeSearchMixin._format_search_report(
+            report, "query", "deep", 3.0)
+        self.assertIn(design_section("sources"), out)
+        report2 = {"pages_read": [], "sub_queries": [],
+                   "summary": "the gist",
+                   "results": [{"title": "First",
+                                "url": "https://example.test/1"}]}
+        out2 = RuntimeSearchMixin._format_search_report(
+            report2, "query", "quick", 1.0)
+        self.assertIn(design_section("main sources"), out2)
+
+
+# (module, enclosing function) -> verdict for every
+# _send_long_checked call site in the runtime mixins + runtime.py.
+# "framed" = the call carries title + frame_title (the command kind);
+# "cannot-wear" = the text is game settled design (/arena digests),
+# story prose (/novel chapters/scenes), or the funnel's own long
+# path (it frames upstream — runtime._send_control_reply).
+BYPASS_VERDICTS = {
+    ("nomorals/agents/partner/runtime_build.py", "_control_swarm"):
+        "framed",
+    ("nomorals/agents/partner/runtime_build.py", "_control_swarm_board"):
+        "framed",
+    ("nomorals/agents/partner/runtime_build.py", "_control_swarm_research"):
+        "framed",
+    ("nomorals/agents/partner/runtime_build.py", "_control_swarm_build"):
+        "framed",
+    ("nomorals/agents/partner/runtime_build.py", "_control_code"):
+        "framed",
+    ("nomorals/agents/partner/runtime_build.py", "_control_py"):
+        "framed",
+    ("nomorals/agents/partner/runtime_build.py", "_control_evolve"):
+        "framed",
+    ("nomorals/agents/partner/runtime_games.py", "_control_arena"):
+        "cannot-wear",
+    ("nomorals/agents/partner/runtime_group.py", "_control_glog_deleted"):
+        "framed",
+    ("nomorals/agents/partner/runtime_intel.py", "_control_osint"):
+        "framed",
+    ("nomorals/agents/partner/runtime_live.py", "_control_web_research"):
+        "framed",
+    ("nomorals/agents/partner/runtime_media.py", "_control_video_brief"):
+        "framed",
+    ("nomorals/agents/partner/runtime_media.py", "_control_video_watch"):
+        "framed",
+    ("nomorals/agents/partner/runtime_media.py", "_control_vision"):
+        "framed",
+    ("nomorals/agents/partner/runtime_meta.py", "_control_devon"):
+        "framed",
+    ("nomorals/agents/partner/runtime_meta.py", "_control_devon_deep"):
+        "framed",
+    ("nomorals/agents/partner/runtime_meta.py", "_control_devon_redigest"):
+        "framed",
+    ("nomorals/agents/partner/runtime_meta.py", "_control_think"):
+        "framed",
+    ("nomorals/agents/partner/runtime_schedule.py", "_control_task"):
+        "framed",
+    ("nomorals/agents/partner/runtime_search.py", "_control_search"):
+        "framed",
+    ("nomorals/agents/partner/runtime_search.py", "_novel_chapter_reply"):
+        "cannot-wear",
+    ("nomorals/agents/partner/runtime_search.py", "_control_novel"):
+        "cannot-wear",
+    ("nomorals/agents/partner/runtime_system.py", "_control_proxy"):
+        "framed",
+    ("nomorals/agents/partner/runtime_system.py", "_control_macro"):
+        "framed",
+    ("nomorals/agents/partner/runtime_system.py", "_control_data"):
+        "framed",
+    ("nomorals/agents/partner/runtime_voice.py", "_control_look"):
+        "framed",
+    ("nomorals/agents/partner/runtime_wisdom.py", "_control_wisdom_read"):
+        "framed",
+    ("nomorals/agents/partner/runtime_wisdom.py",
+     "_control_wisdom_traditions"): "framed",
+    ("nomorals/agents/partner/runtime_wisdom.py", "_control_wisdom_seeds"):
+        "framed",
+    ("nomorals/agents/partner/runtime_wisdom.py", "_control_wisdom_ask"):
+        "framed",
+    ("nomorals/agents/partner/runtime_wisdom.py",
+     "_control_wisdom_timeline"): "framed",
+    ("nomorals/agents/partner/runtime_wisdom.py",
+     "_control_wisdom_compare"): "framed",
+    ("nomorals/agents/partner/runtime_wisdom.py",
+     "_control_wisdom_lineage"): "framed",
+    ("nomorals/agents/partner/runtime_wisdom.py", "_oral_chat_read"):
+        "framed",
+    ("nomorals/agents/partner/runtime.py", "_send_control_reply"):
+        "cannot-wear",
+    ("nomorals/agents/partner/runtime.py", "_tool_reply"):
+        "framed",
+}
+
+
+class BypassFrameRegistryTests(unittest.TestCase):
+    def test_every_long_send_site_has_a_recorded_verdict(self):
+        """A _send_long_checked call with no verdict in
+        BYPASS_VERDICTS (and INVENTORY.md) fails — a new bypass
+        path cannot ship plain by accident."""
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parent.parent
+        missing = []
+        for rel, func in self._long_send_sites(root):
+            if (rel, func) not in BYPASS_VERDICTS:
+                missing.append(f"{rel}:{func}")
+        self.assertEqual(missing, [])
+
+    def test_framed_sites_carry_a_frame_title(self):
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parent.parent
+        bad = []
+        for rel, func in self._long_send_sites(root):
+            if BYPASS_VERDICTS.get((rel, func)) != "framed":
+                continue
+            for node in self._call_nodes(root / rel, func):
+                keywords = {kw.arg for kw in node.keywords}
+                if "frame_title" not in keywords:
+                    bad.append(f"{rel}:{func}:{node.lineno}")
+        self.assertEqual(bad, [])
+
+    def test_cannot_wear_sites_carry_no_frame_title(self):
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parent.parent
+        bad = []
+        for rel, func in self._long_send_sites(root):
+            if BYPASS_VERDICTS.get((rel, func)) != "cannot-wear":
+                continue
+            for node in self._call_nodes(root / rel, func):
+                keywords = {kw.arg for kw in node.keywords}
+                if "frame_title" in keywords:
+                    bad.append(f"{rel}:{func}:{node.lineno}")
+        self.assertEqual(bad, [])
+
+    @staticmethod
+    def _long_send_sites(root):
+        import ast
+
+        files = sorted((root / "nomorals/agents/partner").glob("runtime*.py"))
+        files.append(root / "nomorals/agents/partner/runtime.py")
+        for path in files:
+            tree = ast.parse(path.read_text())
+            rel = str(path.relative_to(root))
+            # Top-level methods only: a call inside a nested closure
+            # (e.g. _control_vision's _send helper, _control_novel's
+            # _wstart) belongs to its enclosing method, not to the
+            # closure's own name.
+            methods = []
+            for node in tree.body:
+                if isinstance(node, ast.ClassDef):
+                    methods.extend(
+                        item for item in node.body
+                        if isinstance(item, ast.FunctionDef))
+                elif isinstance(node, ast.FunctionDef):
+                    methods.append(node)
+            for node in methods:
+                for sub in ast.walk(node):
+                    if (isinstance(sub, ast.Call)
+                            and isinstance(sub.func, ast.Attribute)
+                            and sub.func.attr == "_send_long_checked"):
+                        yield rel, node.name
+                        break
+
+    @staticmethod
+    def _call_nodes(path, func_name):
+        import ast
+        from pathlib import Path
+
+        tree = ast.parse(Path(path).read_text())
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef) and node.name == func_name:
+                for sub in ast.walk(node):
+                    if (isinstance(sub, ast.Call)
+                            and isinstance(sub.func, ast.Attribute)
+                            and sub.func.attr == "_send_long_checked"):
+                        yield sub
+
+
+class DirectRefusalFrameTests(unittest.TestCase):
+    # The four direct-send refusals are all single lines, and the
+    # shared frame helper passes single lines through byte-identical
+    # by the settled phase-2 rule (one-line acks stay plain — pinned
+    # by test_single_line_ack_passes_through_unchanged and friends).
+    # So these tests prove the refusals ARE sent, and the wiring test
+    # below proves each site routes through the shared helper — the
+    # day a refusal grows a second line, the frame lands with no
+    # further change. A test demanding a frame on a one-liner would
+    # contradict the phase-2 contract, not the phase-3 work.
+    def test_public_bot_gate_refusal_is_sent(self):
+        """A stranger's owner-only command on the public bot gets
+        the gate refusal through _process_inner."""
+        rt = _frame_runtime("telegram-bot")
+        chat = _frame_chat("telegram-bot:999", "telegram-bot")
+        msg = _frame_msg(chat, text="/status")
+        rt._process_inner(msg)
+        sent = [s for s in rt.gateway.sent
+                if "public chat" in s]
+        self.assertEqual(len(sent), 1, f"gate refusal missing: "
+                         f"{rt.gateway.sent!r}")
+        self.assertEqual(
+            sent[0],
+            "that's not something I can do here — this is my public "
+            "chat, so I keep it to conversation and games. try /game "
+            "list to see what's on, or just talk to me.")
+
+    def test_stack_refusal_is_sent(self):
+        """Two stacked game commands are refused directly through
+        _process_inner — \"/game\\n/trivia\" parses as a game stack
+        (\"/trivia\\n/trivia\" parses as one malformed /trivia and
+        never reaches the stack check)."""
+        rt = _frame_runtime("telegram-bot")
+        chat = _frame_chat("telegram-bot:999", "telegram-bot")
+        msg = _frame_msg(chat, text="/game\n/trivia")
+        rt._process_inner(msg)
+        sent = [s for s in rt.gateway.sent
+                if "stacks can't include games" in s]
+        self.assertEqual(len(sent), 1, f"stack refusal missing: "
+                         f"{rt.gateway.sent!r}")
+        self.assertEqual(
+            sent[0],
+            "stacks can't include games — send one game command per "
+            "message. Nothing ran.")
+
+    def test_direct_refusal_sites_are_wired_to_the_frame(self):
+        """Each direct-send refusal text reaches gateway.send only
+        through a frame_command_reply call — so the frame helper,
+        not a plain send, owns it. The helper's single-line rule
+        passes these one-liners through today; the wiring is what
+        this test pins."""
+        import ast
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parent.parent
+        tree = ast.parse((root / "nomorals/agents/partner"
+                          / "runtime.py").read_text())
+
+        def literals(node):
+            return "".join(
+                n.value for n in ast.walk(node)
+                if isinstance(n, ast.Constant)
+                and isinstance(n.value, str))
+
+        # What each assigned name can hold (a name may be assigned
+        # twice, e.g. `refusal` takes the stranger text, then the
+        # owner variant) — so the gate site's `refusal` arg resolves
+        # through its assignments, not just through literals. A value
+        # that is itself a name (``refusal = _PUBLIC_BOT_NOT_AVAILABLE``)
+        # resolves one more step, to the module constant.
+        assigned = {}
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Assign)
+                    and len(node.targets) == 1
+                    and isinstance(node.targets[0], ast.Name)):
+                assigned.setdefault(node.targets[0].id, []).append(
+                    node.value)
+
+        def resolve(arg, _depth=0):
+            if isinstance(arg, ast.Name) and _depth < 3:
+                out = []
+                for value in assigned.get(arg.id, []):
+                    if isinstance(value, ast.Name):
+                        out.extend(resolve(value, _depth + 1))
+                    else:
+                        out.append(literals(value))
+                return out
+            return [literals(arg)]
+
+        framed = []
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name)
+                    and node.func.id in ("_frame_refusal", "_frame_notice")
+                    and node.args):
+                for text in resolve(node.args[0]):
+                    framed.append(" ".join(text.split()))
+        refusals = (
+            "that's not something I can do here",
+            "that one's yours, but it doesn't run here",
+            "stacks can't include games",
+            "that one's owner-only",
+            "that command arrived while I was away",
+        )
+        missing = [r for r in refusals
+                   if not any(r in f for f in framed)]
+        self.assertEqual(missing, [])
 
 
 if __name__ == "__main__":

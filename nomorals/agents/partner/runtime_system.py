@@ -536,8 +536,10 @@ class RuntimeSystemMixin:
                              f"({stats['discovered']} learned from the "
                              f"internet)")
             if len("\n".join(lines)) > 900:
-                return self._send_long_checked(self._ref_from_key(chat_key).platform,
-                                self._ref_from_key(chat_key), "\n".join(lines))
+                return self._send_long_checked(
+                    self._ref_from_key(chat_key).platform,
+                    self._ref_from_key(chat_key), "\n".join(lines),
+                    title="proxy", frame_title="proxy")
             return "\n".join(lines)
         if verb == "discover":
             seeds = " ".join(parts[1:])
@@ -1933,7 +1935,9 @@ class RuntimeSystemMixin:
             mark = "✓" if step["ok"] else "✗"
             lines.append(f"  {mark} {step['step']}: {step['tool']} — {step['result'][:120]}")
         chat = self._ref_from_key(chat_key)
-        return self._send_long_checked(chat.platform, chat, "\n".join(lines))
+        return self._send_long_checked(
+            chat.platform, chat, "\n".join(lines),
+            title="macro", frame_title="macro")
 
     def _control_file(self, tail: str, chat_key: str) -> str:
         parts = (tail or "").split()
@@ -6877,8 +6881,10 @@ class RuntimeSystemMixin:
                     f"bundle: {v['dir']}/{v['name']}.* "
                     f"(alpaca + sharegpt + chatml)\n"
                     f"dataset id: {v.get('dataset_id') or '(not registered)'}")
-            return self._send_long_checked(self._ref_from_key(chat_key).platform,
-                            self._ref_from_key(chat_key), text)
+            return self._send_long_checked(
+                self._ref_from_key(chat_key).platform,
+                self._ref_from_key(chat_key), text,
+                title="data", frame_title="data")
         if verb in {"list", ""}:
             outcome = self.context.tools.call("train_datasets")
             if not outcome.ok:
@@ -6934,8 +6940,10 @@ class RuntimeSystemMixin:
                 text += f"not fetched (skipped): {', '.join(v['missing_sources'])}\n"
             text += ("next: /file <platform> <chat> <path> to get the files, "
                      "or nm data on the console")
-            return self._send_long_checked(self._ref_from_key(chat_key).platform,
-                            self._ref_from_key(chat_key), text)
+            return self._send_long_checked(
+                self._ref_from_key(chat_key).platform,
+                self._ref_from_key(chat_key), text,
+                title="data", frame_title="data")
         return ("usage: /data mine [name] | /data list | /data fetch <name> [rows] "
                 "| /data mix <name1,name2> [rows]")
 

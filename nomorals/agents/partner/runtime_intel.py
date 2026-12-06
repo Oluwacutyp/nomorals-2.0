@@ -739,7 +739,9 @@ class RuntimeIntelMixin:
                     summary = f.get("summary") or {}
                     lines.append(f"  · {f['kind']}:{f['value'][:30]} — "
                                  f"{str(summary)[:90]}")
-            return self._send_long_checked(chat.platform, chat, "\n".join(lines))  # report already delivered in chunks
+            return self._send_long_checked(
+                chat.platform, chat, "\n".join(lines),
+                title="osint", frame_title="osint")  # report already delivered in chunks
         # graph: identity correlation queries
         if target.startswith("graph"):
             parts = target.split()
@@ -825,4 +827,6 @@ class RuntimeIntelMixin:
                 lines.append(f"· {key}: {joined or '—'}")
             elif value:
                 lines.append(f"· {key}: {str(value)[:300]}")
-        return self._send_long_checked(chat.platform, chat, "\n".join(lines))
+        return self._send_long_checked(
+            chat.platform, chat, "\n".join(lines),
+            title="osint", frame_title="osint")

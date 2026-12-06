@@ -397,7 +397,12 @@ class RuntimeVoiceMixin:
         if ocr_text:
             text += f"\n\n— verbatim text from the pixels (OCR) —\n{ocr_text[:2000]}"
         chat = self._ref_from_key(chat_key)
-        return self._send_long_checked(chat.platform, chat, text[:6000])
+        # Format sweep phase 3: the screen read bypasses the funnel,
+        # so it wears the frame here ("look" — the same head the
+        # funnel uses for the short path).
+        return self._send_long_checked(
+            chat.platform, chat, text[:6000],
+            title="look", frame_title="look")
 
     def _control_speak(self, tail: str, chat_key: str,
                        message: Any = None) -> str:

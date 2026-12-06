@@ -39,7 +39,7 @@ class FakeRuntime(RuntimeWisdomMixin):
         plat, _, cid = key.partition(":")
         return SimpleNamespace(platform=plat or "local", chat_id=cid, key=key)
 
-    def _send_long_checked(self, platform, chat, text):
+    def _send_long_checked(self, platform, chat, text, **kwargs):
         self.sent.append(text)
         return ""
 

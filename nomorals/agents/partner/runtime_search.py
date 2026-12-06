@@ -130,8 +130,14 @@ class RuntimeSearchMixin:
             return "deep research is a power-mode capability: /power on <key> first"
         chat = self._ref_from_key(chat_key)
         try:
+            # Format sweep phase 3: the start note is sent directly,
+            # so it wears the frame here.
+            from ...social.chat.design import frame_command_reply as _frame_note
+
             self.gateway.send(chat.platform, chat,
-                               f"⏳ {mode} research: {query[:80]}\nthis takes a moment — the report comes right here.")
+                              _frame_note(
+                                  f"⏳ {mode} research: {query[:80]}\nthis takes a moment — the report comes right here.",
+                                  "search"))
         except Exception as exc:  # noqa: BLE001 - progress note is best-effort
             record_failure("runtime_search._control_search", exc)
         started = time.time()
@@ -142,7 +148,9 @@ class RuntimeSearchMixin:
             return f"search failed: {exc}"
         elapsed = time.time() - started
         text = self._format_search_report(report, query, mode, elapsed)
-        return self._send_long_checked(chat.platform, chat, text)  # report already delivered in chunks
+        return self._send_long_checked(
+            chat.platform, chat, text,
+            title="search", frame_title="search")  # report already delivered in chunks
 
     @staticmethod
     def _format_search_report(report: dict, query: str, mode: str, elapsed: float) -> str:
@@ -160,10 +168,16 @@ class RuntimeSearchMixin:
         if summary:
             lines.append("")
             lines.append(summary)
+        # Format sweep phase 3 (body-level): the source list wears
+        # the design system's section header, like every other
+        # report's sections — the frame above it is the command
+        # head, this is the body's own section.
+        from ...social.chat.design import section as _section
+
         numbered = report.get("sources")
         if numbered:
             lines.append("")
-            lines.append("sources:")
+            lines.append(_section("sources"))
             for s in numbered[:8]:
                 title = (s.get("title") or "").strip()
                 lines.append(f"  [{s.get('n')}] {title[:70]}\n      {s.get('url')}")
@@ -171,7 +185,7 @@ class RuntimeSearchMixin:
             sources = report.get("results") or []
             if sources:
                 lines.append("")
-                lines.append("main sources:")
+                lines.append(_section("main sources"))
                 for s in sources[:6]:
                     lines.append(f"  • {s.get('title') or s.get('url')}\n    {s.get('url')}")
         return "\n".join(lines)
@@ -653,11 +667,17 @@ class RuntimeSearchMixin:
             chapter_note = (f"{chapters} chapters" if chapters
                             else "grows organically as it's written")
             try:
+                # Format sweep phase 3: the start note is sent
+                # directly, so it wears the frame here.
+                from ...social.chat.design import frame_command_reply as _frame_note
+
                 self.gateway.send(
                     chat.platform, chat,
-                    f"✍️ writing “{topic[:70]}” — {chapter_note}. "
-                    "research → outline → write → pdf → straight to this chat. "
-                    "check progress: /book status " + slug,
+                    _frame_note(
+                        f"✍️ writing “{topic[:70]}” — {chapter_note}. "
+                        "research → outline → write → pdf → straight to this chat. "
+                        "check progress: /book status " + slug,
+                        "book"),
                 )
             except Exception as exc:  # noqa: BLE001 - start note is best-effort
                 record_failure("runtime_search._control_book", exc)

@@ -185,7 +185,8 @@ class RuntimeWisdomMixin:
         if got["has_next"]:
             lines.append(f"next → {got['next_command']}")
         return self._send_long_checked(
-            chat.platform, chat, "\n".join(lines))
+            chat.platform, chat, "\n".join(lines),
+            title="wisdom", frame_title="wisdom")
 
     def _control_wisdom_traditions(self, keeper, rest: str, chat) -> str:
         try:
@@ -211,7 +212,8 @@ class RuntimeWisdomMixin:
                              f"({w['slug']}) — seed: {w['seed']} — {state}")
                 lines.append(f"      {w['read_command']} · {w['source_url']}")
         return self._send_long_checked(
-            chat.platform, chat, "\n".join(lines))
+            chat.platform, chat, "\n".join(lines),
+            title="wisdom", frame_title="wisdom")
 
     def _control_wisdom_seeds(self, keeper, chat) -> str:
         try:
@@ -229,7 +231,8 @@ class RuntimeWisdomMixin:
                 lines.append(f"  works: {', '.join(s['work_slugs'][:12])}"
                              + (" …" if len(s["work_slugs"]) > 12 else ""))
         return self._send_long_checked(
-            chat.platform, chat, "\n".join(lines))
+            chat.platform, chat, "\n".join(lines),
+            title="wisdom", frame_title="wisdom")
 
     def _control_wisdom_seed(self, keeper, chat) -> str:
         """Seed the manifest and ingest the starter library in background."""
@@ -332,7 +335,8 @@ class RuntimeWisdomMixin:
                 "the 47-text starter library (public-domain scriptures, "
                 "hermetic, gnostic, and wisdom texts), then ask again.")
         return self._send_long_checked(
-            chat.platform, chat, "\n".join(lines).strip())
+            chat.platform, chat, "\n".join(lines).strip(),
+            title="wisdom", frame_title="wisdom")
 
     def _control_wisdom_practice(self, keeper, rest: str, *,
                                  chat_key: str, chat) -> str:
@@ -468,7 +472,8 @@ class RuntimeWisdomMixin:
                     if tradition else
                     f"/wisdom timeline {len(events)}")
             lines.append(f"\n  …and {len(events) - len(shown)} more — {more}")
-        return self._send_long_checked(chat.platform, chat, "\n".join(lines))
+        return self._send_long_checked(chat.platform, chat, "\n".join(lines),
+            title="wisdom", frame_title="wisdom")
 
     def _control_wisdom_compare(self, keeper, topic: str, chat) -> str:
         if not topic:
@@ -505,7 +510,8 @@ class RuntimeWisdomMixin:
                 lines.append("— mapped positions (never averaged) —")
                 lines.append(disagreement.render())
         return self._send_long_checked(
-            chat.platform, chat, "\n".join(lines).strip())
+            chat.platform, chat, "\n".join(lines).strip(),
+            title="wisdom", frame_title="wisdom")
 
     def _control_wisdom_lineage(self, keeper, rest: str, chat) -> str:
         """Lineage from the timeline graph: nodes + their edges.
@@ -525,7 +531,8 @@ class RuntimeWisdomMixin:
                                     if n.get("tradition") else "")
                                  + "]")
                 return self._send_long_checked(
-                    chat.platform, chat, "\n".join(lines))
+                    chat.platform, chat, "\n".join(lines),
+                    title="wisdom", frame_title="wisdom")
             found = keeper.lineage(query)
         except Exception as exc:  # noqa: BLE001
             return f"⚠️ lineage failed: {type(exc).__name__}: {exc}"
@@ -547,7 +554,8 @@ class RuntimeWisdomMixin:
                 lines.append(f"  {edge['relation']}: {other['name']} "
                              f"(source: {edge['source']})")
         return self._send_long_checked(
-            chat.platform, chat, "\n".join(lines).strip())
+            chat.platform, chat, "\n".join(lines).strip(),
+            title="wisdom", frame_title="wisdom")
 
     # ── /wisdom oral ────────────────────────────────────────────────
     def _control_wisdom_oral(self, keeper, rest: str, chat) -> str:
@@ -713,4 +721,5 @@ class RuntimeWisdomMixin:
             lines.append(f"{t.get('speaker', 'unknown')}: "
                          f"{t.get('text', '')}")
         return self._send_long_checked(chat.platform, chat,
-                                       "\n".join(lines))
+                                       "\n".join(lines),
+            title="wisdom", frame_title="wisdom")

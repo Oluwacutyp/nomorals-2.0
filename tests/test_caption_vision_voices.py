@@ -26,7 +26,7 @@ def _mixin():
         def _ref_from_key(self, chat_key):
             return SimpleNamespace(platform="tg", chat_id="1")
 
-        def _send_long_checked(self, platform, chat, text):
+        def _send_long_checked(self, platform, chat, text, **kwargs):
             return text
 
     return M()

@@ -47,8 +47,14 @@ class RuntimeBuildMixin:
                     "        /swarm board [run-id] — watch a swarm's shared board")
         chat = self._ref_from_key(chat_key)
         try:
+            # Format sweep phase 3: the start note is sent directly,
+            # so it wears the frame here.
+            from ...social.chat.design import frame_command_reply as _frame_note
+
             self.gateway.send(chat.platform, chat,
-                              f"🐝 swarm: {goal[:80]}\n{workers} worker(s) — this takes a few minutes.")
+                              _frame_note(
+                                  f"🐝 swarm: {goal[:80]}\n{workers} worker(s) — this takes a few minutes.",
+                                  "swarm"))
         except Exception as exc:  # noqa: BLE001
             record_failure("runtime_build._control_swarm", exc)
         started = time.time()
@@ -63,7 +69,9 @@ class RuntimeBuildMixin:
         ok_legs = sum(1 for leg in result.legs if leg.get("ok"))
         text = (f"🐝 swarm done: {ok_legs}/{len(result.legs)} legs ok, {elapsed:.0f}s\n\n"
                 f"{result.synthesis}")
-        return self._send_long_checked(chat.platform, chat, text)
+        return self._send_long_checked(
+            chat.platform, chat, text,
+            title="swarm", frame_title="swarm")
 
     def _control_swarm_board(self, ref: str, *, chat_key: str) -> str:
         """Read-only view of a swarm's board: the latest boards, or
@@ -82,13 +90,15 @@ class RuntimeBuildMixin:
                     f"  {record['id']} [{record.get('state', '')}] — "
                     f"{str(record.get('goal', ''))[:80]}")
             lines.append("watch one: /swarm board <run-id>")
-            return self._send_long_checked(chat.platform, chat,
-                                           "\n".join(lines))
+            return self._send_long_checked(
+                chat.platform, chat, "\n".join(lines),
+                title="swarm", frame_title="swarm")
         board = store.resolve(ref)
         if board is None:
             return f"no swarm board matches '{ref}' — /swarm board lists them."
-        return self._send_long_checked(chat.platform, chat,
-                                       board.render_board())
+        return self._send_long_checked(
+            chat.platform, chat, board.render_board(),
+            title="swarm", frame_title="swarm")
 
     def _control_swarm_research(self, topic: str, *, chat_key: str) -> str:
         """wave 86: /swarm research <topic> — parallel research swarm."""
@@ -96,9 +106,13 @@ class RuntimeBuildMixin:
 
         chat = self._ref_from_key(chat_key)
         try:
+            from ...social.chat.design import frame_command_reply as _frame_note
+
             self.gateway.send(chat.platform, chat,
-                              f"🔬 research swarm: {topic[:80]}\n"
-                              f"several angles at once — a minute or two.")
+                              _frame_note(
+                                  f"🔬 research swarm: {topic[:80]}\n"
+                                  "several angles at once — a minute or two.",
+                                  "swarm"))
         except Exception as exc:  # noqa: BLE001
             record_failure("runtime_build._control_swarm_research", exc)
         started = time.time()
@@ -111,7 +125,9 @@ class RuntimeBuildMixin:
         text = (f"🔬 swarm: {len(report.findings)} findings, "
                 f"{len(report.angles)} angles, {len(report.sources)} sources, "
                 f"{elapsed:.0f}s\n\n" + report.to_text(3200))
-        return self._send_long_checked(chat.platform, chat, text)
+        return self._send_long_checked(
+            chat.platform, chat, text,
+            title="swarm", frame_title="swarm")
 
     def _control_swarm_build(self, tail: str, *, chat_key: str) -> str:
         """audit N4: /swarm build <job> — the build swarm: parallel
@@ -129,11 +145,14 @@ class RuntimeBuildMixin:
                     "[with N workers] — parallel builders + verifier agent")
         chat = self._ref_from_key(chat_key)
         try:
+            from ...social.chat.design import frame_command_reply as _frame_note
+
             self.gateway.send(
                 chat.platform, chat,
-                f"🔨 build swarm: {req['job'][:80]}\n{req['workers']} "
-                f"worker(s), {req['language']} rung — this takes a few "
-                f"minutes.")
+                _frame_note(
+                    f"🔨 build swarm: {req['job'][:80]}\n{req['workers']} "
+                    f"worker(s), {req['language']} rung — this takes a few "
+                    "minutes.", "swarm"))
         except Exception as exc:  # noqa: BLE001
             record_failure("runtime_build._control_swarm_build", exc)
         started = time.time()
@@ -147,7 +166,9 @@ class RuntimeBuildMixin:
         elapsed = time.time() - started
         text = (f"🔨 build swarm done: {result.summary}, {elapsed:.0f}s\n\n"
                 + render_build_swarm(result))
-        return self._send_long_checked(chat.platform, chat, text)
+        return self._send_long_checked(
+            chat.platform, chat, text,
+            title="swarm", frame_title="swarm")
 
     # ── the coding bot ───────────────────────────────────────────────────────
     def _control_code(self, tail: str, chat_key: str) -> str:
@@ -158,7 +179,12 @@ class RuntimeBuildMixin:
             return "usage: /code <what to build> — e.g. /code write a script that renames all .JPG files to .jpg"
         chat = self._ref_from_key(chat_key)
         try:
-            self.gateway.send(chat.platform, chat, f"⏳ coding bot: {task[:70]}\n(draft → run → fix, up to 5 tries)")
+            from ...social.chat.design import frame_command_reply as _frame_note
+
+            self.gateway.send(chat.platform, chat,
+                              _frame_note(
+                                  f"⏳ coding bot: {task[:70]}\n(draft → run → fix, up to 5 tries)",
+                                  "code"))
         except Exception as exc:  # noqa: BLE001
             record_failure("runtime_build._control_code", exc)
         started = time.time()
@@ -188,7 +214,9 @@ class RuntimeBuildMixin:
                     f"{account_bit}"
                     f"{str(getattr(result, 'error', ''))[:600]}\n"
                     f"it's in the workspace if you want to take over.")
-        return self._send_long_checked(chat.platform, chat, text)
+        return self._send_long_checked(
+            chat.platform, chat, text,
+            title="code", frame_title="code")
 
     # ── checkpoints + rewind (item #17) ──────────────────────────────────
     def _control_checkpoint(self, tail: str, chat_key: str) -> str:
@@ -297,7 +325,9 @@ class RuntimeBuildMixin:
             head += " (timed out)"
         body = head + "\n" + "\n".join(l for l in lines if l)
         chat = self._ref_from_key(chat_key)
-        return self._send_long_checked(chat.platform, chat, body)
+        return self._send_long_checked(
+            chat.platform, chat, body,
+            title="py", frame_title="py")
 
     def _control_evolve(self, tail: str, chat_key: str) -> str:
         from ..evolution import EvolutionAgent
@@ -312,8 +342,10 @@ class RuntimeBuildMixin:
             lines = [f"🔬 audit ({time.time() - started:.1f}s): {report['summary']}"]
             for f in report["findings"][:10]:
                 lines.append(f"  [{f['severity']}] {f['where']} — {f['what']}")
-            return self._send_long_checked(self._ref_from_key(chat_key).platform,
-                            self._ref_from_key(chat_key), "\n".join(lines))
+            return self._send_long_checked(
+                self._ref_from_key(chat_key).platform,
+                self._ref_from_key(chat_key), "\n".join(lines),
+                title="evolve", frame_title="evolve")
         if verb == "research" and len(parts) >= 2:
             topic = " ".join(parts[1:])
             started = time.time()
@@ -327,8 +359,10 @@ class RuntimeBuildMixin:
                 targets = ", ".join(r.get("targets", [])[:3])
                 lines.append(f"  • {r.get('title', '?')} → {targets or 'framework'} "
                              f"(risk: {r.get('risk', '?')})")
-            return self._send_long_checked(self._ref_from_key(chat_key).platform,
-                            self._ref_from_key(chat_key), "\n".join(lines))
+            return self._send_long_checked(
+                self._ref_from_key(chat_key).platform,
+                self._ref_from_key(chat_key), "\n".join(lines),
+                title="evolve", frame_title="evolve")
         if verb == "revert" and len(parts) >= 2:
             started = time.time()
             try:
@@ -393,8 +427,10 @@ class RuntimeBuildMixin:
             for r in v["reverted"]:
                 lines.append(f"  ↩️ {r['source']} → {r['instruction'][:60]} "
                              f"(gate failed, rolled back)")
-            return self._send_long_checked(self._ref_from_key(chat_key).platform,
-                            self._ref_from_key(chat_key), "\n".join(lines))
+            return self._send_long_checked(
+                self._ref_from_key(chat_key).platform,
+                self._ref_from_key(chat_key), "\n".join(lines),
+                title="evolve", frame_title="evolve")
         if verb == "queue":
             sub = parts[1].lower() if len(parts) > 1 else "list"
             if sub == "add" and len(parts) >= 3:
@@ -471,8 +507,10 @@ class RuntimeBuildMixin:
                 lines.append(
                     f"NOT applied — normal mode. Approve with: "
                     f"/evolve apply {proposal['id']}   (or turn power mode on)")
-            return self._send_long_checked(self._ref_from_key(chat_key).platform,
-                            self._ref_from_key(chat_key), "\n".join(lines))
+            return self._send_long_checked(
+                self._ref_from_key(chat_key).platform,
+                self._ref_from_key(chat_key), "\n".join(lines),
+                title="evolve", frame_title="evolve")
         return ("usage: /evolve <instruction> | /evolve apply <id> [commit] "
                 "| /evolve list")
 

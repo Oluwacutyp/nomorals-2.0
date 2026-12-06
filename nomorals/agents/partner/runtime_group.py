@@ -6512,10 +6512,13 @@ class RuntimeGroupMixin:
                 if len(text) > 1800:
                     # The full original, however long — a long
                     # message is still one message, delivered in
-                    # the platform's own long form.
+                    # the platform's own long form. Format sweep
+                    # phase 3: the long path wears the same "glog"
+                    # head the funnel gives the short path.
                     self._send_long_checked(
                         message.chat.platform, message.chat,
-                        text, intent="glog deleted")
+                        text, intent="glog deleted",
+                        title="glog", frame_title="glog")
                     return ""
                 return text
             try:

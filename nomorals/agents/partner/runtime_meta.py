@@ -4290,7 +4290,9 @@ class RuntimeMetaMixin:
                 buttons.append((f"🔍 {tool} deeper", cmd))
         if len(text) > 1800:
             chat = self._ref_from_key(chat_key)
-            return self._send_long_checked(chat.platform, chat, text)  # report already delivered in chunks
+            return self._send_long_checked(
+                chat.platform, chat, text,
+                title="devon", frame_title="devon")  # report already delivered in chunks
         if buttons:
             return actionable(text, buttons, session="devon",
                               session_edit=True)
@@ -4315,8 +4317,13 @@ class RuntimeMetaMixin:
         text = f"🔍 {tool} — deeper:\n{deep['observation']}"
         if len(text) > 1800:
             chat = self._ref_from_key(chat_key)
-            self._send_long_checked(chat.platform, chat, text)
-            return ""
+            # Format sweep phase 3: the deep report bypasses the
+            # funnel, so it wears the frame here. The helper's
+            # result is returned, not dropped — a total send
+            # failure comes back as an honest note, never silence.
+            return self._send_long_checked(
+                chat.platform, chat, text,
+                title="devon", frame_title="devon")
         return actionable(
             text, [("↩ Report", f"/devon redigest {deep['run_id']}")],
             session="devon", session_edit=True)
@@ -4342,8 +4349,13 @@ class RuntimeMetaMixin:
                 buttons.append((f"🔍 {tool} deeper", cmd))
         if len(text) > 1800:
             chat = self._ref_from_key(chat_key)
-            self._send_long_checked(chat.platform, chat, text)
-            return ""
+            # Format sweep phase 3: the redigest report bypasses the
+            # funnel, so it wears the frame here. The helper's
+            # result is returned, not dropped — a total send
+            # failure comes back as an honest note, never silence.
+            return self._send_long_checked(
+                chat.platform, chat, text,
+                title="devon", frame_title="devon")
         if buttons:
             return actionable(text, buttons, session="devon",
                               session_edit=True)
@@ -4381,7 +4393,9 @@ class RuntimeMetaMixin:
             text = text[:3480] + "\n…(trace trimmed)"
         if len(text) > 1800:
             chat = self._ref_from_key(chat_key)
-            return self._send_long_checked(chat.platform, chat, text)  # report already delivered in chunks
+            return self._send_long_checked(
+                chat.platform, chat, text,
+                title="think", frame_title="think")  # report already delivered in chunks
         return text
 
     # ── /benchmark — how sharp is the system right now ──────────────────────

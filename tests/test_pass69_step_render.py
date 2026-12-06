@@ -293,7 +293,7 @@ class ChatCodeSurfaceTests(unittest.TestCase):
             def _ref_from_key(self, chat_key):
                 return SimpleNamespace(platform="telegram", chat_id="1")
 
-            def _send_long_checked(self, platform, chat, text):
+            def _send_long_checked(self, platform, chat, text, **kwargs):
                 return text
 
         _FakeCodingAgent.result = result
