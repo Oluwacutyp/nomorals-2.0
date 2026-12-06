@@ -29,7 +29,7 @@ class TestCleanTitle(unittest.TestCase):
 
     def test_drops_feel_better_framing(self):
         t = self.clean_title(
-            "Write me a story or book to feel better my girlfriend has been "
+            "Write me a story or book to feel better my partner has been "
             "acting strange after her operation", None)
         self.assertNotIn("write me", t.lower())
         self.assertNotIn("feel better", t.lower())

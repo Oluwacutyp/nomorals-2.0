@@ -88,8 +88,8 @@ def test_resolve_conflicts_dedupes():
 
 
 def test_two_tier_recall_uses_conflict_resolution(tt):
-    tt.facts.add_fact("my girlfriend is Ada", confidence=0.9)
-    r = tt.recall("what's my girlfriend's name?")
+    tt.facts.add_fact("my partner is Ada", confidence=0.9)
+    r = tt.recall("what's my partner's name?")
     assert r.texts and "Ada" in r.texts[0]
 
 

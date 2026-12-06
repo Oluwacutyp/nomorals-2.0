@@ -25,7 +25,7 @@ class BookIntentTests(unittest.TestCase):
         for text in [
             "write me a story about a dragon",
             "write me a book to feel better",
-            "write a poem for my girlfriend",
+            "write a poem for my partner",
             "write a short story about heartbreak",
             "create a bedtime story for kids",
             "write me a novel chapter",

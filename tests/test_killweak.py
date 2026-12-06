@@ -87,7 +87,7 @@ class OwnerSemanticTests(unittest.TestCase):
 class ThemeTitleTests(unittest.TestCase):
     def test_relationship_healing(self):
         from nomorals.books.forge import _theme_title
-        t = _theme_title("write me a book to feel better, my girlfriend has been "
+        t = _theme_title("write me a book to feel better, my partner has been "
                          "acting strange after her operation and I can't trust her")
         self.assertTrue(t)
         self.assertNotIn("write me", t.lower())
@@ -103,7 +103,7 @@ class ThemeTitleTests(unittest.TestCase):
 
     def test_clean_title_uses_theme(self):
         from nomorals.books.forge import clean_title
-        t = clean_title("Write me a story or book to feel better my girlfriend "
+        t = clean_title("Write me a story or book to feel better my partner "
                         "has been acting strange after she had some operation",
                         None)
         self.assertNotIn("write me", t.lower())

@@ -865,9 +865,23 @@ class RuntimeGroupMixin:
         state.  Falls back to any platform the registry knows
         the owner on when the event's platform has no identity.
         The DM rides the ADAPTER platform (``telegram-bot`` for
-        Telegram — the registry keeps the canonical name)."""
+        Telegram — the registry keeps the canonical name).
+
+        The first identity is NOT trusted blindly: a third-person
+        id that got into the record would send the owner's line to
+        that person (2026-12-06 dumps). Each candidate is checked
+        against the owner's own user ids — config owner_sender_ids
+        plus each adapter's own account id — and the line goes to
+        the FIRST candidate that IS the owner. When no candidate
+        on any platform validates, nothing is sent anywhere and
+        False comes back (journal-only).
+        """
         from ...social.chat.base import ChatKind, ChatRef
-        from ...social.chat.owner_system import canon_platform
+        from ...social.chat.owner_system import (
+            canon_platform,
+            collect_owner_user_ids,
+            is_owner_destination,
+        )
 
         adapter_platform = {"telegram": "telegram-bot",
                             "whatsapp": "whatsapp",
@@ -876,15 +890,42 @@ class RuntimeGroupMixin:
             registry = self._owner_registry()
             tried = [canon_platform(platform), "telegram",
                      "whatsapp", "discord"]
+            _sender_ids = list(
+                getattr(self, "_owner_sender_ids", None) or ())
+            _sender_ids.extend(
+                str(s).strip() for s in
+                (getattr(getattr(self, "gateway", None),
+                         "owner_sender_ids", None) or ())
+                if str(s).strip())
+            _owner_ids = collect_owner_user_ids(
+                sender_ids=_sender_ids,
+                adapters=getattr(getattr(self, "gateway", None),
+                                 "adapters", {}) or {})
             for plat in dict.fromkeys(tried):
                 ids = registry.identities(plat) or []
-                if not ids:
-                    continue
-                result = self._send(
-                    ChatRef(platform=adapter_platform.get(plat, plat),
-                            chat_id=str(ids[0]), kind=ChatKind.DM),
-                    text)
-                return bool(getattr(result, "ok", False))
+                for candidate in ids:
+                    # Destination validation (2026-12-06): the
+                    # check applies only when ground truth exists
+                    # (a non-empty owner-id set). With none
+                    # configured there is nothing to validate
+                    # against and the registry — the owner record
+                    # by construction — stands, so the bot-DM
+                    # fallback keeps working on unconfigured
+                    # runtimes.
+                    if _owner_ids and not is_owner_destination(
+                            plat, candidate,
+                            owner_user_ids=_owner_ids):
+                        _log.warning(
+                            "owner: refusing _notify_owner to "
+                            "non-owner identity %s:%s — skipping",
+                            plat, candidate)
+                        continue
+                    result = self._send(
+                        ChatRef(platform=adapter_platform.get(
+                            plat, plat),
+                            chat_id=str(candidate), kind=ChatKind.DM),
+                        text)
+                    return bool(getattr(result, "ok", False))
             return False
         except Exception:  # noqa: BLE001 - reported, not raised
             return False

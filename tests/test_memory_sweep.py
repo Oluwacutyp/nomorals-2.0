@@ -89,7 +89,7 @@ class FSRSTests(unittest.TestCase):
 
     def test_scheduler_end_to_end_fsrs(self):
         sched = RepetitionScheduler(db=sqlite3.connect(":memory:"))
-        self.assertTrue(sched.schedule("m1", "my girlfriend is Ada"))
+        self.assertTrue(sched.schedule("m1", "my partner is Ada"))
         card = sched.review("m1", GRADE_GOOD)
         self.assertIsNotNone(card)
         assert card is not None
@@ -153,8 +153,8 @@ class FSRSTests(unittest.TestCase):
 class CommunityTests(unittest.TestCase):
     def _graph(self) -> PeopleGraph:
         g = PeopleGraph()
-        for name, role in [("Ada", "girlfriend"), ("Chidi", "brother"),
-                           ("Ada", "girlfriend"), ("Zainab", "trader"),
+        for name, role in [("Ada", "partner"), ("Chidi", "brother"),
+                           ("Ada", "partner"), ("Zainab", "trader"),
                            ("Musa", "trader")]:
             key = name.lower()
             g.people[key] = g.people.get(key) or PersonEntry(name=name)
@@ -313,8 +313,8 @@ class DecisionTests(unittest.TestCase):
         self.assertEqual(d.action, MemoryDecision.ADD)
 
     def test_noop_for_duplicate(self):
-        existing = [self._rec("1", "my girlfriend is Ada")]
-        d = decide("my girlfriend is Ada", existing, 0.80)
+        existing = [self._rec("1", "my partner is Ada")]
+        d = decide("my partner is Ada", existing, 0.80)
         self.assertEqual(d.action, MemoryDecision.NOOP)
         self.assertEqual(d.target_id, "1")
 
@@ -414,7 +414,7 @@ class TruncationTests(unittest.TestCase):
 
 class StyleTests(unittest.TestCase):
     def _rec(self) -> MemoryRecord:
-        r = MemoryRecord(id="1", kind="fact", content="Ada is my girlfriend",
+        r = MemoryRecord(id="1", kind="fact", content="Ada is my partner",
                          importance=0.9, score=0.87, trust="trusted",
                          access_count=3)
         return r
@@ -422,7 +422,7 @@ class StyleTests(unittest.TestCase):
     def test_compact_is_one_line(self):
         line = format_record(self._rec(), "compact")
         self.assertNotIn("\n", line)
-        self.assertIn("Ada is my girlfriend", line)
+        self.assertIn("Ada is my partner", line)
 
     def test_rich_has_provenance(self):
         text = format_record(self._rec(), "rich")
@@ -431,7 +431,7 @@ class StyleTests(unittest.TestCase):
 
     def test_chat_is_human_safe(self):
         text = format_record(self._rec(), "chat")
-        self.assertEqual(text, "Ada is my girlfriend")
+        self.assertEqual(text, "Ada is my partner")
 
     def test_briefing_has_glyph_and_age(self):
         text = format_record(self._rec(), "briefing")

@@ -7976,7 +7976,7 @@ class PartnerRuntime(
         one of Devon's bots. Anything else — a third person's DM, a
         group — is not an owner destination, and the line must go to
         the owner's own destinations instead (owner-delivery,
-        2026-12-06: the line reached the owner's girlfriend's DM
+        2026-12-06: the line reached a third person's DM
         four times). Unproven standing routes owner-only: a peer
         that cannot be shown to be the owner or one of Devon's bots
         is treated as a third person. Never raises."""
@@ -8812,6 +8812,23 @@ class PartnerRuntime(
                 _why = f"{type(exc).__name__}: {exc}"
             reply = (f"/{_kind} blew up on my end: {_why} — "
                      f"/help {_kind} shows the right usage")
+            # DESTINATION VALIDATION (2026-12-06, owner error dumps
+            # in other people's DMs): the blew-up reply carries the
+            # exception type, message and diagnosis — system
+            # internals. It may land ONLY in an owner chat (Saved
+            # Messages / the owner's bot DM). In any other chat the
+            # full error goes owner-only and the room gets a neutral
+            # line with no internals.
+            from ...social.chat.base import is_owner_chat
+
+            if not is_owner_chat(message.chat,
+                                 owner_chats=self._owner_chats):
+                with contextlib.suppress(Exception):
+                    self._send_owner_only_line(
+                        reply, platform=message.chat.platform,
+                        message=message)
+                reply = (f"/{_kind} didn't go through — the details "
+                         "are in your Saved Messages.")
         if reply:
             try:
                 # Bare /start and /menu carry the bottom menu

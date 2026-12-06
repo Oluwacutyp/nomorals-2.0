@@ -1272,6 +1272,30 @@ class Notifier:
                          "targets", raw[:80])
         want = {c.strip().lower() for c in (channels or []) if c.strip()}
 
+        # DESTINATION VALIDATION (2026-12-06, owner error dumps in
+        # other people's DMs): owner_chats is a CHAT list, and a
+        # Telegram DM chat id IS the other person's user id — so a
+        # third person's DM id in it fans every error dump out to
+        # that person. A push target is the owner's own destination
+        # only when its chat id IS one of his own user ids, from
+        # sources that bind HIM (config owner_sender_ids, the
+        # gateway's stored set, each adapter's own account id).
+        # Anything else is refused at this shared site, so every
+        # publish caller inherits it. Refused targets are recorded
+        # as skipped and logged LOUDLY — never sent, never silent.
+        from ..social.chat.owner_system import collect_owner_user_ids, is_owner_destination
+
+        _sender_ids: list[str] = []
+        _cfg_sender = getattr(partner, "owner_sender_ids", "") or ""
+        _sender_ids.extend(str(s).strip() for s in
+                           str(_cfg_sender).split(",") if s.strip())
+        _gw_sender = getattr(self.gateway, "owner_sender_ids", None) or ()
+        _sender_ids.extend(str(s).strip() for s in _gw_sender
+                           if str(s).strip())
+        _owner_ids = collect_owner_user_ids(
+            sender_ids=_sender_ids,
+            adapters=getattr(self.gateway, "adapters", {}) or {})
+
         def _wanted(target: Any) -> bool:
             if not want:
                 return True
@@ -1293,6 +1317,34 @@ class Notifier:
                 "error": "", "attempted_at": time.time(),
             }
             outcome.attempts.append(attempt)
+            # Destination validation (2026-12-06): a target that is
+            # not the owner's own destination — a third person's DM
+            # id that got into owner_chats — is REFUSED here, before
+            # any send. A bare id that fanned out to several
+            # platforms is refused on every one of them. The check
+            # applies only when ground truth exists (a non-empty
+            # owner-id set): with none configured there is nothing
+            # to validate against, and the old delivery stands.
+            if _owner_ids and not is_owner_destination(
+                    target.platform, target.chat_id,
+                    owner_user_ids=_owner_ids):
+                attempt["error"] = (
+                    "target is not an owner destination — refusing "
+                    "to send an owner push to a third person's chat "
+                    f"({target.source!r} resolved to "
+                    f"{target.platform}:{target.chat_id}); check "
+                    "NM_PARTNER_OWNER_CHATS for a wrong id")
+                _log.warning(
+                    "notifier: REFUSED push to non-owner target "
+                    "%s:%s (source %r) — owner_chats holds a "
+                    "third-person id; dump is journal-only",
+                    target.platform, target.chat_id, target.source)
+                record_failure(
+                    "notifier._deliver.non_owner_target",
+                    ValueError(
+                        f"refused push to {target.platform}:"
+                        f"{target.chat_id} (source {target.source!r})"))
+                continue
             # Per-chat proactive toggle / quiet mode (spec §7): a chat
             # that never wants to be messaged first never gets a
             # proactive send — recorded as skipped, never silent.

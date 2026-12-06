@@ -52,7 +52,8 @@ __all__ = [
     "canon_platform", "same_person", "apply_media_watermark",
     "impersonation_check", "verification_card", "status_card",
     "default_registry", "ROLE_OWNER", "ROLE_SUDO",
-    "ROLE_DEPUTY", "LADDER_TEXT",
+    "ROLE_DEPUTY", "LADDER_TEXT", "collect_owner_user_ids",
+    "is_owner_destination",
 ]
 
 ROLE_OWNER = "owner"
@@ -98,6 +99,59 @@ def canon_platform(platform: str) -> str:
 
 def _digits(value: str) -> str:
     return "".join(c for c in str(value or "") if c.isdigit())
+
+
+def collect_owner_user_ids(*, sender_ids: Any = (),
+                           adapters: Any = ()) -> set[str]:
+    """The owner's own user ids, from sources that bind HIM — never
+    from a chat list.
+
+    ``sender_ids`` is the configured owner-sender allowlist (the
+    owner's own Telegram user id); ``adapters`` are the gateway's
+    adapters, whose own account id (``_me_id``) and Saved Messages
+    ref are the same person by construction. A chat id that appears
+    in NONE of these is a third person, whatever list it came from.
+    """
+    ids: set[str] = set()
+    for raw in sender_ids or ():
+        if raw is None:
+            continue
+        value = str(raw).strip()
+        if value:
+            ids.add(value)
+    if isinstance(adapters, dict):
+        adapters = adapters.values()
+    for adapter in adapters or ():
+        own = getattr(adapter, "_me_id", None)
+        if own:
+            ids.add(str(own).strip())
+        saved = getattr(adapter, "saved_messages_ref", None)
+        if callable(saved):
+            try:
+                ref = saved()
+            except Exception:
+                ref = None
+            if ref is not None and getattr(ref, "chat_id", None):
+                ids.add(str(ref.chat_id).strip())
+    return ids
+
+
+def is_owner_destination(platform: str, chat_id: Any, *,
+                         owner_user_ids: Any) -> bool:
+    """True when a push target is the owner's OWN destination.
+
+    The local console is the owner's terminal (always allowed). Any
+    other target is an owner destination only when its chat id IS one
+    of the owner's own user ids — a Telegram DM chat id IS the other
+    person's user id, which is exactly how a third person's DM gets
+    into a notify list. A group id never matches a user id, so a
+    group is never an owner destination for an error/alert push.
+    """
+    plat = canon_platform(platform)
+    if plat == "local":
+        return True
+    return any(same_person(plat, chat_id, own)
+               for own in owner_user_ids or ())
 
 
 def same_person(platform: str, a: str, b: str) -> bool:

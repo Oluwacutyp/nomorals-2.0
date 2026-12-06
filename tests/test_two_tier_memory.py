@@ -90,12 +90,12 @@ def test_event_record_empty_noop(db):
 
 def test_fact_add_and_search(db):
     store = FactStore(db)
-    fact = store.add_fact("my girlfriend is named Ada", confidence=0.95)
+    fact = store.add_fact("my partner is named Ada", confidence=0.95)
     assert fact.id
     assert fact.active
-    hits = store.search_facts("what is my girlfriend's name?")
+    hits = store.search_facts("what is my partner's name?")
     assert hits, "should find the fact"
-    assert hits[0].fact.text == "my girlfriend is named Ada"
+    assert hits[0].fact.text == "my partner is named Ada"
 
 
 def test_fact_add_empty_rejected(db):
@@ -108,8 +108,8 @@ def test_fact_add_empty_rejected(db):
 
 def test_supersede_chain_auditable(db):
     store = FactStore(db)
-    v1 = store.add_fact("my girlfriend is named Ada", confidence=0.9)
-    v2 = store.supersede_fact(v1.id, "my ex-girlfriend was named Ada", confidence=0.85)
+    v1 = store.add_fact("my partner is named Ada", confidence=0.9)
+    v2 = store.supersede_fact(v1.id, "my ex-partner was named Ada", confidence=0.85)
     assert v2.supersedes == v1.id
     assert not store.get_fact(v1.id).active
     assert store.get_fact(v2.id).active
@@ -117,9 +117,9 @@ def test_supersede_chain_auditable(db):
     history = store.history(v2.id)
     assert [f.id for f in history] == [v1.id, v2.id]
     # Superseded facts don't surface in search.
-    hits = store.search_facts("girlfriend named", limit=10)
+    hits = store.search_facts("partner named", limit=10)
     texts = [h.fact.text for h in hits]
-    assert "my girlfriend is named Ada" not in texts
+    assert "my partner is named Ada" not in texts
 
 
 def test_supersede_unknown_or_inactive_rejected(db):
@@ -248,16 +248,16 @@ def test_apply_updates_batch(mem):
 
 
 def test_recall_facts_first_for_direct_question(mem):
-    mem.facts.add_fact("my girlfriend is named Ada", confidence=0.95)
+    mem.facts.add_fact("my partner is named Ada", confidence=0.95)
     mem.events.record_event("we discussed the weather at length yesterday")
-    result = mem.recall("what's my girlfriend's name?")
+    result = mem.recall("what's my partner's name?")
     assert result.facts_first
     assert result.facts, "fact should be found"
-    assert result.texts[0] == "my girlfriend is named Ada"
+    assert result.texts[0] == "my partner is named Ada"
 
 
 def test_recall_events_lead_for_temporal_question(mem):
-    mem.facts.add_fact("my girlfriend is named Ada", confidence=0.95)
+    mem.facts.add_fact("my partner is named Ada", confidence=0.95)
     mem.events.record_event("we discussed Lagos traffic patterns")
     result = mem.recall("what did we discuss last tuesday?")
     assert not result.facts_first, "temporal questions lead with events"

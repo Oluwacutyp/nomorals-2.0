@@ -63,10 +63,10 @@ def test_tools_list_has_four_tools(server):
 
 def test_memory_query_roundtrip(mem_server):
     srv, mem = mem_server
-    mem.facts.add_fact("my girlfriend is Ada", confidence=0.9)
+    mem.facts.add_fact("my partner is Ada", confidence=0.9)
     r = _call(srv, 4, "tools/call",
               {"name": "memory_query",
-               "arguments": {"query": "what's my girlfriend's name?"}})
+               "arguments": {"query": "what's my partner's name?"}})
     assert r["result"]["isError"] is False
     payload = json.loads(r["result"]["content"][0]["text"])
     assert any("Ada" in f for f in payload["facts"])
@@ -180,7 +180,7 @@ def test_batch_and_parse_errors(server):
 
 def test_stdio_framing(mem_server):
     srv, mem = mem_server
-    mem.facts.add_fact("my girlfriend is Ada", confidence=0.9)
+    mem.facts.add_fact("my partner is Ada", confidence=0.9)
     stdin = io.BytesIO(
         b'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n'
         b'{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}\n')

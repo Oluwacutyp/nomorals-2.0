@@ -1,6 +1,6 @@
 """Voice note routed to MUSIC ID instead of STT — regression tests.
 
-Incident: a girlfriend's Telegram voice note got the reply "hey,
+Incident: a partner's Telegram voice note got the reply "hey,
 what's the clip? if you want me to ID it, could you upload the audio
 file here?" — the bot treated a spoken voice note as a music clip.
 

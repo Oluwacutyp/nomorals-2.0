@@ -51,7 +51,7 @@ def _mem(mid, content, importance=0.5):
 class TestScheduling:
     def test_schedule_creates_due_card(self, tmp_path):
         s = _sched(tmp_path)
-        assert s.schedule("m1", "my girlfriend's name is Ada")
+        assert s.schedule("m1", "my partner's name is Ada")
         card = s.get("m1")
         assert card is not None
         assert card.ease == 2.5
@@ -203,9 +203,9 @@ class TestKnowledgeState:
 
     def test_knows_is_fuzzy(self):
         ks = _ks()
-        ks.mark_known("m1", "my girlfriend had an operation last week")
+        ks.mark_known("m1", "my partner had an operation last week")
         # same fact, different words → still known
-        assert ks.knows("my girlfriend had an operation last week!") is True
+        assert ks.knows("my partner had an operation last week!") is True
         assert ks.knows("the weather is nice today") is False
 
     def test_knows_empty_is_false(self):

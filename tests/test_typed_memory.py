@@ -33,7 +33,7 @@ def test_all_six_types_present():
 
 def test_valid_entity_passes():
     e = TypedEntity(etype="person", id="p1",
-                    fields={"name": "Ada", "relationship": "girlfriend"})
+                    fields={"name": "Ada", "relationship": "partner"})
     assert e.fields["name"] == "Ada"
 
 
@@ -70,7 +70,7 @@ def test_parse_person_page(tmp_path):
     page.write_text(
         "---\n"
         "display_name: Ada\n"
-        "summary: The user's girlfriend.\n"
+        "summary: The user's partner.\n"
         "rank: 1\n"
         "updated: 2026-10-03\n"
         "---\n\n"
@@ -79,7 +79,7 @@ def test_parse_person_page(tmp_path):
     e = parse_person_page(page)
     assert e.etype == "person"
     assert e.fields["name"] == "Ada"
-    assert e.fields["notes"] == "The user's girlfriend."
+    assert e.fields["notes"] == "The user's partner."
     assert e.fields["last_contact"] == "2026-10-03"
 
 
@@ -231,9 +231,9 @@ def _hybrid_index():
 
 def test_hybrid_index_search():
     idx = _hybrid_index()
-    idx.index_unit("u1", "fact", "my girlfriend is Ada")
+    idx.index_unit("u1", "fact", "my partner is Ada")
     idx.index_unit("u2", "fact", "the sky is blue")
-    hits = idx.bm25_search("girlfriend Ada")
+    hits = idx.bm25_search("partner Ada")
     assert hits and hits[0][0] == "u1"
 
 
@@ -241,9 +241,9 @@ def test_hybrid_index_without_factories_degrades_honestly():
     # No factories injected: BM25 returns [] instead of raising, and
     # index_unit fails fast (same shape as the old FTS5-missing path).
     idx = HybridMemoryIndex()
-    assert idx.bm25_search("girlfriend Ada") == []
+    assert idx.bm25_search("partner Ada") == []
     with pytest.raises(RuntimeError, match="no document factories"):
-        idx.index_unit("u1", "fact", "my girlfriend is Ada")
+        idx.index_unit("u1", "fact", "my partner is Ada")
 
 
 def test_hybrid_index_partial_factories_fail_fast():
@@ -252,7 +252,7 @@ def test_hybrid_index_partial_factories_fail_fast():
     from nomorals.documents.index import DocumentIndex
     idx = HybridMemoryIndex(index_factory=DocumentIndex)
     with pytest.raises(RuntimeError, match="no document factories"):
-        idx.index_unit("u1", "fact", "my girlfriend is Ada")
+        idx.index_unit("u1", "fact", "my partner is Ada")
 
 
 # ── tiers wiring ─────────────────────────────────────────────────────────────
@@ -267,16 +267,16 @@ def tt(tmp_path):
 
 def test_recall_default_unchanged(tt):
     # default path has no hybrid_hits — behavior unchanged
-    tt.facts.add_fact("my girlfriend is Ada", confidence=0.9)
-    r = tt.recall("girlfriend name")
+    tt.facts.add_fact("my partner is Ada", confidence=0.9)
+    r = tt.recall("partner name")
     assert r.hybrid_hits == []
     assert r.texts
 
 
 def test_recall_hybrid_opt_in(tt):
-    tt.facts.add_fact("my girlfriend is Ada", confidence=0.9)
+    tt.facts.add_fact("my partner is Ada", confidence=0.9)
     tt.observe("Ada had an operation last week.")
-    r = tt.recall("Ada girlfriend", hybrid=True)
+    r = tt.recall("Ada partner", hybrid=True)
     assert r.hybrid_hits, "hybrid should fuse both lanes"
     # RRF scores visible for debugging
     assert all(h.rrf_score > 0 for h in r.hybrid_hits)
