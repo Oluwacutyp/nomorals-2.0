@@ -320,8 +320,18 @@ def _buttons_for_text_inner(text: str) -> Keyboard | None:
         return [[("📜 History", "gift history")]]
 
     # ── generic help ──
-    if "try /game list to see what's on" in t:
+    # The public-bot gate refusal ("try /game list to see what's
+    # on") and the group-gate refusal ("/game list shows what's
+    # on") both name the games list — the buttons run it, plus
+    # Help for the catalog.
+    if ("try /game list to see what's on" in t
+            or "/game list shows what's on" in t):
         return [[("🎮 Games", "game list"), ("❓ Help", "help")]]
+
+    # ── stack refusal — one game command per message ──
+    # The refusal's own pointer is the games list.
+    if "stacks can't include games" in t:
+        return [[("🎮 Games", "game list")]]
 
     # ── proxy pool empty — one tap to rescrape ──
     if "pool empty — /proxy refresh to scrape+test" in t:
@@ -365,6 +375,28 @@ def _buttons_for_text_inner(text: str) -> Keyboard | None:
     # ── tour results — one tap to re-run ──
     if "🧪 tour —" in t and "commands probed" in t:
         return [[("🔁 Re-run tour", "tour")]]
+
+    # ── novel follow / read — Read / Continue on the named slug ──
+    # The follow reply names "/novel read <slug>" (and, when the
+    # whole story is in, "/novel continue <slug>"); the buttons run
+    # exactly those commands. A slug too long for the callback
+    # budget loses its button, never a truncated one.
+    if "/novel read " in t or "/novel continue " in t:
+        import re as _re
+        pairs: list[tuple[str, str]] = []
+        for label, verb in (("📖 Read", "read"),
+                            ("▶ Continue", "continue")):
+            m = _re.search(rf"/novel {verb} ([a-z0-9][a-z0-9\-]*)", t)
+            if not m:
+                continue
+            data = f"novel {verb} {m.group(1)}"
+            try:
+                check_callback_data(data)
+            except ValueError:
+                continue
+            pairs.append((label, data))
+        if pairs:
+            return [pairs]
 
     return None
 
@@ -426,6 +458,71 @@ def _personal_row(*pairs: tuple[str, str]) -> list[Button]:
     return row
 
 
+#: Per-kind button strips (dynamic buttons lane, 2026-12-06 — owner
+#: order: every output carries its OWN buttons, derived from what the
+#: message shows). Keyed by origin command kind; each strip is the
+#: command's real next actions — sibling views and the acts that
+#: follow from THIS output, never a generic strip. A kind whose strip
+#: depends on the reply text or the origin's args (keys, voice, py,
+#: emoji, music, vision, video watch/brief, searchhist, workflow,
+#: macro, mock, glog, research) is handled by a bespoke branch in
+#: :func:`personal_buttons_for` instead and is NOT in this table.
+#: Kinds already served by a bespoke branch above (help, toolhub,
+#: power, search, task, mission, status, providers, model,
+#: impossible, book, wisdom read) are not repeated here.
+PERSONAL_KIND_BUTTONS: dict[str, tuple[tuple[str, str], ...]] = {
+    "anime": (("🎌 Genres", "genres"), ("📅 Schedule", "anischedule"),
+              ("🏆 Top anime", "topanime")),
+    "camwall": (("📋 Walls", "camwall list"),
+                ("📊 Status", "camwall status"),
+                ("🖥️ Served", "camwall served")),
+    "checkmail": (("📬 Inbox", "checkmail"),),
+    "checksms": (("📱 Inbox", "checksms"),),
+    "data": (("📋 Datasets", "data list"), ("🧠 Mine", "data mine")),
+    "env": (("📋 List", "env list"), ("📊 Status", "env status")),
+    "evolve": (("📋 Proposals", "evolve list"),
+               ("🔬 Audit", "evolve audit")),
+    "fonts": (("📂 Categories", "fonts categories"),),
+    "forget": (("🧠 Memories", "memories"),),
+    "genres": (("📅 Schedule", "anischedule"),
+               ("🏆 Top anime", "topanime")),
+    "goals": (("📊 Briefing", "goals briefing"),
+              ("🗓 Review", "goals review"),
+              ("🎯 Focus", "goals focus")),
+    "grill-me": (("📋 Plans", "grill-me plans"),
+                 ("🤝 Commitments", "grill-me commitments"),
+                 ("🏃 Runs", "grill-me runs")),
+    "memories": (("🔍 Recall", "recall"),),
+    "macro": (("📋 List", "macro list"),),
+    "mocap": (("📊 Status", "mocap status"),
+              ("🎭 Rigs", "mocap rig list")),
+    "novel": (("📚 Sources", "novel sources"),),
+    "osint": (("🕸️ Clusters", "osint graph clusters"),
+              ("📊 Stats", "osint graph stats")),
+    "plan": (("📋 Plans", "plan list"), ("📊 Status", "plan status")),
+    "proxy": (("📋 List", "proxy list"), ("🧪 Test", "proxy test"),
+              ("🔄 Refresh pool", "proxy refresh")),
+    "recall": (("🧠 Memories", "memories"),),
+    "robot": (("🤖 Robots", "robot list"),
+              ("📊 Status", "robot status")),
+    "smarthome": (("🔍 Discover", "smarthome discover"),
+                  ("📋 List", "smarthome list"),
+                  ("📡 Subscriptions", "smarthome subscriptions")),
+    "swarm": (("📋 Board", "swarm board"),),
+    "tempmail": (("📬 Check mail", "checkmail"),
+                 ("🗑 Forget", "tempmail forget")),
+    "video": (("📺 Platforms", "video platforms"),
+              ("🎬 My briefs", "video brief list")),
+    "vnumber": (("📱 Check SMS", "checksms"),),
+    "wisdom": (("📖 Traditions", "wisdom traditions"),
+               ("🌱 Seeds", "wisdom seeds"),
+               ("🕰 Timeline", "wisdom timeline")),
+    "workflow": (("📋 List", "workflow list"),),
+    "workspace": (("⬆️ Scale up", "workspace up"),
+                  ("⬇️ Scale down", "workspace down")),
+}
+
+
 def personal_buttons_for(text: str, last_command: str = "") -> Keyboard | None:
     """Inline keyboard for a personal-bot reply, or None.
 
@@ -442,6 +539,15 @@ def personal_buttons_for(text: str, last_command: str = "") -> Keyboard | None:
     # it on tap); _last_command keeps the slash, so strip it once here.
     origin_cmd = origin.lstrip("/")
     rest = origin_cmd.split(None, 1)[1] if len(origin_cmd.split(None, 1)) > 1 else ""
+
+    # ── stale-command notice — the retry is the notice's own words ──
+    # The notice ("send it again and I'll pick it up") names the next
+    # act; the tap re-sends the command that went stale. Keyed on the
+    # notice text, never on the kind — any command can go stale.
+    if "send it again and I'll pick it up" in (text or "") and origin_cmd:
+        row = _personal_row(("↻ Send again", origin_cmd))
+        if row:
+            return [row]
 
     # ── /help /list — category jumps ──
     if kind in ("help", "list", "menu", "commands"):
@@ -622,6 +728,247 @@ def personal_buttons_for(text: str, last_command: str = "") -> Keyboard | None:
             row = _personal_row(*pairs)
             return [row] if row else None
         return None
+
+    # ── dynamic buttons lane (2026-12-06): strips derived from the
+    # reply text or the origin's args — the content's own next
+    # actions. Each branch returns its keyboard or None (falling
+    # through to the per-kind table below); None never suppresses
+    # the table.
+    body = text or ""
+
+    # ── /keys — Set buttons for the services shown as "not set" ──
+    # The missing keys ARE the content: one Set button per service
+    # the board shows missing, mapped display name → service id.
+    # A board with nothing missing earns nothing (the status
+    # All-errors rule: a button earns its place only when the
+    # message shows something behind it).
+    if kind == "keys":
+        import re as _re
+
+        try:
+            from ...accounts.provisioning import lookup_key_services
+        except Exception:  # noqa: BLE001 - derivation never breaks a send
+            lookup_key_services = None  # type: ignore[assignment]
+        if lookup_key_services is not None:
+            by_display = {s.display: s.id
+                          for s in lookup_key_services()}
+            missing: list[str] = []
+            for m in _re.finditer(r"^  (.+?): not set", body, _re.M):
+                sid = by_display.get(m.group(1).strip())
+                if sid and sid not in missing:
+                    missing.append(sid)
+            if missing:
+                pairs = [("🔑 Set " + sid, f"keys set {sid}")
+                         for sid in missing]
+                rows = [_personal_row(*pairs[i:i + 2])
+                        for i in range(0, len(pairs), 2)]
+                rows = [r for r in rows if r]
+                if rows:
+                    return rows
+        return None
+
+    # ── /voice — Use buttons for the catalogue's listed voices ──
+    # The catalogue exists to pick a voice: one Use button per
+    # voice the list names (capped at four — the list is long and
+    # the first voices are the pick). A `use` confirmation earns
+    # the list back. A list that parses to no names earns nothing
+    # rather than a self-looping List button.
+    if kind == "voice":
+        import re as _re
+
+        if rest.startswith("use "):
+            row = _personal_row(("🎙 List", "voice list"))
+            return [row] if row else None
+        names: list[str] = []
+        for m in _re.finditer(r"^  [●○] (\S+) \[", body, _re.M):
+            if m.group(1) not in names:
+                names.append(m.group(1))
+        if names:
+            pairs = [("🎙 Use " + n, f"voice use {n}") for n in names[:4]]
+            rows = [_personal_row(*pairs[i:i + 2])
+                    for i in range(0, len(pairs), 2)]
+            rows = [r for r in rows if r]
+            if rows:
+                return rows
+        return None
+
+    # ── /py — Re-run, but ONLY on an error ──
+    # The error's fix path is running it again; a clean run is
+    # finished and earns nothing. The origin carries the code, so
+    # an over-budget re-run is dropped, never truncated.
+    if kind == "py":
+        if "Traceback" in body or "Error" in body:
+            row = _personal_row(("🔁 Re-run", origin_cmd))
+            if row:
+                return [row]
+        return None
+
+    # ── /emoji — Make / Sticker on the searched words ──
+    # Only plain-word queries: an emoji itself as the query names
+    # it, and "make ❤️" would be nonsense.
+    if kind == "emoji":
+        import re as _re
+
+        q = rest.strip()
+        if q and len(q) <= 20 and _re.fullmatch(r"[A-Za-z ]+", q):
+            row = _personal_row((f"🎨 Make {q}", f"emoji make {q}"),
+                                (f"🖼 Sticker {q}", f"emoji sticker {q}"))
+            if row:
+                return [row]
+        return None
+
+    # ── /music — Full song on the composed topic + catalogue views ──
+    if kind == "music":
+        if rest and rest.split(None, 1)[0].lower() not in (
+                "styles", "voices", "song", "bed", "full", "chain",
+                "draft", "revise", "perform", "freestyle"):
+            row = _personal_row(
+                ("🎼 Full song", f"music full {rest}"),
+                ("🎵 Styles", "music styles"))
+            tail = _personal_row(("🎹 Voices", "music voices"))
+            rows = [r for r in (row, tail) if r]
+            return rows or None
+        if rest.startswith("styles"):
+            row = _personal_row(("🎹 Voices", "music voices"))
+            return [row] if row else None
+        if rest.startswith("voices"):
+            row = _personal_row(("🎵 Styles", "music styles"))
+            return [row] if row else None
+        row = _personal_row(("🎵 Styles", "music styles"),
+                            ("🎹 Voices", "music voices"))
+        return [row] if row else None
+
+    # ── /vision — sibling verbs on the same target ──
+    # The same picture's other eyes, no retyping the path: describe
+    # earns Read text + Document, read-text earns Document +
+    # Describe, anything else on a target earns Describe + Read
+    # text. No target (bare usage) earns nothing.
+    if kind == "vision":
+        parts = rest.split(None, 1)
+        sub = parts[0].lower() if parts else ""
+        target = parts[1].strip() if len(parts) > 1 else ""
+        if target:
+            if sub == "describe":
+                verbs = (("📜 Read text", f"vision read-text {target}"),
+                         ("📄 Document", f"vision document {target}"))
+            elif sub == "read-text":
+                verbs = (("📄 Document", f"vision document {target}"),
+                         ("🖼 Describe", f"vision describe {target}"))
+            else:
+                verbs = (("🖼 Describe", f"vision describe {target}"),
+                         ("📜 Read text", f"vision read-text {target}"))
+            row = _personal_row(*verbs)
+            if row:
+                return [row]
+        return None
+
+    # ── /video watch / brief — the other verb on the same target ──
+    if kind == "video":
+        parts = rest.split(None, 1)
+        sub = parts[0].lower() if parts else ""
+        target = parts[1].strip() if len(parts) > 1 else ""
+        if sub == "watch" and target:
+            row = _personal_row(("📄 Brief", f"video brief {target}"))
+            return [row] if row else None
+        if sub == "brief" and target:
+            row = _personal_row(("📺 Watch", f"video watch {target}"))
+            return [row] if row else None
+        # A search result / other verb falls through to the table
+        # (platforms + saved briefs).
+
+    # ── /searchhist — re-run the latest run ──
+    # The list's first row IS its latest research run; its next
+    # action is running it again (or deep). An empty history earns
+    # nothing — there is nothing to re-run.
+    if kind == "searchhist":
+        import re as _re
+
+        m = _re.search(r"^\s+\d{2}-\d{2} \d{2}:\d{2}\s+\S+\s+(.+)$",
+                       body, _re.M)
+        if m:
+            q = m.group(1).strip()
+            if q:
+                row = _personal_row(("🔁 Re-run", f"search {q}"),
+                                    ("🔬 Deep", f"searchdeep {q}"))
+                if row:
+                    return [row]
+        return None
+
+    # ── /research — re-run + save, like search ──
+    if kind == "research":
+        if rest:
+            row = _personal_row(("🔁 Research again", origin_cmd),
+                                ("💾 Save query", f"remember {rest}"))
+            tail = _personal_row(("📋 Commands", "list"))
+            rows = [r for r in (row, tail) if r]
+            return rows or None
+        return None
+
+    # ── /workflow run / show — the script's next act, on its id ──
+    if kind == "workflow":
+        parts = rest.split(None, 1)
+        if len(parts) == 2 and parts[0].lower() == "run":
+            row = _personal_row(
+                ("📊 Status", f"workflow status {parts[1].strip()}"))
+            return [row] if row else None
+        if len(parts) == 2 and parts[0].lower() == "show":
+            row = _personal_row(
+                ("▶ Run", f"workflow run {parts[1].strip()}"))
+            return [row] if row else None
+        # Other verbs fall through to the table (the list).
+
+    # ── /macro <name> — run again + the index ──
+    if kind == "macro" and rest \
+            and rest.split(None, 1)[0].lower() != "list":
+        row = _personal_row(("▶ Run again", origin_cmd),
+                            ("📋 List", "macro list"))
+        if row:
+            return [row]
+        # Bare / list falls through to the table.
+
+    # ── /mock project list — Show per project the list names ──
+    if kind == "mock":
+        import re as _re
+
+        if rest.startswith("project") and "mock projects:" in body:
+            names = [m.group(1).strip() for m in _re.finditer(
+                r"^· (\S+)\s*$", body, _re.M)][:4]
+            if names:
+                pairs = [("🖼 Show " + n, f"mock project show {n}")
+                         for n in names]
+                rows = [_personal_row(*pairs[i:i + 2])
+                        for i in range(0, len(pairs), 2)]
+                rows = [r for r in rows if r]
+                if rows:
+                    return rows
+        return None
+
+    # ── /glog — the deleted view walks back to the log ──
+    if kind == "glog":
+        if rest.startswith("deleted"):
+            row = _personal_row(("📋 Log", "glog"))
+        else:
+            row = _personal_row(("🗑 Deleted", "glog deleted"))
+        return [row] if row else None
+
+    # ── /wisdom ask — the answer is the content ──
+    # A new question needs new words, so an ask answer earns no
+    # buttons (pinned by
+    # test_wisdom_read_buttons.test_no_nav_lines_means_no_buttons:
+    # a wrong-origin reply never inherits another view's strip).
+    # Other wisdom views fall through to the table (the corpus's
+    # browsable views).
+    if kind == "wisdom" and rest.startswith("ask"):
+        return None
+
+    # ── per-kind strips (the table above) ──
+    strip = PERSONAL_KIND_BUTTONS.get(kind)
+    if strip:
+        rows = [_personal_row(*strip[i:i + 2])
+                for i in range(0, len(strip), 2)]
+        rows = [r for r in rows if r]
+        if rows:
+            return rows
 
     return None
 
