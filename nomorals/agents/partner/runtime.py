@@ -1535,12 +1535,12 @@ class PartnerRuntime(
                         message, self._surface_account_id(_platform))
                     if not _key or not self._command_claims().has_answer(
                             _key):
-                        # Format sweep phase 3: the stale-command
-                        # notice is a control reply sent directly,
-                        # so it wears the frame here. The kind is
+                        # Format sweep phase 4: the stale-command
+                        # notice is a refusal sent directly, so it
+                        # wears the refusal frame here. The kind is
                         # the command word itself (no `command` in
                         # scope at this site).
-                        from ...social.chat.design import frame_command_reply as _frame_notice
+                        from ...social.chat.design import frame_refusal as _frame_notice
 
                         _kind = ((message.text or "").strip()
                                  .lstrip("/").split(None, 1)[0]
@@ -2214,8 +2214,14 @@ class PartnerRuntime(
                 # is dead — a move or in-game command gets the honest
                 # refusal, never a game turn. Plain messages return
                 # None from the router and flow to normal chat below.
+                # Format sweep phase 4: the refusal is a terminal
+                # answer, not a game turn, so it wears the refusal
+                # frame — real move replies are untouched.
                 if _chat_modes_is_games_disabled(message.chat.key):
-                    move_reply = _chat_modes_disabled_reply("games")
+                    from ...social.chat.design import frame_refusal as _frame_refusal
+
+                    move_reply = _frame_refusal(
+                        _chat_modes_disabled_reply("games"), "games")
                 # A game move's reply is owed its delivery: a failed
                 # send used to vanish — the gateway returns a result,
                 # never raises, and nobody checked result.ok. Check
@@ -2472,9 +2478,15 @@ class PartnerRuntime(
                 if _chat_modes_is_games_disabled(message.chat.key):
                     self._bump("controls")
                     try:
+                        # Format sweep phase 4: the games-off reply is
+                        # a refusal, so it wears the refusal frame.
+                        from ...social.chat.design import frame_refusal as _frame_refusal
+
                         self.gateway.send(
                             message.chat.platform, message.chat,
-                            _chat_modes_disabled_reply("games"))
+                            _frame_refusal(
+                                _chat_modes_disabled_reply("games"),
+                                command.kind))
                         self._record_command_answer(message)
                     except Exception as e:
                         record_failure("runtime.PartnerRuntime._process_inner:1110", e)
@@ -2488,9 +2500,12 @@ class PartnerRuntime(
                 if _stacked is not None and len(_stacked) > 1:
                     self._bump("controls")
                     try:
-                        # Format sweep phase 3: the stack refusal is
-                        # sent directly, so it wears the frame here.
-                        from ...social.chat.design import frame_command_reply as _frame_refusal
+                        # Format sweep phase 4: the stack refusal is
+                        # sent directly, so it wears the refusal
+                        # frame here — a refusal is a terminal answer,
+                        # not an ack, so the one-line rule does not
+                        # pass it through plain.
+                        from ...social.chat.design import frame_refusal as _frame_refusal
 
                         self.gateway.send(
                             message.chat.platform, message.chat,
@@ -2513,8 +2528,14 @@ class PartnerRuntime(
                               command.kind, message.sender or "?",
                               message.chat.key)
                     try:
+                        # Format sweep phase 4: the owner-only denial
+                        # is a refusal, so it wears the refusal frame.
+                        from ...social.chat.design import frame_refusal as _frame_refusal
+
                         self.gateway.send(message.chat.platform, message.chat,
-                                          "that one's just for the owner.")
+                                          _frame_refusal(
+                                              "that one's just for the owner.",
+                                              command.kind))
                         self._record_command_answer(message)
                     except Exception as e:
                         record_failure("runtime.PartnerRuntime._process_inner:1142", e)
@@ -2723,10 +2744,10 @@ class PartnerRuntime(
                         f"chats with you: your personal bot chat, "
                         f"your userbot DM, or your WhatsApp "
                         f"self-chat.")
-                # Format sweep phase 3: the gate refusal is sent
-                # directly, so it wears the frame here — the
+                # Format sweep phase 4: the gate refusal is sent
+                # directly, so it wears the refusal frame here — the
                 # command kind, the same head the funnel would use.
-                from ...social.chat.design import frame_command_reply as _frame_refusal
+                from ...social.chat.design import frame_refusal as _frame_refusal
 
                 refusal = _frame_refusal(refusal, command.kind)
                 try:
@@ -2787,9 +2808,10 @@ class PartnerRuntime(
                           command.kind, message.sender or "?",
                           message.chat.key)
                 try:
-                    # Format sweep phase 3: the group-gate refusal
-                    # is sent directly, so it wears the frame here.
-                    from ...social.chat.design import frame_command_reply as _frame_refusal
+                    # Format sweep phase 4: the group-gate refusal
+                    # is sent directly, so it wears the refusal
+                    # frame here.
+                    from ...social.chat.design import frame_refusal as _frame_refusal
 
                     self.gateway.send(
                         message.chat.platform, message.chat,

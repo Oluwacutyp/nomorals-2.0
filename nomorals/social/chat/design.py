@@ -556,3 +556,33 @@ def frame_command_reply(text: str, title: str, *, game: bool = False) -> str:
         return f"{header(name)}\n{divider()}\n{body}"
     except Exception:  # noqa: BLE001 - framing never eats a reply
         return str(text or "")
+
+
+def frame_refusal(text: str, title: str, *, game: bool = False) -> str:
+    """A refusal wearing the command frame — the same head
+    :func:`frame_command_reply` gives a report (command name as
+    the design header plus the house divider above the body), but
+    landing on a single line too.
+
+    The one-line rule is about acks: framing a one-word
+    confirmation is noise, and that rule stands — see
+    :func:`frame_command_reply`, which this helper never touches.
+    A refusal is a different semantic class: a terminal answer
+    that names the refused command and explains the non-action,
+    the whole reply rather than a confirmation. A one-line
+    refusal shipped plain is a plain output, and the owner's
+    order is every output — so refusals wear the same head as
+    every other control reply. Anything else passes through
+    byte-identical: no title, a game reply (games keep their
+    settled design), an empty body, or a head that already wears
+    the design. Never raises."""
+    try:
+        body = str(text or "")
+        name = str(title or "").strip()
+        if not name or game or not body.strip():
+            return body
+        if looks_designed(body):
+            return body
+        return f"{header(name)}\n{divider()}\n{body}"
+    except Exception:  # noqa: BLE001 - framing never eats a reply
+        return str(text or "")
