@@ -381,7 +381,7 @@ def callback_command_kind(data: str) -> str:
 #: kind -> (min_args, max_args) — used by /help and by validation.
 CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "help": (0, 1),
-    "status": (0, 0),
+    "status": (0, 2),  # /status | /status errors [page] — the errors drill-in
     "ping": (0, 0),
     "platforms": (0, 0),
     "start": (1, 1),
@@ -2412,8 +2412,8 @@ def whatsapp_menu(page: str = "") -> str:
 #: related commands.  ``/help <command>`` in chat (and ``nm help <topic>``)
 #: renders one of these; ``/help`` alone renders the catalog.
 COMMAND_DETAILS: dict[str, dict[str, str]] = {
-    "status": {"what": "her live state — platforms, model budget, active goals, loop cadence.",
-               "usage": "/status", "example": "/status",
+    "status": {"what": "her live state — platforms, model budget, active goals, loop cadence. /status errors opens the full failure ledger, paginated, with every error's site, time, type and full message.",
+               "usage": "/status | /status errors [page]", "example": "/status errors 2",
                "related": "/platforms /benchmark"},
     "ping": {"what": "the life of this very message — when it arrived, when she took it in, when processing started, how long the reply took — plus her system condition.",
              "usage": "/ping", "example": "/ping",
@@ -6423,6 +6423,9 @@ def list_catalog(topic: str = "", *, public_only: bool = False) -> str:
         groups = [(g, ks) for g, ks in LIST_GROUPS
                   if t in g.lower().replace(" — ", " ") or g.lower() == want
                   or any(t == k for k in ks)]
+    from .design import header as _header
+    from .design import number as _number
+    from .design import section as _section
     from .style import cmd, cta, escape
     from .typography import Card, card_text
 
@@ -6432,8 +6435,11 @@ def list_catalog(topic: str = "", *, public_only: bool = False) -> str:
     # count and footer lines verbatim.  Rendered canonical; the
     # gateway converts per platform at send.  The "no group"
     # answer below stays a plain honest line — an error, not a
-    # catalog, so it has no card shape.
-    card = Card("menu", title="Devon — commands", icon="🥷")
+    # catalog, so it has no card shape.  The title and group
+    # sections wear the design (owner, 2026-12-06 — the catalog
+    # is the most-seen surface after /status); the command rows
+    # stay plain ASCII — the reader must type them.
+    card = Card("menu", title=_header("Devon — commands"), icon="🥷")
     card.line(f"tap any {cmd('/command')} to run it")
     shown = 0
     for group, kinds in groups:
@@ -6449,7 +6455,7 @@ def list_catalog(topic: str = "", *, public_only: bool = False) -> str:
             rows.append(f"  {cmd('/' + k)} — {escape(one)}")
             shown += 1
         if rows:
-            card.block_lines(rows, title=f"{emoji} {group}")
+            card.block_lines(rows, title=_section(f"{emoji} {group}"))
     if not shown:
         if public_only:
             avail = " | ".join(
@@ -6461,7 +6467,7 @@ def list_catalog(topic: str = "", *, public_only: bool = False) -> str:
         all_groups = " | ".join(dict.fromkeys(_LIST_GROUP_ALIASES.values()))
         return (f"no group '{t}' — available: {escape(all_groups)}")
     card.block_lines([
-        f"📦 <b>{shown} commands</b>",
+        f"📦 <b>{_number(shown)} commands</b>",
         f"  {cmd('/help')} &lt;command&gt; — full page  ·  {cmd('/help')} topics — subject guides",
         cta("try /game arena or /search to start"),
     ])

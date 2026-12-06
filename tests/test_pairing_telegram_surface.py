@@ -532,8 +532,13 @@ def test_platforms_renders_session_down_when_never_attached(
         registry.set_error(ACCT, "telegram surface: session down — "
                            "the saved session no longer authorizes")
         reply = rt.handle_control("/platforms", "local:owner")
-        assert "telegram: session down — " in reply
-        assert "telegram: running" not in reply
+        # Deliberate pin update (owner order, 2026-12-06): the
+        # listing wears the design now — facts via plain().
+        from nomorals.social.chat.design import plain as _plain
+
+        plain = _plain(reply)
+        assert "telegram: session down — " in plain
+        assert "telegram: running" not in plain
     finally:
         rt.gateway.stop()
 
@@ -546,7 +551,12 @@ def test_platforms_renders_running_when_session_serves(
     try:
         assert rt._sync_telegram_surface() == ""
         reply = rt.handle_control("/platforms", "local:owner")
-        assert "telegram: running" in reply
-        assert "session down" not in reply
+        # Deliberate pin update (owner order, 2026-12-06): the
+        # listing wears the design now — facts via plain().
+        from nomorals.social.chat.design import plain as _plain
+
+        plain = _plain(reply)
+        assert "telegram: running" in plain
+        assert "session down" not in plain
     finally:
         rt.gateway.stop()

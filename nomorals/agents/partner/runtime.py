@@ -10420,6 +10420,26 @@ class PartnerRuntime(
         # pass unchanged.  A plain unadorned reply (no markup, no
         # buttons) takes the stamp's LIGHTEST form — one line,
         # no blank-line ceremony.
+        #
+        # Convert the house dialect FIRST (owner screenshot
+        # 2026-12-06: /status arrived with literal ``**`` markers):
+        # canonical-dialect text (``**bold**``, ```code```) is
+        # converted to Telegram HTML by the gateway's F1
+        # presentation only while parse_mode is empty — but the
+        # stamp below appends an ``<i>`` tag, which flips
+        # parse_mode to HTML and makes the gateway only *repair*
+        # the markup, shipping the markers literally. Converting
+        # here — exactly what the gateway would have done — keeps
+        # the markers from ever reaching the wire. Plain text
+        # (no dialect signal) passes through byte-identical.
+        try:
+            from ...social.chat.gateway import present_outbound as _present_outbound
+            text, _ = _present_outbound(
+                str(getattr(message.chat, "platform", "") or ""), text)
+        except Exception as e:  # noqa: BLE001 - conversion never eats a reply
+            record_failure(
+                "runtime.PartnerRuntime._send_control_reply.present",
+                e)
         try:
             text = apply_stamp(
                 text, light=not buttons and "<" not in text)
@@ -11978,7 +11998,7 @@ class PartnerRuntime(
             return "shutting down. the rest of you is on disk."
 
         if kind == "status":
-            return self._control_status()
+            return self._control_status(command.tail or "")
 
         if kind == "ping":
             return self._control_ping(message)
@@ -12419,7 +12439,22 @@ class PartnerRuntime(
             return self._control_rminactive(command.tail, message)
 
         if kind == "platforms":
-            lines = ["platforms:"]
+            # The listing wears the design (owner, 2026-12-06 — the
+            # pasted /platforms output had no format at all):
+            # double-struck header, liveness mark + script name
+            # per platform, plain state words. The /start way back
+            # stays plain ASCII — the reader must type it.
+            from ...social.chat.design import divider as _divider
+            from ...social.chat.design import header as _header
+            from ...social.chat.design import liveness_mark as _live
+            from ...social.chat.design import name as _pname
+
+            def _pline(pname: str, phrase: str,
+                       running: bool = False) -> str:
+                return (f"  {_live(running)} {_pname(pname)}: "
+                        f"{phrase}")
+
+            lines = [_header("Platforms"), _divider()]
             status = self.gateway.status()
             # Platforms under an owner stop order render AS stopped
             # — a distinct truth from merely "not running": the
@@ -12507,21 +12542,21 @@ class PartnerRuntime(
                 seen.add(name)
                 if name in stopped_by_owner and \
                         not info.get("running_in_session"):
-                    lines.append(
-                        f"  {name}: stopped (by you) — "
-                        f"/start {name} to resume")
+                    lines.append(_pline(
+                        name, f"stopped (by you) — "
+                        f"/start {name} to resume"))
                     continue
                 if name == "whatsapp" and wa_bridge_down and \
                         not info.get("connected"):
-                    lines.append(
-                        f"  whatsapp: bridge down — "
-                        f"{wa_bridge_down}")
+                    lines.append(_pline(
+                        "whatsapp", "bridge down — "
+                        f"{wa_bridge_down}"))
                     continue
                 if name == "telegram" and tg_session_down and \
                         not info.get("connected"):
-                    lines.append(
-                        f"  telegram: session down — "
-                        f"{tg_session_down}")
+                    lines.append(_pline(
+                        "telegram", "session down — "
+                        f"{tg_session_down}"))
                     continue
                 state = "running" if info.get("running_in_session") else "not running"
                 suffix = "" if info.get("running") else " (adapter thread down)"
@@ -12557,7 +12592,8 @@ class PartnerRuntime(
                         suffix += (
                             f" — bridge {info.get('bridge_program')} "
                             "(build unknown)")
-                lines.append(f"  {name}: {state}{suffix}")
+                lines.append(_pline(name, f"{state}{suffix}",
+                                    running=state == "running"))
             # Known-but-never-built platforms (not in the boot set,
             # never hot-started) are invisible in gateway.status()
             # — list them from the catalogue with the way to start
@@ -12576,21 +12612,21 @@ class PartnerRuntime(
             for name in known:
                 if name not in seen:
                     if name in stopped_by_owner:
-                        lines.append(
-                            f"  {name}: stopped (by you) — "
-                            f"/start {name} to resume")
+                        lines.append(_pline(
+                            name, f"stopped (by you) — "
+                            f"/start {name} to resume"))
                     elif name == "whatsapp" and wa_bridge_down:
-                        lines.append(
-                            f"  whatsapp: bridge down — "
-                            f"{wa_bridge_down}")
+                        lines.append(_pline(
+                            "whatsapp", "bridge down — "
+                            f"{wa_bridge_down}"))
                     elif name == "telegram" and tg_session_down:
-                        lines.append(
-                            f"  telegram: session down — "
-                            f"{tg_session_down}")
+                        lines.append(_pline(
+                            "telegram", "session down — "
+                            f"{tg_session_down}"))
                     else:
-                        lines.append(
-                            f"  {name}: not running — "
-                            f"start with /start {name}")
+                        lines.append(_pline(
+                            name, "not running — "
+                            f"start with /start {name}"))
             return "\n".join(lines)
 
         if kind == "start":

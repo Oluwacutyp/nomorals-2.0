@@ -117,11 +117,11 @@ class WinFinishButtonsTests(unittest.TestCase):
             result = gw.send("telegram", chat, reply, reply_keyboard=kb)
             self.assertTrue(result.ok)
             cbs = _inline_callbacks(captured)
-            self.assertIn((f"⚔️ Equip {last}", f"title set {match.id}"),
+            self.assertIn((f"⚪ ⚔️ Equip {last}", f"title set {match.id}"),
                           cbs)
-            self.assertIn(("🔁 Rematch arena", "game rematch"), cbs)
-            self.assertIn(("🏆 Leaderboard", "game leaderboard"), cbs)
-            self.assertIn(("👤 Profile", "game profile"), cbs)
+            self.assertIn(("🟢 🔁 Rematch arena", "game rematch"), cbs)
+            self.assertIn(("🔵 🏆 Leaderboard", "game leaderboard"), cbs)
+            self.assertIn(("⚪ 👤 Profile", "game profile"), cbs)
             self.assertFalse(_sent_remove_keyboard(captured))
         finally:
             engine.shutdown()
@@ -182,12 +182,12 @@ class LossFinishButtonsTests(unittest.TestCase):
             self.assertTrue(result.ok)
             cbs = _inline_callbacks(captured)
             # The loss leans to getting stronger, not titles.
-            self.assertIn(("📚 Browse skills", "skill school"), cbs)
-            self.assertIn(("🛒 Shop gear", "game shop"), cbs)
-            self.assertIn(("🔁 Rematch arena", "game rematch"), cbs)
+            self.assertIn(("🔵 📚 Browse skills", "skill school"), cbs)
+            self.assertIn(("⚪ 🛒 Shop gear", "game shop"), cbs)
+            self.assertIn(("🟢 🔁 Rematch arena", "game rematch"), cbs)
             self.assertFalse(_sent_remove_keyboard(captured))
             # No Equip row on a loss: no title was unlocked.
-            self.assertFalse(any(label.startswith("⚔️ Equip")
+            self.assertFalse(any("⚔️ Equip" in label
                                  for label, _data in cbs))
         finally:
             engine.shutdown()
@@ -199,10 +199,10 @@ class LossFinishButtonsTests(unittest.TestCase):
         from nomorals.social.chat.tgbot_buttons import buttons_for_text
         kb = buttons_for_text(
             "The House wins! 50 points and coins credited.")
-        self.assertEqual(kb, [[("🔁 Rematch", "game rematch"),
-                               ("🏆 Leaderboard", "game leaderboard")],
-                              [("👤 Profile", "game profile"),
-                               ("📊 Analysis", "game analysis from:final")]])
+        self.assertEqual(kb, [[("🟢 🔁 Rematch", "game rematch"),
+                               ("🔵 🏆 Leaderboard", "game leaderboard")],
+                              [("⚪ 👤 Profile", "game profile"),
+                               ("⚪ 📊 Analysis", "game analysis from:final")]])
 
 
 class QuitFinishButtonsTests(unittest.TestCase):

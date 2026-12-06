@@ -307,8 +307,8 @@ class TestTelegramButtons:
         kb = buttons_for_text(msg)
         assert kb is not None
         flat = [b for row in kb for b in row]
-        assert ("1", "play pick a1b2c3d4 1") in flat
-        assert ("2", "play pick a1b2c3d4 2") in flat
+        assert ("🟢 1", "play pick a1b2c3d4 1") in flat
+        assert ("🟢 2", "play pick a1b2c3d4 2") in flat
 
     def test_no_marker_no_buttons(self):
         from nomorals.social.chat.tgbot_buttons import buttons_for_text

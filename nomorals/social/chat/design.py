@@ -37,6 +37,8 @@ roles onto those styles, it does not rebuild the maps.
 
 from __future__ import annotations
 
+import re
+
 from .text_styles import apply_style, base_map
 
 __all__ = [
@@ -55,6 +57,12 @@ __all__ = [
     "stat_block",
     "result_banner",
     "moderation_banner",
+    "liveness_mark",
+    "signal",
+    "mood_mark",
+    "button_tone",
+    "tone_label",
+    "tone_keyboard",
 ]
 
 #: The house divider — the music card's rule, shared by every
@@ -300,3 +308,187 @@ def moderation_banner(moment: str) -> str:
         return f"{icon} {section(label)}"
     except Exception:  # noqa: BLE001 - styling never eats a message
         return ""
+
+
+#: Liveness marks: the one-glyph verdict on a surface or service —
+#: 🟢 is live, 🔴 is down. The same pair everywhere a status is
+#: shown (platforms, providers, bridges), never re-invented per
+#: surface, so "running" reads the same in every view.
+_LIVENESS_MARKS: dict[bool, str] = {True: "🟢", False: "🔴"}
+
+
+def liveness_mark(running: bool) -> str:
+    """The liveness glyph for a running/not-running surface
+    (``True`` → ``🟢``, anything else → ``🔴``). Never raises."""
+    try:
+        return _LIVENESS_MARKS[bool(running)]
+    except Exception:  # noqa: BLE001 - styling never eats a message
+        return "🔴"
+
+
+#: Signal marks: the one-glyph verdict on a moment — success,
+#: warning, error, info, live, down, working, locked, new, tip.
+#: The same mark for the same meaning everywhere, never a fresh
+#: emoji per surface. Unknown kinds render as ``""`` — never a
+#: guessed mark.
+_SIGNALS: dict[str, str] = {
+    "success": "✅",
+    "warning": "⚠️",
+    "error": "❌",
+    "info": "ℹ️",
+    "live": "🟢",
+    "down": "🔴",
+    "working": "⏳",
+    "locked": "🔒",
+    "new": "✨",
+    "tip": "💡",
+}
+
+
+def signal(kind: str) -> str:
+    """The signal mark for ``kind`` (``"success"`` → ``✅``), or
+    ``""`` for an unknown kind. Never raises."""
+    try:
+        return _SIGNALS[str(kind or "").lower()]
+    except Exception:  # noqa: BLE001 - styling never eats a message
+        return ""
+
+
+#: Mood marks: one emoji per mood label in the closed label space
+#: (``nomorals/partner/mood.py`` ``MOOD_LABELS`` — 18 labels).
+#: Unknown labels render as ``""`` — a mood never guessed.
+_MOOD_MARKS: dict[str, str] = {
+    "happy": "😊",
+    "excited": "🤩",
+    "affectionate": "🥰",
+    "playful": "😜",
+    "calm": "😌",
+    "tired": "😴",
+    "annoyed": "🙄",
+    "irritated": "😠",
+    "angry": "😡",
+    "jealous": "😤",
+    "needy": "🥺",
+    "vulnerable": "🥹",
+    "distant": "😐",
+    "cold": "🧊",
+    "sad": "😢",
+    "anxious": "😰",
+    "proud": "🌟",
+    "suspicious": "🤨",
+}
+
+
+def mood_mark(label: str) -> str:
+    """The mood mark for a mood ``label`` (``"calm"`` → ``😌``), or
+    ``""`` for an unknown label. Never raises."""
+    try:
+        return _MOOD_MARKS[str(label or "").lower()]
+    except Exception:  # noqa: BLE001 - styling never eats a message
+        return ""
+
+
+#: Button tones (owner, 2026-12-06 — "inline buttons should start
+#: having colors"): Telegram and WhatsApp inline buttons carry NO
+#: native color attribute — both APIs take label + callback only
+#: (the codebase's own ``Button = (label, data)`` tuples throughout;
+#: the Discord adapter drops the ``buttons`` argument entirely and
+#: sends text only, so no native Discord style is in use either).
+#: Color therefore rides as the LEADING tone marker, one per
+#: button, with a fixed meaning — 🟢 go/safe/live · 🔴 stop/danger ·
+#: 🔵 info/view · 🟡 warning/attention · ⚪ neutral. The marker is
+#: derived from the callback's action verbs, never hand-picked per
+#: button, so every button inherits it through the shared builders
+#: (:func:`tone_label`, applied in ``_personal_btn``,
+#: ``adaptive_buttons._btn``, ``hub.keyboard_for_screen`` and the
+#: ``buttons_for_text`` wrapper). A leading emoji that already IS
+#: a tone (⚠️ ✅ ❌ 🛑 ⛔) is swapped for its circle, so every
+#: button wears exactly one marker.
+_BUTTON_TONE_WORDS: dict[str, frozenset[str]] = {
+    "🔴": frozenset({
+        "off", "stop", "cancel", "delete", "remove", "ban", "kick",
+        "mute", "quit", "leave", "purge", "block", "deny", "reject",
+        "attack", "fury", "strike", "slay", "hit", "fight", "battle",
+    }),
+    "🟡": frozenset({
+        "errors", "error", "warn", "warning", "warnings", "appeal",
+        "pause", "hold", "report", "flag", "review",
+    }),
+    "🟢": frozenset({
+        "start", "join", "confirm", "approve", "save", "send",
+        "play", "resume", "run", "refresh", "retry", "equip",
+        "claim", "collect", "accept", "yes", "ok", "unban",
+        "unmute", "create", "add", "open", "cast", "use", "rematch",
+    }),
+    "🔵": frozenset({
+        "status", "providers", "help", "stats", "info", "list",
+        "history", "view", "show", "detail", "details", "back",
+        "menu", "hub", "search", "settings", "next", "prev",
+        "previous", "more", "skill", "skills", "leaderboard",
+    }),
+}
+#: Tone priority when several verbs match: danger first — a
+#: button that both views and warns IS the warning.
+_BUTTON_TONE_PRIORITY: tuple[str, ...] = ("🔴", "🟡", "🟢", "🔵")
+#: Leading emoji that already carry a tone — swapped for the
+#: circle so the button wears exactly one marker.
+_TONE_EQUIVALENTS: dict[str, str] = {
+    "⚠️": "🟡", "✅": "🟢", "❌": "🔴", "🛑": "🔴", "⛔": "🔴",
+}
+_TONE_MARKERS: tuple[str, ...] = ("🟢", "🔴", "🔵", "🟡", "⚪")
+
+
+#: Tone lookup order: the action verb is the LAST tone word in
+#: the callback — the command noun comes first ("quit confirm"
+#: is a go, not a stop; "research approve latest" approves).
+#: A button that both views and warns IS the warning only when
+#: the warning word is the action.
+def button_tone(data: str) -> str:
+    """The tone marker for a button's callback ``data`` — the
+    last action verb inside it wins. No verb matches → ⚪
+    (neutral, never a guessed color). Never raises."""
+    try:
+        words = re.findall(r"[a-z]+", str(data or "").lower())
+        for word in reversed(words):
+            for tone in _BUTTON_TONE_PRIORITY:
+                if word in _BUTTON_TONE_WORDS[tone]:
+                    return tone
+        return "⚪"
+    except Exception:  # noqa: BLE001 - styling never eats a button
+        return "⚪"
+
+
+def tone_label(label: str, data: str = "") -> str:
+    """A button label wearing its tone marker (``"Power status"`` +
+    ``"power status"`` → ``"🔵 ⚡ Power status"`` — the domain
+    icon stays, the tone leads). Idempotent: a label that already
+    starts with a tone marker passes through unchanged; a leading
+    tone-equivalent emoji (⚠️ ✅ ❌) is swapped for its circle.
+    Never raises; an empty label renders as the bare marker."""
+    try:
+        text = str(label or "")
+        marker = button_tone(data)
+        for mark in _TONE_MARKERS:
+            if text.startswith(mark):
+                return text
+        for equiv, tone in _TONE_EQUIVALENTS.items():
+            if text.startswith(equiv):
+                rest = text[len(equiv):].lstrip()
+                use = marker if marker != "⚪" else tone
+                return f"{use} {rest}" if rest else use
+        return f"{marker} {text}" if text else marker
+    except Exception:  # noqa: BLE001 - styling never eats a button
+        return str(label or "")
+
+
+def tone_keyboard(keyboard) -> list[list[tuple[str, str]]] | None:
+    """A whole keyboard wearing its tones — every button through
+    :func:`tone_label`. ``None`` passes through; the input is never
+    mutated. Never raises."""
+    try:
+        if not keyboard:
+            return keyboard
+        return [[(tone_label(label, data), data) for label, data in row]
+                for row in keyboard]
+    except Exception:  # noqa: BLE001 - styling never eats a button
+        return keyboard

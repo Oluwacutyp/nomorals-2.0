@@ -402,8 +402,8 @@ class ButtonsTests(unittest.TestCase):
 
         kb = buttons_for_text("⚠️ confirm: /quit — are you sure?")
         self.assertEqual(
-            kb, [[("❌ Cancel", "quit cancel"),
-                  ("✅ Confirm", "quit confirm")]])
+            kb, [[("🔴 Cancel", "quit cancel"),
+                  ("🟢 Confirm", "quit confirm")]])
 
     def test_nav_row(self):
         row = nav_row(("🏠 Home", "menu:home"), ("‹ Back", "menu:back"))

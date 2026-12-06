@@ -152,12 +152,18 @@ def hub_keyboard() -> Keyboard:
     """Hub card buttons, packed two per row (the grid — THE house
     standard for buttons since the owner's 2026-11-07 grid order,
     stated once in tgbot_buttons.grid_layout). Dynamic per
-    screen — this is the hub screen's set, not a global menu."""
-    return [
+    screen — this is the hub screen's set, not a global menu.
+    Every button wears its tone marker (owner, 2026-12-06) —
+    toned here, at the builder, so direct callers get the same
+    keyboard ``keyboard_for_screen("hub")`` returns (toning is
+    idempotent, so the double pass there changes nothing)."""
+    from .design import tone_keyboard as _tone_keyboard
+
+    return _tone_keyboard([
         _row(("🌐 Proxy", "toolhub proxy"),
              ("💳 BIN lookup", "toolhub bin")),
         _row(("❓ Help", "toolhub help")),
-    ]
+    ])
 
 
 def proxy_keyboard() -> Keyboard:
@@ -223,9 +229,13 @@ SCREEN_NAMES: tuple[str, ...] = tuple(_SCREEN_BUILDERS)
 
 def keyboard_for_screen(screen: str) -> Keyboard:
     """Screen name → that screen's keyboard (single source of truth
-    for both button-derivation hooks)."""
+    for both button-derivation hooks). Every button wears its tone
+    marker (owner, 2026-12-06) — applied here so no screen builder
+    has to tone its own rows."""
+    from .design import tone_keyboard as _tone_keyboard
+
     builder = _SCREEN_BUILDERS.get(screen, hub_keyboard)
-    return builder()
+    return _tone_keyboard(builder())
 
 
 # ── cooldowns ──────────────────────────────────────────────────────────

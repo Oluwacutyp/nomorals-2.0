@@ -54,10 +54,10 @@ class TestAdaptiveButtons(unittest.TestCase):
             payload={"job": "memory-consolidation", "ok": True})
         flat = {label: data for row in kb for label, data in row}
         # Memory-system actions (NOT /memory — that is a game).
-        self.assertEqual(flat["🧠 Recall"], "recall")
-        self.assertEqual(flat["📋 Memories"], "memories")
-        self.assertEqual(flat["📋 Jobs"], "schedule list")
-        self.assertEqual(flat["🔁 Re-run"],
+        self.assertEqual(flat["⚪ 🧠 Recall"], "recall")
+        self.assertEqual(flat["⚪ 📋 Memories"], "memories")
+        self.assertEqual(flat["🔵 📋 Jobs"], "schedule list")
+        self.assertEqual(flat["🟢 🔁 Re-run"],
                          "schedule run memory-consolidation")
         self.assertNotIn("⏭️ Next", flat)
         self.assertNotIn("🔍 Expand", flat)
@@ -73,8 +73,8 @@ class TestAdaptiveButtons(unittest.TestCase):
             output_kind="scheduled",
             payload={"job": "nightly-backup", "ok": False})
         flat = {label: data for row in kb for label, data in row}
-        self.assertEqual(flat["🔁 Re-run"], "schedule run nightly-backup")
-        self.assertEqual(flat["📋 Jobs"], "schedule list")
+        self.assertEqual(flat["🟢 🔁 Re-run"], "schedule run nightly-backup")
+        self.assertEqual(flat["🔵 📋 Jobs"], "schedule list")
         self._all_callbacks_valid(kb)
 
     def test_scheduled_success_content_gets_no_strip(self):
@@ -90,9 +90,9 @@ class TestAdaptiveButtons(unittest.TestCase):
         kb = adaptive_buttons_for(output_kind="search",
                                   payload={"query": "cats"})
         flat = {label: data for row in kb for label, data in row}
-        self.assertEqual(flat["💾 Save query"], "remember cats")
-        self.assertEqual(flat["🔬 Deep research"], "searchdeep cats")
-        self.assertEqual(flat["🔁 Search again"], "search cats")
+        self.assertEqual(flat["⚪ 💾 Save query"], "remember cats")
+        self.assertEqual(flat["⚪ 🔬 Deep research"], "searchdeep cats")
+        self.assertEqual(flat["🔵 🔁 Search again"], "search cats")
         self._all_callbacks_valid(kb)
 
     def test_search_without_query_gets_none(self):
@@ -138,7 +138,7 @@ class TestAdaptiveButtons(unittest.TestCase):
         kb = adaptive_buttons_for(
             text="The House wins — points and coins credited")
         flat = {label: data for row in kb for label, data in row}
-        self.assertEqual(flat["🔁 Rematch"], "game rematch")
+        self.assertEqual(flat["🟢 🔁 Rematch"], "game rematch")
         self._all_callbacks_valid(kb)
 
     def test_plain_text_gets_none(self):
@@ -246,8 +246,8 @@ class TestNotifierAdaptiveButtons(unittest.TestCase):
         self.assertTrue(out.delivered)
         flat = {label: data for row in sent["buttons"]
                 for label, data in row}
-        self.assertEqual(flat["🧠 Recall"], "recall")
-        self.assertEqual(flat["🔁 Re-run"],
+        self.assertEqual(flat["⚪ 🧠 Recall"], "recall")
+        self.assertEqual(flat["🟢 🔁 Re-run"],
                          "schedule run memory-consolidation")
 
     def test_push_without_kind_gets_explicit_no_buttons(self):
@@ -292,7 +292,7 @@ class TestNotifierAdaptiveButtons(unittest.TestCase):
                    "memory:\nmode: additive")
         flat = {label: data for row in sent["buttons"]
                 for label, data in row}
-        self.assertEqual(flat["🔁 Re-run"],
+        self.assertEqual(flat["🟢 🔁 Re-run"],
                          "schedule run memory-consolidation")
 
 

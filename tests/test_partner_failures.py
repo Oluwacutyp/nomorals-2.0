@@ -40,8 +40,17 @@ def test_ledger_record_and_format():
     assert items[0].exc_type == "ValueError"
     assert items[0].message == "bad arg"
     out = format_failures()
-    assert "partner failures (1 total" in out
-    assert "tool_loop.test: ValueError: bad arg" in out
+    # Deliberate pin update (owner order, 2026-12-06 — "/status
+    # lacks format"): the summary no longer dumps the raw
+    # ``site: ExcType: message`` line — identical failures dedupe
+    # to one ×N line and the message speaks plain words; the type
+    # lives in the /status errors detail view. The total is the
+    # design's double-struck digits, so check it via plain().
+    from nomorals.social.chat.design import plain as _plain
+
+    assert "partner failures (1 total" in _plain(out)
+    assert "tool_loop.test: bad arg" in _plain(out)
+    assert "ValueError:" not in out
 
 
 def test_ledger_bounded():
@@ -49,7 +58,11 @@ def test_ledger_bounded():
         record_failure("tool_loop.test", ValueError("x"))
     assert failure_count() == 250
     assert len(recent_failures(limit=1000)) == 200
-    assert "250 total" in format_failures()
+    # Total is double-struck digits in the designed header now
+    # (owner order, 2026-12-06) — check it via plain().
+    from nomorals.social.chat.design import plain as _plain
+
+    assert "250 total" in _plain(format_failures())
 
 
 def test_ledger_empty_and_clear():
@@ -142,8 +155,15 @@ def test_control_status_shows_failures_only_when_present(monkeypatch):
     assert "partner failures" not in out
     record_failure("runtime.test", ValueError("boom"))
     out = inst._control_status()
-    assert "partner failures (1 total" in out
-    assert "runtime.test: ValueError: boom" in out
+    # Deliberate pin update (owner order, 2026-12-06): the card's
+    # failure block is deduped + plain-words now — the raw
+    # ``ValueError:`` prefix no longer ships in the summary; the
+    # total is double-struck digits, checked via plain().
+    from nomorals.social.chat.design import plain as _plain
+
+    assert "partner failures (1 total" in _plain(out)
+    assert "runtime.test: boom" in _plain(out)
+    assert "ValueError:" not in out
 
 
 def test_scan_subsystem_zero():

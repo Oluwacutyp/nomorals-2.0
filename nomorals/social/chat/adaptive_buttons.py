@@ -47,12 +47,19 @@ Keyboard = list[list[Button]]
 
 
 def _btn(label: str, data: str) -> Button | None:
-    """One button, or None when its payload exceeds the callback budget."""
+    """One button, or None when its payload exceeds the callback budget.
+
+    The label wears its tone marker (owner, 2026-12-06 — inline
+    buttons carry color): the tone comes from the callback's action
+    verb via :func:`design.tone_label`, so every game/adaptive button
+    inherits it through this one constructor."""
     try:
         check_callback_data(data)
     except ValueError:
         return None
-    return (label, data)
+    from .design import tone_label as _tone_label
+
+    return (_tone_label(label, data), data)
 
 
 def _row(*pairs: tuple[str, str]) -> list[Button]:

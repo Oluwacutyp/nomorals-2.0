@@ -182,7 +182,7 @@ def wide_layout(keyboard: Keyboard | None) -> Keyboard | None:
     return grid_layout(keyboard)
 
 
-def buttons_for_text(text: str) -> Keyboard | None:
+def _buttons_for_text_inner(text: str) -> Keyboard | None:
     """Return contextual inline-keyboard buttons for an outgoing reply.
 
     Returns None when no pattern matches — the message goes out plain.
@@ -369,6 +369,17 @@ def buttons_for_text(text: str) -> Keyboard | None:
     return None
 
 
+def buttons_for_text(text: str) -> Keyboard | None:
+    """The public face of :func:`_buttons_for_text_inner`: the same
+    contextual keyboard, with every button wearing its tone marker
+    (owner, 2026-12-06 — inline buttons carry color; the tone comes
+    from each callback's action verb, applied here so no pattern
+    branch has to tone its own rows)."""
+    from .design import tone_keyboard as _tone_keyboard
+
+    return _tone_keyboard(_buttons_for_text_inner(text))
+
+
 # ── personal bot (USER-ONLY) — contextual keyboards ─────────────────────
 # The personal bot is owner-only, so its replies carry richer keyboards
 # than the gated bot's: category jumps for /help, power controls, and
@@ -390,12 +401,19 @@ def buttons_for_text(text: str) -> Keyboard | None:
 
 
 def _personal_btn(label: str, data: str) -> Button | None:
-    """One personal button, or None when its payload exceeds budget."""
+    """One personal button, or None when its payload exceeds budget.
+
+    The label wears its tone marker (owner, 2026-12-06 — inline
+    buttons carry color): the tone comes from the callback's action
+    verb via :func:`design.tone_label`, so every personal button
+    inherits it through this one constructor."""
     try:
         check_callback_data(data)
     except ValueError:
         return None
-    return (label, data)
+    from .design import tone_label as _tone_label
+
+    return (_tone_label(label, data), data)
 
 
 def _personal_row(*pairs: tuple[str, str]) -> list[Button]:
@@ -517,11 +535,48 @@ def personal_buttons_for(text: str, last_command: str = "") -> Keyboard | None:
         return [row] if row else None
 
     # ── status / providers / model — cross-links ──
+    if kind == "status" and rest.split(None, 1)[:1] == ["errors"]:
+        # The failures detail view: page through the ledger with
+        # the nav lines the view itself prints (the /wisdom read
+        # shape — the buttons re-run exactly those commands), and
+        # 📊 Status walks back to the card.
+        import re as _re
+
+        pairs: list[tuple[str, str]] = []
+        prev = _re.search(r"← prev: (/status errors [^\n\r]+)",
+                          text or "")
+        nxt = _re.search(r"next → (/status errors [^\n\r]+)",
+                         text or "")
+        if prev:
+            pairs.append(("⬅️ Previous", prev.group(1).strip()[1:]))
+        if nxt:
+            pairs.append(("Next ➡️", nxt.group(1).strip()[1:]))
+        rows = []
+        if pairs:
+            row = _personal_row(*pairs)
+            if row:
+                rows.append(row)
+        back = _personal_row(("📊 Status", "status"))
+        if back:
+            rows.append(back)
+        return rows or None
     if kind == "status":
+        # The failures drill-in: the ⚠️ All errors button opens the
+        # full ledger (owner, 2026-12-06). It earns its place only
+        # when the card actually shows the failures block — a
+        # healthy card has nothing behind the button (dynamic
+        # buttons: the strip reflects what the message shows).
+        rows = []
         row = _personal_row(
             ("⚡ Power status", "power status"), ("📊 Providers", "providers")
         )
-        return [row] if row else None
+        if row:
+            rows.append(row)
+        if "partner failures (" in (text or ""):
+            errors_row = _personal_row(("⚠️ All errors", "status errors"))
+            if errors_row:
+                rows.append(errors_row)
+        return rows or None
     if kind == "providers":
         row = _personal_row(("📊 Status", "status"), ("📋 Commands", "list"))
         return [row] if row else None

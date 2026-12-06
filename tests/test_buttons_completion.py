@@ -152,8 +152,8 @@ def test_plain_send_derives_buttons_from_the_fresh_command(tmp_path):
     flat = [pair for row in cmd.get("buttons") or [] for pair in row]
     # The personal set for a /search origin (the same derivation
     # the Telegram bot adapter performs for this exact turn).
-    assert ["🔁 Search again", "search cats"] in flat, cmd
-    assert ["🔬 Deep research", "searchdeep cats"] in flat, cmd
+    assert ["🔵 🔁 Search again", "search cats"] in flat, cmd
+    assert ["⚪ 🔬 Deep research", "searchdeep cats"] in flat, cmd
 
 
 def test_explicit_buttons_win_and_empty_stays_empty(tmp_path):

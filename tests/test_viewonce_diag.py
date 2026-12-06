@@ -345,9 +345,14 @@ def test_platforms_line_carries_bridge_build(tmp_path):
     finally:
         rt.gateway.adapters.pop("whatsapp", None)
         rt.gateway._known.pop("whatsapp", None)
-    assert "whatsapp: running" in reply
-    assert "commit abc1234" in reply
-    assert "built 2026-11-12T00:00:00Z" in reply
+    # Deliberate pin update (owner order, 2026-12-06): the listing
+    # wears the design now — facts via plain().
+    from nomorals.social.chat.design import plain as _plain
+
+    plain = _plain(reply)
+    assert "whatsapp: running" in plain
+    assert "commit abc1234" in plain
+    assert "built 2026-11-12T00:00:00Z" in plain
 
 
 def test_platforms_line_without_build_says_unknown(tmp_path):
@@ -380,9 +385,14 @@ def test_platforms_line_without_build_says_unknown(tmp_path):
     finally:
         rt.gateway.adapters.pop("whatsapp", None)
         rt.gateway._known.pop("whatsapp", None)
-    assert "whatsapp: running" in reply
-    assert "(build unknown)" in reply
-    assert "commit" not in reply
+    # Deliberate pin update (owner order, 2026-12-06): the listing
+    # wears the design now — facts via plain().
+    from nomorals.social.chat.design import plain as _plain
+
+    plain = _plain(reply)
+    assert "whatsapp: running" in plain
+    assert "(build unknown)" in plain
+    assert "commit" not in plain
 
 
 # ── 6. the vault fix (2026-11-23): group capture, status kind,

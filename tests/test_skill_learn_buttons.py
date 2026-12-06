@@ -183,10 +183,10 @@ class GameFallbackUnchangedTests(unittest.TestCase):
         # Leaderboard pair is untouched.
         kb = buttons_for_text(
             "The House wins! 50 points and coins credited.")
-        self.assertEqual(kb, [[("🔁 Rematch", "game rematch"),
-                               ("🏆 Leaderboard", "game leaderboard")],
-                              [("👤 Profile", "game profile"),
-                               ("📊 Analysis",
+        self.assertEqual(kb, [[("🟢 🔁 Rematch", "game rematch"),
+                               ("🔵 🏆 Leaderboard", "game leaderboard")],
+                              [("⚪ 👤 Profile", "game profile"),
+                               ("⚪ 📊 Analysis",
                                 "game analysis from:final")]])
 
     def test_adaptive_game_fallback_is_gone(self):
@@ -209,11 +209,11 @@ class GameFallbackUnchangedTests(unittest.TestCase):
                 ("🥋 My skills", "skill"),
             ]})
         self.assertEqual(kb, [
-            [("⬆️ Upgrade Slaying Force (9000c)",
+            [("🔵 ⬆️ Upgrade Slaying Force (9000c)",
               "skill upgrade slaying_force"),
-             ("⚔️ Cast in Arena", "game arena")],
-            [("👑 Cutyp's Heir", "title set cutyps_heir"),
-             ("🥋 My skills", "skill")],
+             ("⚪ ⚔️ Cast in Arena", "game arena")],
+            [("⚪ 👑 Cutyp's Heir", "title set cutyps_heir"),
+             ("🔵 🥋 My skills", "skill")],
         ])
 
 

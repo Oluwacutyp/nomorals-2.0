@@ -18,6 +18,7 @@ its callers would defeat the purpose.
 
 from __future__ import annotations
 
+import re
 import threading
 import time
 from collections import deque
@@ -25,7 +26,8 @@ from dataclasses import dataclass
 from nomorals.core import failure_store as _failure_store
 
 __all__ = ["Failure", "record_failure", "recent_failures",
-           "failure_count", "clear_failures", "format_failures"]
+           "failure_count", "clear_failures", "format_failures",
+           "group_failures"]
 
 #: Ring size: enough to see a failing site's history, small enough to
 #: never grow. Oldest entries drop off silently by design.
@@ -110,14 +112,80 @@ def clear_failures() -> None:
         _store.clear()
 
 
+def _plain_failure_message(site: str, exc_type: str,
+                           message: str) -> str:
+    """A raw exception string in plain words (the same shape as
+    ``RuntimeMeta._plain_model_reason``: a companion that speaks
+    like a system, not a traceback). The exception TYPE is never
+    part of the message — the detail view shows it in its own
+    field. Unknown messages pass through unchanged: plain words
+    must never invent a cause."""
+    text = (message or "").strip()
+    low = text.lower()
+    if "burst guard" in low or "baileys safety guard" in low:
+        count = re.search(r"(\d+)\s+sends?\s+in\s+60s", text)
+        tail = f" ({count.group(1)} sends in 60s)" if count else ""
+        return ("sends held by the burst guard — pacing, not "
+                f"blasting{tail}")
+    if "timed out" in low or "timeout" in low:
+        return "took too long — try again shortly"
+    if "connection refused" in low or "errno 111" in low:
+        return "connection refused — not running"
+    if "rate limit" in low or "429" in low:
+        return "rate limited — recovers on its own"
+    return text
+
+
+def group_failures(items: list[Failure]
+                   ) -> list[tuple[Failure, int]]:
+    """Newest-first DISTINCT failures: identical (site, type,
+    message) entries collapse to their newest record plus a count.
+    ``items`` is newest-first (see :func:`recent_failures`); the
+    groups keep that order."""
+    groups: dict[tuple[str, str, str], list] = {}
+    order: list[tuple[str, str, str]] = []
+    for f in items or ():
+        key = (f.site, f.exc_type, f.message)
+        if key in groups:
+            groups[key][1] += 1
+        else:
+            groups[key] = [f, 1]
+            order.append(key)
+    return [(groups[k][0], groups[k][1]) for k in order]
+
+
+#: Summary lines cap the plain-words message: the full text lives
+#: behind the /status ⚠️ All errors button, never dumped raw into
+#: the card.
+_SUMMARY_MESSAGE_CHARS = 160
+
+
 def format_failures(limit: int = 20) -> str:
-    """One human-readable block for the ``/status`` reply."""
-    items = recent_failures(limit)
+    """One human-readable block for the ``/status`` reply.
+
+    Identical failures collapse to ONE line with a ×N count and the
+    newest timestamp — five identical burst-guard holds read as one
+    line, not five (owner, 2026-12-06). The message speaks plain
+    words, never a raw ``ExcType:`` prefix or raw guard jargon; the
+    total stays visible, in the design's double-struck digits."""
+    from ...social.chat.design import digits as _digits
+    from ...social.chat.design import number as _number
+
+    items = recent_failures(limit=1000)
     if not items:
         return "no partner failures recorded."
-    lines = [f"⚠️ partner failures ({failure_count()} total, "
-             f"showing {len(items)} newest):"]
-    for f in items:
+    # Group FIRST, then take the newest ``limit`` groups: slicing
+    # the raw records first would under-count a duplicate run
+    # straddling the window edge (five identical holds + one
+    # newer distinct failure read as ×4, not ×5).
+    groups = group_failures(items)[:limit]
+    lines = [f"⚠️ partner failures ({_number(failure_count())} total, "
+             f"showing {len(groups)} newest):"]
+    for f, count in groups:
         ts = time.strftime("%m-%d %H:%M", time.localtime(f.ts))
-        lines.append(f"• {ts} {f.site}: {f.exc_type}: {f.message}")
+        plain = _plain_failure_message(f.site, f.exc_type, f.message)
+        if len(plain) > _SUMMARY_MESSAGE_CHARS:
+            plain = plain[:_SUMMARY_MESSAGE_CHARS - 1].rstrip() + "…"
+        mark = f" ×{_number(count)}" if count > 1 else ""
+        lines.append(f"• {ts} {f.site}{mark}: {_digits(plain)}")
     return "\n".join(lines)

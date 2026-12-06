@@ -80,16 +80,23 @@ class HubRuleTests(unittest.TestCase):
                             f"{screen} has a self-button: {data}")
 
     def test_r2_r4_back_buttons_land_on_the_parent_they_name(self):
+        # Button labels wear a leading tone marker (owner,
+        # 2026-12-06) — strip one marker before reading the
+        # "« Back to X" wording the test is about.
+        def _bare(label):
+            return (label[2:].lstrip()
+                    if label[:1] in "🟢🔴🔵🟡⚪" else label)
+
         for screen, parent in PARENT.items():
             backs = [(label, data)
                      for row in H.keyboard_for_screen(screen)
                      for (label, data) in row
-                     if label.startswith("« Back")]
+                     if _bare(label).startswith("« Back")]
             self.assertEqual(len(backs), 1, f"{screen}: {backs}")
             label, data = backs[0]
             self.assertEqual(NAV_TARGET[data], parent,
                              f"{screen}: Back goes to {NAV_TARGET[data]}")
-            named = label.replace("« Back to ", "").strip().lower()
+            named = _bare(label).replace("« Back to ", "").strip().lower()
             self.assertEqual(
                 named, "hub" if parent == "hub" else parent,
                 f"{screen}: label {label!r} names {named}, "

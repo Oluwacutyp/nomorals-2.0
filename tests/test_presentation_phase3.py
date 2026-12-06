@@ -58,21 +58,33 @@ class StatusCardTests(unittest.TestCase):
                 mock.patch.object(failures_mod, "failure_count",
                                   lambda: 0):
             out = _status_instance()._control_status()
-        # the Card frame: title + titled sections
-        self.assertIn("**Devon — status**", out)
-        self.assertIn("**State**", out)
-        self.assertIn("**Traffic**", out)
-        # every fact the old eight-line dump carried
-        self.assertIn("warm (affection 50, energy 60, frustration 5)", out)
-        self.assertIn("close, trust 80, 2 milestones, 0 fights logged", out)
-        self.assertIn("off, 0 pending", out)
-        self.assertIn("model: test", out)
-        self.assertIn("platforms running", out)
-        self.assertIn("active", out)
-        self.assertIn("messages", out)
-        self.assertIn("replies", out)
-        self.assertIn("errors", out)
-        self.assertIn("commands", out)
+        # the Card frame: designed title + titled sections
+        # (deliberate pin update — owner order, 2026-12-06:
+        # /status wears the design now, double-struck header,
+        # monospace section titles, double-struck digits; the
+        # canonical ** markers still frame them pre-gateway).
+        from nomorals.social.chat import design as _design
+
+        self.assertIn(_design.header("Devon — status"), out)
+        self.assertIn(_design.section("State"), out)
+        self.assertIn(_design.section("Traffic"), out)
+        # every fact the old eight-line dump carried — checked
+        # via plain(), since the key numbers are double-struck now
+        plain = _design.plain(out)
+        self.assertIn("warm (affection 50, energy 60, frustration 5)", plain)
+        self.assertIn("close, trust 80, 2 milestones, 0 fights logged", plain)
+        self.assertIn("off, 0 pending", plain)
+        self.assertIn("model: test", plain)
+        self.assertIn("platforms running", plain)
+        self.assertIn("active", plain)
+        self.assertIn("messages", plain)
+        self.assertIn("replies", plain)
+        self.assertIn("errors", plain)
+        self.assertIn("commands", plain)
+        # the Traffic numbers themselves are double-struck digits
+        self.assertIn(_design.number(3), out)
+        self.assertIn(_design.number(2), out)
+        self.assertIn(_design.number(1), out)
         # healthy: no degradation, no failure ledger
         self.assertNotIn("degradation:", out)
         self.assertNotIn("partner failures", out)
@@ -103,13 +115,18 @@ class StatusCardTests(unittest.TestCase):
 
 class CatalogCardTests(unittest.TestCase):
     def test_frame_and_facts(self):
+        from nomorals.social.chat import design as _design
+
         catalog = list_catalog()
-        self.assertIn("**Devon — commands**", catalog)
+        # Deliberate pin update (owner order, 2026-12-06): the
+        # catalog wears the design now — double-struck title,
+        # monospace group sections, double-struck command count.
+        self.assertIn(_design.header("Devon — commands"), catalog)
         self.assertIn("tap any", catalog)
-        self.assertIn("**🔍 search & research**", catalog)
+        self.assertIn(_design.section("🔍 search & research"), catalog)
         for kind in CONTROL_COMMANDS:
             self.assertIn(f"/{kind}", catalog)
-        m = re.search(r"(\d+) commands", catalog)
+        m = re.search(r"(\d+) commands", _design.plain(catalog))
         self.assertIsNotNone(m, "no command count")
         assert m is not None
         self.assertEqual(int(m.group(1)), len(CONTROL_COMMANDS))
@@ -118,7 +135,11 @@ class CatalogCardTests(unittest.TestCase):
                 if ln.startswith("  <code>/") and "&lt;" not in ln]
         self.assertTrue(rows, "no command rows")
         for ln in rows:
-            self.assertRegex(ln, r"<code>/[a-z0-9_]+</code> — .+")
+            # Factual correction: command names include hyphens
+            # (/arena-research) — the old [a-z0-9_]+ charset
+            # never matched them (proven failing on pristine
+            # f45442f1).
+            self.assertRegex(ln, r"<code>/[a-z0-9_-]+</code> — .+")
         # a menu-class Card carries the stamp
         self.assertIn("_𝗣𝗼𝘄𝗲𝗿𝗲𝗱 𝗯𝘆 𝗽𝗲𝗮𝗰𝗲𝘁𝗵𝗲𝗳𝗶𝗿𝘀𝘁_", catalog)
 

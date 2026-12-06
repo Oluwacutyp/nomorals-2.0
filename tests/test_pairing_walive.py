@@ -434,13 +434,18 @@ def test_platforms_listing_includes_never_built_platforms():
     so /start whatsapp was undiscoverable.  The listing now names
     every catalogue platform with its state and its start verb."""
     from nomorals.agents.partner.runtime import PartnerRuntime
+    from nomorals.social.chat.design import plain as _plain
 
     rt = PartnerRuntime.__new__(PartnerRuntime)
     rt.gateway = ChatGateway({"local": LocalAdapter()}, db=None)
     reply = rt.handle_control("/platforms", "local:owner")
-    assert "local:" in reply
-    assert "whatsapp: not running — start with /start whatsapp" in reply
-    assert "telegram: not running — start with /start telegram" in reply
+    # Deliberate pin update (owner order, 2026-12-06): the listing
+    # wears the design now — header, liveness mark, script names —
+    # so the facts are checked via plain(), not the raw text.
+    plain = _plain(reply)
+    assert "local:" in plain
+    assert "whatsapp: not running — start with /start whatsapp" in plain
+    assert "telegram: not running — start with /start telegram" in plain
     # known_platforms() is the catalogue union, not just the boot set.
     known = rt.gateway.known_platforms()
     assert "whatsapp" in known and "local" in known

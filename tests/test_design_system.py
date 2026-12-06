@@ -212,7 +212,7 @@ class GameResultDesignTests(unittest.TestCase):
         labels = [label for row in kb for label, _ in row]
         # Hardcoded-buttons S2 fix: the rematch names the game
         # parsed from the card head ("Rematch slots" here).
-        self.assertIn("🔁 Rematch slots", labels)
+        self.assertIn("🟢 🔁 Rematch slots", labels)
 
     def test_no_winner_means_no_banner(self):
         from nomorals.games.engine import render_game_over_card
