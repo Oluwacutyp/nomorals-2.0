@@ -383,6 +383,100 @@ def test_group_ping_unproven_presence_bot_answers_once(
     assert _texts(ad_bot["telegram-bot"]) == bot_texts
 
 
+def _help_replies(adapter):
+    """Sends that carry a /help answer: the group card ("what I do
+    here") or the DM menu home ("command menu"). The ⏳ working
+    message is not the answer — it names the command too, so it is
+    excluded here."""
+    return [t for t in _texts(adapter)
+            if ("what i do here" in t.lower()
+                or "command menu" in t.lower())
+            and not t.startswith("⏳")]
+
+
+# ── /help: the owner's correction (2026-12-06 ~16:09 MST) ─────
+# "Not apps, I meant /help command." Bare /help rides the same
+# arbitration → PeerAnswerDeferral → quote-gate path as /apps and
+# /ping (control.py:1451 parses it; "help" IS in PUBLIC_COMMANDS,
+# so no redirect; the group card and the DM menu session both
+# return through _send_control_reply, which quotes every control
+# reply). These tests drive it through the same two-runtime rig.
+
+def test_group_help_unproven_presence_bot_answers_once(
+        split_shared):
+    """The owner's /help case, shared store: the userbot copy
+    defers (presence unproven), the bot copy handles and answers
+    with the group card, the bot's reply lands on the userbot
+    stream quoting the command, the +9s sweep stands down.
+    Exactly ONE /help reply total."""
+    (rt_bot, ad_bot, _c_b, _t_b), (rt_user, ad_user, _c_u, _t_u) = \
+        split_shared
+    assert rt_user._group_surface().claim_state(
+        TG_GROUP_KEY_USER)["bot_present"] is None
+    rt_user._process_inner(
+        _tg_group_msg("/help", "h1", platform="telegram"))
+    assert _texts(ad_user["telegram"]) == []
+    assert rt_user._peer_deferral().pending_count() == 1
+    rt_bot._process_inner(
+        _tg_group_msg("/help", "h1", platform="telegram-bot"))
+    bot_replies = _help_replies(ad_bot["telegram-bot"])
+    assert len(bot_replies) == 1, _texts(ad_bot["telegram-bot"])
+    rt_user._process_inner(_bot_group_answer(
+        bot_replies[0], "m1", reply_to="h1", peer_post=False))
+    assert _texts(ad_user["telegram"]) == []
+    _sweep_both(rt_bot, rt_user, 9.0)
+    assert rt_user._peer_deferral().pending_count() == 0
+    assert _help_replies(ad_user["telegram"]) == []
+    assert _help_replies(ad_bot["telegram-bot"]) == bot_replies
+
+
+def test_group_help_divergent_store_with_observation(
+        split_divergent):
+    """Divergent stores: the ledger proof is invisible, so the
+    room itself must carry it — the bot's group-card reply
+    quoting the command, journalled on arrival, stands the
+    sweep down. One reply total."""
+    (rt_bot, ad_bot, _c_b, _t_b), (rt_user, ad_user, _c_u, _t_u) = \
+        split_divergent
+    rt_user._process_inner(
+        _tg_group_msg("/help", "h1", platform="telegram"))
+    assert rt_user._peer_deferral().pending_count() == 1
+    rt_bot._process_inner(
+        _tg_group_msg("/help", "h1", platform="telegram-bot"))
+    bot_replies = _help_replies(ad_bot["telegram-bot"])
+    assert len(bot_replies) == 1, _texts(ad_bot["telegram-bot"])
+    rt_user._process_inner(_bot_group_answer(
+        bot_replies[0], "m1", reply_to="h1", peer_post=False))
+    assert _texts(ad_user["telegram"]) == []
+    _sweep_both(rt_bot, rt_user, 9.0)
+    assert rt_user._peer_deferral().pending_count() == 0
+    assert _help_replies(ad_user["telegram"]) == []
+    assert _help_replies(ad_bot["telegram-bot"]) == bot_replies
+
+
+def test_group_help_late_answer_is_not_a_turn(split_shared):
+    """Group, shared store, the LATE shape: the bot's group-card
+    post lands on the userbot stream only AFTER the sweep already
+    stood the echo down on the answer claim. The post quotes the
+    answered command, so it is the primary's answer, never a
+    turn — the userbot sends nothing."""
+    (rt_bot, ad_bot, _c_b, _t_b), (rt_user, ad_user, _c_u, _t_u) = \
+        split_shared
+    rt_user._process_inner(
+        _tg_group_msg("/help", "h1", platform="telegram"))
+    assert rt_user._peer_deferral().pending_count() == 1
+    rt_bot._process_inner(
+        _tg_group_msg("/help", "h1", platform="telegram-bot"))
+    bot_replies = _help_replies(ad_bot["telegram-bot"])
+    assert len(bot_replies) == 1, _texts(ad_bot["telegram-bot"])
+    _sweep_both(rt_bot, rt_user, 9.0)
+    assert rt_user._peer_deferral().pending_count() == 0
+    rt_user._process_inner(_bot_group_answer(
+        bot_replies[0], "m1", reply_to="h1", peer_post=False))
+    assert _texts(ad_user["telegram"]) == []
+    assert _help_replies(ad_bot["telegram-bot"]) == bot_replies
+
+
 # ── DM: the intermittent shape ─────────────────────────────────
 
 def test_dm_apps_main_bot_echo_defers_then_stands_down(
@@ -517,6 +611,55 @@ def test_dm_apps_late_answer_is_not_a_turn(split_shared):
     rt_user._process_inner(late)
     assert _texts(ad_user["telegram"]) == []
     assert _apps_replies(ad_bot["telegram-bot"]) == bot_replies
+
+
+def test_dm_help_main_bot_echo_defers_then_stands_down(
+        split_shared):
+    """The owner's /help DM case, shared store: the echo defers
+    (the bot's copy may not have answered yet), the bot copy
+    handles and answers with the menu home, the +21s sweep
+    stands down on the proven answer. One /help reply total."""
+    (rt_bot, ad_bot, _c_b, _t_b), (rt_user, ad_user, _c_u, _t_u) = \
+        split_shared
+    rt_user._process_inner(_dm_msg(
+        "/help", "d1", platform="telegram", chat_id=BOT_TG_ID,
+        incoming=False, own=True, peer_is_bot=True))
+    assert _texts(ad_user["telegram"]) == []
+    assert rt_user._peer_deferral().pending_count() == 1
+    rt_bot._process_inner(_dm_msg(
+        "/help", "d1", platform="telegram-bot", chat_id=OWNER_TG_ID))
+    bot_replies = _help_replies(ad_bot["telegram-bot"])
+    assert len(bot_replies) == 1, _texts(ad_bot["telegram-bot"])
+    _sweep_both(rt_bot, rt_user, 21.0)
+    assert _help_replies(ad_user["telegram"]) == []
+    assert _help_replies(ad_bot["telegram-bot"]) == bot_replies
+
+
+def test_dm_help_late_answer_is_not_a_turn(split_shared):
+    """DM, shared store, the LATE shape for /help: the bot's menu
+    post arrives after the sweep stood the echo down on the
+    answer claim. It quotes the answered command, so it is the
+    primary's answer, never a turn — the userbot sends nothing."""
+    (rt_bot, ad_bot, _c_b, _t_b), (rt_user, ad_user, _c_u, _t_u) = \
+        split_shared
+    rt_user._process_inner(_dm_msg(
+        "/help", "d1", platform="telegram", chat_id=BOT_TG_ID,
+        incoming=False, own=True, peer_is_bot=True))
+    assert rt_user._peer_deferral().pending_count() == 1
+    rt_bot._process_inner(_dm_msg(
+        "/help", "d1", platform="telegram-bot", chat_id=OWNER_TG_ID))
+    bot_replies = _help_replies(ad_bot["telegram-bot"])
+    assert len(bot_replies) == 1, _texts(ad_bot["telegram-bot"])
+    _sweep_both(rt_bot, rt_user, 21.0)
+    assert rt_user._peer_deferral().pending_count() == 0
+    late = _dm_msg(bot_replies[0], "m1", platform="telegram",
+                   chat_id=BOT_TG_ID, incoming=True)
+    late.sender_id = BOT_TG_ID
+    late.meta["reply_to"] = "d1"
+    late.meta["is_owner"] = False
+    rt_user._process_inner(late)
+    assert _texts(ad_user["telegram"]) == []
+    assert _help_replies(ad_bot["telegram-bot"]) == bot_replies
 
 
 # ── the DM stamp: the adapter must not call an unknown peer human ──
