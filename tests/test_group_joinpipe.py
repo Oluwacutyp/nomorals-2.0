@@ -707,5 +707,7 @@ def test_registry_counts_include_join_pipeline():
     # 291 on pristine 2deb8285 + 11 Rose build-3 kinds (gapfix174):
     # tban, resetwarns, newfed, delfed, fban, funban, myfeds,
     # fedinfo, fedjoin, fedleave, fedadmin.
-    assert len(CONTROL_COMMANDS) == 705
-    # 693 on pristine 2deb8285 + the same 11 (gapfix174).
+    assert len(CONTROL_COMMANDS) == 711
+    # 705 was already stale on pristine 8fca24a0 (measured
+    # 710); 711 = 710 + /convtexts (the conversation version
+    # of /channeltexts): one real command added.

@@ -697,7 +697,15 @@ class DiscordAdapter(ChatAdapter):
             return False
 
 
-    def history(self, chat: ChatRef, limit: int = 20) -> list[ChatMessage]:
+    def history(self, chat: ChatRef, limit: int = 20, *,
+                include_own: bool = False,
+                include_bots: bool = False) -> list[ChatMessage]:
+        """Recent messages from the channel, oldest first.
+        include_own/include_bots default OFF (existing callers
+        — the ledger and command handlers — keep the old shape:
+        others' messages only, bots and our own skipped);
+        with them on, the bot's own messages come back as
+        incoming=False and bot authors are kept."""
         try:
 
             async def _do() -> list[ChatMessage]:
@@ -708,16 +716,20 @@ class DiscordAdapter(ChatAdapter):
                     author_id = str(getattr(message.author, "id", "") or "")
                     # Skip bots and our own messages — history feeds the
                     # brain's context, and neither is "someone talking to us".
-                    if getattr(message.author, "bot", False):
+                    if not include_bots \
+                            and getattr(message.author, "bot", False):
                         continue
-                    if me_id and author_id == me_id:
+                    is_own = bool(me_id) and author_id == me_id
+                    if is_own and not include_own:
                         continue
                     out.append(
                         ChatMessage(
                             chat=chat,
-                            incoming=True,
+                            incoming=not is_own,
                             text=message.content or "",
-                            sender=str(message.author),
+                            sender=str(getattr(
+                                message.author, "name", "")
+                                or message.author),
                             sender_id=author_id,
                             message_id=str(message.id),
                             ts=message.created_at.timestamp() if hasattr(message, "created_at") else time.time(),

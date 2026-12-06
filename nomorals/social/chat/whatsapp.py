@@ -5079,7 +5079,13 @@ class WhatsAppAdapter(ChatAdapter):
             ts=ts,
         )
 
-    def history(self, chat: ChatRef, limit: int = 20) -> list[ChatMessage]:
+    def history(self, chat: ChatRef, limit: int = 20, *,
+                include_own: bool = False,
+                include_bots: bool = False) -> list[ChatMessage]:
+        """The bridge's remembered messages for the chat,
+        oldest first.  The bridge returns both sides already,
+        so include_own/include_bots are accepted for the
+        shared export shape and change nothing here."""
         if not self.connected.is_set():
             return []
         response = self._send_cmd(

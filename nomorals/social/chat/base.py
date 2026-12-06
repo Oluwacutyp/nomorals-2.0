@@ -863,8 +863,17 @@ class ChatAdapter(ABC):
         """Show a typing indicator. Best-effort; adapters without one return False."""
         return False
 
-    def history(self, chat: ChatRef, limit: int = 20) -> list[ChatMessage]:
-        """Recent inbound history, oldest first. Empty when unavailable."""
+    def history(self, chat: ChatRef, limit: int = 20, *,
+                include_own: bool = False,
+                include_bots: bool = False) -> list[ChatMessage]:
+        """Recent history, oldest first.  Empty when
+        unavailable.  include_own/include_bots default OFF:
+        others' messages only, the shape every existing
+        caller expects; with them on, the adapter's own
+        messages come back (incoming=False) and bot authors
+        are kept — the export read.  Adapters whose read
+        already returns both sides accept the flags and
+        change nothing."""
         return []
 
     # ── message search (parity bundle #11) ───────────────

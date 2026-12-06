@@ -663,6 +663,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "sendnote": (0, None),     # /sendnote [caption] — send a video as a round video note into this chat (rides/replies to media)
     "chanstory": (1, None),    # /chanstory <channel> [text] — post to a channel as the owner
     "channeltexts": (1, None), # /channeltexts <channel> [options] — a channel's stored texts as a file
+    "convtexts": (0, None),     # /convtexts [conversation] [options] — a DM's or group's messages as a file (bare = this chat)
     "joinlink": (1, None),     # /joinlink <link or code> — join a WhatsApp group via its invite link
     "newgroup": (1, None),     # /newgroup <title> — create a Telegram group as the owner
     "newchannel": (1, None),   # /newchannel <title> — create a Telegram channel as the owner
@@ -3360,6 +3361,10 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
               "usage": "/channeltexts channel [--days N] [--since DATE] [--until DATE] [--limit N] [--format txt|md|csv] [--pull [N]] — the channel by name, its WhatsApp JID/link or its Telegram @name/id; --pull backfills a Telegram channel's archive from the userbot's history first",
               "example": "/channeltexts Gold Signals --days 7",
               "related": "/chanstory · /pair saved · /pair journal"},
+    "convtexts": {"what": "pull one DM's or group's messages as a FILE — the conversation version of /channeltexts (owner ask, 2026-12-06): the export lands in the chat as a document — conversation name, timestamps, senders, full texts, media messages as entries with their captions — and the reply carries only the coverage summary (how many messages, the span they cover, the honest limits). The read is LIVE, not an archive: conversations are never stored, so nothing is written back — Telegram DMs and groups read through the userbot's history, Discord DMs and channels through channel.history, WhatsApp through the ledger's messages for the chat (the bridge's remembered messages for the session, not the phone's full archive — the file's header says so). Your own messages are in the pull too, marked as yours. Resolution spans the platforms and never guesses between two chats with the same name: prefix wa:, tg: or dc: to pick one. A resolved channel is redirected to /channeltexts. Owner only.",
+              "usage": "/convtexts [conversation] [--days N] [--since DATE] [--until DATE] [--limit N] [--format txt|md|csv] [--pull [N]] — the conversation by name, phone, @name/id, or this chat when no name is given; --pull is the read depth (default 100, max 500)",
+              "example": "/convtexts Precious --days 7",
+              "related": "/channeltexts · /chanstory · /pair journal"},
     "joinlink": {"what": "join a WhatsApp group through its invite link, as you, from a personal surface: the bridge resolves the link first, so a dead link fails before any join attempt — a revoked link and a malformed one answer as the different facts they are. If the group files joins for admin approval, the reply says the request is in — it never claims you are a member before you are; the already-in case answers as itself and takes no action at all. A landed join (or filed request) lands in the personal journal like every act taken as you. Owner only; your standing stop halts it.",
               "usage": "/joinlink chat.whatsapp.com link or its code",
               "example": "/joinlink https://chat.whatsapp.com/AbC123xYz",
@@ -5669,7 +5674,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "forward",
       "unsend", "edit", "editmsg", "antiedit",
       "block", "unblock", "anticall", "disappear",
-      "statusreact", "poststatus", "gstatus", "statusaud", "statusviewers", "sendonce", "sendnote", "chanstory", "channeltexts", "banchecker", "gcstatus", "statusinfo",
+      "statusreact", "poststatus", "gstatus", "statusaud", "statusviewers", "sendonce", "sendnote", "chanstory", "channeltexts", "convtexts", "banchecker", "gcstatus", "statusinfo",
       "pollres", "tagall", "hidetag", "antitag", "viewonce", "vv",
       "joinlink", "newgroup", "newchannel", "leave",
       "myprofile", "privacy", "makepoll", "vcf", "addcontact",
@@ -5969,6 +5974,7 @@ LIST_ONELINERS: dict[str, str] = {
     "statusviewers": "who has viewed your WhatsApp status — /statusviewers [status id]",
     "chanstory": "post to a channel you admin, as you — /chanstory channel [text]",
     "channeltexts": "a channel's stored texts as a file — /channeltexts channel [--days N] [--format txt|md|csv] [--pull]",
+    "convtexts": "a DM's or group's messages as a file — /convtexts [conversation] [--days N] [--format txt|md|csv] [--pull [N]]",
     "joinlink": "join a WhatsApp group through its invite link, as you — /joinlink link or code",
     "newgroup": "create a Telegram group as you — /newgroup title",
     "newchannel": "create a Telegram channel as you — /newchannel title",

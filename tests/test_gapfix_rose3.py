@@ -492,4 +492,7 @@ def test_registration():
         assert any(kind in kinds for _, kinds in _HELP_GROUPS), kind
         assert any(kind in kinds for _, kinds in LIST_GROUPS), kind
     assert len(PUBLIC_COMMANDS) == 303
-    assert len(CONTROL_COMMANDS) == 705
+    assert len(CONTROL_COMMANDS) == 711
+    # 705 was already stale on pristine 8fca24a0 (measured
+    # 710); 711 = 710 + /convtexts (the conversation version
+    # of /channeltexts): one real command added.

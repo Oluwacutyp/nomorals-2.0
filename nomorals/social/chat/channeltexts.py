@@ -55,9 +55,9 @@ def slugify(name: str) -> str:
 def row_class(row: dict[str, Any]) -> str:
     """text | media | missed | own — the export's per-row kind."""
     kind = str(row.get("kind") or "")
-    if kind == "channel_post_missed":
+    if kind in ("channel_post_missed", "conversation_missed"):
         return "missed"
-    if kind == "channel_posted":
+    if kind in ("channel_posted", "conversation_posted"):
         return "own"
     if str(row.get("path") or "") \
             or str(row.get("media_kind") or "text") not in ("", "text"):
@@ -81,11 +81,15 @@ def coverage(rows: list[dict[str, Any]]) -> dict[str, Any]:
     return out
 
 
-def coverage_line(cov: dict[str, Any]) -> str:
+def coverage_line(cov: dict[str, Any], *,
+                  subject: str = "channel") -> str:
     """'12 stored posts (9 text · 2 media · 1 missed · 0 yours),
-    03 Nov 2026 09:14 → 08 Nov 2026 22:03' — the honest span."""
+    03 Nov 2026 09:14 → 08 Nov 2026 22:03' — the honest span.
+    A conversation read is live, nothing stored: the same span
+    reads as messages, without 'stored'."""
     if not cov["total"]:
-        return "nothing stored"
+        return "nothing stored" if subject == "channel" \
+            else "nothing read"
     parts = [f"{cov['text']} text"]
     if cov["media"]:
         parts.append(f"{cov['media']} media")
@@ -93,7 +97,9 @@ def coverage_line(cov: dict[str, Any]) -> str:
         parts.append(f"{cov['missed']} missed")
     if cov["own"]:
         parts.append(f"{cov['own']} yours")
-    return (f"{cov['total']} stored post(s) ({' · '.join(parts)}), "
+    noun = "message(s)" if subject == "conversation" \
+        else "stored post(s)"
+    return (f"{cov['total']} {noun} ({' · '.join(parts)}), "
             f"{stamp(cov['first_ts'])} → {stamp(cov['last_ts'])}")
 
 
@@ -194,14 +200,20 @@ def filter_rows(rows: list[dict[str, Any]],
     return out
 
 
-def _sender(row: dict[str, Any], channel_name: str) -> str:
+def _sender(row: dict[str, Any], channel_name: str, *,
+            subject: str = "channel") -> str:
     if row_class(row) == "own":
-        return "You (posted via Devon)"
+        # a channel post he published through Devon vs a message
+        # he sent in a conversation — the same "You", worded for
+        # where it was said.
+        return "You" if subject == "conversation" \
+            else "You (posted via Devon)"
     return str(row.get("poster_name") or "") or channel_name
 
 
 def _media_note(row: dict[str, Any],
-                bundle_name: str | None = None) -> str:
+                bundle_name: str | None = None,
+                *, subject: str = "channel") -> str:
     cls = row_class(row)
     kind = str(row.get("media_kind") or "media")
     if cls == "missed":
@@ -212,16 +224,20 @@ def _media_note(row: dict[str, Any],
     if path:
         name = path.replace("\\", "/").rsplit("/", 1)[-1]
         return f"[{kind} — saved file: {name}]"
+    if subject == "conversation":
+        return (f"[{kind} — the message's media itself is not "
+                f"in the export]")
     return f"[{kind} — the post's media itself is not in the archive]"
 
 
 def _entry_text(row: dict[str, Any],
-                bundle_name: str | None = None) -> str:
+                bundle_name: str | None = None,
+                *, subject: str = "channel") -> str:
     """The post's printable body: its text (a media post's
     caption included) and/or its media note."""
     text = str(row.get("text") or "")
     if row_class(row) in ("media", "missed"):
-        note = _media_note(row, bundle_name)
+        note = _media_note(row, bundle_name, subject=subject)
         return f"{note}\n{text}" if text else note
     return text
 
@@ -259,7 +275,8 @@ def render_export(rows: list[dict[str, Any]], *,
                   channel_id: str, fmt: str,
                   stored: dict[str, Any], opts: dict[str, Any],
                   exported_ts: float,
-                  bundle_names: dict[int, str] | None = None
+                  bundle_names: dict[int, str] | None = None,
+                  subject: str = "channel"
                   ) -> str:
     """The whole export file body in one format.  *rows* are
     the exported (windowed) rows; *stored* is the coverage of
@@ -268,16 +285,29 @@ def render_export(rows: list[dict[str, Any]], *,
     its media file rides under inside the export ZIP; a bundled
     row's note and the CSV saved_file name that file, so the
     text and the pictures stay joined.  Without it the render
-    is exactly the text-only shape."""
-    platform_name = "WhatsApp" if platform == "whatsapp" else "Telegram"
+    is exactly the text-only shape.
+    *subject* is "channel" (a stored archive) or "conversation"
+    (a live history read): the header then says "Conversation
+    texts", "message(s)" and "Read coverage" instead of the
+    archive's words, the Telegram archive note is skipped, and
+    a WhatsApp read names its session-scoped reach."""
+    conv = subject == "conversation"
+    platform_name = {"whatsapp": "WhatsApp",
+                     "telegram": "Telegram",
+                     "discord": "Discord"}.get(
+                         str(platform or ""), str(platform or ""))
     cov = coverage(rows)
     bundle_names = bundle_names or {}
+    noun = "message(s)" if conv else "post(s)"
     header = [
-        f"Channel texts — {channel_name}",
-        f"Platform: {platform_name} · Channel: {channel_id}",
+        f"{'Conversation' if conv else 'Channel'} texts — "
+        f"{channel_name}",
+        f"Platform: {platform_name} · "
+        f"{'Conversation' if conv else 'Channel'}: {channel_id}",
         f"Exported: {stamp(exported_ts)}",
-        f"Stored coverage: {coverage_line(stored)}",
-        f"This file: {cov['total']} post(s) · window: "
+        f"{'Read' if conv else 'Stored'} coverage: "
+        f"{coverage_line(stored, subject=subject)}",
+        f"This file: {cov['total']} {noun} · window: "
         f"{window_desc(opts)}",
     ]
     if bundle_names:
@@ -286,15 +316,20 @@ def render_export(rows: list[dict[str, Any]], *,
             if row_class(r) in ("media", "missed"))
         header.append(
             f"Media: {len(bundle_names)} file(s) bundled "
-            f"({media_rows - len(bundle_names)} media post(s) "
+            f"({media_rows - len(bundle_names)} media {noun} "
             f"without a saved file).")
-    if platform == "telegram" and stored["total"]:
+    if not conv and platform == "telegram" and stored["total"]:
         header.append(
             "Note: this archive's first stored post is "
             f"{stamp(stored['first_ts'])} — anything the channel "
             "posted earlier was not stored (Telegram channel "
             "posts were noted and dropped before this archive "
             "existed).")
+    if conv and platform == "whatsapp":
+        header.append(
+            "Note: WhatsApp history here is the bridge's "
+            "remembered messages for this session, not the "
+            "phone's full archive.")
     if fmt == "csv":
         buf = io.StringIO()
         w = csv.writer(buf)
@@ -304,7 +339,8 @@ def render_export(rows: list[dict[str, Any]], *,
             w.writerow([
                 f"{float(row.get('ts') or 0):.0f}",
                 stamp(float(row.get("ts") or 0)),
-                _sender(row, channel_name), row_class(row),
+                _sender(row, channel_name, subject=subject),
+                row_class(row),
                 str(row.get("media_kind") or ""),
                 str(row.get("text") or ""),
                 str(row.get("source_id") or ""),
@@ -320,9 +356,10 @@ def render_export(rows: list[dict[str, Any]], *,
         lines.append("")
         for i, row in enumerate(rows):
             lines.append(f"## {stamp(float(row.get('ts') or 0))} — "
-                         f"{_sender(row, channel_name)}")
+                         f"{_sender(row, channel_name, subject=subject)}")
             lines.append("")
-            lines.append(_entry_text(row, bundle_names.get(i)))
+            lines.append(_entry_text(row, bundle_names.get(i),
+                                     subject=subject))
             lines.append("")
     else:
         lines += header
@@ -330,7 +367,8 @@ def render_export(rows: list[dict[str, Any]], *,
         lines.append("─" * 60)
         for i, row in enumerate(rows):
             lines.append(f"[{stamp(float(row.get('ts') or 0))}] "
-                         f"{_sender(row, channel_name)}")
-            lines.append(_entry_text(row, bundle_names.get(i)))
+                         f"{_sender(row, channel_name, subject=subject)}")
+            lines.append(_entry_text(row, bundle_names.get(i),
+                                     subject=subject))
             lines.append("")
     return "\n".join(lines).rstrip() + "\n"

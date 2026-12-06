@@ -865,6 +865,22 @@ def _shape_full_user(full: Any, photo_count: int | None = None
     return out
 
 
+def _tg_sender_name(sender: Any) -> str:
+    """Display name from a cached Telethon sender entity —
+    first + last name, else the @username, else blank.  Pure
+    attribute reads: a name that isn't cached stays blank
+    (the export falls back to the sender id) and no fetch is
+    ever triggered for a history row."""
+    if sender is None:
+        return ""
+    first = str(getattr(sender, "first_name", "") or "").strip()
+    last = str(getattr(sender, "last_name", "") or "").strip()
+    name = f"{first} {last}".strip()
+    if name:
+        return name
+    return str(getattr(sender, "username", "") or "").strip()
+
+
 class TelegramAdapter(ChatAdapter):
     """A Telethon userbot: full account control over MTProto."""
 
@@ -4068,7 +4084,18 @@ class TelegramAdapter(ChatAdapter):
             _log.debug("telegram typing: schedule failed for chat_id=%s: %s", chat.chat_id, exc)
             return False
 
-    def history(self, chat: ChatRef, limit: int = 20) -> list[ChatMessage]:
+
+    def history(self, chat: ChatRef, limit: int = 20, *,
+                include_own: bool = False,
+                include_bots: bool = False) -> list[ChatMessage]:
+        """Recent history, oldest first.  The userbot's own
+        archive is the read — both sides of the conversation
+        come back, so include_own/include_bots are accepted
+        for the shared export shape and change nothing here.
+        Sender names come from the sender entity Telethon
+        already holds for the message, never a fetch: a name
+        that isn't cached stays blank and the caller falls
+        back to the sender id."""
         client = self._client
         if client is None:
             return []
@@ -4108,6 +4135,10 @@ class TelegramAdapter(ChatAdapter):
                         chat=chat,
                         incoming=not bool(getattr(msg, "out", False)),
                         text=getattr(msg, "raw_text", None) or "",
+                        sender=_tg_sender_name(
+                            getattr(msg, "sender", None)),
+                        sender_id=str(getattr(
+                            msg, "sender_id", "") or ""),
                         media=media_refs,
                         message_id=str(getattr(msg, "id", "")),
                         ts=(msg.date.timestamp() if getattr(msg, "date", None) else time.time()),
@@ -4162,8 +4193,12 @@ class TelegramAdapter(ChatAdapter):
             doc_size = int(getattr(doc, "size", 0) or 0) \
                 if doc is not None else 0
             if not media_download_allowed(
-                    ChatKind.CHANNEL, doc_size, self.media_in_groups,
+                    chat.kind, doc_size, self.media_in_groups,
                     self.media_max_mb):
+                # was hardcoded ChatKind.CHANNEL: the gate then
+                # read every DM/group download as a channel one
+                # (groups refused outright, DMs allowed without
+                # the group gate).  The chat's own kind decides.
                 _log.debug("telegram: pull download refused "
                            "(size gate) for %s", message_id)
                 return ""

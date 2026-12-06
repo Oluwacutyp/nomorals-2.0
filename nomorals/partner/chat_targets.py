@@ -295,6 +295,22 @@ def _adapter_chat_rows(adapter: Any, platform: str) -> list[tuple[str, str]]:
                     rows.append((f"{platform}:{cid}", title))
         except Exception:  # noqa: BLE001
             pass
+    # A Discord DM has no chat row and no group row: the
+    # counterpart's name lives in contacts() (a dm_id + a
+    # display name), and without it a DM is unresolvable by
+    # name.  The title index still deduplicates by key.
+    contacts = getattr(adapter, "contacts", None)
+    if callable(contacts):
+        try:
+            for entry in contacts() or []:
+                cid = str(entry.get("dm_id")
+                          or entry.get("id") or "").strip()
+                title = str(entry.get("name")
+                            or entry.get("title") or "").strip()
+                if cid:
+                    rows.append((f"{platform}:{cid}", title))
+        except Exception:  # noqa: BLE001 - a listing is a hint source
+            pass
     return rows
 
 
@@ -306,13 +322,16 @@ def resolve_chat_target(
     current_platform: str = "",
     db: Any = None,
     adapters: Iterable[Any] = (),
+    platform_scope: str = "",
 ) -> ChatTargetResolution:
     """Resolve one human chat reference to a chat key.
 
     See the module docstring for the accepted forms and the
     honesty rules. ``adapters`` are duck-typed chat adapters (for
-    name sources); ``db`` backs the title index.
-    """
+    name sources); ``db`` backs the title index.  ``platform_scope``
+    limits the name and bare-number paths to one platform (a wa:/
+    tg:/dc: prefix on the caller's side) — a full key still
+    resolves verbatim, whatever the scope."""
     res = ChatTargetResolution()
     text = (raw or "").strip()
     if not text or text.lower() in ("this", "here", "self"):
@@ -331,21 +350,27 @@ def resolve_chat_target(
     # 3. Numbers: a phone number names a WhatsApp DM; from a
     # Telegram-family chat a bare numeric id names a Telegram chat.
     compact = re.sub(r"[\s\-()]", "", text)
+    # a leading "-" is the Telegram supergroup/group sign, not
+    # punctuation: compact strips it, so keep it for the id —
+    # resolving "-100222333444" as telegram:100222333444 would
+    # name a different chat entirely.
+    tid = ("-" if text.strip().startswith("-") else "") + compact
     if _PHONE_RE.match(text) and compact.lstrip("+").isdigit() \
             and 7 <= len(compact.lstrip("+")) <= 15:
         if (current_platform or "").lower().startswith("telegram") \
-                and _TELEGRAM_ID_RE.match(compact) \
+                and _TELEGRAM_ID_RE.match(tid) \
                 and not compact.startswith("+"):
             res.tried.append("numeric id → Telegram chat")
-            res.key = f"telegram:{compact}"
+            res.key = f"telegram:{tid}"
             return res
         res.tried.append("phone number → WhatsApp DM")
         res.key = f"whatsapp:{compact.lstrip('+')}@s.whatsapp.net"
         return res
-    if _TELEGRAM_ID_RE.match(compact) \
-            and (current_platform or "").lower().startswith("telegram"):
+    if _TELEGRAM_ID_RE.match(tid) \
+            and ((current_platform or "").lower().startswith("telegram")
+                 or platform_scope == "telegram"):
         res.tried.append("numeric id → Telegram chat")
-        res.key = f"telegram:{compact}"
+        res.key = f"telegram:{tid}"
         return res
 
     # 4. Name — every source, exact first, then unique substring.
@@ -362,6 +387,11 @@ def resolve_chat_target(
     for key, title in sources:
         if title and key not in seen:
             seen[key] = title
+    if platform_scope:
+        # the caller's prefix picked a platform: a name living
+        # on both must not come back ambiguous.
+        seen = {k: t for k, t in seen.items()
+                if k.startswith(platform_scope + ":")}
     want = text.lower()
     exact = [(k, t) for k, t in seen.items() if t.lower() == want]
     if len(exact) == 1:

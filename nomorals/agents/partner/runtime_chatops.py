@@ -187,7 +187,8 @@ class RuntimeChatOpsMixin:
         except Exception:  # noqa: BLE001 - listing is a hint
             return []
 
-    def _chatops_target(self, message: Any, raw: str
+    def _chatops_target(self, message: Any, raw: str,
+                        platform_scope: str = ""
                         ) -> tuple[Any, Any, str]:
         """Resolve one chat target for a chat-state op.
 
@@ -197,7 +198,9 @@ class RuntimeChatOpsMixin:
         the chat the command was sent in.  The adapter is the
         one holding the TARGET chat's platform (chat ops act
         where the chat lives, which may differ from the surface
-        the owner typed on)."""
+        the owner typed on).  ``platform_scope`` limits the
+        name and bare-number paths to one platform (a wa:/
+        tg:/dc: prefix) — a full key still resolves verbatim."""
         from ...partner.chat_targets import resolve_chat_target
         from ...social.chat.base import ChatRef
         from ...social.chat.chatops import kind_for_chat_key
@@ -217,7 +220,8 @@ class RuntimeChatOpsMixin:
             current_platform=str(getattr(chat, "platform", "")
                                  or ""),
             db=getattr(self.context, "db", None),
-            adapters=self._chatops_adapters())
+            adapters=self._chatops_adapters(),
+            platform_scope=platform_scope)
         if not res.resolved:
             return None, None, res.describe(raw)
         platform, _, chat_id = res.key.partition(":")
@@ -329,6 +333,8 @@ class RuntimeChatOpsMixin:
                 return self._chatops_chanstory(tail, message)
             if kind == "channeltexts":
                 return self._chatops_channeltexts(tail, message)
+            if kind == "convtexts":
+                return self._chatops_convtexts(tail, message)
             if kind == "joinlink":
                 return self._chatops_joinlink(tail, message)
             if kind in ("newgroup", "newchannel"):
@@ -2439,6 +2445,342 @@ class RuntimeChatOpsMixin:
             record_failure(  # never a gate on the delivery
                 "runtime_chatops.channeltexts_journal", exc)
         return summary
+
+    def _chatops_convtexts(self, tail: str,
+                           message: Any) -> str:
+        """/convtexts — the conversation version of
+        /channeltexts: pull one DM's or group's messages as
+        a FILE.  The read is LIVE (conversations have no
+        stored archive — nothing is kept for them, nothing
+        is written back): Telegram DMs + groups via the
+        userbot history, Discord DMs + channels via
+        channel.history, WhatsApp where the ledger already
+        holds the messages.  The export reuses the channel
+        version's render/bundle path (same formats, same
+        media ZIP shape, same download honesty), with the
+        header in conversation words.  A conversation that
+        cannot be read says so plainly with the reason —
+        never silence, never a faked row.  A resolved
+        channel is redirected to /channeltexts.  Owner-only
+        by the control gate; read-only — a standing stop
+        does not block reading his own messages."""
+        import shutil
+        import tempfile
+        import zipfile
+        from pathlib import Path
+
+        from ...partner.chat_targets import chat_title_index
+        from ...social.chat import channeltexts as _ct
+        from ...social.chat import convtexts as _cv
+        from ...social.chat.base import ChatKind, ChatRef
+
+        usage = ("usage: /convtexts [conversation] [--days N] "
+                 "[--since DATE] [--until DATE] [--limit N] "
+                 "[--format txt|md|csv] [--pull [N]] — the "
+                 "conversation by name, phone, @name/id, or "
+                 "this chat when no name is given; prefix wa: "
+                 "or tg: to pick a platform when a name lives "
+                 "on both.")
+        query, opts, error = _ct.parse_tail(tail)
+        if error:
+            return f"{error} {usage}"
+        svc = self._pairing_personal()
+        personal = svc["personal"]
+        vault = personal.vault
+
+        # Platform scoping: an alias prefix (tg:/wa:/dc:)
+        # scopes the name/number match to that platform.  A
+        # canonical full key (telegram:777…) is passed through
+        # untouched — the resolver reads it verbatim, and
+        # stripping it would strand a bare id on the wrong
+        # platform's rules.
+        want_platform = ""
+        lowered = query.lower()
+        for prefix, plat in (("wa:", "whatsapp"),
+                             ("tg:", "telegram"),
+                             ("dc:", "discord")):
+            if lowered.startswith(prefix):
+                want_platform = plat
+                query = query[len(prefix):].strip()
+                break
+
+        ref, adapter, err = self._chatops_target(
+            message, query, platform_scope=want_platform)
+        unproven_err = ""
+        if err:
+            # @username / t.me/ — no title-index entry names a
+            # chat by its handle.  The adapter's own entity
+            # resolution is the decider, and the read itself
+            # proves it: try the history read against the
+            # handle; rows back mean the target is real, an
+            # empty read means the handle never resolved and
+            # the resolver's line stands.
+            handle = ""
+            q = query.strip()
+            if q.startswith("@"):
+                handle = q[1:].strip()
+            elif "t.me/" in q:
+                handle = q.split("t.me/")[-1].strip("/") \
+                    .split("/")[0].split("?")[0].strip()
+            if handle:
+                tg = self._adapter_for("telegram")
+                if tg is not None:
+                    ref = ChatRef(
+                        platform="telegram",
+                        chat_id="@" + handle,
+                        kind=ChatKind.DM, title=handle)
+                    adapter = tg
+                    unproven_err = err
+                    err = ""
+        if err:
+            return err
+        platform = str(getattr(ref, "platform", "") or "")
+        plat_name = {"whatsapp": "WhatsApp",
+                     "telegram": "Telegram",
+                     "discord": "Discord"}.get(platform, platform)
+        if adapter is None:
+            return (f"no {plat_name} surface is connected — "
+                    f"pair one first, then the pull can read it.")
+        if want_platform and platform != want_platform:
+            return (f"“{query}” resolved on {plat_name}, not "
+                    f"{want_platform} — drop the prefix, or use "
+                    f"the name as it stands there.")
+        conv_id = str(getattr(ref, "chat_id", "") or "")
+        kind = str(getattr(ref, "kind", "") or "")
+        conv_name = str(getattr(ref, "title", "") or "")
+        settled = bool(conv_name)
+        if not settled:
+            # the full-key path resolves without a title — the
+            # title index knows the chat's name from live
+            # traffic.
+            try:
+                for key, title in chat_title_index(
+                        getattr(self.context, "db", None)):
+                    if key == f"{platform}:{conv_id}" and title:
+                        conv_name = str(title)
+                        settled = True
+                        break
+            except Exception:  # noqa: BLE001 - a hint
+                pass
+        conv_name = conv_name or conv_id
+
+        # A channel is not a conversation: its texts live in
+        # /channeltexts.  WhatsApp says so by JID; a Telegram
+        # -100… id is a supergroup OR a channel, and the two
+        # read alike — the vault's channel index is the
+        # decider: a -100… id it knows is a channel, one it
+        # doesn't is exported as a conversation.
+        is_channel = kind == ChatKind.CHANNEL
+        if not is_channel and platform == "telegram" \
+                and conv_id.startswith("-100"):
+            try:
+                is_channel = any(
+                    str(slot.get("platform") or "") == "telegram"
+                    and str(slot.get("channel_id") or "") == conv_id
+                    for slot in vault.channel_index() or [])
+            except Exception:  # noqa: BLE001 - a hint
+                is_channel = False
+        if is_channel:
+            return (f"“{conv_name}” is a channel — its texts "
+                    f"live in /channeltexts, not here. Run "
+                    f"/channeltexts {conv_name}.")
+
+        # The live read.  --pull is the read depth here
+        # (conversations have no archive to backfill into):
+        # default 100, max 500, both sides of the chat.
+        # parse_tail defaults --pull to 0 (no pull, the
+        # channel meaning) — here 0 means the default depth.
+        depth = int(opts["pull"]) or _cv.DEFAULT_PULL
+        history = getattr(adapter, "history", None)
+        if not callable(history):
+            return (f"“{conv_name}” lives on {plat_name}, but "
+                    f"that surface has no history read — "
+                    f"nothing to pull from.")
+        try:
+            msgs = history(ref, depth,
+                           include_own=True, include_bots=True) \
+                or []
+        except Exception as exc:  # noqa: BLE001
+            record_failure("runtime_chatops.convtexts_read", exc)
+            return (f"reading “{conv_name}” on {plat_name} "
+                    f"failed: {exc}")
+        if not msgs:
+            if unproven_err:
+                return unproven_err
+            return (f"nothing to export from “{conv_name}” on "
+                    f"{plat_name} — the history read came back "
+                    f"empty; the chat may be empty, or this "
+                    f"surface can't read its history.")
+
+        # Rows + the Telegram media download.  The downloaded
+        # bytes live in a scratch dir until the ZIP below has
+        # copied them in — unlike /channeltexts, nothing is
+        # saved into the vault, so the dir must outlive the
+        # pull loop.
+        rows: list[dict[str, Any]] = []
+        tmpdir = None
+        dl_ok = 0
+        dl_fail = 0
+        try:
+            download = getattr(adapter, "download_message_media",
+                               None)
+            for msg in msgs:
+                row = _cv.history_row_to_row(
+                    msg, platform=platform, conv_id=conv_id,
+                    conv_name=conv_name)
+                media = getattr(msg, "media", None) or []
+                mkind = str(getattr(media[0], "kind", "")
+                            or "") if media else ""
+                if mkind and mkind != "text" \
+                        and callable(download):
+                    if tmpdir is None:
+                        tmpdir = tempfile.mkdtemp(
+                            prefix="convtexts-pull-")
+                    try:
+                        media_path = str(download(
+                            ref,
+                            str(getattr(msg, "message_id", "")
+                                or ""),
+                            tmpdir) or "")
+                    except Exception as exc:  # noqa: BLE001
+                        record_failure(
+                            "runtime_chatops.convtexts_dl", exc)
+                        media_path = ""
+                    if media_path:
+                        dl_ok += 1
+                        row["path"] = media_path
+                    else:
+                        dl_fail += 1
+                rows.append(row)
+
+            # A DM read names its counterpart in its own rows —
+            # the display name when neither the resolution nor
+            # the title index knew the chat.  (Groups keep the
+            # index/id name: a member's name is not the group's.)
+            if kind == ChatKind.DM and not settled:
+                for row in rows:
+                    if _ct.row_class(row) != "own" \
+                            and str(row.get("poster_name") or ""):
+                        conv_name = str(row["poster_name"])
+                        break
+
+            read_cov = _ct.coverage(rows)
+            shown = _ct.filter_rows(rows, opts)
+            if not shown:
+                return (f"“{conv_name}”: nothing in that window "
+                        f"— the read holds "
+                        f"{_ct.coverage_line(read_cov, subject='conversation')}. "
+                        f"Widen the window and the messages are "
+                        f"here.")
+            bundle, missing = _ct.plan_bundle(shown)
+            bundle_names = {i: name for i, _p, name in bundle}
+            body = _ct.render_export(
+                shown, channel_name=conv_name, platform=platform,
+                channel_id=conv_id, fmt=str(opts["format"]),
+                stored=read_cov, opts=opts,
+                exported_ts=float(time.time()),
+                bundle_names=bundle_names,
+                subject="conversation")
+            filename = (f"{_ct.slugify(conv_name)}-texts."
+                        f"{opts['format']}")
+            ws = Path(str(getattr(
+                getattr(getattr(self, "context", None), "settings",
+                        None), "workspace_dir", ".") or "."))
+            out_dir = ws / "data" / "exports"
+            try:
+                out_dir.mkdir(parents=True, exist_ok=True)
+                path = out_dir / filename
+                path.write_text(body, encoding="utf-8")
+            except OSError as exc:
+                record_failure("runtime_chatops.convtexts_write",
+                               exc)
+                return (f"the export for “{conv_name}” was "
+                        f"built but writing the file failed: {exc}")
+            # The bundle: the texts file plus every media file
+            # that still exists, in one ZIP.  No images → the
+            # plain file goes out exactly as before.  A ZIP
+            # that cannot be built falls back to the plain
+            # texts file, re-rendered without bundle names so
+            # no note promises a bundle that never left.
+            zip_failed = ""
+            if bundle:
+                zip_name = f"{_ct.slugify(conv_name)}-texts.zip"
+                zip_path = out_dir / zip_name
+                try:
+                    with zipfile.ZipFile(zip_path, "w",
+                                         zipfile.ZIP_DEFLATED) as zf:
+                        zf.write(path, arcname=filename)
+                        for _i, src, arcname in bundle:
+                            zf.write(src, arcname=arcname)
+                except OSError as exc:
+                    record_failure("runtime_chatops.convtexts_zip",
+                                   exc)
+                    zip_failed = str(exc)
+                    bundle = []
+                    bundle_names = {}
+                    body = _ct.render_export(
+                        shown, channel_name=conv_name,
+                        platform=platform, channel_id=conv_id,
+                        fmt=str(opts["format"]), stored=read_cov,
+                        opts=opts,
+                        exported_ts=float(time.time()),
+                        subject="conversation")
+                    path.write_text(body, encoding="utf-8")
+                else:
+                    path = zip_path
+                    filename = zip_name
+            windowed = _ct.filter_rows(
+                rows, {**opts, "limit": 0})
+            summary = (f"📄 “{conv_name}” ({plat_name}) — "
+                       f"{len(shown)} message(s) in {filename}. "
+                       f"Read coverage: "
+                       f"{_ct.coverage_line(read_cov, subject='conversation')}.")
+            if bundle:
+                summary += (f" {len(bundle)} image(s) bundled "
+                            f"in the zip.")
+            if missing:
+                summary += (f" {missing} media message(s) have "
+                            f"no saved file.")
+            if zip_failed:
+                summary += (f" The image bundle could not be "
+                            f"built ({zip_failed}); the texts "
+                            f"file went out on its own.")
+            if len(shown) < len(windowed):
+                summary += (f" Showing the latest {len(shown)} "
+                            f"of {len(windowed)} in the window — "
+                            f"raise --limit or narrow the window "
+                            f"for the rest.")
+            if dl_ok or dl_fail:
+                summary += (f" {dl_ok} image(s) downloaded, "
+                            f"{dl_fail} could not be downloaded.")
+            gateway = getattr(self, "gateway", None)
+            send_file = getattr(gateway, "send_file", None)
+            if gateway is None or send_file is None:
+                return (f"{summary} The file is built at {path}, "
+                        f"but this surface can't carry files back.")
+            result = send_file(
+                str(getattr(message.chat, "platform", "") or ""),
+                message.chat, str(path), caption=summary,
+                name=filename)
+            if not getattr(result, "ok", False):
+                return (f"{summary} Sending the file failed: "
+                        f"{getattr(result, 'error', '') or 'send refused'} "
+                        f"(it is kept at {path}.)")
+            try:
+                personal.note_conversation_texts_exported(
+                    platform,
+                    account_id=str(rows[0].get("account") or ""),
+                    conversation_id=conv_id,
+                    conversation_name=conv_name,
+                    count=len(shown),
+                    fmt=str(opts["format"]), filename=filename)
+            except Exception as exc:  # noqa: BLE001 - a record,
+                record_failure(  # never a gate on the delivery
+                    "runtime_chatops.convtexts_journal", exc)
+            return summary
+        finally:
+            if tmpdir is not None:
+                shutil.rmtree(tmpdir, ignore_errors=True)
 
     # ── join + create + leave (parity G2) ────────────────────
 

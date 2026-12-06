@@ -1864,6 +1864,32 @@ class PersonalSurfaces:
         _append_jsonl(self.vault.journal_path, entry)
         return entry
 
+    def note_conversation_texts_exported(
+            self, platform: str, *,
+            account_id: str = "", conversation_id: str = "",
+            conversation_name: str = "", count: int = 0,
+            fmt: str = "txt", filename: str = "",
+            ts: float = 0.0) -> dict[str, Any]:
+        """Journal one /convtexts export — the sibling of
+        note_channel_texts_exported.  A conversation pull is
+        an owner act on his own messages and lands in the
+        record like every other export, as kind
+        conversation_texts_exported (not a channel post)."""
+        rec = self.resolve_event_account(platform, account_id)
+        entry = {
+            "ts": float(ts or self._clock()),
+            "kind": "conversation_texts_exported",
+            "account": rec.id,
+            "platform": platform,
+            "counterpart_id": conversation_id,
+            "poster_name": conversation_name, "media_kind": "",
+            "source_id": "", "path": "", "bytes": 0,
+            "text": "",
+            "note": f"exported {int(count)} conversation "
+                    f"message(s) as {filename or fmt}"}
+        _append_jsonl(self.vault.journal_path, entry)
+        return entry
+
     def note_profile_changed(self, platform: str, *,
                              account_id: str = "", field: str = "",
                              value: str = "",
