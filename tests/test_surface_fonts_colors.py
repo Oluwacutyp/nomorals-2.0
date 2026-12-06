@@ -184,14 +184,14 @@ class ButtonStyleTests(unittest.TestCase):
 
         self.assertEqual(button_style("power status"), "primary")
         self.assertEqual(button_style("power off"), "danger")
-        self.assertEqual(button_style("status errors"), "primary")
-        self.assertEqual(button_style("status errors 2"), "primary")
+        self.assertEqual(button_style("status errors"), "danger")
+        self.assertEqual(button_style("status errors 2"), "danger")
         self.assertEqual(button_style("game join"), "success")
         self.assertEqual(button_style("game quit"), "danger")
         self.assertEqual(button_style("play pause"), "primary")
         self.assertEqual(button_style("research approve latest"),
                          "success")
-        self.assertEqual(button_style("checkpoints"), "")
+        self.assertEqual(button_style("checkpoints"), "primary")
         # the ACTION verb wins over the command noun: "quit
         # confirm" confirms (go), it does not quit (stop)
         self.assertEqual(button_style("quit confirm"), "success")
@@ -214,11 +214,11 @@ class ButtonStyleTests(unittest.TestCase):
         self.assertEqual(btn["style"], "danger")
         btn = adapter._button_from_item(("🎮 Join", "game join"))
         self.assertEqual(btn["style"], "success")
-        # no verb matches → no style key: the app default, never a
-        # guessed color and never an emoji marker in the label
+        # no verb matches → the navigation default (primary): a real
+        # button always carries a color, never the plain default
         btn = adapter._button_from_item(("📋 Checkpoints",
                                          "checkpoints"))
-        self.assertNotIn("style", btn)
+        self.assertEqual(btn["style"], "primary")
         self.assertEqual(btn["text"], "📋 Checkpoints")
 
     def test_bot_adapter_keeps_an_explicit_style(self):
@@ -300,10 +300,10 @@ class ButtonStyleTests(unittest.TestCase):
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0][0][3], "primary")
             self.assertEqual(rows[0][1][3], "danger")
-            self.assertIsNone(rows[0][2][3])
+            self.assertEqual(rows[0][2][3], "primary")
             self.assertEqual(
                 [s["style"] for s in seen],
-                ["primary", "danger", None])
+                ["primary", "danger", "primary"])
         finally:
             if old is None:
                 sys.modules.pop("telethon", None)

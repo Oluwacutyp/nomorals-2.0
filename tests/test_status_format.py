@@ -398,14 +398,14 @@ class ButtonStyleTests(unittest.TestCase):
 
         self.assertEqual(button_style("power status"), "primary")
         self.assertEqual(button_style("power off"), "danger")
-        self.assertEqual(button_style("status errors"), "primary")
-        self.assertEqual(button_style("status errors 2"), "primary")
+        self.assertEqual(button_style("status errors"), "danger")
+        self.assertEqual(button_style("status errors 2"), "danger")
         self.assertEqual(button_style("game join"), "success")
         self.assertEqual(button_style("game quit"), "danger")
         self.assertEqual(button_style("play pause"), "primary")
         self.assertEqual(button_style("research approve latest"),
                          "success")
-        self.assertEqual(button_style("checkpoints"), "")
+        self.assertEqual(button_style("checkpoints"), "primary")
         # the ACTION verb wins over the command noun: "quit
         # confirm" confirms (go), it does not quit (stop)
         self.assertEqual(button_style("quit confirm"), "success")

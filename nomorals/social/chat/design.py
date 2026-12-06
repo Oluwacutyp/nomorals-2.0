@@ -612,9 +612,14 @@ def mood_mark(label: str) -> str:
 #: emoji markers): Telegram Bot API 9.4 gives inline AND reply
 #: buttons a ``style`` field — "danger" (red), "success" (green),
 #: "primary" (blue); omitted = the app default (transparent
-#: inline, white reply). The style is derived from the callback's
-#: action verbs, never hand-picked per button, so every button
-#: inherits it through the adapter (:meth:`TelegramBotAdapter.
+#: inline, white reply). That is the WHOLE set (owner follow-up,
+#: 2026-12-06 ~13:57 MST — he asked about yellow and purple):
+#: the live Bot API docs allow exactly one of those three, no
+#: HEX/RGB/CSS, no yellow, no purple, and it is not a Premium
+#: thing — they do not exist, so no other color is ever invented
+#: here. The style is derived from the callback's action verbs,
+#: never hand-picked per button, so every button inherits it
+#: through the adapter (:meth:`TelegramBotAdapter.
 #: _button_from_item` / the reply-keyboard cells) — the builders
 #: below it stay plain ``(label, data)`` pairs and carry no color
 #: of their own. Four tone classes collapse onto the three styles
@@ -628,27 +633,45 @@ def mood_mark(label: str) -> str:
 #: WORKLOG.md`` with the doc evidence. The old emoji-circle markers
 #: (``tone_label`` / ``tone_keyboard``) are DELETED, not kept: the
 #: owner rejected them outright, and a marker is not a color.
+#: Meaning (owner order, 2026-12-06 ~13:51 MST): danger/red =
+#: destructive or error-related; success/green = go/confirm/
+#: positive; primary/blue = info/navigation — and a button whose
+#: verb matches nothing is navigation by default (blue), never
+#: plain: every button she sends carries a real color.
 _BUTTON_STYLE_WORDS: dict[str, frozenset[str]] = {
     "danger": frozenset({
         "off", "stop", "cancel", "delete", "remove", "ban", "kick",
         "mute", "quit", "leave", "purge", "block", "deny", "reject",
         "attack", "fury", "strike", "slay", "hit", "fight", "battle",
+        "forget", "errors", "error", "warnings", "warning", "warn",
+        "fail", "failed", "failure", "failures",
     }),
     "warning": frozenset({
-        "errors", "error", "warn", "warning", "warnings", "appeal",
-        "pause", "hold", "report", "flag", "review",
+        "appeal", "pause", "hold", "report", "flag", "review",
     }),
     "go": frozenset({
         "start", "join", "confirm", "approve", "save", "send",
         "play", "resume", "run", "refresh", "retry", "equip",
         "claim", "collect", "accept", "yes", "ok", "unban",
         "unmute", "create", "add", "open", "cast", "use", "rematch",
+        "test", "mine", "discover", "make", "set", "up", "down",
+        "remember", "sticker", "pick", "py", "macro", "again",
     }),
     "info": frozenset({
         "status", "providers", "help", "stats", "info", "list",
         "history", "view", "show", "detail", "details", "back",
         "menu", "hub", "search", "settings", "next", "prev",
         "previous", "more", "skill", "skills", "leaderboard",
+        "recall", "memories", "genres", "anischedule", "topanime",
+        "categories", "briefing", "plans", "sources", "clusters",
+        "platforms", "traditions", "seeds", "timeline", "board",
+        "queue", "deleted", "styles", "voices", "checkpoints",
+        "checkmail", "checksms", "toolhub", "proxy", "bin", "audit",
+        "profile", "analysis", "fair", "shop", "brief", "read",
+        "describe", "watch", "find", "searchdeep", "stories",
+        "pulse", "continue", "examples", "served", "commitments",
+        "runs", "subscriptions", "document", "tour", "model",
+        "media", "school",
     }),
 }
 #: The 4 tone classes onto Telegram's 3 styles (Bot API 9.4).
@@ -671,18 +694,24 @@ _BUTTON_STYLE_PRIORITY: tuple[str, ...] = (
 #: the warning word is the action.
 def button_style(data: str) -> str:
     """The real button style for a callback ``data`` — ``"danger"``
-    (red), ``"success"`` (green), ``"primary"`` (blue), or ``""``
-    (no verb matches: the app default, never a guessed color).
-    Never raises."""
+    (red), ``"success"`` (green), or ``"primary"`` (blue). A
+    callback whose verb matches nothing is ``"primary"``: it is a
+    real button, so it carries the navigation default (blue) —
+    never the plain app default (owner order, 2026-12-06: every
+    button carries a real color; the old ``""`` fallback left 53%
+    of authored callbacks plain). Only an empty payload stays
+    ``""`` — no data, no button. Never raises."""
     try:
         words = re.findall(r"[a-z]+", str(data or "").lower())
+        if not words:
+            return "primary" if str(data or "").strip() else ""
         for word in reversed(words):
             for tone in _BUTTON_STYLE_PRIORITY:
                 if word in _BUTTON_STYLE_WORDS[tone]:
                     return _BUTTON_STYLE_FOR_TONE[tone]
-        return ""
+        return "primary"
     except Exception:  # noqa: BLE001 - styling never eats a button
-        return ""
+        return "primary" if data else ""
 
 
 #: Styled-alphabet characters, built lazily from the same bases

@@ -8478,10 +8478,19 @@ class TelegramBotAdapter(ChatAdapter):
                     params_base["reply_parameters"] = {"message_id": int(reply_to)}
                 except (TypeError, ValueError) as e:
                     _log.debug("dropping bad reply_to %r: %s", reply_to, e)
-            # Reply keyboard wins over the inline keyboard: a message
-            # carries one keyboard. The reply keyboard is the persistent
-            # bottom menu (tapping a button sends its text as a message).
+            # One keyboard per message — and the message's OWN buttons
+            # win: an inline keyboard attaches to the message bubble
+            # (a tap works behind the scenes, nothing is sent), while
+            # a reply keyboard sits at the bottom of the screen above
+            # the input field (a tap sends its text as a message).
+            # Buttons that belong to the message go out inline (owner
+            # order, 2026-12-06); a reply keyboard only ever carries
+            # the live game action menu (move texts that must be SENT
+            # as messages) or the remove verb. The remove verb still
+            # wins outright — a removal carrier carries no actions
+            # of its own.
             keyboard = None
+            keyboard_is_inline = False
             if reply_keyboard is not None and not any(
                     cell for row in reply_keyboard for cell in row):
                 # The remove verb: an EMPTY reply_keyboard hides the
@@ -8492,27 +8501,6 @@ class TelegramBotAdapter(ChatAdapter):
                 # for this message — a removal carrier carries no
                 # actions of its own.
                 keyboard = {"remove_keyboard": True}
-            elif reply_keyboard:
-                # Bot API 9.4: reply-keyboard cells carry the same
-                # real ``style`` as inline buttons — derived from
-                # the cell text's action verb, never an emoji
-                # marker (owner correction, 2026-12-06).
-                from .design import button_style as _button_style
-
-                def _cell(t: str) -> dict[str, str]:
-                    cell: dict[str, str] = {"text": t}
-                    style = _button_style(t)
-                    if style:
-                        cell["style"] = style
-                    return cell
-
-                keyboard = {
-                    "keyboard": [[_cell(t) for t in row]
-                                 for row in reply_keyboard if row],
-                    "resize_keyboard": True,
-                    "one_time_keyboard": False,
-                    "is_persistent": True,
-                }
             else:
                 # Inline keyboard: [[(label, callback_data), ...], ...]
                 # Callback data is HMAC-signed to prevent spoofing.
@@ -8569,18 +8557,39 @@ class TelegramBotAdapter(ChatAdapter):
                         for item in row:
                             krow.append(self._button_from_item(item))
                         keyboard.append(krow)
+                    keyboard_is_inline = True
+                elif reply_keyboard:
+                    # Bot API 9.4: reply-keyboard cells carry the same
+                    # real ``style`` as inline buttons — derived from
+                    # the cell text's action verb, never an emoji
+                    # marker (owner correction, 2026-12-06).
+                    from .design import button_style as _button_style
+
+                    def _cell(t: str) -> dict[str, str]:
+                        cell: dict[str, str] = {"text": t}
+                        style = _button_style(t)
+                        if style:
+                            cell["style"] = style
+                        return cell
+
+                    keyboard = {
+                        "keyboard": [[_cell(t) for t in row]
+                                     for row in reply_keyboard if row],
+                        "resize_keyboard": True,
+                        "one_time_keyboard": False,
+                        "is_persistent": True,
+                    }
             # A rich inline keyboard (style/icon on some button)
             # carries its plain twin: if Telegram refuses the rich
             # fields, the chunk retries with the plain keyboard
             # instead of eating the message. A rich REPLY keyboard
             # carries the same twin (style stripped from its cells).
             plain_keyboard: dict[str, Any] | None = None
-            if keyboard and reply_keyboard is None:
+            if keyboard and keyboard_is_inline:
                 markup = {"inline_keyboard": keyboard}
                 if _keyboard_has_rich(markup):
                     plain_keyboard = _plain_keyboard(markup)
-            elif (keyboard and reply_keyboard is not None
-                    and isinstance(keyboard, dict)
+            elif (keyboard and isinstance(keyboard, dict)
                     and keyboard.get("keyboard")):
                 stripped = _plain_reply_keyboard(keyboard)
                 if stripped != keyboard:
@@ -8602,16 +8611,12 @@ class TelegramBotAdapter(ChatAdapter):
                 # The keyboard goes on the last chunk only — every chunk
                 # carrying it would repeat the buttons N times.
                 if keyboard and i == len(chunks) - 1:
-                    if reply_keyboard is not None:
-                        # The reply-keyboard family (a grid, or the
-                        # remove verb for an empty one) IS the markup;
-                        # inline buttons wrap as inline_keyboard. The
-                        # discriminator is None-ness, not truthiness —
-                        # an empty keyboard is falsy but is a remove,
-                        # never an inline keyboard.
-                        params["reply_markup"] = keyboard
-                    else:
+                    if keyboard_is_inline:
                         params["reply_markup"] = {"inline_keyboard": keyboard}
+                    else:
+                        # The reply-keyboard family (a grid, or the
+                        # remove verb for an empty one) IS the markup.
+                        params["reply_markup"] = keyboard
                 # ── in-text custom-emoji weaving (F4, extended) ──
                 # Plain chunks weave as before. HTML chunks convert
                 # to plain text + entities first (the Bot API takes

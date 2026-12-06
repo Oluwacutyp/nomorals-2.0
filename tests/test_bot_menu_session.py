@@ -331,7 +331,8 @@ class BotAdapterRemoveKeyboardTests(unittest.TestCase):
         adapter.send(chat, "menu", reply_keyboard=[["/status"]])
         markup = sent["reply_markup"]
         self.assertTrue(markup["is_persistent"])
-        self.assertEqual(markup["keyboard"], [[{"text": "/status"}]])
+        self.assertEqual(markup["keyboard"],
+                         [[{"text": "/status", "style": "primary"}]])
 
 
 if __name__ == "__main__":

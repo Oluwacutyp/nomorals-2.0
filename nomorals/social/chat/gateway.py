@@ -1436,7 +1436,9 @@ class ChatGateway:
         ``reply_keyboard`` is
         ``[[text, ...], ...]`` — a persistent bottom keyboard, rendered
         by the Telegram adapters, stripped elsewhere. When both are
-        passed, ``reply_keyboard`` wins.
+        passed, the message's OWN buttons win — ``buttons`` rides as
+        the inline keyboard attached to the message (owner order,
+        2026-12-06).
 
         ``mentions`` is the reply's ping list (platform ids —
         WhatsApp JIDs; the text must carry the matching
