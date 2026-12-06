@@ -4026,11 +4026,35 @@ class TelegramAdapter(ChatAdapter):
                 entity = await self._resolve(chat)
             out: list[ChatMessage] = []
             async for msg in client.iter_messages(entity, limit=limit):
+                # Media kind only — the bytes stay on the
+                # server until a caller asks for them (see
+                # download_message_media); a path="" ref names
+                # the attachment without pretending it is local.
+                media_refs: list[MediaRef] = []
+                media = getattr(msg, "media", None)
+                if media is not None:
+                    if getattr(media, "photo", None) is not None:
+                        media_refs.append(MediaRef(
+                            path="", kind="image",
+                            mime="image/jpeg"))
+                    elif getattr(msg, "voice", None) is not None:
+                        media_refs.append(MediaRef(
+                            path="", kind="voice", mime="audio/ogg",
+                            is_voice=True))
+                    else:
+                        doc = getattr(media, "document", None)
+                        mime = str(getattr(
+                            doc, "mime_type", "") or "") \
+                            if doc is not None else ""
+                        media_refs.append(MediaRef(
+                            path="", kind=_kind_for_mime(mime),
+                            mime=mime))
                 out.append(
                     ChatMessage(
                         chat=chat,
                         incoming=not bool(getattr(msg, "out", False)),
                         text=getattr(msg, "raw_text", None) or "",
+                        media=media_refs,
                         message_id=str(getattr(msg, "id", "")),
                         ts=(msg.date.timestamp() if getattr(msg, "date", None) else time.time()),
                     )
@@ -4043,6 +4067,67 @@ class TelegramAdapter(ChatAdapter):
         except Exception as exc:  # noqa: BLE001
             _log.debug("telegram history failed: %s", exc)
             return []
+
+    def download_message_media(self, chat: ChatRef, message_id: str,
+                               dest_dir: str) -> str:
+        """Download one message's media via the userbot (the
+        --pull verb for /channeltexts): the file lands under
+        *dest_dir* and its path comes back, or "" when the
+        message has no media, the message is gone, the size
+        gate refuses, or the download fails.  Never raises.
+        Whether a protected channel's media downloads is the
+        server's call; a refusal lands as "" here and the pull
+        reports it instead of failing the export."""
+        client = self._client
+        if client is None:
+            return ""
+        try:
+            os.makedirs(dest_dir, exist_ok=True)
+        except OSError:
+            return ""
+
+        async def _do() -> str:
+            entity = self._input_entity_cache.get(chat.chat_id)
+            if entity is None:
+                entity = await self._resolve(chat)
+            try:
+                mid = int(message_id)
+            except (TypeError, ValueError):
+                return ""
+            msg = await client.get_messages(entity, ids=mid)
+            if msg is None:
+                return ""
+            if isinstance(msg, (list, tuple)):
+                msg = msg[0] if msg else None
+                if msg is None:
+                    return ""
+            if getattr(msg, "media", None) is None:
+                return ""
+            doc = getattr(getattr(msg, "media", None),
+                          "document", None)
+            doc_size = int(getattr(doc, "size", 0) or 0) \
+                if doc is not None else 0
+            if not media_download_allowed(
+                    ChatKind.CHANNEL, doc_size, self.media_in_groups,
+                    self.media_max_mb):
+                _log.debug("telegram: pull download refused "
+                           "(size gate) for %s", message_id)
+                return ""
+            try:
+                path = await client.download_media(
+                    msg, file=os.path.join(dest_dir, f"tg-{mid}"))
+            except Exception as exc:  # noqa: BLE001 - "" is the answer
+                _log.debug("telegram: pull download failed "
+                           "for %s: %s", message_id, exc)
+                return ""
+            return str(path or "")
+
+        try:
+            return str(self._run_on_loop(_do()) or "")
+        except Exception as exc:  # noqa: BLE001 - "" is the answer
+            _log.debug("telegram: pull download failed for %s: %s",
+                       message_id, exc)
+            return ""
 
     # ── message search (parity bundle #11) ───────────────
     #: Telegram search reach, stated in the verdict: MTProto

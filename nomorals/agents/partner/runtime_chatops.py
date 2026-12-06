@@ -2035,6 +2035,9 @@ class RuntimeChatOpsMixin:
         never guesses between two channels with the same name.
         Owner-only by the control gate; read-only — a standing
         stop does not block reading his own archive."""
+        import shutil
+        import tempfile
+        import zipfile
         from pathlib import Path
 
         from ...social.chat import channeltexts as _ct
@@ -2228,27 +2231,72 @@ class RuntimeChatOpsMixin:
                         pull_note = (" --pull's history read "
                                      "failed; the archive below "
                                      "is what arrived live.")
-                    for hrow in history_rows:
-                        hmedia = getattr(hrow, "media", None) \
-                            or []
-                        landed = personal.observe_channel_text(
-                            "telegram", channel_id=channel_id,
-                            channel_name=channel_name,
-                            text=str(getattr(hrow, "text", "")
-                                     or ""),
-                            media_kind=str(getattr(
+                    download = getattr(
+                        adapter, "download_message_media", None)
+                    tmpdir = None
+                    dl_ok = 0
+                    dl_fail = 0
+                    try:
+                        for hrow in history_rows:
+                            hmedia = getattr(hrow, "media", None) \
+                                or []
+                            kind = str(getattr(
                                 hmedia[0], "kind", "")
-                                or "") if hmedia else "",
-                            source_id=str(getattr(
-                                hrow, "message_id", "") or ""),
-                            ts=float(getattr(hrow, "ts", 0.0)
-                                     or 0.0))
-                        pulled += len(landed)
+                                or "") if hmedia else ""
+                            # A media post's bytes come down here,
+                            # into a scratch dir, and land in the
+                            # vault with the row (the archive keeps
+                            # the copy; the scratch dir is removed
+                            # below).  A failed download never
+                            # blocks the text: the post archives
+                            # text-only and the pull note says so.
+                            media_path = ""
+                            if kind and kind != "text" \
+                                    and callable(download):
+                                if tmpdir is None:
+                                    tmpdir = tempfile.mkdtemp(
+                                        prefix="channeltexts-pull-")
+                                try:
+                                    media_path = str(download(
+                                        ref,
+                                        str(getattr(
+                                            hrow, "message_id", "")
+                                            or ""),
+                                        tmpdir) or "")
+                                except Exception as exc:  # noqa: BLE001
+                                    record_failure(
+                                        "runtime_chatops."
+                                        "channeltexts_pull_dl", exc)
+                                    media_path = ""
+                                if media_path:
+                                    dl_ok += 1
+                                else:
+                                    dl_fail += 1
+                            landed = personal.observe_channel_text(
+                                "telegram", channel_id=channel_id,
+                                channel_name=channel_name,
+                                text=str(getattr(hrow, "text", "")
+                                         or ""),
+                                media_kind=kind,
+                                media_path=media_path,
+                                source_id=str(getattr(
+                                    hrow, "message_id", "") or ""),
+                                ts=float(getattr(hrow, "ts", 0.0)
+                                         or 0.0))
+                            pulled += len(landed)
+                    finally:
+                        if tmpdir is not None:
+                            shutil.rmtree(tmpdir, ignore_errors=True)
                     if history_rows and not pull_note:
                         pull_note = (f" Pulled {pulled} more "
                                      f"post(s) from the "
                                      f"channel's history into "
                                      f"the archive.")
+                        if dl_ok or dl_fail:
+                            pull_note += (
+                                f" {dl_ok} image(s) downloaded"
+                                f" into the archive, {dl_fail}"
+                                f" could not be downloaded.")
 
         rows = vault.channel_texts(platform=platform,
                                    channel_id=channel_id,
@@ -2290,11 +2338,14 @@ class RuntimeChatOpsMixin:
                     f"— the store holds "
                     f"{_ct.coverage_line(stored_cov)}. Widen "
                     f"the window and the texts are here.")
+        bundle, missing = _ct.plan_bundle(shown)
+        bundle_names = {i: name for i, _p, name in bundle}
         body = _ct.render_export(
             shown, channel_name=channel_name, platform=platform,
             channel_id=channel_id, fmt=str(opts["format"]),
             stored=stored_cov, opts=opts,
-            exported_ts=float(time.time()))
+            exported_ts=float(time.time()),
+            bundle_names=bundle_names)
         filename = (f"{_ct.slugify(channel_name)}-texts."
                     f"{opts['format']}")
         ws = Path(str(getattr(
@@ -2310,6 +2361,37 @@ class RuntimeChatOpsMixin:
                            exc)
             return (f"the export for “{channel_name}” was "
                     f"built but writing the file failed: {exc}")
+        # The bundle: the texts file plus every media file that
+        # still exists, in one ZIP.  No images → the plain file
+        # goes out exactly as before.  A ZIP that cannot be
+        # built falls back to the plain texts file, re-rendered
+        # without bundle names so no note promises a bundle
+        # that never left.
+        zip_failed = ""
+        if bundle:
+            zip_name = f"{_ct.slugify(channel_name)}-texts.zip"
+            zip_path = out_dir / zip_name
+            try:
+                with zipfile.ZipFile(zip_path, "w",
+                                     zipfile.ZIP_DEFLATED) as zf:
+                    zf.write(path, arcname=filename)
+                    for _i, src, arcname in bundle:
+                        zf.write(src, arcname=arcname)
+            except OSError as exc:
+                record_failure("runtime_chatops.channeltexts_zip",
+                               exc)
+                zip_failed = str(exc)
+                bundle = []
+                bundle_names = {}
+                body = _ct.render_export(
+                    shown, channel_name=channel_name,
+                    platform=platform, channel_id=channel_id,
+                    fmt=str(opts["format"]), stored=stored_cov,
+                    opts=opts, exported_ts=float(time.time()))
+                path.write_text(body, encoding="utf-8")
+            else:
+                path = zip_path
+                filename = zip_name
         windowed = _ct.filter_rows(
             rows, {**opts, "limit": 0})
         summary = (f"📄 “{channel_name}” "
@@ -2317,6 +2399,16 @@ class RuntimeChatOpsMixin:
                    f" — {len(shown)} post(s) in {filename}. "
                    f"Stored coverage: "
                    f"{_ct.coverage_line(stored_cov)}.")
+        if bundle:
+            summary += (f" {len(bundle)} image(s) bundled in the "
+                        f"zip.")
+        if missing:
+            summary += (f" {missing} media post(s) have no saved "
+                        f"file.")
+        if zip_failed:
+            summary += (f" The image bundle could not be built "
+                        f"({zip_failed}); the texts file went out "
+                        f"on its own.")
         if len(shown) < len(windowed):
             summary += (f" Showing the latest {len(shown)} of "
                         f"{len(windowed)} in the window — "

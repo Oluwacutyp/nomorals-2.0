@@ -31,13 +31,15 @@ from __future__ import annotations
 import os
 import sys
 import time
+import zipfile
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))))
 
 from nomorals.social.chat import channeltexts as ct  # noqa: E402
-from nomorals.social.chat.base import ChatKind, ChatMessage, ChatRef  # noqa: E402
+from nomorals.social.chat.base import ChatKind, ChatMessage, ChatRef, MediaRef  # noqa: E402
 from nomorals.social.pairing import AccountRecord, PairingRegistry  # noqa: E402
 from nomorals.social.personal import PersonalSurfaces, PersonalVault  # noqa: E402
 
@@ -444,11 +446,22 @@ class _FakeWA:
 
 
 class _FakeTG:
-    def __init__(self, history_rows=()):
+    def __init__(self, history_rows=(), downloads=None):
         self._history = list(history_rows)
+        # message_id -> bytes to "download", or None to fail it
+        self._downloads = dict(downloads or {})
 
     def history(self, chat, limit=20):
         return list(self._history)[:limit]
+
+    def download_message_media(self, chat, message_id, dest_dir):
+        payload = self._downloads.get(str(message_id))
+        if payload is None:
+            return ""
+        path = os.path.join(dest_dir, f"tg-{message_id}.png")
+        with open(path, "wb") as fh:
+            fh.write(payload)
+        return path
 
 
 def _runtime(tmp_path, *, wa=None, tg=None, saving=True):
@@ -470,6 +483,17 @@ def _runtime(tmp_path, *, wa=None, tg=None, saving=True):
 
     def fake_send_file(platform, chat, path, caption="",
                        name=""):
+        if str(name).endswith(".zip"):
+            with open(path, "rb") as fh:
+                data = fh.read()
+            entries = {}
+            with zipfile.ZipFile(path) as zf:
+                for info in zf.infolist():
+                    entries[info.filename] = zf.read(info.filename)
+            files.append({"platform": platform, "path": path,
+                          "caption": caption, "name": name,
+                          "zip_bytes": data, "entries": entries})
+            return SimpleNamespace(ok=True, error="")
         with open(path, encoding="utf-8") as fh:
             body = fh.read()
         files.append({"platform": platform, "path": path,
@@ -505,17 +529,25 @@ def _cmd(rt, tail):
 
 
 def test_command_exports_wa_channel_as_file(tmp_path):
+    # DELIBERATE (2026-12-06, images bundle): seed_wa includes a
+    # real media file, so this export now arrives as a ZIP holding
+    # the texts file + the bundled image — the plain-file shape
+    # below is the no-images case, covered by the TG pull test.
     rt, personal, vault, files = _runtime(tmp_path)
     seed_wa(personal, tmp_path)
     out = _cmd(rt, "Gold Signals")
     assert len(files) == 1
-    assert files[0]["name"] == "gold-signals-texts.txt"
-    body = files[0]["body"]
+    assert files[0]["name"] == "gold-signals-texts.zip"
+    entries = files[0]["entries"]
+    assert "gold-signals-texts.txt" in entries
+    assert "media/003-s3.png" in entries
+    body = entries["gold-signals-texts.txt"].decode("utf-8")
     assert "gold update one" in body
     assert "gold update two" in body
     assert "chart caption here" in body
     assert "my own announcement" in body
-    assert "4 post(s) in gold-signals-texts.txt" in out
+    assert "[photo — in the bundle as media/003-s3.png]" in body
+    assert "4 post(s) in gold-signals-texts.zip" in out
     assert "Stored coverage: 4 stored post(s)" in out
     # the export itself is journaled
     kinds = [r["kind"] for r in vault.journal()]
@@ -535,7 +567,10 @@ def test_command_ambiguity_is_answered_never_guessed(tmp_path):
     assert "tg post one" in files[0]["body"]
     out = _cmd(rt, "wa:Gold Signals")
     assert len(files) == 2
-    assert "gold update one" in files[1]["body"]
+    # DELIBERATE (2026-12-06, images bundle): the WA export is a
+    # ZIP now; the texts ride inside it.
+    assert "gold update one" in files[1]["entries"][
+        "gold-signals-texts.txt"].decode("utf-8")
 
 
 def test_command_resolves_jid_directly(tmp_path):
@@ -543,7 +578,10 @@ def test_command_resolves_jid_directly(tmp_path):
     seed_wa(personal, tmp_path)
     _cmd(rt, NL)
     assert len(files) == 1
-    assert "gold update two" in files[0]["body"]
+    # DELIBERATE (2026-12-06, images bundle): the WA export is a
+    # ZIP now; the texts ride inside it.
+    assert "gold update two" in files[0]["entries"][
+        "gold-signals-texts.txt"].decode("utf-8")
 
 
 def test_command_unknown_channel_lists_stored(tmp_path):
@@ -579,21 +617,29 @@ def test_command_limit_notes_truncation(tmp_path):
     rt, personal, _v, files = _runtime(tmp_path)
     seed_wa(personal, tmp_path)
     out = _cmd(rt, "Gold Signals --limit 2")
-    body = files[0]["body"]
+    # DELIBERATE (2026-12-06, images bundle): the WA export is a
+    # ZIP now; the texts ride inside it.
+    body = files[0]["entries"]["gold-signals-texts.txt"].decode(
+        "utf-8")
     assert "gold update one" not in body
     assert "chart caption here" in body
     assert "latest 2 of 4" in out
 
 
 def test_command_formats(tmp_path):
+    # DELIBERATE (2026-12-06, images bundle): seed_wa includes a
+    # real media file, so the md/csv exports also arrive as ZIPs
+    # now; the inner files keep their formats.
     rt, personal, _v, files = _runtime(tmp_path)
     seed_wa(personal, tmp_path)
     _cmd(rt, "Gold Signals --format md")
-    assert files[0]["name"].endswith(".md")
-    assert files[0]["body"].startswith("# Channel texts")
+    assert files[0]["name"].endswith(".zip")
+    assert files[0]["entries"]["gold-signals-texts.md"].decode(
+        "utf-8").startswith("# Channel texts")
     _cmd(rt, "Gold Signals --format csv")
-    assert files[1]["name"].endswith(".csv")
-    assert files[1]["body"].startswith("ts,datetime")
+    assert files[1]["name"].endswith(".zip")
+    assert files[1]["entries"]["gold-signals-texts.csv"].decode(
+        "utf-8").startswith("ts,datetime")
 
 
 def test_command_pull_backfills_from_history(tmp_path):
@@ -707,3 +753,317 @@ def test_catalog_registration():
     assert "channeltexts" in control.COMMAND_DETAILS
     assert "channeltexts" in control.LIST_ONELINERS
     assert "channeltexts" not in control.PUBLIC_COMMANDS
+
+
+# ── the images bundle (owner ask 2026-12-06 03:52) ─────────
+
+
+def test_observe_channel_text_with_media_path_saves_file(tmp_path):
+    personal, _r, vault, _wa, tg = make_personal(tmp_path)
+    media_file = tmp_path / "chart.png"
+    media_file.write_bytes(b"\x89PNG\r\n")
+    out = personal.observe_channel_text(
+        "telegram", channel_id=TG_CHAN, channel_name="Gold Signals",
+        text="signal chart", media_kind="photo", source_id="42",
+        media_path=str(media_file), ts=T0)
+    assert len(out) == 1
+    row = out[0]
+    assert row["kind"] == "tg_channel_post"
+    assert row["text"] == "signal chart"
+    assert row["media_kind"] == "photo"
+    assert row["path"] and os.path.exists(row["path"])
+    assert row["path"] != str(media_file)  # vault copy, not the src
+    assert vault.journal(tg.id, "tg_channel_post") == [row]
+
+
+def test_observe_channel_text_media_path_upgrades_text_only_row(
+        tmp_path):
+    """A first pull that could not download leaves a text-only
+    row; a later pull whose download works upgrades it instead
+    of duplicating the post in the export."""
+    personal, _r, vault, _wa, _tg = make_personal(tmp_path)
+    personal.observe_channel_text(
+        "telegram", channel_id=TG_CHAN, channel_name="Gold Signals",
+        text="signal chart", media_kind="photo", source_id="42",
+        ts=T0)
+    media_file = tmp_path / "chart.png"
+    media_file.write_bytes(b"\x89PNG\r\n")
+    out = personal.observe_channel_text(
+        "telegram", channel_id=TG_CHAN, channel_name="Gold Signals",
+        text="signal chart", media_kind="photo", source_id="42",
+        media_path=str(media_file), ts=T0)
+    assert len(out) == 1
+    assert out[0]["path"] and os.path.exists(out[0]["path"])
+    rows = vault.channel_texts(platform="telegram",
+                               channel_id=TG_CHAN)
+    assert len(rows) == 1  # one post, not two
+    assert rows[0]["path"] == out[0]["path"]
+    # a third call finds the media already archived: nothing new
+    assert personal.observe_channel_text(
+        "telegram", channel_id=TG_CHAN, channel_name="Gold Signals",
+        text="signal chart", media_kind="photo", source_id="42",
+        media_path=str(media_file), ts=T0) == []
+
+
+def test_observe_channel_text_media_path_missing_file_falls_back(
+        tmp_path):
+    personal, _r, vault, _wa, _tg = make_personal(tmp_path)
+    out = personal.observe_channel_text(
+        "telegram", channel_id=TG_CHAN, channel_name="Gold Signals",
+        text="signal chart", media_kind="photo", source_id="42",
+        media_path=str(tmp_path / "gone.png"), ts=T0)
+    assert len(out) == 1
+    assert out[0]["path"] == ""  # text-only row, never a lie
+    assert out[0]["text"] == "signal chart"
+
+
+def test_funnel_archives_live_media_path_when_in_hand(tmp_path):
+    runtime, _sends = _posture_rig(tmp_path)
+    svc = runtime._pairing_personal()
+    rec = svc["registry"].upsert(AccountRecord(
+        id=TG_ACC, platform="telegram", identity="777000",
+        status="linked", created_at=1.0))
+    svc["registry"].set_toggles(rec.id, status_saving=True)
+    media_file = tmp_path / "live.png"
+    media_file.write_bytes(b"\x89PNG\r\n")
+    msg = _tg_channel_msg(text="live chart", mid="77")
+    msg.media = [MediaRef(path=str(media_file), kind="photo")]
+    runtime._process_inner(msg)
+    rows = svc["personal"].vault.journal(kind="tg_channel_post")
+    assert len(rows) == 1
+    assert rows[0]["path"] and os.path.exists(rows[0]["path"])
+    assert rows[0]["text"] == "live chart"
+    # a live post whose media never arrived on disk stays text-only
+    msg2 = _tg_channel_msg(text="no file", mid="78")
+    msg2.media = [MediaRef(path="", kind="photo")]
+    runtime._process_inner(msg2)
+    rows = svc["personal"].vault.journal(kind="tg_channel_post")
+    assert len(rows) == 2
+    assert rows[1]["path"] == ""
+    assert rows[1]["text"] == "no file"
+
+
+def test_plan_bundle_names_and_counts(tmp_path):
+    keep = tmp_path / "keep.png"
+    keep.write_bytes(b"\x89PNG\r\n")
+    rows = [
+        {"ts": T0, "kind": "channel_post", "text": "a",
+         "media_kind": "text", "source_id": "s1", "path": ""},
+        {"ts": T0 + 1, "kind": "tg_channel_post", "text": "cap",
+         "media_kind": "photo", "source_id": "42",
+         "path": str(keep)},
+        {"ts": T0 + 2, "kind": "tg_channel_post", "text": "",
+         "media_kind": "photo", "source_id": "43",
+         "path": str(tmp_path / "ghost.png")},
+        {"ts": T0 + 3, "kind": "channel_post_missed", "text": "",
+         "media_kind": "", "source_id": "44", "path": ""},
+    ]
+    entries, missing = ct.plan_bundle(rows)
+    assert [(i, name) for i, _p, name in entries] == \
+        [(1, "media/002-42.png")]
+    assert missing == 2  # the ghost file + the missed post
+
+
+def test_render_with_bundle_names(tmp_path):
+    rows = _rows(tmp_path)
+    stored = ct.coverage(rows)
+    bundle = {2: "media/003-s3.png"}
+    opts = {"since": 0.0, "until": 0.0, "limit": 1000}
+    body = ct.render_export(
+        rows, channel_name="Gold Signals", platform="whatsapp",
+        channel_id=NL, fmt="txt", stored=stored, opts=opts,
+        exported_ts=T0 + 4 * DAY, bundle_names=bundle)
+    assert "[photo — in the bundle as media/003-s3.png]" in body
+    assert "1 file(s) bundled" in body
+    csv_body = ct.render_export(
+        rows, channel_name="Gold Signals", platform="whatsapp",
+        channel_id=NL, fmt="csv", stored=stored, opts=opts,
+        exported_ts=T0, bundle_names=bundle)
+    assert "media/003-s3.png" in csv_body
+    # without bundle_names the render is exactly today's shape
+    plain = ct.render_export(
+        rows, channel_name="Gold Signals", platform="whatsapp",
+        channel_id=NL, fmt="txt", stored=stored, opts=opts,
+        exported_ts=T0 + 4 * DAY)
+    assert "[photo — saved file:" in plain
+
+
+def _photo_history(mid, text, ts):
+    return ChatMessage(
+        chat=ChatRef(platform="telegram", chat_id=TG_CHAN,
+                     kind=ChatKind.CHANNEL, title="Gold Signals"),
+        incoming=True, text=text, sender="channel",
+        message_id=str(mid), ts=ts,
+        media=[MediaRef(path="", kind="photo")])
+
+
+def test_command_pull_downloads_media_and_zips(tmp_path):
+    history = [
+        _photo_history("5", "older chart", T0 - DAY),
+        _photo_history("6", "newer chart", T0 - 3600),
+    ]
+    rt, personal, vault, files = _runtime(
+        tmp_path, tg=_FakeTG(history, downloads={
+            "5": b"\x89PNG\r\n5", "6": b"\x89PNG\r\n6"}))
+    out = _cmd(rt, f"{TG_CHAN} --pull")
+    assert len(files) == 1
+    assert files[0]["name"] == "100222333444-texts.zip"
+    entries = files[0]["entries"]
+    assert "100222333444-texts.txt" in entries
+    assert "media/001-5.png" in entries
+    assert "media/002-6.png" in entries
+    assert entries["media/001-5.png"] == b"\x89PNG\r\n5"
+    body = entries["100222333444-texts.txt"].decode("utf-8")
+    assert "older chart" in body and "newer chart" in body
+    assert "[photo — in the bundle as media/001-5.png]" in body
+    assert "[photo — in the bundle as media/002-6.png]" in body
+    assert "2 image(s) downloaded" in out
+    assert "100222333444-texts.zip" in out
+    rows = vault.journal(kind="tg_channel_post")
+    assert len(rows) == 2
+    assert all(r["path"] for r in rows)
+
+
+def test_command_pull_download_failure_is_honest(tmp_path):
+    history = [_photo_history("5", "older chart", T0 - DAY)]
+    rt, _personal, vault, files = _runtime(
+        tmp_path, tg=_FakeTG(history, downloads={}))
+    out = _cmd(rt, f"{TG_CHAN} --pull")
+    assert len(files) == 1
+    # no images bundled → the plain file, not a zip
+    assert files[0]["name"] == "100222333444-texts.txt"
+    assert "could not be downloaded" in out
+    assert "older chart" in files[0]["body"]
+    assert "[photo — the post's media itself is not in the" \
+        " archive]" in files[0]["body"]
+    rows = vault.journal(kind="tg_channel_post")
+    assert len(rows) == 1
+    assert rows[0]["path"] == ""
+
+
+# ── the Telegram adapter verbs (fake client, real loop) ──────
+
+
+def _running_loop():
+    import asyncio
+    import threading
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+    return loop, thread
+
+
+def _stop_loop(loop, thread):
+    loop.call_soon_threadsafe(loop.stop)
+    thread.join(timeout=5)
+
+
+def _tg_msg(mid, text, *, photo=False, mime=None, size=0):
+    media = None
+    if photo:
+        media = SimpleNamespace(photo=object(), document=None)
+    elif mime:
+        media = SimpleNamespace(
+            photo=None,
+            document=SimpleNamespace(mime_type=mime, size=size))
+    return SimpleNamespace(
+        id=int(mid),
+        date=datetime(2026, 12, 1, 10, 0, tzinfo=UTC),
+        raw_text=text, out=False, media=media, voice=None)
+
+
+class _FakeTGClient:
+    def __init__(self, messages):
+        self._by_id = {str(m.id): m for m in messages}
+        self.downloads = []
+
+    async def iter_messages(self, entity, limit=20):
+        for m in list(self._by_id.values())[:limit]:
+            yield m
+
+    async def get_messages(self, entity, ids=None):
+        return self._by_id.get(str(ids))
+
+    async def download_media(self, message, file=None):
+        path = str(file)
+        with open(path, "wb") as fh:
+            fh.write(b"FAKE-IMAGE-BYTES")
+        self.downloads.append(path)
+        return path
+
+
+def _tg_adapter(tmp_path, client):
+    from nomorals.social.chat.telegram import TelegramAdapter
+    ad = object.__new__(TelegramAdapter)
+    ad._client = client
+    ad._input_entity_cache = {TG_CHAN: SimpleNamespace()}
+    ad.media_in_groups = False
+    ad.media_max_mb = 20.0
+    loop, thread = _running_loop()
+    ad._loop = loop
+    return ad, loop, thread
+
+
+def test_telegram_history_populates_media_kind(tmp_path):
+    # iter_messages yields newest-first; history() reverses to
+    # oldest→newest, so the fake yields in that order.
+    client = _FakeTGClient([
+        _tg_msg("3", "a clip", mime="video/mp4", size=100),
+        _tg_msg("2", "a photo", photo=True),
+        _tg_msg("1", "plain"),
+    ])
+    ad, loop, thread = _tg_adapter(tmp_path, client)
+    try:
+        ref = ChatRef(platform="telegram", chat_id=TG_CHAN,
+                      kind=ChatKind.CHANNEL, title="Gold Signals")
+        rows = ad.history(ref, limit=10)
+    finally:
+        _stop_loop(loop, thread)
+    assert [r.message_id for r in rows] == ["1", "2", "3"]
+    assert rows[0].media == []
+    assert len(rows[1].media) == 1
+    assert rows[1].media[0].kind == "image"
+    assert rows[1].media[0].path == ""
+    assert rows[2].media[0].kind == "video"
+
+
+def test_telegram_download_message_media(tmp_path):
+    client = _FakeTGClient([
+        _tg_msg("7", "chart", photo=True),
+        _tg_msg("8", "plain"),
+    ])
+    ad, loop, thread = _tg_adapter(tmp_path, client)
+    try:
+        ref = ChatRef(platform="telegram", chat_id=TG_CHAN,
+                      kind=ChatKind.CHANNEL, title="Gold Signals")
+        dest = tmp_path / "dl"
+        dest.mkdir()
+        path = ad.download_message_media(ref, "7", str(dest))
+        assert path and os.path.exists(path)
+        with open(path, "rb") as fh:
+            assert fh.read() == b"FAKE-IMAGE-BYTES"
+        assert client.downloads == [path]
+        # no media → "" and no download attempted
+        assert ad.download_message_media(ref, "8", str(dest)) == ""
+        assert len(client.downloads) == 1
+        # unknown message → ""
+        assert ad.download_message_media(ref, "99", str(dest)) == ""
+    finally:
+        _stop_loop(loop, thread)
+
+
+def test_telegram_download_refuses_oversize(tmp_path):
+    client = _FakeTGClient([
+        _tg_msg("9", "huge clip", mime="video/mp4",
+                size=21 * 1024 * 1024),
+    ])
+    ad, loop, thread = _tg_adapter(tmp_path, client)
+    try:
+        ref = ChatRef(platform="telegram", chat_id=TG_CHAN,
+                      kind=ChatKind.CHANNEL, title="Gold Signals")
+        dest = tmp_path / "dl"
+        dest.mkdir()
+        assert ad.download_message_media(ref, "9", str(dest)) == ""
+        assert client.downloads == []
+    finally:
+        _stop_loop(loop, thread)

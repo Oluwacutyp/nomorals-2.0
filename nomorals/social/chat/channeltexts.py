@@ -200,11 +200,14 @@ def _sender(row: dict[str, Any], channel_name: str) -> str:
     return str(row.get("poster_name") or "") or channel_name
 
 
-def _media_note(row: dict[str, Any]) -> str:
+def _media_note(row: dict[str, Any],
+                bundle_name: str | None = None) -> str:
     cls = row_class(row)
     kind = str(row.get("media_kind") or "media")
     if cls == "missed":
         return "[media — could not be downloaded when the post was seen]"
+    if bundle_name:
+        return f"[{kind} — in the bundle as {bundle_name}]"
     path = str(row.get("path") or "")
     if path:
         name = path.replace("\\", "/").rsplit("/", 1)[-1]
@@ -212,26 +215,63 @@ def _media_note(row: dict[str, Any]) -> str:
     return f"[{kind} — the post's media itself is not in the archive]"
 
 
-def _entry_text(row: dict[str, Any]) -> str:
+def _entry_text(row: dict[str, Any],
+                bundle_name: str | None = None) -> str:
     """The post's printable body: its text (a media post's
     caption included) and/or its media note."""
     text = str(row.get("text") or "")
     if row_class(row) in ("media", "missed"):
-        note = _media_note(row)
+        note = _media_note(row, bundle_name)
         return f"{note}\n{text}" if text else note
     return text
+
+
+def plan_bundle(rows: list[dict[str, Any]]
+                ) -> tuple[list[tuple[int, str, str]], int]:
+    """Which rows' media files ride in the export ZIP, and how
+    many media posts have none.  Returns ([(row index, local
+    path, bundle arcname)], missing count).  A row rides only
+    when its saved file still exists on disk — a journal row
+    can outlive its file (the vault prunes saved media), and a
+    ghost must never be promised in the bundle.  Arcnames are
+    stable per export: ``media/003-<source_id>.<ext>``."""
+    from pathlib import Path as _Path
+
+    entries: list[tuple[int, str, str]] = []
+    missing = 0
+    for i, row in enumerate(rows):
+        if row_class(row) not in ("media", "missed"):
+            continue
+        path = str(row.get("path") or "")
+        if path and _Path(path).exists():
+            ext = _Path(path).suffix or ".media"
+            sid = re.sub(r"[^A-Za-z0-9]+", "-",
+                         str(row.get("source_id") or "post")
+                         ).strip("-") or "post"
+            entries.append((i, path, f"media/{i + 1:03d}-{sid}{ext}"))
+        else:
+            missing += 1
+    return entries, missing
 
 
 def render_export(rows: list[dict[str, Any]], *,
                   channel_name: str, platform: str,
                   channel_id: str, fmt: str,
                   stored: dict[str, Any], opts: dict[str, Any],
-                  exported_ts: float) -> str:
+                  exported_ts: float,
+                  bundle_names: dict[int, str] | None = None
+                  ) -> str:
     """The whole export file body in one format.  *rows* are
     the exported (windowed) rows; *stored* is the coverage of
-    ALL stored rows for the channel — header honesty."""
+    ALL stored rows for the channel — header honesty.
+    *bundle_names* maps a row's index in *rows* to the arcname
+    its media file rides under inside the export ZIP; a bundled
+    row's note and the CSV saved_file name that file, so the
+    text and the pictures stay joined.  Without it the render
+    is exactly the text-only shape."""
     platform_name = "WhatsApp" if platform == "whatsapp" else "Telegram"
     cov = coverage(rows)
+    bundle_names = bundle_names or {}
     header = [
         f"Channel texts — {channel_name}",
         f"Platform: {platform_name} · Channel: {channel_id}",
@@ -240,6 +280,14 @@ def render_export(rows: list[dict[str, Any]], *,
         f"This file: {cov['total']} post(s) · window: "
         f"{window_desc(opts)}",
     ]
+    if bundle_names:
+        media_rows = sum(
+            1 for r in rows
+            if row_class(r) in ("media", "missed"))
+        header.append(
+            f"Media: {len(bundle_names)} file(s) bundled "
+            f"({media_rows - len(bundle_names)} media post(s) "
+            f"without a saved file).")
     if platform == "telegram" and stored["total"]:
         header.append(
             "Note: this archive's first stored post is "
@@ -252,7 +300,7 @@ def render_export(rows: list[dict[str, Any]], *,
         w = csv.writer(buf)
         w.writerow(["ts", "datetime", "sender", "kind",
                     "media_kind", "text", "source_id", "saved_file"])
-        for row in rows:
+        for i, row in enumerate(rows):
             w.writerow([
                 f"{float(row.get('ts') or 0):.0f}",
                 stamp(float(row.get("ts") or 0)),
@@ -260,7 +308,7 @@ def render_export(rows: list[dict[str, Any]], *,
                 str(row.get("media_kind") or ""),
                 str(row.get("text") or ""),
                 str(row.get("source_id") or ""),
-                str(row.get("path") or "")])
+                bundle_names.get(i, str(row.get("path") or ""))])
         # CSV stays pure CSV (one header row, one row per
         # post) — the coverage header lives in the txt/md
         # forms and in the in-chat summary for every form.
@@ -270,19 +318,19 @@ def render_export(rows: list[dict[str, Any]], *,
         lines.append(f"# {header[0]}")
         lines += [f"- {h}" for h in header[1:]]
         lines.append("")
-        for row in rows:
+        for i, row in enumerate(rows):
             lines.append(f"## {stamp(float(row.get('ts') or 0))} — "
                          f"{_sender(row, channel_name)}")
             lines.append("")
-            lines.append(_entry_text(row))
+            lines.append(_entry_text(row, bundle_names.get(i)))
             lines.append("")
     else:
         lines += header
         lines.append("")
         lines.append("─" * 60)
-        for row in rows:
+        for i, row in enumerate(rows):
             lines.append(f"[{stamp(float(row.get('ts') or 0))}] "
                          f"{_sender(row, channel_name)}")
-            lines.append(_entry_text(row))
+            lines.append(_entry_text(row, bundle_names.get(i)))
             lines.append("")
     return "\n".join(lines).rstrip() + "\n"

@@ -444,7 +444,11 @@ class PersonalVault:
         journaled under the @name it was addressed to) matches
         on the channel name instead — the caller has already
         disambiguated WHICH channel, so name matching inside
-        one platform cannot pull a stranger's rows."""
+        one platform cannot pull a stranger's rows.  One row
+        per post: a re-pull that finally downloaded the media
+        archives a second row for the same source id, and the
+        export shows the post once — the row carrying the file
+        wins, else the latest."""
         out: list[dict[str, Any]] = []
         want_name = str(channel_name or "").strip().lower()
         for row in self.journal():
@@ -459,6 +463,26 @@ class PersonalVault:
                                           or "").strip().lower()
                         == want_name):
                 out.append(row)
+        best: dict[tuple[str, str], dict[str, Any]] = {}
+        plain: list[dict[str, Any]] = []
+        for row in out:
+            sid = str(row.get("source_id") or "")
+            if not sid:
+                plain.append(row)
+                continue
+            key = (str(row.get("kind") or ""), sid)
+            cur = best.get(key)
+            if cur is None:
+                best[key] = row
+                continue
+            cur_path = bool(str(cur.get("path") or ""))
+            new_path = bool(str(row.get("path") or ""))
+            if (new_path and not cur_path) or (
+                    new_path == cur_path and float(
+                        row.get("ts") or 0)
+                    >= float(cur.get("ts") or 0)):
+                best[key] = row
+        out = plain + list(best.values())
         out.sort(key=lambda r: float(r.get("ts") or 0))
         return out
 
@@ -1712,9 +1736,11 @@ class PersonalSurfaces:
                              media_kind: str = "",
                              source_id: str = "",
                              account_id: str = "",
+                             media_path: str = "",
                              ts: float = 0.0) -> list[dict[str, Any]]:
-        """One Telegram channel post, archived as TEXT only
-        (channel-texts build, 2026-11-09).  Telegram channel
+        """One Telegram channel post, archived as TEXT — plus its
+        media file when one is handed in (channel-texts build,
+        2026-11-09; images bundle, 2026-12-06).  Telegram channel
         posts reach Devon as sightings at the runtime's channel
         funnel; the 2026-11-02 posture keeps them out of memory,
         the interest models and the brain — and that stands.
@@ -1728,8 +1754,15 @@ class PersonalSurfaces:
         platforms' channel saving.  The same post never archives
         twice (the seen set is journal-seeded, across restarts).
         A media post archives its caption (or, captionless, a
-        media row naming the kind) — the media bytes themselves
-        are not fetched on this path.  Returns the entries
+        media row naming the kind).  When *media_path* names a
+        file on disk — the --pull download, or the live
+        sighting's in-hand file — the bytes are stored with it
+        (``vault.save_media``) so the export can bundle them;
+        a path that is gone by write time falls back to the
+        text-only row, never a lie.  A re-pull whose download
+        worked upgrades a text-only row archived when the
+        download failed; the reader keeps one row per post (see
+        PersonalVault.channel_texts).  Returns the entries
         written ([] when the toggle is off or the post is a
         duplicate)."""
         rec = self.resolve_event_account(platform, account_id)
@@ -1739,15 +1772,44 @@ class PersonalSurfaces:
         media_kind = str(media_kind or "")
         if not text and not media_kind:
             return []
+        media_path = str(media_path or "")
+        have_media = bool(media_path) and os.path.exists(media_path)
         dedupe_key = (rec.id, str(source_id or ""))
         if source_id and dedupe_key in self._seen_tg_channel_posts:
-            return []
-        entry = self.vault.save_text(
-            rec.id, "tg_channel_post", text, platform=platform,
-            counterpart_id=channel_id, poster_name=channel_name,
-            source_id=str(source_id or ""),
-            ts=float(ts or self._clock()),
-            media_kind=media_kind or "text")
+            # A re-pull whose download worked upgrades a
+            # text-only row archived when the download failed;
+            # without media in hand there is nothing to upgrade,
+            # and a post already archived WITH its media stays
+            # archived.
+            if not have_media:
+                return []
+            prior = [r for r in self.vault.journal(
+                kind="tg_channel_post")
+                if r.get("account") == rec.id
+                and str(r.get("source_id") or "") == str(source_id)]
+            if any(str(r.get("path") or "") for r in prior):
+                return []
+            # fall through: the media row lands beside the
+            # text-only row and the reader keeps the one with
+            # the file (see PersonalVault.channel_texts).
+        if have_media:
+            try:
+                entry = self.vault.save_media(
+                    rec.id, "tg_channel_post", media_path,
+                    platform=platform, counterpart_id=channel_id,
+                    poster_name=channel_name,
+                    media_kind=media_kind or "media",
+                    source_id=str(source_id or ""),
+                    ts=float(ts or self._clock()), text=text)
+            except (FileNotFoundError, OSError):
+                have_media = False
+        if not have_media:
+            entry = self.vault.save_text(
+                rec.id, "tg_channel_post", text, platform=platform,
+                counterpart_id=channel_id, poster_name=channel_name,
+                source_id=str(source_id or ""),
+                ts=float(ts or self._clock()),
+                media_kind=media_kind or "text")
         if source_id:
             self._seen_tg_channel_posts.add(dedupe_key)
         return [entry]

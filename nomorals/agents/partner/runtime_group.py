@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import time
 from typing import Any
 
@@ -10087,6 +10088,17 @@ class RuntimeGroupMixin:
             if media:
                 media_kind = str(getattr(media[0], "kind", "")
                                  or "")
+            # The sighting's media file rides along ONLY when
+            # the adapter already downloaded it on receipt (a
+            # real local path): the archive never starts a
+            # download for every live channel post — the --pull
+            # download is the complete route for images.
+            media_path = ""
+            if media:
+                candidate = str(getattr(media[0], "path", "")
+                                or "")
+                if candidate and os.path.exists(candidate):
+                    media_path = candidate
             personal.observe_channel_text(
                 "telegram",
                 channel_id=str(getattr(message.chat, "chat_id",
@@ -10095,6 +10107,7 @@ class RuntimeGroupMixin:
                                          "") or ""),
                 text=str(getattr(message, "text", "") or ""),
                 media_kind=media_kind,
+                media_path=media_path,
                 source_id=str(getattr(message, "message_id", "")
                               or ""),
                 ts=float(getattr(message, "ts", 0.0) or 0.0))
