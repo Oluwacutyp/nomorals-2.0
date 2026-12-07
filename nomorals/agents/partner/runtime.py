@@ -1770,6 +1770,16 @@ class PartnerRuntime(
         except Exception as exc:  # noqa: BLE001 - a document never breaks intake
             record_failure(
                 "runtime.PartnerRuntime._open_chat_document_for", exc)
+        # Chat links (reliability sweep): a URL pasted in this message
+        # is fetched and digested the same way a document is — the
+        # brain answers from the digest, and a bare link gets "what's
+        # this?" first. Same failure isolation: a link never breaks
+        # intake.
+        try:
+            self._open_chat_link_for(message)
+        except Exception as exc:  # noqa: BLE001 - a link never breaks intake
+            record_failure(
+                "runtime.PartnerRuntime._open_chat_link_for", exc)
         # Per-chat voice toggle, decision D3 (text-replies-only): with
         # voice off in this chat, inbound voice notes STILL transcribe
         # (transcription is understanding, not a voice reply) — only
@@ -7033,6 +7043,74 @@ class PartnerRuntime(
                           "opened the first (%s)",
                           message.chat.key, len(docs), opened.name)
         except Exception:  # noqa: BLE001 - a document never breaks intake
+            return
+
+    def _open_chat_link_for(self, message) -> None:  # type: ignore[no-untyped-def]
+        """Open a link pasted in this message (reliability sweep).
+
+        A URL in the message text is fetched through the real HTTP
+        path and kept open in this chat (in-memory, replaced by a
+        newer link) so follow-up questions are answered from the
+        fetched content. With no new link, the chat's open link (if
+        any) is re-set on the turn's context so the brain still sees
+        it. A slash-led message is skipped — the command owns its URL
+        (/scan, /webnav...). An unopenable link stamps an honest
+        error instead of silence. Never raises — a link never breaks
+        intake.
+        """
+        try:
+            from .chat_links import (
+                ChatLinkError,
+                find_links,
+                open_chat_link,
+            )
+        except Exception:  # noqa: BLE001 - links stay optional
+            return
+        try:
+            store = getattr(self, "_open_chat_links", None)
+            if store is None:
+                store = self._open_chat_links = {}
+            text = str(getattr(message, "text", "") or "")
+            if text.strip().startswith("/"):
+                return
+            links = find_links(text)
+            if not links:
+                opened = store.get(message.chat.key)
+                if opened is not None:
+                    self.context.extras["open_link"] = \
+                        opened.to_note_dict()
+                else:
+                    self.context.extras.pop("open_link", None)
+                self.context.extras.pop("link_error", None)
+                return
+            first = links[0]
+            try:
+                opened = open_chat_link(url=first)
+            except ChatLinkError as exc:
+                store.pop(message.chat.key, None)
+                self.context.extras.pop("open_link", None)
+                self.context.extras["link_error"] = {
+                    "url": first,
+                    "reason": str(exc),
+                }
+                _log.info("chat link in %s unopenable: %s",
+                          message.chat.key, exc)
+                return
+            except Exception as exc:  # noqa: BLE001 - honest, never silent
+                store.pop(message.chat.key, None)
+                self.context.extras.pop("open_link", None)
+                self.context.extras["link_error"] = {
+                    "url": first,
+                    "reason": f"I couldn't open it ({exc}).",
+                }
+                return
+            store[message.chat.key] = opened
+            self.context.extras["open_link"] = opened.to_note_dict()
+            self.context.extras.pop("link_error", None)
+            if len(links) > 1:
+                _log.info("chat link in %s: %d links, opened the first (%s)",
+                          message.chat.key, len(links), opened.url)
+        except Exception:  # noqa: BLE001 - a link never breaks intake
             return
 
     def _command_stands_down(self, message, command) -> bool:  # type: ignore[no-untyped-def]

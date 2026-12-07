@@ -80,6 +80,14 @@ WAL_CHECKPOINT_SPEC = "every 1h"
 #: it must fail fast with the holder named instead of hanging the
 #: process.
 _WRITE_LOCK_TIMEOUT_S = 30.0
+#: Inline-restart guard for a dead writer actor (see
+#: :meth:`Database._ensure_writer`): at most this many demand-driven
+#: restarts inside the window before the write path goes loud again.
+#: A rapidly-dying actor means a poisoned database, and a hot restart
+#: loop on the write path is worse than a loud failure. The db-agent's
+#: supervise loop is unaffected — it restarts on its own poll.
+_INLINE_RESTART_MAX = 3
+_INLINE_RESTART_WINDOW_S = 60.0
 #: Bound (seconds) for how long one transaction may hold the writer
 #: before the actor's watchdog rolls it back (see
 #: :meth:`_WriterActor._maybe_reap_stale_txn`). Surveyed 2026-11-17 over
@@ -262,6 +270,11 @@ class Database:
         self._writer_conn: sqlite3.Connection | None = None
         self._writer_lock = threading.Lock()
         self._writer_generation = 0
+        #: Monotonic timestamps of demand-driven (inline) writer
+        #: restarts, for the restart-rate guard in _ensure_writer.
+        #: Guarded by _writer_lock.
+        self._writer_inline_restarts: collections.deque[float] = (
+            collections.deque())
         #: Shared-cache URI for :memory: databases: one per Database
         #: instance, fixed at construction (NOT id(self) — ids are reused
         #: after GC). Every connection of this instance (readers + writer
@@ -518,9 +531,14 @@ class Database:
         """The live writer actor, starting one lazily on first write.
 
         Readonly databases never get one (None is returned by the
-        callers' readonly check, not here). A DEAD actor raises loudly
-        naming it — it is never silently restarted; recovery is the
-        operator's explicit restart_writer_actor().
+        callers' readonly check, not here). A DEAD actor is restarted
+        inline, on the write path, instead of failing every write
+        until the db-agent's next poll — the recovery is the same
+        explicit ``restart_writer_actor()``, triggered by demand
+        instead of poll. The restart is bounded by the inline-restart
+        guard: a rapidly-dying actor means a poisoned database, and
+        past the guard the loud failure returns (the db-agent's
+        supervise loop stays the backstop).
         """
 
         actor = self._writer_actor
@@ -531,16 +549,44 @@ class Database:
             if actor is not None and actor.is_alive():
                 return actor
             if actor is not None:
+                if self._inline_restart_allowed():
+                    dead_error = actor.dead_error
+                    _log.warning(
+                        "database writer actor dead (%s) — restarting "
+                        "inline on the write path",
+                        dead_error or "no error recorded")
+                    self._restart_writer_actor_locked()
+                    self._bump_stat("writer_inline_restarts")
+                    fresh = self._writer_actor
+                    assert fresh is not None  # noqa: S101 - restart just started one
+                    return fresh
                 raise StorageError(
                     "database writer actor is dead"
                     + (f" ({actor.dead_error})" if actor.dead_error else "")
-                    + " — call restart_writer_actor()")
+                    + " — inline restart refused: restarting too fast, "
+                    "the database may be poisoned; "
+                    "call restart_writer_actor()")
             if self._closed:
                 raise StorageError("database is closed")
             return self._start_writer_actor()
 
-    def restart_writer_actor(self) -> bool:
-        """Restart a DEAD writer actor (explicit operator recovery).
+    def _inline_restart_allowed(self) -> bool:
+        """True when the inline-restart guard permits one more restart.
+
+        Caller must hold _writer_lock. Counts restarts inside the
+        guard window; records this one when allowed.
+        """
+        now = time.monotonic()
+        restarts = self._writer_inline_restarts
+        while restarts and now - restarts[0] > _INLINE_RESTART_WINDOW_S:
+            restarts.popleft()
+        if len(restarts) >= _INLINE_RESTART_MAX:
+            return False
+        restarts.append(now)
+        return True
+
+    def _restart_writer_actor_locked(self) -> bool:
+        """Restart a DEAD writer actor. Caller must hold _writer_lock.
 
         Closes the old writer connection (rolling back any dangling
         transaction it held and releasing the file lock) and starts a
@@ -548,31 +594,39 @@ class Database:
         actor is alive (nothing to restart). Any transaction a caller
         had open across the restart is GONE — its next routed call
         raises StorageError naming the lost transaction instead of
-        silently continuing outside one. Raises StorageError when the
-        database is closed.
+        silently continuing outside one.
+        """
+        actor = self._writer_actor
+        if actor is not None and actor.is_alive():
+            return False
+        old = self._writer_conn
+        self._writer_conn = None
+        if old is not None:
+            with self._all_lock:
+                if old in self._all_connections:
+                    self._all_connections.remove(old)
+                for ident, conn in list(self._by_thread.items()):
+                    if conn is old:
+                        self._by_thread.pop(ident, None)
+            try:
+                old.close()
+            except sqlite3.Error as exc:
+                _log.debug("old writer connection close failed: %s", exc)
+        self._start_writer_actor()
+        return True
+
+    def restart_writer_actor(self) -> bool:
+        """Restart a DEAD writer actor (explicit operator recovery).
+
+        Same recovery as the inline restart in :meth:`_ensure_writer`,
+        on the operator's call instead of the write path's. Raises
+        StorageError when the database is closed.
         """
 
         if self._closed:
             raise StorageError("database is closed")
         with self._writer_lock:
-            actor = self._writer_actor
-            if actor is not None and actor.is_alive():
-                return False
-            old = self._writer_conn
-            self._writer_conn = None
-            if old is not None:
-                with self._all_lock:
-                    if old in self._all_connections:
-                        self._all_connections.remove(old)
-                    for ident, conn in list(self._by_thread.items()):
-                        if conn is old:
-                            self._by_thread.pop(ident, None)
-                try:
-                    old.close()
-                except sqlite3.Error as exc:
-                    _log.debug("old writer connection close failed: %s", exc)
-            self._start_writer_actor()
-            return True
+            return self._restart_writer_actor_locked()
 
     def _in_routed_txn(self) -> bool:
         """True when this thread owns a transaction on the writer actor.
@@ -683,13 +737,30 @@ class Database:
 
     def _enqueue_job(self, kind: str, sql: str, params: Any,
                      *, fire_and_forget: bool = False) -> _WriteJob:
-        """Build + enqueue a job for this thread on the live actor."""
+        """Build + enqueue a job for this thread on the live actor.
+
+        One retry on the dead-actor race: the actor can die between
+        ``_ensure_writer`` returning it and ``enqueue`` — re-ensure
+        (which restarts it inline) and enqueue once. Only the
+        dead-actor error retries: a generation mismatch means the
+        caller's transaction is gone, and that stays loud.
+        """
 
         actor = self._ensure_writer()
         job = _WriteJob(kind, sql, params, threading.get_ident(),
                         threading.current_thread().name, actor.generation,
                         fire_and_forget=fire_and_forget)
-        actor.enqueue(job)
+        try:
+            actor.enqueue(job)
+        except StorageError as exc:
+            if "writer actor is dead" not in str(exc):
+                raise
+            actor = self._ensure_writer()
+            job = _WriteJob(kind, sql, params, threading.get_ident(),
+                            threading.current_thread().name,
+                            actor.generation,
+                            fire_and_forget=fire_and_forget)
+            actor.enqueue(job)
         return job
 
     def _wait_job(self, job: _WriteJob, *, what: str,

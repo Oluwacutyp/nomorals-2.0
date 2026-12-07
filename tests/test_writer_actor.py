@@ -328,19 +328,40 @@ class WriterDeathTests(_FileDbTest):
             time.sleep(0.05)
         self.assertFalse(actor.is_alive())
 
-    def test_dead_writer_fails_loud_and_restart_recovers(self):
+    def test_dead_writer_restarts_inline_on_the_write_path(self):
+        # Reliability sweep: a dead writer no longer fails every write
+        # until the db-agent's next poll — the write path restarts it
+        # inline (the same explicit restart, triggered by demand).
+        # The loud failure survives only past the restart-rate guard.
         db = self.make_db()
         db.execute("CREATE TABLE t (a INTEGER)")
         db.insert("t", {"a": 1})
         self.assertFalse(db.restart_writer_actor())  # alive: nothing to do
         self._kill_actor(db)
-        with self.assertRaises(StorageError) as cm:
-            db.insert("t", {"a": 2})
-        self.assertIn("writer actor is dead", str(cm.exception))
-        self.assertTrue(db.restart_writer_actor())
         db.insert("t", {"a": 2})
         self.assertEqual(
             db.query("SELECT COUNT(*) c FROM t")[0]["c"], 2)
+        self.assertEqual(db.stats.get("writer_inline_restarts", 0), 1)
+
+    def test_inline_restart_guard_goes_loud_on_rapid_deaths(self):
+        # Reliability sweep: past the guard (3 inline restarts in
+        # 60s) the write path goes loud again — a rapidly-dying actor
+        # means a poisoned database, and a hot restart loop is worse
+        # than a loud failure. The operator restart still recovers.
+        db = self.make_db()
+        db.execute("CREATE TABLE t (a INTEGER)")
+        for i in range(3):
+            self._kill_actor(db)
+            db.insert("t", {"a": i})
+        self._kill_actor(db)
+        with self.assertRaises(StorageError) as cm:
+            db.insert("t", {"a": 99})
+        self.assertIn("writer actor is dead", str(cm.exception))
+        self.assertIn("inline restart refused", str(cm.exception))
+        self.assertTrue(db.restart_writer_actor())
+        db.insert("t", {"a": 99})
+        self.assertEqual(
+            db.query("SELECT COUNT(*) c FROM t")[0]["c"], 4)
 
     def test_queued_waiter_gets_the_death_error(self):
         db = self.make_db()

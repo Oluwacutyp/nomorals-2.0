@@ -731,6 +731,13 @@ class Scheduler:
         #: reason line.  Set only by _run_payload_guarded on a
         #: timeout; _execute reads it right after the call.
         self._last_guard_timeout: dict[str, Any] | None = None
+        #: Classification of the most recent guarded-run failure
+        #: (``{"retryable": bool, "category": str}``), for the
+        #: classified retry in _execute. Set only by
+        #: _run_payload_guarded on a failure; _execute reads it right
+        #: after the call. A declared failure is never retryable; a
+        #: timeout always is.
+        self._last_run_failure: dict[str, Any] | None = None
         #: job id -> consecutive deferrals under resource pressure.
         self._deferrals: dict[str, int] = {}
         #: jitter source for backoff (seedable in tests).
@@ -1911,6 +1918,54 @@ class Scheduler:
             raise LookupError(f"no job {ref!r}")
         return self._execute(dict(row), trigger_source="manual")
 
+    def _classify_run_failure(self, exc: BaseException) -> dict[str, Any]:
+        """Classify a guarded-run failure for the retry decision.
+
+        A declared failure is the job's own verdict — never
+        retryable. Anything else goes through the shared error
+        intelligence (one dialect for retryable-ness); the
+        classifier runs in-memory (``store_path=""``) so a failure
+        never does disk I/O on its way out, and it is cached on the
+        scheduler so a failed run does not rebuild it. Never raises:
+        an unclassifiable failure has no verdict (``None``) and the
+        old policy stands. The verdict is TRI-STATE: ``True`` when
+        the catcher knows the failure is transient, ``False`` when
+        it knows retrying cannot fix it, ``None`` when it does not
+        know. Only a KNOWN verdict overrules the old policy — a
+        matched pattern (or a learned fix) is a verdict, and a
+        validation or configuration class by type is a verdict too
+        (retrying a bad input or a missing setting never fixes it).
+        An unclassified error, or a type class with no retry verdict,
+        is unknown: the old policy (configured max_retries, no
+        floor) applies unchanged.
+        """
+        if isinstance(exc, _DeclaredFailure):
+            return {"retryable": False, "category": "declared"}
+        try:
+            from ..core.error_intelligence import (
+                ErrorCategory,
+                ErrorIntelligence,
+            )
+
+            intel = getattr(self, "_run_failure_intel", None)
+            if intel is None:
+                intel = ErrorIntelligence(store_path="")
+                self._run_failure_intel = intel
+            analysis = intel.analyze(
+                exc, context={"subsystem": "scheduler"})
+            if analysis.fix_source in ("pattern", "learned"):
+                retryable: bool | None = bool(analysis.retryable)
+            elif analysis.category in (
+                    ErrorCategory.VALIDATION,
+                    ErrorCategory.CONFIGURATION):
+                retryable = False
+            else:
+                retryable = None
+            return {"retryable": retryable,
+                    "category": analysis.category.value}
+        except Exception:  # noqa: BLE001 - classification never fails the run
+            return {"retryable": None, "category": "unknown"}
+
     def _run_payload_guarded(
         self, row: dict[str, Any], timeout_s: float
     ) -> tuple[bool, str, bool, bool, Any, Any]:
@@ -1940,6 +1995,9 @@ class Scheduler:
         count.  The timeout detail also lands on
         :attr:`_last_guard_timeout` for the alert's reason line.
         """
+        # Fresh failure classification for this run only: a stale
+        # retryable flag from an earlier run must never retry this one.
+        self._last_run_failure = None
         box: dict[str, Any] = {}
 
         def _target() -> None:
@@ -2031,6 +2089,13 @@ class Scheduler:
                     "interrupted": interrupted,
                     "db_lock": lock_info,
                 }
+                # A timeout is a transient failure: the payload hung,
+                # most often on a stuck DB step or a slow network —
+                # the watchdog already interrupted its DB step — so
+                # the run earns a retry (the ghost gate defers the
+                # re-firing until the abandoned worker dies).
+                self._last_run_failure = {
+                    "retryable": True, "category": "timeout"}
                 return (False,
                         f"job failed: timed out after {timeout_s:g}s "
                         f"in {stuck} (worker abandoned; "
@@ -2039,6 +2104,8 @@ class Scheduler:
                         f"call may still be running){detail}",
                         True, False, None, None)
         if "error" in box:
+            self._last_run_failure = self._classify_run_failure(
+                box["error"])
             return (False, f"job failed: {box['error']}", False,
                     isinstance(box["error"], _DeclaredFailure), None, None)
         return True, str(box.get("result") or ""), False, False, \
@@ -2204,6 +2271,17 @@ class Scheduler:
         # backoff strategy (constant | linear | exponential, capped,
         # jittered) instead of reporting the failure.  retry_count tracks
         # consecutive failures; it resets on success.
+        #
+        # Classified retry (reliability sweep): the failure's own
+        # classification decides, not the configured count alone. A
+        # retryable failure (database locked, timeout, rate limit,
+        # network) earns at least one retry even when the job never
+        # configured one — a transient blip must not kill a daily job
+        # until tomorrow. A non-retryable failure (code bug, validation,
+        # declared failure) earns none, however max_retries is set:
+        # retrying it only re-runs a doomed job. An UNKNOWN failure
+        # (no verdict from the classifier) keeps the old policy
+        # exactly: retry up to the configured max, no floor.
         max_retries = int(row.get("max_retries") or 0)
         retry_delay = max(10.0, float(row.get("retry_delay") or 60))
         backoff = str(row.get("backoff") or "exponential")
@@ -2211,7 +2289,18 @@ class Scheduler:
         backoff_jitter = min(0.9, max(0.0, float(row.get("backoff_jitter") or 0.0)))
         retry_count = int(row.get("retry_count") or 0)
         will_retry = False
-        if not ok and retry_count < max_retries:
+        if not ok:
+            _failure = getattr(self, "_last_run_failure", None) or {}
+            _retryable = _failure.get("retryable")
+            if _retryable is True:
+                effective_max = max(max_retries, 1)
+            elif _retryable is False:
+                effective_max = 0
+            else:
+                effective_max = max_retries
+        else:
+            effective_max = max_retries
+        if not ok and retry_count < effective_max:
             will_retry = True
             retry_count += 1
             delay = _backoff_delay(backoff, retry_delay, retry_count,
@@ -2220,7 +2309,7 @@ class Scheduler:
             next_run = now + delay
             still_enabled = True
             # mark the in-flight retry in the result so the owner sees it
-            summary = (f"{summary} (retry {retry_count}/{max_retries} "
+            summary = (f"{summary} (retry {retry_count}/{effective_max} "
                        f"in {int(delay)}s, {backoff} backoff)")
         else:
             if ok:
@@ -2244,10 +2333,15 @@ class Scheduler:
                          retry_count if will_retry else 0, trigger_source)
         learned = ""
         if will_retry:
-            learned = (f"failed; retry {retry_count}/{max_retries} scheduled "
+            learned = (f"failed; retry {retry_count}/{effective_max} scheduled "
                        f"({backoff} backoff)")
         elif not ok and not will_retry and max_retries:
-            learned = "retries exhausted - owner alerted"
+            _failure = getattr(self, "_last_run_failure", None) or {}
+            if _failure.get("retryable") is False:
+                learned = ("not retried — failure is not retryable "
+                           f"({_failure.get('category') or 'unknown'})")
+            else:
+                learned = "retries exhausted - owner alerted"
         elif timed_out:
             learned = "run timed out; worker abandoned"
         elif ok and silent_reason:

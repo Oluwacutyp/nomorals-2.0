@@ -429,6 +429,15 @@ class PartnerBrain:
             "content", "review", "meant", "about", "give",
         ))
 
+    def _message_asks_about_link(self, message: ChatMessage) -> bool:
+        """True when the sender's words ask about the link.
+
+        The check is question-shaped, not document-shaped — a link
+        gets the same ask-first rule as a document, so this delegates
+        to the document check instead of forking it.
+        """
+        return self._message_asks_about_document(message)
+
     def _document_media_note(self, media: Any,
                              message: ChatMessage | None = None
                              ) -> str | None:
@@ -499,6 +508,55 @@ class PartnerBrain:
         if isinstance(err, dict) and err.get("reason"):
             name = str(err.get("name") or "the document")
             return [f"I couldn't open {name}: {err.get('reason')}"]
+        return None
+
+    def _link_note(self, data: dict[str, Any],
+                   message: ChatMessage | None = None) -> str | None:
+        """The note for a link opened in this chat (reliability sweep).
+
+        Ask-first, like documents: a bare link gets "what's this?"
+        first — the note carries that instruction and NOT the digest,
+        so the model doesn't summarize unprompted. The digest stays
+        in the runtime's open record for the follow-up.
+        """
+        from .chat_links import link_note_from_dict
+
+        if (message is not None
+                and not self._message_asks_about_link(message)):
+            _url = str(data.get("final_url") or data.get("url")
+                       or "that link")
+            return (
+                f"a link just arrived ({_url}) with no question "
+                f"attached — ask what's this first, like a person "
+                f"would, don't summarize it unprompted. You already "
+                f"opened it, so once they say what they want, answer "
+                f"from it.")
+        return link_note_from_dict(data)
+
+    def _no_model_link_parts(self, message: ChatMessage) -> list[str] | None:
+        """Deterministic link reply when no model rung answers.
+
+        She answers like a person: a link that arrives with no
+        question gets "What's this?" first; one that arrives with a
+        question gets the digest, minus its report-style header, as
+        the answer. The digest is the solid part. None when this turn
+        has no link — the document parts (or the generic fallback)
+        own those turns.
+        """
+        extras = getattr(self.context, "extras", None) or {}
+        opened = extras.get("open_link")
+        if isinstance(opened, dict) and opened.get("url"):
+            if not self._message_asks_about_link(message):
+                return ["What's this?"]
+            digest = str(opened.get("digest") or "").strip()
+            lines = [line for line in digest.split("\n") if line.strip()]
+            if len(lines) > 1:
+                lines = lines[1:]
+            return lines if lines else [digest]
+        err = extras.get("link_error")
+        if isinstance(err, dict) and err.get("reason"):
+            url = str(err.get("url") or "that link")
+            return [f"I couldn't open {url}: {err.get('reason')}"]
         return None
 
     def _media_notes(self, message: ChatMessage) -> list[str]:
@@ -654,6 +712,21 @@ class PartnerBrain:
             notes.append(
                 f"document {_err_name} — I couldn't open it: "
                 f"{_doc_err.get('reason')} Say that plainly if "
+                f"asked, never pretend I read it.")
+        # A link opened in this chat (reliability sweep): the runtime
+        # fetched it in intake — the model answers from the digest +
+        # excerpt, never the bare URL. Ask-first, like documents: a
+        # bare link gets "what's this?" first.
+        _open_link = _extras.get("open_link")
+        if isinstance(_open_link, dict) and _open_link.get("url"):
+            _link_note = self._link_note(_open_link, message)
+            if _link_note is not None:
+                notes.append(_link_note)
+        _link_err = _extras.get("link_error")
+        if isinstance(_link_err, dict) and _link_err.get("reason"):
+            notes.append(
+                f"link {_link_err.get('url') or 'that link'} — I couldn't "
+                f"open it: {_link_err.get('reason')} Say that plainly if "
                 f"asked, never pretend I read it.")
         # Media the adapter KNOWS arrived but could not fetch
         # (download failed on Telegram; the bridge reported the
@@ -1509,6 +1582,17 @@ class PartnerBrain:
                 bundle = SimpleNamespace(
                     parts=_doc_parts, model="document-digest",
                     degraded=False, degraded_note="")
+            else:
+                # Chat links, same seam (reliability sweep): the model
+                # is down but the turn opened a link — serve its
+                # digest instead of the generic one-liner.
+                _link_parts = self._no_model_link_parts(message)
+                if _link_parts:
+                    from types import SimpleNamespace
+
+                    bundle = SimpleNamespace(
+                        parts=_link_parts, model="link-digest",
+                        degraded=False, degraded_note="")
 
         # Persist + downstream hooks.
         parts = bundle.parts
