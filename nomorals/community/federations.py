@@ -112,13 +112,15 @@ class FederationStore:
     def save(self) -> None:
         if self.path is None:
             return
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({
+        # WinError 32 (owner report 2026-12-06): same shared-file
+        # race as GroupStore.save — unique tmp + retry on a held
+        # file, via the one atomic writer.
+        from ..storage.atomic_write import atomic_write_json
+
+        atomic_write_json(self.path, {
             "seq": self._seq,
             "feds": {k: v.to_dict() for k, v in self._feds.items()},
-        }, indent=1), encoding="utf-8")
-        tmp.replace(self.path)
+        })
 
     def _persist(self) -> None:
         self.save()

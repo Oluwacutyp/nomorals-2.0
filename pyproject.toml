@@ -32,7 +32,12 @@ fast = ["numpy>=1.24"]
 # av is bounded because faster-whisper 1.2.1 calls av.open(...,
 # metadata_errors=...) and PyAV 14+ dropped that parameter — an
 # unbounded resolve installs av 19 and transcription TypeErrors.
-media = ["yt-dlp>=2024.4.9", "faster-whisper>=1.1", "av>=11,<14"]
+# mutagen is the tag rung (audio tag read/write, pure Python);
+# it was never declared, so a fresh box never installed it and
+# every tag write recorded a mutagen_import failure (owner
+# report 2026-12-06: 34 rows) while falling back to ffmpeg.
+media = ["yt-dlp>=2024.4.9", "faster-whisper>=1.1", "av>=11,<14",
+         "mutagen>=1.45"]
 # Media editing engine (Pillow + OpenCV + scikit-image advanced ops;
 # ffmpeg used from PATH).
 media-edit = ["Pillow>=10.0", "opencv-python-headless>=4.8",

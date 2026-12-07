@@ -200,6 +200,45 @@ def shared_claims_file(monkeypatch):
     tmp.cleanup()
 
 
+def _clean_fake_group_claims() -> None:
+    """Delete the fake group's rows from the REAL-home shared
+    claims db (~/.nomorals/shared/claims.db) before a pair is
+    built. The divergent fixture does NOT diverge (both runtimes
+    open the real-home file whatever their NM_HOME is), so a
+    standing stamped by an earlier run — a bot_admin=False row
+    for the fake group, a stale claim for a fixed message id —
+    leaks into the next run and flips arbitration: a poisoned
+    bot_admin=False makes rule (3) read "verified absent" and
+    sends a fresh command to the claim race, where the userbot
+    claims and answers instead of deferring (proven by probe
+    2026-12-07: fresh /help id + poisoned row → userbot sends
+    2, pending 0; the same id with a clean db defers). The two
+    named /help tests were masked from this only because they
+    reuse the fixed id "h1", whose stale claim row forces a
+    defer via _live_foreign_claim. Every pair starts clean, so
+    no test reads another run's standing. Never raises: a
+    cleanup failure must not fail the test it guards."""
+    import sqlite3
+
+    try:
+        db = sqlite3.connect(
+            str(Path.home() / ".nomorals" / "shared" / "claims.db"))
+        cur = db.cursor()
+        for tbl, col in (
+                ("group_claims", "group_key"),
+                ("command_claims", "claim_key"),
+                ("command_answers", "answer_key"),
+                ("conversation_claims", "claim_key")):
+            with contextlib.suppress(Exception):
+                cur.execute(
+                    f"DELETE FROM {tbl} WHERE {col} LIKE ?",
+                    (f"%{TG_GROUP_ID}%",))
+        db.commit()
+        db.close()
+    except Exception:  # noqa: BLE001 - cleanup never fails a test
+        pass
+
+
 def _make_pair(shared: bool):
     """Two runtimes, separate homes. shared=True: one claims
     file (NM_SHARED_CLAIMS already set by the fixture);
@@ -207,6 +246,7 @@ def _make_pair(shared: bool):
     shared path derives from its own HOME — two files that
     never meet (the divergent live shape)."""
     clear_failures()
+    _clean_fake_group_claims()
     tmp_bot = tempfile.TemporaryDirectory(prefix="nm-dsa-bot-",
                                           dir=_TEST_TMPDIR)
     tmp_user = tempfile.TemporaryDirectory(prefix="nm-dsa-user-",
@@ -435,18 +475,27 @@ def test_group_help_divergent_store_with_observation(
     """Divergent stores: the ledger proof is invisible, so the
     room itself must carry it — the bot's group-card reply
     quoting the command, journalled on arrival, stands the
-    sweep down. One reply total."""
+    sweep down. One reply total.
+
+    The message id is fresh (_uniq_id), never the fixed "h1":
+    a fixed id carries a stale claim row from earlier runs,
+    and _live_foreign_claim reads it as a live foreign claim
+    — the copy defers on the stale row, not on the arbitration,
+    so the test would pass while masking a poisoned standing
+    (a bot_admin=False row for the fake group sends a fresh
+    command to the claim race, where the userbot answers)."""
+    _uid = _uniq_id()
     (rt_bot, ad_bot, _c_b, _t_b), (rt_user, ad_user, _c_u, _t_u) = \
         split_divergent
     rt_user._process_inner(
-        _tg_group_msg("/help", "h1", platform="telegram"))
+        _tg_group_msg("/help", _uid, platform="telegram"))
     assert rt_user._peer_deferral().pending_count() == 1
     rt_bot._process_inner(
-        _tg_group_msg("/help", "h1", platform="telegram-bot"))
+        _tg_group_msg("/help", _uid, platform="telegram-bot"))
     bot_replies = _help_replies(ad_bot["telegram-bot"])
     assert len(bot_replies) == 1, _texts(ad_bot["telegram-bot"])
     rt_user._process_inner(_bot_group_answer(
-        bot_replies[0], "m1", reply_to="h1", peer_post=False))
+        bot_replies[0], "m1", reply_to=_uid, peer_post=False))
     assert _texts(ad_user["telegram"]) == []
     _sweep_both(rt_bot, rt_user, 9.0)
     assert rt_user._peer_deferral().pending_count() == 0
@@ -513,17 +562,18 @@ def test_group_help_addressed_bot_present_userbot_silent(
     userbot's probe stamps bot_present, arbitration returns
     \"down\" — no deferral armed, no reply — and the bot's copy
     answers once. Exactly ONE /help reply, from the bot."""
+    _uid = _uniq_id()
     (rt_bot, ad_bot, _c_b, _t_b), (rt_user, ad_user, _c_u, _t_u) = \
         split_divergent
     _seed_bot_presence_user(rt_user, ad_user, present=True)
     rt_user._process_inner(
-        _tg_group_msg("/help@Nomorals_bot", "h1", platform="telegram"))
+        _tg_group_msg("/help@Nomorals_bot", _uid, platform="telegram"))
     assert rt_user._group_surface().claim_state(
         TG_GROUP_KEY_USER)["bot_present"] is True
     assert rt_user._peer_deferral().pending_count() == 0
     assert _texts(ad_user["telegram"]) == []
     rt_bot._process_inner(
-        _tg_group_msg("/help@Nomorals_bot", "h1", platform="telegram-bot"))
+        _tg_group_msg("/help@Nomorals_bot", _uid, platform="telegram-bot"))
     bot_replies = _help_replies(ad_bot["telegram-bot"])
     assert len(bot_replies) == 1, _texts(ad_bot["telegram-bot"])
     _sweep_both(rt_bot, rt_user, 9.0)
@@ -806,3 +856,225 @@ def test_dm_echo_stamp_unresolved_peer_in_companions_is_true():
     adapter = _telegram_adapter(companions={int(BOT_TG_ID)})
     msg = _owner_echo(adapter, chat_entity=None)
     assert (msg.meta or {}).get("peer_is_bot") is True
+
+
+PERSONAL_BOT_TG_ID = "8647356776"
+
+
+class TgPersonalAdapter(RecordingAdapter):
+    """The personal bot surface: a Bot API account, owner-only.
+    Personal controls (/status et al) run here — the public bot
+    refuses them (not in PUBLIC_COMMANDS)."""
+
+    def __init__(self) -> None:
+        super().__init__("telegram-personal")
+        self._bot_id = PERSONAL_BOT_TG_ID
+        self._bot_username = "De_von_bot"
+
+
+def _make_personal_pair(shared: bool):
+    """Bot + userbot pair where the bot is the PERSONAL bot."""
+    clear_failures()
+    _clean_fake_group_claims()
+    tmp_bot = tempfile.TemporaryDirectory(prefix="nm-dsa-pbot-",
+                                          dir=_TEST_TMPDIR)
+    tmp_user = tempfile.TemporaryDirectory(prefix="nm-dsa-user-",
+                                           dir=_TEST_TMPDIR)
+    ctx_bot = _context(tmp_bot.name)
+    ctx_user = _context(tmp_user.name)
+    ad_bot = {"telegram-personal": TgPersonalAdapter()}
+    ad_user = {"telegram": TgUserAdapter()}
+    rt_bot = _runtime(ctx_bot, ad_bot)
+    rt_user = _runtime(ctx_user, ad_user)
+    return ((rt_bot, ad_bot, ctx_bot, tmp_bot),
+            (rt_user, ad_user, ctx_user, tmp_user))
+
+
+@pytest.fixture()
+def split_personal_shared(shared_claims_file):
+    pair = _make_personal_pair(shared=True)
+    yield pair
+    _teardown_pair(pair)
+
+
+@pytest.fixture()
+def split_personal_divergent(monkeypatch):
+    """Personal-bot pair, divergent stores (the live shape)."""
+    monkeypatch.delenv("NM_SHARED_CLAIMS", raising=False)
+    pair = _make_personal_pair(shared=False)
+    yield pair
+    _teardown_pair(pair)
+
+
+def _uniq_id() -> str:
+    """A message id no earlier run can have claimed: the real-home
+    claims db (~/.nomorals/shared/claims.db) is shared by every
+    runtime on this host, so a fixed id collides with stale answer
+    claims from earlier runs and the echo stands down on them."""
+    import uuid
+
+    return "s" + uuid.uuid4().hex[:12]
+
+
+# ── /status in the bot DM: the owner's correction (2026-12-06 ~23:19 MST) ──
+# The screenshot shows BOTH the bot and the userbot answering ONE /status in
+# the private bot DM (white bubble: messages 42, commands 1; green bubble,
+# the userbot quoting /status: messages 43, commands 2). /status rides the
+# same arbitration → PeerAnswerDeferral → quote-gate path as /apps and /help
+# (runtime.py:12214 dispatches kind "status" through the same control
+# dispatch), so these tests drive it through the same two-runtime rig.
+# The live shape the earlier DM tests do NOT cover: divergent stores
+# (the bot's answer claim is invisible to the userbot) + the bot's
+# answer post delivered late or never. In a DM the room journal does
+# not fill (it is group-only), so the observation memory is the only
+# room-side proof channel.
+
+def _status_replies(adapter):
+    """Sends that carry a /status answer: the status card, recognised
+    by its TRAFFIC block (the card's title and digits wear the STATUS
+    surface's fancy fonts, so no ASCII title match survives). The ⏳
+    working message is not the answer — it names the command too, so
+    it is excluded here."""
+    return [t for t in _texts(adapter)
+            if "messages" in t and "replies" in t and "commands" in t
+            and not t.startswith("⏳")]
+
+
+def test_dm_status_main_bot_echo_defers_then_stands_down(
+        split_personal_shared):
+    """The owner's /status DM case, shared store: the echo defers,
+    the bot copy handles and answers with the status card, the +21s
+    sweep stands down on the proven answer. One /status reply total."""
+    _uid = _uniq_id()
+    (rt_bot, ad_bot, _c_b, _t_b), (rt_user, ad_user, _c_u, _t_u) = \
+        split_personal_shared
+    rt_user._process_inner(_dm_msg(
+        "/status", _uid, platform="telegram", chat_id=PERSONAL_BOT_TG_ID,
+        incoming=False, own=True, peer_is_bot=True))
+    assert _texts(ad_user["telegram"]) == []
+    assert rt_user._peer_deferral().pending_count() == 1
+    rt_bot._process_inner(_dm_msg(
+        "/status", _uid, platform="telegram-personal", chat_id=OWNER_TG_ID))
+    bot_replies = _status_replies(ad_bot["telegram-personal"])
+    assert len(bot_replies) == 1, _texts(ad_bot["telegram-personal"])
+    _sweep_both(rt_bot, rt_user, 21.0)
+    assert _status_replies(ad_user["telegram"]) == []
+    assert _status_replies(ad_bot["telegram-personal"]) == bot_replies
+
+
+def _traffic_replies(card: str) -> int:
+    """The replies count off a status card's TRAFFIC block. The
+    digits wear the STATUS surface's fancy font, so they are read
+    as Unicode digits (``re`` \\d and ``int`` both accept them)
+    instead of matching an ASCII literal."""
+    import re
+
+    m = re.search(r"replies</b>:\s*(\d+)", card)
+    assert m is not None, card
+    return int(m.group(1))
+
+
+def test_status_card_counts_control_replies(split_personal_shared):
+    """The owner's screenshot: the bot JUST replied (a control
+    reply) while its own card reported replies: 0. "replies"
+    counted only brain-turn replies; control replies bumped
+    "controls" instead, so the card lied about the traffic it
+    had just produced. A control reply must count as a reply:
+    after one /status, the counter reads 1, and the NEXT /status
+    card says so (a card is rendered before its own reply is
+    sent, so it always lags by one reply)."""
+    _uid = _uniq_id()
+    (rt_bot, ad_bot, _c_b, _t_b), (rt_user, ad_user, _c_u, _t_u) = \
+        split_personal_shared
+    assert rt_bot._stats_snapshot()["replies"] == 0
+    rt_bot._process_inner(_dm_msg(
+        "/status", _uid, platform="telegram-personal", chat_id=OWNER_TG_ID))
+    assert len(_status_replies(ad_bot["telegram-personal"])) == 1
+    assert rt_bot._stats_snapshot()["replies"] == 1
+    _uid2 = _uniq_id()
+    rt_bot._process_inner(_dm_msg(
+        "/status", _uid2, platform="telegram-personal",
+        chat_id=OWNER_TG_ID))
+    cards = _status_replies(ad_bot["telegram-personal"])
+    assert len(cards) == 2, _texts(ad_bot["telegram-personal"])
+    assert _traffic_replies(cards[1]) == 1, cards[1]
+
+
+def test_dm_status_divergent_store_with_observation(
+        split_personal_divergent):
+    """Divergent stores: the ledger proof is invisible, so the room
+    itself must carry it — the bot's reply quoting the command,
+    delivered on the userbot stream as a missed-recognition post,
+    must resolve the deferral. One reply total."""
+    _uid = _uniq_id()
+    (rt_bot, ad_bot, _c_b, _t_b), (rt_user, ad_user, _c_u, _t_u) = \
+        split_personal_divergent
+    rt_user._process_inner(_dm_msg(
+        "/status", _uid, platform="telegram", chat_id=PERSONAL_BOT_TG_ID,
+        incoming=False, own=True, peer_is_bot=True))
+    assert _texts(ad_user["telegram"]) == []
+    assert rt_user._peer_deferral().pending_count() == 1
+    rt_bot._process_inner(_dm_msg(
+        "/status", _uid, platform="telegram-personal", chat_id=OWNER_TG_ID))
+    bot_replies = _status_replies(ad_bot["telegram-personal"])
+    assert len(bot_replies) == 1, _texts(ad_bot["telegram-personal"])
+    # The bot's answer post lands on the userbot stream, quoting
+    # the command (missed-recognition shape: an ordinary incoming
+    # DM post from the bot, no peer_post marker).
+    post = _dm_msg(bot_replies[0], "m1", platform="telegram",
+                   chat_id=PERSONAL_BOT_TG_ID, incoming=True)
+    post.sender_id = BOT_TG_ID
+    post.meta["reply_to"] = _uid
+    post.meta["is_owner"] = False
+    rt_user._process_inner(post)
+    assert _texts(ad_user["telegram"]) == []
+    _sweep_both(rt_bot, rt_user, 21.0)
+    assert rt_user._peer_deferral().pending_count() == 0
+    assert _status_replies(ad_user["telegram"]) == []
+    assert _status_replies(ad_bot["telegram-personal"]) == bot_replies
+
+
+def test_dm_status_divergent_store_no_observation(
+        split_personal_divergent):
+    """Divergent stores AND the observation missed: the sweep has no
+    proof the bot answered — it must still not double. The echo is
+    blind, so it ends in an honest failure naming the split, never
+    in a second answer. One reply total."""
+    _uid = _uniq_id()
+    (rt_bot, ad_bot, _c_b, _t_b), (rt_user, ad_user, _c_u, _t_u) = \
+        split_personal_divergent
+    rt_user._process_inner(_dm_msg(
+        "/status", _uid, platform="telegram", chat_id=PERSONAL_BOT_TG_ID,
+        incoming=False, own=True, peer_is_bot=True))
+    assert _texts(ad_user["telegram"]) == []
+    assert rt_user._peer_deferral().pending_count() == 1
+    rt_bot._process_inner(_dm_msg(
+        "/status", _uid, platform="telegram-personal", chat_id=OWNER_TG_ID))
+    bot_replies = _status_replies(ad_bot["telegram-personal"])
+    assert len(bot_replies) == 1, _texts(ad_bot["telegram-personal"])
+    _sweep_both(rt_bot, rt_user, 21.0)
+    assert _status_replies(ad_user["telegram"]) == []
+    assert _status_replies(ad_bot["telegram-personal"]) == bot_replies
+
+
+def test_dm_status_unstamped_echo_divergent_store(
+        split_personal_divergent):
+    """Divergent stores, echo WITHOUT the adapter's peer_is_bot
+    stamp (peer entity unresolved — the 'sometimes in the bot DMs'
+    shape): the echo must still not handle at once — it defers and
+    watches for the bot's answer. One reply total."""
+    _uid = _uniq_id()
+    (rt_bot, ad_bot, _c_b, _t_b), (rt_user, ad_user, _c_u, _t_u) = \
+        split_personal_divergent
+    rt_user._process_inner(_dm_msg(
+        "/status", _uid, platform="telegram", chat_id=PERSONAL_BOT_TG_ID,
+        incoming=False, own=True))
+    assert _texts(ad_user["telegram"]) == []
+    assert rt_user._peer_deferral().pending_count() == 1
+    rt_bot._process_inner(_dm_msg(
+        "/status", _uid, platform="telegram-personal", chat_id=OWNER_TG_ID))
+    bot_replies = _status_replies(ad_bot["telegram-personal"])
+    assert len(bot_replies) == 1, _texts(ad_bot["telegram-personal"])
+    _sweep_both(rt_bot, rt_user, 21.0)
+    assert _status_replies(ad_user["telegram"]) == []
+    assert _status_replies(ad_bot["telegram-personal"]) == bot_replies

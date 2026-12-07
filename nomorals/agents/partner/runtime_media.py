@@ -7,6 +7,8 @@ import contextvars
 import os
 import random
 import re
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +17,63 @@ from ...search.adaptive import adaptive_result_limit
 from .failures import record_failure
 
 _log = get_logger(__name__)
+
+# mutagen self-provision (owner report 2026-12-06: 34
+# mutagen_import rows — the tag rung was never installed because
+# mutagen was declared nowhere). One attempt per process: a
+# missing mutagen is installed, not re-recorded on every tag
+# write; a failed install is recorded once, not per call.
+_MUTAGEN_STATE: dict[str, bool] = {
+    "tried_install": False,
+    "install_ok": False,
+    "missing_recorded": False,
+}
+
+
+def _ensure_mutagen() -> bool:
+    """True when mutagen imports (already present, or installed
+    just now). Devon provisions her own deps (the _ensure_duckdb
+    pattern): a missing mutagen is pip-installed once per
+    process, then re-imported. Never raises; False means the
+    caller falls back to the ffmpeg rung."""
+    try:
+        import mutagen  # noqa: F401
+
+        return True
+    except ImportError:
+        pass
+    if _MUTAGEN_STATE["tried_install"]:
+        return _MUTAGEN_STATE["install_ok"]
+    _MUTAGEN_STATE["tried_install"] = True
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-m", "pip", "install", "mutagen"],
+            capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        _MUTAGEN_STATE["install_ok"] = False
+        return False
+    if proc.returncode != 0:
+        _MUTAGEN_STATE["install_ok"] = False
+        return False
+    try:
+        import mutagen  # noqa: F401
+
+        _MUTAGEN_STATE["install_ok"] = True
+        return True
+    except ImportError:
+        _MUTAGEN_STATE["install_ok"] = False
+        return False
+
+
+def _record_mutagen_missing_once(exc: BaseException) -> None:
+    """The missing-mutagen failure, once per process: a persistent
+    host condition is one ledger row, not one per tag write."""
+    if _MUTAGEN_STATE["missing_recorded"]:
+        return
+    _MUTAGEN_STATE["missing_recorded"] = True
+    record_failure(
+        "runtime_media.RuntimeMediaMixin._write_tags.mutagen_import",
+        exc)
 
 _AUDIO_EXTS = {".mp3", ".m4a", ".aac", ".ogg", ".opus", ".flac",
                ".wav"}
@@ -5197,6 +5256,8 @@ class RuntimeMediaMixin:
         landed.  Never raises.
         """
         try:
+            if not _ensure_mutagen():
+                raise ImportError("mutagen is not installed")
             import mutagen
 
             audio = mutagen.File(path, easy=True)
@@ -5214,12 +5275,13 @@ class RuntimeMediaMixin:
                 audio.save()
                 return True
         except ImportError as exc:
-            # mutagen absent on this host: tags via mutagen are
-            # unavailable (the ffmpeg rung below still runs) — record
-            # the degradation instead of letting it look like success.
-            record_failure(
-                "runtime_media.RuntimeMediaMixin._write_tags.mutagen_import",
-                exc)
+            # mutagen absent on this host (and the one install
+            # attempt did not land): tags via mutagen are
+            # unavailable — the ffmpeg rung below still runs.
+            # Recorded ONCE per process (see
+            # _record_mutagen_missing_once): a persistent host
+            # condition is one ledger row, not one per tag write.
+            _record_mutagen_missing_once(exc)
         except Exception as e:  # noqa: BLE001 - fall to the ffmpeg rung
             record_failure(
                 "runtime_media.RuntimeMediaMixin._write_tags.mutagen", e)

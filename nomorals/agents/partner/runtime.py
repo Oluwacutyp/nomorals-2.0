@@ -989,14 +989,34 @@ class PartnerRuntime(
 
     # ── inbound fan-in: per-chat FIFO, cross-chat parallel ──────────────────
     def _bump(self, key: str, amount: int = 1) -> None:
-        """Thread-safe stats increment (see ``_stats_lock``)."""
-        with self._stats_lock:
-            self.stats[key] = self.stats.get(key, 0) + amount
+        """Thread-safe stats increment (see ``_stats_lock``). A
+        partial construction (``__new__`` test doubles that never
+        ran ``__init__``) has no lock and no counters — the bump
+        is a no-op there, never a crash inside a reply send
+        (_send_control_reply bumps "replies" on every control
+        reply, and a stats crash must not eat the answer)."""
+        stats = getattr(self, "stats", None)
+        if stats is None:
+            return
+        lock = getattr(self, "_stats_lock", None)
+        if lock is None:
+            stats[key] = stats.get(key, 0) + amount
+            return
+        with lock:
+            stats[key] = stats.get(key, 0) + amount
 
     def _stats_snapshot(self) -> dict[str, int]:
-        """A consistent copy of the counters for status/log lines."""
-        with self._stats_lock:
-            return dict(self.stats)
+        """A consistent copy of the counters for status/log lines.
+        A partial construction reports the zero counters."""
+        stats = getattr(self, "stats", None)
+        if stats is None:
+            return {"messages": 0, "replies": 0, "errors": 0,
+                    "controls": 0}
+        lock = getattr(self, "_stats_lock", None)
+        if lock is None:
+            return dict(stats)
+        with lock:
+            return dict(stats)
 
     def _release_db_thread(self) -> None:
         """Drop the calling thread's DB connection (see
@@ -10553,6 +10573,17 @@ class PartnerRuntime(
                 self._live_tick_update(
                     _progress_state, done=True, ok=True)
             return None
+        # The status card's TRAFFIC (owner screenshot 2026-12-06):
+        # a control reply IS a reply — "replies" counted only
+        # brain-turn replies, so the bot reported 0 replies while
+        # actively replying. Count every control reply here, once
+        # per logical reply (one _send_control_reply call), at the
+        # point a non-empty reply is definitely going out: every
+        # return below this point sends (tap edit, working-message
+        # edit, session edit, fresh send). "controls" keeps its
+        # own count at the dispatch sites; this is the reply
+        # counter the card and /ping read.
+        self._bump("replies")
         # The proof (helpdup): a control reply quotes the command
         # it answers, on EVERY send path below — the sibling
         # proves the primary answered by observing a post that

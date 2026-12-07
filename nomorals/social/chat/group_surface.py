@@ -536,11 +536,13 @@ class GroupStore:
         return self
 
     def save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.data, indent=1),
-                       encoding="utf-8")
-        tmp.replace(self.path)
+        # WinError 32 (owner report 2026-12-06): the bot and the
+        # userbot share this file, and the old fixed-".tmp" +
+        # replace died when the sibling held it. One shared
+        # atomic writer (unique tmp + retry on a held file).
+        from ...storage.atomic_write import atomic_write_json
+
+        atomic_write_json(self.path, self.data)
 
     def group(self, group_key: str) -> dict[str, Any]:
         entry = self.data.get(group_key)
