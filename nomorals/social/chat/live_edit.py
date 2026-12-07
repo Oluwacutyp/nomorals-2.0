@@ -107,6 +107,10 @@ class LiveEditItem:
     text: str
     buttons: Any = None
     parse_mode: str = ""
+    # The origin command the edit answers ("" when unknown): the
+    # sender derives the edit's keyboard from it when the item
+    # carries no authored buttons, exactly like a fresh send.
+    origin_command: str = ""
     # Addressing context the sender needs (e.g. the adapter's
     # ChatRef — the queue itself keys on plain strings only).
     context: Any = None
@@ -155,7 +159,7 @@ class LiveEditQueue:
 
     def submit(self, chat_id: str, message_id: str, text: str, *,
                buttons: Any = None, parse_mode: str = "",
-               context: Any = None) -> bool:
+               context: Any = None, origin_command: str = "") -> bool:
         """Record the latest text for a message. Never blocks on the
         network; returns False only when the queue is stopped."""
         key = (str(chat_id), str(message_id))
@@ -164,7 +168,7 @@ class LiveEditQueue:
                 return False
             self._pending[key] = LiveEditItem(
                 text=text, buttons=buttons, parse_mode=parse_mode,
-                context=context)
+                context=context, origin_command=origin_command)
             self._failures.pop(key, None)
             self._ensure_sender_locked()
             self._cond.notify_all()

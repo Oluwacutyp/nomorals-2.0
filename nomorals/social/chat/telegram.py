@@ -951,6 +951,20 @@ class TelegramAdapter(ChatAdapter):
         self._me_first_name: str = ""
         # ids of messages this adapter sent — the self-chat loop guard
         self._sent_ids: set[int] = set()
+        # Last inbound /command per chat — the origin command for
+        # origin-derived buttons on a reply, the same rule the Bot
+        # API adapter tracks (its _last_command): a reply's buttons
+        # come from the command that produced it. Only trusted when
+        # the last inbound message in the chat WAS that command (see
+        # ``_last_inbound_was_command``): a chat reply never inherits
+        # buttons from an old command, and a scheduled push never
+        # inherits any. The userbot had no tracking at all, so its
+        # replies went out plain even though its transport carries
+        # inline buttons.
+        self._last_command: dict[str, str] = {}
+        # Whether the last inbound message in each chat was a
+        # ``/command`` (True) or plain chat (False).
+        self._last_inbound_was_command: dict[str, bool] = {}
         # (chat_id, message_id) of inbound messages already delivered.
         # Telethon can replay the same Telegram update (channel difference
         # on reconnect, update re-delivery); the adapter guarantees
@@ -3092,6 +3106,9 @@ class TelegramAdapter(ChatAdapter):
             meta=service_meta,
         )
         _log.info("telegram: DELIVERING inbound from %s in %s: %.60s", handler_msg.sender, chat_id, text)
+        # Origin tracking for derived buttons: this turn's answer
+        # earns the keyboard of the command that produced it.
+        self._note_inbound_origin(chat_id, text)
         self._deliver(handler, handler_msg)
 
     async def _handle_callback_query(self, event: Any,
@@ -3150,6 +3167,10 @@ class TelegramAdapter(ChatAdapter):
             except Exception:  # noqa: BLE001 - id alone still routes
                 pass
             text = data if data.startswith("/") else f"/{data}"
+            # The tap IS this turn's origin: its answer derives the
+            # tapped command's keyboard, like the Bot API adapter's
+            # callback handler records it.
+            self._note_inbound_origin(chat_id, text)
             message = ChatMessage(
                 chat=ChatRef(platform=self.name, chat_id=chat_id,
                              kind=kind, title=title, peer=who),
@@ -3178,12 +3199,57 @@ class TelegramAdapter(ChatAdapter):
                 'telegram.TelegramAdapter._handle_callback_query', exc)
 
     # ── outbound ─────────────────────────────────────────────────────────────
+    def _fresh_origin(self, chat: ChatRef) -> str:
+        """The origin command for a reply in this chat — the last
+        inbound message's command, trusted only when that message
+        WAS the command (the Bot API adapter's rule, mirrored
+        here)."""
+        return (self._last_command.get(chat.chat_id, "")
+                if self._last_inbound_was_command.get(chat.chat_id)
+                else "")
+
+    def _note_inbound_origin(self, chat_id: str, text: str) -> None:
+        """Record one delivered message's origin (the Bot API
+        adapter's _convert rule): whether it WAS a /command, and
+        if so which one. Called for every turn the intake delivers
+        and for every button tap, before the handler runs — so the
+        turn's answer derives its buttons from it."""
+        _is_cmd = str(text or "").strip().startswith("/")
+        self._last_inbound_was_command[str(chat_id)] = _is_cmd
+        if _is_cmd:
+            self._last_command[str(chat_id)] = str(text or "").strip()
+
+    def _derive_buttons(self, chat: ChatRef, text: str, *,
+                        origin_command: str = "") -> Any | None:
+        """The inline keyboard for a reply with no authored buttons:
+        the personal strip for its origin command, else the adaptive
+        content patterns — the Bot API adapter's owner_only branch,
+        because this account IS the owner's. None when nothing is
+        relevant; a reply with no sensible next action ships plain
+        rather than filler."""
+        from .adaptive_buttons import adaptive_buttons_for
+        from .tgbot_buttons import personal_buttons_for
+
+        origin = origin_command or self._fresh_origin(chat)
+        return (personal_buttons_for(text, origin)
+                or adaptive_buttons_for(origin_command=origin,
+                                        text=text))
+
     def send(self, chat: ChatRef, text: str, *,
              reply_to: str = "",
              buttons: list[list[tuple[str, str]]] | None = None,
              reply_keyboard: list[list[str]] | None = None,
              parse_mode: str = "",
              fresh: bool = False) -> SendResult:
+        # A reply with no authored buttons derives its keyboard
+        # from its origin command, exactly like the Bot API
+        # adapter's send — the userbot's replies used to go out
+        # plain even though the transport carries inline buttons.
+        # A persistent reply keyboard still wins over derivation:
+        # it is chrome the chat owns (the live game action menu),
+        # not the message's own actions.
+        if buttons is None and not reply_keyboard:
+            buttons = self._derive_buttons(chat, text)
         client = self._client
         if client is None:
             return SendResult(ok=False, platform=self.name, error="not connected")
@@ -4487,23 +4553,31 @@ class TelegramAdapter(ChatAdapter):
                      text: str, *,
                      buttons: list[list[tuple[str, str]]] | None = None,
                      parse_mode: str = "",
+                     origin_command: str = "",
                      ) -> dict[str, Any]:
         """Edit one message — MTProto edits the account's OWN
         messages; Telethon raises on anyone else's and that
         refusal surfaces verbatim.  Telegram sets no age window
         on editing own messages.  ``buttons`` (when given) swaps
         the message's inline keyboard for the authored one;
-        omitted/empty leaves any existing keyboard untouched —
-        the ack-edit path edits text-only messages, which never
-        carried one.  ``parse_mode`` renders the edit exactly
+        omitted derives the keyboard from the origin command,
+        exactly like send() — a working-message edit used to
+        leave the final render keyboardless. An explicitly empty
+        list still leaves any existing keyboard untouched (the
+        ack-edit path edits text-only messages, which never
+        carried one).  ``parse_mode`` renders the edit exactly
         like the send it replaces (the live-session path passes
         the same mode its send would have used)."""
         if not str(message_id).strip().lstrip("-").isdigit():
             return {"ok": False,
                     "error": "message_id must be the numeric "
                              "Telegram message id"}
+        resolved = buttons
+        if resolved is None:
+            resolved = self._derive_buttons(
+                chat, text, origin_command=origin_command)
         return self._admin(
-            self._edit_coro(chat, message_id, text, buttons,
+            self._edit_coro(chat, message_id, text, resolved,
                             parse_mode=parse_mode),
             "edit_message")
 
@@ -8199,7 +8273,8 @@ class TelegramBotAdapter(ChatAdapter):
                     return self.edit_message(
                         chat, message_id, item.text,
                         buttons=item.buttons,
-                        parse_mode=item.parse_mode) is not None
+                        parse_mode=item.parse_mode,
+                        origin_command=item.origin_command) is not None
                 except Exception as exc:  # noqa: BLE001 - the queue must not die
                     _log.debug("telegram-bot: live-edit send failed: %s",
                                exc)
@@ -8256,9 +8331,20 @@ class TelegramBotAdapter(ChatAdapter):
                 str(chat.chat_id), str(message_id), text,
                 buttons=kwargs.get("buttons"),
                 parse_mode=kwargs.get("parse_mode") or "",
+                origin_command=kwargs.get("origin_command") or "",
                 context=chat))
         except Exception:  # noqa: BLE001
             return False
+
+    def _fresh_origin(self, chat: ChatRef) -> str:
+        """The origin command for a reply in this chat — the last
+        inbound message's command, trusted only when that message
+        WAS the command (the same rule send() derives by). A chat
+        reply never inherits buttons from an old command, and a
+        scheduled push never inherits any."""
+        return (self._last_command.get(chat.chat_id, "")
+                if self._last_inbound_was_command.get(chat.chat_id)
+                else "")
 
     def edit_message(self, chat: ChatRef, message_id: str, text: str,
                      *, origin_command: str = "",
@@ -8271,7 +8357,10 @@ class TelegramBotAdapter(ChatAdapter):
         the tapped message into the new screen (new buttons included)
         instead of printing a new message. Buttons are derived exactly
         like send() derives them (explicit buttons win; personal first
-        on the personal bot, else adaptive content patterns). Returns
+        on the personal bot, else adaptive content patterns) — an edit
+        with no authored buttons used to land keyboardless because the
+        caller passed an empty list, so the /status card's final render
+        (a working-message edit) carried no buttons at all. Returns
         the API result, or None on ANY failure — including "message
         is not modified" — so the caller falls back to a normal send.
         Never raises.
@@ -8286,13 +8375,21 @@ class TelegramBotAdapter(ChatAdapter):
 
         if buttons is not None:
             resolved = buttons
-        elif origin_command and self.owner_only:
-            resolved = (personal_buttons_for(text, origin_command)
-                        or adaptive_buttons_for(origin_command=origin_command,
-                                                text=text))
         else:
-            resolved = adaptive_buttons_for(origin_command=origin_command,
-                                            text=text)
+            # The explicit origin wins; otherwise the adapter's own
+            # tracked origin for this chat (a tap's answer, a live-
+            # session render whose caller did not thread one).
+            origin = origin_command or self._fresh_origin(chat)
+            if self.owner_only:
+                resolved = (
+                    personal_buttons_for(text, origin)
+                    or adaptive_buttons_for(
+                        origin_command=origin, text=text))
+            else:
+                resolved = (
+                    self._public_rich_buttons(text, origin)
+                    or adaptive_buttons_for(
+                        origin_command=origin, text=text))
         params: dict[str, Any] = {
             "chat_id": int(chat.chat_id),
             "message_id": int(message_id),
@@ -8542,11 +8639,7 @@ class TelegramBotAdapter(ChatAdapter):
                 if buttons is not None:
                     resolved = buttons
                 else:
-                    fresh_origin = (
-                        self._last_command.get(chat.chat_id, "")
-                        if self._last_inbound_was_command.get(chat.chat_id)
-                        else ""
-                    )
+                    fresh_origin = self._fresh_origin(chat)
                     if self.owner_only:
                         # Personal bot only: richer keyboards (help
                         # categories, power controls, next-actions)
@@ -8814,13 +8907,17 @@ class TelegramBotAdapter(ChatAdapter):
                      caption: str, *,
                      buttons: list[list[tuple[str, str]]] | None = None,
                      parse_mode: str = "",
+                     origin_command: str = "",
                      ) -> dict[str, Any] | None:
         """Replace a MEDIA message's caption + inline keyboard
         in place (editMessageCaption) — the live-session edit
         verb for a session whose live message carries a photo
         head (the menu).  Mirrors edit_message's contract:
         the API result, or None on ANY failure, so the caller
-        falls back to a fresh send.  Never raises."""
+        falls back to a fresh send.  Never raises.  An edit
+        with no authored buttons derives its keyboard exactly
+        like edit_message does, so a media-headed render never
+        lands keyboardless for want of a threaded origin."""
         params: dict[str, Any] = {
             "chat_id": int(chat.chat_id),
             "message_id": int(message_id),
@@ -8829,7 +8926,23 @@ class TelegramBotAdapter(ChatAdapter):
         }
         if parse_mode in ("HTML", "Markdown", "MarkdownV2"):
             params["parse_mode"] = parse_mode
-        markup = self._inline_markup(buttons)
+        resolved = buttons
+        if resolved is None:
+            from .adaptive_buttons import adaptive_buttons_for
+            from .tgbot_buttons import personal_buttons_for
+
+            origin = origin_command or self._fresh_origin(chat)
+            if self.owner_only:
+                resolved = (
+                    personal_buttons_for(caption, origin)
+                    or adaptive_buttons_for(
+                        origin_command=origin, text=caption))
+            else:
+                resolved = (
+                    self._public_rich_buttons(caption, origin)
+                    or adaptive_buttons_for(
+                        origin_command=origin, text=caption))
+        markup = self._inline_markup(resolved)
         if markup:
             params["reply_markup"] = markup
         try:

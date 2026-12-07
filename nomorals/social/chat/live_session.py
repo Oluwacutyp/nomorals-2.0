@@ -168,6 +168,7 @@ def _edit_verdict(result: Any) -> bool:
 def edit_session_message(adapter: Any, chat: Any, message_id: str,
                          text: str, *, buttons: Any = None,
                          parse_mode: str = "", media: bool = False,
+                         origin_command: str = "",
                          ) -> bool:
     """Edit one live session message through whichever edit verb
     the surface's adapter exposes. Returns True only when the
@@ -207,6 +208,13 @@ def edit_session_message(adapter: Any, chat: Any, message_id: str,
         kwargs["buttons"] = buttons
     if "parse_mode" in params and parse_mode:
         kwargs["parse_mode"] = parse_mode
+    # The origin command the edit answers: an edit with no authored
+    # buttons derives its keyboard from it (the same derivation a
+    # fresh send runs) instead of landing keyboardless. A caller
+    # that passes no origin leaves the adapter to fall back to its
+    # own tracked origin.
+    if "origin_command" in params and origin_command:
+        kwargs["origin_command"] = origin_command
     try:
         result = verb(chat, str(message_id), text, **kwargs)
     except TypeError:

@@ -10623,6 +10623,17 @@ class PartnerRuntime(
         mentions = [str(m) for m in
                     (getattr(reply, "mentions", None) or []) if m]
         text = str(text or "")
+        # The origin command this reply answers (the inbound turn's
+        # text, or the command kind): the edit paths thread it to
+        # the adapter so an edit with no authored buttons derives
+        # its keyboard exactly like a fresh send — a working-message
+        # edit used to land keyboardless and the /status card
+        # arrived with no buttons at all.
+        _origin = ""
+        if message is not None:
+            _origin = str(getattr(message, "text", "") or "").strip()
+        if not _origin and command_kind:
+            _origin = "/" + str(command_kind)
         # gapfix144 funnel progress: the turn's working message, if
         # the timer posted one, is consumed here — the final render
         # replaces it in place below. Taking the state disarms the
@@ -10803,8 +10814,9 @@ class PartnerRuntime(
                     and not isinstance(_eph, dict)):
                 _tap_edited = self._try_session_edit(
                     message, session, session_edit=True,
-                    text=text, buttons=btn_rows or [],
-                    parse_mode=parse_mode, media=False)
+                    text=text, buttons=btn_rows,
+                    parse_mode=parse_mode, media=False,
+                    origin_command=_origin)
                 if _tap_edited is not None:
                     if not self._delete_command_progress(
                             message, _progress_state):
@@ -10831,7 +10843,8 @@ class PartnerRuntime(
                 else:
                     _edited = self._edit_command_progress(
                         message, _progress_state, text,
-                        btn_rows or [], parse_mode)
+                        btn_rows, parse_mode,
+                        origin_command=_origin)
                     if _edited:
                         if session:
                             self._live_session_registry().record(
@@ -10866,7 +10879,8 @@ class PartnerRuntime(
                 if not _over_long:
                     _edited = self._edit_command_progress(
                         message, _progress_state, text,
-                        btn_rows or [], parse_mode)
+                        btn_rows, parse_mode,
+                        origin_command=_origin)
                 if _edited:
                     if session:
                         self._live_session_registry().record(
@@ -10984,8 +10998,9 @@ class PartnerRuntime(
                 str(message.chat.key or ""), session)
             edited = self._try_session_edit(
                 message, session, session_edit=session_edit,
-                text=text, buttons=btn_rows or [],
-                parse_mode=parse_mode, media=_was_media)
+                text=text, buttons=btn_rows,
+                parse_mode=parse_mode, media=_was_media,
+                origin_command=_origin)
             if edited is not None:
                 self._note_control_answer(message, edited)
                 return edited
@@ -11009,7 +11024,7 @@ class PartnerRuntime(
                 media = None
             else:
                 sent_media = self._send_reply_media_head(
-                    message, media, text, btn_rows or [],
+                    message, media, text, btn_rows,
                     parse_mode=parse_mode, reply_to=reply_to)
                 if sent_media is not None:
                     if session:
@@ -11502,7 +11517,7 @@ class PartnerRuntime(
                 "runtime.PartnerRuntime._finish_command_progress", exc)
 
     def _edit_command_progress(self, message, state, text,  # type: ignore[no-untyped-def]
-                               buttons, parse_mode):
+                               buttons, parse_mode, origin_command=""):
         """Replace a turn's working message with the final render.
         Stops the reporter's ticker first (no terminal emit — the
         render IS the terminal state — and no tick can land after
@@ -11528,7 +11543,8 @@ class PartnerRuntime(
             if callable(queued):
                 try:
                     if queued(message.chat, mid, text,
-                              buttons=buttons, parse_mode=parse_mode):
+                              buttons=buttons, parse_mode=parse_mode,
+                              origin_command=origin_command):
                         # The answer landed (or is queued to): the
                         # live-tick page stops its clock on it.
                         self._live_tick_update(
@@ -11541,7 +11557,8 @@ class PartnerRuntime(
                         exc)
             landed = bool(edit_session_message(
                 adapter, message.chat, mid, text,
-                buttons=buttons, parse_mode=parse_mode))
+                buttons=buttons, parse_mode=parse_mode,
+                origin_command=origin_command))
             if landed:
                 self._live_tick_update(
                     state, done=True, ok=True,
@@ -11611,7 +11628,7 @@ class PartnerRuntime(
 
     def _try_session_edit(self, message, session, *,  # type: ignore[no-untyped-def]
                           session_edit, text, buttons, parse_mode,
-                          media=False):
+                          media=False, origin_command=""):
         """Render a live-session state change by EDITING the
         session's live message instead of posting a follow-up.
         Returns a SendResult when the edit landed; None falls
@@ -11638,7 +11655,7 @@ class PartnerRuntime(
             if not edit_session_message(
                     adapter, message.chat, target, text,
                     buttons=buttons, parse_mode=parse_mode,
-                    media=media):
+                    media=media, origin_command=origin_command):
                 # A refused edit is journaled with its reason,
                 # never silently degraded to a fresh send: the
                 # refusal is the live defect's fingerprint (a
