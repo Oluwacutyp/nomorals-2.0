@@ -2027,6 +2027,17 @@ class PartnerRuntime(
             self._peer_post_observed(message)
             return
         if message.incoming:
+            # dm-proof-gap (candidate a): journal every incoming
+            # DM post BEFORE any routing — the journal is the
+            # sweep's (1b-bis) proof channel, and in a DM it is
+            # the only room-side proof when recognition misses
+            # and the ledger is invisible across the split. The
+            # group call site below stays untouched, and
+            # _journal_room_post never raises, so no
+            # double-journaling and no routing change on a
+            # journal fault.
+            if message.chat.kind == ChatKind.DM:
+                self._journal_room_post(message)
             _bot_peer = self._peer_bot_dm(message)
             if _bot_peer is not None \
                     and str(getattr(message, "sender_id", "") or "") \
@@ -7982,11 +7993,21 @@ class PartnerRuntime(
     _ROOM_JOURNAL_MAXLEN = 500
 
     def _journal_room_post(self, message) -> None:  # type: ignore[no-untyped-def]
-        """Append one incoming group post to the room journal.
-        Never raises."""
+        """Append one incoming group OR DM post to the room journal.
+        Never raises. DMs journal too (dm-proof-gap): the room
+        journal is the sweep's (1b-bis) proof channel, and in a DM
+        it is the ONLY room-side proof when the observation
+        misses and the ledger is invisible across the split — a
+        DM answer post that quotes a command proves the answer
+        whoever sent it, exactly as a group post does. The same
+        trade as groups: any post quoting the command proves the
+        answer, including the ⏳ working message (it quotes the
+        command it is working on), and the ⏳'s own entry is
+        what the sweep stands down on."""
         try:
             chat = getattr(message, "chat", None)
-            if chat is None or getattr(chat, "kind", None) != ChatKind.GROUP:
+            if chat is None or getattr(chat, "kind", None) \
+                    not in (ChatKind.GROUP, ChatKind.DM):
                 return
             chat_key = str(getattr(chat, "key", "") or "")
             if not chat_key:

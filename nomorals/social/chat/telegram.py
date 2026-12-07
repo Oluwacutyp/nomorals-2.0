@@ -2327,7 +2327,18 @@ class TelegramAdapter(ChatAdapter):
             # best-effort, never a reason to drop an echo.
             _companion = getattr(self, "_companion_bot_ids", None) or ()
             if _peer is not None:
-                peer_is_bot = bool(getattr(_peer, "bot", False))
+                # dm-proof-gap (candidate c): stamp False ONLY
+                # when the peer entity positively carries a .bot
+                # attribute that is False — a resolved human
+                # User, whose echo the runtime may execute at
+                # once. An entity WITHOUT a .bot attribute (a raw
+                # dict, a partial Telethon entity, a type that
+                # carries no bot flag) stamps NOTHING: unknown,
+                # so the runtime defers instead of executing at
+                # once. The old getattr default stamped such an
+                # entity as proven human.
+                if hasattr(_peer, "bot"):
+                    peer_is_bot = bool(_peer.bot)
             elif str(chat_id).lstrip("-").isdigit() \
                     and int(chat_id) in _companion:
                 peer_is_bot = True

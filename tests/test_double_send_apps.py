@@ -906,6 +906,28 @@ def split_personal_divergent(monkeypatch):
     _teardown_pair(pair)
 
 
+@pytest.fixture()
+def split_personal_store_down(monkeypatch):
+    """Personal-bot pair, TRULY divergent stores: NM_SHARED_CLAIMS
+    points under a FILE, so the shared claims db cannot open and
+    both runtimes fall back to their per-home stores (the
+    production store-down shape). Unlike split_personal_divergent
+    — which still shares the real-home claims db (proven by probe
+    2026-12-07: _claims_are_shared() True on both runtimes, the
+    userbot sees the bot's answer claim) — the ledger here is
+    genuinely invisible across runtimes, so the room itself must
+    carry the proof. The blocker temp dir lives for the test."""
+    tmp = tempfile.TemporaryDirectory(prefix="nm-dsa-block-",
+                                      dir=_TEST_TMPDIR)
+    blocker = Path(tmp.name) / "blocker"
+    blocker.write_text("not a dir", encoding="utf-8")
+    monkeypatch.setenv("NM_SHARED_CLAIMS", str(blocker / "claims.db"))
+    pair = _make_personal_pair(shared=False)
+    yield pair
+    _teardown_pair(pair)
+    tmp.cleanup()
+
+
 def _uniq_id() -> str:
     """A message id no earlier run can have claimed: the real-home
     claims db (~/.nomorals/shared/claims.db) is shared by every
@@ -1076,5 +1098,91 @@ def test_dm_status_unstamped_echo_divergent_store(
     bot_replies = _status_replies(ad_bot["telegram-personal"])
     assert len(bot_replies) == 1, _texts(ad_bot["telegram-personal"])
     _sweep_both(rt_bot, rt_user, 21.0)
+    assert _status_replies(ad_user["telegram"]) == []
+    assert _status_replies(ad_bot["telegram-personal"]) == bot_replies
+
+
+def test_dm_status_divergent_store_late_echo_journal_proof(
+        split_personal_store_down):
+    """Truly divergent stores (shared store down) + the late-echo
+    shape: the bot answers /status BEFORE the userbot's echo
+    arrives, and the answer post lands on the userbot stream
+    unrecognised — no deferral is pending yet to certify the
+    sender, and this runtime does not know the bot id (no
+    companion set, no registry, no token), so _peer_bot_dm misses
+    too. The ledger is invisible across the split, so the room
+    journal is the only proof left: it fills for every incoming
+    DM post, recognised or not, so the +21s sweep must stand down
+    on it instead of waiting out the blind bound. One CONTROL
+    reply total."""
+    _uid = _uniq_id()
+    (rt_bot, ad_bot, _c_b, _t_b), (rt_user, ad_user, _c_u, _t_u) = \
+        split_personal_store_down
+    # The bot's copy first: it claims and answers.
+    rt_bot._process_inner(_dm_msg(
+        "/status", _uid, platform="telegram-personal", chat_id=OWNER_TG_ID))
+    bot_replies = _status_replies(ad_bot["telegram-personal"])
+    assert len(bot_replies) == 1, _texts(ad_bot["telegram-personal"])
+    # The bot's answer post lands on the userbot stream BEFORE
+    # the echo: an ordinary incoming DM post from the bot, no
+    # peer_post marker, no stamp — recognition misses (no
+    # deferral pending yet, bot id unknown to this runtime).
+    post = _dm_msg(bot_replies[0], "m1", platform="telegram",
+                   chat_id=PERSONAL_BOT_TG_ID, incoming=True)
+    post.sender_id = PERSONAL_BOT_TG_ID
+    post.meta["reply_to"] = _uid
+    post.meta["is_owner"] = False
+    rt_user._process_inner(post)
+    # The echo arrives late: it defers (rule 2 — bot known via
+    # the stamp, answer unproven on the divergent store).
+    rt_user._process_inner(_dm_msg(
+        "/status", _uid, platform="telegram", chat_id=PERSONAL_BOT_TG_ID,
+        incoming=False, own=True, peer_is_bot=True))
+    # No _texts == [] assertion here: the unrecognised post
+    # falls through to the conversational path and the mock
+    # brain acknowledges the card text ("Acknowledged. Working
+    # on ...") — a SEPARATE defect (the bot-turn law fails on
+    # unrecognised DM posts; see WORKLOG), not the sweep proof
+    # this test pins. The bar here is the CONTROL double: the
+    # echo defers and the sweep stands down on the journal.
+    assert rt_user._peer_deferral().pending_count() == 1
+    _sweep_both(rt_bot, rt_user, 21.0)
+    assert rt_user._peer_deferral().pending_count() == 0
+    assert _status_replies(ad_user["telegram"]) == []
+    assert _status_replies(ad_bot["telegram-personal"]) == bot_replies
+
+
+def test_dm_status_divergent_store_unresolved_sender_journal_proof(
+        split_personal_store_down):
+    """Truly divergent stores (shared store down) + the
+    unresolvable-sender shape: the bot's answer post lands on the
+    userbot stream with NO sender id (Telethon never resolved the
+    sender), so no recognition ground can fire — not _peer_bot_dm,
+    not the pending check (_is_peer_dm_sender fails closed on an
+    empty sender), not the quote ground. The room journal is the
+    only proof left: it records the post by its quote, sender or
+    not, so the +21s sweep must stand down on it. One CONTROL
+    reply total (the mock brain's conversational acknowledgement
+    of the unrecognised post is the separate bot-turn defect —
+    see the late-echo test's note)."""
+    _uid = _uniq_id()
+    (rt_bot, ad_bot, _c_b, _t_b), (rt_user, ad_user, _c_u, _t_u) = \
+        split_personal_store_down
+    rt_bot._process_inner(_dm_msg(
+        "/status", _uid, platform="telegram-personal", chat_id=OWNER_TG_ID))
+    bot_replies = _status_replies(ad_bot["telegram-personal"])
+    assert len(bot_replies) == 1, _texts(ad_bot["telegram-personal"])
+    post = _dm_msg(bot_replies[0], "m1", platform="telegram",
+                   chat_id=PERSONAL_BOT_TG_ID, incoming=True)
+    post.sender_id = ""
+    post.meta["reply_to"] = _uid
+    post.meta["is_owner"] = False
+    rt_user._process_inner(post)
+    rt_user._process_inner(_dm_msg(
+        "/status", _uid, platform="telegram", chat_id=PERSONAL_BOT_TG_ID,
+        incoming=False, own=True, peer_is_bot=True))
+    assert rt_user._peer_deferral().pending_count() == 1
+    _sweep_both(rt_bot, rt_user, 21.0)
+    assert rt_user._peer_deferral().pending_count() == 0
     assert _status_replies(ad_user["telegram"]) == []
     assert _status_replies(ad_bot["telegram-personal"]) == bot_replies
