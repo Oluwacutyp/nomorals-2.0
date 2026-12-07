@@ -10741,9 +10741,23 @@ class PartnerRuntime(
                         _progress_state, done=True, ok=True)
                     _progress_state = None
             elif not isinstance(_eph, dict):
-                _edited = self._edit_command_progress(
-                    message, _progress_state, text,
-                    btn_rows or [], parse_mode)
+                # Over-long renders must never ride the plain edit:
+                # the adapter's edit verb hard-truncates at the
+                # platform cap (telegram.py edit_message
+                # [:max_text]) and the reader route below — the
+                # Next — never runs (group /help, owner 2026-12-06:
+                # cut mid-word, no Next; b718eec6 working-message
+                # path). Delete the working message and fall
+                # through to the long route instead. The guard
+                # mirrors the long route's own condition below, so
+                # exactly the replies it owns skip the edit.
+                _over_long = (_limits is not None
+                              and len(text) > _limits.max_text)
+                _edited = False
+                if not _over_long:
+                    _edited = self._edit_command_progress(
+                        message, _progress_state, text,
+                        btn_rows or [], parse_mode)
                 if _edited:
                     if session:
                         self._live_session_registry().record(

@@ -135,6 +135,14 @@ def _callback_datas(buttons) -> list[str]:
     return datas
 
 
+def _answers(sends):
+    """The answer sends — the ⏳ working message is not one (the
+    same scoping as _apps_replies: whether the timer fires is
+    command latency, not the answer; a slow command legitimately
+    posts one)."""
+    return [s for s in sends if not s[0].startswith("⏳")]
+
+
 def _bot_help(rt_bot, ad_bot):
     rt_bot._process_inner(
         _tg_msg("/help", "h1", platform="telegram-bot"))
@@ -152,9 +160,10 @@ def test_bot_present_help_one_message_bot_only(split_telegram_ext):
     bot_sends = _bot_help(rt_bot, ad_bot)
     rt_user._process_inner(_tg_msg("/help", "h1", platform="telegram"))
     assert ad_user["telegram"].sent == []
-    assert len(bot_sends) == 1, (
-        f"group /help must be one message, got {len(bot_sends)}")
-    text, buttons, reply_to, parse_mode = bot_sends[0]
+    answers = _answers(bot_sends)
+    assert len(answers) == 1, (
+        f"group /help must be one message, got {len(answers)}")
+    text, buttons, reply_to, parse_mode = answers[0]
     assert "reading copy below" in text, text[:300]
     assert "what I do here" in text, text[:300]
     assert "for everyone" in text
@@ -202,9 +211,10 @@ def test_unstamped_help_one_message_no_failover(split_telegram_ext):
     bot_sends = _bot_help(rt_bot, ad_bot)
     rt_user._process_inner(_tg_msg("/help", "h1", platform="telegram"))
     assert ad_user["telegram"].sent == []
-    assert len(bot_sends) == 1, (
-        f"group /help must be one message, got {len(bot_sends)}")
-    assert bot_sends[0][2] == "h1"
+    answers = _answers(bot_sends)
+    assert len(answers) == 1, (
+        f"group /help must be one message, got {len(answers)}")
+    assert answers[0][2] == "h1"
     assert rt_user._peer_deferral().pending_count() == 1
     rt_bot._sweep_peer_deferrals(now=time.time() + 9.0)
     rt_user._sweep_peer_deferrals(now=time.time() + 9.0)
