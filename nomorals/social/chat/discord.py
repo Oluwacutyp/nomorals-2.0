@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import json
 import os
 import threading
@@ -415,6 +416,15 @@ class DiscordAdapter(ChatAdapter):
                 _log.exception("discord on_message failed: %s", exc)
 
         @bot.event
+        async def on_interaction(interaction: Any) -> None:
+            # Button taps on our messages re-enter as commands —
+            # the interaction path (the surface had none until now).
+            try:
+                await self._handle_interaction(interaction, handler)
+            except Exception as exc:  # noqa: BLE001 - a tap must never
+                _log.debug("discord on_interaction failed: %s", exc)  # break the loop
+
+        @bot.event
         async def on_raw_message_delete(payload: Any) -> None:
             # Evidentiary antidelete feed (defense brief §2.1):
             # raw events fire even for messages this session never
@@ -502,6 +512,149 @@ class DiscordAdapter(ChatAdapter):
                 return await user.create_dm()
         return await self._bot.fetch_channel(int(chat.chat_id))
 
+    # ── buttons (the interaction path) ─────────────────────────────────
+    @staticmethod
+    def _button_parts(item: Any) -> tuple[str, str, str]:
+        """(label, data, style) from a legacy ``(label, data)`` pair,
+        a gateway-normalized ``{label, data, style}`` dict, or a rich
+        ``Action`` — the Telegram Bot API adapter's
+        ``_button_from_item``, same forms."""
+        if isinstance(item, dict):
+            return (str(item.get("label", "") or ""),
+                    str(item.get("data", "") or ""),
+                    str(item.get("style", "") or ""))
+        if hasattr(item, "to_legacy"):
+            label, data = item.to_legacy()
+            return (str(label), str(data),
+                    str(getattr(item, "style", "") or ""))
+        label, data = item
+        return (str(label), str(data), "")
+
+    def _view_for(self, buttons: Any) -> Any | None:
+        """A discord.ui.View for authored button rows — the same
+        construction the Telegram adapters do, in Discord's shape.
+
+        Each authored pair becomes a native Discord button whose
+        custom_id IS the callback data — a tap comes back through
+        ``on_interaction`` as that command (the Telegram callback
+        convention). URL payloads render as native link buttons.
+        Real colour: an explicit style wins, else
+        ``design.button_style(data)`` (danger red / success green /
+        primary blue — never the plain app default). Discord caps a
+        view at 5 rows x 5 buttons; beyond 25 the extras are dropped
+        with one log line, never a failed send. None when nothing
+        attachable remains (or discord.py is unavailable). Never
+        raises.
+        """
+        if not buttons:
+            return None
+        dc = self._dc()
+        if dc is None:
+            return None
+        try:
+            from .design import button_style as _button_style
+
+            ui = dc.ui
+            view = ui.View(timeout=None)
+            count = 0
+            warned = False
+            for row in buttons or []:
+                for item in row or []:
+                    try:
+                        label, data, style = self._button_parts(item)
+                    except Exception:  # noqa: BLE001 - one bad item
+                        continue  # never drops the rest of the row
+                    if not label or not data:
+                        continue
+                    if count >= 25:
+                        if not warned:
+                            _log.warning(
+                                "discord: dropping buttons past the "
+                                "view cap of 25")
+                            warned = True
+                        continue
+                    if str(data).startswith(("http://", "https://")):
+                        view.add_item(ui.Button(
+                            label=label, url=str(data),
+                            style=ui.ButtonStyle.link))
+                    else:
+                        tone = (str(style or "")
+                                or _button_style(str(data)))
+                        view.add_item(ui.Button(
+                            label=label, custom_id=str(data),
+                            style=getattr(
+                                ui.ButtonStyle, tone,
+                                ui.ButtonStyle.primary)))
+                    count += 1
+            return view if count else None
+        except Exception as exc:  # noqa: BLE001 - buttons never eat a send
+            record_failure('discord.DiscordAdapter._view_for', exc)
+            return None
+
+    async def _handle_interaction(self, interaction: Any,
+                                  handler: IncomingHandler) -> None:
+        """One Discord button tap → a command.
+
+        Mirrors the Telegram CallbackQuery convention: the tap's
+        custom_id IS the command the button was authored with — a tap
+        re-enters as ``/`` + data. The synthetic message carries the
+        TAPPER as its sender, so every downstream gate judges the tap
+        exactly like the tapper typing the command. The interaction is
+        acked (deferred) so Discord never shows "interaction failed".
+        Never raises.
+        """
+        try:
+            data = getattr(interaction, "data", None) or {}
+            if isinstance(data, dict):
+                raw = str(data.get("custom_id", "") or "").strip()
+            else:
+                raw = str(getattr(data, "custom_id", "") or "").strip()
+            with contextlib.suppress(Exception):
+                response = getattr(interaction, "response", None)
+                defer = getattr(response, "defer", None) \
+                    if response is not None else None
+                if callable(defer):
+                    await defer()
+            if not raw:
+                return
+            user = getattr(interaction, "user", None)
+            sender_id = str(getattr(user, "id", "") or "")
+            who = (str(getattr(user, "global_name", "") or "")
+                   or str(getattr(user, "name", "") or "")
+                   or sender_id)
+            channel = getattr(interaction, "channel", None)
+            channel_id = str(
+                getattr(interaction, "channel_id", "") or "")
+            if not channel_id and channel is not None:
+                channel_id = str(getattr(channel, "id", "") or "")
+            if not channel_id:
+                return
+            kind: Any = ChatKind.GROUP
+            if channel is not None:
+                dc = self._dc()
+                dm_cls = getattr(dc, "DMChannel", None) \
+                    if dc is not None else None
+                if dm_cls is not None and isinstance(channel, dm_cls):
+                    kind = ChatKind.DM
+            message = getattr(interaction, "message", None)
+            text = raw if raw.startswith("/") else f"/{raw}"
+            self._deliver(handler, ChatMessage(
+                chat=ChatRef(platform=self.name, chat_id=channel_id,
+                             kind=kind, title=""),
+                incoming=True, text=text, sender=who,
+                sender_id=sender_id,
+                sender_username=str(getattr(user, "name", "") or ""),
+                media=[], reply_to="",
+                mentioned=False, ts=time.time(),
+                message_id=f"cb_{getattr(message, 'id', '') or ''}",
+                meta={"callback_query": True,
+                      "tapped_message_id": str(
+                          getattr(message, "id", "") or "")},
+            ))
+        except Exception as exc:  # noqa: BLE001 - a tap must never
+            record_failure(                # break the event loop
+                'discord.DiscordAdapter._handle_interaction', exc)
+
     def send(self, chat: ChatRef, text: str, *,
              reply_to: str = "",
              buttons: list[list[tuple[str, str]]] | None = None,
@@ -527,6 +680,9 @@ class DiscordAdapter(ChatAdapter):
                                 message_id=int(reply_to), channel_id=int(chat.chat_id))
                         except (TypeError, ValueError) as exc:  # noqa: E103 - invalid reply_to id, send without reference
                             record_failure('discord.DiscordAdapter.send._do', exc)
+                    view = self._view_for(buttons)
+                    if view is not None:
+                        kwargs["view"] = view
                     return await channel.send(text, **kwargs)
 
                 message = self._run_on_loop(_do())
@@ -549,6 +705,44 @@ class DiscordAdapter(ChatAdapter):
         self.stats["send_errors"] += 1
         return SendResult(ok=False, platform=self.name, error=last_error,
                           seconds=time.perf_counter() - started)
+
+    def edit_message(self, chat: ChatRef, message_id: str, text: str, *,
+                     buttons: list[list[tuple[str, str]]] | None = None,
+                     parse_mode: str = "") -> SendResult:
+        """Edit one of our own messages in place, carrying the
+        keyboard — the reader's page-turns and the funnel's edit
+        paths land here. Discord's API can edit own messages; this
+        adapter had no edit seam until now (the limits row named it
+        absent). A refused edit fails honestly (SendResult ok=False),
+        never a second message. ``parse_mode`` is accepted for the
+        shared edit signature and ignored — Discord renders the
+        Markdown the gateway already converted. Never raises."""
+        started = time.perf_counter()
+        dc = self._dc()
+        if dc is None:
+            return SendResult(ok=False, platform=self.name,
+                              error="discord.py is not installed",
+                              seconds=time.perf_counter() - started)
+        try:
+            async def _do() -> Any:
+                channel = await self._channel(chat)
+                message = await channel.fetch_message(int(message_id))
+                kwargs: dict[str, Any] = {"content": text}
+                view = self._view_for(buttons)
+                if view is not None:
+                    kwargs["view"] = view
+                return await message.edit(**kwargs)
+
+            message = self._run_on_loop(_do())
+            self.stats["sent"] += 1
+            return SendResult(ok=True, platform=self.name,
+                              message_id=str(getattr(message, "id", "")),
+                              seconds=time.perf_counter() - started)
+        except Exception as exc:  # noqa: BLE001
+            self.stats["send_errors"] += 1
+            return SendResult(ok=False, platform=self.name,
+                              error=str(exc),
+                              seconds=time.perf_counter() - started)
 
     def send_media(self, chat: ChatRef, media: MediaRef, *, caption: str = "",
                    parse_mode: str = "") -> SendResult:

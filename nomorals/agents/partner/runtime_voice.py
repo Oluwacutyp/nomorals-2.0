@@ -493,9 +493,13 @@ class RuntimeVoiceMixin:
                             # the transcript is user text — escape
                             # it so a raw "<" cannot break the send
                             # (tag_text does not escape the body).
+                            # quote=False: Telegram's HTML parser
+                            # does NOT decode &#x27; (owner
+                            # screenshot 2026-12-07); only <>&
+                            # need escaping in content.
                             import html as _html
 
-                            body = _html.escape(body)
+                            body = _html.escape(body, quote=False)
                             mode = "HTML"
                         body, pings, _real = tag_text(
                             ref.platform, body, requester,

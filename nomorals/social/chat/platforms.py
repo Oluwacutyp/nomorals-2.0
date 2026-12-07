@@ -263,16 +263,24 @@ def to_telegram(text: str) -> str:
         out = _HTML_LINK.sub(lambda m: _keep(m.group(0)), out)
         out = _HTML_SPAN.sub(lambda m: _keep(m.group(0)), out)
         # 2. Code first: its content is literal, never markdown.
+        # Content escaping is quote=False: Telegram's HTML parser
+        # decodes &amp;/&lt;/&gt; but NOT &#x27; (an apostrophe
+        # escaped quote=True shows raw in the message — owner
+        # screenshot 2026-12-07). Only <>& need escaping in
+        # element content; ' and " are literal and harmless.
         out = _MD_FENCE.sub(
             lambda m: _keep(
-                f"<pre>{_html.escape(m.group(1))}</pre>"), out)
+                f"<pre>{_html.escape(m.group(1), quote=False)}</pre>"),
+            out)
         out = _MD_CODE.sub(
             lambda m: _keep(
-                f"<code>{_html.escape(m.group(1))}</code>"), out)
+                f"<code>{_html.escape(m.group(1), quote=False)}</code>"),
+            out)
         # 3. Links: label may itself carry **bold**; the URL is escaped
-        #    for the attribute.
+        #    for the attribute (quote=True stays — attribute values).
         def _link(m: re.Match[str]) -> str:
-            label = _MD_BOLD.sub(r"<b>\1</b>", _html.escape(m.group(1)))
+            label = _MD_BOLD.sub(
+                r"<b>\1</b>", _html.escape(m.group(1), quote=False))
             url = _html.escape(m.group(2), quote=True)
             return _keep(f'<a href="{url}">{label}</a>')
 
@@ -280,7 +288,8 @@ def to_telegram(text: str) -> str:
         # 4. Bold spans (content escaped — user text inside a banner
         #    title is still user text).
         out = _MD_BOLD.sub(
-            lambda m: _keep(f"<b>{_html.escape(m.group(1))}</b>"), out)
+            lambda m: _keep(
+                f"<b>{_html.escape(m.group(1), quote=False)}</b>"), out)
         # 4b. The F7 spans: strike, underline, single-* italic.  Same
         #     treatment as bold (content escaped, span stashed) and
         #     the same conservatism — a marker pair whose content
@@ -288,11 +297,14 @@ def to_telegram(text: str) -> str:
         #     never matches, so literal prose asterisks/tildes reach
         #     step 5 untouched and render as themselves.
         out = _MD_STRIKE.sub(
-            lambda m: _keep(f"<s>{_html.escape(m.group(1))}</s>"), out)
+            lambda m: _keep(
+                f"<s>{_html.escape(m.group(1), quote=False)}</s>"), out)
         out = _MD_UNDER.sub(
-            lambda m: _keep(f"<u>{_html.escape(m.group(1))}</u>"), out)
+            lambda m: _keep(
+                f"<u>{_html.escape(m.group(1), quote=False)}</u>"), out)
         out = _MD_ITALIC.sub(
-            lambda m: _keep(f"<i>{_html.escape(m.group(1))}</i>"), out)
+            lambda m: _keep(
+                f"<i>{_html.escape(m.group(1), quote=False)}</i>"), out)
         # 4c. The canonical stamp line, trailing footer only: the
         #     card_text dialect's ``_…_`` form is not a house
         #     italic span (single-``*`` is), so it would otherwise
@@ -300,10 +312,12 @@ def to_telegram(text: str) -> str:
         _stamp_re, _styled = _canonical_stamp()
         out = _stamp_re.sub(
             lambda m: _keep(
-                f"<i>{_html.escape(_styled)}</i>") + m.group(1),
+                f"<i>{_html.escape(_styled, quote=False)}</i>")
+            + m.group(1),
             out)
-        # 5. Everything left is literal text: escape it.
-        out = _html.escape(out)
+        # 5. Everything left is literal text: escape it (quote=False
+        #    — see step 2: &#x27; shows raw on Telegram).
+        out = _html.escape(out, quote=False)
         # 6. Restore the stashed markup, outermost first: a span
         #    stashed later may contain an earlier span's key inside it
         #    (code inside bold), and that inner key is only reachable
@@ -379,7 +393,8 @@ def link(label: str, url: str, platform: str = TELEGRAM) -> str:
             return f"{label}: {url}"
         if p in (WEB, DISCORD):
             return f"[{label}]({url})"
-        return f'<a href="{_html.escape(url, quote=True)}">{_html.escape(label)}</a>'
+        return (f'<a href="{_html.escape(url, quote=True)}">'
+                f"{_html.escape(label, quote=False)}</a>")
     except Exception as exc:  # noqa: BLE001
         record_failure('platforms.link', exc)
         return str(label or "")
@@ -392,7 +407,8 @@ def code_block(text: str, language: str = "", platform: str = TELEGRAM) -> str:
         p = (platform or TELEGRAM).strip().lower()
         if p == TELEGRAM:
             lang = f' class="language-{_html.escape(language)}"' if language else ""
-            return f"<pre><code{lang}>{_html.escape(body)}</code></pre>"
+            return (f"<pre><code{lang}>"
+                    f"{_html.escape(body, quote=False)}</code></pre>")
         if p == WHATSAPP:
             return f"```{body}```"
         if p == SMS:

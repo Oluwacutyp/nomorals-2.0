@@ -605,10 +605,13 @@ def _prose(text: str, dialect: str) -> str:
 def _literal(text: Any, dialect: str) -> str:
     """Escape one structural string (title/label/head) per dialect.
     Structural text is data: on marker dialects the characters that
-    would break the wrapper are dropped; on HTML it is escaped."""
+    would break the wrapper are dropped; on HTML it is escaped —
+    quote=False, because Telegram's HTML parser does NOT decode
+    &#x27; (an apostrophe escaped quote=True shows raw — owner
+    screenshot 2026-12-07). Only <>& need escaping in content."""
     text = _scalar_text(text)
     if dialect == "html":
-        return _html.escape(text)
+        return _html.escape(text, quote=False)
     if dialect in ("whatsapp", "markdown", "canonical"):
         return text.replace("*", "").replace("`", "")
     return text
@@ -626,7 +629,7 @@ def _time_text(unix: float) -> str:
 def _kv_value(kv: KV, dialect: str) -> str:
     value = _scalar_text(kv.value)
     if dialect == "html":
-        esc = _html.escape(value)
+        esc = _html.escape(value, quote=False)
         if kv.url:
             return (f'<a href="{_html.escape(kv.url, quote=True)}">'
                     f"{esc}</a>")
@@ -697,7 +700,8 @@ def _section_lines(section: Section, dialect: str) -> list[str]:
     lines.extend(_prose(x, dialect) for x in section.lines)
     if section.pre:
         if dialect == "html":
-            inner = "\n".join(_html.escape(x) for x in section.pre)
+            inner = "\n".join(
+                _html.escape(x, quote=False) for x in section.pre)
             lines.append(f"<pre>{inner}</pre>")
         elif dialect in ("whatsapp", "markdown", "canonical"):
             inner = "\n".join(
@@ -763,7 +767,7 @@ def _footer(doc: Doc, dialect: str) -> str:
         if doc.footer_unix is not None:
             parts.append(
                 f'<tg-time unix="{int(doc.footer_unix)}" '
-                f'format="wDT">{_html.escape(stamp)}</tg-time>')
+                f'format="wDT">{_html.escape(stamp, quote=False)}</tg-time>')
         return " ".join(parts)
     joined = " · ".join(x for x in (text, stamp) if x)
     if dialect == "whatsapp" and joined:
@@ -833,7 +837,8 @@ def collapse_block(summary: str, detail_lines: Any,
             return summary
         dialect, _ = _family(platform)
         if dialect == "html":
-            inner = "\n".join(_html.escape(x) for x in lines)
+            inner = "\n".join(
+                _html.escape(x, quote=False) for x in lines)
             block = f"<blockquote expandable>{inner}</blockquote>"
             return f"{summary}\n{block}" if summary else block
         ask = "ask me why for the detail."

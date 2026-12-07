@@ -501,11 +501,15 @@ class OutputRouter:
                 reader_key, stored, command_prefix=READ_PREFIX)
             view = self.reader.view(session.session_id, self.resolver())
             plan.token = session.token
-            head = (
-                f"📄 {doc_title or 'long output'} — {len(text):,} "
-                "chars · reading copy below, the full text preserved "
-                "— nothing is cut")
-            plan.intro_text = head + "\n\n" + self.reader.render_text(view)
+            # No system preamble on the introduction (owner order
+            # 2026-12-07): the message opens with the content's own
+            # first page — the "📄 <title> — N chars · reading copy
+            # below" head line is gone. The head was display-only:
+            # nothing parses it (the token rides the buttons), and
+            # the document's own title rides the page render
+            # ("📖 <title>"). The decision title stays metadata
+            # (journaling), never visible text.
+            plan.intro_text = self.reader.render_text(view)
             if decision.kind == ROUTE_READER_EDITION:
                 plan.intro_text += (
                     f"\n🌐 HTML edition: /read get {session.token} html"

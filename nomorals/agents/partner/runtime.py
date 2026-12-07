@@ -11037,6 +11037,16 @@ class PartnerRuntime(
                     self._note_control_answer(message, sent_media)
                     return sent_media
         # Doc-16 route for long composed control replies
+        # Stale battle keyboard (owner order 2026-12-07): a game
+        # action menu showing in this chat does not belong under a
+        # reply that isn't a battle turn — the keyboard follows the
+        # message or it clears. This runs BEFORE the long branch:
+        # the long route bypasses the deferred-hide consumer below,
+        # and a buttoned reply can never carry the remove in-message
+        # (one reply_markup per message), so the hide rides a short
+        # carrier sent first when the reply cannot carry it.
+        reply_keyboard = self._game_clear_stale_menu(
+            message, reply_keyboard, buttons, text)
         # (presentation Phase 2): a reply — no live session, no
         # media head, no reply keyboard to carry — longer than the
         # surface's per-message cap used to leave through the

@@ -5,8 +5,13 @@ Defect 1 (live, owner 2026-12-05): the /play failure/offer text
 carries a real ``<blockquote expandable>`` from ``collapse_block``,
 but the ack-edit path (``_play_download_bg`` -> ``_edit_chat_message``
 -> adapter ``edit_message``) never passed a parse_mode, so Telegram
-showed the raw tags and the ``&#x27;`` entities literally. The edit
-must carry parse_mode HTML for HTML-bearing text.
+showed the raw tags literally. The edit must carry parse_mode HTML
+for HTML-bearing text. (A note in this docstring used to claim the
+missing parse_mode also explained the ``&#x27;`` entities showing
+raw — that premise is FALSE: parse_mode HTML does NOT make Telegram
+decode ``&#x27;``; the owner screenshot 2026-12-07 shows them raw
+with parse_mode HTML in effect. The entities are fixed at the
+source — content escaping is quote=False — not by the parse mode.)
 
 Defect 2: the pick-list rows were bare — the header and query wear
 the design, the rows did not. Rows now wear it (names in script) while

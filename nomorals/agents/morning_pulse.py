@@ -1269,9 +1269,12 @@ def _story_block(item: dict[str, Any]) -> str:
     summary = _short_summary(str(item.get("summary", "") or ""), 400)
     if summary:
         # producer-authored HTML passes the F1 converter verbatim, so
-        # the summary content is escaped HERE.
+        # the summary content is escaped HERE — quote=False, because
+        # Telegram's HTML parser does NOT decode &#x27; (owner
+        # screenshot 2026-12-07); only <>& need escaping in content.
         lines.append(
-            f"<blockquote expandable>{_html.escape(summary)}</blockquote>")
+            f"<blockquote expandable>"
+            f"{_html.escape(summary, quote=False)}</blockquote>")
     return "\n".join(lines)
 
 

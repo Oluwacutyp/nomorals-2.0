@@ -165,12 +165,20 @@ _LIMITS: dict[str, PlatformLimits] = {
     "discord": PlatformLimits(
         platform="discord",
         max_text=2000, max_caption=2000, max_file_mb=25,
-        supports_buttons=False, supports_html=False, supports_media_edit=False,
+        # Buttons are REAL here since the interaction path landed
+        # (2026-12-07): the adapter sends a discord.ui.View with
+        # the authored rows (custom_id IS the callback data) and
+        # on_interaction routes taps as commands, exactly like the
+        # Telegram callback convention. Text edit is real too
+        # (edit_message verb: fetch + edit, view-carrying), so the
+        # reader's page-turns edit in place. The funnel's honesty
+        # path stops stripping buttons on this surface.
+        supports_buttons=True, supports_html=False, supports_media_edit=False,
         rate_per_hour=0, cost_model="free",
         utf16_lengths=True,
-        supports_text_edit=False,
-        text_edit_scope=("absent: Discord's API can edit own messages, "
-                         "but this adapter has no edit seam yet"),
+        supports_text_edit=True,
+        text_edit_scope=("own messages via fetch + edit "
+                         "(edit_message verb, view-carrying)"),
     ),
     # SMS: single-segment GSM-7 budget; the adapter owns multi-part
     # segmentation (encoding-aware), so the gateway does not chunk.

@@ -149,7 +149,11 @@ def test_slow_group_help_keeps_next(live_pair):
         f"slow group /help must be one answer, got {len(answers)}: "
         f"{[t[:80] for t, _b, _r, _p in answers]}")
     text, buttons, reply_to, parse_mode = answers[0]
-    assert "reading copy below" in text, text[:300]
+    # No system preamble (owner order 2026-12-07): the intro opens
+    # with the content's own first page, not the "control reply —
+    # N chars · reading copy below" head line.
+    assert "reading copy below" not in text, text[:300]
+    assert not text.startswith("📄"), text[:200]
     assert reply_to == "h1", "the intro must quote the command"
     assert parse_mode == "HTML", "the intro must render formatted"
     datas = _callback_datas(buttons)

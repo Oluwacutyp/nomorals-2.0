@@ -519,6 +519,22 @@ def _game_text_derives_buttons(text: str) -> bool:
         return False
 
 
+def _game_clear_text_cap(platform: str) -> int:
+    """The text length under which a reply is short enough to carry
+    the hide verb itself (a long reply takes the reader route,
+    which cannot carry it — the carrier goes instead). The
+    platform's own cap; 4096 when unknown. Never raises."""
+    try:
+        from ...social.chat.platform_limits import for_platform
+
+        limits = for_platform(platform)
+        if limits is not None and limits.max_text:
+            return int(limits.max_text)
+    except Exception:  # noqa: BLE001 - the cap never eats a reply
+        pass
+    return 4096
+
+
 class RuntimeGamesMixin:
     """RuntimeGamesMixin for :class:`PartnerRuntime`."""
 
@@ -651,6 +667,19 @@ class RuntimeGamesMixin:
             if live is not None:
                 spec.append([("rematch", "Rematch", "game rematch"),
                              ("quit", "Quit game", "game quit")])
+            # The list's OWN buttons (owner order 2026-12-07): one
+            # per game on the list's first page — tap a game, start
+            # it. The easy group opens the catalog (the 7 games the
+            # reader shows first); the full catalog starts by typing
+            # /game <name>, as the text says. Packed 2-per-row (the
+            # menu grid rule: categories sit side by side, never one
+            # stretched line each).
+            from ...games.games.easy import EASY_GAMES
+
+            _starts = [(f"🎲 {g.name}", f"game {g.name}")
+                       for g in EASY_GAMES]
+            spec.extend(_starts[i:i + 2]
+                        for i in range(0, len(_starts), 2))
             spec.append([("leaderboard", "Leaderboard",
                           "game leaderboard"),
                          ("status", "My stats", "game stats")])
@@ -2978,16 +3007,89 @@ class RuntimeGamesMixin:
         if menu is not None:
             # A fresh menu supersedes a stale deferred hide.
             self._game_pending_menu_hides().discard(chat_key)
+            self._game_menu_showing().add(chat_key)
             return menu
         try:
             if engine.live(chat_key) is None:
                 if reply is not None and _game_text_derives_buttons(reply):
                     self._game_pending_menu_hides().add(chat_key)
                     return None
+                self._game_menu_showing().discard(chat_key)
                 return []
         except Exception:  # noqa: BLE001 - a dead lookup leaves the keyboard
             return None
         return None
+
+    def _game_menu_showing(self) -> set:
+        """Chat keys where a game action menu is on screen.
+
+        Set whenever a move/command reply sends the menu, cleared
+        whenever a hide lands — the record that lets a LATER
+        non-battle reply clear a stale keyboard (a battle that
+        ended without a deferred hide, or a live battle's menu
+        under a different message, leaves no pending flag, so the
+        pending set alone cannot name it). Lazy on the mixin
+        instance, like :meth:`_game_pending_menu_hides`."""
+        store = self.__dict__.get("_game_menu_showing_set")
+        if not isinstance(store, set):
+            store = self.__dict__["_game_menu_showing_set"] = set()
+        return store
+
+    def _game_clear_stale_menu(self, message: Any,
+                               reply_keyboard: Any, buttons: Any,
+                               text: str) -> Any:
+        """Clear a stale game action menu before a non-battle reply.
+
+        A battle's persistent keyboard belongs to its turns; under
+        any other reply it is stale chrome (owner order 2026-12-07:
+        the keyboard follows the message or it clears — the /game
+        list over a dead battle's attack/fury/defend grid). The
+        next battle move re-shows the menu
+        (:meth:`_game_move_reply_keyboard` returns it while a combat
+        game is live), so clearing here strands nothing.
+
+        Returns the reply_keyboard this reply should carry: ``[]``
+        when the reply can carry the hide itself (buttonless and
+        short — one message carries one reply_markup, so a buttoned
+        reply can never carry the remove), the caller's keyboard
+        otherwise. When the reply cannot carry it, the hide rides a
+        short carrier sent FIRST (the menu-grid precedent:
+        :meth:`PartnerRuntime._clear_menu_grid_once`) — the
+        deferred-hide consumer alone cannot land it, because it
+        waits for a buttonless reply and the long path bypasses it
+        entirely. Nothing owed → the reply passes through untouched.
+        Never raises.
+        """
+        if reply_keyboard is not None:
+            return reply_keyboard
+        try:
+            chat = getattr(message, "chat", None)
+            chat_key = str(getattr(chat, "key", "") or "")
+            platform = str(getattr(chat, "platform", "") or "")
+            if platform not in _TELEGRAM_EDIT_PLATFORMS:
+                return reply_keyboard
+            showing = self._game_menu_showing()
+            pending = self._game_pending_menu_hides()
+            if chat_key not in showing and chat_key not in pending:
+                return reply_keyboard
+            if (not buttons
+                    and not _game_text_derives_buttons(text)
+                    and len(text) <= _game_clear_text_cap(platform)):
+                pending.discard(chat_key)
+                showing.discard(chat_key)
+                return []
+            result = self.gateway.send(
+                platform, chat,
+                "⌨️ battle keys cleared — this message carries its "
+                "own buttons.",
+                reply_keyboard=[])
+            if result is not None and getattr(result, "ok", False):
+                pending.discard(chat_key)
+                showing.discard(chat_key)
+        except Exception as exc:  # noqa: BLE001 - a stale keyboard
+            record_failure(                # never eats a reply
+                'runtime.PartnerRuntime._game_clear_stale_menu', exc)
+        return reply_keyboard
 
     def _game_pending_menu_hides(self) -> set:
         """Chat keys whose deferred action-menu hide is still owed.
@@ -3067,6 +3169,7 @@ class RuntimeGamesMixin:
         if menu is not None:
             # A fresh menu supersedes a stale deferred hide.
             self._game_pending_menu_hides().discard(chat_key)
+            self._game_menu_showing().add(chat_key)
             return menu
         if getattr(command, "kind", "") != "game":
             return None
@@ -3085,6 +3188,7 @@ class RuntimeGamesMixin:
                 if _game_text_derives_buttons(reply):
                     self._game_pending_menu_hides().add(chat_key)
                     return None
+                self._game_menu_showing().discard(chat_key)
                 return []
         except Exception:  # noqa: BLE001 - a dead lookup leaves the keyboard
             return None

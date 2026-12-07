@@ -164,7 +164,11 @@ def test_bot_present_help_one_message_bot_only(split_telegram_ext):
     assert len(answers) == 1, (
         f"group /help must be one message, got {len(answers)}")
     text, buttons, reply_to, parse_mode = answers[0]
-    assert "reading copy below" in text, text[:300]
+    # No system preamble (owner order 2026-12-07): the intro opens
+    # with the content's own first page, not the "control reply —
+    # N chars · reading copy below" head line.
+    assert "reading copy below" not in text, text[:300]
+    assert not text.startswith("📄"), text[:200]
     assert "what I do here" in text, text[:300]
     assert "for everyone" in text
     assert reply_to == "h1", "the intro must quote the command (192 proof)"

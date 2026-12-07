@@ -144,9 +144,13 @@ def test_long_list_is_one_message_with_next_not_parts(board):
 
 
 def _plain(text: str) -> str:
-    """The board's render as the owner reads it: `card_for_text`
-    HTML-escapes the text (`'` → `&#x27;`), Telegram unescapes it on
-    display — the test compares against the displayed form."""
+    """The board's render as the owner reads it. (A stale comment
+    here used to claim `card_for_text` HTML-escapes the text
+    (`'` → `&#x27;`) and "Telegram unescapes it on display" — FALSE:
+    Telegram's HTML parser does NOT decode `&#x27;`, proven by the
+    owner screenshot 2026-12-07. The render no longer emits `&#x27;`
+    at all (quote=False content escaping); the unescape below is a
+    no-op safety net for any legacy escaped text.)"""
     return html.unescape(text)
 
 

@@ -651,7 +651,9 @@ def _dialect(platform: Any) -> str:
 def _stamp_line(stamp_text: str, dialect: str) -> str:
     styled = _styled_stamp_text(stamp_text)
     if dialect == "html":
-        return f"<i>{_html.escape(styled)}</i>"
+        # quote=False: Telegram's HTML parser does NOT decode &#x27;
+        # (owner screenshot 2026-12-07) — only <>& need escaping here.
+        return f"<i>{_html.escape(styled, quote=False)}</i>"
     if dialect in ("whatsapp", "markdown", "canonical"):
         return f"_{styled}_"
     return styled
