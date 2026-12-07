@@ -570,38 +570,95 @@ def review_card(draft: Draft, *, platform: str = "telegram") -> str:
         return propose_post(draft)[0]
 
 
-def render_review_batch(drafts: list[Draft], *, platform: str = "telegram") -> str:
+def _review_line(number: int, draft: Draft, *, platform: str = "telegram",
+                 full: bool = False) -> str:
+    """One review line: ``N. [score/100 · hook] text``.
+
+    ``full`` carries the item's whole text (the /drafts board: the owner
+    reads the full detail, never a 70-char cut); the digest default keeps
+    the 70-char preview. A decided draft carries its mark on the line,
+    so a board re-render after a tap shows the decision in place.
+    Never raises.
+    """
+    try:
+        from .voice import hook_type, virality_score
+
+        try:
+            vs = virality_score(draft.content, platform=draft.platforms[0]
+                                if draft.platforms else "x")
+            hook = hook_type(draft.content).replace("_", " ")
+        except Exception:  # noqa: BLE001
+            vs = None
+            hook = "?"
+        if full:
+            text = draft.content.replace("\n", " ")
+        else:
+            text = draft.content[:70].replace("\n", " ")
+            if len(draft.content) > 70:
+                text += "…"
+        score = f"{vs.score:.0f}" if vs else "?"
+        line = f"{number}. [{score}/100 · {hook}] {text}"
+    except Exception:  # noqa: BLE001
+        line = f"{number}. {draft.content[:70]}"
+    if draft.status in (APPROVED, POSTED):
+        line += " — ✅ posted"
+    elif draft.status == DISCARDED:
+        line += " — 🗑️ discarded"
+    return line
+
+
+def render_review_batch(drafts: list[Draft], *, platform: str = "telegram",
+                        full: bool = False) -> str:
     """The morning digest: "3 drafts need review" with one line each.
 
     Each line carries the decision signal — virality, hook, pillar — so
     the owner can approve the strong ones without opening every card.
-    Never raises.
+    ``full`` renders each item's whole text (the /drafts board); the
+    digest default keeps the 70-char preview. Never raises.
     """
     try:
         from .chat.style import section
-        from .voice import hook_type, virality_score
 
         drafts = list(drafts or [])
         if not drafts:
             return "📝 no drafts waiting for review."
         lines = [section("📝", f"{len(drafts)} draft{'s' if len(drafts) != 1 else ''} need review"), ""]
         for i, d in enumerate(drafts, 1):
-            try:
-                vs = virality_score(d.content, platform=d.platforms[0]
-                                    if d.platforms else "x")
-                hook = hook_type(d.content).replace("_", " ")
-            except Exception:  # noqa: BLE001
-                vs = None
-                hook = "?"
-            preview = d.content[:70].replace("\n", " ")
-            if len(d.content) > 70:
-                preview += "…"
-            score = f"{vs.score:.0f}" if vs else "?"
-            lines.append(f"{i}. [{score}/100 · {hook}] {preview}")
+            lines.append(_review_line(i, d, platform=platform, full=full))
         lines += ["", "tap a draft to review it, or say \"post them all\"."]
         return "\n".join(lines)
     except Exception:  # noqa: BLE001
         return f"{len(drafts or [])} drafts need review."
+
+
+def render_review_page(items: list[tuple[int, Draft]], *, page: int,
+                       pages: int, total: int,
+                       platform: str = "telegram") -> str:
+    """One /drafts board page: the page's items at FULL detail, globally
+    numbered, decided items marked.
+
+    ``items`` is ``[(global_number, draft), ...]`` for this page;
+    ``total`` is the board's whole count (the header names the page
+    against it). The board owns its pager — the generic reader cannot
+    carry per-page item actions — so a page is a short plain render,
+    never a long-send. Never raises.
+    """
+    try:
+        from .chat.style import section
+
+        items = list(items or [])
+        if not items:
+            return "📝 no drafts waiting for review."
+        lines = [section("📝", f"Drafts — page {page} of {pages} "
+                       f"({total} to review)"), ""]
+        for number, draft in items:
+            lines.append(_review_line(number, draft, platform=platform,
+                                      full=True))
+        lines += ["",
+                  f"page {page} of {pages} · open one: /drafts show <n>"]
+        return "\n".join(lines)
+    except Exception:  # noqa: BLE001
+        return f"{total} drafts need review."
 
 
 def add_variant(queue: DraftQueue, draft_id: str, hook_text: str) -> Draft:

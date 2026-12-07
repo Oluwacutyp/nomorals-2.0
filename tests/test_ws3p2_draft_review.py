@@ -236,19 +236,32 @@ class CallbackRouteTests(_RuntimeHarness):
 
 
 class BoardTests(_RuntimeHarness):
-    def test_board_batch_with_grid_buttons(self) -> None:
-        self._seed("zeta draft one for the board")
-        self._seed("eta draft two for the board")
+    def test_board_is_one_paged_message_with_approve_discard(self) -> None:
+        # The 2026-12-07 board reshape (owner: a long list arrived in
+        # parts, truncated, with no Next and no approve/discard): ONE
+        # live message, 8 full-detail items a page, per-item
+        # approve/discard buttons and a Next. The old batch shape —
+        # the whole list in one send, 70-char previews, "drafts show
+        # <n>" buttons only — is superseded, so this test pins the new
+        # contract, not the old header/buttons.
+        first = self._seed("zeta draft one for the board")
+        second = self._seed("eta draft two for the board")
         reply = self._run("/drafts")
         self.assertTrue(hasattr(reply, "buttons"))
         text = self._text(reply)
-        self.assertIn("2 DRAFTS NEED REVIEW", text)
-        self.assertIn("/drafts post <n>", text)
+        self.assertIn("DRAFTS — PAGE 1 OF 1 (2 TO REVIEW)", text)
+        self.assertIn("zeta draft one for the board", text)
+        self.assertIn("eta draft two for the board", text)
+        self.assertIn("open one: /drafts show <n>", text)
         rows = reply.buttons
         self.assertTrue(all(len(row) <= 2 for row in rows))
         flat = [data for row in rows for _, data in row]
-        self.assertIn("drafts show 1", flat)
-        self.assertIn("drafts show 2", flat)
+        self.assertIn(f"draft:post:{first}", flat)
+        self.assertIn(f"draft:discard:{first}", flat)
+        self.assertIn(f"draft:post:{second}", flat)
+        self.assertIn(f"draft:discard:{second}", flat)
+        self.assertNotIn("drafts show 1", flat)
+        self.assertNotIn("drafts page 2", flat)
 
     def test_show_card_carries_named_draft_buttons(self) -> None:
         self._seed("theta draft first in line")

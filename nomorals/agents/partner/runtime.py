@@ -2494,6 +2494,24 @@ class PartnerRuntime(
                             "bare-URL failure reply send failed")
                 return
         if message.incoming and message.text.strip().startswith("/"):
+            # Button stamps are control acts, not catalog commands:
+            # ``draft:<action>:<id>`` re-enters as ``/draft:...`` text
+            # and parse_control returns None for it (the whole colon
+            # stamp is one "word", not a catalog kind), so without
+            # this the tap falls through to the brain as an
+            # orchestrator goal — the "acknowledged. working on
+            # draft:post:..." ack — and the button is a dead tap.
+            # The stamp's own interception lives in
+            # _handle_control_inner beside cardtap (a button stamp,
+            # not a catalog command); this only gets it there, on the
+            # same run-and-send path as a parsed command. The stamp's
+            # owner gate stays in _draft_callback, and a tap is
+            # surface-local by construction (the button exists on
+            # one message in one chat), so no cross-surface
+            # arbitration applies to it.
+            if _DRAFT_CALLBACK_RE.match(message.text.strip()):
+                self._run_control_command(message, None)
+                return
             from ...social.chat.control import (
                 GAME_COMMANDS, caller_may_run, parse_control,
                 split_command_stack)

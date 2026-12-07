@@ -3914,7 +3914,7 @@ class RuntimeSystemMixin:
 
     def _draft_callback(self, data: str, chat_key: str = "",
                         message: Any = None, *,
-                        schedule_answer: float | None = None) -> str:
+                        schedule_answer: float | None = None) -> Any:
         """Route one ``draft:<action>:<id>`` review-button tap.
 
         The tap re-entered as the text ``/draft:<action>:<id>`` (the
@@ -3990,6 +3990,23 @@ class RuntimeSystemMixin:
                     self._note_draft_ask(chat_key, "schedule", draft_id)
                 elif action == "edit":
                     self._note_draft_ask(chat_key, "edit", draft_id)
+            if action in ("post", "discard") and chat_key:
+                # A tap ON the /drafts board live-edits the board in
+                # place (the owner's 2026-12-07 shape): the acted
+                # draft's line carries its mark and its buttons are
+                # gone, the organ's reply rides the footer as the
+                # note. A tap on a review card is a different
+                # message — the organ's plain reply stands there.
+                from ...social.chat.live_session import tapped_message_id
+
+                tapped = tapped_message_id(message)
+                live = self._live_session_registry().lookup(
+                    chat_key, "drafts")
+                if tapped and tapped == live:
+                    board = self._render_drafts_board_page(
+                        chat_key, note=reply)
+                    if board is not None:
+                        return board
             return reply
         except Exception as exc:  # noqa: BLE001 — a tap must answer
             return f"draft action failed: {exc}"
@@ -4100,14 +4117,110 @@ class RuntimeSystemMixin:
         store.pop(chat_key, None)
         return None
 
+    # ── the /drafts board: paged, full-detail, live-edited ──────────
+    # The owner's 2026-12-07 shape: a long list is ONE live message —
+    # full details per item, a Next button (never numbered parts), per-item
+    # approve/discard, live-edited in place on tap. The board owns its
+    # pager: the generic reader cannot carry per-page item actions
+    # (its authored buttons die on the first page-turn), and a page is
+    # short enough (~8 full items) that the board never long-sends.
+
+    #: Items per board page — 8 full-detail items stay under the
+    #: platform cap in one message, so the board never chunks.
+    _DRAFTS_BOARD_PAGE_SIZE = 8
+
+    def _draft_boards_store(self) -> dict[str, dict[str, Any]]:
+        store = getattr(self, "_draft_boards", None)
+        if store is None:
+            store = self._draft_boards = {}
+        return store
+
+    def _note_drafts_board(self, chat_key: str, page: int,
+                           ids: list[str]) -> None:
+        """Snapshot one chat's board: the ordered draft ids + the page
+        open now. A decision never renumbers the page — the snapshot
+        is the board's numbering until the owner re-opens it."""
+        self._draft_boards_store()[chat_key] = {
+            "ids": list(ids), "page": page}
+
+    def _render_drafts_board_page(self, chat_key: str, *, page: int | None = None,
+                                  session_edit: bool = True,
+                                  note: str = "") -> Any | None:
+        """Re-render the board's page from its snapshot.
+
+        The page's drafts are fetched by their recorded ids — decided
+        or not — so a decision marks its line (✅ posted / 🗑️ discarded)
+        without renumbering the page. Undecided items carry their
+        approve/discard buttons; decided ones carry none. Returns the
+        board as a live-session render (session "drafts"), or None
+        when no board is open for this chat.
+        """
+        from ...social.chat.tgbot_buttons import actionable, grid_layout
+        from ...social.chat.typography import card_for_text
+        from ...social.drafts import (
+            APPROVED,
+            DISCARDED,
+            POSTED,
+            render_review_page,
+        )
+
+        state = self._draft_boards_store().get(chat_key)
+        if not state or not state.get("ids"):
+            return None
+        ids = list(state["ids"])
+        total = len(ids)
+        pages = max(1, (total + self._DRAFTS_BOARD_PAGE_SIZE - 1)
+                    // self._DRAFTS_BOARD_PAGE_SIZE)
+        page = max(1, min(int(page or state.get("page") or 1), pages))
+        state["page"] = page
+        queue = self._draft_queue()
+        try:
+            start = (page - 1) * self._DRAFTS_BOARD_PAGE_SIZE
+            items = []
+            for n, draft_id in enumerate(
+                    ids[start:start + self._DRAFTS_BOARD_PAGE_SIZE],
+                    start=start + 1):
+                draft = queue.get(draft_id)
+                if draft is None:
+                    # Gone since the snapshot — the number stays
+                    # unused; the page never renumbers around it.
+                    continue
+                items.append((n, draft))
+        finally:
+            queue.close()
+        if not items:
+            return None
+        rows: list[list[tuple[str, str]]] = []
+        for number, draft in items:
+            if draft.status in (APPROVED, POSTED, DISCARDED):
+                continue
+            rows.append([(f"✅ {number}", f"draft:post:{draft.id}"),
+                         (f"🗑️ {number}", f"draft:discard:{draft.id}")])
+        nav: list[tuple[str, str]] = []
+        if page > 1:
+            nav.append(("◀ Prev", f"drafts page {page - 1}"))
+        if page < pages:
+            nav.append(("Next ▶", f"drafts page {page + 1}"))
+        if nav:
+            rows.append(nav)
+        text = render_review_page(items, page=page, pages=pages,
+                                  total=total)
+        text = card_for_text(text, "leaderboard", title="Drafts")
+        if note:
+            text += f"\n\n{note}"
+        return actionable(text, grid_layout(rows),
+                          session="drafts", session_edit=session_edit)
+
     def _control_drafts(self, tail: str, chat_key: str = "",
                         message: Any = None) -> Any:
         """/drafts — the post-draft review board (WS3 P2).
 
-        /drafts                — the review batch: every draft
-                                 awaiting a decision, numbered; tap a
-                                 number to open its card, or use the
-                                 text verbs below
+        /drafts                — the review board: one live message,
+                                 8 full-detail drafts a page, each
+                                 with approve/discard buttons; Next
+                                 turns the page, a tap live-edits
+                                 the board in place
+        /drafts page <n>       — turn the board to page <n>
         /drafts show <n>       — one draft's review card + buttons
         /drafts post <n>       — post THAT draft (the one named)
         /drafts discard <n>    — discard THAT draft
@@ -4123,7 +4236,6 @@ class RuntimeSystemMixin:
         from ...social.drafts import (
             DRAFT,
             propose_post,
-            render_review_batch,
             review_buttons,
             review_card,
             reviewable_drafts,
@@ -4138,28 +4250,32 @@ class RuntimeSystemMixin:
             rest = parts[1].strip() if len(parts) > 1 else ""
 
             if verb in ("list", ""):
+                # The board, paged: one live message, 8 full-detail
+                # items a page — never the whole batch in one send
+                # (that is what arrived as (1/5) parts, truncated).
                 if not drafts:
                     return "📝 no drafts waiting for review."
-                text = render_review_batch(drafts)
-                text += ("\n\nopen one: /drafts show <n> · post it: "
-                         "/drafts post <n> · discard: "
-                         "/drafts discard <n>")
-                # Presentation Phase 3 remainder: a leaderboard
-                # Card framing the batch's own lines verbatim.
-                # The empty answer above stays a plain honest
-                # line — no board exists to frame.
-                from ...social.chat.typography import card_for_text
+                self._note_drafts_board(chat_key, 1,
+                                        [d.id for d in drafts])
+                return self._render_drafts_board_page(
+                    chat_key, page=1, session_edit=False)
 
-                text = card_for_text(text, "leaderboard",
-                                     title="Drafts")
-                from ...social.chat.tgbot_buttons import actionable, grid_layout
-                buttons = []
-                for i, d in enumerate(drafts[:8], 1):
-                    label = d.content[:24].replace("\n", " ")
-                    if len(d.content) > 24:
-                        label += "…"
-                    buttons.append((f"{i}. {label}", f"drafts show {i}"))
-                return actionable(text, grid_layout([buttons]))
+            if verb == "page":
+                # A board page turn — a Next/Prev tap, or a typed
+                # /drafts page <n>. The snapshot is the board's
+                # numbering: a turn keeps it, an open refreshes it.
+                if not drafts:
+                    return "📝 no drafts waiting for review."
+                try:
+                    page = int((rest or "1").strip())
+                except ValueError:
+                    return "usage: /drafts page <n>"
+                state = self._draft_boards_store().get(chat_key)
+                if not state or not state.get("ids"):
+                    self._note_drafts_board(chat_key, 1,
+                                            [d.id for d in drafts])
+                return self._render_drafts_board_page(
+                    chat_key, page=page, session_edit=True)
 
             if verb in ("show", "post", "discard"):
                 if not rest:
@@ -4209,8 +4325,9 @@ class RuntimeSystemMixin:
                                          title=f"Draft #{idx}")
                     return actionable(text, grid_layout([buttons]))
             else:
-                return ("usage: /drafts [list] | show <n> | post <n> | "
-                        "discard <n> — <n> is the number from /drafts")
+                return ("usage: /drafts [list] | page <n> | show <n> | "
+                        "post <n> | discard <n> — <n> is the number "
+                        "from /drafts")
         finally:
             queue.close()
         if target is not None:
