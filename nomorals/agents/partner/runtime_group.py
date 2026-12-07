@@ -723,11 +723,13 @@ class RuntimeGroupMixin:
         from the shared bot registry the bot runtime wrote at
         startup; the lookup verb is ``admin_member`` or, on
         MTProto, ``admin_member_mtproto`` (the same fallback pair
-        ``_group_admin_ok`` reads). Before this, the probe
-        returned early on the userbot without ever stamping —
-        the userbot's bot standing stayed unproven forever, and
-        command arbitration fell through to a first-claim-wins
-        race it usually won.
+        ``_group_admin_ok`` reads). The platform gate below MUST
+        include the userbot platform (``telegram``): without it
+        the probe returns before ever stamping on the userbot,
+        the userbot's bot standing stays unproven forever, and
+        command arbitration falls through to a deferral + sweep
+        failover the bot's answer cannot stop (owner report
+        2026-12-06: both answer a group /help@Nomorals_bot).
 
         Both facts are stamped: ``bot_admin`` (as before) and
         ``bot_present`` — member or admin. A member-but-not-admin
@@ -747,8 +749,8 @@ class RuntimeGroupMixin:
         everywhere)."""
         platform = str(getattr(message.chat, "platform", "")
                        or "")
-        if platform not in ("telegram-bot", "telegram-personal",
-                            "whatsapp"):
+        if platform not in ("telegram", "telegram-bot",
+                            "telegram-personal", "whatsapp"):
             return
         probes = getattr(self, "_bot_claim_probes", None)
         if probes is None:

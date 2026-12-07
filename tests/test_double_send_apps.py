@@ -477,6 +477,91 @@ def test_group_help_late_answer_is_not_a_turn(split_shared):
     assert _help_replies(ad_bot["telegram-bot"]) == bot_replies
 
 
+# ── /help@Nomorals_bot: addressed + bot present → userbot silent ──
+# Owner corrections 2026-12-06 ~17:12/17:13/17:15 MST: "They both
+# fvcking answer." — the bot replying in groups is BY DESIGN ("a
+# bot was meant to reply in groups!!! Especially when the bot is
+# in the group!!!"); the defect is ONLY that the userbot answers
+# too, "where the bot exists". The fix keys on bot PRESENCE, not
+# a smarter deferral: when the bot is present and the command is
+# addressed to it, the userbot's group-command path stays silent.
+# The presence probe (_probe_bot_claim) never ran on the userbot:
+# its platform gate excluded "telegram", so bot_present stayed
+# None forever and arbitration fell through to "defer" + sweep
+# failover. These tests seed the live shape the probe needs — the
+# bot id from the settings token (helpdup2 source) and the MTProto
+# member lookup — and drive the addressed command.
+
+def _seed_bot_presence_user(rt_user, ad_user, *, present: bool):
+    """Seed the user runtime the way the live box seeds it: the
+    bot's username (so the addressee resolves to the bot surface,
+    not \"unknown account\"), the bot token (so the bot id is known
+    without a registry), and the MTProto member lookup answering
+    member (present) or left (absent)."""
+    rt_user.settings.web.bot_username = "Nomorals_bot"
+    rt_user.settings.chat.telegram_bot_token = f"{BOT_TG_ID}:FAKE"
+    status = ("ChannelParticipant" if present
+              else "ChannelParticipantLeft")
+    ad_user["telegram"].admin_member_mtproto = (
+        lambda chat, user_id: {"participant_type": status})
+
+
+def test_group_help_addressed_bot_present_userbot_silent(
+        split_divergent):
+    """The owner's screenshot, live shape (divergent stores):
+    /help@Nomorals_bot in a group where the bot is a member. The
+    userbot's probe stamps bot_present, arbitration returns
+    \"down\" — no deferral armed, no reply — and the bot's copy
+    answers once. Exactly ONE /help reply, from the bot."""
+    (rt_bot, ad_bot, _c_b, _t_b), (rt_user, ad_user, _c_u, _t_u) = \
+        split_divergent
+    _seed_bot_presence_user(rt_user, ad_user, present=True)
+    rt_user._process_inner(
+        _tg_group_msg("/help@Nomorals_bot", "h1", platform="telegram"))
+    assert rt_user._group_surface().claim_state(
+        TG_GROUP_KEY_USER)["bot_present"] is True
+    assert rt_user._peer_deferral().pending_count() == 0
+    assert _texts(ad_user["telegram"]) == []
+    rt_bot._process_inner(
+        _tg_group_msg("/help@Nomorals_bot", "h1", platform="telegram-bot"))
+    bot_replies = _help_replies(ad_bot["telegram-bot"])
+    assert len(bot_replies) == 1, _texts(ad_bot["telegram-bot"])
+    _sweep_both(rt_bot, rt_user, 9.0)
+    assert _help_replies(ad_user["telegram"]) == []
+    assert _help_replies(ad_bot["telegram-bot"]) == bot_replies
+
+
+def test_group_help_bare_bot_absent_userbot_answers(split_divergent):
+    """Fallback preserved: the bot has LEFT the group (the probe
+    stamps it absent), so a bare /help is the userbot's to answer.
+    Divergent stores cannot race the claim at intake, so the copy
+    defers — and the sweep fails over onto the verified absence
+    (the probe is positive proof the bot is not there) and the
+    userbot answers once. The silence is conditional on the bot
+    existing; where it does not, the group still gets its answer,
+    just after the short window."""
+    (rt_bot, ad_bot, _c_b, _t_b), (rt_user, ad_user, _c_u, _t_u) = \
+        split_divergent
+    _seed_bot_presence_user(rt_user, ad_user, present=False)
+    # A fresh message id: the shared answer ledger keys on
+    # (family, chat, message id), and "h1" already carries the
+    # bot's answer claim from the test above — reusing it would
+    # stand this sweep down on a stale proof. (In production
+    # Telegram ids are unique per chat, so this is test-only.)
+    rt_user._process_inner(
+        _tg_group_msg("/help", "h2", platform="telegram"))
+    assert rt_user._group_surface().claim_state(
+        TG_GROUP_KEY_USER)["bot_present"] is False
+    # Intake either handles at once (shared store: the claim race
+    # decides) or defers (divergent store: the sweep fails over
+    # onto the verified absence) — the verdict depends on the
+    # shared-store state, which the rig does not control. Either
+    # way the group gets exactly one answer from the userbot.
+    _sweep_both(rt_bot, rt_user, 9.0)
+    assert rt_user._peer_deferral().pending_count() == 0
+    assert len(_help_replies(ad_user["telegram"])) == 1
+
+
 # ── DM: the intermittent shape ─────────────────────────────────
 
 def test_dm_apps_main_bot_echo_defers_then_stands_down(
