@@ -46,6 +46,12 @@ __all__ = [
 
 _log = get_logger(__name__)
 
+#: Seconds one (subsystem, exception, explanation) signature stays quiet
+#: after its ESCALATE line: the incident is still journalled every time,
+#: but a chronic rung must not print an ESCALATE line per failure — the
+#: hundreds-of-lines storm is what starved the box.
+_ESCALATE_LOG_SUPPRESS_S = 600.0
+
 
 class RecoveryStatus:
     OK = "ok"                    # primary succeeded, no recovery needed
@@ -263,6 +269,9 @@ class SelfHealingExecutor:
         self._lock = threading.RLock()
         #: per-strategy track record: name → {attempts, recovered}
         self.strategy_stats: dict[str, dict[str, int]] = {}
+        #: (subsystem, exception_type, explanation) → monotonic second the
+        #: ESCALATE line was last printed for that signature.
+        self._escalation_last_logged: dict[tuple[str, str, str], float] = {}
 
     def execute(
         self,
@@ -424,15 +433,30 @@ class SelfHealingExecutor:
             ErrorSeverity.MEDIUM: "warning",
             ErrorSeverity.LOW: "info",
         }[analysis.severity]
-        getattr(_log, level)(
-            "selfheal ESCALATE [%s] %s: %s (chronic=%s, seen=%dx)",
-            self.subsystem, analysis.exception_type,
-            analysis.explanation, chronic, similar_past + 1)
-        return RecoveryOutcome(
+        # One console line per signature per window: the incident above is
+        # still journalled every time, but a chronic rung must not print an
+        # ESCALATE line per failure — the hundreds-of-lines storm is what
+        # starved the box.
+        _outcome = RecoveryOutcome(
             status=RecoveryStatus.FAILED, analysis=analysis,
             incident=incident, strategy_used=strategy_used,
             attempts=attempts, verified=False,
             similar_past=similar_past, chronic=chronic)
+        sig = (self.subsystem, analysis.exception_type, analysis.explanation)
+        now = time.monotonic()
+        with self._lock:
+            # None means "never logged": a 0.0 sentinel is wrong because
+            # time.monotonic() starts near 0 at boot, so a first failure
+            # within the window of boot would be swallowed as a repeat.
+            last = self._escalation_last_logged.get(sig)
+            if last is not None and now - last < _ESCALATE_LOG_SUPPRESS_S:
+                return _outcome
+            self._escalation_last_logged[sig] = now
+        getattr(_log, level)(
+            "selfheal ESCALATE [%s] %s: %s (chronic=%s, seen=%dx)",
+            self.subsystem, analysis.exception_type,
+            analysis.explanation, chronic, similar_past + 1)
+        return _outcome
 
 
 # ── OTP-inspired subsystem supervisor ────────────────────────────────────

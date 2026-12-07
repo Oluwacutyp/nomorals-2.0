@@ -27,6 +27,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from html.parser import HTMLParser
 from typing import Any
 
@@ -1383,6 +1384,45 @@ def _playwright_available() -> tuple[bool, str]:
     return True, ""
 
 
+#: Seconds a dead rendered engine stays dead before one probe is allowed.
+#: A dead engine costs one launch attempt per window, never one per call.
+_RENDERED_DEAD_COOLDOWN_S = 300.0
+
+#: The one thread the rendered engine ever runs on. Playwright's sync API is
+#: per-thread (the driver must be started AND used on the same thread) and it
+#: refuses outright on a thread running an asyncio event loop — which is
+#: exactly the thread the userbot's inbound path runs the handler on
+#: (Telethon's ``asyncio.run`` loop -> ``_handle_inbound`` -> ``_deliver`` ->
+#: handler). Every rendered-browser call hops here, so a chat-turn call can
+#: never hit "Sync API inside the asyncio loop", and a 60s launch timeout
+#: blocks this worker, never the chat/poll thread.
+_BROWSER_THREAD_LOCAL = threading.local()
+_BROWSER_EXECUTOR: ThreadPoolExecutor | None = None
+_BROWSER_EXECUTOR_LOCK = threading.Lock()
+
+
+def _browser_executor() -> ThreadPoolExecutor:
+    """The dedicated browser worker (created lazily, one thread, forever)."""
+    global _BROWSER_EXECUTOR
+    with _BROWSER_EXECUTOR_LOCK:
+        if _BROWSER_EXECUTOR is None:
+            def _init() -> None:
+                _BROWSER_THREAD_LOCAL.is_browser_thread = True
+
+            _BROWSER_EXECUTOR = ThreadPoolExecutor(
+                max_workers=1, thread_name_prefix="devon-rendered-browser",
+                initializer=_init)
+        return _BROWSER_EXECUTOR
+
+
+def _run_on_browser_thread(fn: Any) -> Any:
+    """Run ``fn`` on the dedicated browser thread; direct when already there
+    (no queue hop, no deadlock on nested calls)."""
+    if getattr(_BROWSER_THREAD_LOCAL, "is_browser_thread", False):
+        return fn()
+    return _browser_executor().submit(fn).result()
+
+
 class RenderedBrowserSession:
     """A real Chromium tab behind the spine ``browser`` tool's interface.
 
@@ -1403,6 +1443,40 @@ class RenderedBrowserSession:
         self._tab_id: str = ""
         self.created_at = time.time()
         self.request_count = 0
+        #: Fail-closed-once: set when the rendered engine proves dead, with a
+        #: cooldown after which exactly one probe is allowed (see
+        #: :meth:`rendered_available`). A dead engine must cost one launch
+        #: attempt per window, never one per call.
+        self._rendered_dead: bool = False
+        self._rendered_dead_until: float = 0.0
+        self._rendered_dead_reason: str = ""
+
+    # -- rendered-engine death + cooldown ------------------------------------
+    def _mark_rendered_dead(self, reason: str) -> None:
+        """Fail closed: the rendered engine proved dead. One launch attempt
+        per cooldown window from now on, never one per call."""
+        self._rendered_dead = True
+        self._rendered_dead_reason = str(reason or "rendered engine unavailable")
+        self._rendered_dead_until = (
+            time.monotonic() + _RENDERED_DEAD_COOLDOWN_S)
+
+    def rendered_available(self) -> bool:
+        """True when a launch may be attempted: alive, or the dead-engine
+        cooldown has lapsed (one probe, then dead again on failure)."""
+        if not getattr(self, "_rendered_dead", False):
+            return True
+        if time.monotonic() >= self._rendered_dead_until:
+            self._rendered_dead = False
+            self._rendered_dead_reason = ""
+            return True
+        return False
+
+    def _dead_error(self) -> ToolError:
+        """The cached engine-dead failure — raised without touching the
+        engine again. The original reason rides verbatim so the engine-dead
+        markers still match it."""
+        return ToolError(
+            f"rendered browser unavailable: {self._rendered_dead_reason}")
 
     # -- lifecycle ---------------------------------------------------------
     def _service(self) -> Any:
@@ -1423,17 +1497,26 @@ class RenderedBrowserSession:
     def _tab_obj(self) -> Any:
         if self._tab is not None:
             return self._tab
-        svc = self._service()
-        # ``open_tab`` lives on SessionHandle, never on BrowserService
-        # (calling it here raised AttributeError on every rendered
-        # call — the chronic ToolError).  The service's real API is
-        # open_rendered_tab; the session-handle route is the fallback
-        # for a service without it (the open_shopping_tab pattern).
-        open_rendered = getattr(svc, "open_rendered_tab", None)
-        if callable(open_rendered):
-            self._tab = open_rendered(self.name)
-        else:
-            self._tab = svc.open_session(self.name).open_tab()
+        if not self.rendered_available():
+            # Fail closed: the engine proved dead inside the cooldown window —
+            # no launch attempt, the cached reason is the answer.
+            raise self._dead_error()
+        try:
+            svc = self._service()
+            # ``open_tab`` lives on SessionHandle, never on BrowserService
+            # (calling it here raised AttributeError on every rendered
+            # call — the chronic ToolError).  The service's real API is
+            # open_rendered_tab; the session-handle route is the fallback
+            # for a service without it (the open_shopping_tab pattern).
+            open_rendered = getattr(svc, "open_rendered_tab", None)
+            if callable(open_rendered):
+                self._tab = open_rendered(self.name)
+            else:
+                self._tab = svc.open_session(self.name).open_tab()
+        except Exception as exc:  # noqa: BLE001 - launch errors are marked, then raised
+            if _is_engine_dead(exc):
+                self._mark_rendered_dead(str(exc))
+            raise
         self._tab_id = getattr(self._tab, "tab_id", "")
         return self._tab
 
@@ -1444,8 +1527,12 @@ class RenderedBrowserSession:
             self.request_count += 1
             result = fn(**kw)
         except BrowserError as exc:
+            if _is_engine_dead(exc):
+                self._mark_rendered_dead(str(exc))
             raise ToolError(f"browser {action} failed: {exc}") from exc
         except Exception as exc:  # noqa: BLE001
+            if _is_engine_dead(exc):
+                self._mark_rendered_dead(str(exc))
             raise ToolError(f"browser {action} failed: {classify(exc).message}") from exc
         if isinstance(result, dict):
             result.setdefault("engine", "rendered")
@@ -1599,6 +1686,9 @@ class RenderedBrowserSession:
         scroll|hover|press|extract|observe|text, ...}]. The brain drives
         complex flows (logins, searches, checkouts) as one call.
         """
+        return _run_on_browser_thread(lambda: self._task_inner(steps, **kwargs))
+
+    def _task_inner(self, steps: Any = None, **kwargs: Any) -> dict[str, Any]:
         if steps is None:
             raise ToolError("browser task needs steps")
         if isinstance(steps, str):
@@ -1646,6 +1736,10 @@ class RenderedBrowserSession:
         }
 
     def close(self, **_: Any) -> dict[str, Any]:
+        """Close the tab — on the browser thread, where the tab lives."""
+        return _run_on_browser_thread(self._close_inner)
+
+    def _close_inner(self, **_: Any) -> dict[str, Any]:
         if self._tab is not None:
             try:
                 svc = self._svc
@@ -1658,7 +1752,16 @@ class RenderedBrowserSession:
         return {"ok": True, "closed": self.name, "engine": "rendered"}
 
     def do(self, action: str, **kw: Any) -> dict[str, Any]:
-        """Dispatch one action. Returns a JSON-able dict; raises ToolError."""
+        """Dispatch one action. Returns a JSON-able dict; raises ToolError.
+
+        Runs on the dedicated browser worker thread: Playwright's sync API
+        must start AND run on one thread, and it refuses outright on a thread
+        running an asyncio event loop (the userbot inbound thread) — so the
+        hop is what makes a chat-turn browser call work at all.
+        """
+        return _run_on_browser_thread(lambda: self._do_inner(action, **kw))
+
+    def _do_inner(self, action: str, **kw: Any) -> dict[str, Any]:
         action = (action or "state").lower().strip()
         handler = _RENDERED_ACTIONS.get(action)
         if handler is None:
@@ -2146,11 +2249,22 @@ def register(registry: Any) -> None:
         if eng == "rendered":
             sess = get_rendered_session(session, proxy_url=proxy_url,
                                         session_dir=session_dir, timeout=timeout)
-            if auto and getattr(sess, "_rendered_dead", False):
-                # The rendered engine already proved dead this
-                # process — go straight to http, never burn another
-                # launch timeout finding out again.
+            _avail = (sess.rendered_available()
+                      if hasattr(sess, "rendered_available")
+                      else not getattr(sess, "_rendered_dead", False))
+            if not _avail and auto:
+                # The rendered engine already proved dead and is inside
+                # its cooldown — go straight to http, never burn another
+                # launch attempt finding out again.
                 eng = "http"
+            elif not _avail:
+                # Explicit rendered request on a dead engine: the cached
+                # reason, no launch attempt. A session without the helper
+                # (a test fake) falls through and fails honestly on the
+                # call instead.
+                if hasattr(sess, "_dead_error"):
+                    raise sess._dead_error()
+                rendered_sess = sess
             else:
                 rendered_sess = sess
         if eng != "rendered":
@@ -2164,7 +2278,12 @@ def register(registry: Any) -> None:
             session dead so the next call skips it.  If the http
             engine fails too, the ORIGINAL rendered failure is the
             story — it propagates, not the fallback's."""
-            rendered_sess._rendered_dead = True  # noqa: SLF001
+            if hasattr(rendered_sess, "_mark_rendered_dead"):
+                rendered_sess._mark_rendered_dead(str(exc))
+            else:
+                # A session without the helper (a test fake) keeps the
+                # old flag-only marking.
+                rendered_sess._rendered_dead = True  # noqa: SLF001
             http_sess = get_session(session, user_agent=user_agent,
                                     timeout=timeout,
                                     respect_robots=respect_robots,

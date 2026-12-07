@@ -54,6 +54,7 @@ import os
 import re
 import sys
 import threading
+import time
 import traceback
 from collections import deque
 from dataclasses import dataclass, field
@@ -79,6 +80,12 @@ __all__ = [
 ]
 
 _log = get_logger(__name__)
+
+#: Seconds one error fingerprint stays quiet after its analysis is logged:
+#: the analysis is still computed and returned every time, but a chronic
+#: error must not print an "Error Analysis" line per occurrence — the
+#: hundreds-of-lines storm is what starved the box.
+_ANALYSIS_LOG_SUPPRESS_S = 600.0
 
 
 class ErrorCategory(Enum):
@@ -284,10 +291,35 @@ class ErrorKnowledgeBase:
         # timeout" is the wrong medicine for a launch that never
         # completes.  Placed BEFORE "timeout": the generic pattern
         # matches any message containing "timeout".
+        # The Playwright sync API refuses outright on a thread running
+        # an asyncio event loop — no launch ever runs, nothing times
+        # out.  This is the userbot inbound shape (Telethon's loop
+        # thread calls the handler), and mislabelling it "launch timed
+        # out" sent every fix at the clock instead of the call site.
+        # Placed BEFORE "browser_launch_timeout": the wrapped message
+        # also matches the driver-start pattern below.
+        "browser_sync_api_in_loop": {
+            "patterns": [r"Sync API inside the asyncio loop",
+                         r"use the Async API instead"],
+            "category": ErrorCategory.CONFIGURATION,
+            "severity": ErrorSeverity.HIGH,
+            "root_cause": "Playwright's sync API was called from a thread running an asyncio event loop — the driver never started, nothing timed out",
+            "fix": "Run the rendered browser on its own dedicated thread (never the asyncio loop thread). Raising the launch timeout cannot help: no launch ran.",
+            "retryable": False,
+        },
+        # A driver that fails to start at all is not a launch that
+        # timed out — the process died or refused before any launch ran.
+        "browser_driver_start_failed": {
+            "patterns": [r"could not start the playwright driver"],
+            "category": ErrorCategory.CONFIGURATION,
+            "severity": ErrorSeverity.HIGH,
+            "root_cause": "The Playwright driver process could not start on this machine",
+            "fix": "Check the Playwright install and free memory/CPU on the box; the driver never started, so raising the launch timeout will not help — fix the launch, not the clock.",
+            "retryable": False,
+        },
         "browser_launch_timeout": {
             "patterns": [r"could not launch chromium",
-                         r"launch.*timeout",
-                         r"could not start the playwright driver"],
+                         r"launch.*timeout"],
             "category": ErrorCategory.TIMEOUT,
             "severity": ErrorSeverity.HIGH,
             "root_cause": "Chromium could not start on this machine (the local browser launch timed out)",
@@ -960,6 +992,8 @@ class ErrorIntelligence:
         self._breadcrumbs: deque[dict[str, Any]] = deque(maxlen=100)
         self._scope_tags: dict[str, Any] = {}
         self._lock = threading.RLock()
+        #: fingerprint → monotonic second the analysis was last logged.
+        self._analysis_last_logged: dict[str, float] = {}
         _log.info("Error Intelligence System initialized")
 
     # -- breadcrumbs & scoped context --------------------------------------
@@ -1360,7 +1394,24 @@ class ErrorIntelligence:
             return None
 
     def _log_analysis(self, analysis: ErrorAnalysis) -> None:
-        """Log error analysis."""
+        """Log error analysis — once per fingerprint per window.
+
+        The analysis itself is still computed and returned on every call
+        (the fingerprint and seen-count keep climbing); only the console
+        line is suppressed, so a chronic error cannot print 180+ lines.
+        """
+        # Fingerprint first: without one, every occurrence is a new error.
+        fp = analysis.fingerprint or (
+            f"{analysis.exception_type}:{analysis.explanation}")
+        now = time.monotonic()
+        with self._lock:
+            # None means "never logged": a 0.0 sentinel is wrong because
+            # time.monotonic() starts near 0 at boot, so a first analysis
+            # within the window of boot would be swallowed as a repeat.
+            last = self._analysis_last_logged.get(fp)
+            if last is not None and now - last < _ANALYSIS_LOG_SUPPRESS_S:
+                return
+            self._analysis_last_logged[fp] = now
         log_method = {
             ErrorSeverity.LOW: _log.info,
             ErrorSeverity.MEDIUM: _log.warning,

@@ -61,7 +61,17 @@ class ErrorSystem:
         with _lock:
             h = self._healers.get(subsystem)
             if h is None:
-                h = SelfHealingExecutor(subsystem, journal=self.journal)
+                from .retry import CircuitBreaker
+
+                # Every subsystem gets a breaker: a chronically failing rung
+                # (the rendered browser on a box that cannot launch it) must
+                # fail fast after 5 consecutive failures and stay open for
+                # the cooldown — the executor on its own re-escalates every
+                # failure forever, which is the loop that wedged the bot.
+                breaker = CircuitBreaker(
+                    name=subsystem, failure_threshold=5, reset_timeout=300.0)
+                h = SelfHealingExecutor(
+                    subsystem, journal=self.journal, breaker=breaker)
                 self._healers[subsystem] = h
             return h
 

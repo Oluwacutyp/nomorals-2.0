@@ -26,6 +26,7 @@ package — no new layering pairs.
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import json
 import os
@@ -1425,6 +1426,45 @@ def _profile_lock(profile_dir: Path) -> threading.Lock:
             key, threading.Lock())
 
 
+def _clear_stale_singleton_lock(profile_dir: Path) -> bool:
+    """Clear a stale on-disk Chromium ``SingletonLock``.
+
+    A dead Chromium leaves its profile's ``SingletonLock`` behind, and the
+    next launch can wedge on it. The lock is only stale when NO live process
+    holds it: the file is opened and an exclusive non-blocking lock is
+    attempted — success proves no live holder (clear it), failure proves a
+    live Chromium owns the profile (leave it). Returns True when a stale
+    lock was cleared, False otherwise (no lock, held lock, or any doubt).
+    """
+    lock = Path(profile_dir) / "SingletonLock"
+    if not lock.exists():
+        return False
+    try:
+        with open(lock, "r+b") as fh:
+            if os.name == "nt":
+                import msvcrt
+
+                try:
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                except OSError:
+                    return False
+                with suppress(OSError):
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                try:
+                    fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError:
+                    return False
+                with suppress(OSError):
+                    fcntl.flock(fh, fcntl.LOCK_UN)
+        lock.unlink()
+        return True
+    except OSError:
+        return False
+
+
 # ── imported cookies (owner cookie bundles, /cookies) ────
 #
 # The owner hands Devon his logged-in sessions as a cookie
@@ -1744,6 +1784,18 @@ class NavSession:
                 _nav_slot_semaphore().release()
 
     def __enter__(self) -> NavSession:
+        # Playwright's sync API refuses outright on a thread running an
+        # asyncio event loop (the userbot inbound thread) — fail in 0s with
+        # the honest reason, before taking a slot or burning a launch.
+        try:
+            _loop = asyncio.get_running_loop()
+        except RuntimeError:
+            _loop = None
+        if _loop is not None and _loop.is_running():
+            raise NavUnavailable(
+                "cannot start the browser from a thread running an asyncio "
+                "event loop — Playwright's sync API refuses that thread; "
+                "drive the browser from its own thread")
         self._acquire_slot()
         try:
             from playwright.sync_api import sync_playwright
@@ -1792,6 +1844,10 @@ class NavSession:
             if self._profile_dir is not None:
                 self._profile_dir.mkdir(parents=True,
                                         exist_ok=True)
+                # A dead Chromium leaves a SingletonLock behind and the
+                # next launch can wedge on it; clear it only when no live
+                # process holds it (a held lock is left alone).
+                _clear_stale_singleton_lock(self._profile_dir)
                 self._context = \
                     self._pw.chromium.launch_persistent_context(
                         str(self._profile_dir), headless=True,
