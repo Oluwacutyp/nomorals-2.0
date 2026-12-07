@@ -1199,6 +1199,17 @@ def _render_feature(key: str, entries: list[dict[str, Any]], *,
                   fill=white)
         drawn["regions"]["author"] = (int((size - tw) / 2),
                                       size - 160, int(tw), 44)
+    # The stamp — the feature card shipped stamp-less (the product
+    # is the card itself, and the footer is the owner's mark). Bold
+    # face, bottom of the card, below the author line; the drawn
+    # record names the region so a test can prove it is there.
+    sfont = _font(28, bold=True, context="caption")
+    stamp = "Powered by peacethefirst"
+    tw = draw.textlength(stamp, font=sfont)
+    draw.text(((size - tw) / 2, size - 64), stamp, font=sfont,
+              fill=spec["accent"])
+    drawn["regions"]["stamp"] = (int((size - tw) / 2), size - 64,
+                                 int(tw), 34)
     return _png_bytes(img), drawn
 
 

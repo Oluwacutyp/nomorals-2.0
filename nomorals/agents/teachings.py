@@ -777,15 +777,23 @@ class TeachingsLedger:
             return pool
         week = self.served_items(since=now - _WEEK_S,
                                  surface_prefix="motivation")
-        net_serves = sum(
-            1 for it in week
-            if (it.get("source") or {}).get("type") in ("web", "news"))
-        if net_serves < 2:
-            net_pool = [it for it in pool
-                        if (it.get("source") or {}).get("type")
-                        in ("web", "news")]
-            if net_pool:
-                return net_pool
+        # The net floor is owed only in an ACTIVE week — one where the
+        # class actually served (≥2 pieces). On a rarely-serving box
+        # net_serves is always < 2, so the old floor fired on every
+        # firing and made news the default, not the exception (owner
+        # report 2026-12-07: motivation "still uses news"). In a sparse
+        # week there is no debt to pay: the full pool stands and the
+        # Library leads on its own weight.
+        if len(week) >= 2:
+            net_serves = sum(
+                1 for it in week
+                if (it.get("source") or {}).get("type") in ("web", "news"))
+            if net_serves < 2:
+                net_pool = [it for it in pool
+                            if (it.get("source") or {}).get("type")
+                            in ("web", "news")]
+                if net_pool:
+                    return net_pool
         traditions = {str(it.get("tradition") or "")
                       for it in week if it.get("tradition")}
         if len(traditions) == 1:

@@ -627,11 +627,16 @@ def _render_piece_screen(context: Any, window: str, piece: str,
     return path
 
 
-def _deliver_card(context: Any, path: Path, caption: str) -> bool:
+def _deliver_card(context: Any, path: Path, caption: str, *,
+                  output_meta: dict[str, Any] | None = None) -> bool:
     """Send the card PNG to the owner's chats through the
     gateway — the morning pulse's audio-delivery shape:
     resolved owner targets, the per-chat proactive gate
-    obeyed, fail-soft per target.  Never raises."""
+    obeyed, fail-soft per target. The card wears the same
+    strip as the text push (the adaptive "motivation"
+    buttons, derived from THIS run's meta) and the bold stamp
+    in its caption — a photo with neither was the owner's
+    2026-12-07 report. Never raises."""
     try:
         from ..partner.chat_modes import proactive_allowed
         from ..social.chat.base import ChatRef
@@ -664,10 +669,22 @@ def _deliver_card(context: Any, path: Path, caption: str) -> bool:
             if not status.get(plat, {}).get("running_in_session"):
                 continue
             try:
+                from ..social.chat.adaptive_buttons import adaptive_buttons_for
+                from ..social.chat.typography import apply_stamp
+
+                buttons = adaptive_buttons_for(
+                    output_kind="motivation",
+                    payload=dict(output_meta or {}),
+                    text=caption or "") or []
+                caption = apply_stamp(caption)
+            except Exception:  # noqa: BLE001 - buttons/stamp never
+                # break a card send; the photo still lands.
+                buttons = []
+            try:
                 result = gateway.send_file(
                     plat, ChatRef(platform=plat, chat_id=cid),
                     str(path), caption=caption, kind="image",
-                    name="motivation card.png")
+                    name="motivation card.png", buttons=buttons)
             except Exception:  # noqa: BLE001 - next target
                 continue
             if getattr(result, "ok", False):
@@ -800,6 +817,16 @@ def run_motivation(context: Any, window: str = "morning", *,
         item = ledger.pick(surface=f"motivation-{window}", now=now_ts,
                            rng=rng)
         if item is None:
+            # A LOUD failure, never a silent success (owner report
+            # 2026-12-07: motivation "never runs"). An empty pool on a
+            # stockless box — Library unstocked, news backlog empty,
+            # repetition store empty — used to return ok=True with
+            # "no material", so the scheduler journaled ok=1, nothing
+            # paged, and the owner saw nothing, every day, forever.
+            # ok=False raises the scheduler's _DeclaredFailure: the
+            # failed run is journaled and /status shows it, with the
+            # per-feed counts naming which feed is dry.
+            result["ok"] = False
             result["reason"] = "no material in the ledger yet"
             _ledger(context, window, result["reason"], ok=False)
             return result
@@ -899,6 +926,14 @@ def run_motivation(context: Any, window: str = "morning", *,
                 notifier = Notifier(context)
             res = notifier.publish(
                 "motivation", title, body, force=True,
+                # The push wears its kind so the notifier derives the
+                # motivation strip (adaptive "motivation" handler) —
+                # without output_kind the send is explicitly buttonless.
+                output_kind="motivation",
+                output_meta={"window": window, "theme": theme,
+                             "source_type": (item.get("source") or {})
+                             .get("type"),
+                             "degraded_card": synthesized is None},
                 # The delivery-time hold applies only to a
                 # brain-composed piece: the degraded card is
                 # deterministic text and the note in its body
@@ -925,8 +960,13 @@ def run_motivation(context: Any, window: str = "morning", *,
         if card_path is None and card_error:
             result["card_error"] = card_error
         card_sent = bool(card_path is not None and delivered
-                         and _deliver_card(context, card_path,
-                                           caption=title))
+                         and _deliver_card(
+                             context, card_path, caption=title,
+                             output_meta={
+                                 "window": window, "theme": theme,
+                                 "source_type": (item.get("source") or {})
+                                 .get("type"),
+                                 "degraded_card": synthesized is None}))
         result["card_sent"] = card_sent
 
         served = ledger.mark_served(

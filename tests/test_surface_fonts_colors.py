@@ -54,10 +54,13 @@ class SurfaceFontsTests(unittest.TestCase):
             else:
                 self.assertNotEqual(fonts_for(surface), SETTLED_FONTS,
                                     surface)
-        # an unmapped kind falls back to the default — never to the
-        # games map, and never to another surface's treatment
-        self.assertEqual(fonts_for("balance"), DEFAULT_FONTS)
+        # an unmapped kind gets its OWN treatment, derived from its
+        # name — never the games map, never the shared default, never
+        # another surface's treatment (motivation-design sweep: the
+        # old shared-DEFAULT fallback left 688 kinds fontless)
+        self.assertNotEqual(fonts_for("balance"), DEFAULT_FONTS)
         self.assertNotEqual(fonts_for("balance"), SETTLED_FONTS)
+        self.assertNotEqual(fonts_for("balance"), fonts_for("balances"))
         self.assertEqual(fonts_for(""), DEFAULT_FONTS)
         # aliases of the one settled surface resolve to it
         self.assertEqual(fonts_for("game"), SETTLED_FONTS)

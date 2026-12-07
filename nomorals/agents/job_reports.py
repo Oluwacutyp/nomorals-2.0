@@ -221,9 +221,16 @@ def _stamped(doc: Doc) -> Doc:
             return doc
         from dataclasses import replace
 
-        from ..social.chat.typography import DEFAULT_STAMP_TEXT
+        from ..social.chat.typography import STAMP_TEXT_STYLED
 
-        return replace(doc, footer=DEFAULT_STAMP_TEXT)
+        # The styled stamp — the plain ASCII footer used to suppress
+        # the bold boundary stamp: _closes_with_stamp recognises the
+        # legacy form as already-stamped, so the notifier's
+        # apply_stamp left it plain on every job-report surface
+        # (owner report 2026-12-07: stamps lack bold on some
+        # surfaces). The Doc's own footer IS the stamp here, so it
+        # must be the bold one.
+        return replace(doc, footer=STAMP_TEXT_STYLED)
     except Exception:  # noqa: BLE001 - the stamp never fails a report
         return doc
 

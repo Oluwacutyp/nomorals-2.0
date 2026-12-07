@@ -38,7 +38,7 @@ __all__ = ["adaptive_buttons_for", "OUTPUT_KINDS"]
 #: update fails by name.
 OUTPUT_KINDS = frozenset({
     "pulse", "pulse_stories", "scheduled", "search", "game", "memory",
-    "music-ask", "command", "tool",
+    "music-ask", "command", "tool", "motivation",
 })
 
 # Button = (label, callback_data). Rows are lists of buttons.
@@ -101,6 +101,23 @@ def _scheduled_buttons(payload: dict[str, Any] | None) -> Keyboard | None:
     rows = [
         _row((button_label("jobs", "Jobs"), "schedule list"), (button_label("status", "Status"), "schedule status")),
         _row((button_label("rerun", "Re-run"), f"schedule run {job}")),
+    ]
+    return grid_layout([r for r in rows if r])
+
+
+def _motivation_buttons(payload: dict[str, Any] | None) -> Keyboard | None:
+    """Buttons for a motivation push: the piece's own next actions.
+
+    "Another one" forces a fresh piece now (the same window's run,
+    through the routable ``motivation now`` control command); "Read
+    more" opens the reading room the piece came from; "History"
+    lists what she has served. No payload is needed — the strip is
+    the piece's, not the run's — so a bare kind still earns it.
+    """
+    rows = [
+        _row((button_label("rerun", "Another one"), "motivation now"),
+             ("📖 Read more", "wisdom")),
+        _row(("🕰 History", "motivation history")),
     ]
     return grid_layout([r for r in rows if r])
 
@@ -272,6 +289,8 @@ def adaptive_buttons_for(
         return _pulse_stories_buttons(payload)
     if kind == "scheduled":
         return _scheduled_buttons(payload)
+    if kind == "motivation":
+        return _motivation_buttons(payload)
     if kind == "search":
         return _search_buttons(payload)
     if kind == "game":

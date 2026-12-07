@@ -261,6 +261,11 @@ _termux_notify_bin: str | bool | None = None  # cached shutil.which result
 #: would delay urgent hits for no reason.
 QUIET_HOURS_EXEMPT = ("briefing", "watcher")
 
+#: A push kind that IS an adaptive kind earns its strip even when
+#: the publisher passed no explicit output_kind (see _deliver).
+#: Motivation and the pulse both publish by kind alone.
+_KIND_OUTPUT_KINDS = {"motivation": "motivation", "pulse": "pulse"}
+
 
 def _partner(context: Any) -> Any | None:
     return getattr(getattr(context, "settings", None), "partner", None)
@@ -1161,6 +1166,13 @@ class Notifier:
 
             _okind = output_kind
             _ometa = output_meta
+            if _okind is None:
+                # A push whose kind IS an adaptive kind earns its
+                # strip even when the publisher passed no explicit
+                # output_kind — the motivation and pulse pushes both
+                # publish by kind alone, and a bare kind used to mean
+                # explicitly buttonless (owner report 2026-12-07).
+                _okind = _KIND_OUTPUT_KINDS.get(kind)
             if _okind is None and kind == "schedule":
                 # Redelivery path: the stored row carries no
                 # output_meta, but the title names the job

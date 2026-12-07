@@ -264,23 +264,229 @@ SURFACE_FONTS: dict[str, tuple[str, str, str, str, str]] = {
               "fullwidth", "sans_bold_italic"),
     "camwall": ("sans_italic", "squared", "sans", "monospace",
                 "fraktur"),
+    # ── the push kinds (every notifier push kind has its own) ──
+    # motivation: the daily piece — literary script, serif digits
+    "motivation": ("script_bold", "serif_bold_italic", "script",
+                   "serif_bold", "italic"),
+    # briefing: the day's read — bold-italic serif head
+    "briefing": ("serif_bold_italic", "sans_bold", "serif_bold",
+                 "sans_bold", "sans_italic"),
+    # pulse: the briefing pulse — clean sans, typewriter counts
+    "pulse": ("sans_bold", "serif_bold", "sans_bold_italic",
+              "monospace", "sans_italic"),
+    # pulse_stories: the pulse's story list — circled counts
+    "pulse_stories": ("sans_bold_italic", "sans", "sans_bold",
+                      "circled", "serif_bold_italic"),
+    # digest: the digest — small-caps head, fullwidth counts
+    "digest": ("smallcaps", "sans_bold", "serif_bold_italic",
+               "fullwidth", "sans"),
+    # weekly_review: the week's review — heavy blackletter
+    "weekly_review": ("fraktur_bold", "serif_bold", "fraktur",
+                      "double_struck", "italic"),
+    # price_alert: the price hit — terminal monospace
+    "price_alert": ("monospace", "sans_bold", "serif_bold",
+                    "monospace", "sans_italic"),
+    # paper_feed: the paper feed — serif head, fullwidth counts
+    "paper_feed": ("serif_bold", "monospace", "sans_italic",
+                   "fullwidth", "italic"),
+    # breach_watch: the breach watch — dark squares, circled counts
+    "breach_watch": ("negative_squared", "fraktur_bold", "sans_bold",
+                     "negative_circled", "serif_bold"),
+    # av_sweep: the AV sweep — circled head and counts
+    "av_sweep": ("circled", "monospace", "sans_bold_italic",
+                 "circled", "sans"),
+    # visual_idle: the idle visual — squared head, raised counts
+    "visual_idle": ("squared", "sans_italic", "serif_bold",
+                    "superscript", "fraktur"),
+    # trial: the trial run — fullwidth head
+    "trial": ("fullwidth", "serif_bold", "sans_bold", "sans_bold",
+              "monospace"),
+    # render: the render — serif italic head, double-struck counts
+    "render": ("sans_italic", "monospace", "sans",
+               "double_struck", "fraktur"),
+    # message: the message — plain sans head, script story
+    "message": ("sans", "serif_bold_italic", "sans_italic", "sans",
+                "script"),
+    # schedule: the schedule — serif head, serif digits
+    "schedule": ("serif_bold", "sans", "sans_italic", "serif_bold",
+                 "sans_bold_italic"),
+    # ── the owner-named kinds ──
+    # qcard: the quote card — script head, fullwidth counts
+    "qcard": ("script", "serif_bold", "script_bold", "fullwidth",
+              "serif_bold_italic"),
+    # quote: the quote — serif italic head, circled counts
+    "quote": ("sans_italic", "script", "serif_bold_italic",
+              "circled", "sans_italic"),
+    # news: the news — bold-italic sans head, serif digits
+    "news": ("sans_bold_italic", "monospace", "sans", "sans_bold",
+             "serif_bold"),
+    # drafts: the draft board — sans head, dark circled counts
+    "drafts": ("sans_bold", "circled", "sans_italic",
+               "negative_circled", "italic"),
+    # apps: the apps list — dark circled head, lowered counts
+    "apps": ("negative_circled", "sans", "negative_squared",
+             "subscript", "sans_bold_italic"),
+    # trade: the trade desk — monospace head, serif digits
+    "trade": ("monospace", "serif_bold_italic", "sans_bold",
+              "serif_bold", "monospace"),
+    # playbooks: the playbooks — blackletter head, double-struck
+    "playbooks": ("fraktur", "sans_bold", "fraktur_bold",
+                  "double_struck", "sans"),
+    # health: the health check — sans italic head, raised counts
+    "health": ("sans_italic", "serif_bold", "sans", "superscript",
+               "serif_bold_italic"),
+    # notify: the notify — small-caps head, sans counts
+    "notify": ("smallcaps", "monospace", "sans_bold", "sans",
+               "fraktur_bold"),
+    # ── the buttoned non-game kinds ──
+    # anime: the anime list — script head, circled counts
+    "anime": ("script_bold", "sans", "script", "circled", "fraktur"),
+    # checkmail: the mail check — monospace head and counts
+    "checkmail": ("monospace", "sans", "sans_bold_italic",
+                  "monospace", "italic"),
+    # checksms: the SMS check — sans head, bold sans counts
+    "checksms": ("sans", "monospace", "sans_bold", "sans_bold",
+                 "italic"),
+    # data: the data run — bold-italic sans head, sans counts
+    "data": ("sans_bold_italic", "circled", "monospace", "sans",
+             "smallcaps"),
+    # evolve: the evolve — double-struck head, monospace counts
+    "evolve": ("double_struck", "serif_bold_italic", "sans_bold",
+               "monospace", "sans"),
+    # forget: the forget — parenthesized head, serif digits
+    "forget": ("parenthesized", "sans_bold", "sans_italic",
+               "serif_bold", "monospace"),
+    # genres: the genre list — squared head, fullwidth counts
+    "genres": ("squared", "fraktur_bold", "sans", "fullwidth",
+               "italic"),
+    # memories: the memories — script head, fullwidth counts
+    "memories": ("script", "monospace", "serif_bold", "fullwidth",
+                 "sans_italic"),
+    # macro: the macro list — fullwidth head, circled counts
+    "macro": ("fullwidth", "sans_bold_italic", "monospace",
+              "circled", "serif_bold"),
+    # novel: the novel — bold-italic serif head, serif digits
+    "novel": ("serif_bold_italic", "script", "script_bold",
+              "serif_bold", "italic"),
+    # osint: the intel — dark squared head, bold sans counts
+    "osint": ("negative_squared", "monospace", "sans_italic",
+              "sans_bold", "fraktur_bold"),
+    # proxy: the proxy — monospace head, dark circled counts
+    "proxy": ("monospace", "circled", "sans", "negative_circled",
+              "sans_bold"),
+    # swarm: the swarm — blackletter head, lowered counts
+    "swarm": ("fraktur_bold", "sans", "fraktur", "subscript",
+              "serif_bold_italic"),
+    # video: the video — sans head, sans counts
+    "video": ("sans_bold", "serif_bold_italic", "script_bold",
+              "sans", "monospace"),
+    # vnumber: the virtual number — circled head and counts
+    "vnumber": ("circled", "sans_bold", "circled",
+                "negative_circled", "smallcaps"),
+    # toolhub: the tool hub — sans italic head, monospace counts
+    "toolhub": ("sans_italic", "monospace", "serif_bold_italic",
+                "monospace", "sans"),
+    # power: the power — serif head, double-struck counts
+    "power": ("serif_bold", "fraktur_bold", "sans_bold_italic",
+              "double_struck", "sans_italic"),
+    # searchdeep: the deep search — bold-italic serif head
+    "searchdeep": ("serif_bold_italic", "monospace", "fraktur_bold",
+                   "sans", "script_bold"),
+    # model: the model — monospace head, raised counts
+    "model": ("monospace", "serif_bold", "sans_italic",
+              "superscript", "serif_bold"),
+    # impossible: the impossible — blackletter head, lowered counts
+    "impossible": ("fraktur", "parenthesized", "script_bold",
+                   "subscript", "italic"),
+    # book: the book — script head, fullwidth counts
+    "book": ("script", "serif_bold_italic", "sans", "fullwidth",
+             "italic"),
+    # vision: the vision — sans head, circled counts
+    "vision": ("sans", "sans_bold", "serif_bold", "circled",
+               "fraktur_bold"),
+    # research: the research — serif head, bold sans counts
+    "research": ("serif_bold", "sans_italic", "monospace",
+                 "sans_bold", "serif_bold_italic"),
+    # glog: the group log — small-caps head, bold sans counts
+    "glog": ("smallcaps", "serif_bold_italic", "sans_italic",
+             "sans_bold", "sans"),
+    # play: the play picklist — bold-italic sans head, double-struck
+    "play": ("sans_bold_italic", "sans_bold", "script",
+             "double_struck", "sans_italic"),
 }
 
 #: Surface aliases: spellings that resolve to a mapped surface.
 _SURFACE_ALIASES: dict[str, str] = {
     "game": "games",
+    "morning_pulse": "pulse",
 }
+
+#: The derived-fallback pools: every slot draws from resolvable
+#: styles; header, name and number draw from _PLAIN_BASES so
+#: plain() inverts them; the number slot draws only from styles
+#: whose alphabet carries all ten digits. Double-struck is kept
+#: OUT of the header pool — the games head stays the games head.
+_DERIVED_HEADER_POOL = (
+    "serif_bold", "serif_bold_italic", "script",
+    "script_bold", "monospace", "sans", "sans_bold", "sans_italic",
+    "sans_bold_italic", "fraktur", "fraktur_bold", "circled",
+    "negative_circled", "squared", "negative_squared",
+    "parenthesized", "fullwidth", "smallcaps", "superscript",
+    "subscript")
+_DERIVED_SECTION_POOL = _DERIVED_HEADER_POOL + ("italic",)
+_DERIVED_NAME_POOL = _DERIVED_HEADER_POOL
+#: Digit-carrying styles only (10/10) — never parenthesized, whose
+#: alphabet has no '0'.
+_DERIVED_NUMBER_POOL = (
+    "serif_bold", "double_struck", "monospace", "sans", "sans_bold",
+    "circled", "negative_circled", "fullwidth", "superscript",
+    "subscript")
+_DERIVED_STORY_POOL = _DERIVED_SECTION_POOL
+
+
+def _derived_fonts(key: str) -> tuple[str, str, str, str, str]:
+    """The per-kind fallback: a surface's own treatment, derived
+    from its name — deterministic per kind, distinct from the
+    settled map, the default, and every mapped entry (a salted
+    re-hash walks past any collision). An unmapped kind used to
+    share one DEFAULT treatment with every other unmapped kind;
+    now it gets its own, so a surface without a hand-designed
+    entry still wears a font identity of its own."""
+    import hashlib
+
+    mapped = set(SURFACE_FONTS.values())
+    salt = 0
+    while True:
+        digest = hashlib.sha256(
+            f"{key}\x00{salt}".encode()).digest()
+        fonts = (
+            _DERIVED_HEADER_POOL[digest[0] % len(_DERIVED_HEADER_POOL)],
+            _DERIVED_SECTION_POOL[digest[1] % len(_DERIVED_SECTION_POOL)],
+            _DERIVED_NAME_POOL[digest[2] % len(_DERIVED_NAME_POOL)],
+            _DERIVED_NUMBER_POOL[digest[3] % len(_DERIVED_NUMBER_POOL)],
+            _DERIVED_STORY_POOL[digest[4] % len(_DERIVED_STORY_POOL)],
+        )
+        if (fonts != SETTLED_FONTS and fonts != DEFAULT_FONTS
+                and fonts not in mapped):
+            return fonts
+        salt += 1
 
 
 def fonts_for(surface: str) -> tuple[str, str, str, str, str]:
     """A surface's (header, section, name, number, story) styles —
-    its entry in :data:`SURFACE_FONTS`, an alias, or
-    :data:`DEFAULT_FONTS` for an unmapped surface. Never raises;
-    an unmapped surface gets the default, never the settled map."""
+    its entry in :data:`SURFACE_FONTS`, an alias, or a treatment
+    derived from the surface's own name for an unmapped surface.
+    Never raises; an unmapped surface gets its own derived
+    treatment, never the settled map. No surface at all (``""``)
+    still falls back to :data:`DEFAULT_FONTS`."""
     try:
         key = str(surface or "").strip().lower()
+        if not key:
+            return DEFAULT_FONTS
         key = _SURFACE_ALIASES.get(key, key)
-        return SURFACE_FONTS.get(key, DEFAULT_FONTS)
+        if key in SURFACE_FONTS:
+            return SURFACE_FONTS[key]
+        return _derived_fonts(key)
     except Exception:  # noqa: BLE001 - styling never eats a message
         return DEFAULT_FONTS
 
@@ -817,6 +1023,9 @@ def frame_refusal(text: str, title: str, *, game: bool = False) -> str:
             return body
         if looks_designed(body):
             return body
-        return f"{header(name)}\n{divider()}\n{body}"
+        # The surface's own head — the generic header() put the
+        # games double-struck on every refusal, whatever surface
+        # refused.
+        return f"{surface_header(name, name)}\n{divider()}\n{body}"
     except Exception:  # noqa: BLE001 - framing never eats a reply
         return str(text or "")

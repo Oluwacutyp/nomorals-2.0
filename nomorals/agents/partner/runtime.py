@@ -14761,6 +14761,8 @@ class PartnerRuntime(
             return self._control_look(command.tail or arg, chat_key=chat_key)
         if kind == "schedule":
             return self._control_schedule(command.tail or arg)
+        if kind == "motivation":
+            return self._control_motivation(command.tail or arg)
         if kind == "db":
             return self._control_db(command.tail or arg)
         if kind == "artifact":

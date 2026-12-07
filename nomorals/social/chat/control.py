@@ -695,6 +695,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "hidetag": (0, None),     # /hidetag [text] — mention all, hidden
     "antitag": (0, 1),        # /antitag [on|off] — mass-tag DM flags
     "pulse": (0, None),       # /pulse [status|config|run|catchup] [slot]
+    "motivation": (0, 2),  # /motivation [status|now|history] [morning|evening] — daily motivation: armed rolls + last runs, a piece now, or recent pieces
     # /research is ONE command (single registry entry — a duplicate key
     # here would silently discard one meaning): ad-hoc web research on
     # any topic, plus the always-on research loop (status/ideas/approve/
@@ -3636,6 +3637,9 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
     "pulse": {"what": "briefings: morning, afternoon, evening, midnight — check the schedule or trigger any briefing on demand. Each briefing covers what's new since the last one; long briefings arrive in full, paginated.",
              "usage": "/pulse [status|config|run|catchup] [morning|afternoon|evening|midnight|all]", "example": "/pulse run midnight",
              "related": "/news · /brief"},
+    "motivation": {"what": "daily motivation, morning and evening: the armed rolls, the last runs and whether the pool is stocked — or a fresh piece now, written for you from the Library, never a bare news headline.",
+             "usage": "/motivation [status|now|history] [morning|evening]", "example": "/motivation now",
+             "related": "/wisdom · /qcard · /quote"},
     # (no second "research" entry: the single entry above is the web-research page)
     "code": {"what": "the coding bot: drafts code, runs it in the sandbox, fixes until the acceptance command passes; the real file lands in her workspace.",
              "usage": "/code <what to build>", "example": "/code a todo cli in python",
@@ -5621,7 +5625,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "proposals", "approve", "deny", "start", "stop", "quit",
       "mode", "agent", "chatmode", "style", "stylepin", "doctor", "museum", "library", "analytics", "airports", "flight", "burn", "share", "arena-research", "profile", "mind",
       "spend", "budget", "spending", "mandate", "balances", "goal",
-      "goals", "careers", "recruit", "ticket", "triage", "ideas", "insights", "subscriptions", "recurring", "trade", "import", "alert", "cost", "heal", "tour", "pulse"]),
+      "goals", "careers", "recruit", "ticket", "triage", "ideas", "insights", "subscriptions", "recurring", "trade", "import", "alert", "cost", "heal", "tour", "pulse", "motivation"]),
     ("search & research",
      ["search", "searchdeep", "searchleads", "money", "searchhist", "research",
       "news", "osint", "dns", "scan", "audit", "whois", "ports",
@@ -6006,6 +6010,7 @@ LIST_ONELINERS: dict[str, str] = {
     "hidetag": "mention every member, names hidden — /hidetag [text]",
     "antitag": "mass-tags of you flagged to your DM — /antitag [on|off]",
     "pulse": "briefings — schedule + run any slot on demand",
+    "motivation": "daily motivation — armed rolls, a piece now, or recent pieces",
     "osint": "read-only public-intel: reports, campaigns, graph",
     "dns": "DNS records, zero dependencies",
     "scan": "port scan (own infra) · exposure-audit a URL",

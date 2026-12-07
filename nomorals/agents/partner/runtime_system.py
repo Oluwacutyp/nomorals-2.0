@@ -4336,6 +4336,106 @@ class RuntimeSystemMixin:
                 f"draft:{action}:{draft_id}", chat_key, message=message)
         return "📝 no drafts waiting for review."
 
+    # ── motivation: /motivation ─────────────────────────────────────────
+    def _control_motivation(self, tail: str) -> str:
+        """The /motivation control command — the same tool the
+        scheduler fires, reachable by tap (the motivation strip's
+        "Another one" / "History") and by typing:
+
+        /motivation            — status: the armed rolls + the last
+                                 runs + whether the pool is stocked
+        /motivation now [morning|evening] — a fresh piece, now
+        /motivation history    — the recent pieces she served
+
+        The plain string returns through the funnel, so the frame,
+        the buttons and the stamp apply like any other command reply.
+        """
+        parts = (tail or "").split()
+        verb = parts[0].lower() if parts else "status"
+        window = parts[1].lower() if len(parts) > 1 else ""
+        if verb not in {"status", "now", "history"}:
+            return ("usage: /motivation [status|now|history] "
+                    "[morning|evening]")
+        if window and window not in {"morning", "evening"}:
+            return ("usage: /motivation [status|now|history] "
+                    "[morning|evening]")
+        tools = getattr(getattr(self, "context", None), "tools", None)
+        if tools is None or not hasattr(tools, "call"):
+            return "motivation is unavailable right now."
+        try:
+            result = tools.call(
+                "motivation",
+                action={"status": "status", "now": "run",
+                        "history": "history"}[verb],
+                window=window or None)
+        except Exception:  # noqa: BLE001 - the tool answers for
+            # itself; a call failure is a plain failure line.
+            return "motivation could not run just now."
+        if not isinstance(result, dict):
+            return "motivation could not run just now."
+        if verb == "status":
+            return self._motivation_status_line(result)
+        if verb == "history":
+            pieces = result.get("history") or []
+            if not pieces:
+                return "no motivation pieces served yet."
+            lines = ["recent motivation:"]
+            for piece in pieces[:8]:
+                when = ""
+                last = piece.get("last_served_at") or 0
+                if last:
+                    when = time.strftime(
+                        "%m-%d %H:%M", time.localtime(float(last))) + " "
+                lines.append(
+                    f"  • {when}{piece.get('title') or 'motivation'} "
+                    f"({piece.get('source') or 'library'})")
+            return "\n".join(lines)
+        # verb == "now": the run's own receipt.
+        if not result.get("ok"):
+            reason = result.get("reason") or "could not run"
+            stocked = result.get("stocked") or {}
+            if stocked:
+                counts = ", ".join(
+                    f"{name} {count}"
+                    for name, count in stocked.items())
+                return f"motivation could not run: {reason} ({counts})."
+            return f"motivation could not run: {reason}."
+        body = str(result.get("body") or "").strip()
+        title = str(result.get("title") or "Motivation").strip()
+        return f"{title}\n\n{body}" if body else title
+
+    def _motivation_status_line(self, status: dict[str, Any]) -> str:
+        """One status line for /motivation: the armed rolls, the last
+        runs, and whether the pool holds anything to serve — read
+        from the tool's real ``motivation_status`` shape (windows
+        keyed by window, each with its next_run_lagos and last
+        marker; ledger with pool + week counts)."""
+        lines = ["motivation:"]
+        windows = status.get("windows") or {}
+        for window in ("morning", "evening"):
+            state = windows.get(window) or {}
+            next_run = state.get("next_run_lagos") or "not armed"
+            last = (state.get("last") or {}).get("result") or ""
+            lines.append(
+                f"  {window} {state.get('window') or ''}: next "
+                f"{next_run}" + (f" — last {last}" if last else ""))
+        backstop = status.get("backstop") or {}
+        if backstop.get("next_run"):
+            lines.append(
+                "  backstop next "
+                + time.strftime("%Y-%m-%d %H:%M",
+                                time.localtime(
+                                    float(backstop["next_run"]))))
+        ledger = status.get("ledger") or {}
+        pool = ledger.get("pool")
+        if pool is not None:
+            served = ledger.get("served_this_week") or 0
+            lines.append(
+                f"  pool: {pool} pieces, {served} served this week")
+        if not status.get("enabled", True):
+            lines.append("  disabled — /motivation now still works.")
+        return "\n".join(lines)
+
     # ── the day record: /day ─────────────────────────────────────────────
     def _control_day(self, tail: str, chat_key: str = "") -> Any:
         """/day — the day record + evening derivation (WS3 P4).
