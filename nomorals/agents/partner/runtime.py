@@ -2075,6 +2075,45 @@ class PartnerRuntime(
                     and self._quotes_answered_command(message):
                 self._note_peer_answer_observed(message)
                 return
+            # DM brain-turn seam (2026-12-07, the late-echo
+            # shape): a post quoting a command that NO ground
+            # above recognised — no bot id, no deferral pending
+            # yet, no answered memory — is the peer's answer
+            # arriving before the echo, and the brain must not
+            # answer the bot's own card. The quoted id cannot be
+            # certified a command here (the echo has not arrived,
+            # the journal holds no entry for it), so the turn
+            # DEFERS briefly instead of answering blind — the
+            # dupfix4-fix-2 shape, applied to DMs. The existing
+            # machinery resolves it, no new sweep path needed:
+            # one outstanding deferral per chat, so when the echo
+            # arrives its command deferral supersedes the text
+            # record and the post is never answered; with no
+            # command ever, the text stays newest, expires, and
+            # fails over to answer once. Narrow on purpose:
+            # non-slash-led (a command must reach arbitration),
+            # quoting (reply_to set), and the sender is the DM
+            # peer or unknown — a proven owner sender never
+            # defers, and an ordinary (non-quoting) DM post
+            # answers at once, as today. The failover re-queue
+            # carries the bypass flag and never re-defers.
+            # Fail-open: an unkeyable deferral falls through
+            # and the turn proceeds as today.
+            _text = str(getattr(message, "text", "") or "")
+            _reply_to = str(
+                (message.meta or {}).get("reply_to") or "")
+            _sender = str(
+                getattr(message, "sender_id", "") or "")
+            if (message.chat.kind == ChatKind.DM
+                    and _text.strip()
+                    and not _text.startswith("/")
+                    and _reply_to
+                    and not (message.meta or {}).get(
+                        "dupfix4_text_failover")
+                    and (not _sender
+                         or self._is_peer_dm_sender(message))
+                    and self._defer_peer_text(message)):
+                return
         # Group peer recognition (dupfix4 fix 1): a post from one
         # of Devon's own surfaces is an OBSERVATION, never a turn
         # — for EVERY group post, not only when a peer deferral
