@@ -298,6 +298,49 @@ def register(registry: Any) -> None:
         return {"ok": True, "heartbeat": heartbeat(db)}
 
     @registry.register(
+        "__impossible_digest_tick__",
+        description="Run one Impossible-class reader digest tick: read real "
+                    "sources across physics/chemistry/biology, digest them "
+                    "into the Library, shelve for the brain. "
+                    "Scheduler-internal; runs every ~6h.",
+        capability="owner",
+        result_protocol="dict_ok",
+    )
+    def _impossible_digest_tick_tool() -> dict[str, Any]:
+        from pathlib import Path
+
+        from ..agents.kg import KnowledgeGraph
+        from ..autonomy.idle import workspace_db
+        from ..impossible import prior_art as _prior_art
+        from ..impossible.attempt import AttemptQueue
+        from ..impossible.digest import digest_tick
+        from ..impossible.ledger import HonestyLedger
+        from ..impossible.library import shelve_digestion
+        from ..impossible.sources import digest_sources
+
+        ws = getattr(getattr(_context, "settings", None),
+                     "workspace_dir", None) or "."
+        base = Path(ws) / "data"
+        # Canonical workspace DB, migrated so the KG tables exist; the
+        # Library lives in the graph, retrievable by the brain.
+        db = workspace_db(ws)
+        db.migrate()
+        graph = KnowledgeGraph(db)
+        imp_ledger = HonestyLedger(base / "impossible_ledger.json")
+        imp_queue = AttemptQueue(base / "impossible_queue.json")
+
+        def _shelve_fn(*, claim_id, problem, digest_result):
+            return shelve_digestion(graph, claim_id=claim_id,
+                                    problem=problem,
+                                    digest_result=digest_result)
+
+        tick = digest_tick(queue=imp_queue, ledger=imp_ledger,
+                           prior_art_fn=_prior_art.prior_art,
+                           digestion_fn=digest_sources,
+                           shelve_fn=_shelve_fn)
+        return {"ok": True, "tick": tick}
+
+    @registry.register(
         "__agency_shift__",
         description="Run one agency worker shift: observe every system, "
         "fire proactive triggers, work them through the rotation, "

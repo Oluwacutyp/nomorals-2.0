@@ -4233,6 +4233,19 @@ class PartnerRuntime(
                     ensure_triage_job(self._scheduler)
                 except Exception as exc:  # noqa: BLE001 - optional
                     _log.warning("triage job not registered: %s", exc)
+                # Impossible-class reader digest (2026-12-07): one durable
+                # "impossible digest" job (every 6h) running the digest
+                # tick — reads the real sources across physics/chemistry/
+                # biology, digests them into the Library, shelves for the
+                # brain. Idempotent by name; the tick itself reads the
+                # standing topics even with an empty queue, so the
+                # Library grows without anyone asking first.
+                try:
+                    from ...impossible.digest import ensure_impossible_digest_job
+                    ensure_impossible_digest_job(self._scheduler)
+                except Exception as exc:  # noqa: BLE001 - optional
+                    _log.warning("impossible digest job not registered: %s",
+                                 exc)
                 # Scheduled backups (gapfix 2): the encrypted offsite
                 # 3-2-1 pipeline — daily generation at 02:00 + monthly
                 # restore drill on the 1st at 03:00. Idempotent by name;
@@ -13771,6 +13784,16 @@ class PartnerRuntime(
             if tail.lower().startswith("diagram "):
                 return self._impossible_diagram(
                     tail[len("diagram "):].strip(), message)
+            # The Library graph: digested knowledge the reader shelved is
+            # retrievable by the brain and the physics seat. Built here
+            # (L5 may import the graph); never in the impossible package.
+            graph = None
+            try:
+                from ..kg import KnowledgeGraph
+                if getattr(self.context, "db", None) is not None:
+                    graph = KnowledgeGraph(self.context.db)
+            except Exception:  # noqa: BLE001 - verbs degrade honestly without a graph
+                graph = None
             reply = control_impossible(
                 command.tail or arg,
                 context=self.context,
@@ -13778,6 +13801,7 @@ class PartnerRuntime(
                 sender_id=getattr(message, "sender_id", "") if message else "",
                 sender=getattr(message, "sender", "") if message else "",
                 chat_key=chat_key,
+                graph=graph,
             )
             if tail.lower().startswith("solve "):
                 # The module's job is making structure visible: a

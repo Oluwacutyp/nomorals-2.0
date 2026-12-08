@@ -8,10 +8,10 @@ from .charter import charter as _charter
 from .lattice import lattice as _lattice
 
 _HELP = ("Usage: /impossible solve <problem> [--software] [--fetch-art] | status <id> | "
-         "attempt <id> | dossier <id> | diagram <id> | queue | charter | lattice | examples | sources [domain] | cross <problem>")
+         "attempt <id> | dossier <id> | diagram <id> | queue | charter | lattice | examples | sources [domain] | digest | physics <question> | cross <problem>")
 
 
-def control_impossible(text: str, context=None, chat_key: str = "chat", **_kwargs) -> str:
+def control_impossible(text: str, context=None, chat_key: str = "chat", graph=None, **_kwargs) -> str:
     words = (text or "").strip()
     if words.startswith("/impossible"):
         words = words[len("/impossible"):].strip()
@@ -62,6 +62,58 @@ def control_impossible(text: str, context=None, chat_key: str = "chat", **_kwarg
         if "bookforge" in out:
             b = out["bookforge"]
             lines.append(f"BookForge: {b.get('status')} — {b.get('reason', '')}")
+        return "\n".join(lines)
+    if cmd == "digest":
+        # One tick on demand. With a graph injected (the runtime call site
+        # passes one), what the tick reads is shelved into the Library;
+        # without one it still reads + records in the ledger, honestly.
+        shelve_fn = None
+        if graph is not None:
+            from .library import shelve_digestion
+
+            def _shelve_fn(*, claim_id, problem, digest_result):
+                return shelve_digestion(graph, claim_id=claim_id,
+                                        problem=problem,
+                                        digest_result=digest_result)
+            shelve_fn = _shelve_fn
+        tick = imp.digest(shelve_fn=shelve_fn)
+        moved = tick.get("problems_moved") or []
+        sources = tick.get("digestion_sources_read") or []
+        standing = tick.get("standing") or []
+        lines = [f"Digest tick ({tick.get('tick_seconds', 0)}s): "
+                 f"problems_checked={tick.get('problems_checked', 0)}, "
+                 f"moved={len(moved)}, "
+                 f"shelved={tick.get('digestion_shelved', 0)}, "
+                 f"sources read: {', '.join(sources) or 'none'}."]
+        for s in standing:
+            srcs = ", ".join(s.get("sources") or []) or "none"
+            line = (f"- standing [{s.get('domain')}]: {s.get('topic')} — "
+                    f"{s.get('hits', 0)} hits from {srcs}")
+            if s.get("shelved"):
+                line += f" (shelved {s['shelved']})"
+            if s.get("skipped"):
+                line += f" (skipped: {s['skipped']})"
+            lines.append(line)
+        return "\n".join(lines)
+    if cmd == "physics" and rest:
+        # The Physics seat: answer FROM the shelved digests in the Library,
+        # plus the feasibility gate. No graph → honest unavailable, gate
+        # still runs; no digests yet → say so, never invent an answer.
+        from .physics import ask_physics
+        out = ask_physics(rest.strip(), graph=graph)
+        lines = [f"Physics — {out['question']}"]
+        if out["retrieval"] == "unavailable":
+            lines.append("Library unavailable — no graph to read from; "
+                         "the gate still runs on the question alone.")
+        elif not out["retrieved"]:
+            lines.append("Nothing shelved yet on this — run /impossible "
+                         "digest first, then ask again.")
+        else:
+            lines.append(f"Retrieved from the Library ({len(out['retrieved'])}):")
+            for row in out["retrieved"]:
+                lines.append(f"- {row['title']} [{row['source']}] {row['url']}")
+        gate = out["gate"]
+        lines.append(f"Gate: {gate['gate_verdict']} — {gate['why']}")
         return "\n".join(lines)
     if cmd == "sources":
         from .sources import sources as _sources, sources_by_domain as _by_domain, domains as _domains
