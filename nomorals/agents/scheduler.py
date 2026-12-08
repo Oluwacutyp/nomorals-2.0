@@ -726,6 +726,20 @@ class Scheduler:
         #: "last_stack", "timeout_s"}.  Pruned on access — an entry
         #: whose thread has since died is history, not a live pile-up.
         self._abandoned: dict[str, list[dict[str, Any]]] = {}
+        #: Live payload threads are BOUNDED (2026-12-08 OOM incident:
+        #: the box ran out of threads and a starved worker.start()
+        #: crashed the catch-up).  ``_payload_in_flight`` counts
+        #: payload worker threads currently running; it is reserved
+        #: under ``_payload_start_lock`` before the thread starts and
+        #: released in a finally after the join, so the count is
+        #: exact.  ``_max_total_abandoned`` caps live abandoned
+        #: workers across ALL jobs — the per-job ghost gate alone
+        #: cannot stop different jobs piling them up.  Total live
+        #: payload-origin threads are therefore bounded by
+        #: ``max_concurrent + _max_total_abandoned``.
+        self._payload_in_flight = 0
+        self._payload_start_lock = threading.Lock()
+        self._max_total_abandoned = max(1, int(self.max_concurrent))
         #: Detail of the most recent guarded-run timeout (stuck call
         #: + outstanding abandoned count), for the failure alert's
         #: reason line.  Set only by _run_payload_guarded on a
@@ -1994,6 +2008,15 @@ class Scheduler:
         silence, and the failure alert carries the outstanding
         count.  The timeout detail also lands on
         :attr:`_last_guard_timeout` for the alert's reason line.
+
+        Thread budget (2026-12-08 OOM incident): payload threads are
+        BOUNDED, not merely recorded — the start gate
+        (:meth:`_reserve_payload_slot`) reserves one slot per
+        running payload (at most ``max_concurrent``) and caps live
+        abandoned workers across all jobs.  A starved box defers
+        the job with backoff instead of crashing: a ``RuntimeError``
+        from ``worker.start()`` is classified retryable
+        ("thread_starved"), never raised.
         """
         # Fresh failure classification for this run only: a stale
         # retryable flag from an earlier run must never retry this one.
@@ -2032,77 +2055,119 @@ class Scheduler:
                 target=_target, daemon=True,
                 name=f"sched-job-{job_slug or 'job'}-"
                      f"{str(row.get('id') or '?')[:8]}")
-            worker.start()
-            # Slice the join so the watchdog can sample the worker's
-            # stack while it runs — a single join(timeout_s) would
-            # only learn the thread was alive, never WHAT it was in.
-            # The samples are ALSO histogrammed: a timeout that only
-            # reports the last sample cannot tell whether the stuck
-            # call owned the whole wall or was merely where the
-            # thread happened to be when the wall hit.
-            deadline = time.monotonic() + float(timeout_s)
-            last_stack = ""
-            samples: Counter[str] = Counter()
-            while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    break
-                worker.join(min(self._WATCHDOG_SLICE_S, remaining))
-                if not worker.is_alive():
-                    break
-                last_stack = self._sample_worker_stack(worker)
-                if last_stack:
-                    samples[last_stack] += 1
-            if worker.is_alive():
-                job_id = str(row.get("id") or "")
-                job_name = str(row.get("name") or "")
-                stuck = last_stack or "unknown (no stack sample)"
-                self._record_abandoned(job_id, worker, last_stack,
-                                       timeout_s)
-                outstanding = self.abandoned_count(job_id)
-                # Teardown, not just a record: an abandoned worker is
-                # never stopped by Python, but its SQLite step CAN be
-                # aborted — interrupt its thread-local connection so
-                # a stuck fetchall unwinds, its transaction rolls
-                # back, and the process-wide write lock is released
-                # instead of being held forever by a thread nobody
-                # waits on anymore. Best-effort: a worker stuck in a
-                # network call (not a SQLite step) is unaffected.
-                interrupted = self._interrupt_worker_db(worker)
-                detail = ""
-                if samples:
-                    top = "; ".join(
-                        f"{frame} ~{n * self._WATCHDOG_SLICE_S:.0f}s"
-                        for frame, n in samples.most_common(3))
-                    detail += f" — where the time went: {top}"
-                lock_summary, lock_info = self._db_lock_summary()
-                if lock_summary:
-                    detail += f" — db: {lock_summary}"
-                detail += (" — db interrupt sent to the stuck worker"
-                           if interrupted else
-                           " — db interrupt not sent "
-                           "(no live db connection for the worker)")
-                self._last_guard_timeout = {
-                    "stuck": stuck, "abandoned": outstanding,
-                    "timeout_s": float(timeout_s),
-                    "samples": dict(samples),
-                    "interrupted": interrupted,
-                    "db_lock": lock_info,
-                }
-                # A timeout is a transient failure: the payload hung,
-                # most often on a stuck DB step or a slow network —
-                # the watchdog already interrupted its DB step — so
-                # the run earns a retry (the ghost gate defers the
-                # re-firing until the abandoned worker dies).
+            # Start gate (2026-12-08 OOM incident): the payload thread
+            # and the live abandoned workers share one exact budget.
+            # A starved box defers the job with backoff instead of
+            # crashing the catch-up out of _execute — the gate reserves
+            # the slot, the finally below releases it.
+            gate_reason = self._reserve_payload_slot()
+            if gate_reason is not None:
                 self._last_run_failure = {
-                    "retryable": True, "category": "timeout"}
+                    "retryable": True, "category": "thread_starved"}
+                _log.warning(
+                    "scheduler: deferring job %s (%s) — %s",
+                    row.get("id"), row.get("name"), gate_reason)
                 return (False,
-                        f"job failed: timed out after {timeout_s:g}s "
-                        f"in {stuck} (worker abandoned; "
-                        f"{outstanding} abandoned worker(s) "
-                        f"outstanding for {job_name!r}; the stuck "
-                        f"call may still be running){detail}",
-                        True, False, None, None)
+                        f"job failed: {gate_reason} — deferred with "
+                        "backoff; the box is out of threads",
+                        False, False, None, None)
+            try:
+                try:
+                    worker.start()
+                except RuntimeError as exc:
+                    # Thread starvation is a transient machinery
+                    # failure, not a job failure: classify it
+                    # retryable so _execute schedules the retry with
+                    # backoff and advances next_run, instead of
+                    # leaving the job due to spin on every tick.
+                    _log.warning(
+                        "scheduler: cannot start worker thread for job "
+                        "%s (%s): %s — deferred with backoff",
+                        row.get("id"), row.get("name"), exc)
+                    self._last_run_failure = {
+                        "retryable": True, "category": "thread_starved"}
+                    return (False,
+                            f"job failed: cannot start worker thread "
+                            f"(thread starvation — {exc}) — deferred "
+                            "with backoff; the box is out of threads",
+                            False, False, None, None)
+                # Slice the join so the watchdog can sample the worker's
+                # stack while it runs — a single join(timeout_s) would
+                # only learn the thread was alive, never WHAT it was in.
+                # The samples are ALSO histogrammed: a timeout that only
+                # reports the last sample cannot tell whether the stuck
+                # call owned the whole wall or was merely where the
+                # thread happened to be when the wall hit.
+                deadline = time.monotonic() + float(timeout_s)
+                last_stack = ""
+                samples: Counter[str] = Counter()
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    worker.join(min(self._WATCHDOG_SLICE_S, remaining))
+                    if not worker.is_alive():
+                        break
+                    last_stack = self._sample_worker_stack(worker)
+                    if last_stack:
+                        samples[last_stack] += 1
+                if worker.is_alive():
+                    job_id = str(row.get("id") or "")
+                    job_name = str(row.get("name") or "")
+                    stuck = last_stack or "unknown (no stack sample)"
+                    self._record_abandoned(job_id, worker, last_stack,
+                                           timeout_s)
+                    outstanding = self.abandoned_count(job_id)
+                    # Teardown, not just a record: an abandoned worker is
+                    # never stopped by Python, but its SQLite step CAN be
+                    # aborted — interrupt its thread-local connection so
+                    # a stuck fetchall unwinds, its transaction rolls
+                    # back, and the process-wide write lock is released
+                    # instead of being held forever by a thread nobody
+                    # waits on anymore. Best-effort: a worker stuck in a
+                    # network call (not a SQLite step) is unaffected.
+                    interrupted = self._interrupt_worker_db(worker)
+                    detail = ""
+                    if samples:
+                        top = "; ".join(
+                            f"{frame} ~{n * self._WATCHDOG_SLICE_S:.0f}s"
+                            for frame, n in samples.most_common(3))
+                        detail += f" — where the time went: {top}"
+                    lock_summary, lock_info = self._db_lock_summary()
+                    if lock_summary:
+                        detail += f" — db: {lock_summary}"
+                    detail += (" — db interrupt sent to the stuck worker"
+                               if interrupted else
+                               " — db interrupt not sent "
+                               "(no live db connection for the worker)")
+                    self._last_guard_timeout = {
+                        "stuck": stuck, "abandoned": outstanding,
+                        "timeout_s": float(timeout_s),
+                        "samples": dict(samples),
+                        "interrupted": interrupted,
+                        "db_lock": lock_info,
+                    }
+                    # A timeout is a transient failure: the payload hung,
+                    # most often on a stuck DB step or a slow network —
+                    # the watchdog already interrupted its DB step — so
+                    # the run earns a retry (the ghost gate defers the
+                    # re-firing until the abandoned worker dies).
+                    self._last_run_failure = {
+                        "retryable": True, "category": "timeout"}
+                    return (False,
+                            f"job failed: timed out after {timeout_s:g}s "
+                            f"in {stuck} (worker abandoned; "
+                            f"{outstanding} abandoned worker(s) "
+                            f"outstanding for {job_name!r}; the stuck "
+                            f"call may still be running){detail}",
+                            True, False, None, None)
+            finally:
+                # Release the reserved slot on every exit — normal
+                # finish, timeout, or an unexpected raise in the
+                # join loop.  A leaked slot would shrink the bound
+                # until the scheduler could start nothing at all.
+                self._release_payload_slot()
+
         if "error" in box:
             self._last_run_failure = self._classify_run_failure(
                 box["error"])
@@ -2230,6 +2295,55 @@ class Scheduler:
                        and e["thread"].is_alive()]
             self._abandoned[str(job_id)] = entries
             return len(entries)
+
+    def total_abandoned_count(self) -> int:
+        """Live abandoned workers outstanding across ALL jobs (pruned).
+
+        The per-job ghost gate cannot see the pile-up: ten jobs timing
+        out once each is ten live threads.  This is the number the
+        start gate budgets against.
+        """
+        total = 0
+        for job_id in list(self._abandoned.keys()):
+            total += self.abandoned_count(job_id)
+        return total
+
+    def _reserve_payload_slot(self) -> str | None:
+        """Reserve one payload-thread slot, or return why it cannot.
+
+        The check and the reservation are one atomic step under
+        ``_payload_start_lock``: two concurrent callers cannot both
+        pass when one slot remains.  Returns None once the slot is
+        reserved (the caller releases it in a finally after the
+        join); otherwise a loud reason the caller returns as the
+        run's failure.  The worker thread's ``_target`` never takes
+        this lock, and the only other taker is the release — so the
+        lock can never deadlock against the join.
+        """
+        with self._payload_start_lock:
+            if self._payload_in_flight >= self.max_concurrent:
+                return ("payload thread bound reached "
+                        f"({self._payload_in_flight}/"
+                        f"{self.max_concurrent} payload threads already "
+                        "running — the box is out of threads)")
+            # The cap gates on abandoned ALONE: a new start is only
+            # safe if, were it to time out, abandoned stays within
+            # the cap.  (A combined in_flight + abandoned check
+            # would let abandoned grow past the cap whenever no
+            # payload is running — the cap would be no cap at all.)
+            abandoned = self.total_abandoned_count()
+            if abandoned >= self._max_total_abandoned:
+                return ("abandoned worker cap reached "
+                        f"({abandoned} live abandoned "
+                        f"workers, cap {self._max_total_abandoned} — "
+                        "the box is out of threads)")
+            self._payload_in_flight += 1
+            return None
+
+    def _release_payload_slot(self) -> None:
+        """Release a payload-thread slot reserved by the start gate."""
+        with self._payload_start_lock:
+            self._payload_in_flight -= 1
 
     def abandoned_workers(self, job_id: str) -> list[dict[str, Any]]:
         """Live abandoned-worker records for this job (pruned)."""
