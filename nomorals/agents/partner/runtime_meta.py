@@ -370,30 +370,208 @@ class RuntimeMetaMixin:
             card.block_lines(nav)
         return card_text(card)
 
-    def _control_museum(self, tail: str, message: Any = None) -> str:
-        """The /museum reply: the Museum census over every system, on
-        demand. A thin dispatch to the same ``museum_census`` tool the
-        brain uses (audit R3-73) — no Museum construction duplicated
-        here, so the command's output is byte-identical to the tool's.
+    # ── the museum board: one live message per chat ─────────────────
+    # The /drafts board's shape (owner order 2026-12-07): the board's
+    # numbering is snapshotted at open time, a decision never
+    # renumbers the page, a tap live-edits the one message in place.
+
+    def _museum_boards_store(self) -> dict[str, dict[str, Any]]:
+        store = getattr(self, "_museum_boards", None)
+        if store is None:
+            store = self._museum_boards = {}
+        return store
+
+    def _note_museum_board(self, chat_key: str, shelf: str,
+                           ids: list[str], page: int = 1) -> None:
+        """Snapshot one chat's board: the shelf open now, its card ids
+        in board order, and the page open now. A card that leaves the
+        museum after the snapshot keeps its number unused — the board
+        never renumbers around it."""
+        self._museum_boards_store()[chat_key] = {
+            "shelf": shelf, "ids": list(ids), "page": page}
+
+    def _museum_hall(self, *, session_edit: bool = False) -> Any:
+        """The museum's front door: every live shelf with its count,
+        one button per shelf. An empty museum is a plain sentence —
+        no buttons, nothing to tap."""
+        from ...museum import render_hall
+        from ...social.chat.tgbot_buttons import actionable, grid_layout
+        from ...social.chat.typography import card_for_text
+
+        outcome = self.context.tools.call("museum_census")
+        if not outcome.ok:
+            return ("museum census failed: "
+                    f"{getattr(outcome.error, 'message', outcome.error)}")
+        value = outcome.value or {}
+        text = card_for_text(render_hall(value), "leaderboard",
+                             title="Museum")
+        shelves = sorted((value.get("by_shelf") or {}).keys())
+        if not shelves:
+            return text
+        rows = [[(shelf, f"museum shelf {shelf}")] for shelf in shelves]
+        return actionable(text, grid_layout(rows),
+                          session="museum", session_edit=session_edit)
+
+    def _museum_board(self, chat_key: str, *, page: int | None = None,
+                      session_edit: bool = True,
+                      note: str = "") -> Any | None:
+        """Re-render the open board's page from its snapshot. The
+        page's cards are re-resolved from one live census, so a card
+        that left the museum shows as a skipped number, never a stale
+        line. Returns None when no board is open for this chat."""
+        from ...museum import MUSEUM_PAGE_SIZE, render_shelf_page
+        from ...social.chat.tgbot_buttons import actionable, grid_layout
+        from ...social.chat.typography import card_for_text
+
+        state = self._museum_boards_store().get(chat_key)
+        if not state or not state.get("ids"):
+            return None
+        ids = list(state["ids"])
+        shelf = str(state.get("shelf") or "")
+        total = len(ids)
+        pages = max(1, (total + MUSEUM_PAGE_SIZE - 1)
+                    // MUSEUM_PAGE_SIZE)
+        page = max(1, min(int(page or state.get("page") or 1), pages))
+        state["page"] = page
+        outcome = self.context.tools.call("museum_census")
+        if not outcome.ok:
+            return ("museum census failed: "
+                    f"{getattr(outcome.error, 'message', outcome.error)}")
+        by_id = {c["id"]: c
+                 for c in (outcome.value or {}).get("artifacts") or []}
+        start = (page - 1) * MUSEUM_PAGE_SIZE
+        items: list[tuple[int, dict[str, Any]]] = []
+        for n, card_id in enumerate(
+                ids[start:start + MUSEUM_PAGE_SIZE], start=start + 1):
+            card = by_id.get(card_id)
+            if card is None:
+                continue  # gone since the snapshot — number stays unused
+            items.append((n, card))
+        if not items:
+            return None
+        rows: list[list[tuple[str, str]]] = []
+        for number, card in items:
+            row = [(f"🔍 {number}", f"museum open {number}")]
+            if card.get("sendable"):
+                row.append((f"📎 {number}", f"museum send {number}"))
+            rows.append(row)
+        nav: list[tuple[str, str]] = []
+        if page > 1:
+            nav.append(("◀ Prev", f"museum page {page - 1}"))
+        if page < pages:
+            nav.append(("Next ▶", f"museum page {page + 1}"))
+        nav.append(("🏛️ Hall", "museum hall"))
+        rows.append(nav)
+        text = render_shelf_page(
+            items, shelf=shelf,
+            page=page, pages=pages, total=total)
+        text = card_for_text(text, "leaderboard", title="Museum")
+        if note:
+            text += f"\n\n{note}"
+        return actionable(text, grid_layout(rows),
+                          session="museum", session_edit=session_edit)
+
+    def _museum_open_shelf(self, chat_key: str, shelf: str, *,
+                           session_edit: bool = True) -> Any:
+        """Open one shelf as a board: snapshot its card ids, show page
+        1. An unknown shelf is refused in words naming the shelves
+        that hold cards — the tool's own refusal, never invented."""
+        outcome = self.context.tools.call("museum_census", shelf=shelf)
+        if not outcome.ok:
+            return ("museum census failed: "
+                    f"{getattr(outcome.error, 'message', outcome.error)}")
+        value = outcome.value or {}
+        if value.get("unknown_shelf"):
+            return str(value.get("card_text") or "museum is empty")
+        cards = value.get("artifacts") or []
+        if not cards:
+            return f"no cards on shelf {shelf!r} right now"
+        # The tool lowercases the shelf: the board carries the
+        # canonical name, so /museum Library-Books and
+        # /museum library-books open the same board.
+        self._note_museum_board(chat_key, str(value.get("shelf") or shelf),
+                                [str(c["id"]) for c in cards], page=1)
+        return self._museum_board(chat_key, page=1,
+                                  session_edit=session_edit)
+
+    def _museum_open_item(self, chat_key: str, number: str, *,
+                          session_edit: bool = True) -> Any:
+        """Open one numbered card from the open board: the whole card,
+        with a Send button when it has a file and a Back button to
+        the page it came from."""
+        from ...museum import render_card_detail
+        from ...social.chat.tgbot_buttons import actionable, grid_layout
+        from ...social.chat.typography import card_for_text
+
+        state = self._museum_boards_store().get(chat_key)
+        if not state or not state.get("ids"):
+            return ("no museum board open here — /museum lists "
+                    "the shelves")
+        try:
+            idx = int((number or "").strip())
+        except ValueError:
+            return ("usage: /museum open <n> — the number from "
+                    "the board")
+        ids = list(state["ids"])
+        if not 1 <= idx <= len(ids):
+            return (f"no item {idx} on this board — {len(ids)} on "
+                    f"the shelf; /museum lists them")
+        card_id = ids[idx - 1]
+        outcome = self.context.tools.call("museum_find", ref=card_id)
+        if not outcome.ok:
+            return ("museum find failed: "
+                    f"{getattr(outcome.error, 'message', outcome.error)}")
+        card = (outcome.value or {}).get("card")
+        if not card:
+            return ("that card left the museum — /museum lists "
+                    "what is here now")
+        companions: list[dict[str, Any]] = []
+        if card.get("kind") == "library-book":
+            slug = str((card.get("provenance") or {}).get("ref") or "")
+            comp = self.context.tools.call(
+                "museum_library", action="companion", verb="list",
+                slug=slug)
+            if comp.ok:
+                companions = (comp.value or {}).get("companions") or []
+        text = card_for_text(
+            render_card_detail(card, companions=companions),
+            "leaderboard", title="Museum")
+        rows: list[list[tuple[str, str]]] = []
+        if card.get("sendable"):
+            rows.append([("📎 Send", f"museum send {idx}")])
+        rows.append([("◀ Back",
+                      f"museum page {int(state.get('page') or 1)}")])
+        return actionable(text, grid_layout(rows),
+                          session="museum", session_edit=session_edit)
+
+    def _control_museum(self, tail: str, message: Any = None) -> Any:
+        """The /museum reply: the Museum as a browsable board, on
+        demand — the same ``museum_census`` tool the brain uses, so
+        the command's holdings are byte-identical to the tool's.
         Read-only (FS_READ); a failing shelf reports a named error
         inside the census, never here. A tool failure is an honest
         refusal in words, never silence and never a fake census.
 
-        ``/museum <shelf>`` shows only that shelf's cards — the same
-        card lines as the full census, filtered through the tool's
-        ``shelf`` parameter, so the handler still never builds a
-        Museum itself. An unknown shelf name is refused in words,
-        naming the shelves that hold cards; the check is against the
-        live census's ``by_shelf``, never a hardcoded list.
+        Bare ``/museum`` opens the HALL: every live shelf with its
+        count, one button per shelf — never the whole census as one
+        wall of text. ``/museum <shelf>`` / ``/museum shelf <name>``
+        opens that shelf's board: 8 cards a page, numbered, each with
+        open/send buttons, Prev/Next, back to the hall. Bare
+        ``/museum shelf`` is the shelf named "shelf", not the verb
+        (the gapfix74 pin) — it is refused as an unknown shelf. ``/museum
+        open <n>`` shows one card whole; ``/museum page <n>`` turns
+        the board; ``/museum send <n>`` sends the numbered card.
+        ``/museum all`` (``/museum all <shelf>``) is the old flat
+        census text — the text path for surfaces without buttons.
 
-        ``/museum send <id>`` (the R3-73 remainder) delivers one
-        sendable card through the same ``file_send`` tool ``/file``
-        and ``/artifact send`` use: the ``museum_find`` tool resolves
-        the id (exact or unique prefix), a non-sendable card is
-        refused in words — never the store file behind it — and the
-        file goes back to the chat the command came from. The
-        census-time ``sendable`` is a fact about then; the send
-        re-checks the file exists now, in case it raced away.
+        ``/museum send <id>`` delivers one sendable card through the
+        same ``file_send`` tool ``/file`` and ``/artifact send`` use:
+        the ``museum_find`` tool resolves the id (exact or unique
+        prefix), a non-sendable card is refused in words — never the
+        store file behind it — and the file goes back to the chat the
+        command came from. The census-time ``sendable`` is a fact
+        about then; the send re-checks the file exists now, in case
+        it raced away.
 
         The gapfix74 verbs ride the same ``museum_library`` tool the
         brain uses: ``/museum search <words>`` finds a card by a
@@ -403,9 +581,49 @@ class RuntimeMetaMixin:
         the artifact a book's companion, ``/museum companions <slug>``
         lists them, ``/museum cite <slug>`` lists what a book cites.
         """
+        chat_key = getattr(getattr(message, "chat", None), "key", "") or ""
         words = (tail or "").split()
         if not words:
-            outcome = self.context.tools.call("museum_census")
+            return self._museum_hall(session_edit=False)
+        verb = words[0].lower()
+        if verb == "hall":
+            return self._museum_hall(session_edit=True)
+        if verb == "shelf":
+            if len(words) < 2:
+                # Bare "/museum shelf": the word is a shelf name, not
+                # the verb — the gapfix74 pin: refused as unknown
+                # shelf "shelf", naming the live shelves (or the
+                # empty museum when none hold cards).
+                return self._museum_open_shelf(chat_key, "shelf",
+                                               session_edit=True)
+            return self._museum_open_shelf(chat_key, words[1],
+                                           session_edit=True)
+        if verb == "open":
+            if len(words) < 2:
+                return ("usage: /museum open <n> — the number from "
+                        "the board")
+            return self._museum_open_item(chat_key, words[1],
+                                          session_edit=True)
+        if verb == "page":
+            if len(words) < 2:
+                return "usage: /museum page <n>"
+            try:
+                page = int(words[1])
+            except ValueError:
+                return "usage: /museum page <n>"
+            board = self._museum_board(chat_key, page=page,
+                                       session_edit=True)
+            if board is None:
+                return ("no museum board open here — /museum lists "
+                        "the shelves")
+            return board
+        if verb == "all":
+            if len(words) > 2:
+                return ("usage: /museum all [shelf] — the flat "
+                        "census, whole or one shelf")
+            outcome = self.context.tools.call(
+                "museum_census",
+                shelf=words[1] if len(words) == 2 else "")
             if not outcome.ok:
                 return ("museum census failed: "
                         f"{getattr(outcome.error, 'message', outcome.error)}")
@@ -504,13 +722,8 @@ class RuntimeMetaMixin:
             if len(words) > 1:
                 return ("usage: /museum <shelf> — one shelf name, or "
                         "/museum send <id> to send one card")
-            outcome = self.context.tools.call("museum_census",
-                                              shelf=words[0])
-            if not outcome.ok:
-                return ("museum census failed: "
-                        f"{getattr(outcome.error, 'message', outcome.error)}")
-            value = outcome.value or {}
-            return str(value.get("card_text") or "museum is empty")
+            return self._museum_open_shelf(chat_key, words[0],
+                                           session_edit=True)
         if len(words) < 2:
             return ("usage: /museum send <id> — /museum lists the "
                     "cards and their ids")
@@ -518,6 +731,15 @@ class RuntimeMetaMixin:
             return ("send needs a live chat — run /museum send from "
                     "a chat, not the console")
         ref = words[1]
+        if ref.isdigit():
+            # A board number sends the numbered card; a bare digit
+            # with no board open falls through as an id, and the
+            # find below refuses it in words.
+            state = self._museum_boards_store().get(chat_key)
+            ids = list(state["ids"]) if state else []
+            idx = int(ref)
+            if 1 <= idx <= len(ids):
+                ref = ids[idx - 1]
         outcome = self.context.tools.call("museum_find", ref=ref)
         if not outcome.ok:
             return ("museum find failed: "

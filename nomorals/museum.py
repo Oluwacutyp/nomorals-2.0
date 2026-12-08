@@ -41,7 +41,12 @@ from .museum_failures import record_failure
 __all__ = ["Museum", "museum_card", "apkforge_exhibitor",
            "library_exhibitor", "characters_exhibitor",
            "trendops_exhibitor", "downloads_exhibitor",
-           "museum_store_exhibitor"]
+           "museum_store_exhibitor", "knowledge_exhibitor",
+           "render_hall", "render_shelf_page", "render_card_detail"]
+
+#: Cards per shelf-board page (the /drafts board's page size — one
+#: live message, never a wall).
+MUSEUM_PAGE_SIZE = 8
 
 #: Audio kinds the downloads shelf knows by extension.
 _AUDIO_WAV_EXTS = {".wav"}
@@ -119,13 +124,72 @@ def apkforge_exhibitor(root: Path) -> list[dict[str, Any]]:
     return list_artifacts(Path(root)).get("artifacts", [])
 
 
+def knowledge_exhibitor(graph: Any,
+                        provenance: str = "impossible_digest",
+                        ) -> list[dict[str, Any]]:
+    """Digested knowledge, exhibited: every ``fact`` node the
+    Impossible reader shelved under one provenance (physics /
+    chemistry / biology — whatever the reader digested). The graph is
+    duck-typed (``digested_facts``); a graph without that method
+    exhibits nothing instead of raising — the census core's own rule.
+    A graph node has no file: exhibit-only, never sendable."""
+    facts: list[dict[str, Any]] = []
+    try:
+        facts = list(graph.digested_facts(provenance) or [])
+    except Exception as exc:  # noqa: BLE001 — one shelf never kills census
+        record_failure("museum.knowledge_exhibitor.digested_facts", exc)
+        return []
+    cards: list[dict[str, Any]] = []
+    for fact in facts:
+        title = str(fact.get("title") or "untitled")
+        url = str(fact.get("url") or "")
+        domain = str(fact.get("domain") or "")
+        source = str(fact.get("source") or "")
+        digested = str(fact.get("digested_at") or "")[:10]
+        tags = ["impossible", "fact"]
+        if domain:
+            tags.append(f"domain:{domain}")
+        if source:
+            tags.append(f"source:{source}")
+        if digested:
+            tags.append(f"date:{digested}")
+        cards.append(museum_card(
+            id=f"impossible-fact:{fact.get('id') or ''}",
+            title=title,
+            kind="impossible-fact", shelf="impossible-facts",
+            path=url,
+            hash=hashlib.sha256(
+                (title + url).encode("utf-8")).hexdigest()[:16],
+            size=len(str(fact.get("abstract") or "")),
+            provenance={"type": "fact",
+                        "ref": str(fact.get("id") or ""),
+                        "tool": "impossible",
+                        "source": source, "domain": domain,
+                        "url": url, "doi": str(fact.get("doi") or ""),
+                        "year": str(fact.get("year") or ""),
+                        "abstract": str(fact.get("abstract") or ""),
+                        "claim_id": str(fact.get("claim_id") or "")},
+            tags=tags,
+            sendable=False))
+    return cards
+
+
 def library_exhibitor(library: Any) -> list[dict[str, Any]]:
     """Library exhibits: books, digests, sources — the living organ's
     state, not just what was built. Books hash their book.json;
-    digests hash their claim; sources carry health in tags."""
+    digests hash their claim; sources carry health in tags. Each book
+    also carries its class shelves (``class:<name>``) so the museum
+    shows — and searches — the Library's own shelving."""
     cards: list[dict[str, Any]] = []
     root = library.root()
     db_path = str(library.db_path())
+    try:
+        classes_map = (library.book_classes_map()
+                       if callable(getattr(
+                           library, "book_classes_map", None)) else {})
+    except Exception as exc:  # noqa: BLE001 — no class tags, not no books
+        record_failure("museum.library_exhibitor.book_classes", exc)
+        classes_map = {}
     for book in library.list_books():
         slug = book["slug"]
         book_dir = root / slug
@@ -150,6 +214,7 @@ def library_exhibitor(library: Any) -> list[dict[str, Any]]:
             size=_dir_size(book_dir),
             provenance={"type": "ingest", "ref": slug, "tool": "library"},
             tags=["library", "book"] + list(book.get("tags") or [])
+            + [f"class:{c}" for c in (classes_map.get(slug) or [])]
             + ([f"date:{book['ingested']}"]
                if book.get("ingested") else [])))
     for d in library.list_digests(status=""):
@@ -185,11 +250,12 @@ def library_exhibitor(library: Any) -> list[dict[str, Any]]:
 def characters_exhibitor(char_store: Any, learn_store: Any,
                          learn_dir: Path | str | None = None,
                          ) -> list[dict[str, Any]]:
-    """Characters' learned state: one card per character with a learn
-    doc. Stats come from LearnStore.doc() (public) over ids from
-    CharacterStore.all() (public) — no learn.py changes, no private
-    access. Characters without learn docs are skipped: no learned
-    state means no exhibit, never an empty card.
+    """Characters, whole: one card per character — its definition —
+    plus one learned card per character with a learn doc. Stats come
+    from LearnStore.doc() (public) over ids from CharacterStore.all()
+    (public) — no learn.py changes, no private access. Characters
+    without learn docs exhibit as themselves and simply have no
+    learned card, never an empty card.
 
     The learn dir: pass it explicitly when the LearnStore was built
     with an explicit data_dir (the two must agree — the store does not
@@ -206,7 +272,8 @@ def characters_exhibitor(char_store: Any, learn_store: Any,
     else:
         learn_path = Path(default_character_dir()) / "learn"
     cards: list[dict[str, Any]] = []
-    for char in char_store.all():
+    chars = char_store.all()
+    for char in chars:
         try:
             doc = learn_store.doc(char.id)
         except Exception as exc:  # noqa: BLE001 — one bad doc never kills census
@@ -236,6 +303,42 @@ def characters_exhibitor(char_store: Any, learn_store: Any,
                         "tool": "characters"},
             tags=["characters", "learned",
                   f"graded:{stats.get('graded', 0)}"]))
+    # Every character exhibits as itself — not only the learned few.
+    # A character with no learn doc has no learned card above, but its
+    # definition is still a holding of the museum.
+    char_dir = getattr(char_store, "dir", None)
+    for char in chars:
+        safe = "".join(c for c in (char.id or "")
+                       if c.isalnum() or c in "-_")[:32]
+        char_path = (Path(char_dir) / f"{safe}.json") \
+            if char_dir is not None else None
+        path = str(char_path) if char_path is not None \
+            and char_path.is_file() else str(learn_path)
+        digest = ""
+        size = 0
+        if char_path is not None and char_path.is_file():
+            try:
+                digest = hashlib.sha256(
+                    char_path.read_bytes()).hexdigest()[:16]
+                size = char_path.stat().st_size
+            except OSError as exc:
+                record_failure(
+                    "museum.characters_exhibitor.char_file", exc)
+        roles = [str(r) for r in (char.roles or [])]
+        title = char.name or char.id
+        if roles:
+            title += " — " + ", ".join(roles)
+        cards.append(museum_card(
+            id=f"character:{char.id}",
+            title=title,
+            kind="character", shelf="characters",
+            path=path,
+            hash=digest,
+            size=size,
+            provenance={"type": "character", "ref": char.id,
+                        "tool": "characters"},
+            tags=["characters"]
+            + [f"role:{r}" for r in roles]))
     return cards
 
 
@@ -444,7 +547,8 @@ class Museum:
                  trendops_root: Path | str | None = None,
                  downloads_root: Path | str | None = None,
                  archives_root: Path | str | None = None,
-                 museum_root: Path | str | None = None) -> None:
+                 museum_root: Path | str | None = None,
+                 knowledge_graph: Any = None) -> None:
         self.apk_root = Path(apk_root) if apk_root else None
         self.library = library
         self.char_store = char_store
@@ -458,6 +562,7 @@ class Museum:
                               if archives_root else None)
         self.museum_root = (Path(museum_root)
                             if museum_root else None)
+        self.knowledge_graph = knowledge_graph
         self._companions: list[dict[str, Any]] = []
         self._companions_loaded = False
         self._exhibitors: dict[str, Callable[[], list[dict[str, Any]]]] = {}
@@ -467,6 +572,10 @@ class Museum:
         if self.library is not None:
             self.register_exhibitor(
                 "library", lambda: library_exhibitor(self.library))
+        if self.knowledge_graph is not None:
+            self.register_exhibitor(
+                "knowledge",
+                lambda: knowledge_exhibitor(self.knowledge_graph))
         if self.char_store is not None and self.learn_store is not None:
             self.register_exhibitor(
                 "characters",
@@ -863,3 +972,89 @@ class Museum:
         for name, err in sorted((res.get("errors") or {}).items()):
             lines.append(f"  ⚠️ shelf {name} failed: {err}")
         return "\n".join(lines)
+
+
+# ── the browsable museum: hall, shelf, item ───────────────────────────
+# Pure renders over census data — the handler frames them as a Card and
+# authors the buttons. The hall names shelves and counts, never card
+# lines; a shelf page numbers its cards globally (the board's snapshot
+# numbering); an item shows the whole card, including what a book
+# cites and what a digested fact actually says.
+
+def render_hall(res: dict[str, Any]) -> str:
+    """The museum's front door: every shelf that holds cards, with its
+    live count, and the total. An empty museum says so, plainly."""
+    arts = res.get("artifacts") or []
+    if not arts:
+        return ("🏛️ Museum — empty. Ingest a book, grow a character, "
+                "or land a build and its cards land here")
+    lines = [f"🏛️ Museum — {len(arts)} artifact(s)"]
+    for shelf, count in sorted((res.get("by_shelf") or {}).items()):
+        lines.append(f"  {shelf}: {count}")
+    for name, err in sorted((res.get("errors") or {}).items()):
+        lines.append(f"  ⚠️ shelf {name} failed: {err}")
+    lines.append("Tap a shelf to walk it.")
+    return "\n".join(lines)
+
+
+def render_shelf_page(items: list[tuple[int, dict[str, Any]]], *,
+                      shelf: str, page: int, pages: int, total: int
+                      ) -> str:
+    """One board page: the page's cards, numbered globally from the
+    board's snapshot — the number is how you open or send one.
+    ``items`` is already the page's slice, with its global numbers;
+    the render never re-pages."""
+    lines = [f"🏛️ {shelf} — {total} ({page}/{pages})"]
+    for n, card in items:
+        mark = "sendable" if card.get("sendable") else "exhibit only"
+        lines.append(f"{n}. {card['title']} — {card['kind']} · {mark}")
+    return "\n".join(lines)
+
+
+def render_card_detail(card: dict[str, Any], *,
+                       companions: list[dict[str, Any]] | None = None
+                       ) -> str:
+    """One card, whole: every fact the census knows about it. A
+    digested fact shows its digest; a book shows its companions."""
+    lines = [f"🏛️ {card.get('title') or card.get('id') or 'artifact'}"]
+    lines.append(f"kind: {card.get('kind')} · shelf: {card.get('shelf')}")
+    lines.append(f"id: {card.get('id')}")
+    path = str(card.get("path") or "")
+    if path:
+        lines.append(f"path: {path}")
+    if card.get("hash"):
+        lines.append(f"hash: {card['hash']}")
+    lines.append(f"size: {int(card.get('size') or 0):,} B")
+    lines.append("sendable" if card.get("sendable")
+                 else "exhibit only")
+    prov = card.get("provenance") or {}
+    if card.get("kind") == "impossible-fact":
+        if prov.get("source"):
+            lines.append(f"source: {prov['source']}")
+        if prov.get("url"):
+            lines.append(f"url: {prov['url']}")
+        if prov.get("doi"):
+            lines.append(f"doi: {prov['doi']}")
+        if prov.get("year"):
+            lines.append(f"year: {prov['year']}")
+        if prov.get("domain"):
+            lines.append(f"domain: {prov['domain']}")
+        if prov.get("abstract"):
+            lines.append(f"abstract: {prov['abstract']}")
+    tags = card.get("tags") or []
+    if tags:
+        lines.append("tags: " + ", ".join(str(t) for t in tags))
+    comps = companions or []
+    if comps:
+        lines.append("companions:")
+        for comp in comps:
+            if comp.get("missing"):
+                lines.append(
+                    f"  {comp.get('artifact')} — missing from the museum")
+            else:
+                comp_card = comp.get("card") or {}
+                lines.append(
+                    f"  {comp.get('artifact')} — "
+                    f"{comp_card.get('title', comp.get('artifact'))}"
+                    + (f" — {comp['note']}" if comp.get("note") else ""))
+    return "\n".join(lines)

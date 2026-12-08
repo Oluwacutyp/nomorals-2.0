@@ -12,6 +12,7 @@ naming the shelves that hold cards, and bare `/museum` plus
 from __future__ import annotations
 
 import contextlib
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -88,6 +89,12 @@ class MuseumShelfCommandTest(unittest.TestCase):
         scratch.mkdir(parents=True, exist_ok=True)
         self.tmp = tempfile.TemporaryDirectory(
             prefix="nm-museum-shelf-", dir=str(scratch))
+        # The museum lane exhibits EVERY character, so the rig must
+        # redirect the character dir into the tmp home — otherwise the
+        # real ~/.nomorals characters leak into this "empty" museum.
+        self._old_data_dir = os.environ.get("NOMORALS_DATA_DIR")
+        os.environ["NOMORALS_DATA_DIR"] = str(
+            Path(self.tmp.name) / "nomorals-data")
         settings = load_settings(overrides={
             "home": self.tmp.name,
             "partner.platforms": "local",
@@ -117,6 +124,10 @@ class MuseumShelfCommandTest(unittest.TestCase):
             self.runtime.stop()
         self.context.close()
         self.tmp.cleanup()
+        if self._old_data_dir is None:
+            os.environ.pop("NOMORALS_DATA_DIR", None)
+        else:
+            os.environ["NOMORALS_DATA_DIR"] = self._old_data_dir
 
     def _run(self, text: str, *, owner: bool = True,
              chat_key: str = "telegram:999") -> str:
@@ -138,27 +149,35 @@ class MuseumShelfCommandTest(unittest.TestCase):
         return str(ingested.value["slug"])
 
     def test_filter_books_only(self) -> None:
-        slug_a = self._ingest_book("book-a.txt", "Test Book A")
-        slug_b = self._ingest_book("book-b.txt", "Test Book B")
-        tool_value = self._tool_census(shelf="library-books")
+        self._ingest_book("book-a.txt", "Test Book A")
+        self._ingest_book("book-b.txt", "Test Book B")
         reply = self._run("/museum library-books")
-        # Same tool, same output: the command is a thin dispatch.
-        self.assertEqual(reply, tool_value["card_text"])
-        self.assertIn("🏛️ **Museum** — 2 (library-books: 2)", reply)
-        self.assertIn(f"library-book:{slug_a}", reply)
-        self.assertIn(f"library-book:{slug_b}", reply)
-        self.assertNotIn("library-source:", reply)
+        # A shelf now opens its board — the shelf's cards, numbered,
+        # with open buttons — never the flat filtered lines.
+        text = getattr(reply, "text", reply)
+        self.assertIn("library-books — 2 (1/1)", text)
+        self.assertIn("Test Book A", text)
+        self.assertIn("Test Book B", text)
+        self.assertNotIn("library-source:", text)
+        data = [d for row in (getattr(reply, "buttons", None) or [])
+                for _label, d in row]
+        self.assertIn("museum open 1", data)
+        self.assertIn("museum open 2", data)
+        self.assertIn("museum hall", data)
         self.assertEqual(self.gateway.sent, [])
 
     def test_filter_sources_only(self) -> None:
-        slug_a = self._ingest_book("book-a.txt", "Test Book A")
+        self._ingest_book("book-a.txt", "Test Book A")
         self._ingest_book("book-b.txt", "Test Book B")
-        tool_value = self._tool_census(shelf="library-sources")
         reply = self._run("/museum library-sources")
-        self.assertEqual(reply, tool_value["card_text"])
-        self.assertIn("🏛️ **Museum** — 2 (library-sources: 2)", reply)
-        self.assertIn("library-source:", reply)
-        self.assertNotIn(f"library-book:{slug_a}", reply)
+        text = getattr(reply, "text", reply)
+        self.assertIn("library-sources — 2 (1/1)", text)
+        # The board shows only source cards: the lines carry kind
+        # library-source, never library-book. The source titles ARE
+        # the book titles, so the kind — not the title — is the
+        # discriminator.
+        self.assertIn("library-source", text)
+        self.assertNotIn("library-book", text)
 
     def test_unknown_shelf_refuses_naming_known(self) -> None:
         self._ingest_book("book-a.txt", "Test Book A")
@@ -173,16 +192,26 @@ class MuseumShelfCommandTest(unittest.TestCase):
         self._ingest_book("book-a.txt", "Test Book A")
         lower = self._run("/museum library-books")
         upper = self._run("/museum Library-Books")
-        self.assertEqual(upper, lower)
+        # Two renders, not one object: compare what the owner reads.
+        self.assertEqual(getattr(upper, "text", upper),
+                         getattr(lower, "text", lower))
+        self.assertEqual(getattr(upper, "buttons", None),
+                         getattr(lower, "buttons", None))
 
-    def test_bare_museum_unchanged(self) -> None:
+    def test_bare_museum_is_the_hall(self) -> None:
         self._ingest_book("book-a.txt", "Test Book A")
         self._ingest_book("book-b.txt", "Test Book B")
         tool_value = self._tool_census()
         reply = self._run("/museum")
-        self.assertEqual(reply, tool_value["card_text"])
-        self.assertIn("library-book:", reply)
-        self.assertIn("library-source:", reply)
+        # The museum lane: bare /museum is the hall; the flat census
+        # survives as /museum all.
+        text = getattr(reply, "text", reply)
+        self.assertIn("library-books", text)
+        self.assertIn("library-sources", text)
+        flat = self._run("/museum all")
+        self.assertEqual(flat, tool_value["card_text"])
+        self.assertIn("library-book:", flat)
+        self.assertIn("library-source:", flat)
         self.assertEqual(tool_value["by_shelf"], {
             "library-books": 2, "library-sources": 2})
 

@@ -12,6 +12,7 @@ Bare `/museum` behavior is unchanged.
 from __future__ import annotations
 
 import contextlib
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -101,6 +102,12 @@ class MuseumSendCommandTest(unittest.TestCase):
         scratch.mkdir(parents=True, exist_ok=True)
         self.tmp = tempfile.TemporaryDirectory(
             prefix="nm-museum-send-", dir=str(scratch))
+        # The museum lane exhibits EVERY character, so the rig must
+        # redirect the character dir into the tmp home — otherwise the
+        # real ~/.nomorals characters leak into this "empty" museum.
+        self._old_data_dir = os.environ.get("NOMORALS_DATA_DIR")
+        os.environ["NOMORALS_DATA_DIR"] = str(
+            Path(self.tmp.name) / "nomorals-data")
         settings = load_settings(overrides={
             "home": self.tmp.name,
             "partner.platforms": "local",
@@ -127,6 +134,10 @@ class MuseumSendCommandTest(unittest.TestCase):
             self.runtime.stop()
         self.context.close()
         self.tmp.cleanup()
+        if self._old_data_dir is None:
+            os.environ.pop("NOMORALS_DATA_DIR", None)
+        else:
+            os.environ["NOMORALS_DATA_DIR"] = self._old_data_dir
 
     def _run(self, text: str, *, owner: bool = True,
              chat_key: str = "telegram:999") -> str:
@@ -161,12 +172,19 @@ class MuseumSendCommandTest(unittest.TestCase):
             by_kind.setdefault(card["kind"], []).append(card)
         return by_kind
 
-    def test_bare_museum_unchanged(self) -> None:
+    def test_bare_museum_is_the_hall(self) -> None:
+        # The museum lane: bare /museum opens the hall, not the flat
+        # census — the flat text survives as /museum all.
         tool_value = self._tool_census()
         reply = self._run("/museum")
-        self.assertEqual(reply, tool_value["card_text"])
-        self.assertIn("museum is empty", reply)
+        self.assertIsInstance(reply, str)
+        # card_for_text restyles the empty sentence ("Museum — empty.
+        # ..."), so pin the words it actually carries.
+        self.assertIn("Museum — empty", reply)
+        self.assertEqual(tool_value["count"], 0)
         self.assertEqual(self.gateway.files, [])
+        flat = self._run("/museum all")
+        self.assertEqual(flat, tool_value["card_text"])
 
     def test_send_ingested_book(self) -> None:
         slug = self._ingest_book()

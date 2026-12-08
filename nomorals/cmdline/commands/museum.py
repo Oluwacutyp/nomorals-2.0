@@ -40,14 +40,17 @@ def _museum(context: Any) -> Any:
     """The one Museum construction site on the console — the twin of
     ``books/tools.py: _museum``."""
     from ...agents.apkforge.project import apkforge_dir
+    from ...agents.kg import KnowledgeGraph
     from ...books.library import Library
     from ...characters.learn import LearnStore
     from ...characters.store import CharacterStore
+    from ...files.exhibit import files_exhibitor
+    from ...files.store import FileStore
+    from ...media.trendclip.exhibitor import trendclip_exhibitor
     from ...media.trendops.editor import DEFAULT_ROOT as _trendops_root
     from ...museum import Museum
 
     home = _home_path(context)
-    chars = home / "characters" if home is not None else None
     settings = getattr(context, "settings", None)
     resolve = getattr(settings, "resolve", None)
     if callable(resolve):
@@ -55,24 +58,37 @@ def _museum(context: Any) -> Any:
         museum_root = resolve("museum")
         archives = (Path(getattr(settings, "workspace_dir", "")
                          or resolve("workspace")) / "archives")
+        trendclip = resolve("trendclip")
     elif home is not None:
         downloads = home / "data" / "downloads"
         museum_root = home / "museum"
         archives = home / "workspace" / "archives"
+        trendclip = home / "trendclip"
     else:
-        downloads = museum_root = archives = None
-    return Museum(
+        downloads = museum_root = archives = trendclip = None
+    # Characters resolve the same way as at the tool site: the default
+    # stores (NOMORALS_DATA_DIR/characters, else ~/.nomorals) — NOT
+    # home/"characters", which is a different directory whenever the
+    # data dir is set, and made the console census drop the whole
+    # characters shelf while the chat census kept it.
+    db = getattr(context, "db", None)
+    museum = Museum(
         apk_root=str(apkforge_dir(context)),
         library=Library(context),
-        char_store=(CharacterStore(data_dir=chars)
-                    if chars is not None else CharacterStore()),
-        learn_store=(LearnStore(data_dir=chars)
-                     if chars is not None else LearnStore()),
-        learn_dir=(chars / "learn") if chars is not None else None,
+        char_store=CharacterStore(),
+        learn_store=LearnStore(),
         trendops_root=_trendops_root,
         downloads_root=downloads,
         archives_root=archives,
-        museum_root=museum_root)
+        museum_root=museum_root,
+        knowledge_graph=(KnowledgeGraph(db) if db is not None else None))
+    museum.register_exhibitor(
+        "files", lambda: files_exhibitor(FileStore(context)))
+    if trendclip is not None:
+        museum.register_exhibitor(
+            "trendclip",
+            lambda: trendclip_exhibitor(trendclip))
+    return museum
 
 
 def _usage_error(message: str) -> int:

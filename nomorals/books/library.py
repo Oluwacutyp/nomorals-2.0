@@ -3752,6 +3752,32 @@ class Library:
                 out.append(name[len(self._CLASS_PREFIX):])
         return sorted(out)
 
+    def book_classes_map(self) -> dict[str, list[str]]:
+        """Every book's classes in ONE pass over the collection
+        membership — the museum tags each book card with its classes
+        without the N-books × M-classes shelf walk ``book_classes``
+        does per book."""
+        out: dict[str, list[str]] = {}
+        if self._port is not None:
+            rows = self._t("collection_books").all()
+            pairs = [(r.get("collection", ""), r.get("slug", ""))
+                     for r in rows]
+        else:
+            con, _ = self._connect()
+            try:
+                pairs = [(r[0], r[1]) for r in con.execute(
+                    "SELECT collection, slug FROM collection_books"
+                    ).fetchall()]
+            finally:
+                con.close()
+        for collection, slug in pairs:
+            if not collection.startswith(self._CLASS_PREFIX) or not slug:
+                continue
+            out.setdefault(slug, []).append(
+                collection[len(self._CLASS_PREFIX):])
+        return {slug: sorted(classes)
+                for slug, classes in out.items()}
+
     def classes(self) -> list[dict[str, Any]]:
         """Every class shelf, with its book count."""
         return [{"class": c["name"][len(self._CLASS_PREFIX):],

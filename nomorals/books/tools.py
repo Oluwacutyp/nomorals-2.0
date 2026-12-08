@@ -2079,6 +2079,8 @@ def register(registry: Any) -> None:
         from ..agents.apkforge.project import apkforge_dir
         from ..characters.learn import LearnStore
         from ..characters.store import CharacterStore
+        from ..files.exhibit import files_exhibitor
+        from ..files.store import FileStore
         from ..media.trendclip.exhibitor import trendclip_exhibitor
         from ..media.trendops.editor import DEFAULT_ROOT as _trendops_root
         from ..museum import Museum
@@ -2091,14 +2093,31 @@ def register(registry: Any) -> None:
                         trendops_root=_trendops_root,
                         downloads_root=roots["downloads_root"],
                         archives_root=roots["archives_root"],
-                        museum_root=roots["museum_root"])
+                        museum_root=roots["museum_root"],
+                        knowledge_graph=_knowledge_graph())
         # The trendclip shelf joins the census here, at the construction
         # site — the Museum core never imports an organ (it sits below
         # them in the layering), and the organ registers itself.
         museum.register_exhibitor(
             "trendclip",
             lambda: trendclip_exhibitor(roots["trendclip_root"]))
+        # The files shelf joins here too — the fold-in the file class
+        # left for "ship time" (exhibit.py). Shelved files are museum
+        # cards like any other system now.
+        museum.register_exhibitor(
+            "files", lambda: files_exhibitor(FileStore(context)))
         return museum
+
+    def _knowledge_graph() -> Any | None:
+        """The knowledge graph behind the Impossible shelf — None when
+        this context has no db, and then the shelf simply stays empty
+        (a missing system exhibits nothing, never an error)."""
+        db = getattr(context, "db", None)
+        if db is None:
+            return None
+        from ..agents.kg import KnowledgeGraph
+
+        return KnowledgeGraph(db)
 
     @registry.register(
         "museum_census",

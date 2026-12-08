@@ -517,6 +517,47 @@ class KnowledgeGraph:
             out.append({**node.to_dict(), "edges": nb["edges"]})
         return out
 
+    def digested_facts(self, provenance: str, *,
+                       limit: int = 500) -> list[dict[str, Any]]:
+        """Fact nodes shelved under one provenance — the museum's read
+        over digested knowledge (the Impossible reader shelves every
+        digestion pass with provenance ``impossible_digest``). Newest
+        first, capped; a fact is the same row shape
+        ``impossible/library.py::retrieve_digested`` returns, plus the
+        node id. Never raises: a graph failure returns []."""
+        want = (provenance or "").strip()
+        if not want:
+            return []
+        try:
+            rows = self.db.query(
+                "SELECT * FROM kg_nodes WHERE type='fact' "
+                "ORDER BY created_at DESC LIMIT ?",
+                (max(1, int(limit)) * 2,))
+        except Exception:  # noqa: BLE001 - listing never breaks a census
+            return []
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            node = GraphNode.from_row(r)
+            props = node.properties or {}
+            if props.get("provenance") != want:
+                continue
+            out.append({
+                "id": node.id, "title": node.label,
+                "source": props.get("source") or "",
+                "url": props.get("url") or "",
+                "doi": props.get("doi") or "",
+                "year": props.get("year") or "",
+                "abstract": props.get("abstract") or "",
+                "domain": props.get("domain") or "",
+                "claim_id": props.get("claim_id") or "",
+                "problem": props.get("problem") or "",
+                "digested_at": props.get("digested_at") or "",
+                "created_at": node.created_at,
+            })
+            if len(out) >= max(1, int(limit)):
+                break
+        return out
+
     def context_for(self, query: str, *, limit: int = 4) -> str:
         """A compact sub-graph context block for injection into a prompt."""
         recalled = self.recall(query, limit=limit)

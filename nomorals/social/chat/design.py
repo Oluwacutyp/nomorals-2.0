@@ -323,6 +323,9 @@ SURFACE_FONTS: dict[str, tuple[str, str, str, str, str]] = {
     # drafts: the draft board — sans head, dark circled counts
     "drafts": ("sans_bold", "circled", "sans_italic",
                "negative_circled", "italic"),
+    # museum: the archive hall — double-struck head, circled counts
+    "museum": ("double_struck", "serif_bold", "fraktur_bold",
+               "circled", "sans_italic"),
     # apps: the apps list — dark circled head, lowered counts
     "apps": ("negative_circled", "sans", "negative_squared",
              "subscript", "sans_bold_italic"),
