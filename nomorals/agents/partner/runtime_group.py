@@ -504,11 +504,14 @@ class RuntimeGroupMixin:
                                  platform: str) -> bool:
         """True when THIS runtime should yield a system send to
         the bot: this runtime is the owner's surface, and the bot
-        may be in the room. A verified demotion (``bot_admin``
-        False) means the bot is not the sender — no yield. Any
-        unproven standing yields anyway: the in-band claim
-        observation resolves it, and a slow owner never
-        double-sends. ``surface``/``group_key`` are optional —
+        may be in the room. Only a VERIFIED absence (``bot_present``
+        False — the probe stamped the bot not-a-member) means the
+        bot is not the sender — no yield. ``bot_admin`` False
+        alone is not absence: it only says the bot is not an
+        admin, and a member-but-not-admin bot is present and is
+        the sender. Any unproven standing yields anyway: the
+        in-band claim observation resolves it, and a slow owner
+        never double-sends. ``surface``/``group_key`` are optional —
         without them the owner surface yields on the claim
         observation alone."""
         try:
@@ -521,7 +524,7 @@ class RuntimeGroupMixin:
                 state = surface.claim_state(group_key)
             except Exception:  # noqa: BLE001 - unproven: yield
                 state = {}
-            if state.get("bot_admin") is False:
+            if state.get("bot_present") is False:
                 return False
         return True
 

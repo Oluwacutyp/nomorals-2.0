@@ -7759,10 +7759,17 @@ class PartnerRuntime(
                 return "defer"
             if not self._claims_are_shared():
                 return "defer"
-            if present is False or admin is False:
-                # Verified absent (or verified not operating
-                # here): no bot copy is coming — the claim race
-                # in rule (4) decides, as before.
+            if present is False:
+                # Verified absent: the probe stamped the bot
+                # not-a-member, so no bot copy is coming — the
+                # claim race in rule (4) decides, as before.
+                # ``admin is False`` alone is NOT absence: it
+                # only says the bot is not an admin, and a
+                # member-but-not-admin bot is present and answers
+                # commands. An admin stamp without a presence
+                # fact (a durable admin-only record on a runtime
+                # whose local store never learned the presence)
+                # leaves presence unknown, and unknown defers.
                 pass
             else:
                 # Unproven: the bot may be in this room. Never

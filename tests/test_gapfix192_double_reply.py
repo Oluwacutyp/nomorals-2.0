@@ -642,16 +642,24 @@ def test_botless_group_defers_then_answers_once(split_telegram):
 def test_verified_absent_group_claim_race(split_telegram):
     """Verified ABSENT (the probe found the bot is not a member
     at all): no bot copy is coming, so the claim race decides
-    — the userbot handles at once, as before."""
+    — the userbot handles at once, as before. Absence is the
+    PRESENCE fact: a bare admin=False stamp proves only "not an
+    admin" (a member bot stamps exactly that), so the departure
+    stamp — presence False — is what settles it."""
     (rt_bot, _ad_b, _c_b, _t_b), (rt_user, _ad_u, _c_u, _t_u) = \
         split_telegram
     rt_bot._group_surface().note_bot_admin(
         TG_GROUP_KEY_BOT, False, bot_jid=BOT_TG_ID)
     rt_user._group_surface().note_bot_admin(
         TG_GROUP_KEY_USER, False, bot_jid=BOT_TG_ID)
+    rt_bot._group_surface().note_bot_presence(
+        TG_GROUP_KEY_BOT, False, bot_jid=BOT_TG_ID)
+    rt_user._group_surface().note_bot_presence(
+        TG_GROUP_KEY_USER, False, bot_jid=BOT_TG_ID)
     state = rt_user._group_surface().claim_state(
         TG_GROUP_KEY_USER)
     assert state["bot_admin"] is False, state
+    assert state["bot_present"] is False, state
     assert _arbitrate(
         rt_user, _tg_msg("/ping", "p1", platform="telegram")) \
         == "handle"
