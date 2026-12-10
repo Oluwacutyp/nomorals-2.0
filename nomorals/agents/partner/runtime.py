@@ -11118,12 +11118,14 @@ class PartnerRuntime(
                 # headline) behaves exactly as before.
                 self._send_reply_media_head(
                     message, media, str(media["caption"]), [],
-                    parse_mode="", reply_to=reply_to)
+                    parse_mode="", reply_to=reply_to,
+                    origin_command=_origin)
                 media = None
             else:
                 sent_media = self._send_reply_media_head(
                     message, media, text, btn_rows,
-                    parse_mode=parse_mode, reply_to=reply_to)
+                    parse_mode=parse_mode, reply_to=reply_to,
+                    origin_command=_origin)
                 if sent_media is not None:
                     if session:
                         _mid = str(getattr(sent_media, "message_id", "")
@@ -11171,6 +11173,7 @@ class PartnerRuntime(
                 message.chat.platform, message.chat, text,
                 title="control reply", buttons=btn_rows,
                 parse_mode=parse_mode, reply_to=reply_to,
+                origin_command=_origin,
                 mentions=mentions or None)
             if not _note:
                 from ...social.chat.base import SendResult
@@ -11217,6 +11220,14 @@ class PartnerRuntime(
                                    # win wherever they exist.
                                    output_kind=output_kind,
                                    output_meta=output_meta,
+                                   # The origin command this reply
+                                   # answers: adapters that derive
+                                   # keyboards prefer it over their own
+                                   # tracked origin, so a reply whose
+                                   # turn the intake never recorded
+                                   # still earns its keyboard instead
+                                   # of going out bare.
+                                   origin_command=_origin,
                                    # The reply's ping list (from the
                                    # ActionableMessage slot above):
                                    # the gateway forwards it only to
@@ -11251,7 +11262,7 @@ class PartnerRuntime(
 
     def _send_reply_media_head(self, message, media, text,  # type: ignore[no-untyped-def]
                                buttons, *, parse_mode="",
-                               reply_to=""):
+                               reply_to="", origin_command=""):
         """Send a reply's declared media head through the
         surface adapter's native media verb — photo with the
         reply text as caption and the reply's keyboard riding
@@ -11263,7 +11274,10 @@ class PartnerRuntime(
         (helpdup) quotes the command the media answers, on
         adapters whose media verb declares it — the same proof
         as the text sends, so a picture-headed answer is
-        observable by the sibling too."""
+        observable by the sibling too.  ``origin_command`` rides
+        the same way: an adapter whose media verb declares it
+        derives the media's keyboard from the turn's command
+        when the reply authored none."""
         try:
             from ...social.chat.base import MediaRef
             from ...social.chat.platform_limits import for_platform
@@ -11289,6 +11303,8 @@ class PartnerRuntime(
             _media_kwargs: dict[str, Any] = {}
             if reply_to and "reply_to" in params:
                 _media_kwargs["reply_to"] = reply_to
+            if origin_command and "origin_command" in params:
+                _media_kwargs["origin_command"] = origin_command
             result = fn(message.chat, ref, caption=text,
                         buttons=buttons or None,
                         parse_mode=parse_mode, **_media_kwargs)
@@ -15737,6 +15753,7 @@ class PartnerRuntime(
                            buttons=None, parse_mode: str = "",
                            reply_to: str = "",
                            mentions=None,
+                           origin_command: str = "",
                            frame_title: str = "") -> str:
         """Send a long text; ``""`` when delivered, an honest failure note
         when NOTHING got through.
@@ -15758,11 +15775,12 @@ class PartnerRuntime(
         router entirely; ``kind`` declares exact content
         ("code"/"data"); ``title`` names the output for its reader
         introduction and file names.  ``buttons`` (authored rows),
-        ``parse_mode``, ``reply_to`` and ``mentions`` ride the
-        reader introduction when one is sent, so a routed control
-        reply keeps its actions, its formatting and its command
-        quote (the 192 proof); the chunked fallback keeps the
-        quote and the parse mode.
+        ``parse_mode``, ``reply_to``, ``mentions`` and
+        ``origin_command`` ride the reader introduction when one
+        is sent, so a routed control reply keeps its actions, its
+        formatting, its command quote (the 192 proof) and the
+        keyboard its origin command earns; the chunked fallback
+        keeps the quote and the parse mode.
 
         Format sweep phase 3: ``frame_title`` is the command frame
         for the self-sending handlers that bypass
@@ -15786,6 +15804,7 @@ class PartnerRuntime(
                                        title=title, buttons=buttons,
                                        parse_mode=parse_mode,
                                        reply_to=reply_to,
+                                       origin_command=origin_command,
                                        mentions=mentions):
             return ""
         sent = self._send_long(platform, chat, text, limit=limit,
@@ -15800,7 +15819,8 @@ class PartnerRuntime(
                           limit: int = 3800, kind: str = "",
                           title: str = "", buttons=None,
                           parse_mode: str = "", reply_to: str = "",
-                          mentions=None) -> bool:
+                          mentions=None,
+                          origin_command: str = "") -> bool:
         """Try the Doc 16 output router for one long output.
 
         True means the output was DELIVERED by its route (reader
@@ -15866,6 +15886,8 @@ class PartnerRuntime(
                     _intro_kwargs["reply_to"] = reply_to
                 if mentions:
                     _intro_kwargs["mentions"] = mentions
+                if origin_command:
+                    _intro_kwargs["origin_command"] = origin_command
                 result = self.gateway.send(
                     platform, chat, plan.intro_text,
                     buttons=intro_buttons or None,

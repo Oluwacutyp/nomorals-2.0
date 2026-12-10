@@ -948,6 +948,7 @@ class ChatGateway:
         fresh: bool = False,
         output_kind: str | None = None,
         output_meta: dict[str, Any] | None = None,
+        origin_command: str | None = None,
         mentions: list[str] | None = None,
     ) -> tuple[SendResult, int]:
         """Send one already-sized chunk. Returns ``(result, attempts)``.
@@ -967,6 +968,11 @@ class ChatGateway:
         rule: they reach the adapter only when its ``send`` declares
         both, so an adapter that cannot use the producer's output
         classification never sees it.
+
+        ``origin_command`` follows the same declared-only rule: the
+        command this reply answers reaches the adapter only when its
+        ``send`` declares it — the adapter prefers it over its own
+        tracked origin when deriving the reply's keyboard.
 
         ``mentions`` follows the same declared-only rule: the ping
         list reaches the adapter only when its ``send`` declares
@@ -1000,6 +1006,16 @@ class ChatGateway:
                     "output_kind" in _params and "output_meta" in _params)
             except (TypeError, ValueError):
                 adapter_accepts_kind = False
+        adapter_accepts_origin = False
+        if origin_command is not None:
+            try:
+                import inspect
+
+                _params = inspect.signature(adapter.send).parameters
+                adapter_accepts_origin = (
+                    "origin_command" in _params)
+            except (TypeError, ValueError):
+                adapter_accepts_origin = False
         adapter_accepts_mentions = False
         if mentions:
             try:
@@ -1023,6 +1039,9 @@ class ChatGateway:
                 call_kwargs = {**call_kwargs,
                                "output_kind": output_kind,
                                "output_meta": output_meta}
+            if adapter_accepts_origin:
+                call_kwargs = {**call_kwargs,
+                               "origin_command": origin_command}
             if adapter_accepts_mentions:
                 call_kwargs = {**call_kwargs,
                                "mentions": mentions}
@@ -1044,14 +1063,29 @@ class ChatGateway:
         caption: str = "",
         caption_parse_mode: str = "",
         buttons: list[list[tuple[str, str]]] | None = None,
+        origin_command: str | None = None,
     ) -> tuple[SendResult, int]:
-        """Send one media item with classified retry."""
+        """Send one media item with classified retry.
+
+        ``origin_command`` reaches the adapter only when its
+        ``send_media`` declares it — the adapter prefers it over its
+        own tracked origin when deriving the media's keyboard.
+        """
         def _call() -> SendResult:
             extra: dict[str, Any] = {}
             if caption_parse_mode:
                 extra["parse_mode"] = caption_parse_mode
             if buttons:
                 extra["buttons"] = buttons
+            if origin_command is not None:
+                try:
+                    import inspect
+
+                    if ("origin_command" in inspect.signature(
+                            adapter.send_media).parameters):
+                        extra["origin_command"] = origin_command
+                except (TypeError, ValueError):
+                    pass
             try:
                 result = adapter.send_media(
                     chat, media, caption=caption, **extra)
@@ -1061,6 +1095,7 @@ class ChatGateway:
                 # the file still goes — formatting/buttons
                 # degrade, delivery doesn't.
                 extra.pop("buttons", None)
+                extra.pop("origin_command", None)
                 try:
                     result = adapter.send_media(
                         chat, media, caption=caption, **extra)
@@ -1144,6 +1179,7 @@ class ChatGateway:
             parse_mode=str(payload.get("parse_mode") or ""),
             output_kind=payload.get("output_kind"),
             output_meta=payload.get("output_meta"),
+            origin_command=payload.get("origin_command"),
             mentions=payload.get("mentions"),
             # The row's fresh mark counts only on its first delivery
             # attempt (deliver_chat stamps _attempts from the job;
@@ -1234,6 +1270,7 @@ class ChatGateway:
         fresh: bool = False,
         output_kind: str | None = None,
         output_meta: dict[str, Any] | None = None,
+        origin_command: str | None = None,
         mentions: list[str] | None = None,
     ) -> SendResult:
         """Synchronous path: chunk, then send chunk-by-chunk in order.
@@ -1266,6 +1303,10 @@ class ChatGateway:
                     # the keyboard would strand it mid-message.
                     output_kind=output_kind if is_last else None,
                     output_meta=output_meta if is_last else None,
+                    # The origin command rides the last chunk only,
+                    # like the kind: it is the reply's keyboard, not
+                    # a chunk's.
+                    origin_command=origin_command if is_last else None,
                     # The ping list rides the FIRST chunk only: the
                     # @-text it pings lives there, like reply_to.
                     mentions=mentions if i == 0 else None,
@@ -1297,6 +1338,7 @@ class ChatGateway:
         fresh: bool = False,
         output_kind: str | None = None,
         output_meta: dict[str, Any] | None = None,
+        origin_command: str | None = None,
         mentions: list[str] | None = None,
     ) -> SendResult:
         """Durable path: every chunk becomes a row, then the chat's queue
@@ -1311,6 +1353,10 @@ class ChatGateway:
         ``output_kind`` / ``output_meta`` ride the LAST chunk's row
         the same way, so a durable send derives the same keyboard
         the direct path would.
+
+        ``origin_command`` rides the LAST chunk's row the same way,
+        so a durable send derives from the turn's command exactly
+        like the direct path.
 
         ``mentions`` rides the FIRST chunk's row the same way, so
         a durable send pings the same members the direct path
@@ -1336,6 +1382,7 @@ class ChatGateway:
                     fresh=fresh,
                     output_kind=output_kind if is_last else None,
                     output_meta=output_meta if is_last else None,
+                    origin_command=origin_command if is_last else None,
                     mentions=mentions if i == 0 else None,
                 ))
             return job_ids
@@ -1423,6 +1470,7 @@ class ChatGateway:
         fresh: bool = False,
         output_kind: str | None = None,
         output_meta: dict[str, Any] | None = None,
+        origin_command: str | None = None,
         mentions: list[str] | None = None,
     ) -> SendResult:
         """Send one message on one platform. Ordered per chat by default.
@@ -1469,6 +1517,14 @@ class ChatGateway:
         durable outbox as row fields, and reach only adapters whose
         ``send`` declares them — every other adapter's behavior is
         byte-for-byte what it was.
+
+        ``origin_command`` is the command this reply answers (the
+        inbound turn's text, e.g. ``"/status"``). It rides the LAST
+        chunk only, like the buttons it derives, and reaches only
+        adapters whose ``send`` declares it — those prefer it over
+        their own tracked origin, so a reply whose turn the adapter
+        never recorded (or whose origin a later inbound overwrote)
+        still earns its keyboard instead of going out bare.
         """
         chat = chat if isinstance(chat, ChatRef) else ChatRef.parse(str(chat))
         text = text if text is not None else ""
@@ -1513,7 +1569,8 @@ class ChatGateway:
                 buttons=buttons, reply_keyboard=reply_keyboard,
                 parse_mode=parse_mode, durable_kind=durable_kind,
                 fresh=fresh, output_kind=output_kind,
-                output_meta=output_meta, mentions=mentions)
+                output_meta=output_meta, origin_command=origin_command,
+                mentions=mentions)
         if use_durable and self.outbox is None:
             _log.warning(
                 "gateway.send: durable requested for %s but no outbox "
@@ -1523,7 +1580,7 @@ class ChatGateway:
                 buttons=buttons, reply_keyboard=reply_keyboard,
                 parse_mode=parse_mode, fresh=fresh,
                 output_kind=output_kind, output_meta=output_meta,
-                mentions=mentions)
+                origin_command=origin_command, mentions=mentions)
             degraded.delivery_degraded = True
             return degraded
         return self._send_direct(
@@ -1531,7 +1588,7 @@ class ChatGateway:
             buttons=buttons, reply_keyboard=reply_keyboard,
             parse_mode=parse_mode, fresh=fresh,
             output_kind=output_kind, output_meta=output_meta,
-            mentions=mentions)
+            origin_command=origin_command, mentions=mentions)
 
     def send_file(
         self,
@@ -1546,6 +1603,7 @@ class ChatGateway:
         kind: str = "",
         name: str = "",
         buttons: list[list[tuple[str, str]]] | None = None,
+        origin_command: str | None = None,
         view_once: bool = False,
         audience: str = "",
     ) -> SendResult:
@@ -1561,6 +1619,11 @@ class ChatGateway:
         as the caption, the rest as follow-up text. ``durable`` routes
         through the durable outbox like :meth:`send` (default: the
         gateway's ``durable_outbox`` flag).
+
+        ``origin_command`` is the command this file answers; it reaches
+        the adapter's ``send_media`` when declared, so the media's
+        keyboard derives from the turn's command exactly like a text
+        reply's.
 
         ``kind`` is the caller's declaration of what the file IS
         (``image`` / ``animation`` / ``video`` / ``audio`` / ``voice``
@@ -1699,7 +1762,7 @@ class ChatGateway:
             result, _attempts = self._send_one_media(
                 adapter, chat, media, caption=caption_first,
                 caption_parse_mode=caption_parse_mode,
-                buttons=buttons)
+                buttons=buttons, origin_command=origin_command)
             if not result.ok:
                 return result
             for piece in caption_rest:

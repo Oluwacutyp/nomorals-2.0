@@ -825,6 +825,7 @@ class WhatsAppAdapter(ChatAdapter):
             record_failure('whatsapp.WhatsAppAdapter._track_inbound', exc)
 
     def _derive_buttons(self, chat: ChatRef, text: str, *,
+                        origin_command: str | None = None,
                         output_kind: str | None = None,
                         output_meta: dict[str, Any] | None = None
                         ) -> Any:
@@ -833,7 +834,10 @@ class WhatsAppAdapter(ChatAdapter):
         derivation contract mirrored: this adapter IS the owner's
         personal account surface, so the personal set is tried
         first, then the adaptive set, both keyed on the chat's
-        freshest command. Never raises; None when nothing fits.
+        freshest command. A passed ``origin_command`` (the funnel's
+        own command for this reply) wins over the tracked one, so
+        a reply whose turn the intake never recorded still earns
+        its keyboard. Never raises; None when nothing fits.
 
         ``output_kind`` / ``output_meta`` (the producer's own
         classification, via the gateway) drive the kind
@@ -844,9 +848,12 @@ class WhatsAppAdapter(ChatAdapter):
             from .adaptive_buttons import adaptive_buttons_for
             from .tgbot_buttons import personal_buttons_for
 
-            fresh_origin = ""
-            if self._last_inbound_was_command.get(chat.chat_id):
+            if origin_command:
+                fresh_origin = origin_command
+            elif self._last_inbound_was_command.get(chat.chat_id):
                 fresh_origin = self._last_command.get(chat.chat_id, "")
+            else:
+                fresh_origin = ""
             return (personal_buttons_for(text, fresh_origin)
                     or adaptive_buttons_for(
                         output_kind=output_kind,
@@ -2598,14 +2605,18 @@ class WhatsAppAdapter(ChatAdapter):
              mentions: list[str] | None = None,
              fresh: bool = False,
              output_kind: str | None = None,
-             output_meta: dict[str, Any] | None = None) -> SendResult:
+             output_meta: dict[str, Any] | None = None,
+             origin_command: str | None = None) -> SendResult:
         """``output_kind`` / ``output_meta`` name the output being
         sent (the producer's own classification — a game move, a
         search result) for the kind keyboards the Telegram bot
         adapter derives from them. Declaring them here is the
         seam the gateway needs: it passes them only to adapters
         whose ``send`` declares them, and without them a game
-        reply on WhatsApp could never earn its keyboard."""
+        reply on WhatsApp could never earn its keyboard.
+        ``origin_command`` is the command this reply answers; a
+        passed one wins over the tracked origin when deriving the
+        reply's keyboard, exactly like ``edit_message``."""
         started = time.perf_counter()
         declared = buttons is not None
         if buttons is None:
@@ -2616,7 +2627,8 @@ class WhatsAppAdapter(ChatAdapter):
             # the connected check so a queued send carries the
             # same keyboard the live path would have sent.
             buttons = self._derive_buttons(
-                chat, text, output_kind=output_kind,
+                chat, text, origin_command=origin_command,
+                output_kind=output_kind,
                 output_meta=output_meta)
         derived = (not declared) and bool(buttons)
         if not self.connected.is_set():
@@ -2734,9 +2746,20 @@ class WhatsAppAdapter(ChatAdapter):
         chat = item.context
         if chat is None or not self.connected.is_set():
             return False
-        if item.buttons is not None:
+        # A final render rides the full edit verb — with its buttons
+        # when authored, derived from its origin command when not —
+        # so the queued final render keeps its keyboard exactly like
+        # the synchronous one it replaces. A tick (no buttons, no
+        # origin — a progress update, not an answer) rides the
+        # progress sync, as before. Routing a buttonless final
+        # render to the sync was the "WhatsApp has no buttons"
+        # defect: the sync is text-only, so the answer's keyboard
+        # never reached the bridge.
+        if (item.buttons is not None
+                or getattr(item, "origin_command", "")):
             verdict = self.edit_message(
-                chat, message_id, item.text, buttons=item.buttons)
+                chat, message_id, item.text, buttons=item.buttons,
+                origin_command=getattr(item, "origin_command", "") or "")
             return bool(isinstance(verdict, dict)
                         and verdict.get("ok"))
         return self._edit_progress_sync(
@@ -2780,19 +2803,26 @@ class WhatsAppAdapter(ChatAdapter):
         ``buttons`` / ``parse_mode`` ride the queued item when
         given (the control funnel's final render), so the queued
         edit reproduces the synchronous one exactly; a tick
-        passes neither and rides the progress sync, as before."""
+        passes neither and rides the progress sync, as before.
+        ``origin_command`` rides the item too, so a queued final
+        render derives its keyboard from the turn's command even
+        when the item carries no authored buttons."""
         try:
             return bool(self._live_edit.submit(
                 str(chat.chat_id), str(message_id), text,
                 buttons=kwargs.get("buttons"),
                 parse_mode=kwargs.get("parse_mode") or "",
+                origin_command=kwargs.get("origin_command") or "",
                 context=chat))
         except Exception:  # noqa: BLE001
             return False
 
     def send_media(self, chat: ChatRef, media: MediaRef, *,
                    caption: str = "", parse_mode: str = "",
-                   buttons: list[list[tuple[str, str]]] | None = None
+                   buttons: list[list[tuple[str, str]]] | None = None,
+                   origin_command: str | None = None,
+                   output_kind: str | None = None,
+                   output_meta: dict[str, Any] | None = None,
                    ) -> SendResult:
         """Send a photo/video/audio/document via the bridge's send_media.
 
@@ -2817,7 +2847,10 @@ class WhatsAppAdapter(ChatAdapter):
         the button fix programme (Lane 2) ends here. This
         parameter existing is also what unblocks the gateway's
         media path, which passes declared buttons only to
-        adapters whose send_media declares them.
+        adapters whose send_media declares them. Omitted, the
+        keyboard derives from the origin command (passed, else
+        tracked) exactly like :meth:`send` — a media-headed reply
+        used to go out bare because this verb never derived.
 
         When the bridge is down the media is queued (path + caption
         + buttons) and flushed on reconnect — same as text; the
@@ -2866,6 +2899,10 @@ class WhatsAppAdapter(ChatAdapter):
                 error="sound audio only rides on a sticker — "
                       f"this is a {kind or 'unknown'} attachment",
                 seconds=time.perf_counter() - started)
+        if buttons is None:
+            buttons = self._derive_buttons(
+                chat, caption, origin_command=origin_command,
+                output_kind=output_kind, output_meta=output_meta)
         wire_buttons = (
             [[[str(label), str(data)] for label, data in row]
              for row in buttons if row] if buttons else None)
@@ -3294,7 +3331,8 @@ class WhatsAppAdapter(ChatAdapter):
 
     def edit_message(self, chat: ChatRef, message_id: str,
                      text: str, *,
-                     buttons: list[list[tuple[str, str]]] | None = None
+                     buttons: list[list[tuple[str, str]]] | None = None,
+                     origin_command: str = "",
                      ) -> dict[str, Any]:
         """Edit one of this account's OWN messages — the bridge's
         ``edit`` verb WITHOUT edit_progress's throttle (that one
@@ -3306,10 +3344,12 @@ class WhatsAppAdapter(ChatAdapter):
 
         ``buttons`` (buttons completion, 2026-11-08) is
         presence-significant, mirroring the session layer's
-        contract: None leaves the call a text-only edit (the
-        bridges' original behavior); a list REPLACES the message
-        with that text + keyboard (both bridges rebuild the
-        interactive/list replacement inside the edit wrap); an
+        contract: None derives the keyboard from the origin
+        command (passed, else the chat's tracked one) exactly like
+        :meth:`send` — a working-message edit used to land
+        text-only because this verb never derived; a list REPLACES
+        the message with that text + keyboard (both bridges rebuild
+        the interactive/list replacement inside the edit wrap); an
         EMPTY list is a keyboard-CLEARING edit — the settled
         render. When a bridge refuses a clearing edit outright
         (window expired, target forgotten), the adapter falls
@@ -3334,6 +3374,12 @@ class WhatsAppAdapter(ChatAdapter):
             wire = format_for_platform(wire, "whatsapp")
         except Exception as exc:  # noqa: BLE001 - raw beats no edit
             record_failure("whatsapp.WhatsAppAdapter.edit_message", exc)
+        if buttons is None:
+            derived = True
+            buttons = self._derive_buttons(
+                chat, text, origin_command=origin_command or None)
+        else:
+            derived = False
         payload: dict[str, Any] = {
             "chat": self._jid(chat), "message_id": message_id,
             "text": wire}
@@ -3355,7 +3401,7 @@ class WhatsAppAdapter(ChatAdapter):
             # the form evidence for sends).
             self._journal_buttons(
                 direction="edit", chat=chat, buttons=buttons,
-                declared=True, derived=False,
+                declared=not derived, derived=derived,
                 output_kind=None, form="")
         if verdict.get("ok") or buttons is None or len(buttons) > 0:
             return verdict

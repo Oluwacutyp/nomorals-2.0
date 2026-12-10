@@ -3220,19 +3220,28 @@ class TelegramAdapter(ChatAdapter):
             self._last_command[str(chat_id)] = str(text or "").strip()
 
     def _derive_buttons(self, chat: ChatRef, text: str, *,
-                        origin_command: str = "") -> Any | None:
+                        origin_command: str = "",
+                        output_kind: str | None = None,
+                        output_meta: dict[str, Any] | None = None,
+                        ) -> Any | None:
         """The inline keyboard for a reply with no authored buttons:
         the personal strip for its origin command, else the adaptive
         content patterns — the Bot API adapter's owner_only branch,
-        because this account IS the owner's. None when nothing is
-        relevant; a reply with no sensible next action ships plain
-        rather than filler."""
+        because this account IS the owner's. A passed ``origin_command``
+        wins over the tracked one: the reply's own command is known
+        even when the intake never recorded it (or a later inbound
+        overwrote it). ``output_kind`` / ``output_meta`` drive the
+        adaptive kind keyboards, exactly like the Bot API adapter's
+        send. None when nothing is relevant; a reply with no sensible
+        next action ships plain rather than filler."""
         from .adaptive_buttons import adaptive_buttons_for
         from .tgbot_buttons import personal_buttons_for
 
         origin = origin_command or self._fresh_origin(chat)
         return (personal_buttons_for(text, origin)
-                or adaptive_buttons_for(origin_command=origin,
+                or adaptive_buttons_for(output_kind=output_kind,
+                                        payload=output_meta,
+                                        origin_command=origin,
                                         text=text))
 
     def send(self, chat: ChatRef, text: str, *,
@@ -3240,16 +3249,24 @@ class TelegramAdapter(ChatAdapter):
              buttons: list[list[tuple[str, str]]] | None = None,
              reply_keyboard: list[list[str]] | None = None,
              parse_mode: str = "",
-             fresh: bool = False) -> SendResult:
+             fresh: bool = False,
+             origin_command: str | None = None,
+             output_kind: str | None = None,
+             output_meta: dict[str, Any] | None = None) -> SendResult:
         # A reply with no authored buttons derives its keyboard
         # from its origin command, exactly like the Bot API
         # adapter's send — the userbot's replies used to go out
         # plain even though the transport carries inline buttons.
         # A persistent reply keyboard still wins over derivation:
         # it is chrome the chat owns (the live game action menu),
-        # not the message's own actions.
+        # not the message's own actions. A passed origin_command
+        # (the funnel's own command for this reply) wins over the
+        # tracked origin, so a reply whose turn the intake never
+        # recorded still earns its keyboard.
         if buttons is None and not reply_keyboard:
-            buttons = self._derive_buttons(chat, text)
+            buttons = self._derive_buttons(
+                chat, text, origin_command=origin_command or "",
+                output_kind=output_kind, output_meta=output_meta)
         client = self._client
         if client is None:
             return SendResult(ok=False, platform=self.name, error="not connected")
@@ -3558,7 +3575,22 @@ class TelegramAdapter(ChatAdapter):
         return result
 
     def send_media(self, chat: ChatRef, media: MediaRef, *, caption: str = "",
-                   parse_mode: str = "", reply_to: str = "") -> SendResult:
+                   parse_mode: str = "", reply_to: str = "",
+                   buttons: list[list[tuple[str, str]]] | None = None,
+                   origin_command: str | None = None,
+                   output_kind: str | None = None,
+                   output_meta: dict[str, Any] | None = None,
+                   ) -> SendResult:
+        """Send a photo/video/audio/document via Telethon's send_file.
+
+        ``buttons`` rides the file as its inline keyboard; omitted,
+        the keyboard derives from the origin command (passed, else
+        tracked) exactly like :meth:`send` — a media-headed reply
+        used to go out bare because this verb took no buttons at
+        all, and the funnel refused to call it. ``output_kind`` /
+        ``output_meta`` drive the adaptive kind keyboards, like
+        :meth:`send`.
+        """
         client = self._client
         if client is None:
             return SendResult(ok=False, platform=self.name, error="not connected")
@@ -3571,6 +3603,11 @@ class TelegramAdapter(ChatAdapter):
                 ok=False, platform=self.name,
                 error="view-once is a WhatsApp form — Telegram has "
                       "no view-once media outside secret chats")
+        if buttons is None:
+            buttons = self._derive_buttons(
+                chat, caption, origin_command=origin_command or "",
+                output_kind=output_kind, output_meta=output_meta)
+        markup = self._inline_markup(buttons)
         started = time.perf_counter()
 
         async def _do() -> Any:
@@ -3579,6 +3616,8 @@ class TelegramAdapter(ChatAdapter):
             if entity is None:
                 entity = await self._resolve(chat)
             kwargs = self._thread_kwargs(chat)
+            if markup is not None:
+                kwargs["buttons"] = markup
             if getattr(media, "voice_note", False):
                 kwargs["voice_note"] = True
             if (media.kind or "") == "video_note":
@@ -8539,7 +8578,8 @@ class TelegramBotAdapter(ChatAdapter):
              parse_mode: str = "",
              fresh: bool = False,
              output_kind: str | None = None,
-             output_meta: dict[str, Any] | None = None) -> SendResult:
+             output_meta: dict[str, Any] | None = None,
+             origin_command: str | None = None) -> SendResult:
         from .adaptive_buttons import adaptive_buttons_for
         from .progress_throttle import LongOutput
         from .tgbot_buttons import personal_buttons_for
@@ -8639,7 +8679,13 @@ class TelegramBotAdapter(ChatAdapter):
                 if buttons is not None:
                     resolved = buttons
                 else:
-                    fresh_origin = self._fresh_origin(chat)
+                    # A passed origin_command (the funnel's own
+                    # command for this reply) wins over the tracked
+                    # origin, so a reply whose turn the intake never
+                    # recorded still earns its keyboard.
+                    fresh_origin = (origin_command
+                                    if origin_command is not None
+                                    else self._fresh_origin(chat))
                     if self.owner_only:
                         # Personal bot only: richer keyboards (help
                         # categories, power controls, next-actions)
