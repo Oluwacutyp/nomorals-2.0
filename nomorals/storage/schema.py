@@ -242,6 +242,38 @@ def _checksum_matches(stored: str, current: str) -> bool:
     return len(stored) == 16 and stored == current[:16]
 
 
+#: Full SHA-256 of the pre-CR-12 migration v11 SQL (``_V11_FIX_ACHIEVEMENTS``
+#: as it stood at base ``e6a9545``). Computed, not guessed:
+#: ``hashlib.sha256(_V11_FIX_ACHIEVEMENTS.encode()).hexdigest()`` on that
+#: revision gives ``5e780202d4110b9e750b…`` — whose 16-char prefix is exactly
+#: the ``stored source 5e780202d4110b9e`` in the field report. Rows written
+#: by older builds store the 16-char legacy prefix; either form validates
+#: via :func:`_checksum_matches`.
+#:
+#: The CR-12 fix rewrote v11 in place (SQL ``DROP TABLE`` → Python
+#: copy-across fn), breaking the "never edit an applied migration" rule
+#: and bricking every database that had already applied the old v11:
+#: :meth:`MigrationRunner.validate` compares the stored hash to the new
+#: fn's fingerprint and refuses to migrate at all. The old v11 had
+#: already dropped the ``achievements`` / ``game_stats`` rows when it
+#: first ran, so the new copy-across logic cannot restore them for those
+#: databases — the repair below is about un-bricking boot, not data
+#: recovery. Only this one known edit is ever blessed automatically; any
+#: other mismatch still refuses (see :meth:`MigrationRunner._bless_v11_legacy_edit`).
+_OLD_V11_SQL_CHECKSUM = (
+    "5e780202d4110b9e750b2a35b32b034c5665bbada972e5e21796d2f16ba990f5"
+)
+
+#: Reason recorded (audit table + warning log) when the known v11 edit is blessed.
+_V11_REPAIR_REASON = (
+    "CR-12 fix rewrote migration 0011_fix_achievements in place "
+    "(old SQL DROP TABLE -> copy-across rebuild fn); stored hash is the "
+    "verified pre-CR-12 v11 SQL hash, tables already in the new schema. "
+    "Rows the old v11 dropped when it first ran cannot be restored by "
+    "this repair — it un-bricks boot only."
+)
+
+
 def generate_down(migration: Migration) -> str:
     """Derive a ``down`` for an additive SQL migration, or ``""``.
 
@@ -772,10 +804,23 @@ class MigrationRunner:
         (see :meth:`repair` for the explicit operator escape hatch), or if the
         post-run verification fails — a migration whose COMMIT did not land,
         whose bookkeeping row is missing, or whose objects are absent from
-        the schema is never reported as applied.
+        the schema is never reported as applied. One exception: the known
+        CR-12 edit to migration 0011 (verified old-v11 hash, tables already
+        in the new schema) is blessed automatically via :meth:`repair`
+        with an audit row — see :meth:`_bless_v11_legacy_edit`. Every other
+        edited migration still refuses.
         """
         with self._migration_lock(timeout_s=lock_timeout_s):
             problems = self.validate(migrations)
+            if problems:
+                # Known-edit auto-repair (CR-12): the in-place v11 rewrite
+                # bricks every database that applied the old v11. When the
+                # mismatch is exactly that one known edit — verified stored
+                # hash, repaired fn, tables already in the new schema — it
+                # is blessed via repair() (audited, reason recorded) and
+                # migration continues. Any other mismatch still refuses.
+                if self._bless_v11_legacy_edit(migrations, problems):
+                    problems = self.validate(migrations)
             if problems and strict:
                 raise MigrationError(
                     "refusing to migrate: " + "; ".join(problems),
@@ -876,6 +921,84 @@ class MigrationRunner:
         return applied
 
     # ── operator tools (explicit only, never automatic) ──────────────────────
+    def _v11_legacy_edit(self, migrations: Sequence[Migration]) -> str | None:
+        """Check the known CR-12 v11 edit, without mutating anything.
+
+        Returns ``None`` when this database carries exactly the known edit
+        — version 11 applied, stored hash is the verified pre-CR-12 v11
+        SQL hash, current v11 is the repaired copy-across fn, and
+        ``achievements`` / ``game_stats`` already exist in the *new*
+        schema — or a reason string naming why it is *not* that edit.
+        Anything else (unknown stored hash, wrong current definition,
+        tables missing or in the old shape) is not blessed: the caller
+        must fail loudly instead.
+        """
+        by_version = {m.version: m for m in migrations}
+        migration = by_version.get(11)
+        if migration is None:
+            return "no migration version 11 defined"
+        if migration.name != "fix_achievements" or migration.fn is None:
+            return "current migration 11 is not the repaired copy-across fn"
+        record = self.applied().get(11)
+        if record is None:
+            return "migration 11 has no bookkeeping row"
+        stored = record.get("source_checksum") or record.get("checksum")
+        if not _checksum_matches(stored, _OLD_V11_SQL_CHECKSUM):
+            return f"stored v11 hash {stored!r} is not the known pre-CR-12 v11 hash"
+        # The old v11 created the tables in the new schema (dropping the
+        # rows in the process); a database whose tables are missing or
+        # still in the old shape did not get here by applying old v11.
+        try:
+            columns = {
+                table: {str(row["name"]) for row in self.db.query(f"PRAGMA table_info({table})")}
+                for table in ("achievements", "game_stats")
+            }
+        except Exception as exc:  # noqa: BLE001 - a broken schema is a refusal, not a crash
+            return f"could not inspect achievements/game_stats schema: {exc}"
+        if "player_key" not in columns.get("achievements", set()):
+            return "achievements table is missing or not in the new schema (no player_key)"
+        game_stats = columns.get("game_stats", set())
+        if "player_key" not in game_stats or "created_at" not in game_stats:
+            return "game_stats table is missing or not in the new schema (no player_key/created_at)"
+        return None
+
+    def _bless_v11_legacy_edit(
+        self, migrations: Sequence[Migration], problems: Sequence[str]
+    ) -> bool:
+        """Auto-repair the known CR-12 v11 edit, if that is the *only* problem.
+
+        Blessing means calling the existing :meth:`repair` path (reason +
+        operator recorded, audit row in ``schema_migrations_audit``,
+        warning log) after the checks in :meth:`_v11_legacy_edit`. Returns
+        True when the edit was blessed, False when it was not (caller then
+        refuses as usual). A tampered migration other than v11, or an
+        unknown v11 hash, never reaches the repair call: ``problems`` must
+        be exactly the single ``0011_fix_achievements`` mismatch.
+        """
+        if len(problems) != 1 or "0011_fix_achievements" not in problems[0]:
+            return False
+        not_known = self._v11_legacy_edit(migrations)
+        if not_known is not None:
+            _log.warning(
+                "migration 0011_fix_achievements mismatch is NOT the known "
+                "CR-12 edit (%s); refusing to bless it",
+                not_known,
+            )
+            return False
+        _log.warning(
+            "migration 0011_fix_achievements was edited by the CR-12 fix; "
+            "stored hash is the verified pre-CR-12 v11 hash and the tables "
+            "are already in the new schema — blessing the repaired "
+            "definition via repair() (%s)",
+            _V11_REPAIR_REASON,
+        )
+        self.repair(
+            migrations,
+            reason=_V11_REPAIR_REASON,
+            operator="auto-v11-repair",
+        )
+        return True
+
     def repair(
         self,
         migrations: Sequence[Migration],

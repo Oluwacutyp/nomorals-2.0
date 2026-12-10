@@ -1034,6 +1034,12 @@ def _apply_v11_fix_achievements(db: object) -> None:
     guessing, and a ``game_stats`` holding the RPG schema (``strength``
     column) is left alone for the later game-attributes migration.
 
+    NOTE: databases that already applied the *old* v11 lost those rows
+    when it first ran — this fn cannot restore them. For those databases
+    the migration runner blesses the known edit instead (see
+    ``MigrationRunner._bless_v11_legacy_edit`` in storage/schema.py):
+    boot is un-bricked, the dropped rows are not recovered.
+
     Idempotent across shapes: a table already in the new schema keeps
     its rows untouched; a missing table is created empty.
     """

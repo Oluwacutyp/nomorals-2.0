@@ -88,6 +88,34 @@ duplicate-definition gate and the tool-census pin added 2026-12-09
 (`tests/test_audit_fix_docs.py`, `tests/test_audit_fix_policy.py`) are
 part of the suite that run must execute.
 
+## Migration repair — blessing an edited migration (CR-12 follow-up)
+
+The runner refuses to boot when an already-applied migration was edited.
+The CR-12 fix itself rewrote migration 0011 in place, so every database
+that applied the old v11 (stored legacy hash `5e780202d4110b9e`) refused
+to migrate at all. Two repair paths exist; both record reason + operator
+in `schema_migrations_audit` and neither weakens the guard generally:
+
+- **Automatic, v11 only:** `MigrationRunner.apply_all` blesses exactly
+  the known CR-12 edit (verified old-v11 hash, repaired copy-across fn,
+  `achievements` / `game_stats` already in the new schema) via the
+  audited `repair()` path. Any other mismatch still refuses loudly.
+  The old v11 already dropped those rows when it first ran, so this
+  un-bricks boot — it does not recover the dropped rows.
+- **Explicit, any migration:** `scripts/migrate_repair.py --db <path>
+  --reason <why> [--operator <who>]` calls
+  `MigrationRunner.repair(MIGRATIONS, reason=..., operator=...)` and then
+  runs the pending migrations. `--db` defaults to `NM_DB_PATH`, else
+  `~/.nomorals/data/nomorals.db`, else `<repo>/data/nomorals.db`.
+  On Windows, for the default database:
+
+  ```powershell
+  .\venv\Scripts\python.exe scripts\migrate_repair.py --reason "CR-12 v11 rewrite"
+  ```
+
+  Stop the bot first, and back the `.db` file up (plus `-wal`/`-shm`
+  sidecars) before running it.
+
 ## Stated budget
 
 **90 minutes.** Enforced by `timeout-minutes: 90` on the CI suite step
