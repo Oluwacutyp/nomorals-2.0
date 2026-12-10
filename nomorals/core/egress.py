@@ -598,7 +598,7 @@ class _CheckedHTTPSConnection(http.client.HTTPSConnection):
         sock = socket.create_connection((self._checked_ip, self.port),
                                         timeout=self.timeout)
         try:
-            self.sock = self.context.wrap_socket(sock, server_hostname=self.host)
+            self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
         except Exception:
             sock.close()
             raise

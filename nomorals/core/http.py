@@ -1255,7 +1255,7 @@ class _CheckedHTTPSConnection(http.client.HTTPSConnection):
     def connect(self) -> None:
         sock = socket.create_connection((self._checked_ip, self.port), timeout=self.timeout)
         try:
-            self.sock = self.context.wrap_socket(sock, server_hostname=self.host)
+            self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
         except Exception:
             sock.close()
             raise
@@ -1283,9 +1283,15 @@ class _CheckedHTTPSHandler(urllib.request.HTTPSHandler):
         self._tls_pin = tls_pin
 
     def https_open(self, req):  # noqa: D102
+        # No check_hostname kwarg: the stdlib HTTPSHandler applies
+        # check_hostname to the context itself (and Python 3.12's
+        # HTTPSConnection.__init__ no longer accepts it, nor does
+        # HTTPSHandler.__init__ store self._check_hostname). The
+        # context governs hostname checking, as in the stdlib's own
+        # https_open; passing it explicitly raised AttributeError on
+        # 3.12 (no _check_hostname) and would raise TypeError next.
         return self.do_open(
             _CheckedHTTPSConnection, req, context=self._context,
-            check_hostname=self._check_hostname,
             checked_ip=self._checked_ip, tls_pin=self._tls_pin)
 
 

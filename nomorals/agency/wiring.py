@@ -150,7 +150,18 @@ def search_fn_from_context(context: Any) -> Any:
         return None
 
     def search_fn(q: str, n: int = 6) -> list:
-        outcome = tools.call("web_search", query=q, max_results=n)
+        # Same minimal NET_OUT grant as the interactive money paths
+        # (agents/opportunities.handle_money_command and
+        # WeeklyOpportunityHunt.from_context): without it the
+        # registry's deny-closed default (default_grant_mode="none")
+        # denies every query with "actor 'system' lacks capability
+        # 'net.out'" — which is what the scheduled shift's hunter hit
+        # even after dc2957db fixed the other two search_fn paths.
+        from ..core.policy import Capability, CapabilitySet
+
+        outcome = tools.call(
+            "web_search", query=q, max_results=n,
+            capabilities=CapabilitySet.of(Capability.NET_OUT))
         if not outcome.ok:
             err = outcome.error.message if outcome.error else "unknown"
             raise RuntimeError(f"search failed: {err}")
