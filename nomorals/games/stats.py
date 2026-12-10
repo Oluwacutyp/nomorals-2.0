@@ -13,13 +13,17 @@ four attributes that shape how they fight:
 
 Attributes grow two ways:
 
-1. **Level-ups** grant attribute points (3 per level) — the player
-   spends them with ``/stats``.  Unspent points never expire.
+1. **Level-ups** grant attribute points (3 per level) — how those
+   points are used is the player's choice (see ``LEVELUP_MODES``):
+   auto-spent, manually spent, or prompt-to-choose at level-up.
+   Unspent points never expire.
 2. **Gear** can carry attribute bonuses (a warlord's belt grants
    strength, a sage's robe grants intelligence).
 
 Storage: ``game_attributes`` holds base attributes + unspent points per
-player.  Gear bonuses are folded in at battle setup, never stored.
+player. Gear bonuses are folded in at battle setup, never stored.
+Level-up mode/allocation preferences live in ``game_levelup_prefs``
+(one row per player; see :meth:`StatStore.get_levelup_pref`).
 """
 from __future__ import annotations
 
@@ -28,10 +32,13 @@ from typing import Any
 
 from ..core.ids import new_id
 from ..core.logging_setup import get_logger
+from .engine_failures import record_failure
 
 __all__ = [
     "STAT_NAMES", "StatBlock", "StatStore",
     "POINTS_PER_LEVEL", "MANA_REGEN_PER_TURN",
+    "LEVELUP_MODES", "LEVELUP_MODE_DEFAULT",
+    "LEVELUP_ALLOCS", "LEVELUP_ALLOC_DEFAULT",
     "apply_stats_to_fighter", "describe_stats",
 ]
 
@@ -42,6 +49,39 @@ STAT_NAMES = ("strength", "stamina", "mana", "intelligence")
 
 #: Attribute points granted per player level (level 1 starts with 0).
 POINTS_PER_LEVEL = 3
+
+#: Level-up point modes (CR-2/P2). ALL of them are implemented and the
+#: player picks one per player (``StatStore.set_levelup_pref``) — no
+#: mode is chosen unilaterally for them:
+#:
+#: * ``"auto"`` (default) — new points are spent at grant time, so the
+#:   next battle's fighter reflects the level-up with no manual step.
+#:   The allocation is the ``alloc`` choice below.
+#: * ``"manual"`` — points stay unspent and are spent by hand with
+#:   ``/stats``. They are surfaced prominently wherever the level-up
+#:   is shown (finish message, profile sheet, battle intro) so they
+#:   are never silently sitting there.
+#: * ``"prompt"`` — points stay unspent and the level-up message
+#:   prompts the player to choose where they go right there
+#:   (``/stats <attr>``), instead of auto-spending or staying quiet.
+#:
+#: Surfacing happens in EVERY mode: the finish message always carries
+#: the points line, and the profile sheet always shows the unspent
+#: balance — auto-spend never hides what happened.
+LEVELUP_MODES = ("auto", "manual", "prompt")
+LEVELUP_MODE_DEFAULT = "auto"
+
+#: Auto-spend allocations (only used when mode == ``"auto"``):
+#:
+#: * ``"balanced"`` (default) — even split across strength/stamina.
+#: * ``"last_used"`` — all points into the attribute the player last
+#:   spent points on with ``/stats`` (falls back to ``"balanced"``
+#:   when they have never spent any).
+#: * ``"strength"`` / ``"stamina"`` / ``"mana"`` / ``"intelligence"``
+#:   — all points into that one player-chosen attribute.
+LEVELUP_ALLOCS = ("balanced", "last_used", "strength", "stamina",
+                  "mana", "intelligence")
+LEVELUP_ALLOC_DEFAULT = "balanced"
 
 #: Mana restored at the start of each of the player's turns.
 MANA_REGEN_PER_TURN = 8
@@ -270,6 +310,156 @@ class StatStore:
             return 0, stats
         return points, self.get(player_key)
 
+    # ── level-up preferences ─────────────────────────────────────────
+    def _ensure_prefs(self) -> None:
+        if self.db is None:
+            return
+        try:
+            self.db.execute(
+                "CREATE TABLE IF NOT EXISTS game_levelup_prefs ("
+                "player_key TEXT PRIMARY KEY, mode TEXT NOT NULL "
+                "DEFAULT 'auto', alloc TEXT NOT NULL DEFAULT "
+                "'balanced', last_used TEXT NOT NULL DEFAULT '', "
+                "updated_at REAL NOT NULL DEFAULT 0)")
+        except Exception:  # noqa: BLE001
+            _log.debug("game_levelup_prefs ensure failed", exc_info=True)
+
+    def get_levelup_pref(self, player_key: str) -> dict[str, str]:
+        """This player's level-up mode + auto-spend allocation.
+
+        Defaults: mode ``"auto"``, alloc ``"balanced"``. A missing
+        row, a missing table, or no db all read as the defaults —
+        the preference is never load-bearing for a grant.
+        """
+        pref = {"mode": LEVELUP_MODE_DEFAULT,
+                "alloc": LEVELUP_ALLOC_DEFAULT, "last_used": ""}
+        if self.db is None:
+            return pref
+        self._ensure_prefs()
+        try:
+            rows = self.db.query(
+                "SELECT mode, alloc, last_used FROM game_levelup_prefs "
+                "WHERE player_key = ?", (player_key,))
+            if rows:
+                r = rows[0]
+                if str(r["mode"]) in LEVELUP_MODES:
+                    pref["mode"] = str(r["mode"])
+                if str(r["alloc"]) in LEVELUP_ALLOCS:
+                    pref["alloc"] = str(r["alloc"])
+                if str(r["last_used"] or "") in STAT_NAMES:
+                    pref["last_used"] = str(r["last_used"])
+        except Exception:  # noqa: BLE001
+            _log.debug("level-up pref read failed", exc_info=True)
+        return pref
+
+    def set_levelup_pref(
+            self, player_key: str, mode: str | None = None,
+            alloc: str | None = None) -> dict[str, str]:
+        """Set this player's level-up mode and/or auto-spend
+        allocation. Invalid values are ignored (the current value
+        stands); omitted values are left alone. Returns the
+        effective preference after the write. No db = the in-memory
+        default is returned unchanged (nothing persists)."""
+        pref = self.get_levelup_pref(player_key)
+        if mode is not None and str(mode) in LEVELUP_MODES:
+            pref["mode"] = str(mode)
+        if alloc is not None and str(alloc) in LEVELUP_ALLOCS:
+            pref["alloc"] = str(alloc)
+        if self.db is None:
+            return pref
+        self._ensure_prefs()
+        try:
+            self.db.execute(
+                "INSERT INTO game_levelup_prefs (player_key, mode, "
+                "alloc, last_used, updated_at) VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT(player_key) DO UPDATE SET mode = "
+                "excluded.mode, alloc = excluded.alloc, "
+                "last_used = excluded.last_used, "
+                "updated_at = excluded.updated_at",
+                (player_key, pref["mode"], pref["alloc"],
+                 pref["last_used"], time.time()))
+        except Exception:  # noqa: BLE001
+            _log.warning("level-up pref save failed", exc_info=True)
+        return pref
+
+    def _record_last_used(self, player_key: str, name: str) -> None:
+        """Remember the attribute the player last spent points on
+        (feeds the ``"last_used"`` auto-spend allocation). Best
+        effort — a failed write never breaks the spend itself."""
+        if self.db is None or name not in STAT_NAMES:
+            return
+        self._ensure_prefs()
+        try:
+            pref = self.get_levelup_pref(player_key)
+            self.db.execute(
+                "INSERT INTO game_levelup_prefs (player_key, mode, "
+                "alloc, last_used, updated_at) VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT(player_key) DO UPDATE SET "
+                "last_used = excluded.last_used, "
+                "updated_at = excluded.updated_at",
+                (player_key, pref["mode"], pref["alloc"], name,
+                 time.time()))
+        except Exception:  # noqa: BLE001
+            _log.debug("level-up last_used record failed", exc_info=True)
+
+    def grant_and_auto_spend(
+            self, player_key: str, level: int
+            ) -> tuple[int, dict[str, int], "StatBlock"]:
+        """Grant level-up points for ``level`` honoring the player's
+        level-up preference, and return ``(points_granted, spent,
+        stats)``.
+
+        * mode ``"auto"`` (default): the new points are spent at
+          grant time per the player's allocation — ``"balanced"``
+          splits them evenly across strength/stamina, ``"last_used"``
+          puts them all into the last attribute the player spent on
+          (balanced fallback when none), and a named attribute puts
+          them all there. ``spent`` maps attribute → points spent.
+        * mode ``"manual"`` or ``"prompt"``: the points stay unspent
+          (``spent == {}``) — the caller surfaces them / prompts for
+          a choice instead of spending them.
+
+        Only the *newly granted* points are ever auto-spent; points
+        the player was already holding stay unspent. The grant
+        itself is idempotent via ``level_applied`` (see
+        :meth:`grant_level_points`), so a re-run spends nothing
+        twice. A spend that fails leaves the remainder unspent and
+        is logged loudly — never silently swallowed.
+        """
+        points, stats = self.grant_level_points(player_key, level)
+        if points <= 0:
+            return 0, {}, stats
+        pref = self.get_levelup_pref(player_key)
+        if pref["mode"] != "auto":
+            return points, {}, stats
+        alloc = pref["alloc"]
+        plan: dict[str, int] = {}
+        if alloc in STAT_NAMES:
+            plan[alloc] = points
+        elif alloc == "last_used" and pref["last_used"] in STAT_NAMES:
+            plan[pref["last_used"]] = points
+        else:  # "balanced" (and any unknown value): even str/sta split
+            plan["strength"] = (points + 1) // 2
+            plan["stamina"] = points // 2
+        before = self.get(player_key)
+        spent: dict[str, int] = {}
+        for name, pts in plan.items():
+            if pts <= 0:
+                continue
+            ok, _msg = self.spend(player_key, name, pts)
+            if not ok:
+                record_failure(
+                    "stats.auto_spend",
+                    RuntimeError(
+                        f"auto-spend of {pts} point(s) into {name} "
+                        f"for {player_key} failed; points stay unspent"))
+        fresh = self.get(player_key)
+        for name in plan:
+            got = int(getattr(fresh, name)) - int(getattr(before, name))
+            if got > 0:
+                spent[name] = got
+        return points, spent, fresh
+
     # ── spending ───────────────────────────────────────────────────────────
     def spend(self, player_key: str, name: str,
               points: int = 1, stats: "StatBlock | None" = None) -> tuple[bool, str]:
@@ -307,6 +497,9 @@ class StatStore:
                 return False, (f"only {_number(fresh.unspent)} unspent "
                                f"point(s) — level up to earn more.")
             total = int(getattr(fresh, name))
+            # remember what the player last spent on — it feeds the
+            # "last_used" auto-spend allocation for future level-ups.
+            self._record_last_used(player_key, name)
             return True, (f"{name.capitalize()} +{_number(points)} → "
                           f"{_number(total)} "
                           f"({_number(fresh.unspent)} unspent left).")

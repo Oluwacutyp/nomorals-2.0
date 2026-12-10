@@ -36,6 +36,36 @@ from ..core.logging_setup import get_logger
 
 _log = get_logger(__name__)
 
+
+def _atomic_write_json(path: Path, payload: Any) -> None:
+    """Write JSON atomically: tmp file in the same dir + fsync + rename
+    (+ dir fsync so the rename itself is durable). A crash mid-write
+    leaves the previous file intact, never a torn half-file.
+    """
+    import tempfile
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent),
+                               prefix=path.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, ensure_ascii=False)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+        try:
+            dfd = os.open(str(path.parent), os.O_RDONLY)
+            try:
+                os.fsync(dfd)
+            finally:
+                os.close(dfd)
+        except OSError:
+            pass  # dir fsync unavailable on this platform; rename is enough
+    except BaseException:
+        import contextlib
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
 #: How many checkpoints survive pruning (oldest deleted first).
 CHECKPOINT_KEEP = 10
 
@@ -370,8 +400,7 @@ class CheckpointStore:
         with self._lock:
             try:
                 self.base.mkdir(parents=True, exist_ok=True)
-                self._meta_path(ckpt.id).write_text(
-                    json.dumps(ckpt.to_dict(), indent=2), encoding="utf-8")
+                _atomic_write_json(self._meta_path(ckpt.id), ckpt.to_dict())
                 ids = self._read_index()
                 if ckpt.id not in ids:
                     ids.append(ckpt.id)
@@ -396,7 +425,8 @@ class CheckpointStore:
             return []
 
     def _write_index(self, ids: list[str]) -> None:
-        self._index_path().write_text(json.dumps(ids), encoding="utf-8")
+        _atomic_write_json(self._index_path(), ids)
+
 
     def load(self, ckpt_id: str) -> Checkpoint | None:
         try:
@@ -478,8 +508,10 @@ class CheckpointStore:
             }
             dest = self._state_dir()
             dest.mkdir(parents=True, exist_ok=True)
-            (dest / f"{state_id}.json").write_text(
-                json.dumps(record, ensure_ascii=False), encoding="utf-8")
+            # Atomic (H-8): tmp + fsync + rename, so a crash mid-write
+            # never leaves a corrupt snapshot that load_state then
+            # refuses and resume() fails on.
+            _atomic_write_json(dest / f"{state_id}.json", record)
             self._prune_states(run_id)
             return {"ok": True, "state_id": state_id, "run_id": run_id}
         except Exception as exc:  # noqa: BLE001 - snapshots never break a run

@@ -1,5 +1,21 @@
 """Self-healing loop for broken chat commands.
 
+Scope (M-8 — this module is NOT :mod:`nomorals.core.selfheal`):
+
+* THIS module (``self_heal``, two words) — SOURCE repair: probe a
+  broken chat command → diagnose → apply a conservative AST fix on
+  disk → re-probe to verify → git commit. It edits source files, by
+  design, and only for the two provably-safe strategies in
+  :data:`FIX_STRATEGIES`.
+* :mod:`nomorals.core.selfheal` (one word) — RUNTIME recovery of a
+  failed operation (retry / fallback / degraded / escalate), in-process,
+  never editing source.
+
+Both are kept, deliberately scoped; see :func:`source_repair_enabled`
+for the opt-out. Setting ``NM_SELF_HEAL_SOURCE_REPAIR=0`` (or passing
+``allow_source_edits=False`` to :func:`heal_one` / :func:`heal_all`)
+forces dry-run mode: fixes are diagnosed and previewed, never written.
+
 Pipeline: tour (find broken) → error doctor (diagnose) → auto-fix
 (conservative patterns only) → re-probe (verify) → report → learn.
 
@@ -58,7 +74,24 @@ __all__ = [
     "register_fix_strategy",
     "FIX_STRATEGIES",
     "diff_preview",
+    "source_repair_enabled",
 ]
+
+
+def source_repair_enabled(allow_source_edits: bool | None = None) -> bool:
+    """True when source repair may actually write files (M-8 option).
+
+    ``allow_source_edits`` wins when given; otherwise the
+    ``NM_SELF_HEAL_SOURCE_REPAIR`` env var decides (``"0"``/``"false"``
+    disables, anything else / unset enables — source repair is only
+    ever entered through an explicit :func:`heal_one` /
+    :func:`heal_all` call, so the default preserves current behaviour
+    while giving the operator a kill-switch).
+    """
+    if allow_source_edits is not None:
+        return bool(allow_source_edits)
+    raw = os.environ.get("NM_SELF_HEAL_SOURCE_REPAIR", "").strip().lower()
+    return raw not in ("0", "false", "no", "off")
 
 # ---------------------------------------------------------------------------
 # result container
@@ -899,7 +932,8 @@ def _report_outcome(intelligence: Any, fingerprint: str, fixed: bool,
 
 
 def heal_one(handle_control, kind: str, chat_key: str = "",
-             dry_run: bool = False, intelligence: Any = None) -> HealResult:
+             dry_run: bool = False, intelligence: Any = None,
+             allow_source_edits: bool | None = None) -> HealResult:
     """Probe one command; diagnose; auto-fix if a safe strategy matches.
 
     ``intelligence`` (an :class:`~nomorals.core.error_intelligence.ErrorIntelligence`)
@@ -907,6 +941,8 @@ def heal_one(handle_control, kind: str, chat_key: str = "",
     reported back per error fingerprint. Never raises. In dry-run mode
     nothing is written and nothing is learned.
     """
+    if not source_repair_enabled(allow_source_edits):
+        dry_run = True
     res = HealResult(kind)
     res.dry_run = dry_run
     try:
@@ -1024,7 +1060,8 @@ def _heal_one_inner(handle_control, kind, chat_key, dry_run, res, intelligence):
 def heal_all(handle_control, kinds: list[str], chat_key: str = "",
              dry_run: bool = False,
              skip: frozenset = frozenset(),
-             intelligence: Any = None) -> dict[str, Any]:
+             intelligence: Any = None,
+             allow_source_edits: bool | None = None) -> dict[str, Any]:
     """Run the full loop over candidate commands. Never raises."""
     results: list[HealResult] = []
     loop_error = ""
@@ -1035,7 +1072,8 @@ def heal_all(handle_control, kinds: list[str], chat_key: str = "",
             try:
                 results.append(heal_one(handle_control, kind, chat_key,
                                         dry_run=dry_run,
-                                        intelligence=intelligence))
+                                        intelligence=intelligence,
+                                        allow_source_edits=allow_source_edits))
             except Exception:  # noqa: BLE001 - one bad apple never kills heal
                 r = HealResult(kind)
                 r.skip_reason = "heal probe crashed unexpectedly"

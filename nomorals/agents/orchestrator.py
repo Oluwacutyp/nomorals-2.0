@@ -234,6 +234,27 @@ class OrchestrationResult:
         }
 
 
+def _resolve_checkpoint_store(
+        store: CheckpointStore | bool | None) -> CheckpointStore | None:
+    """Resolve the checkpoint-store option (H-8, new user rule).
+
+    ``None`` (the default) -> the default store under
+    ``~/.nomorals/checkpoints/agent_state`` (checkpointing ON).
+    ``False`` -> explicit opt-out (no store, unresumable run).
+    A store -> that store. A store that cannot be constructed falls
+    back to None with a warning, never a crash.
+    """
+    if store is False:
+        return None
+    if store is not None:
+        return store  # type: ignore[return-value]
+    try:
+        return CheckpointStore()
+    except Exception as exc:  # noqa: BLE001 - checkpointing never breaks a run
+        _log.warning("default checkpoint store unavailable: %s", exc)
+        return None
+
+
 class MasterOrchestrator:
     """Plans, fans out, aggregates, and reflects.
 
@@ -732,7 +753,7 @@ class MasterOrchestrator:
         budget: Budget | None = None,
         fail_fast: bool = False,
         reflect: bool = True,
-        checkpoint_store: CheckpointStore | None = None,
+        checkpoint_store: CheckpointStore | bool | None = None,
         run_id: str = "",
     ) -> OrchestrationResult:
         """Execute a goal end to end.
@@ -746,10 +767,18 @@ class MasterOrchestrator:
         With ``checkpoint_store``, the plan plus every task's state is
         persisted at each checkpoint under ``run_id`` — a dead run can be
         continued later with :meth:`resume` instead of restarting.
+
+        Checkpointing is ON by default (H-8): ``checkpoint_store=None``
+        builds the default :class:`CheckpointStore` under
+        ``~/.nomorals/checkpoints/agent_state``. Pass
+        ``checkpoint_store=False`` to opt out explicitly (unresumable
+        run — the caller owns that choice). Pass a store to use a
+        custom location.
         """
         started = time.perf_counter()
         plan = plan or self.plan(goal)
         graph = plan.as_task_graph(name=goal[:48])
+        checkpoint_store = _resolve_checkpoint_store(checkpoint_store)
         self._begin_run_state(goal, graph, plan, checkpoint_store, run_id)
         self.supervisor.budget = budget
 
@@ -767,7 +796,7 @@ class MasterOrchestrator:
     def resume(
         self,
         run_id: str,
-        checkpoint_store: CheckpointStore,
+        checkpoint_store: CheckpointStore | bool | None = None,
         *,
         handlers: dict[str, Callable[[Task], Any]] | None = None,
         default_handler: Callable[[Task], Any] | None = None,
@@ -785,7 +814,15 @@ class MasterOrchestrator:
         fresh, so new code or credentials apply to the resumed run.
 
         Raises ``ValueError`` when no usable snapshot exists.
+        ``checkpoint_store=None`` uses the default store (the one
+        :meth:`run` writes to by default); ``False`` opts out and
+        raises the same ValueError (nothing to resume from).
         """
+        checkpoint_store = _resolve_checkpoint_store(checkpoint_store)
+        if checkpoint_store is None:
+            raise ValueError(
+                f"no checkpoint snapshots for run {run_id!r} "
+                "(checkpointing was opted out for this run)")
         started = time.perf_counter()
         states = checkpoint_store.list_states(run_id)
         if state_id:
@@ -824,6 +861,42 @@ class MasterOrchestrator:
         return self._execute_graph(
             graph, plan=plan, goal=goal, dispatch=dispatch,
             fail_fast=fail_fast, reflect=reflect, started=started)
+
+    def resume_all(
+        self,
+        checkpoint_store: CheckpointStore | bool | None = None,
+        *,
+        handlers: dict[str, Callable[[Task], Any]] | None = None,
+        default_handler: Callable[[Task], Any] | None = None,
+        budget: Budget | None = None,
+        fail_fast: bool = False,
+        reflect: bool = True,
+    ) -> list[OrchestrationResult]:
+        """Startup resume-all equivalent for orchestrator runs (H-8).
+
+        Resumes every run id with a checkpoint snapshot in the store,
+        newest snapshot first per run. One bad run never aborts the
+        batch: its failure is recorded in the log and the rest still
+        resume. Returns the successful results only.
+        """
+        store = _resolve_checkpoint_store(checkpoint_store)
+        if store is None:
+            return []
+        run_ids: list[str] = []
+        for meta in store.list_states():
+            rid = str(meta.get("run_id") or "")
+            if rid and rid not in run_ids:
+                run_ids.append(rid)
+        results: list[OrchestrationResult] = []
+        for run_id in run_ids:
+            try:
+                results.append(self.resume(
+                    run_id, store, handlers=handlers,
+                    default_handler=default_handler, budget=budget,
+                    fail_fast=fail_fast, reflect=reflect))
+            except Exception as exc:  # noqa: BLE001 - one bad run never kills the batch
+                _log.warning("resume_all: run %s could not resume: %s", run_id, exc)
+        return results
 
     # ── run internals (shared by run() and resume()) ─────────────────────
     def _begin_run_state(self, goal: str, graph: TaskGraph, plan: Plan,

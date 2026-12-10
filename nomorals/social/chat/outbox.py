@@ -28,8 +28,18 @@ retry after a timeout can never double-send. Without an explicit key,
 each submit gets a unique key (no false dedup).
 
 The gateway wraps ``gateway.send()`` with this outbox when durability
-is enabled (flag default OFF; per-send ``durable=True`` overrides).
+is enabled (on by default wherever a db is available; per-send
+``durable=True`` overrides, ``durable_outbox=False`` opts out).
 Typing indicators never go through the outbox — fire-and-forget.
+
+Retry product (H-26): a logical message can be attempted up to
+``inner × outer`` times — the inner classified retry inside one lease
+(:func:`nomorals.social.chat.send_retry.send_with_retry`, up to 5
+attempts for a transient error) multiplied by the outer WorkQueue
+requeues (``Outbox.max_attempts``, default 3) — i.e. up to 15 send
+attempts worst case before the message dead-letters. The inner layer
+covers a flaky adapter call; the outer layer covers crashes and
+inner-exhausted transients. Neither layer alone is the budget.
 """
 
 from __future__ import annotations
@@ -134,6 +144,7 @@ class Outbox:
         queue: WorkQueue | None = None,
         worker: str = "outbox",
         max_attempts: int = 3,
+        bypass_noncritical_after: int = 3,
     ) -> None:
         self.db = db
         self.queue = queue if queue is not None else WorkQueue(db)
@@ -149,8 +160,19 @@ class Outbox:
         #: Outer attempts per job (WorkQueue requeues). The *inner* retry
         #: (classified, backoff+jitter) happens inside one lease via
         #: send_with_retry; the outer layer only covers crashes and
-        #: inner-exhausted transients.
+        #: inner-exhausted transients. Total attempts per logical
+        #: message are at most inner (<=5) x outer (max_attempts) —
+        #: see the module docstring.
         self.max_attempts = int(max_attempts)
+        #: Head-of-line bypass (H-26, both options): after this many
+        #: transient failures of a NON-critical head message
+        #: (``durable_kind == "chat"``), the head is skipped (dead-
+        #: lettered with a ``skipped_after_attempts`` outcome) so later
+        #: messages in the same chat are not blocked forever behind
+        #: one undeliverable message. 0 = never bypass (the old
+        #: head-of-line rule, strict ordering). Critical kinds
+        #: (``report`` / ``digest`` / ``media``) are never bypassed.
+        self.bypass_noncritical_after = int(bypass_noncritical_after)
         #: topic → highest order_seq submitted (scanned from the DB once
         #: per topic so a restarted worker resumes the sequence).
         self._seq_cache: dict[str, int] = {}
@@ -426,7 +448,28 @@ class Outbox:
                 continue
             # Transient, inner retries exhausted: requeue with WorkQueue
             # backoff (or dead when outer attempts are spent), then stop —
-            # later jobs wait for this head's outcome.
+            # later jobs wait for this head's outcome — UNLESS the
+            # head-of-line bypass applies (H-26): a non-critical head
+            # that has failed this many times is skipped so the chat
+            # is not blocked forever behind one undeliverable message.
+            _bypass_after = getattr(self, "bypass_noncritical_after", 0)
+            _kind = str(payload.get("durable_kind") or "chat")
+            if (_bypass_after and _kind == "chat"
+                    and int(getattr(job, "attempts", 0) or 0) >= _bypass_after):
+                try:
+                    self.queue.fail(job.id, error, retry=False,
+                                    lease_token=job.lease_token)
+                except Exception as exc:  # noqa: BLE001
+                    _log.warning("outbox: bypass-fail failed for %s: %s", job.id, exc)
+                _log.warning(
+                    "outbox: skipping head %s for %s after %d attempts "
+                    "(head-of-line bypass, non-critical)", job.id, topic,
+                    int(getattr(job, "attempts", 0) or 0))
+                outcomes.append({"job_id": job.id, "ok": False,
+                                 "state": "skipped_after_attempts",
+                                 "attempts": job.attempts,
+                                 "message_id": "", "error": error})
+                continue
             try:
                 self.queue.fail(job.id, error, retry=True,
                                 lease_token=job.lease_token)

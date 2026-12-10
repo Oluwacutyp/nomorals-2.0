@@ -97,14 +97,18 @@ class LegacyChainParity(unittest.TestCase):
         with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "sk-ant-fake"}):
             for kind, cls in LEGACY_MATRIX.items():
                 with self.subTest(kind=kind):
-                    provider = build_provider(kind)
+                    # H-16: mock aliases need the explicit opt-in;
+                    # other providers must not receive the flag.
+                    kwargs = {"allow_mock": True} if cls is MockProvider else {}
+                    provider = build_provider(kind, **kwargs)
                     self.assertIsInstance(provider, cls)
                     self.assertEqual(provider.name,
                                      get_provider_spec(kind).id)
 
     def test_kind_normalization(self):
         self.assertIsInstance(build_provider("  Groq "), GroqProvider)
-        self.assertIsInstance(build_provider("MOCK"), MockProvider)
+        self.assertIsInstance(build_provider("MOCK", allow_mock=True),
+                              MockProvider)
 
     def test_error_messages_are_the_legacy_strings(self):
         cases = [
@@ -132,7 +136,7 @@ class LegacyChainParity(unittest.TestCase):
 class LegacyDefaultParity(unittest.TestCase):
     def test_defaults(self):
         with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "sk-ant-fake"}):
-            self.assertEqual(build_provider("mock").model, "mock-7b")
+            self.assertEqual(build_provider("mock", allow_mock=True).model, "mock-7b")
             self.assertEqual(build_provider("groq").model,
                              "openai/gpt-oss-120b")
             self.assertEqual(build_provider("groq").base_url,
@@ -213,7 +217,11 @@ class RegistryData(unittest.TestCase):
 
 
 def _safe_kwargs(spec: ProviderSpec) -> dict:
-    return {spec.auth.kwarg: "fake"} if spec.auth.kwarg else {}
+    kwargs = {spec.auth.kwarg: "fake"} if spec.auth.kwarg else {}
+    if spec.id == "mock":
+        # H-16: the mock is explicit opt-in; the registry suite opts in.
+        kwargs["allow_mock"] = True
+    return kwargs
 
 
 class StatusFile(unittest.TestCase):
@@ -314,8 +322,12 @@ class ContextChainParity(unittest.TestCase):
         settings = Settings(home=home)
         settings.llm.provider = "mock"
         settings.llm.fallback_chain = ["anthropic"]
-        with controlled_env():
-            router = build_router(settings, EventBus())
+        # H-16: the mock is explicit opt-in — the env var is the opt-in
+        # here (build_router in agents/context.py does not pass
+        # allow_mock itself; see the return notes for that follow-up).
+        with mock.patch.dict(os.environ, {"NM_ALLOW_MOCK_PROVIDER": "1"}):
+            with controlled_env():
+                router = build_router(settings, EventBus())
         self.assertNotIn("anthropic", router.providers())
         self.assertIn("mock", router.providers())
 

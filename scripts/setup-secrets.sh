@@ -1,13 +1,92 @@
 #!/bin/bash
 # Devon Secrets Setup — run once on a fresh machine.
-# Creates ~/.devon-secrets/ with a file per secret.
-# Fill in your values, then: chmod 600 ~/.devon-secrets/*
+# Creates ~/.devon-secrets/ (a DIRECTORY, one file per secret — the same
+# format scripts/termux/setup-termux.sh creates, so the two setups are
+# interchangeable) with 0700 on the directory and 0600 on each file.
+# Fill in your values, then load them with: bash setup-secrets.sh load
 #
-# Usage: bash setup-secrets.sh
-# Then edit each file with your real key.
+# Usage:
+#   bash setup-secrets.sh        # create the template files (REPLACE_ME)
+#   bash setup-secrets.sh load   # validate + export every secret, or fail
+#   bash setup-secrets.sh check  # validate only, exit non-zero on placeholders
+#
+# Load-time validation (M-11): a secret whose value is empty,
+# REPLACE_ME, or any other placeholder is rejected with the named error
+# "SecretNotConfigured: <NAME>" — an unedited setup never silently
+# authenticates with the literal string "REPLACE_ME".
 
 SECRETS_DIR="$HOME/.devon-secrets"
+
+# --- placeholder detection (shared by load/check) ---------------------------
+# Values that mean "not filled in yet". Add new placeholder spellings here.
+is_placeholder() {
+  case "$1" in
+    "" | "REPLACE_ME" | *"REPLACE_ME"* | *"your-"* | *"YOUR_"* \
+      | *"placeholder"* | *"PLACEHOLDER"* | *"changeme"* | *"CHANGEME"* \
+      | *"example"* | *"EXAMPLE"*)
+      return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# --- load one secrets directory into the current shell ----------------------
+# Usage (sourced): source setup-secrets.sh load   — or run it as a
+# subprocess for `check`. Quoted throughout: secret values with spaces,
+# glob characters, or shell metacharacters are exported verbatim.
+load_secrets() {
+  local dir="${1:-$SECRETS_DIR}"
+  local f name value
+  if [ ! -d "$dir" ]; then
+    echo "ERROR SecretNotConfigured: secrets directory $dir does not exist (run: bash setup-secrets.sh)" >&2
+    return 1
+  fi
+  # The directory must not be group/world readable: secrets live here.
+  chmod 700 "$dir" 2>/dev/null || true
+  for f in "$dir"/*; do
+    [ -f "$f" ] || continue
+    name="$(basename "$f")"
+    # First non-comment, non-empty line is the value.
+    value="$(grep -v '^[[:space:]]*#' "$f" | grep -v '^[[:space:]]*$' | head -n 1)"
+    if is_placeholder "$value"; then
+      # Optional secrets (files marked "# Required: no") may stay
+      # unfilled — they are simply not exported. Required (or
+      # unmarked) secrets are rejected with the named error.
+      if grep -q 'Required: no' "$f" 2>/dev/null; then
+        continue
+      fi
+      echo "ERROR SecretNotConfigured: $name is not configured (value is empty or a placeholder in $f) — edit the file with your real key" >&2
+      return 1
+    fi
+    export "$name=$value"
+  done
+  return 0
+}
+
+# When this file is sourced (the load path), `return` instead of
+# `exit` — exiting would close the caller's shell. This must be inline
+# at the top level: a `return` inside a helper function would only
+# return from the helper and fall through into create mode.
+_sourced() { [ "${BASH_SOURCE[0]:-}" != "${0:-}" ]; }
+
+if [ "${1:-}" = "load" ] || [ "${1:-}" = "check" ]; then
+  if [ "${1:-}" = "check" ]; then
+    # check: validate in a subshell so nothing is exported on failure.
+    if ( load_secrets "$SECRETS_DIR" ); then
+      echo "secrets OK: all files in $SECRETS_DIR have real values"
+      _code=0
+    else
+      _code=1
+    fi
+    if _sourced; then return "$_code"; else exit "$_code"; fi
+  fi
+  load_secrets "$SECRETS_DIR"
+  _code=$?
+  if _sourced; then return "$_code"; else exit "$_code"; fi
+fi
+
+# --- create mode (default) --------------------------------------------------
 mkdir -p "$SECRETS_DIR"
+chmod 700 "$SECRETS_DIR"
 
 # Format: "FILENAME|Description|Required?"
 declare -a SECRETS=(
@@ -78,5 +157,9 @@ echo ""
 echo "Done. Now edit each file in $SECRETS_DIR and replace REPLACE_ME with your real key."
 echo "Example: nano $SECRETS_DIR/TELEGRAM_BOT_TOKEN"
 echo ""
-echo "To load all secrets into your shell:"
-echo "  for f in $SECRETS_DIR/*; do export \$(basename \$f)=\$(grep -v '^#' \$f | head -1); done"
+echo "To load all secrets into your shell (validated — placeholders are rejected):"
+echo "  source scripts/setup-secrets.sh load   # from the repo root"
+echo "  bash setup-secrets.sh load             # validates, but does not export into your shell"
+echo ""
+echo "To check without exporting:"
+echo "  bash setup-secrets.sh check"

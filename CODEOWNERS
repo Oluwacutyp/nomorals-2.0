@@ -1,0 +1,11 @@
+# Code owners (H-36): the lint-debt ratchet and the committed-secret
+# allowlist are self-serviceable unless a second reviewer is required.
+# GitHub branch protection must require review from a code owner for
+# changes to these paths — CODEOWNERS alone does not enforce it; the
+# branch-protection rule that lists `ci` AND `secret-scan` as required
+# status checks and requires code-owner review is the enforcement.
+# The owner handle below is the repo owner; replace with the review
+# team when one exists.
+* @Oluwacutyp
+ruff-ratchet.json @Oluwacutyp
+.secret-scan-allowlist.json @Oluwacutyp

@@ -34,9 +34,20 @@ from ..base import (
 
 
 class MockProvider(LLMProvider):
-    """A predictable model for offline operation and testing."""
+    """A predictable model for offline operation and testing.
+
+    Zero-cost by construction: it spends no money, so the router's
+    ``budget_mode="required"`` exempts it from the daily-budget block
+    (see :attr:`zero_cost`). That exemption is about cost, not trust —
+    its replies are still scripted, and building one through the
+    provider registry requires an explicit opt-in (H-16).
+    """
 
     name = "mock"
+
+    #: This provider spends nothing — the router's budget gate exempts
+    #: zero-cost providers from the "no budget configured" block.
+    zero_cost = True
 
     def __init__(
         self,

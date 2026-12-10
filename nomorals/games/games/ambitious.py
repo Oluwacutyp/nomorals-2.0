@@ -1058,9 +1058,9 @@ class BattleArenaGame(MultiGame):
     def setup(self, room, mind):
         s = room.state
         self._apply_progression(room)
-        self._apply_loadout(room)
-        self._apply_skills(room)
-        self._apply_stats(room)
+        # full refold at setup: progression → loadout → skills →
+        # stats, ending at full HP (preserve_hp=False).
+        self._refold_fighter(room, preserve_hp=False)
         self._spawn_enemy(room, getattr(mind, "rng", None))
         # power is finalized once both fighters are fully kitted
         try:
@@ -1080,6 +1080,29 @@ class BattleArenaGame(MultiGame):
         foe = s.get("house_name", "a hunter")
         foe_gear = self._house_gear_note(room)
         foe_skills = s.get("house_skills", {})
+        # level-up points the engine's safety net topped up at this
+        # battle's start (M-2): announced here, never silent. The
+        # wording follows the player's level-up mode.
+        topup_note = ""
+        for p in room.humans:
+            top = (s.get("level_topup") or {}).get(p.key) or {}
+            if not top or not int(top.get("points") or 0):
+                continue
+            pts = int(top["points"])
+            spent = top.get("spent") or {}
+            if spent:
+                bits = ", ".join(f"+{v} {k}" for k, v in spent.items())
+                topup_note = (f"📊 level-up top-up: +{pts} points "
+                              f"auto-spent ({bits}). ")
+            elif top.get("mode") == "prompt":
+                topup_note = (f"📊 level-up top-up: +{pts} points — "
+                              f"choose where they go: /stats strength · "
+                              f"/stats stamina · /stats mana · "
+                              f"/stats intelligence. ")
+            else:
+                topup_note = (f"📊 level-up top-up: +{pts} attribute "
+                              f"points banked — spend with /stats. ")
+            break
         myth_foe = bool(s.get("myth_foe"))
         difficulty = str(s.get("difficulty") or "normal")
         try:
@@ -1116,6 +1139,7 @@ class BattleArenaGame(MultiGame):
                 + f"{s['you']['max_hp']} HP, {s['you']['atk']} atk, "
                 f"{s['you']['def']} def, 1 potion.\n"
                 + (lvl_note if lvl_note else "")
+                + (topup_note if topup_note else "")
                 + (skill_note + "\n" if skill_note else "")
                 + foe_line + "\n"
                 + "attack · focus · fury · defend · potion · "
@@ -1348,9 +1372,11 @@ class BattleArenaGame(MultiGame):
         # ── mythic ascension ────────────────────────────────────────
         # A myth-foe hunter rose to kill a legend: after gear lands,
         # their raw stats swell until the fight is genuinely
-        # competitive — targeting ~85% of the player's power.  The
-        # power cap below still holds as the ceiling, so the house
-        # can challenge but never wall.
+        # competitive — targeting 100% of the player's power (up from
+        # 85%: uncapped XP means fast levelling, so the answer is a
+        # stronger foe, never a weaker reward). The power cap below
+        # still holds as the ceiling, so the house can challenge but
+        # never wall.
         try:
             player_power = int(s.get("player_power") or 0)
         except Exception:  # noqa: BLE001
@@ -1363,7 +1389,7 @@ class BattleArenaGame(MultiGame):
                 record_failure("ambitious.myth_ascension", exc)
                 _fp = None
             if _fp is not None:
-                target = player_power * 0.85
+                target = player_power * 1.0
                 for _ in range(25):
                     if _fp(h, tuple(skills), skills) >= target:
                         break
@@ -1372,11 +1398,14 @@ class BattleArenaGame(MultiGame):
                     h["max_hp"] = int(h["max_hp"] * 1.04) + 5
                     h["hp"] = h["max_hp"]
         # ── the power cap ─────────────────────────────────────────────
-        # The house may out-power the player by at most 20% — 30% when
+        # The house may out-power the player by at most 35% — 50% when
         # it fights with forbidden techniques (they're meant to be
         # scary, but they have cooldowns and the player has their own
-        # arts).  The fight stays competitive; never a foregone
-        # conclusion either way.
+        # arts). Raised from 20%/30%: arena XP is uncapped by design,
+        # so levelling fast must meet a foe that scales to match —
+        # the balance lives in enemy strength, not in limiting XP.
+        # The fight stays competitive; never a foregone conclusion
+        # either way.
         try:
             player_power = int(s.get("player_power") or 0)
         except Exception:  # noqa: BLE001
@@ -1389,13 +1418,21 @@ class BattleArenaGame(MultiGame):
             except Exception as exc:  # noqa: BLE001
                 record_failure("ambitious.forbidden_cap", exc)
                 has_forbidden = False
-            cap = 1.3 if has_forbidden else 1.2
+            cap = 1.5 if has_forbidden else 1.35
             for _ in range(25):
                 if fighter_power(h, tuple(skills), skills) \
                         <= player_power * cap:
                     break
                 h["atk"] = max(1, int(h["atk"] * 0.9))
                 h["def"] = max(0, int(h["def"] * 0.9))
+                # max HP counts toward power too (fighter_power
+                # adds it raw) — trimming atk/def alone can never
+                # bring an ascended myth-foe back under the cap, so
+                # the cap trims HP as well, keeping current HP
+                # inside the new max.
+                h["max_hp"] = max(1, int(h["max_hp"] * 0.9))
+                h["hp"] = min(int(h.get("hp", h["max_hp"])),
+                              h["max_hp"])
 
     #: win-XP multiplier per hunter rank — harder opponents pay more.
     #: E×1.0 → X×2.25, so climbing is always worth it.
@@ -1588,6 +1625,53 @@ class BattleArenaGame(MultiGame):
         except Exception as exc:  # noqa: BLE001
             record_failure("ambitious.title_effects", exc)
 
+    def _refold_fighter(self, room, preserve_hp: bool = True) -> None:
+        """Re-apply loadout → skills → stats onto the player fighter.
+
+        The single refold used by setup, gear shatter (``_break_check``)
+        and equip (``_equip``) (H-19). The old code called
+        ``_apply_loadout`` alone mid-fight, resetting atk/def to the
+        gear base and silently dropping every passive-skill and RPG
+        stat bonus for the rest of the fight.
+
+        ``preserve_hp=True`` (mid-fight): the fighter's current HP
+        survives the refold, clamped to the new max HP — the applies
+        below would otherwise heal (``_apply_skills`` sets hp to
+        max HP on a bonus; ``_apply_stats`` adds the stamina gain to
+        hp). Skill cooldowns / used lists are likewise preserved, so
+        a refold never resets a cooling-down skill. The house is
+        never touched: progression (which resets the house) is not
+        re-run here. ``preserve_hp=False`` (setup): the refold ends
+        at full HP, exactly as the old setup sequence did.
+        """
+        s = room.state
+        y = s["you"]
+        hp = int(y.get("hp", y.get("max_hp", 50)))
+        skill_cd = s.get("skill_cd")
+        skill_used = s.get("skill_used")
+        # reset to the progression base first: _apply_skills and
+        # _apply_stats ADD their bonuses onto the fighter, so a
+        # second refold without a reset would stack them (stamina
+        # HP counted twice, strength twice, ...). Only _apply_loadout
+        # resets (atk/def from gear_base); the base itself is the
+        # flat level bonus, which never changes mid-fight.
+        prog = self._prog_bonus(room)
+        base = s.get("gear_base") or {"atk": 10, "def": 5}
+        y["max_hp"] = 50 + int(prog["max_hp"])
+        y["atk"] = int(base["atk"])
+        y["def"] = int(base["def"])
+        self._apply_loadout(room)
+        self._apply_skills(room)
+        self._apply_stats(room)
+        if preserve_hp:
+            y["hp"] = max(0, min(hp, int(y.get("max_hp", hp))))
+            if skill_cd is not None:
+                s["skill_cd"] = skill_cd
+            if skill_used is not None:
+                s["skill_used"] = skill_used
+        else:
+            y["hp"] = int(y.get("max_hp", hp))
+
     def _gear_note(self, room) -> str:
         loadout = self._loadout(room)
         if not loadout:
@@ -1621,7 +1705,9 @@ class BattleArenaGame(MultiGame):
                            + styled_name(piece["name"])
                            + styled_story(" SHATTERS!"))
         if out:
-            self._apply_loadout(room)
+            # full refold (H-19): the shattered piece leaves the
+            # loadout, but skill + stat bonuses stay folded in.
+            self._refold_fighter(room)
             # the repair command stays plain ASCII — styling never
             # touches anything the reader must type back.
             out.append("repair it with /repair — or fight on bare-handed.")
@@ -1906,7 +1992,9 @@ class BattleArenaGame(MultiGame):
         slot = piece["slot"]
         old = loadout.get(slot)
         loadout[slot] = dict(piece)
-        self._apply_loadout(room)
+        # full refold (H-19): the new piece lands, and skill + stat
+        # bonuses are re-folded on top instead of being dropped.
+        self._refold_fighter(room)
         # record the equip so the engine persists it on close
         s.setdefault("gear_equipped", {})[player.key] = {
             sl: p["id"] for sl, p in loadout.items()
@@ -2419,9 +2507,13 @@ class BattleArenaGame(MultiGame):
             s["you"]["defending"] = True
             out.append(styled_story("you raise your guard."))
         elif t == "potion":
-            if s["you"]["potions"] > 0 and s["you"]["hp"] < 50:
+            # heal against max_hp, not the level-1 50 (H-31): a
+            # levelled player heals up to their real max HP.
+            if s["you"]["potions"] > 0 \
+                    and s["you"]["hp"] < s["you"]["max_hp"]:
                 s["you"]["potions"] -= 1
-                s["you"]["hp"] = min(50, s["you"]["hp"] + 30)
+                s["you"]["hp"] = min(s["you"]["max_hp"],
+                                     s["you"]["hp"] + 30)
                 out.append(styled_story("potion — ")
                            + styled_number(s["you"]["hp"])
                            + styled_story(" HP (")

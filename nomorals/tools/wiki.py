@@ -64,6 +64,7 @@ from ..wiki.nav import CANONICAL_PAGES
 from ..wiki.pages import PAGE_TYPES
 from ..wiki.store import WikiStore, wiki_path
 from ..wiki.templates import canonical_body
+from ..core.policy import Capability
 
 __all__ = ["parse_wiki_question", "register"]
 
@@ -139,7 +140,7 @@ def register(registry: Any) -> None:
             "link with [[Title]]; a link naming no page is reported, "
             "never silently dropped."
         ),
-        capability="owner",
+        capability=Capability.FS_WRITE,
     )
     def wiki_tool(
         action: str = "list",

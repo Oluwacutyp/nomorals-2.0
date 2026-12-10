@@ -39,6 +39,7 @@ from .base import (
     infer_trust,
     normalize_scores,
 )
+from .cadence import maintenance_status as _maintenance_cadence_status
 from .cadence import status as _cadence_status
 from .embeddings import Embedder
 from .failures import record_failure
@@ -642,6 +643,7 @@ class MemoryManager:
         explain: bool = False,
         scope: str = "",
         diversify: float = 0.0,
+        mmr_backend: str = "vector",
     ) -> RecallResult:
         """Merged semantic + lexical + recency recall.
 
@@ -650,6 +652,11 @@ class MemoryManager:
         paraphrases of the same memory and covers the topic instead. The
         diversity space is content embeddings (hashing, cheap), so it
         costs no extra provider calls.
+
+        ``mmr_backend``: ``"vector"`` (default) diversifies over
+        hashing-embedding cosine similarity; ``"token"`` diversifies
+        over token-Jaccard similarity via the retrieval spine —
+        zero embedding cost, purely lexical diversity.
 
         ``tags`` (comma-separated) keeps only records carrying ALL of the
         requested tags — the tag lane the /remember command populates.
@@ -851,7 +858,8 @@ class MemoryManager:
         if diversify > 0.0 and len(top) > 1:
             # MMR: pick from a wider pool so diversity has room to work.
             top = self._mmr_diversify(query, scored[: limit * 2],
-                                      limit, diversify)
+                                      limit, diversify,
+                                      mmr_backend=mmr_backend)
         if explain and top:
             # normalize_scores rescales so the top hit is 1.0 — record the
             # factor so the explanation traces the final score exactly.
@@ -867,14 +875,36 @@ class MemoryManager:
         return RecallResult(records=top, query=query, elapsed_ms=(time.perf_counter() - started) * 1000)
 
     def _mmr_diversify(self, query: str, candidates: list[MemoryRecord],
-                       limit: int, diversity: float) -> list[MemoryRecord]:
+                       limit: int, diversity: float, *,
+                       mmr_backend: str = "vector") -> list[MemoryRecord]:
         """MMR over content-embedding space (hashing, zero provider cost).
 
         ``diversity`` ∈ (0, 1] maps to MMR's (1 − λ): higher = more
         coverage, less repetition. Never raises — failure keeps the
         relevance order.
+
+        ``mmr_backend`` (both options, default ``"vector"``):
+        ``"vector"`` — MMR over hashing-embedding cosine similarity
+        (the current behaviour); ``"token"`` — MMR over token-Jaccard
+        similarity via the retrieval spine
+        (:func:`nomorals.retrieval.spine.mmr_rerank`), zero embedding
+        cost, purely lexical diversity.
         """
         try:
+            if mmr_backend == "token":
+                from ..retrieval.spine import Hit as _SpineHit
+                from ..retrieval.spine import mmr_rerank as _spine_mmr
+                hits = [_SpineHit(key=r.id, text=r.content or "",
+                                  score=r.score) for r in candidates]
+                selected = _spine_mmr(hits, top=limit,
+                                      lambda_=max(0.0, 1.0 - diversity))
+                by_id = {r.id: r for r in candidates}
+                ordered = [by_id[h.key] for h in selected if h.key in by_id]
+                return ordered or candidates[:limit]
+            if mmr_backend != "vector":
+                raise ValueError(
+                    f"unknown mmr_backend {mmr_backend!r}; "
+                    "choose 'vector' or 'token'")
             from .hybrid import Hit, mmr_select
             if self._diversity_embedder is None:
                 self._diversity_embedder = Embedder(provider="hashing",
@@ -1423,6 +1453,13 @@ class MemoryManager:
         except Exception as exc:  # noqa: BLE001
             record_failure("memory.health_cadence", exc)
             report["consolidation_cadence"] = {}
+        # The maintenance cadence: is the health()+auto-repair schedule
+        # alive, when does it next run, what did the last run fix.
+        try:
+            report["maintenance_cadence"] = _maintenance_cadence_status(self)
+        except Exception as exc:  # noqa: BLE001
+            record_failure("memory.health_maintenance", exc)
+            report["maintenance_cadence"] = {}
         report["degraded_recalls"] = len(self._health_events)
         report["recent_events"] = list(self._health_events[-10:])
         report["stats"] = dict(self.stats)
@@ -1484,6 +1521,60 @@ class MemoryManager:
                     _log.warning("repair_embeddings: %s failed: %s",
                                  record_id, classify(exc).message)
         except Exception as exc:  # noqa: BLE001
+            report["error"] = classify(exc).message
+        return report
+
+    def repair_fts(self, *, dry_run: bool = False) -> dict[str, Any]:
+        """Rebuild the FTS keyword index from the ``memories`` table.
+
+        Deletes every FTS document and repopulates from ``memories``
+        (rowid + content), so orphaned documents vanish and records
+        missing from FTS come back. Records are never touched — only
+        the keyword index is rebuilt, so this is safe to run on a
+        schedule. Fixes the state ``health()`` reports as
+        ``records_missing_fts`` / ``orphan_fts_documents``. Never raises.
+        """
+        report: dict[str, Any] = {
+            "dry_run": dry_run, "rebuilt": 0,
+            "records_missing_fts": 0, "orphan_fts_documents": 0,
+        }
+        try:
+            table = self.fts.table
+            missing = self.db.query(
+                f"SELECT m.id FROM memories m LEFT JOIN \"{table}\" f "
+                "ON f.rowid = m.rowid WHERE f.rowid IS NULL"
+            )
+            report["records_missing_fts"] = len(missing)
+            report["orphan_fts_documents"] = int(self.db.scalar(
+                f"SELECT COUNT(*) FROM \"{table}\" WHERE rowid NOT IN "
+                "(SELECT rowid FROM memories)",
+                default=0) or 0)
+            if dry_run:
+                return report
+            rows = self.db.query(
+                "SELECT rowid, content FROM memories ORDER BY rowid")
+            targets = [(int(r["rowid"]), [r["content"] or ""])
+                       for r in rows if (r["content"] or "").strip()]
+            report["rebuilt"] = self.fts.rebuild(lambda: iter(targets))
+        except Exception as exc:  # noqa: BLE001
+            report["error"] = classify(exc).message
+        return report
+
+    def auto_repair(self, *, dry_run: bool = False) -> dict[str, Any]:
+        """Scheduled self-healing: FTS rebuild + embedding repair.
+
+        Runs what ``health()`` reports as index drift —
+        :meth:`repair_fts` then :meth:`repair_embeddings` — and
+        returns the combined report. The maintenance cadence
+        (:mod:`nomorals.memory.cadence`) runs this on a schedule; it
+        is also safe to call by hand. Never raises.
+        """
+        report: dict[str, Any] = {"dry_run": dry_run, "ok": True}
+        try:
+            report["fts"] = self.repair_fts(dry_run=dry_run)
+            report["embeddings"] = self.repair_embeddings(dry_run=dry_run)
+        except Exception as exc:  # noqa: BLE001
+            report["ok"] = False
             report["error"] = classify(exc).message
         return report
 

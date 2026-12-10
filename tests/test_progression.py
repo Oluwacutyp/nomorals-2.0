@@ -109,6 +109,18 @@ class StatGrowthTests(unittest.TestCase):
         self.assertIn(styled_number(4), msg)
         self.assertIn("max HP", msg)
 
+    def test_level_up_message_reports_delta_not_cumulative(self):
+        # M-1: level 5 adds +4 max HP / +1 atk / +1 def — the old
+        # message printed the cumulative +16 HP / +4 atk as if one
+        # level granted them. The delta is the headline; the
+        # cumulative total is shown separately.
+        msg = describe_level_up(5)
+        self.assertIn(f"+{styled_number(4)} max HP", msg)
+        self.assertIn(f"+{styled_number(1)} atk", msg)
+        self.assertIn("this level", msg)
+        self.assertIn("total", msg)
+        self.assertIn(f"+{styled_number(16)} max HP", msg)
+
 
 # ── award_xp ─────────────────────────────────────────────────────────────────
 
@@ -137,6 +149,28 @@ class AwardXpTests(unittest.TestCase):
     def test_no_amount_no_crash(self):
         new_level, gained = award_xp(self.store, ADA, 0, "test")
         self.assertEqual((new_level, gained), (1, []))
+
+    def test_deferred_add_xp_still_reports_crossing(self):
+        # CR-1: add_xp returns None when the write is deferred —
+        # award_xp must derive the crossing from the expected total
+        # (pre-write XP + amount), not report no level gained.
+        orig = self.store._add_xp_once
+        self.store._add_xp_once = lambda *a, **k: False
+        try:
+            new_level, gained = award_xp(
+                self.store, ADA, xp_for_level(2), "test")
+        finally:
+            self.store._add_xp_once = orig
+        self.assertEqual(new_level, 2)
+        self.assertEqual(gained, [2])
+
+    def test_add_xp_returns_none_when_deferred(self):
+        orig = self.store._add_xp_once
+        self.store._add_xp_once = lambda *a, **k: False
+        try:
+            self.assertIsNone(self.store.add_xp(ADA.key, 10))
+        finally:
+            self.store._add_xp_once = orig
 
     def test_generic_table(self):
         self.assertGreater(generic_game_xp(True), generic_game_xp(None))
@@ -226,13 +260,28 @@ class EngineXpTests(unittest.TestCase):
         try:
             y = room.state["you"]
             bonus = level_stat_bonus(4)
-            self.assertEqual(y["max_hp"], 50 + bonus["max_hp"])
-            self.assertEqual(y["atk"], 10 + bonus["atk"])
-            self.assertEqual(y["def"], 5 + bonus["def"])
+            # the battle-start safety net grants level 4's points
+            # and auto-spends them (default mode), so the fighter
+            # carries the spent strength/stamina on top of the flat
+            # level bonus.
+            from nomorals.games.stats import StatStore
+            stats = StatStore(self.db).get(ADA.key)
+            self.assertEqual(
+                y["max_hp"],
+                50 + bonus["max_hp"] + stats.stamina * 6)
+            self.assertEqual(y["atk"],
+                             10 + bonus["atk"] + stats.strength)
+            self.assertEqual(
+                y["def"],
+                5 + bonus["def"] + stats.stamina // 2)
             # house gets dynamic enemy stats (spawned after progression);
-            # anti-wall guarantee keeps it competitive but weaker
-            h = room.state["house"]
-            self.assertLess(h["atk"], y["atk"])
+            # the power cap is the anti-wall guarantee: the house may
+            # out-power the player by at most 35%, never more. Its raw
+            # atk can exceed the player's on a good gear roll — the
+            # fight is decided by total power, not one stat.
+            self.assertLessEqual(
+                room.state["house_power"],
+                room.state["player_power"] * 1.35 + 1)
         finally:
             self.engine.quit("t:xps")
 
@@ -289,6 +338,9 @@ class LevelCommandTests(unittest.TestCase):
                     return self._eng
 
             text = Stub(engine)._control_level(player=ADA)
+            # /level now returns an ActionableMessage (buttons ride
+            # along); the assertions are about its text.
+            text = getattr(text, "text", text)
             self.assertIn("level 3", text)
             self.assertIn("XP", text)
             self.assertIn("arena stats", text)
@@ -316,17 +368,22 @@ class LevelCommandTests(unittest.TestCase):
 
             stub = Stub(engine)
             text = stub._control_gear("inventory", "", player=ADA)
+            text = getattr(text, "text", text)
             self.assertIn("katana_rare", text)
-            self.assertIn("coins", text)
+            # the balance rides as 🪙 + styled amount, no "coins" word
+            self.assertIn("🪙", text)
             # equip + unequip through the command layer
             out = stub._control_gear("equip", "katana_rare", player=ADA)
+            out = getattr(out, "text", out)
             self.assertIn("equipped", out)
             out = stub._control_gear("unequip", "weapon", player=ADA)
+            out = getattr(out, "text", out)
             self.assertIn("unequipped", out)
             # repair a worn piece through the command layer
             inst = engine.gear.find(ADA.key, "katana_rare")
             engine.gear.wear(inst.id, 5)
             out = stub._control_gear("repair", "katana_rare", player=ADA)
+            out = getattr(out, "text", out)
             self.assertIn("good as new", out)
         finally:
             engine.shutdown()

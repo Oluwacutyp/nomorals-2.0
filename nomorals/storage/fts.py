@@ -223,10 +223,32 @@ class FTSIndex:
             return
         self.db.execute(f'DELETE FROM "{self.table}" WHERE rowid = ?', (rowid,))
 
-    def rebuild(self) -> None:
+    def rebuild(self, source: Any = None) -> int:
+        """Delete and repopulate the index from ``source`` (H-34 / M-8).
+
+        The old implementation only ``DELETE``d the FTS table and
+        returned — an index rebuilt by it was empty until every record
+        was re-indexed by hand. Now ``source`` supplies the rows to
+        re-index: an iterable of ``(rowid, values)`` pairs, or a
+        zero-argument callable returning one (e.g. a query over the
+        source table). Returns the number of documents indexed.
+
+        ``source=None`` keeps the delete-only behaviour for callers
+        that re-index separately, but logs a warning: the index is
+        left empty, and that is almost never what the caller wanted.
+        """
         if not self.available:
-            return
+            return 0
         self.db.execute(f'DELETE FROM "{self.table}"')
+        if source is None:
+            _log.warning(
+                "fts rebuild(%s): no source given — index left empty; "
+                "pass source=(rowid, values) pairs to repopulate",
+                self.table,
+            )
+            return 0
+        pairs = source() if callable(source) else source
+        return self.put_many(pairs)
 
     def optimize(self) -> None:
         if not self.available:

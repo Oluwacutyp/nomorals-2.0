@@ -44,6 +44,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
+import urllib.request
 from urllib.parse import urlparse
 
 from ..core.errors import ToolError
@@ -499,14 +500,14 @@ class ProxyScraper:
 
     # -- transport ----------------------------------------------------------
     def _http_get(self, url: str) -> bytes:
-        import urllib.request
+        from ..core.http import http_urlopen
 
         request = urllib.request.Request(url, headers={
             "User-Agent": self.user_agent,
             "Accept": "*/*",
             "Accept-Language": "en-US,en;q=0.8",
         })
-        with urllib.request.urlopen(request, timeout=self.timeout) as resp:
+        with http_urlopen(request, timeout=self.timeout) as resp:
             return resp.read()
 
     def _fetch_non_get(self, name: str,

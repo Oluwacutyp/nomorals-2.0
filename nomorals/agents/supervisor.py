@@ -117,6 +117,35 @@ class _Record:
     restart_times: list[float] = field(default_factory=list)
 
 
+def _deep_reset_agent(agent: Agent) -> None:
+    """Deep-reset a supervised agent for a restart (H-10).
+
+    Reusing the dead instance with only ``state = IDLE`` left partial
+    state (buffers, cursors, half-written files, stale results)
+    behind. A fresh instance from ``factory`` is preferred; when no
+    factory is supplied this is the fallback: reset the lifecycle
+    state, clear the stale result and the finished children, and call
+    the agent's own ``reset_state()``/``reset()`` hook when it has
+    one. The budget is deliberately NOT reset — a restart must not
+    refund the tokens/cost the failed attempt already spent.
+    """
+    agent.state = AgentState.IDLE
+    agent.cancel_event.clear()
+    agent.result = None
+    try:
+        agent.children = []
+    except Exception:  # noqa: BLE001 - best-effort reset
+        pass
+    for hook in ("reset_state", "reset"):
+        fn = getattr(agent, hook, None)
+        if callable(fn):
+            try:
+                fn()
+            except Exception:  # noqa: BLE001 - a failing reset hook never blocks restart
+                _log.debug("supervisor deep-reset hook %s failed for %s", hook, agent.name)
+            break
+
+
 class Supervisor:
     """Watches and restarts agents and tasks."""
 
@@ -127,7 +156,13 @@ class Supervisor:
         budget: Any = None,
         on_event: Callable[[SupervisorEvent], None] | None = None,
         clock: Callable[[], float] = time.monotonic,
+        require_factory: bool = False,
     ) -> None:
+        # H-10, both options as config (new user rule): factory-fresh
+        # restarts (require_factory=True) AND deep-reset reuse
+        # (default False). Default is the safe deep-reset path; strict
+        # mode refuses to reuse a dead agent's state at all.
+        self.require_factory = bool(require_factory)
         self.policy = policy or RestartPolicy()
         self.budget = budget
         self.on_event = on_event
@@ -288,9 +323,17 @@ class Supervisor:
                 time.sleep(delay)
             if factory is not None:
                 current = factory()
+            elif getattr(self, "require_factory", False):
+                # H-10 strict form: no factory, no reuse of dead state.
+                self._emit(SupervisorEvent(
+                    "give_up", current.name,
+                    "no factory supplied for restart — refusing to "
+                    "reuse a dead agent's state"))
+                self.stats["give_ups"] += 1
+                record.given_up = True
+                return result
             else:
-                current.state = AgentState.IDLE
-                current.cancel_event.clear()
+                _deep_reset_agent(current)
 
     # ── teams ────────────────────────────────────────────────────────────────
     def run_all(
@@ -424,7 +467,19 @@ class Supervisor:
                 self._emit(SupervisorEvent("give_up", task.name, "budget exhausted"))
                 self.stats["give_ups"] += 1
                 break
+            # OTP intensity window (H-10): the old loop only counted
+            # lifetime restarts, so a task failing steadily forever
+            # never tripped the window. A burst inside
+            # ``window_seconds`` gives up even below max_restarts.
+            if self.policy.intensity_exceeded(record.restart_times, self._clock()):
+                self._emit(SupervisorEvent(
+                    "give_up", task.name,
+                    f"restart intensity exceeded: {self.policy.max_restarts} "
+                    f"restarts in {self.policy.window_seconds:g}s"))
+                self.stats["give_ups"] += 1
+                break
             record.restarts += 1
+            record.restart_times.append(self._clock())
             self.stats["restarts"] += 1
             self._emit(
                 SupervisorEvent("restart", task.name, f"attempt {record.restarts}: {task.error[:200]}")

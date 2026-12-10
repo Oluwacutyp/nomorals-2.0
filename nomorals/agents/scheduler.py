@@ -112,7 +112,7 @@ from ..core.errors import AmbiguousRef
 from ..core.events import Event, global_bus
 from ..core.ids import min_unique_prefix_len, new_id, resolve_id_prefix
 from ..core.logging_setup import get_logger
-from ..core.policy import CapabilitySet
+from ..core.policy import Capability, CapabilitySet
 from ..core.progress import (
     current_worker_abandoned as _current_worker_abandoned,
 )
@@ -162,6 +162,22 @@ HEAVY_WEIGHT_THRESHOLD = 1.0
 #: A job this late (seconds) is merely late, not missed — it runs normally.
 #: Older than this, the job's ``missed_fire_policy`` decides.
 MISSED_GRACE_SECONDS = 300.0
+
+#: How a scheduled tool/command call is granted (CR-9, new user rule:
+#: both options exist, default safe). ``"minimal"`` (default) derives a
+#: named, minimal grant from the job's declared tool — exactly the
+#: capability that tool declares, nothing more; an unknown tool, a tool
+#: with no capability, or ``capability="owner"`` (not a real capability)
+#: gets ``CapabilitySet.none()`` (deny-closed). ``"all"`` is the legacy
+#: ``CapabilitySet.all()`` grant, available only as an explicit opt-in
+#: for jobs that genuinely need it — it is the unsafe option and is
+#: logged every time it is used.
+SCHEDULER_GRANT_MODES = frozenset({"minimal", "all"})
+DEFAULT_TOOL_GRANT_MODE = "minimal"
+
+#: A firing claim goes stale after this long without a heartbeat
+#: (H-25): a dead driver's claim can then be stolen by the next tick.
+FIRING_CLAIM_STALE_AFTER_S = 300.0
 
 
 #: Words the schedule surfaces (chat ``/schedule``, ``nm schedule``)
@@ -825,7 +841,9 @@ class Scheduler:
                  redeliver_interval: float = 120.0,
                  resources: Any = None,
                  missed_grace_s: float = MISSED_GRACE_SECONDS,
-                 run_history_limit: int = 200) -> None:
+                 run_history_limit: int = 200,
+                 tool_grant_mode: str = DEFAULT_TOOL_GRANT_MODE,
+                 mission_runner: Any = None) -> None:
         self.context = context
         self.db = getattr(context, "db", None)
         self.notifier = Notifier(context, gateway=gateway)
@@ -851,9 +869,32 @@ class Scheduler:
         #: Per-job run-history retention: schedule_runs keeps this many
         #: rows per job (K8s successfulJobsHistoryLimit, but per job).
         self.run_history_limit = max(1, int(run_history_limit or 200))
+        self.tool_grant_mode = (str(tool_grant_mode or "minimal").strip().lower()
+                                if str(tool_grant_mode or "minimal").strip().lower()
+                                in SCHEDULER_GRANT_MODES else "minimal")
+        #: Optional MissionRunner for the tick-time watchdog (H-25):
+        #: when set, each tick runs ``health()`` + ``self_heal()`` on
+        #: stuck missions. None = no mission watchdog on this tick.
+        self.mission_runner = mission_runner
+        #: Consecutive tick-query failures + whether the owner was
+        #: alerted about them (H-25: transient vs fatal, re-queue/alert).
+        self._tick_query_failures = 0
+        self._tick_query_alerted = False
+        self.tool_grant_mode = (str(tool_grant_mode or "minimal").strip().lower()
+                                if str(tool_grant_mode or "minimal").strip().lower()
+                                in SCHEDULER_GRANT_MODES else "minimal")
+        #: Optional MissionRunner for the tick-time watchdog (H-25):
+        #: when set, each tick runs ``health()`` + ``self_heal()`` on
+        #: stuck missions. None = no mission watchdog on this tick.
+        self.mission_runner = mission_runner
+        #: Consecutive tick-query failures + whether the owner was
+        #: alerted about them (H-25: transient vs fatal, re-queue/alert).
+        self._tick_query_failures = 0
+        self._tick_query_alerted = False
         self._ensure_blackout_column()
         self._ensure_routine_column()
         self._ensure_run_status_column()
+        self._ensure_claim_column()
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._running_jobs = 0
@@ -988,6 +1029,171 @@ class Scheduler:
             except Exception:  # noqa: BLE001
                 _log.debug("scheduler routine backfill failed for %s",
                            row.get("id"), exc_info=True)
+
+    def _ensure_claim_column(self) -> None:
+        """Lazily add ``schedule_jobs.firing_claim`` (H-25 atomic claim).
+
+        Same discipline as the other _ensure_* columns: idempotent,
+        best-effort, never stops the scheduler.
+        """
+        if self.db is None:
+            return
+        try:
+            self.db.execute(
+                "ALTER TABLE schedule_jobs ADD COLUMN firing_claim "
+                "TEXT NOT NULL DEFAULT ''")
+        except Exception as exc:  # noqa: BLE001
+            if "duplicate column" not in str(exc).lower():
+                _log.debug("scheduler firing-claim column ensure failed: %s", exc)
+
+    # ── minimal grants (CR-9) ────────────────────────────────────────────
+    def grant_for_tool(self, tool: str) -> CapabilitySet:
+        """The grant a scheduled call of ``tool`` runs with.
+
+        ``"minimal"`` (default): exactly the tool's declared
+        capability, looked up live in the registry — a named, minimal
+        grant, never ``all()``. Unknown / capability-less / ``"owner"``
+        tools get ``CapabilitySet.none()`` (deny-closed). ``"all"``:
+        the legacy full grant, only when explicitly configured.
+        NOTE: a capability-less tool is ungated inside the registry
+        itself (``registry.py`` checks only ``if spec.capability``) —
+        the grant cannot gate what the registry never checks; that
+        registry change is listed in the worker report.
+        """
+        if self.tool_grant_mode == "all":
+            _log.warning("scheduler: tool %r runs with CapabilitySet.all() "
+                         "(tool_grant_mode='all' — explicit opt-in)", tool)
+            return CapabilitySet.all()
+        tools = getattr(self.context, "tools", None)
+        spec = None
+        if tools is not None:
+            getter = getattr(tools, "get", None)
+            if callable(getter):
+                try:
+                    spec = getter(tool)
+                except Exception:  # noqa: BLE001 - lookup failure is deny-closed
+                    spec = None
+        cap = str(getattr(spec, "capability", "") or "").strip() if spec is not None else ""
+        if cap and cap in Capability.ALL:
+            return CapabilitySet.of(cap)
+        return CapabilitySet.none()
+
+    def grant_for_command(self) -> CapabilitySet:
+        """Grant for a scheduled shell command (via the ``shell_run`` tool)."""
+        grant = self.grant_for_tool("shell_run")
+        if grant == CapabilitySet.none() and self.tool_grant_mode == "minimal":
+            # shell_run unregistered in this registry (test doubles):
+            # fall back to its declared capability name, not all().
+            return CapabilitySet.of(Capability.EXEC_SHELL)
+        return grant
+
+    # ── atomic firing claim (H-25) ───────────────────────────────────────
+    def _claim_job(self, job_id: str, *, now: float | None = None) -> str | None:
+        """Atomically claim ``job_id`` for this tick's firing.
+
+        ``UPDATE ... WHERE firing_claim IS NULL OR '' OR stale`` — two
+        processes (CLI + bot, two bot workers) cannot both claim the
+        same firing. Returns the claim token, or None when another
+        (live) driver holds the claim. A claim whose timestamp is
+        older than ``FIRING_CLAIM_STALE_AFTER_S`` is stolen. Returns
+        the token also when the DB cannot report rowcount (test
+        doubles) — the claim is then best-effort, never a crash.
+        """
+        if self.db is None:
+            return new_id("claim")
+        token = new_id("claim")
+        at = now if now is not None else time.time()
+        claim = f"{token}:{at:.3f}"
+        try:
+            cur = self.db.execute(
+                "UPDATE schedule_jobs SET firing_claim = ? WHERE id = ? "
+                "AND (firing_claim IS NULL OR firing_claim = '' OR "
+                "CAST(substr(firing_claim, instr(firing_claim, ':') + 1) "
+                "AS REAL) < ?)",
+                (claim, job_id, at - FIRING_CLAIM_STALE_AFTER_S))
+        except Exception as exc:  # noqa: BLE001 - claim is best-effort on odd DBs
+            _log.debug("scheduler claim failed for %s: %s", job_id, exc)
+            return token
+        try:
+            rowcount = int(getattr(cur, "rowcount", 1))
+        except (TypeError, ValueError):
+            return token
+        if rowcount == 1:
+            return token
+        if rowcount == 0:
+            return None
+        return token
+
+    def _release_claim(self, job_id: str, token: str | None) -> None:
+        """Release a firing claim — only if it is still ours."""
+        if self.db is None or not token:
+            return
+        try:
+            self.db.execute(
+                "UPDATE schedule_jobs SET firing_claim = '' WHERE id = ? "
+                "AND firing_claim LIKE ?",
+                (job_id, f"{token}:%"))
+        except Exception as exc:  # noqa: BLE001 - release is best-effort; stale claims expire
+            _log.debug("scheduler claim release failed for %s: %s", job_id, exc)
+
+    @staticmethod
+    def _classify_tick_error(exc: BaseException) -> str:
+        """``"transient"`` or ``"fatal"`` for a tick-level error (H-25).
+
+        Transient (re-queue: the due jobs stay due and fire next
+        tick): DB lock / busy / timeout, connection resets. Anything
+        else is fatal for this tick (alert, do not silently skip).
+        """
+        text = f"{type(exc).__name__}: {exc}".lower()
+        for marker in ("locked", "busy", "timeout", "timed out",
+                       "connection reset", "connection refused",
+                       "temporarily unavailable", "database is locked"):
+            if marker in text:
+                return "transient"
+        return "fatal"
+
+    def _note_tick_query_failure(self, exc: BaseException) -> None:
+        """Record a tick-query failure, re-queue + alert (H-25).
+
+        The due rows were never read, so nothing was dropped — the
+        jobs stay due and the next tick retries them. After 3
+        consecutive failures the owner is alerted once (until a clean
+        tick resets the streak).
+        """
+        self._tick_errors += 1
+        self._tick_query_failures += 1
+        kind = self._classify_tick_error(exc)
+        record_failure("scheduler.tick_query", exc)
+        _log.error("scheduler tick query failed (%s, streak %d): %s",
+                   kind, self._tick_query_failures, exc)
+        if self._tick_query_failures >= 3 and not self._tick_query_alerted:
+            self._tick_query_alerted = True
+            try:
+                self.notifier.publish(
+                    "schedule", "❌ scheduler tick failing",
+                    f"the due-job query has failed "
+                    f"{self._tick_query_failures} ticks in a row "
+                    f"({kind}): {exc}. Due jobs are still queued and "
+                    "will be retried — nothing was dropped.",
+                    output_kind="scheduled")
+            except Exception:  # noqa: BLE001 - alerting never breaks the tick
+                _log.debug("scheduler tick-failure alert failed", exc_info=True)
+
+    def _tick_mission_watchdog(self) -> None:
+        """Run health() + self_heal() on stuck missions (H-25)."""
+        runner = getattr(self, "mission_runner", None)
+        if runner is None:
+            return
+        try:
+            health = runner.health()
+        except Exception as exc:  # noqa: BLE001 - watchdog never breaks the tick
+            record_failure("scheduler.mission_health", exc)
+            return
+        for mission_id in (health or {}).get("stuck") or []:
+            try:
+                runner.self_heal(mission_id, background=True)
+            except Exception as exc:  # noqa: BLE001 - one heal never breaks the tick
+                record_failure("scheduler.mission_self_heal", exc)
 
     # ── cross-system wiring (bus + ledger; both fail-open) ────────────────
 
@@ -1700,8 +1906,13 @@ class Scheduler:
                 (now,),
             )
         except Exception as exc:  # noqa: BLE001
-            record_failure("scheduler.tick_query", exc)
+            # H-25: a query failure is NOT "no jobs due" — the rows
+            # were never read. Record + (after a streak) alert, and
+            # return: the jobs stay due and re-queue on the next tick.
+            self._note_tick_query_failure(exc)
             return []
+        self._tick_query_failures = 0
+        self._tick_query_alerted = False
         defer_heavy, pressure_reasons = self._pressure_gate()
         # Ghosts first: a worker abandoned by an earlier run is still a
         # live thread doing that job's work.  Prod each live one (its run
@@ -1830,6 +2041,8 @@ class Scheduler:
         for job_id in ran_job_ids:
             self._prune_runs(job_id)
         self._maybe_redeliver()
+        # H-25: the tick also drives the mission watchdog.
+        self._tick_mission_watchdog()
         # Error-budget heartbeat: a clean tick is success; any job crash
         # or tick-level error is failure. Feeds real scheduler ratios.
         try:
@@ -2865,6 +3078,33 @@ class Scheduler:
         now = started
         job_id = row["id"]
         job_name = row["name"]
+        # H-25 atomic claim: a second process that already claimed
+        # this firing makes this execution a no-op (not a duplicate).
+        # run_now() also flows through here, so manual runs claim too.
+        _claim = self._claim_job(job_id, now=now)
+        if _claim is None:
+            _log.warning("scheduler: job %s already claimed by another "
+                         "driver — skipping this firing", job_id)
+            return {"id": job_id, "name": job_name, "ok": False,
+                    "result": "skipped: already claimed by another driver",
+                    "seconds": 0.0, "next_run": row.get("next_run"),
+                    "will_retry": False, "retry_count": 0,
+                    "timed_out": False, "silent": False,
+                    "trigger_source": trigger_source}
+        try:
+            return self._execute_claimed(row, trigger_source=trigger_source,
+                                         _claim=_claim, started=started)
+        finally:
+            self._release_claim(job_id, _claim)
+
+    def _execute_claimed(self, row: dict[str, Any], *,
+                         trigger_source: str = "tick",
+                         _claim: str | None = None,
+                         started: float | None = None) -> dict[str, Any]:
+        started = time.time() if started is None else started
+        now = started
+        job_id = row["id"]
+        job_name = row["name"]
         # a real run clears any pressure-deferral streak
         self._deferrals.pop(job_id, None)
         self._emit_bus("scheduler.job.started", {
@@ -3203,7 +3443,7 @@ class Scheduler:
                         "up; job not run (NO_MODEL_BEHAVIOUR=hold)",
                         None, "held by the brain gate — no model up")
             _note = no_model_note(tool)
-        outcome = tools.call(tool, capabilities=CapabilitySet.all(), **args)
+        outcome = tools.call(tool, capabilities=self.grant_for_tool(tool), **args)
         if not outcome.ok:
             raise RuntimeError(f"tool {tool} failed: {getattr(outcome.error, 'message', outcome.error)}")
         value = outcome.value
@@ -3292,7 +3532,7 @@ class Scheduler:
             _note = no_model_note("shell_run")
         outcome = tools.call(
             "shell_run", command=command,
-            capabilities=CapabilitySet.all(),
+            capabilities=self.grant_for_command(),
         )
         if not outcome.ok:
             raise RuntimeError(f"command failed: {getattr(outcome.error, 'message', outcome.error)}")

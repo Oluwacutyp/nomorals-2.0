@@ -83,6 +83,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..core.logging_setup import get_logger
+from ..core.http import http_urlopen
 
 _log = get_logger(__name__)
 
@@ -474,7 +475,7 @@ def _http_get_json(url: str, *, timeout: float,
     req = urllib.request.Request(
         url, headers={"Accept": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with http_urlopen(req, timeout=timeout, max_body_bytes=max_payload_bytes, allow_private_ips=True) as resp:
             body = resp.read(max_payload_bytes + 1)
     except urllib.error.HTTPError as exc:
         raise A2AClientError(
@@ -771,7 +772,7 @@ class A2AClient:
             self.endpoint_url, data=raw, headers=self._headers(),
             method="POST")
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with http_urlopen(req, timeout=timeout, max_body_bytes=self._max_payload, allow_private_ips=True) as resp:
                 ctype = (resp.headers.get("Content-Type") or "").lower()
                 body = resp.read(self._max_payload + 1)
         except urllib.error.HTTPError as exc:

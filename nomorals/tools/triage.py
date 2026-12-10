@@ -46,6 +46,7 @@ from ..triage import urgency as _urgency
 from ..triage.engine import TriageEngine
 from ..triage.jobs import TRIAGE_SYNC_TOOL
 from ..triage.store import TriageStore, triage_path
+from ..core.policy import Capability
 
 __all__ = ["register"]
 
@@ -146,7 +147,7 @@ def register(registry: Any) -> None:
             "needs GitHub answers honestly as not connected, never a "
             "fabricated link."
         ),
-        capability="owner",
+        capability=Capability.NET_OUT,
     )
     def triage_tool(
         action: str = "queue",
@@ -349,7 +350,7 @@ def register(registry: Any) -> None:
                     "pass (the model rung only when the brain is up). "
                     "Scheduler-internal; runs hourly. Never raises — "
                     "a bad tick is recorded, never fatal to the job.",
-        capability="owner",
+        capability=Capability.NET_OUT,
         result_protocol="dict_ok",
     )
     def _triage_sync_tool() -> dict[str, Any]:

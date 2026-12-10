@@ -53,6 +53,7 @@ from ..media.effects.store import CompositionStore, effects_path
 from ..media.film.project import FilmError, FilmProject
 from ..media.film.render import render_project
 from ..media.film.store import FilmStore, film_path
+from ..core.policy import Capability
 
 __all__ = ["register"]
 
@@ -217,7 +218,7 @@ def register(registry: Any) -> None:
             "renders the finished video (name=, out=, narration_wav=, "
             "bed_wav=); action=delete drops a project (name=)."
         ),
-        capability="owner",
+        capability=Capability.MEDIA,
     )
     def filmcraft_tool(
         action: str = "list",
@@ -425,7 +426,7 @@ def register(registry: Any) -> None:
             "lists every effect with a real implementation; "
             "action=delete drops a composition (name=)."
         ),
-        capability="owner",
+        capability=Capability.MEDIA,
     )
     def effectcraft_tool(
         action: str = "list_effects",

@@ -3,9 +3,12 @@
 Properties that matter for a long-lived personal database:
 
 * **Versioned and ordered.** Migrations are integers; they apply in order, once.
-* **Checksummed.** The SHA-256 of each applied migration is stored. If someone
-  edits an already-applied migration, the runner refuses to start rather than
-  silently diverging — because a silently diverged schema is unrecoverable.
+* **Checksummed.** The full SHA-256 of each applied migration is stored.
+  If someone edits an already-applied migration, the runner refuses to
+  start rather than silently diverging — because a silently diverged
+  schema is unrecoverable. Rows written by older builds carry the legacy
+  16-hex-char prefix; those still validate (prefix match) and are
+  upgraded to full hashes the next time the row is rewritten.
 * **Source-hashed for code migrations.** SQL migrations hash their text; Python
   (``fn``) migrations hash their *source code*, not their docstring — a doc
   edit is not a schema change and must not trip the guard.
@@ -21,12 +24,23 @@ Properties that matter for a long-lived personal database:
 * **Cross-process safe.** ``apply_all`` holds an ``flock`` file lock while it
   works, then re-checks pending migrations *inside* the lock, so two processes
   (bot + CLI, bot + cron) can never double-apply a data migration.
-* **Forward-only by default.** Down-migrations are supported but never automatic;
-  dropping data without an explicit operator action is not a default.
+* **Forward-only by default.** Rollback is *unsupported* by default:
+  :meth:`MigrationRunner.rollback` refuses unless the runner was built
+  with ``rollback_mode="explicit-down"``, and even then only migrations
+  that carry a ``down`` (or one derivable by :func:`generate_down` for
+  additive DDL) roll back. Dropping data without an explicit operator
+  action is not a default. The honest modes, all available, default
+  safe: ``"unsupported"`` (refuse every rollback) vs
+  ``"explicit-down"`` (roll back only migrations with a down).
 * **Operator escape hatches, explicit only.** :meth:`MigrationRunner.repair`
-  accepts an edited migration's new checksum (logged, never silent) and
-  :meth:`MigrationRunner.baseline` stamps an existing database — both require
-  an explicit call; nothing here ever runs on its own.
+  accepts an edited migration's new checksum — it requires a ``reason``
+  string, records the reason, operator, and old/new checksums in the
+  ``schema_migration_audit`` table, and never runs silently.
+  :meth:`MigrationRunner.baseline` stamps an existing database — both
+  require an explicit call; nothing here ever runs on its own.
+  ``apply_all(strict=False)`` no longer silently ignores checksum
+  tampering: it requires the explicit ``allow_unchecked=True`` operator
+  flag plus an operator name, and writes the same audit event.
 """
 
 from __future__ import annotations
@@ -51,7 +65,7 @@ try:  # POSIX-only; the lock degrades to a no-op elsewhere
 except ImportError:  # pragma: no cover - non-POSIX platforms
     fcntl = None  # type: ignore[assignment]
 
-__all__ = ["Migration", "MigrationRunner", "SchemaError"]
+__all__ = ["Migration", "MigrationRunner", "SchemaError", "generate_down"]
 
 _log = get_logger(__name__)
 
@@ -123,13 +137,17 @@ class Migration:
 
     @property
     def checksum(self) -> str:
-        """Legacy checksum: SQL text, or the fn's docstring for code migrations.
+        """Full SHA-256 checksum: SQL text, or the fn's docstring for code
+        migrations.
 
-        Kept byte-identical so every already-applied row keeps validating.
+        Full 64-hex-char hashes since the audit fix (CR/H-13): the old
+        16-char truncation was 64 bits of collision resistance on a
+        tamper guard. Rows written by older builds still validate — see
+        :func:`_checksum_matches` (legacy prefix match).
         New code paths prefer :attr:`source_checksum`.
         """
         body = self.sql or (self.fn.__doc__ or self.name)
-        return hashlib.sha256(body.encode("utf-8")).hexdigest()[:16]
+        return hashlib.sha256(body.encode("utf-8")).hexdigest()
 
     @property
     def source_checksum(self) -> str:
@@ -139,11 +157,11 @@ class Migration:
         AST-normalized fingerprint of their code — comments, whitespace, and
         docstrings are stripped, so a doc edit no longer trips the tamper
         guard while any behavioral change does. Falls back to :attr:`checksum`
-        when the source is unavailable.
+        when the source is unavailable. Full SHA-256 (see :attr:`checksum`).
         """
         if self.fn is None:
             return self.checksum
-        return hashlib.sha256(_fn_fingerprint(self.fn).encode("utf-8")).hexdigest()[:16]
+        return hashlib.sha256(_fn_fingerprint(self.fn).encode("utf-8")).hexdigest()
 
     @property
     def label(self) -> str:
@@ -207,13 +225,92 @@ def _dropped_objects(sql: str) -> set[str]:
     return {_unquote_sql_name(m.group(1)).lower() for m in _DROP_RE.finditer(body)}
 
 
+def _checksum_matches(stored: str, current: str) -> bool:
+    """True when a stored checksum validates against the current one.
+
+    Full-hash equality, or a legacy 16-hex-char prefix match (rows
+    written before the full-SHA-256 change). A stored value that is
+    neither the full hash nor its legacy prefix is tampering, not
+    legacy.
+    """
+    stored = (stored or "").strip()
+    current = (current or "").strip()
+    if not stored or not current:
+        return False
+    if stored == current:
+        return True
+    return len(stored) == 16 and stored == current[:16]
+
+
+def generate_down(migration: Migration) -> str:
+    """Derive a ``down`` for an additive SQL migration, or ``""``.
+
+    The honest half of H-12: a migration that only *adds* objects can
+    be undone mechanically — ``CREATE TABLE x`` → ``DROP TABLE x``,
+    ``CREATE INDEX`` → ``DROP INDEX``, ``CREATE VIEW`` → ``DROP VIEW``.
+    Anything else (``ALTER TABLE ADD COLUMN`` — SQLite cannot drop a
+    column on old builds and the data in it would be lost anyway — data
+    migrations, ``fn`` migrations, destructive DDL) has no safe derived
+    down and returns ``""``: the caller must write one by hand or accept
+    that the migration is forward-only. An explicit ``migration.down``
+    always wins over a derived one.
+    """
+    if migration.down:
+        return migration.down
+    if not migration.sql:
+        return ""
+    body = re.sub(r"--[^\n]*", "", migration.sql)
+    downs: list[str] = []
+    for match in _CREATE_VIRTUAL_RE.finditer(body):
+        downs.append(f'DROP TABLE IF EXISTS "{_unquote_sql_name(match.group(1))}";')
+    for match in _CREATE_RE.finditer(body):
+        kind, name = match.group(1).lower(), _unquote_sql_name(match.group(2))
+        if kind == "table":
+            downs.append(f'DROP TABLE IF EXISTS "{name}";')
+        elif kind == "index":
+            downs.append(f'DROP INDEX IF EXISTS "{name}";')
+        elif kind == "view":
+            downs.append(f'DROP VIEW IF EXISTS "{name}";')
+        elif kind == "trigger":
+            downs.append(f'DROP TRIGGER IF EXISTS "{name}";')
+    # A migration that also drops, alters, inserts, or updates is not
+    # purely additive — a derived down would be a lie.
+    lowered = body.upper()
+    if re.search(r"\b(ALTER\s+TABLE|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|DROP\s+)", lowered):
+        return ""
+    return "\n".join(downs)
+
+
 class MigrationRunner:
-    """Applies migrations to a :class:`~nomorals.storage.db.Database`."""
+    """Applies migrations to a :class:`~nomorals.storage.db.Database`.
+
+    ``rollback_mode`` selects the rollback posture (H-12 — both modes
+    are implemented; the safe one is the default):
+
+    * ``"unsupported"`` (default): :meth:`rollback` always refuses.
+      Migrations are forward-only; a bad migration is fixed by a new
+      migration, not by rolling back.
+    * ``"explicit-down"``: :meth:`rollback` works, but only for
+      migrations that carry a ``down`` — explicit or derived by
+      :func:`generate_down`. A migration without one still refuses.
+    """
 
     TABLE = "schema_migrations"
 
-    def __init__(self, db: Any) -> None:
+    #: Audit table for operator overrides (repair / unchecked applies).
+    AUDIT_TABLE = "schema_migrations_audit"
+
+    #: Valid rollback postures.
+    ROLLBACK_MODES = ("unsupported", "explicit-down")
+
+    def __init__(self, db: Any, *, rollback_mode: str = "unsupported") -> None:
+        if rollback_mode not in self.ROLLBACK_MODES:
+            raise MigrationError(
+                f"unknown rollback_mode {rollback_mode!r}; "
+                f"choose from {', '.join(self.ROLLBACK_MODES)}"
+            )
         self.db = db
+        self.rollback_mode = rollback_mode
         self._ensure_table()
 
     def _ensure_table(self) -> None:
@@ -247,6 +344,70 @@ class MigrationRunner:
             )
             """
         )
+        # Operator-override audit trail (H-13): every repair() and every
+        # unchecked apply_all() lands here with its reason, so an edited
+        # migration can never be blessed silently.
+        self.db.execute(
+            f"""
+            CREATE TABLE IF NOT EXISTS {self.AUDIT_TABLE} (
+                id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                at            REAL NOT NULL,
+                operator      TEXT NOT NULL DEFAULT '',
+                action        TEXT NOT NULL,
+                version       INTEGER,
+                label         TEXT NOT NULL DEFAULT '',
+                old_checksum  TEXT NOT NULL DEFAULT '',
+                new_checksum  TEXT NOT NULL DEFAULT '',
+                reason        TEXT NOT NULL DEFAULT ''
+            )
+            """
+        )
+
+    def _audit_event(
+        self,
+        action: str,
+        *,
+        version: int | None,
+        label: str,
+        old_checksum: str,
+        new_checksum: str,
+        reason: str,
+        operator: str,
+    ) -> None:
+        """Append one operator-override event to the audit table.
+
+        Best-effort only when called outside a transaction the caller
+        owns — the table is created in :meth:`_ensure_table`, so a
+        missing table here means a genuinely broken database, and the
+        event is logged instead of raising.
+        """
+        try:
+            self.db.execute(
+                f"INSERT INTO {self.AUDIT_TABLE} "
+                "(at, operator, action, version, label, old_checksum, "
+                "new_checksum, reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    time.time(),
+                    operator or "",
+                    action,
+                    version,
+                    label or "",
+                    old_checksum or "",
+                    new_checksum or "",
+                    reason or "",
+                ),
+            )
+        except Exception as exc:  # noqa: BLE001 — audit never breaks the op
+            _log.warning("migration audit event could not be recorded: %s", exc)
+
+    def audit_history(self) -> list[dict[str, Any]]:
+        """Operator-override events, newest first. Never raises."""
+        try:
+            return self.db.query(
+                f"SELECT * FROM {self.AUDIT_TABLE} ORDER BY id DESC LIMIT 100"
+            )
+        except Exception:  # noqa: BLE001
+            return []
 
     # ── introspection ────────────────────────────────────────────────────────
     def applied(self) -> dict[int, dict[str, Any]]:
@@ -283,7 +444,7 @@ class MigrationRunner:
             stored = record.get("source_checksum") or record.get("checksum")
             current = (migration.source_checksum if record.get("source_checksum")
                        else migration.checksum)
-            if stored != current:
+            if not _checksum_matches(stored, current):
                 out.append(migration)
         return out
 
@@ -315,12 +476,12 @@ class MigrationRunner:
                 continue
             stored_source = record.get("source_checksum")
             if stored_source:
-                if stored_source != migration.source_checksum:
+                if not _checksum_matches(stored_source, migration.source_checksum):
                     problems.append(
                         f"migration {migration.label} was modified after being applied "
                         f"(stored source {stored_source}, now {migration.source_checksum})"
                     )
-            elif record["checksum"] != migration.checksum:
+            elif not _checksum_matches(record["checksum"], migration.checksum):
                 problems.append(
                     f"migration {migration.label} was modified after being applied "
                     f"(stored {record['checksum']}, now {migration.checksum})"
@@ -584,6 +745,8 @@ class MigrationRunner:
         lock_timeout_s: float = 60.0,
         target: int | None = None,
         out_of_order: bool = True,
+        allow_unchecked: bool = False,
+        operator: str = "",
     ) -> list[str]:
         """Apply every pending migration in version order, then repeatables.
 
@@ -597,6 +760,13 @@ class MigrationRunner:
         the default True preserves the historical apply-everything behavior.
         Repeatable migrations (``repeatable=True``) always run last and are
         re-applied whenever their checksum changed.
+
+        ``strict=False`` no longer silently ignores checksum tampering
+        (H-13): it requires the explicit operator flag
+        ``allow_unchecked=True`` *and* a non-empty ``operator`` name, and
+        every ignored problem is written to the audit table as an
+        ``unchecked_apply`` event. Without the flag, a non-strict call
+        raises exactly like a strict one.
 
         Raises :class:`MigrationError` if an applied migration has been edited
         (see :meth:`repair` for the explicit operator escape hatch), or if the
@@ -612,7 +782,29 @@ class MigrationRunner:
                     details={"problems": problems},
                 )
             if problems:
-                _log.warning("migration checksum problems ignored: %s", problems)
+                if not allow_unchecked or not (operator or "").strip():
+                    raise MigrationError(
+                        "refusing to migrate with unchecked checksum "
+                        "problems: pass strict=True (default) or the "
+                        "explicit operator flag allow_unchecked=True "
+                        "with an operator name; problems: "
+                        + "; ".join(problems),
+                        details={"problems": problems},
+                    )
+                _log.warning(
+                    "migration checksum problems IGNORED by operator %s: %s",
+                    operator, problems,
+                )
+                for problem in problems:
+                    self._audit_event(
+                        "unchecked_apply",
+                        version=None,
+                        label="",
+                        old_checksum="",
+                        new_checksum="",
+                        reason=problem,
+                        operator=operator,
+                    )
 
             start_version = self.current_version()
             applied: list[str] = []
@@ -684,7 +876,13 @@ class MigrationRunner:
         return applied
 
     # ── operator tools (explicit only, never automatic) ──────────────────────
-    def repair(self, migrations: Sequence[Migration]) -> list[str]:
+    def repair(
+        self,
+        migrations: Sequence[Migration],
+        *,
+        reason: str = "",
+        operator: str = "",
+    ) -> list[str]:
         """Accept the current definitions of edited migrations.
 
         This is the escape hatch for the checksum incident class (e.g. the
@@ -693,8 +891,21 @@ class MigrationRunner:
         current ones (with the old values in the warning log), and the source
         checksum is backfilled on legacy rows. Never called automatically.
 
+        ``reason`` is required (H-13): a non-empty string naming why the
+        migration was edited, written to the audit log
+        (``schema_migrations_audit``) alongside the operator, the old/new
+        checksums, and the timestamp. An empty reason raises
+        :class:`MigrationError` — a blessed edit with no reason is how a
+        tamper incident becomes invisible.
+
         Returns the labels that were repaired.
         """
+        if not (reason or "").strip():
+            raise MigrationError(
+                "repair() requires a reason string naming why the migration "
+                "was edited (it is written to the audit log); refusing to "
+                "bless an edited migration without one"
+            )
         done = self.applied()
         by_version = {m.version: m for m in migrations}
         repaired: list[str] = []
@@ -705,20 +916,31 @@ class MigrationRunner:
                     continue
                 stored_source = record.get("source_checksum")
                 mismatch = (
-                    stored_source != migration.source_checksum
+                    not _checksum_matches(stored_source, migration.source_checksum)
                     if stored_source
-                    else record["checksum"] != migration.checksum
+                    else not _checksum_matches(record["checksum"], migration.checksum)
                 )
                 if not mismatch:
                     continue
                 _log.warning(
                     "repair: migration %s checksum accepted (stored checksum=%s "
-                    "source=%s -> checksum=%s source=%s)",
+                    "source=%s -> checksum=%s source=%s) reason=%r operator=%r",
                     migration.label,
                     record["checksum"],
                     stored_source,
                     migration.checksum,
                     migration.source_checksum,
+                    reason,
+                    operator,
+                )
+                self._audit_event(
+                    "repair",
+                    version=version,
+                    label=migration.label,
+                    old_checksum=str(record["checksum"]),
+                    new_checksum=migration.checksum,
+                    reason=reason,
+                    operator=operator,
                 )
                 self.db.execute(
                     f"UPDATE {self.TABLE} SET checksum = ?, source_checksum = ? "
@@ -792,33 +1014,40 @@ class MigrationRunner:
             )
         return plan
 
-    def status(self, migrations: Sequence[Migration]) -> dict[str, Any]:
-        """One-dict health overview: version, pending plan, checksum problems."""
-        pending = self.pending(migrations)
-        versions = [m.version for m in migrations]
-        return {
-            "current_version": self.current_version(),
-            "latest_version": max(versions) if versions else 0,
-            "applied_count": len(self.applied()),
-            "pending": [m.label for m in pending],
-            "pending_count": len(pending),
-            "problems": self.validate(migrations),
-        }
-
     def rollback(self, migrations: Sequence[Migration], to_version: int) -> list[str]:
-        """Explicitly roll back migrations above ``to_version``. Never automatic."""
+        """Explicitly roll back migrations above ``to_version``. Never automatic.
+
+        Honest posture (H-12): rollback is **unsupported by default**.
+        A runner built with the default ``rollback_mode="unsupported"``
+        refuses every rollback — migrations are forward-only, and a bad
+        migration is fixed by a new migration. Build the runner with
+        ``rollback_mode="explicit-down"`` to enable rollback, and even
+        then only migrations that carry a ``down`` — explicit, or derived
+        by :func:`generate_down` for purely additive DDL — roll back. A
+        migration without one still refuses rather than guessing.
+        """
+        if self.rollback_mode == "unsupported":
+            raise MigrationError(
+                "rollback is unsupported: this runner was built with "
+                "rollback_mode='unsupported' (the default) — migrations "
+                "are forward-only. Fix a bad migration with a new "
+                "migration, or rebuild the runner with "
+                "rollback_mode='explicit-down' to roll back only "
+                "migrations that carry a down-migration."
+            )
         rolled: list[str] = []
         by_version = {m.version: m for m in migrations}
         for version in sorted(self.applied(), reverse=True):
             if version <= to_version:
                 break
             migration = by_version.get(version)
-            if migration is None or not migration.down:
+            down = generate_down(migration) if migration is not None else ""
+            if migration is None or not down:
                 raise MigrationError(
                     f"migration {version} has no down-migration; cannot roll back safely"
                 )
             with self.db.transaction():
-                self.db.execute_statements(migration.down)
+                self.db.execute_statements(down)
                 self.db.execute(f"DELETE FROM {self.TABLE} WHERE version = ?", (version,))
             rolled.append(f"{version:04d}")
         return rolled

@@ -53,6 +53,9 @@ def _offline_kwargs(spec: ProviderSpec, **extra: Any) -> dict[str, Any]:
         kwargs[spec.auth.kwarg] = _sentinel(spec)
     if spec.id == "openai_compat":
         kwargs["model"] = "conformance-model"
+    if spec.id == "mock":
+        # H-16: the mock is explicit opt-in; the conformance suite opts in.
+        kwargs["allow_mock"] = True
     kwargs.update(extra)
     return kwargs
 
@@ -182,7 +185,7 @@ class RoundTripConformance(unittest.TestCase):
         for spec in SPECS:
             with self.subTest(provider=spec.id):
                 if spec.id == "mock":
-                    provider = build_provider("mock")
+                    provider = build_provider("mock", allow_mock=True)
                     resp = provider.chat([Message.user("hello")])
                     self.assertTrue(resp.ok)
                     self.assertTrue(resp.text)
@@ -277,7 +280,7 @@ class FailureClassificationConformance(unittest.TestCase):
         self.assertEqual(info.failure_class, FailureClass.RATE_LIMITED)
 
     def test_mock_failure_is_an_error_response(self):
-        provider = build_provider("mock", failure_rate=1.0)
+        provider = build_provider("mock", failure_rate=1.0, allow_mock=True)
         resp = provider.chat([Message.user("hello")])
         self.assertFalse(resp.ok)
         self.assertEqual(classify_failure(resp.error).failure_class,

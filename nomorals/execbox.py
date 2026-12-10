@@ -229,8 +229,10 @@ class CodeRunner:
         if lang == "awk":
             # awk reads the program, then data on stdin
             command = f"{info.binary} -f {src}"
-        if stdin:
-            command = f"{command} <<'NM_STDIN'\n{stdin}\nNM_STDIN"
+        # CR-5: stdin is NEVER interpolated into the command string
+        # (a fixed heredoc delimiter lets a payload line break out into
+        # shell execution). It travels via run_sandboxed(stdin=...) ->
+        # Popen.communicate(input=...).
 
         limits = SandboxLimits(cpu_seconds=int(timeout))
         result = None
@@ -241,13 +243,13 @@ class CodeRunner:
             cassette = (GenericCassetteStore(cassette_dir, filename="network_cassettes.jsonl")
                         if cassette_dir else None)
             result = run_sandboxed_l2(
-                command, cwd=work, timeout=timeout, stdin="",
+                command, cwd=work, timeout=timeout, stdin=stdin,
                 limits=limits,
                 egress_token=egress_token, cassette=cassette,
                 cassette_mode=cassette_mode)
         else:
             result = run_sandboxed(
-                command, cwd=work, timeout=timeout, network=False, stdin="",
+                command, cwd=work, timeout=timeout, network=False, stdin=stdin,
                 limits=limits)
         stdout = (result.get("stdout") or "")[:MAX_OUTPUT]
         stderr = (result.get("stderr") or "")[:MAX_OUTPUT]
@@ -528,7 +530,18 @@ class CodeRunner:
         return "\n".join(lines), files
 
     def _fix_project(self, root: "Path", ctx: str,
-                     run_result: dict[str, Any]) -> tuple[list[tuple["Path", str]], str]:
+                     run_result: dict[str, Any],
+                     *, fix_policy: str = "reject",
+                     max_fix_files: int = 0,
+                     max_fix_bytes: int = 0) -> tuple[list[tuple["Path", str]], str]:
+        # CR-4 fix policies (all options, safe default "reject"):
+        #   "reject" — a FILE section escaping the project root (or an
+        #     absolute path / symlink) is skipped + logged.
+        #   "allow" — escapes are written anyway; ONLY with the explicit
+        #     env opt-in NM_EXECBOX_ALLOW_FIX_ESCAPE=1 (a bare config
+        #     value can never allow it).
+        # Caps (max_fix_files / max_fix_bytes) are configurable per call;
+        # 0 = no cap, which is the default.
         """One rewrite round. Returns (list of (path, new_content), note)."""
         router = getattr(self.context, "router", None)
         if router is None:
@@ -566,6 +579,11 @@ class CodeRunner:
             if not resp.ok or not (resp.text or "").strip():
                 return [], f"model fix failed: {resp.error or 'empty response'}"
             out: list[tuple[Path, str]] = []
+            # CR-4: model output is untrusted — containment, caps.
+            _root = root.resolve() if root.is_dir() else root.parent.resolve()
+            _MAX_FIX_FILES = int(max_fix_files)
+            _MAX_FIX_BYTES = int(max_fix_bytes)
+            _allow_escape = fix_policy == "allow" and os.environ.get("NM_EXECBOX_ALLOW_FIX_ESCAPE", "") in {"1", "true", "yes"}
             for m in re.finditer(
                     r"#\s*FILE:\s*(\S+)\s*\n"
                     r"```[a-zA-Z0-9_+-]*\s*\n(.*?)```",
@@ -574,7 +592,31 @@ class CodeRunner:
                 content = m.group(2).rstrip("\n") + "\n"
                 if not self._CODE_TOKENS.search(content):
                     continue  # chatty garbage, not code
-                target = (root / rel) if root.is_dir() else root
+                if _MAX_FIX_FILES and len(out) >= _MAX_FIX_FILES:
+                    _log.warning("execbox _fix_project: file-count cap %d hit; ignoring further FILE sections", _MAX_FIX_FILES)
+                    break
+                if _MAX_FIX_BYTES and len(content.encode("utf-8", errors="ignore")) > _MAX_FIX_BYTES:
+                    _log.warning("execbox _fix_project: skipping oversized FILE section %r (>%d bytes)", rel, _MAX_FIX_BYTES)
+                    continue
+                if Path(rel).is_absolute() and not _allow_escape:
+                    _log.warning("execbox _fix_project: rejecting absolute path %r", rel)
+                    continue
+                try:
+                    target = (_root / rel).resolve()
+                    target.relative_to(_root)
+                except (ValueError, RuntimeError):
+                    if _allow_escape:
+                        _log.warning("execbox _fix_project: ALLOWING escape %r (fix_policy=allow, NM_EXECBOX_ALLOW_FIX_ESCAPE=1)", rel)
+                    else:
+                        _log.warning("execbox _fix_project: rejecting path escaping project root: %r", rel)
+                        continue
+                # Symlink escape: a pre-existing symlink inside the root
+                # pointing out is caught by resolve()+relative_to above;
+                # a symlink component that is itself the target is also
+                # rejected when it already exists and points outside.
+                if target.is_symlink():
+                    _log.warning("execbox _fix_project: rejecting symlinked target %r", rel)
+                    continue
                 out.append((target, content))
             if not out:
                 return [], ("model returned no usable FILE sections "
@@ -586,7 +628,10 @@ class CodeRunner:
     def run_project_until_green(self, path: str, *,
                                 max_rounds: int = 4,
                                 timeout: float = 180.0,
-                                command: str = "") -> dict[str, Any]:
+                                command: str = "",
+                                fix_policy: str = "reject",
+                                max_fix_files: int = 0,
+                                max_fix_bytes: int = 0) -> dict[str, Any]:
         """Run a FILE or whole PROJECT until its test suite is green.
 
         Green = exit 0 of the suite: unittest/pytest for Python,
@@ -601,7 +646,10 @@ class CodeRunner:
         max_rounds = max(1, min(int(max_rounds), 10))
         root = self._resolve_target(path)
         if command:
-            cmd = command.split()
+            import shlex as _shlex
+            cmd = _shlex.split(command)
+            if not cmd:
+                raise ToolError("empty command")
             label = command
         else:
             cmd, label = self._test_command(root)
@@ -611,12 +659,10 @@ class CodeRunner:
         green = False
         files_changed: list[str] = []
         for round_no in range(1, max_rounds + 1):
-            try:
-                final = self._run_cmd(cmd, cwd, timeout)
-            except subprocess.TimeoutExpired:
-                final = {"exit_code": -1, "ok": False, "stdout": "",
-                         "stderr": f"timed out after {timeout}s",
-                         "timed_out": True, "seconds": timeout}
+            # M-13: _run_cmd reports timeouts in-band (timed_out) via
+            # run_sandboxed and never raises TimeoutExpired — the old
+            # except here was dead code and is removed.
+            final = self._run_cmd(cmd, cwd, timeout)
             entry = {
                 "round": round_no, "exit_code": final.get("exit_code"),
                 "ok": final.get("ok"),
@@ -632,7 +678,10 @@ class CodeRunner:
             if round_no >= max_rounds:
                 break
             ctx, _files = self._project_context(root, final)
-            fixes, note = self._fix_project(root, ctx, final)
+            fixes, note = self._fix_project(root, ctx, final,
+                                            fix_policy=fix_policy,
+                                            max_fix_files=max_fix_files,
+                                            max_fix_bytes=max_fix_bytes)
             entry["fix_note"] = note
             if not fixes:
                 break

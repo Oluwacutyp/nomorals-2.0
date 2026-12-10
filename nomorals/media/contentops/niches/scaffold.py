@@ -1,4 +1,16 @@
-"""Scaffold new niche plugins — generates a working, importable skeleton."""
+"""Scaffold new niche plugins — generates a working, importable skeleton.
+
+Validation (M-20): a generated skeleton is NOT valid until every TODO
+field is filled. :func:`scaffold` refuses (``ValueError``) when the
+supplied ``thesis``/``cadence`` still contain ``TODO`` markers, and
+:func:`validate_scaffold` / :func:`validate_plugin_source` fail any
+generated (or hand-written) plugin whose script prompt, visual
+strategy, title/description templates, hashtags or ``ypp_rationale``
+still contain a ``TODO``. The escape hatch is explicit:
+``scaffold(..., allow_todo=True)`` generates the draft skeleton as
+before, for filling in by hand — it is a draft, and
+:func:`validate_scaffold` will still fail it until the TODOs are gone.
+"""
 
 from __future__ import annotations
 
@@ -90,20 +102,70 @@ register({classname}())
 '''
 
 
+#: Fields that must not contain a TODO marker in a valid plugin.
+_TODO_FIELDS = ("thesis", "title_template", "description_template",
+                "hashtags", "ypp_rationale", "_STYLE", "_SCENES",
+                "script_prompt", "visual_strategy")
+
+
+def validate_plugin_source(source: str) -> list[str]:
+    """Return the TODO problems in a plugin's source (empty = valid).
+
+    A problem is named per TODO marker found in the plugin's content
+    fields — a bare ``TODO`` anywhere in the file counts, so a
+    ``TODO`` left in a comment or a voice note fails too. Use
+    :func:`validate_scaffold` for a file on disk.
+    """
+    problems: list[str] = []
+    for lineno, line in enumerate((source or "").splitlines(), 1):
+        if "TODO" in line:
+            problems.append(f"line {lineno}: unresolved TODO: {line.strip()[:100]}")
+    return problems
+
+
+def validate_scaffold(path: str | Path) -> list[str]:
+    """Validate a generated plugin file. Returns problems (empty = valid)."""
+    return validate_plugin_source(Path(path).read_text(encoding="utf-8"))
+
+
 def scaffold(name: str, *, dest_dir: str | Path | None = None,
-             thesis: str = "TODO: one-line content thesis",
+             thesis: str | None = None,
              cadence: float = 1.0,
-             overwrite: bool = False) -> str:
+             overwrite: bool = False,
+             allow_todo: bool = False) -> str:
     """Generate a working plugin skeleton file for niche ``name``.
 
     Writes ``<name>.py`` into the niches package (or ``dest_dir``), ready
     to import and register. Returns the written file path. The skeleton
     imports cleanly and self-registers — validation passes once the TODO
     sections are filled in with real content.
+
+    Two modes (M-20, both supported — the caller chooses):
+
+    * Draft mode — ``thesis=None`` (the default, what the CLI's
+      ``niche add`` uses): generates the skeleton with the TODO
+      placeholders intact, exactly as before. The result is a draft:
+      :func:`validate_scaffold` fails it until every TODO field is
+      filled in by hand.
+    * Valid mode — a real ``thesis`` is supplied: the scaffold refuses
+      (``ValueError``) when that thesis is empty or still contains a
+      ``TODO`` marker, unless ``allow_todo=True`` is passed explicitly
+      to generate a draft anyway. A generated file still fails
+      :func:`validate_scaffold` until its remaining TODO sections
+      (style, scenes, title, hashtags, rationale) are filled.
     """
     name = (name or "").strip().lower()
     if not re.match(r"^[a-z0-9_]+$", name):
         raise ValueError(f"niche name must be a lowercase slug, got {name!r}")
+    if thesis is None:
+        # Draft mode: keep the historical TODO placeholder thesis.
+        thesis = "TODO: one-line content thesis"
+    elif not allow_todo and ("TODO" in thesis or not thesis.strip()):
+        raise ValueError(
+            "refusing to scaffold niche %r: thesis is empty or still "
+            "contains a TODO marker — fill in a real one-line content "
+            "thesis, or pass allow_todo=True to generate a draft "
+            "skeleton" % name)
     package_dir = Path(__file__).resolve().parent
     target = Path(dest_dir) if dest_dir else package_dir
     path = target / f"{name}.py"

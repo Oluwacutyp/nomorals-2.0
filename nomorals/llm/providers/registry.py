@@ -117,6 +117,14 @@ class ProviderSpec:
     models_hook: str = ""
     #: Runs without leaving the operator's machine.
     local: bool = False
+    #: H-16: this provider is only built when explicitly opted into
+    #: (``allow_mock=True`` or ``NM_ALLOW_MOCK_PROVIDER=1``). The
+    #: mock is the scripted offline floor — it must never be the
+    #: silent default a fresh install boots with. Direct construction
+    #: (``MockProvider()``) is already explicit and is unaffected; the
+    #: gate lives on the registry build path, which is how production
+    #: code obtains providers.
+    requires_explicit_opt_in: bool = False
     notes: str = ""
     verification: Verification = field(default_factory=Verification)
 
@@ -136,6 +144,26 @@ class ProviderSpec:
         return cls
 
     def build(self, **kwargs: Any) -> LLMProvider:
+        """Build the provider, enforcing the explicit opt-in gate.
+
+        Specs with ``requires_explicit_opt_in`` (the mock) refuse to
+        build unless the caller passes ``allow_mock=True`` or the
+        ``NM_ALLOW_MOCK_PROVIDER=1`` env var is set — the opt-in flag
+        is consumed here, never forwarded to the provider constructor.
+        """
+        if self.requires_explicit_opt_in:
+            import os
+
+            opted_in = bool(kwargs.pop("allow_mock", False)) or os.environ.get(
+                "NM_ALLOW_MOCK_PROVIDER", "") == "1"
+            if not opted_in:
+                raise ValueError(
+                    f"provider {self.id!r} requires an explicit opt-in: "
+                    "pass allow_mock=True to build_provider() (or set "
+                    "NM_ALLOW_MOCK_PROVIDER=1). The mock serves scripted "
+                    "replies, not a real model — it must never be built "
+                    "by default."
+                )
         return self.load_class()(**kwargs)
 
     def roster(self) -> list[str]:
@@ -185,6 +213,7 @@ class ProviderSpec:
             "default_base_url": self.default_base_url,
             "models_hook": self.models_hook,
             "local": self.local,
+            "requires_explicit_opt_in": self.requires_explicit_opt_in,
             "notes": self.notes,
             "verification": self.verification.to_dict(),
         }
@@ -386,7 +415,10 @@ register_provider_spec(ProviderSpec(
     capabilities=frozenset({"chat", "complete", "embed"}),
     default_model="mock-7b",
     local=True,
-    notes="Deterministic offline provider; the test/offline floor.",
+    requires_explicit_opt_in=True,
+    notes="Deterministic offline provider; the test/offline floor. "
+          "Explicit opt-in only (allow_mock=True / NM_ALLOW_MOCK_PROVIDER=1) — "
+          "never a default.",
     verification=Verification(
         status="conformance", when="2026-11-05",
         how="shared conformance suite (tests/test_llm_provider_conformance.py); offline by construction",

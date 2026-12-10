@@ -524,5 +524,5 @@ def test_pin_add_xp():
     store = PlayerStore(FakeDB(
         one={"SELECT * FROM": dict(FULL_ROW)},
         fail={"SELECT xp FROM": True}))
-    assert store.add_xp("telegram:Mary", 10) == 0
+    assert store.add_xp("telegram:Mary", 10) is None
     assert _sites() == ["players.add_xp"]

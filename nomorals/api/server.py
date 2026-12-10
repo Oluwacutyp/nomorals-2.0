@@ -111,17 +111,19 @@ def _new_request_id(headers: Any) -> str:
         return presented
     return f"req_{new_id()[:12]}"
 
-#: Default cap on a single request body (1 MiB). Constructor-configurable;
-#: when not given, ``settings.api.max_body_mb`` is honored if positive.
-DEFAULT_MAX_BODY_BYTES = 1_048_576
-#: Default cap on JSON nesting depth.
-DEFAULT_MAX_JSON_DEPTH = 64
-#: Default cap on the length of any single JSON string (characters).
-DEFAULT_MAX_JSON_STRING_LEN = 1_048_576
-#: Default cap on total JSON string payload (UTF-8 bytes, keys included).
-DEFAULT_MAX_JSON_TOTAL_STRING_BYTES = 4_194_304
-#: Default cap on the element count of any single JSON array or object.
-DEFAULT_MAX_JSON_ELEMENTS = 10_000
+#: No hard cap by default: 0 means unlimited. A caller may opt in to a
+#: cap via the constructor arguments or ``settings.api.max_body_mb``.
+#: Previously the body default was 1 MiB, with JSON depth 64, string
+#: 1 MiB, total string payload 4 MiB, and 10,000 elements.
+DEFAULT_MAX_BODY_BYTES = 0
+#: Default cap on JSON nesting depth (0 = unlimited).
+DEFAULT_MAX_JSON_DEPTH = 0
+#: Default cap on the length of any single JSON string (characters; 0 = unlimited).
+DEFAULT_MAX_JSON_STRING_LEN = 0
+#: Default cap on total JSON string payload (UTF-8 bytes, keys included; 0 = unlimited).
+DEFAULT_MAX_JSON_TOTAL_STRING_BYTES = 0
+#: Default cap on the element count of any single JSON array or object (0 = unlimited).
+DEFAULT_MAX_JSON_ELEMENTS = 0
 
 #: Content-Security-Policy for every response (MWG legacy-scan audit,
 #: 2026-11-14 — the API set none before this). The HTML pages it serves
@@ -404,37 +406,37 @@ def _json_limit_error(
     stack: list[tuple[Any, int]] = [(body, 0)]
     while stack:
         node, depth = stack.pop()
-        if depth > max_depth:
+        if max_depth and depth > max_depth:
             return f"JSON exceeds max nesting depth of {max_depth}", 400
         if isinstance(node, str):
-            if len(node) > max_string_len:
+            if max_string_len and len(node) > max_string_len:
                 return (
                     f"JSON string exceeds max length of {max_string_len} characters",
                     413,
                 )
             total_string_bytes += len(node.encode("utf-8"))
-            if total_string_bytes > max_total_string_bytes:
+            if max_total_string_bytes and total_string_bytes > max_total_string_bytes:
                 return (
                     "JSON string payload exceeds "
                     f"{max_total_string_bytes} bytes total",
                     413,
                 )
         elif isinstance(node, dict):
-            if len(node) > max_elements:
+            if max_elements and len(node) > max_elements:
                 return (
                     f"JSON object exceeds max element count of {max_elements}",
                     413,
                 )
             for key, value in node.items():
                 if isinstance(key, str):
-                    if len(key) > max_string_len:
+                    if max_string_len and len(key) > max_string_len:
                         return (
                             "JSON object key exceeds max length of "
                             f"{max_string_len} characters",
                             413,
                         )
                     total_string_bytes += len(key.encode("utf-8"))
-                    if total_string_bytes > max_total_string_bytes:
+                    if max_total_string_bytes and total_string_bytes > max_total_string_bytes:
                         return (
                             "JSON string payload exceeds "
                             f"{max_total_string_bytes} bytes total",
@@ -442,7 +444,7 @@ def _json_limit_error(
                         )
                 stack.append((value, depth + 1))
         elif isinstance(node, (list, tuple)):
-            if len(node) > max_elements:
+            if max_elements and len(node) > max_elements:
                 return (
                     f"JSON array exceeds max element count of {max_elements}",
                     413,
@@ -491,8 +493,8 @@ class APIServer:
                 if configured_mb and int(configured_mb) > 0
                 else DEFAULT_MAX_BODY_BYTES
             )
-        if max_body_bytes < 1:
-            raise ValueError("max_body_bytes must be positive")
+        if max_body_bytes < 0:
+            raise ValueError("max_body_bytes must be >= 0 (0 = unlimited)")
         self.max_body_bytes = max_body_bytes
         self.default_principal = Principal(
             name="local",
@@ -1699,16 +1701,17 @@ def _make_handler(server: APIServer) -> type[BaseHTTPRequestHandler]:
 
         def _read_capped(self, cap: int) -> bytes | None:
             """Read an unknown-length body, returning ``None`` if it exceeds
-            ``cap`` bytes (callers translate that to 413)."""
+            ``cap`` bytes (callers translate that to 413). ``cap <= 0``
+            means unlimited: read to EOF with no cap."""
             chunks: list[bytes] = []
             total = 0
             while True:
-                chunk = self.rfile.read(min(65536, cap + 1 - total))
+                chunk = self.rfile.read(65536 if cap <= 0 else min(65536, cap + 1 - total))
                 if not chunk:
                     break
                 chunks.append(chunk)
                 total += len(chunk)
-                if total > cap:
+                if cap > 0 and total > cap:
                     return None
             return b"".join(chunks)
 
@@ -1737,7 +1740,7 @@ def _make_handler(server: APIServer) -> type[BaseHTTPRequestHandler]:
                 return None, f"invalid Content-Length {raw_length!r}", 400
             if length < 0:
                 return None, "Content-Length must not be negative", 400
-            if length > server.max_body_bytes:
+            if server.max_body_bytes and length > server.max_body_bytes:
                 # Rejected before reading a single byte of the body.
                 return None, (
                     f"Content-Length {length} exceeds max body size of "
@@ -1769,7 +1772,7 @@ def _make_handler(server: APIServer) -> type[BaseHTTPRequestHandler]:
                 if raw[pos:pos + 2] != b"\r\n":
                     return None, "malformed chunked body", 400
                 pos += 2
-                if len(out) > server.max_body_bytes:
+                if server.max_body_bytes and len(out) > server.max_body_bytes:
                     return None, (
                         f"body exceeds max of {server.max_body_bytes} bytes"
                     ), 413
@@ -2394,10 +2397,13 @@ def _coerce_cors_origins(
 def serve(
     context: Any,
     *,
-    host: str = "127.0.0.1",
+    host: str | None = None,
     port: int = 8787,
     token: str = "",
     background: bool = False,
+    expose: bool = False,
+    bind_mode: str | None = None,
+    max_workers: int = 8,
     principals: dict[str, Principal | tuple[str, CapabilitySet]] | None = None,
     max_body_bytes: int | None = None,
     protocols: bool = True,
@@ -2415,6 +2421,45 @@ def serve(
     CORS off; a list (or comma-separated string) enables origin echoing
     plus the OPTIONS preflight for the listed origins.
     """
+    # M-16/CR-3 bind modes (all options, safe default "loopback"):
+    #   loopback — non-loopback host is refused outright.
+    #   token — non-loopback allowed only with a token (expose=True or
+    #     NM_API_EXPOSE=1 selects this mode for one serve() call).
+    #   open — non-loopback without a token, only with the explicit env
+    #     opt-in NM_API_ALLOW_OPEN=1 (config alone can never open it).
+    # bind_mode may come from serve(..., bind_mode=), the settings
+    # api.bind_mode, or NM_API_BIND_MODE.
+    import os as _os
+    if host is None:
+        host = getattr(
+            getattr(getattr(context, "settings", None), "api", None),
+            "host", "127.0.0.1") or "127.0.0.1"
+    _loopback = str(host).strip().lower() in {"127.0.0.1", "::1", "localhost"} \
+        or str(host).strip().lower().startswith("127.")
+    _mode = (bind_mode or getattr(
+        getattr(getattr(context, "settings", None), "api", None),
+        "bind_mode", None) or "loopback").strip().lower()
+    if expose or _os.environ.get("NM_API_EXPOSE", "").strip() in {"1", "true", "yes"}:
+        _mode = "token" if _mode == "loopback" else _mode
+    _tok = token or (context.settings.api.token if getattr(getattr(context, "settings", None), "api", None) is not None else "")
+    if not _loopback:
+        if _mode == "loopback":
+            raise NoMoralsError(
+                f"api refusing non-loopback bind {host!r} in bind_mode="
+                "'loopback' (bind 127.0.0.1, or bind_mode='token' with a "
+                "token, or bind_mode='open' with NM_API_ALLOW_OPEN=1)")
+        if _mode == "token" and not (_tok or "").strip():
+            raise NoMoralsError(
+                f"api refusing non-loopback bind {host!r} with no auth token "
+                "configured (set api.token / NM_API_TOKEN)")
+        if _mode == "open" and _os.environ.get("NM_API_ALLOW_OPEN", "") not in {"1", "true", "yes"}:
+            raise NoMoralsError(
+                f"api bind_mode='open' with non-loopback host {host!r} "
+                "requires the explicit env opt-in NM_API_ALLOW_OPEN=1")
+        if _mode == "open":
+            _log.warning("api listening non-loopback WITHOUT an auth token (bind_mode=open, NM_API_ALLOW_OPEN=1)")
+    elif _mode not in {"loopback", "token", "open"}:
+        raise NoMoralsError(f"api bind_mode must be loopback|token|open; got {_mode!r}")
     if cors_origins is None:
         cors_origins = getattr(
             getattr(getattr(context, "settings", None), "api", None),
@@ -2444,7 +2489,38 @@ def serve(
         except Exception:  # noqa: BLE001 - protocol endpoints are additive
             _log.warning("mcp route not mounted", exc_info=True)
     try:
+        from concurrent.futures import ThreadPoolExecutor as _TPE
         httpd = ThreadingHTTPServer((host, port), _make_handler(api))
+        httpd.daemon_threads = True
+        # H-22: bound handler pool (ThreadingHTTPServer spawns one
+        # thread per connection otherwise) + socket timeouts so a
+        # Slowloris-style client cannot exhaust threads/connections.
+        # H-22 bound: only when the server object actually offers
+        # process_request/socket (a test double may not) — otherwise the
+        # plain ThreadingHTTPServer runs unbounded as before.
+        try:
+            _pool = _TPE(max_workers=max(1, int(max_workers)),
+                         thread_name_prefix="api-handler")
+            httpd._handler_pool = _pool  # type: ignore[attr-defined]
+            orig_process = httpd.process_request
+            _sem = threading.Semaphore(max(1, int(max_workers)) * 2)
+            def _bounded_process(request, client_address):  # type: ignore[no-untyped-def]
+                if not _sem.acquire(blocking=False):
+                    try:
+                        request.close()
+                    except Exception:
+                        pass
+                    return
+                def _run() -> None:
+                    try:
+                        orig_process(request, client_address)
+                    finally:
+                        _sem.release()
+                _pool.submit(_run)
+            httpd.process_request = _bounded_process  # type: ignore[method-assign]
+            httpd.socket.settimeout(30.0)
+        except AttributeError:
+            _log.debug("api server object lacks process_request/socket; running unbounded", exc_info=True)
     except OSError as exc:
         # A busy port must fail with the address and the cause named —
         # not a bare errno traceback.
@@ -2457,7 +2533,8 @@ def serve(
     if not token and not context.settings.api.token:
         _log.warning(
             "api has no auth token configured; requests resolve to the "
-            "bounded 'local' principal and this port must stay on loopback"
+            "bounded 'local' principal and this port is bound to loopback "
+            f"only ({host})"
         )
     if background:
         thread = threading.Thread(target=httpd.serve_forever, name="api", daemon=True)

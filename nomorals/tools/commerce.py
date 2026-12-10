@@ -31,6 +31,7 @@ import os
 from typing import Any
 
 from ..core.logging_setup import get_logger
+from ..core.policy import Capability
 
 __all__ = ["register"]
 
@@ -361,7 +362,8 @@ def register(registry: Any) -> None:
         "every attempt. A missing provider key is a named skip, never "
         "a burned retry. Scheduler-internal; runs daily 09:00. Never "
         "raises — a bad tick is recorded, never fatal to the job.",
-        capability="owner",
+        capability=Capability.SYS_CONFIG,
+        confirm=True,
         result_protocol="dict_ok",
     )
     def _dunning_tick_tool() -> dict[str, Any]:

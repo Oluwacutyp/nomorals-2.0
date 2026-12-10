@@ -449,10 +449,25 @@ def _gated_dispatch(mind: Any, intent: Any, *, message: Any,
         reply = mind._dispatch(intent, chat_key, message)
         if reply is None:
             return None
-        return f"{reply}\n\n{no_model_note(kind)}"
+        # H-2, central: the note is appended here, in the gate — never
+        # left to the handler. Do not double it if a handler already did.
+        _note = no_model_note(kind)
+        if _note in reply:
+            return reply
+        return f"{reply}\n\n{_note}"
     brain = getattr(rt, "brain", None) if rt is not None else None
     if brain is None or not hasattr(brain, "generate_with_tools"):
-        return mind._dispatch(intent, chat_key, message)
+        # Brain is "available" by name but there is no brain object to
+        # run the pass: the turn is still missing its brain part, so
+        # say so instead of returning the raw hands output as complete.
+        from .partner.brain_dispatch import digest_failed_note
+        reply = mind._dispatch(intent, chat_key, message)
+        if reply is None:
+            return None
+        _fnote = digest_failed_note()
+        if _fnote in reply:
+            return reply
+        return f"{reply}\n\n{_fnote}"
     intent_line = (
         f"CoreMind routed this turn as intent kind={intent.kind!r} "
         f"action={getattr(intent, 'action', '')!r} "

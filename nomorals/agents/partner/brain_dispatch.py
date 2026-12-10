@@ -53,6 +53,9 @@ from __future__ import annotations
 
 import ast
 import inspect
+import json
+import os
+import pathlib
 import textwrap
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -94,6 +97,19 @@ UNDIGESTED_SERVING_KINDS = frozenset({
     "wisdom",
 })
 
+#: Kinds whose digest pass is already wired (not pending): ``wisdom``
+#: digests via ``digest_passages`` in runtime_wisdom.py and
+#: ``motivation`` digests in agents/motivation.py.
+DIGESTED_KINDS = frozenset({"wisdom", "motivation"})
+
+#: Highest-risk needs-brain kinds with a generic digest/repair pass
+#: wired centrally in ``PartnerRuntime.handle_control`` (via
+#: :func:`apply_brain_pass`): search / research / download / play.
+#: The pass asks the brain to digest/repair the handler's raw output
+#: instead of returning it verbatim; a failed pass falls back to the
+#: raw output plus :func:`digest_failed_note`.
+DIGEST_PASS_KINDS = frozenset({"search", "research", "download", "play"})
+
 #: Live-session kinds (slice 2, gap 7): the handler opens/controls
 #: Devon's live video session, and the session IS the brain's work —
 #: the brain in the room with the user. The handler forwards to
@@ -112,6 +128,65 @@ LIVE_SESSION_KINDS = frozenset({
 #: A mock-only router is no brain. Provider names that are stand-ins,
 #: never a model.
 _MOCK_PROVIDER_NAMES = frozenset({"mock"})
+
+# ── configurable options (new user rule: every decision point is an
+# option with a safe default, never a unilateral pick) ──────────────
+# * Brain-gate mode — ``NM_BRAIN_GATE_MODE`` / settings
+#   ``brain_gate_mode``: ``"enforce"`` (default) wires the digest /
+#   repair pass for DIGEST_PASS_KINDS; ``"classify_only"`` is the
+#   docs-downgrade posture — the gate still classifies every kind and
+#   the pending list is still surfaced (``brain_gate_status``), but no
+#   pass runs and handlers return raw output (with the no-model note
+#   when there is no model). Both postures exist; the user chooses.
+# * Digest kinds — ``NM_BRAIN_DIGEST_KINDS`` / settings
+#   ``brain_digest_kinds``: comma-separated kinds, ``"default"``
+#   (DIGEST_PASS_KINDS), ``"none"`` (no pass for any kind), or
+#   ``"all"`` (DIGEST_PASS_KINDS plus every other needs-brain kind —
+#   the pass then runs for any needs-brain kind, not just the
+#   high-risk four).
+BRAIN_GATE_MODES = frozenset({"enforce", "classify_only"})
+
+
+def brain_gate_mode(context: Any = None) -> str:
+    """Effective brain-gate mode: ``"enforce"`` (default) or ``"classify_only"``."""
+    raw = ""
+    try:
+        settings = getattr(context, "settings", None) if context is not None else None
+        raw = str(getattr(settings, "brain_gate_mode", "") or "")
+    except Exception:  # noqa: BLE001 - settings read never breaks the gate
+        raw = ""
+    if not raw:
+        raw = os.environ.get("NM_BRAIN_GATE_MODE", "")
+    mode = (raw or "enforce").strip().lower()
+    return mode if mode in BRAIN_GATE_MODES else "enforce"
+
+
+def digest_pass_kinds(context: Any = None) -> frozenset[str]:
+    """Effective digest-pass kinds for this turn (see module options)."""
+    raw = ""
+    try:
+        settings = getattr(context, "settings", None) if context is not None else None
+        value = getattr(settings, "brain_digest_kinds", None)
+        if value is not None:
+            raw = ",".join(value) if isinstance(value, (list, tuple, set)) else str(value)
+    except Exception:  # noqa: BLE001 - settings read never breaks the gate
+        raw = ""
+    if not raw:
+        raw = os.environ.get("NM_BRAIN_DIGEST_KINDS", "")
+    text = (raw or "default").strip().lower()
+    if text in ("none", "off", ""):
+        return frozenset()
+    if text == "all":
+        # Every needs-brain kind gets the generic pass, not just the
+        # high-risk four. DIGESTED_KINDS already have their own pass.
+        try:
+            return frozenset(derived_kind_sets().get("needs_brain") or []) | DIGEST_PASS_KINDS
+        except Exception:  # noqa: BLE001 - derivation never breaks the gate
+            return DIGEST_PASS_KINDS
+    if text == "default":
+        return DIGEST_PASS_KINDS
+    kinds = {k.strip() for k in text.split(",") if k.strip()}
+    return frozenset(kinds)
 
 #: Verbatim-guard window: a passage counts as quoted when a stretch
 #: this long appears verbatim in the digested output.
@@ -172,7 +247,13 @@ def dispatch_kind_handlers() -> dict[str, str]:
         if not isinstance(node, ast.FunctionDef) \
                 or node.name != "_handle_control_inner":
             continue
-        for stmt in node.body:
+        # Walk EVERY If in the function, not just top-level statements:
+        # ``elif`` chains live in ``orelse`` (an If node nested in the
+        # previous branch's orelse), so a body-only scan silently drops
+        # every kind after the first ``if`` in a chain. Nested Ifs whose
+        # test is not a kind test return [] from _kinds_in_test and are
+        # skipped, so walking the whole function is safe.
+        for stmt in ast.walk(node):
             if not isinstance(stmt, ast.If):
                 continue
             kinds = _kinds_in_test(stmt.test)
@@ -279,9 +360,72 @@ def model_is_mock(context: Any) -> bool:
     return all(str(n).lower() in _MOCK_PROVIDER_NAMES for n in names)
 
 
-def brain_available(context: Any) -> bool:
-    """True when a real (non-mock) model is up behind the router."""
-    return not model_is_mock(context)
+def probe_brain_liveness(context: Any) -> bool | None:
+    """Liveness probe for the router behind ``context`` (not just a name check).
+
+    Returns True when at least one non-mock provider reports live,
+    False when every provider reports dead/cooling, and None when no
+    provider exposes any liveness signal (unknown — the caller falls
+    back to the name check). Best-effort and never raises; it makes
+    NO model call (no ``verify()`` ping) — it only reads provider
+    health attributes / the router's cooling state that are already
+    maintained in-process.
+    """
+    router = getattr(context, "router", None) if context is not None else None
+    if router is None:
+        return None
+    providers = getattr(router, "_providers", None)
+    if not providers:
+        providers = getattr(router, "providers", None)
+    seen = False
+    live = False
+    if providers:
+        for prov in providers:
+            obj = prov if not isinstance(prov, str) else None
+            if obj is None:
+                continue
+            seen = True
+            for attr in ("healthy", "available", "is_live", "up"):
+                if hasattr(obj, attr):
+                    try:
+                        if bool(getattr(obj, attr)):
+                            live = True
+                    except Exception:  # noqa: BLE001 - one bad attr is no signal
+                        pass
+            for meth in ("is_available", "is_healthy", "ping"):
+                fn = getattr(obj, meth, None)
+                if callable(fn):
+                    try:
+                        if bool(fn()):
+                            live = True
+                    except Exception:  # noqa: BLE001 - a failed probe is no signal
+                        pass
+    cooling = getattr(router, "_cooling", None)
+    if isinstance(cooling, dict) and providers:
+        try:
+            names = [getattr(p, "name", p) for p in providers]
+            if names and all(str(n) in cooling for n in names):
+                return False
+        except Exception:  # noqa: BLE001 - cooling state is advisory only
+            pass
+    return live if seen else None
+
+
+def brain_available(context: Any, *, probe: bool = False) -> bool:
+    """True when a real (non-mock) model is up behind the router.
+
+    With ``probe=True`` a provider that reports dead/cooling via
+    :func:`probe_brain_liveness` counts as unavailable even when its
+    name is not ``"mock"`` — a configured-but-dead provider is no
+    brain. When the probe has no signal (None) the name check decides.
+    """
+    if model_is_mock(context):
+        return False
+    if probe:
+        live = probe_brain_liveness(context)
+        if live is not None:
+            return live
+    return True
 
 
 # ── classification ───────────────────────────────────────────────────
@@ -312,11 +456,24 @@ def classify_handler(handler: Any | None, *,
         return BrainGateDecision(
             kind="", mode="needs_brain", handler=handler_name,
             reason=f"handler needs the brain: {evidence}")
+    if evidence in ("source-unavailable", "source-unparseable"):
+        # Fail-closed (H-3): a handler whose source cannot be read or
+        # parsed cannot be proven standalone, so it needs the brain.
+        # The old code fell through to "standalone" here.
+        return BrainGateDecision(
+            kind="", mode="needs_brain", handler=handler_name,
+            reason=f"handler source {evidence} — fail-closed to "
+                   "needs_brain")
     # Rule 3: the handler invokes a needs-brain tool by literal name.
     try:
         tree = ast.parse(_dedent_source(inspect.getsource(handler)))
     except (OSError, TypeError, SyntaxError):
-        tree = None
+        # Fail-closed (H-3): unparseable handler source is needs_brain,
+        # never standalone.
+        return BrainGateDecision(
+            kind="", mode="needs_brain", handler=handler_name,
+            reason="handler source unavailable/unparseable — "
+                   "fail-closed to needs_brain")
     if tree is not None and registry is not None:
         names = _tool_call_names_in_tree(tree)
         for name in sorted(names):
@@ -508,13 +665,24 @@ def consult_tool(tool: str, context: Any, *,
         registry = getattr(context, "tools", None) \
             if context is not None else None
     needs = False
+    unregistered = False
     if registry is not None:
         try:
+            getter = getattr(registry, "get", None)
+            if callable(getter) and getter(tool) is None:
+                unregistered = True
             needs = bool(registry.derived_needs_brain(tool))
         except Exception:  # noqa: BLE001 - one bad tool never sinks the gate
             needs = False
+    if unregistered:
+        # Fail-closed (H-3): a tool the registry does not know cannot
+        # be proven standalone; the call fails as it always has, but
+        # the gate must not bless it as standalone first.
+        needs = True
     reason = (f"job invokes needs-brain tool {tool!r}" if needs else
               f"job tool {tool!r} is standalone")
+    if unregistered:
+        reason = f"job tool {tool!r} is unregistered — fail-closed to needs_brain"
     decision = BrainGateDecision(
         kind=tool,
         mode="needs_brain" if needs else "standalone",
@@ -567,6 +735,310 @@ def intent_command_kind(intent: Any) -> str | None:
     if kind and kind in dispatch_kind_handlers():
         return kind
     return None
+
+
+#: Per-handler classification cache (registry=None path only).
+#: ``_fn_model_backed`` walks the handler's call graph the first time
+#: it sees a handler (~seconds for a big handler) and caches inside
+#: the registry module afterwards — but the survey classifies ~470
+#: distinct handlers, so the first pass is still minutes unless the
+#: survey also reuses one classification per handler. This cache is
+#: keyed by the handler object itself (strong ref, so no id-reuse)
+#: and only for the registry-free classification, which is a pure
+#: function of the handler's source; a registry-backed classification
+#: (rule 3 depends on the live registry) is never cached here.
+#: Bounded: the chain has < 1000 handlers; the cache is cleared if
+#: it ever grows past 2000 entries.
+_CLASSIFY_CACHE: dict[Any, BrainGateDecision] = {}
+
+
+def _classify_handler_cached(handler: Any) -> BrainGateDecision:
+    cached = _CLASSIFY_CACHE.get(handler)
+    if cached is not None:
+        return cached
+    decision = classify_handler(handler, registry=None)
+    if len(_CLASSIFY_CACHE) > 2000:
+        _CLASSIFY_CACHE.clear()
+    _CLASSIFY_CACHE[handler] = decision
+    return decision
+
+
+# ── derived survey: kind sets live in one place ────────────────────
+
+#: Disk cache for the derived survey (H-1): the survey is a pure
+#: function of the dispatch chain + handler sources, but classifying
+#: ~470 distinct handlers cold costs minutes (the walker's call-graph
+#: walk per handler), which would make ``nm doctor`` unusable in a
+#: fresh process. So the survey is cached under
+#: ``$NM_HOME/cache/brain_gate_survey_v1.json`` keyed by a fingerprint
+#: of exactly its inputs (chain map + every distinct handler's source
+#: + the kind sets). A fingerprint mismatch — any handler edited —
+#: recomputes from scratch, so a new rule-4 handler can never hide
+#: behind a stale cache. ``NM_BRAIN_GATE_SURVEY_CACHE=off`` disables
+#: the disk cache (always recompute); a path overrides the location.
+_SURVEY_CACHE_VERSION = 1
+
+
+def _survey_cache_path() -> Any | None:
+    raw = os.environ.get("NM_BRAIN_GATE_SURVEY_CACHE", "")
+    if raw.strip().lower() in ("off", "false", "0", "no"):
+        return None
+    if raw.strip():
+        return pathlib.Path(raw.strip()).expanduser()
+    home = os.environ.get("NM_HOME", "") or str(pathlib.Path.home() / ".nomorals")
+    return pathlib.Path(home) / "cache" / "brain_gate_survey_v1.json"
+
+
+def _survey_fingerprint(chain: dict[str, str]) -> str:
+    """Fingerprint of the survey's inputs (cheap: linecached sources)."""
+    import hashlib
+    digest = hashlib.sha256()
+    digest.update(f"v{_SURVEY_CACHE_VERSION}\n".encode())
+    for kind in sorted(chain):
+        digest.update(f"{kind}={chain[kind]}\n".encode())
+    seen: set[str] = set()
+    for handler_name in sorted(set(chain.values())):
+        if not handler_name or handler_name in seen:
+            continue
+        seen.add(handler_name)
+        handler = resolve_handler(handler_name)
+        if handler is None:
+            digest.update(f"{handler_name}:<unresolved>\n".encode())
+            continue
+        try:
+            src = inspect.getsource(handler)
+        except (OSError, TypeError):
+            src = "<source-unavailable>"
+        digest.update(f"{handler_name}:{hashlib.sha256(src.encode('utf-8', 'replace')).hexdigest()}\n".encode())
+    for name, kinds in (
+            ("admin", BRAIN_ADMIN_KINDS), ("adjacent", BRAIN_ADJACENT_KINDS),
+            ("undigested", UNDIGESTED_SERVING_KINDS),
+            ("live", LIVE_SESSION_KINDS), ("digested", DIGESTED_KINDS),
+            ("digest_pass", DIGEST_PASS_KINDS)):
+        digest.update(f"{name}={','.join(sorted(kinds))}\n".encode())
+    return digest.hexdigest()
+
+
+def _load_cached_survey(fingerprint: str) -> dict[str, list[str]] | None:
+    path = _survey_cache_path()
+    if path is None:
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, dict) or raw.get("fingerprint") != fingerprint:
+        return None
+    survey = raw.get("survey")
+    if not isinstance(survey, dict):
+        return None
+    out: dict[str, list[str]] = {}
+    for key, value in survey.items():
+        if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+            return None
+        out[str(key)] = list(value)
+    return out
+
+
+def _save_cached_survey(fingerprint: str, survey: dict[str, list[str]]) -> None:
+    path = _survey_cache_path()
+    if path is None:
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        import tempfile
+        fd, tmp = tempfile.mkstemp(dir=str(path.parent),
+                                   prefix=path.name + ".", suffix=".tmp")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump({"version": _SURVEY_CACHE_VERSION,
+                       "fingerprint": fingerprint,
+                       "survey": survey}, fh, sort_keys=True)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def derived_kind_sets(*, registry: Any | None = None,
+                      refresh: bool = False) -> dict[str, list[str]]:
+    """The brain-gate kind survey, derived from the live dispatch chain.
+
+    Every kind in :func:`dispatch_kind_handlers` is classified with
+    :func:`classify_command`; the hard-coded sets
+    (``BRAIN_ADMIN_KINDS`` / ``BRAIN_ADJACENT_KINDS`` /
+    ``UNDIGESTED_SERVING_KINDS`` / ``LIVE_SESSION_KINDS``) are
+    reported alongside so a new rule-4 handler shows up here as a
+    needs-brain kind that is in none of the sets — see
+    :func:`rule4_candidates` and the census test in
+    ``tests/test_audit_fix_agents.py``.
+
+    With ``registry=None`` (the ``nm doctor`` path) the result is
+    cached on disk keyed by a fingerprint of the chain + handler
+    sources (see ``_survey_fingerprint``); ``refresh=True`` forces a
+    recompute. A registry-backed survey is never disk-cached — rule 3
+    depends on the live registry, which the fingerprint cannot see.
+    """
+    out: dict[str, list[str]] = {
+        "needs_brain": [], "standalone": [], "brain_adjacent": [],
+        "brain_admin": [], "undigested_serving": sorted(UNDIGESTED_SERVING_KINDS),
+        "live_session": sorted(LIVE_SESSION_KINDS),
+        "digested": sorted(DIGESTED_KINDS),
+        "digest_pass": sorted(DIGEST_PASS_KINDS),
+    }
+    # One dispatch-map parse for the whole survey (the chain has 667
+    # kinds); one resolution + one classification per DISTINCT handler
+    # (474 handlers) — the kind-set verdicts are cheap and kind-
+    # specific, the handler classification is the expensive part and
+    # is shared by every kind that handler serves. Semantics are
+    # identical to classifying each kind separately: the kind-set
+    # check runs per kind first, and only kinds that miss the sets
+    # take the (shared) handler verdict.
+    chain = dispatch_kind_handlers()
+    fingerprint = None
+    if registry is None:
+        # The fingerprint is computed (and the fresh result saved)
+        # whether or not the load is skipped: refresh=True means
+        # "recompute and re-save", not "never cache".
+        fingerprint = _survey_fingerprint(chain)
+        if not refresh:
+            cached = _load_cached_survey(fingerprint)
+            if cached is not None:
+                return cached
+    resolved: dict[str, Any] = {}
+    for kind in sorted(chain):
+        handler_name = chain.get(kind, "")
+        if handler_name not in resolved:
+            resolved[handler_name] = (
+                resolve_handler(handler_name) if handler_name else None)
+        handler = resolved[handler_name]
+        set_decision = _kind_set_decision(
+            kind, getattr(handler, "__qualname__", "") or "")
+        if set_decision is not None:
+            decision = set_decision
+        elif registry is None:
+            decision = _classify_handler_cached(handler)
+            decision = BrainGateDecision(
+                kind=kind, mode=decision.mode, brain_available=False,
+                reason=decision.reason, handler=decision.handler,
+                hold=decision.hold, notes=list(decision.notes))
+        else:
+            decision = classify_command(kind, handler, registry=registry)
+        out.setdefault(decision.mode, []).append(kind)
+    for key in ("needs_brain", "standalone", "brain_adjacent", "brain_admin"):
+        out[key] = sorted(set(out.get(key) or []))
+    if fingerprint is not None:
+        _save_cached_survey(fingerprint, out)
+    return out
+
+
+def rule4_candidates() -> list[str]:
+    """Kinds whose handler serves retrieved/source lines as its answer.
+
+    A handler is a candidate when its source mentions serving
+    retrieved text (``passages`` / ``snippet`` / ``retrieved``) and
+    its kind is not already listed in ``UNDIGESTED_SERVING_KINDS``.
+    The census test fails on any candidate: a new rule-4 handler
+    must be listed (or proven not to serve raw lines) before it can
+    ship as standalone.
+    """
+    found: list[str] = []
+    markers = ("passages", "snippet", "retrieved")
+    for kind, handler_name in sorted(dispatch_kind_handlers().items()):
+        if kind in UNDIGESTED_SERVING_KINDS:
+            continue
+        handler = resolve_handler(handler_name) if handler_name else None
+        if handler is None:
+            continue
+        try:
+            src = inspect.getsource(handler)
+        except (OSError, TypeError):
+            continue
+        lowered = src.lower()
+        if any(m in lowered for m in markers):
+            found.append(kind)
+    return found
+
+
+def pending_brain_kinds(*, registry: Any | None = None) -> list[str]:
+    """Needs-brain kinds with NO digest/repair pass wired yet (H-1).
+
+    ``nm doctor`` surfaces this list (via :func:`brain_gate_status`);
+    the doc change for doctor itself lives outside this module — see
+    the worker report. A kind leaves this list only when a pass is
+    wired (``DIGESTED_KINDS`` / ``DIGEST_PASS_KINDS``).
+    """
+    survey = derived_kind_sets(registry=registry)
+    wired = set(DIGESTED_KINDS) | set(DIGEST_PASS_KINDS)
+    return [k for k in survey["needs_brain"] if k not in wired]
+
+
+def brain_gate_status(*, registry: Any | None = None,
+                      refresh: bool = False) -> dict[str, Any]:
+    """One dict for ``nm doctor``: counts + the pending list (H-1)."""
+    survey = derived_kind_sets(registry=registry, refresh=refresh)
+    # Pending is derived from THIS survey, not a second one — the
+    # survey is the expensive part (hundreds of handler walks).
+    _wired = set(DIGESTED_KINDS) | set(DIGEST_PASS_KINDS)
+    pending = [k for k in survey["needs_brain"] if k not in _wired]
+    return {
+        "mode": brain_gate_mode(),
+        "effective_digest_pass_kinds": sorted(digest_pass_kinds()),
+        "needs_brain": len(survey["needs_brain"]),
+        "standalone": len(survey["standalone"]),
+        "brain_adjacent": len(survey["brain_adjacent"]),
+        "brain_admin": len(survey["brain_admin"]),
+        "digested_kinds": survey["digested"],
+        "digest_pass_kinds": survey["digest_pass"],
+        "pending_brain_kinds": pending,
+        "pending_count": len(pending),
+        "rule4_candidates_unlisted": rule4_candidates(),
+    }
+
+
+def apply_brain_pass(kind: str, runtime: Any, context: Any, reply: str, *,
+                     chat: Any = None, question: str = "") -> tuple[str | None, bool]:
+    """Generic digest/repair pass for ``DIGEST_PASS_KINDS`` (H-1).
+
+    Returns ``(digested_or_None, attempted)``. ``attempted`` is False
+    when the pass never ran (wrong kind, no brain, no model) — the
+    caller keeps the raw reply silently. When attempted and the brain
+    fails / quotes the raw output verbatim, the caller keeps the raw
+    reply plus :func:`digest_failed_note`.
+    """
+    if kind not in digest_pass_kinds(context) or not (reply or "").strip():
+        return None, False
+    if brain_gate_mode(context) != "enforce":
+        return None, False
+    brain = getattr(runtime, "brain", None) if runtime is not None else None
+    if brain is None or not hasattr(brain, "generate_with_tools"):
+        return None, False
+    if not brain_available(context):
+        return None, False
+    try:
+        from ...social.chat.base import ChatMessage
+        prompt = (
+            "Digest/repair the handler output below into the answer: "
+            "read it, extract what it means, and rework it into a "
+            "reply in your own words. Never quote a raw line verbatim. "
+            "If it does not answer the question, say so plainly "
+            "instead of inventing an answer.\n\n"
+            f"Question/command: {(question or kind).strip()}\n\n"
+            f"Handler output:\n{reply}")
+        message = ChatMessage(chat=chat, incoming=True, text=prompt)
+        result = brain.generate_with_tools(
+            message, context_lines=[reply], is_owner=True)
+    except Exception as exc:  # noqa: BLE001 - a failed pass never sinks the turn
+        from ...core.errors import record_failure
+        record_failure("brain_dispatch.apply_brain_pass", exc)
+        return None, True
+    answer = (getattr(result, "answer", "") or "").strip()
+    if not answer:
+        return None, True
+    if contains_verbatim(answer, [reply]):
+        _log.warning("brain_dispatch: digest pass quoted raw output verbatim (%s)", kind)
+        return None, True
+    return answer, True
 
 
 # ── the digest pass ──────────────────────────────────────────────────

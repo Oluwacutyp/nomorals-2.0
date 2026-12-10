@@ -31,6 +31,7 @@ from ..relay import surface as _surface_mod
 from ..relay.jobs import TICKET_RELAY_TOOL
 from ..relay.relay import RelayEngine
 from ..relay.store import TicketRelayStore, ticket_relay_path
+from ..core.policy import Capability
 
 __all__ = ["register"]
 
@@ -99,7 +100,7 @@ def register(registry: Any) -> None:
             "answers honestly as not connected, never a fabricated "
             "issue link."
         ),
-        capability="owner",
+        capability=Capability.SOCIAL_POST,
     )
     def ticket_relay_tool(
         action: str = "list",
@@ -179,7 +180,7 @@ def register(registry: Any) -> None:
                     "state changes back to Discord. Scheduler-internal; "
                     "runs hourly. Never raises — a bad tick is recorded, "
                     "never fatal to the job.",
-        capability="owner",
+        capability=Capability.NET_OUT,
         result_protocol="dict_ok",
     )
     def _ticket_relay_sync_tool() -> dict[str, Any]:

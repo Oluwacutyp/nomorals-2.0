@@ -104,6 +104,13 @@ class TakeoverConfig:
     #: Node binary for the frame server (the transport). "node" is
     #: resolved on PATH; override when Node lives elsewhere.
     node_bin: str = "node"
+    #: What to do when no public base URL is configured and the bind
+    #: is loopback (H-28, both options, new user rule): ``"fail"``
+    #: (default, safe) refuses to issue a loopback link at all —
+    #: grant creation raises loudly naming NM_TAKEOVER_BASE_URL;
+    #: ``"warn"`` is the legacy behaviour — issue the host-only link
+    #: with ``needs_public_base`` set and the warning text.
+    no_public_base: str = "fail"
 
     @classmethod
     def from_env(cls) -> "TakeoverConfig":
@@ -131,6 +138,9 @@ class TakeoverConfig:
             poll_s=_float("NM_TAKEOVER_POLL_S", 2.0),
             node_bin=os.environ.get("NM_TAKEOVER_NODE_BIN", "node").strip()
             or "node",
+            no_public_base=os.environ.get(
+                "NM_TAKEOVER_NO_PUBLIC_BASE", "fail").strip().lower()
+            or "fail",
         )
 
     @classmethod
@@ -150,6 +160,8 @@ class TakeoverConfig:
                                or 900),
             poll_s=float(getattr(section, "poll_s", 2.0) or 2.0),
             node_bin=str(getattr(section, "node_bin", "node") or "node"),
+            no_public_base=str(getattr(section, "no_public_base", "fail")
+                               or "fail").strip().lower(),
         )
 
 
@@ -224,12 +236,50 @@ def public_base_warning() -> str:
         "then the link works on the host network only.")
 
 
-def _free_loopback_port() -> int:
-    """A free 127.0.0.1 port (bind 0, read, close). Best effort: the
-    caller binds it promptly; a race is an honest bind error."""
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+class _HeldPort:
+    """A loopback port held open (bind-then-hand-off, H-28).
+
+    The socket stays bound until :meth:`release` — no other process
+    can steal the port between the pick and the bind. The consumer
+    closes the held socket immediately before binding the same port
+    itself (same function, no intervening I/O) and retries on a
+    fresh held port if that bind loses the race.
+    """
+
+    def __init__(self, sock: socket.socket) -> None:
+        self._sock = sock
+        self.port = int(sock.getsockname()[1])
+
+    def release(self) -> None:
+        with contextlib.suppress(OSError):
+            self._sock.close()
+
+
+def _hold_loopback_port() -> _HeldPort:
+    """Hold a free 127.0.0.1 port: bind 0 and KEEP the socket open."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
+        sock.listen(1)
+    except OSError:
+        with contextlib.suppress(OSError):
+            sock.close()
+        raise
+    return _HeldPort(sock)
+
+
+def _free_loopback_port() -> int:
+    """Deprecated alias: kept for callers that only need a port number.
+
+    Prefer :func:`_hold_loopback_port` — this helper reintroduces the
+    bind-read-close race (the port can be stolen before the caller
+    binds it) and exists only for backwards compatibility.
+    """
+    held = _hold_loopback_port()
+    port = held.port
+    held.release()
+    return port
 
 
 # -- Node transport ---------------------------------------------------------
@@ -398,6 +448,10 @@ class TakeoverManager:
         self._clock = clock or time.time
         self._grants: dict[str, TakeoverGrant] = {}
         self._by_session: dict[str, TakeoverGrant] = {}
+        # H-28: grants survive a process restart when a data dir is
+        # configured (token hashes + expiry + session + resume state,
+        # never the raw token — the hash IS the lookup key).
+        self._load_grants()
         self._lock = threading.Lock()
         self._server: _NodeTransport | None = None
         self._control_server: ThreadingHTTPServer | None = None
@@ -440,12 +494,99 @@ class TakeoverManager:
                 })
         return out
 
+    # -- grant persistence (H-28) ----------------------------------------
+    def _grants_path(self) -> Path | None:
+        if self._data_dir is None:
+            return None
+        return self._data_dir / "takeover_grants.json"
+
+    def _persist_grants(self) -> None:
+        """Persist active grants atomically (tmp + fsync + rename)."""
+        path = self._grants_path()
+        if path is None:
+            return
+        now = self._clock()
+        rows = []
+        with self._lock:
+            grants = list(self._grants.values())
+        for grant in grants:
+            if grant.closed or grant.done or now >= grant.expires_at:
+                continue
+            rows.append({
+                "token_hash": grant.token_hash,
+                "session_id": grant.session_id,
+                "owner_chat": grant.owner_chat,
+                "created_at": grant.created_at,
+                "expires_at": grant.expires_at,
+                "resume_state": grant.resume_state,
+                "task_label": grant.task_label,
+                "signal_kind": grant.signal_kind,
+                "needs_public_base": grant.needs_public_base,
+            })
+        payload = {"version": 1, "grants": rows}
+        try:
+            import tempfile
+            fd, tmp = tempfile.mkstemp(dir=str(path.parent),
+                                       prefix=path.name + ".", suffix=".tmp")
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh, sort_keys=True)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, path)
+        except OSError as exc:
+            _log.debug("takeover grants persist failed: %s", exc)
+
+    def _load_grants(self) -> None:
+        """Reload persisted grants (token hash only — raw tokens are
+        never stored, so a reloaded grant validates by hash exactly
+        like a fresh one; its tab/handoff are re-attached on use)."""
+        path = self._grants_path()
+        if path is None or not path.exists():
+            return
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if not isinstance(raw, dict):
+            return
+        for row in raw.get("grants") or []:
+            if not isinstance(row, dict) or not row.get("token_hash"):
+                continue
+            grant = TakeoverGrant(
+                token="", token_hash=str(row["token_hash"]),
+                url="", session_id=str(row.get("session_id") or ""),
+                owner_chat=str(row.get("owner_chat") or ""),
+                created_at=float(row.get("created_at") or 0),
+                expires_at=float(row.get("expires_at") or 0),
+                resume_state=dict(row.get("resume_state") or {}),
+                task_label=str(row.get("task_label") or ""),
+                signal_kind=str(row.get("signal_kind") or ""),
+                needs_public_base=bool(row.get("needs_public_base")))
+            self._grants[grant.token_hash] = grant
+            self._by_session[grant.session_id] = grant
+
     # -- grants -----------------------------------------------------------------
     def request_takeover(self, *, session_id: str, url: str,
                          task_label: str, signal_kind: str,
                          attempts: list[Any], resume_state: dict[str, Any],
                          tab: Any, owner_chat: str = "") -> TakeoverGrant:
         """Pause the agent, issue a one-time expiring takeover link."""
+        _needs_base = (not self._config.base_url
+                       and self._config.bind_host in
+                       ("127.0.0.1", "localhost", "::1"))
+        if _needs_base and str(
+                getattr(self._config, "no_public_base", "fail")
+                ).strip().lower() == "fail":
+            # H-28: fail loudly instead of handing out a loopback link
+            # that cannot open from the owner's phone. Opt out with
+            # NM_TAKEOVER_NO_PUBLIC_BASE=warn (legacy host-only link).
+            raise RuntimeError(
+                "takeover needs a public base URL "
+                "(NM_TAKEOVER_BASE_URL) — refusing to issue a loopback "
+                "link that cannot open from the owner's phone. Set "
+                "NM_TAKEOVER_BASE_URL to a public URL for this box, or "
+                "set NM_TAKEOVER_NO_PUBLIC_BASE=warn for the legacy "
+                "host-network-only link.")
         now = self._clock()
         with self._lock:
             prior = self._by_session.get(session_id)
@@ -470,6 +611,7 @@ class TakeoverManager:
             grant.url = f"{self._public_base()}/takeover/{token}"
             self._grants[grant.token_hash] = grant
             self._by_session[session_id] = grant
+        self._persist_grants()
         try:
             handoff.start_live()
             handoff.pause()
@@ -487,6 +629,7 @@ class TakeoverManager:
             return None
         if self._clock() >= grant.expires_at:
             grant.closed = True
+            self._persist_grants()
             return None
         return grant
 
@@ -515,6 +658,7 @@ class TakeoverManager:
             except Exception:  # noqa: BLE001 - notes are bookkeeping
                 pass
         self._audit("owner_done", grant, {"note": grant.done_note})
+        self._persist_grants()
 
     # -- resolution ---------------------------------------------------------------
     def wait_for_resolution(self, grant: TakeoverGrant, *,
@@ -598,6 +742,7 @@ class TakeoverManager:
             _log.debug("takeover hand_back resume failed", exc_info=True)
             return False
         self._audit("hand_back", grant, {"note": note})
+        self._persist_grants()
         return True
 
     # -- live view server (Node transport) ----------------------------------

@@ -24,13 +24,13 @@ from __future__ import annotations
 import os
 import pickle
 import signal
-import time
 from dataclasses import dataclass
 from typing import Any, Callable
 
+from .clock import Clock, SystemClock
 from .failures import record_failure
 
-__all__ = ["IsolatedResult", "run_isolated", "fork_supported"]
+__all__ = ["IsolatedResult", "MAX_PIPE_BYTES", "run_isolated", "fork_supported"]
 
 
 def fork_supported() -> bool:
@@ -54,8 +54,18 @@ class IsolatedResult:
     elapsed_s: float = 0.0
 
 
+#: Default cap on the pickled result payload read back through the pipe
+#: (M-13). 0 means unlimited (the default): no hard cap is imposed, and
+#: a caller may opt in to a finite cap per call via
+#: ``run_isolated(..., max_pipe_bytes=...)``.
+MAX_PIPE_BYTES = 0
+
+
 def run_isolated(fn: Callable[..., Any], *args: Any,
-                 timeout_s: float = 60.0, **kwargs: Any) -> IsolatedResult:
+                 timeout_s: float = 60.0,
+                 max_pipe_bytes: int = MAX_PIPE_BYTES,
+                 clock: Clock | None = None,
+                 **kwargs: Any) -> IsolatedResult:
     """Run ``fn(*args, **kwargs)`` in a forked child process.
 
     The child writes its pickled ``(ok, payload)`` through a pipe and
@@ -64,8 +74,14 @@ def run_isolated(fn: Callable[..., Any], *args: Any,
     dies on its own reports ``crashed`` with its exit status. An
     unpicklable result is reported as ``error`` (the child already
     exited cleanly — the CALL completed, only the return trip failed).
+    The result pipe is capped at ``max_pipe_bytes`` only when a caller
+    opts in to a finite value (default :data:`MAX_PIPE_BYTES` is 0,
+    unlimited): exceeding a finite cap kills the child and reports
+    ``error`` (not ``timeout-killed``). ``clock`` injects the time source
+    (:mod:`nomorals.core.clock`).
     """
-    started = time.time()
+    _clock = clock if clock is not None else SystemClock()
+    started = _clock.monotonic()
     if not fork_supported():
         return IsolatedResult(status="not-supported",
                               error="os.fork unavailable on this platform",
@@ -105,11 +121,13 @@ def run_isolated(fn: Callable[..., Any], *args: Any,
     os.close(write_fd)
     deadline = started + max(0.05, float(timeout_s))
     chunks: list[bytes] = []
+    total_bytes = 0
+    payload_too_large = False
     killed = False
     wait_status: int | None = None
     try:
         while True:
-            remaining = deadline - time.time()
+            remaining = deadline - _clock.monotonic()
             if remaining <= 0:
                 # Deadline: SIGKILL the child's whole process group
                 # (it did setsid at fork) + reap. The outcome is
@@ -137,9 +155,24 @@ def run_isolated(fn: Callable[..., Any], *args: Any,
                 continue
             try:
                 chunk = os.read(read_fd, 65536)
-            except OSError:
+            except OSError as _exc:
+                record_failure("process_isolation.run_isolated#read", _exc)
                 chunk = b""
             if not chunk:
+                break
+            total_bytes += len(chunk)
+            if max_pipe_bytes and total_bytes > max_pipe_bytes:
+                # M-13 cap: stop accumulating, kill the child, report
+                # the cap distinctly (not as a timeout).
+                payload_too_large = True
+                try:
+                    os.killpg(pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError, OSError):
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                    except ProcessLookupError as _exc:
+                        record_failure("process_isolation.run_isolated#cap", _exc)
+                killed = True
                 break
             chunks.append(chunk)
             # The child wrote its whole payload then exited; keep
@@ -152,7 +185,18 @@ def run_isolated(fn: Callable[..., Any], *args: Any,
                 _, wait_status = os.waitpid(pid, 0)
             except ChildProcessError:
                 wait_status = 0
-    elapsed = time.time() - started
+    elapsed = _clock.monotonic() - started
+    if payload_too_large:
+        record_failure(
+            "process_isolation.pipe_cap",
+            RuntimeError(
+                f"result pipe exceeded {max_pipe_bytes} bytes "
+                f"({total_bytes} bytes read)"))
+        return IsolatedResult(status="error",
+                              error=f"result pipe exceeded "
+                                    f"{max_pipe_bytes} byte cap "
+                                    f"({total_bytes} bytes read)",
+                              elapsed_s=elapsed)
     if killed:
         return IsolatedResult(status="timeout-killed",
                               error=f"process killed after {timeout_s}s "
@@ -162,6 +206,7 @@ def run_isolated(fn: Callable[..., Any], *args: Any,
         try:
             ok, payload = pickle.loads(b"".join(chunks))
         except Exception as exc:  # noqa: BLE001 - corrupt result pipe
+            record_failure("process_isolation.run_isolated#pipe", exc)
             return IsolatedResult(status="crashed",
                                   error=f"result pipe unreadable: {exc}",
                                   elapsed_s=elapsed)

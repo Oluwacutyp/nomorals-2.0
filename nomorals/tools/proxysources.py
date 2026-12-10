@@ -559,13 +559,13 @@ def github_search_repos(days: int = 7, limit: int = 20,
 
 
 def _default_fetch(url: str) -> bytes:
-    import urllib.request
+    from ..core.http import http_urlopen
 
     request = urllib.request.Request(url, headers={
         "User-Agent": "nomorals-proxy-lab/1.0",
         "Accept": "application/vnd.github+json",
     })
-    with urllib.request.urlopen(request, timeout=15) as resp:
+    with http_urlopen(request, timeout=15) as resp:
         return resp.read()
 
 _GITHUB_REPO_RE = re.compile(

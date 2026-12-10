@@ -38,6 +38,7 @@ from typing import Any, Callable
 
 from ..core.errors import ToolError
 from ..core.logging_setup import get_logger
+from ..core.http import http_urlopen
 
 __all__ = [
     "CaptchaKind",
@@ -777,7 +778,7 @@ class ServiceBackend(CaptchaBackend):
             f"{self._api_url}{path}?{qs}",
             headers={"User-Agent": "nomorals-captcha/1.0"})
         try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
+            with http_urlopen(req, timeout=30) as resp:
                 body = resp.read().decode("utf-8", "replace")
         except urllib.error.HTTPError as exc:
             # a 429 from the solving service is a hard stop for this task
@@ -955,7 +956,7 @@ class ServiceBackend(CaptchaBackend):
             headers={"Content-Type": "application/json",
                      "User-Agent": "nomorals-captcha/1.0"})
         try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
+            with http_urlopen(req, timeout=30) as resp:
                 body = resp.read().decode("utf-8", "replace")
         except urllib.error.HTTPError as exc:
             if exc.code == 429:
@@ -1491,7 +1492,7 @@ def fetch_image_bytes(url: str, timeout: float = 20.0) -> bytes:
     """Download an image-captcha's bytes (stdlib, no deps)."""
     req = urllib.request.Request(
         url, headers={"User-Agent": "nomorals-captcha/1.0"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with http_urlopen(req, timeout=timeout) as resp:
         return resp.read()
 
 

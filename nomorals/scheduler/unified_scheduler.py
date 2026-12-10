@@ -341,7 +341,16 @@ class UnifiedScheduler:
     """
 
     def __init__(self, store_path: str | Path | None = None,
-                 *, jobs: list[UnifiedJob] | None = None) -> None:
+                 *, jobs: list[UnifiedJob] | None = None,
+                 persist_due_decisions: bool = True) -> None:
+        # H-9, both options (new user rule): ``persist_due_decisions``
+        # (default True) persists UnifiedScheduler decisions inside
+        # ``due_jobs()`` via ``save()``; False keeps the old pure-
+        # calculator behaviour (decisions in memory only, caller
+        # persists). The canonical executor remains the agent
+        # Scheduler (``nomorals/agents/scheduler.py``); this class is
+        # the timing store + views that delegate to it via the facade.
+        self.persist_due_decisions = bool(persist_due_decisions)
         self.store_path = Path(store_path) if store_path else None
         self._jobs: dict[str, UnifiedJob] = {}
         if jobs:
@@ -521,6 +530,15 @@ class UnifiedScheduler:
             if job.next_run <= at:
                 verdict = apply_missed_policy(job, at)
                 out.append({"job": job, **verdict})
+        if out and self.persist_due_decisions and self.store_path is not None:
+            # H-9: due_jobs() decisions are persisted, not just
+            # computed — a restart after due_jobs() sees the same
+            # next_run the views saw. Best-effort: a failed save is
+            # recorded, never a crash (the in-memory decision stands).
+            try:
+                self.save()
+            except Exception as exc:  # noqa: BLE001 - persist is best-effort
+                record_failure("unified_scheduler.due_jobs_save", exc)
         return out
 
     def mark_fired(self, job_id: str, *, now: float | None = None) -> None:

@@ -47,6 +47,14 @@ GAME_LOSS_XP = 12
 ELITE_KILL_MULT = 1.5
 BOSS_KILL_MULT = 2.5
 
+# NOTE (user rule, 2026-12-09): arena XP is deliberately UNCAPPED.
+# No cap on XP gain, multipliers, or multi-level jumps per fight —
+# the audit's note about stacked multipliers is not a defect to fix.
+# Balance comes from the other side: foes scale with the player's
+# level/power (house share, rank stats, myth-foe ascension, and the
+# power cap in games/ambitious.py), never from limiting the player.
+# There is intentionally no MAX_TOTAL_XP_MULT / cap_xp_amount here.
+
 
 def xp_for_level(level: int) -> int:
     """Cumulative XP required to *reach* ``level`` (level 1 = 0)."""
@@ -98,17 +106,32 @@ def level_stat_bonus(level: int) -> dict[str, int]:
 
 
 def describe_level_up(new_level: int) -> str:
-    """The level-up fanfare with the concrete gains."""
+    """The level-up fanfare with the concrete gains.
+
+    Reports the *delta* for this level only (M-1): every level above
+    1 adds +4 max HP, +1 atk and +1 def every two levels, so the
+    per-level gain is the same each time — the cumulative total is
+    shown separately so a level-5 fanfare no longer reads as if one
+    level granted "+16 max HP, +4 atk".
+    """
     from ..social.chat.design import header as _header
     from ..social.chat.design import number as _number
+    new_level = max(1, int(new_level))
     bonus = level_stat_bonus(new_level)
-    bits = [f"+{_number(bonus['max_hp'])} max HP",
-            f"+{_number(bonus['atk'])} atk"]
+    prev = level_stat_bonus(new_level - 1)
+    delta = {k: bonus[k] - prev[k] for k in bonus}
+    bits = [f"+{_number(delta['max_hp'])} max HP",
+            f"+{_number(delta['atk'])} atk"]
+    if delta["def"]:
+        bits.append(f"+{_number(delta['def'])} def")
+    total_bits = [f"+{_number(bonus['max_hp'])} max HP",
+                  f"+{_number(bonus['atk'])} atk"]
     if bonus["def"]:
-        bits.append(f"+{_number(bonus['def'])} def")
+        total_bits.append(f"+{_number(bonus['def'])} def")
     return (f"⭐ {_header('LEVEL UP')} — you're level "
             f"{_number(new_level)}! "
-            f"({', '.join(bits)} in the arena)")
+            f"({', '.join(bits)} this level; "
+            f"{', '.join(total_bits)} total in the arena)")
 
 
 # ── awarding ─────────────────────────────────────────────────────────────────
@@ -124,6 +147,14 @@ def award_xp(store: Any, player: Any, amount: int,
     The increment is a single atomic UPDATE (``PlayerStore.add_xp``),
     so two games finishing at once can't lose one award — the old
     read-modify-write-upsert could.
+
+    ``add_xp`` returns ``None`` when the write was deferred to a
+    background retry (or the re-read failed) — never ``0`` (CR-1):
+    ``level_for_xp(0) == 1`` used to make a deferred award look like
+    no level was crossed at all. On ``None`` the levels gained are
+    computed from the *expected* total (pre-write XP + amount); the
+    XP itself lands via the retry, and the grant is idempotent, so
+    the level-up event survives the deferral instead of being lost.
     """
     amount = max(0, int(amount))
     try:
@@ -131,7 +162,8 @@ def award_xp(store: Any, player: Any, amount: int,
                          platform=player.platform)
     except Exception:  # noqa: BLE001
         return 1, []
-    old_level = level_for_xp(prof.xp)
+    old_xp = max(0, int(prof.xp))
+    old_level = level_for_xp(old_xp)
     add_xp = getattr(store, "add_xp", None)
     try:
         if callable(add_xp):
@@ -143,6 +175,11 @@ def award_xp(store: Any, player: Any, amount: int,
             new_xp = prof.xp
     except Exception:  # noqa: BLE001
         return old_level, []
+    if new_xp is None:
+        # Deferred write / re-read failure: the XP lands later via
+        # the retry, so the level crossing is real — derive it from
+        # the expected total rather than treating it as no gain.
+        new_xp = old_xp + amount
     new_level = level_for_xp(new_xp)
     gained = list(range(old_level + 1, new_level + 1))
     return new_level, gained

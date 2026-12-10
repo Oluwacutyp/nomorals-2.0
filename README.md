@@ -10,7 +10,7 @@ browser-takeover frame server, Go for the WhatsApp bridge. No forced Python.
 
 ```
 python3 -m nomorals doctor     # what can this machine actually do?
-python3 -m nomorals tools      # 814 tools, each capability-gated (census 2026-11-29; regenerate: scripts/count_claims.py)
+python3 -m nomorals tools      # 820 tools, each capability-gated (census 2026-12-10 at HEAD e6a9545; pinned by tests/test_audit_fix_policy.py — requires the optional deps numpy/Pillow, see docs/SUITE_RUNTIME.md)
 python3 -m nomorals ask "hi"   # chat with the active model
 python3 -m nomorals run "research X and write a report"
 python3 -m nomorals missions --start "long goal" --budget-wall 3600
@@ -35,15 +35,20 @@ operations. See [`ARCHITECTURE.md` §10](ARCHITECTURE.md).
 
 | Layer | Contents | Status |
 |-------|----------|--------|
-| L1 Core | config, errors, retry, rate limits, policy, events, logging, HTTP | ✅ tested |
-| L2 Storage | SQLite, 125 tables (schema v90), 90 migrations, FTS5, vectors, blobs, queue, backups | ✅ tested |
-| L3 Cognition | memory, embeddings, LLM router, model registry, HF download, **training pipeline** | ✅ tested |
-| L4 Capability | filesystem, sandboxed shell, web, parsers, vision, media, **social/chat, games, music** | ✅ tested |
-| L5 Agents | task DAG, thread/process/async runtime, budgets, supervisor, orchestrator, **partner runtime (brain dispatch, DevonAgent)** | ✅ tested |
-| L6 Missions | crash-resumable long-running goals, checkpoints, reflection | ✅ tested |
-| L7 Surface | CLI · HTTP API · TUI | ✅ tested |
+| L1 Core | config, errors, retry, rate limits, policy, events, logging, HTTP | ✅ |
+| L2 Storage | SQLite, 125 tables (schema v91), 91 migrations, FTS5, vectors, blobs, queue, backups | ✅ |
+| L3 Cognition | memory, embeddings, LLM router, model registry, HF download, **training pipeline** | ✅ |
+| L4 Capability | filesystem, sandboxed shell, web, parsers, vision, media, **social/chat, games, music** | ✅ |
+| L5 Agents | task DAG, thread/process/async runtime, budgets, supervisor, orchestrator, **partner runtime (brain dispatch, DevonAgent)** | ✅ |
+| L5 Missions | crash-resumable long-running goals, checkpoints, reflection | 🟡 |
+| L7 Surface | CLI · HTTP API · TUI | ✅ |
 
-**47,958 test functions across 2,287 test files.** `python3 -m pytest tests`
+Legend (ARCHITECTURE.md §12, verbatim): ✅ implemented & tested · 🟡 implemented, partially verified · ⬜ designed, not yet written. The ✅/🟡 above are implementation
+status, not a claim that the full suite has been run green — a full sharded
+pytest run is still owed (see [`docs/SUITE_RUNTIME.md`](docs/SUITE_RUNTIME.md)).
+
+**49,160 test functions across 2,366 test files** (measured 2026-12-10 at HEAD
+`e6a9545`; `grep -rhE '^\s*(async )?def test_' tests | wc -l`). `python3 -m pytest tests`
 — the suite runs offline by default (network calls are mocked); see `tests/taxonomy.py` for the unit/integration/live tier map and the `NM_RUN_INTEGRATION=1` gate for live tests. Suite shape is recorded in [`docs/SUITE_RUNTIME.md`](docs/SUITE_RUNTIME.md).
 
 ## The chat surface (Devon)
@@ -111,7 +116,7 @@ through one gate (`agents/partner/brain_dispatch.py`, in front of the
 446-branch dispatch chain in `agents/partner/runtime.py`) that classifies the
 command from the live code — a handler needs the brain when it makes a direct
 model call, uses a model-backed organ, or invokes a needs-brain tool (72 of
-the 814 tools). The gate never consults a pasted table; the classification
+the 820 tools). The gate never consults a pasted table; the classification
 is derived from the dispatch chain's own source and the live implementation.
 
 Agents are the `Agent` shape (`agents/base.py`): plan → run tools → persist
@@ -222,11 +227,14 @@ backups.
 
 ## Honest status
 
-This is a working, tested system — past the 100,000-line target it was designed
-around. 2,381,223 lines of Python across 5,280 files (1,509,453 lines in
-`nomorals/` across 2,970 files), with 47,958 test functions in 2,287 test
-files. Measured 2026-12-02 at main `5d719499`.
-The count is reported as measured (blank lines and comments included); no filler
+This is a working system — past the 100,000-line target it was designed
+around. 2,041,057 non-blank, non-comment lines of Python across 5,403 files
+(1,327,022 lines in `nomorals/` across 3,014 files), with 49,160 test
+functions in 2,366 test files. Measured 2026-12-10 at HEAD `e6a9545` with
+`scripts/count_lines.py` (non-blank, non-comment lines — the method
+`scripts/count_claims.py` uses; the older 2,381,223 figure counted blank
+lines and comments too, so the two numbers are not comparable).
+The count is reported as measured; no filler
 was ever added to hit a number — the tree grew because the feature list did:
 agent swarm, self-improvement engine, watchers, project rooms, morning briefing,
 universal media editing, voice loop with an expressive clone engine, vision,
@@ -235,17 +243,21 @@ with free market-data endpoints, a full coding-agent toolchain, the chat
 design system, live-edited displays, the music label with a real beat
 producer, six-source lyrics, and browser takeover over a live Node stream.
 
-Everything in ARCHITECTURE.md is implemented. Live integrations (Hugging Face
-model fetches, market-data endpoints, news/proxy/weather feeds) are verified
-against the real APIs from environments with network access; anything not yet
-live-tested is marked as such in its commit notes.
+Status is tracked per module in ARCHITECTURE.md §12 (legend: ✅ implemented ·
+🟡 implemented, partially verified · ⬜ designed, not yet written) — there is
+no blanket claim that everything in ARCHITECTURE.md is implemented. Live
+integrations (Hugging Face model fetches, market-data endpoints,
+news/proxy/weather feeds) are verified against the real APIs from
+environments with network access; anything not yet live-tested is marked as
+such in its commit notes. A full sharded pytest run of the current suite
+has not been recorded green yet — see [`docs/SUITE_RUNTIME.md`](docs/SUITE_RUNTIME.md).
 
 See [`ROADMAP.md`](ROADMAP.md).
 
 ## Development
 
 ```bash
-python3 -m pytest tests            # 47,958 test functions (measured 2026-12-02)
+python3 -m pytest tests            # 49,160 test functions (measured 2026-12-10 at e6a9545; full run still owed, see docs/SUITE_RUNTIME.md)
 python3 -m nomorals doctor                   # environment report
 ```
 

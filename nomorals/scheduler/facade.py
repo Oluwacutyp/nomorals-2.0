@@ -74,7 +74,21 @@ def parse_schedule_spec(spec: str) -> Any:
 
 
 class SchedulerFacade:
-    """One API over unified scheduler + agent scheduler + missions + idle."""
+    """One API over unified scheduler + agent scheduler + missions + idle.
+
+    Canonical scheduler (H-9): the agent ``Scheduler``
+    (``nomorals/agents/scheduler.py``) is the canonical *executor* —
+    it owns the tick loop, the atomic firing claim and the minimal
+    grants. The other schedulers are configurable *backends* for the
+    timing/store views, not deleted: ``backend="unified"`` (default,
+    the JSON timing store + views), ``"agent"`` (the agent scheduler's
+    own job table) and ``"user"`` (the user-facing DB scheduler,
+    injected as ``user_scheduler``). ``set_backend()`` switches at
+    runtime; an un-injected backend falls back to unified with a
+    warning instead of crashing.
+    """
+
+    SCHEDULER_BACKENDS = ("unified", "agent", "user")
 
     def __init__(self, *,
                  unified: Any | None = None,
@@ -83,14 +97,30 @@ class SchedulerFacade:
                  mission_runner: Any | None = None,
                  idle_fn: Any | None = None,
                  agent_scheduler: Any | None = None,
-                 spec_parser: Any | None = None) -> None:
+                 user_scheduler: Any | None = None,
+                 spec_parser: Any | None = None,
+                 backend: str = "unified") -> None:
         self._unified = unified
         self._store_path = store_path
         self._workspace_dir = workspace_dir
         self._mission_runner: Any | None = mission_runner
         self._idle_fn = idle_fn
         self._agent_scheduler: Any | None = agent_scheduler
+        self._user_scheduler: Any | None = user_scheduler
         self._spec_parser = spec_parser
+        self.backend = backend if backend in self.SCHEDULER_BACKENDS else "unified"
+
+    def set_backend(self, backend: str) -> str:
+        """Switch the timing backend; returns the effective backend."""
+        if backend not in self.SCHEDULER_BACKENDS:
+            raise ValueError(f"unknown scheduler backend {backend!r} — "
+                             f"want one of {sorted(self.SCHEDULER_BACKENDS)}")
+        self.backend = backend
+        return self.backend
+
+    def tick_agent(self) -> Any:
+        """Drive the canonical agent scheduler's tick (H-9)."""
+        return self.agent_scheduler.tick()
 
     @property
     def unified(self) -> Any:
@@ -114,6 +144,23 @@ class SchedulerFacade:
         return self.unified.list_jobs()
 
     def due_jobs(self, **kwargs: Any) -> list[dict[str, Any]]:
+        if self.backend == "agent" and self._agent_scheduler is not None:
+            now = kwargs.get("now")
+            import time as _time
+            at = now if now is not None else _time.time()
+            return [j for j in self._agent_scheduler.list_jobs()
+                    if j.get("enabled") and (j.get("next_run") or 0) <= at]
+        if self.backend == "user" and self._user_scheduler is not None:
+            getter = getattr(self._user_scheduler, "list_jobs", None)
+            if callable(getter):
+                try:
+                    import time as _time
+                    at = kwargs.get("now") or _time.time()
+                    rows = getter()
+                    return [r for r in (rows or [])
+                            if (r.get("next_run") or 0) <= at]
+                except Exception:
+                    pass
         return self.unified.due_jobs(**kwargs)
 
     def mark_fired(self, job_id: str, **kwargs: Any) -> None:

@@ -294,6 +294,75 @@ LAYERS: dict[str, int] = {
     # (``_split_archive``) moved INTO backup/protect, with builders
     # re-exporting it. Importers: partner runtime (L5) + tests.
     "backup": 5,
+    # ── CR-15 (2026-12-09): the 26 previously unmapped packages.
+    # Unmapped packages used to fall to SHARED_LAYER (0), which exempted
+    # them from the import-direction check entirely. Each layer below
+    # satisfies max_imported <= L <= min_importer_layer for the package
+    # (measured 2026-12-09 at HEAD e6a9545; see the per-package notes).
+    # Data-only organs (library.json + a thin store) sit at L2, the
+    # persistence layer; leaves imported by L3+ sit at their true level.
+    # agency/ is the composition organ: its pinned modules (wiring,
+    # sources_registry, __init__) are L5; the leaf modules it is
+    # imported from below for (sourcehealth, adequacy) are pinned
+    # below — see MODULE_PINS.
+    "agency": 5,
+    # anime/ renders anime surfaces through social/chat (L4). L4.
+    "anime": 4,
+    # assets/ is a data-only organ (library.json). L2.
+    "assets": 2,
+    # commitments/ is a data-only organ (library.json + ledger). L2.
+    "commitments": 2,
+    # decisions/ is a data-only organ (library.json + journal). L2.
+    "decisions": 2,
+    # family/ is a data-only organ (library.json + registry). L2.
+    "family": 2,
+    # focus/ is a data-only organ (library.json + records). L2.
+    "focus": 2,
+    # household/ is a data-only organ (imports family, L2). L2.
+    "household": 2,
+    # identity/ is the identity organ: its chat module imports core
+    # (L1) only; imported by the partner runtime (L5). L1.
+    "identity": 1,
+    # immune/ is the self-policing organ: imports nothing above L0,
+    # imported by agents/tools (L5). L5.
+    "immune": 5,
+    # impossible/ is the impossible-goals organ: imports nothing above
+    # L0, imported by agents/tools (L5). L5.
+    "impossible": 5,
+    # legacy/ is a data-only organ. L2.
+    "legacy": 2,
+    # life/ is a data-only organ. L2.
+    "life": 2,
+    # location/ is the location-primitive organ (imported by maps L4
+    # and agents L5). L2.
+    "location": 2,
+    # meta/ is a data-only organ (dormant inventory). L2.
+    "meta": 2,
+    # music_sources/ is the music-source registry organ: imports media
+    # (L4) and storage (L2); imported by tools (L4) and agents (L5). L4.
+    "music_sources": 4,
+    # offline/ is the offline-host organ, imported by agents (L5). L4.
+    "offline": 4,
+    # people/ is a data-only organ (library.json). L2.
+    "people": 2,
+    # preferences/ is a data-only organ (library.json). L2.
+    "preferences": 2,
+    # publicface/ is a data-only organ (imported by shows, L2). L2.
+    "publicface": 2,
+    # pulses/ is a data-only organ (imported by media L4). L2.
+    "pulses": 2,
+    # retrieval/ is the second retrieval stack (spine): cognition
+    # adjacent, imports nothing above L0. L3.
+    "retrieval": 3,
+    # reviews/ is a data-only organ (imports commitments/decisions/
+    # focus, all L2). L2.
+    "reviews": 2,
+    # scam/ is a data-only organ (imported by property L4). L2.
+    "scam": 2,
+    # shows/ is a data-only organ (imports publicface, L2). L2.
+    "shows": 2,
+    # web/ is the web surface organ, imported by agents (L5). L4.
+    "web": 4,
 }
 
 #: Modules that sit outside the layer stack and may be imported by anything.
@@ -321,6 +390,37 @@ TOP_LEVEL_LAYER = {
 #: module's own imports and other modules' imports of it are checked against
 #: the pin.  Pins are checked by longest dotted-prefix match.
 MODULE_PINS: dict[str, int] = {
+    # Unmapped top-level modules (CR-15, 2026-12-10): single .py files
+    # under nomorals/, not packages — they keep SHARED_LAYER in
+    # module_layer, but layer_of_dotted needs a real layer for them
+    # when another module imports them by dotted name. Measured:
+    # organs imports nothing (importers L4+); museum imports L5
+    # (agents.apkforge.museum) and is imported from L7 cmdline;
+    # museum_failures imports core only; version imports nothing
+    # (importers L4/L6); compat imports nothing; organs_bus imports
+    # tier0_rollback only and is itself imported by nomorals/__init__
+    # (layer 0), so both sit at SHARED_LAYER (0) — anything higher
+    # would make __init__ -> organs_bus an upward import.
+    "nomorals.organs": 1,            # leaf event bus (imports nothing)
+    # Entry-point modules that are also libraries (TOP_LEVEL_LAYER
+    # keeps them at 7 as entry points; the pin is the level importers
+    # see, measured from what they actually import):
+    # museum imports agents.apkforge.museum (L5); archives imports
+    # tools.filesystem (L4) and is imported by L2 storage (grand-
+    # fathered below, not re-layered); execbox imports tools.* (L4);
+    # self_improvement imports missions (L5).
+    "nomorals.museum": 5,            # entry point + library (imports L5)
+    "nomorals.archives": 4,          # entry point + library (imports L4)
+    "nomorals.execbox": 4,           # entry point + library (imports L4)
+    "nomorals.self_improvement": 5,  # entry point + library (imports L5)
+    # agency.failures imports core only, but lives in the L5 agency
+    # package; its true layer is 1 (imported by the L3/L4 pins above).
+    "nomorals.agency.failures": 1,
+    "nomorals.museum_failures": 1,   # leaf (core only)
+    "nomorals.version": 1,           # leaf (imports nothing)
+    "nomorals.compat": 1,            # leaf (imports nothing)
+    "nomorals.organs_bus": 0,        # shared leaf (imported by __init__)
+    "nomorals.tier0_rollback": 0,    # shared leaf (imports nothing)
     # Leaf stores/services: import core only, despite living in agents/.
     "nomorals.agents.kg": 1,            # knowledge-graph store (core/cookies writes to it)
     # L2 persistence-backed services: they persist via storage.kv (L2),
@@ -632,6 +732,13 @@ MODULE_PINS: dict[str, int] = {
     # registry loads it dynamically by dotted name, never by static
     # import, so no L4 module statically imports it.
     "nomorals.tools.prompt_compiler": 5,
+    # agency's leaf modules are imported from below the composition
+    # layer: sourcehealth is imported by llm/translate (L3) and
+    # agents/news (L5); adequacy is imported by research/autonomy (L4).
+    # Pinning them at their true (leaf) layers keeps the package layer
+    # (L5) honest without inventing violations in their importers.
+    "nomorals.agency.sourcehealth": 3,
+    "nomorals.agency.adequacy": 4,
     # ── Fix-17: agency composition modules + os application services.
     # agency/ is otherwise L0 (SHARED) — the agency layer must not
     # import organs — but these three modules ARE the composition
@@ -716,22 +823,7 @@ MODULE_PINS: dict[str, int] = {
 #: read it from here; the gate applies subset semantics over it
 #: (found ⊆ baseline passes; anything beyond it fails, named).
 KNOWN_VIOLATIONS: frozenset[tuple[str, str]] = frozenset({
-    ("nomorals.agency.failures", "nomorals.core"),
-    ("nomorals.anime.present", "nomorals.social.chat.tgbot_buttons"),
-    ("nomorals.anime.present", "nomorals.social.chat.typography"),
-    ("nomorals.anime.transport", "nomorals.core.http"),
     ("nomorals.community.group_gangs", "nomorals.games.join_codes"),
-    ("nomorals.identity.chat", "nomorals.core.logging_setup"),
-    ("nomorals.identity.chat", "nomorals.core.tool_render"),
-    ("nomorals.museum", "nomorals.agents.apkforge.museum"),
-    ("nomorals.museum", "nomorals.characters.store"),
-    ("nomorals.museum_failures", "nomorals.core"),
-    ("nomorals.music_sources.live", "nomorals.media.download_orchestrator"),
-    ("nomorals.music_sources.live", "nomorals.media.playback"),
-    ("nomorals.music_sources.live", "nomorals.media.resolver"),
-    ("nomorals.music_sources.registry_bridge",
-     "nomorals.media.source_registry"),
-    ("nomorals.music_sources.registry_bridge", "nomorals.storage.kv"),
     ("nomorals.os.update", "nomorals.os.verify_install"),
     # The button surface renders rows for game outcomes: rematch
     # eligibility from games.fairness and the title a settle unlocked
@@ -744,6 +836,100 @@ KNOWN_VIOLATIONS: frozenset[tuple[str, str]] = frozenset({
     ("nomorals.social.chat.tgbot_buttons", "nomorals.games.fairness"),
     ("nomorals.social.chat.tgbot_buttons", "nomorals.games.skills"),
     ("nomorals.social.chat.tgbot_buttons", "nomorals.games.titles"),
+    # Surfaced 2026-12-10 once the scan could run to completion (it
+    # used to abort on the first unmapped package): L2/L4 importers
+    # of L7 entry-point modules that are also libraries, and one L5
+    # importer of the L7 CLI. The library-level pins above (archives
+    # L4, museum L5) fix every importer except these four; these need
+    # the import moved (or the callee moved down) in the importing
+    # file — all four are outside this worker's exclusive list.
+    ("nomorals.agents.benchmark", "nomorals.cli"),
+    ("nomorals.media.trendclip.exhibitor", "nomorals.museum"),
+    ("nomorals.storage.artifacts", "nomorals.archives"),
+    ("nomorals.storage.backup", "nomorals.archives"),
+})
+
+#: Repair-by date (ISO) + reason for every grandfathered pair (M-6).
+#: A pair whose date has passed fails
+#: :meth:`TestLayering.test_known_violations_have_expiry` — the
+#: grandfathering is a scheduled repair, not a permanent exemption.
+#: Dates were set 2026-12-09 (audit) with a six-month repair window.
+KNOWN_VIOLATION_EXPIRY: dict[tuple[str, str], str] = {
+    ("nomorals.community.group_gangs", "nomorals.games.join_codes"): "2027-06-30",
+    ("nomorals.os.update", "nomorals.os.verify_install"): "2027-06-30",
+    ("nomorals.social.chat.tgbot_buttons", "nomorals.games.fairness"): "2027-06-30",
+    ("nomorals.social.chat.tgbot_buttons", "nomorals.games.skills"): "2027-06-30",
+    ("nomorals.social.chat.tgbot_buttons", "nomorals.games.titles"): "2027-06-30",
+    ("nomorals.agents.benchmark", "nomorals.cli"): "2027-06-30",
+    ("nomorals.media.trendclip.exhibitor", "nomorals.museum"): "2027-06-30",
+    ("nomorals.storage.artifacts", "nomorals.archives"): "2027-06-30",
+    ("nomorals.storage.backup", "nomorals.archives"): "2027-06-30",
+}
+
+#: Imports of modules that do not exist in the tree (CR-15 follow-up).
+#: ``nomorals.agents.arena_researcher.survey`` imports
+#: ``nomorals.top_level_layer`` — a module that was never created;
+#: ``TOP_LEVEL_LAYER`` lives in this test file, not in ``nomorals/``.
+#: The import is guarded by try/except in survey.py:244 (it falls back
+#: to ``{}``), so it is silent at runtime, but it is still a broken
+#: import: production code must not import a test-only constant. The
+#: real fix (outside this file — ``nomorals/agents/**`` is another
+#: worker's) is to move ``TOP_LEVEL_LAYER`` into ``nomorals/`` proper
+#: (e.g. a new ``nomorals/core/layering.py``) or inline the mapping in
+#: survey.py. Until then the pair is grandfathered here with a
+#: repair-by date, exactly like :data:`KNOWN_VIOLATIONS` — it is
+#: tracked debt, not a silent exemption. :func:`scan_missing_imports`
+#: fails the test if a NEW missing import appears or this one stops
+#: occurring.
+# All three pre-existing broken imports were fixed in the 2026-12-09
+# audit fix (survey.py inlines TOP_LEVEL_LAYER, workflow/script.py
+# uses ..build_swarm, blender_live.py uses .directed.motion_score),
+# so the frozen set is now empty — the test fails if a new broken
+# import appears, and fails if a stale entry is left here.
+KNOWN_MISSING_IMPORTS: frozenset[tuple[str, str]] = frozenset()
+
+#: Repair-by date (ISO) for every pair in :data:`KNOWN_MISSING_IMPORTS`.
+MISSING_IMPORT_EXPIRY: dict[tuple[str, str], str] = {}
+
+#: Files that may dynamically import ``nomorals.*`` by dotted name — the
+#: audited loaders. :func:`scan_dynamic_imports` exempts them; every
+#: other dynamic import is frozen by :data:`KNOWN_DYNAMIC_IMPORTS`.
+DYNAMIC_IMPORT_LOADERS: frozenset[str] = frozenset({
+    "nomorals/tools/registry.py",
+    "nomorals/llm/providers/registry.py",
+})
+
+#: Known dynamic (``importlib.import_module`` / ``__import__``) imports
+#: of ``nomorals.*`` outside the audited loaders, as (file, target)
+#: pairs (M-6). The static scan cannot see these, so this ratchet is
+#: the gate: a NEW pair fails the test (review it before adding), and
+#: a listed pair that stops occurring must be removed here. Several
+#: pairs below are upward imports in disguise (e.g. ``tools/wisdom``
+#: L4 → ``wisdom`` L5, ``ta/feeds`` L3 → ``connectors`` L5,
+#: ``missions/*`` → ``os`` L6) — they are recorded, not blessed; the
+#: ratchet's job is to stop the set growing, and each repair removes
+#: its pair. Measured 2026-12-09 at HEAD e6a9545.
+KNOWN_DYNAMIC_IMPORTS: frozenset[tuple[str, str]] = frozenset({
+    ("nomorals/media/resolver.py", "nomorals.media.sources"),
+    ("nomorals/missions/runner.py", "nomorals.os.mission_state"),
+    ("nomorals/missions/wiring.py", "nomorals.os.mission_state"),
+    ("nomorals/os/launcher/pipeline.py", "nomorals.version"),
+    ("nomorals/research/dev_answer.py", "nomorals.search.sources"),
+    ("nomorals/research/dev_answer.py", "nomorals.search.federated"),
+    ("nomorals/ta/feeds.py", "nomorals.connectors.registry"),
+    ("nomorals/ta/feeds.py", "nomorals.integrations.market_data"),
+    ("nomorals/tools/agents.py", "nomorals.agents.{...}"),
+    ("nomorals/tools/agents.py", "nomorals.{...}"),
+    ("nomorals/tools/finance.py", "nomorals.agents.financial_expert"),
+    ("nomorals/tools/finance.py", "nomorals.integrations.market_data"),
+    ("nomorals/tools/proxylab.py", "nomorals.agents.scheduler"),
+    ("nomorals/tools/proxylab.py", "nomorals.connectors.registry"),
+    ("nomorals/tools/proxylab.py", "nomorals.connectors.proxypool"),
+    ("nomorals/tools/research.py", "nomorals.research.autonomy"),
+    ("nomorals/tools/wisdom.py", "nomorals.wisdom.keeper"),
+    ("nomorals/tools/wisdom.py", "nomorals.wisdom.autonomy"),
+    ("nomorals/tools/wisdom.py", "nomorals.wisdom.ingestor"),
+    ("nomorals/voice/vits/__init__.py", ".{...}"),
 })
 
 
@@ -758,17 +944,42 @@ def _pin_for(dotted: str) -> int | None:
 
 
 def module_layer(rel_path: Path) -> int:
+    """Layer of a module, by its path under ``nomorals/``.
+
+    CR-15: an unmapped PACKAGE fails loudly instead of defaulting to
+    ``SHARED_LAYER`` (0), which used to exempt it from the check
+    entirely. Top-level single modules (``__init__.py``, ``version.py``,
+    ``compat.py`` and the other leaf/entry modules) keep
+    ``SHARED_LAYER`` — they are leaves, not packages, and the fail
+    rule applies to packages. A ``ValueError`` here names the package
+    that needs a real layer entry in :data:`LAYERS` (or a
+    :data:`MODULE_PINS` entry for the module).
+    """
     parts = rel_path.with_suffix("").parts
     if len(parts) == 1:
         stem = parts[0]
+        # A MODULE_PINS entry is the module's true layer and wins over
+        # TOP_LEVEL_LAYER (e.g. museum.py is an L7 entry point by
+        # TOP_LEVEL_LAYER but its library level is L5 — it imports
+        # agents.apkforge.museum; without the pin its own layer would
+        # be 7 while importers see 5, and a pin-1 import from it
+        # would read as an upward import from layer 0).
+        pin = _pin_for("nomorals." + stem)
+        if pin is not None:
+            return pin
         if stem in TOP_LEVEL_LAYER:
             return TOP_LEVEL_LAYER[stem]
-        return SHARED_LAYER  # __init__.py, version.py, compat.py
+        return SHARED_LAYER  # __init__.py, version.py, compat.py, leaves
     pin = _pin_for("nomorals." + ".".join(parts))
     if pin is not None:
         return pin
     head = parts[0]
-    return LAYERS.get(head, SHARED_LAYER)
+    if head not in LAYERS:
+        raise ValueError(
+            f"unmapped package {head!r} in {rel_path}: give it a real "
+            "layer in LAYERS (or a MODULE_PINS entry); unmapped packages "
+            "no longer default to SHARED_LAYER (CR-15)")
+    return LAYERS[head]
 
 
 def _tracked_files() -> list[Path] | None:
@@ -801,11 +1012,29 @@ def _tracked_files() -> list[Path] | None:
     return files or None
 
 
-def iter_modules() -> list[Path]:
+def iter_modules(*, include_untracked: bool = False) -> list[Path]:
+    """Package modules to scan.
+
+    By default the git-tracked tree only (the self-update health gate
+    relies on that: it walks the tree the pull installed). With
+    ``include_untracked=True`` (the test below uses it — M-6: untracked
+    files were never scanned, so a stray module could violate layering
+    invisibly) untracked ``nomorals/**/*.py`` files are included too.
+    Set ``NM_LAYERING_INCLUDE_UNTRACKED=0`` to force tracked-only.
+    """
+    import os as _os
+
+    if _os.environ.get("NM_LAYERING_INCLUDE_UNTRACKED", "") == "0":
+        include_untracked = False
     tracked = _tracked_files()
-    if tracked is not None:
+    if tracked is None:
+        return sorted(p for p in PACKAGE_ROOT.rglob("*.py"))
+    if not include_untracked:
         return tracked
-    return sorted(p for p in PACKAGE_ROOT.rglob("*.py"))
+    seen = {p.resolve() for p in tracked}
+    extra = [p for p in sorted(PACKAGE_ROOT.rglob("*.py"))
+             if p.resolve() not in seen]
+    return tracked + extra
 
 
 def imported_nomorals(tree: ast.AST, module_parts: tuple[str, ...]) -> list[tuple[str, int]]:
@@ -863,7 +1092,101 @@ def layer_of_dotted(dotted: str) -> int:
     head = parts[1]
     if head in SHARED:
         return SHARED_LAYER
-    return LAYERS.get(head, SHARED_LAYER)
+    if head in TOP_LEVEL_LAYER:
+        # A top-level module (``nomorals.cli``, ``nomorals.execbox``)
+        # imported by dotted name: it is an entry point at its layer.
+        return TOP_LEVEL_LAYER[head]
+    if head.startswith("_"):
+        # Dunder/private module paths (``nomorals.__init__.version``):
+        # leaves, not packages.
+        return SHARED_LAYER
+    if head not in LAYERS:
+        if not (PACKAGE_ROOT / head).exists() \
+                and not (PACKAGE_ROOT / f"{head}.py").exists():
+            # Not a package at all — the import target does not exist
+            # in the tree (a broken import, not an unmapped layer).
+            # Distinguished from the unmapped-package case so the
+            # failure message names the real defect.
+            raise ValueError(
+                f"import of nonexistent module {dotted!r}: no "
+                f"{head!r} package or module under nomorals/ — fix the "
+                "import (or grandfather it in KNOWN_MISSING_IMPORTS "
+                "with a repair-by date)")
+        raise ValueError(
+            f"unmapped package {head!r} in import {dotted!r}: give it a "
+            "real layer in LAYERS (CR-15)")
+    return LAYERS[head]
+
+
+def scan_missing_imports() -> set[tuple[str, str]]:
+    """All static imports of ``nomorals.*`` modules that do not exist
+    in the tree, as (importer, target) pairs. ``layer_of_dotted``
+    raises ``ValueError`` for them; this collects them so the test
+    below can ratchet them (new ones fail, stale ones fail)."""
+    found: set[tuple[str, str]] = set()
+    for path in iter_modules(include_untracked=True):
+        rel = path.relative_to(PACKAGE_ROOT)
+        module_parts = tuple(rel.with_suffix("").parts)
+        importer = "nomorals." + ".".join(module_parts)
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"),
+                             filename=str(path))
+        except (SyntaxError, UnicodeDecodeError, OSError):
+            continue
+        for target, _lineno in imported_nomorals(tree, module_parts):
+            try:
+                layer_of_dotted(target)
+            except ValueError as exc:
+                if "nonexistent module" in str(exc):
+                    found.add((importer, target))
+    return found
+
+
+def scan_dynamic_imports() -> set[tuple[str, str]]:
+    """All dynamic ``importlib.import_module`` / ``__import__`` imports
+    of ``nomorals.*`` outside the audited loaders, as (file, target)
+    pairs. Literal string targets are recorded verbatim; f-string
+    targets are recorded with ``{...}`` in place of the interpolated
+    part. Relative imports (``".{...}"``) are recorded as written.
+    The audited loaders (:data:`DYNAMIC_IMPORT_LOADERS`) are exempt —
+    loading tool/provider modules by dotted name is their job.
+    """
+    found: set[tuple[str, str]] = set()
+    for path in iter_modules():
+        rel = str(path.relative_to(PACKAGE_ROOT.parent))
+        if rel in DYNAMIC_IMPORT_LOADERS:
+            continue
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"),
+                             filename=str(path))
+        except (SyntaxError, UnicodeDecodeError, OSError):
+            continue
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            is_import = False
+            if isinstance(func, ast.Attribute) and func.attr == "import_module":
+                is_import = True
+            elif isinstance(func, ast.Name) and func.id in ("import_module", "__import__"):
+                is_import = True
+            if not is_import or not node.args:
+                continue
+            arg = node.args[0]
+            target: str | None = None
+            if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                target = arg.value
+            elif isinstance(arg, ast.JoinedStr):
+                parts = []
+                for value in arg.values:
+                    if isinstance(value, ast.Constant):
+                        parts.append(str(value.value))
+                    else:
+                        parts.append("{...}")
+                target = "".join(parts)
+            if target and ("nomorals" in target or target.startswith(".")):
+                found.add((rel, target))
+    return found
 
 
 def scan_layering() -> tuple[list[str], list[str],
@@ -885,7 +1208,7 @@ def scan_layering() -> tuple[list[str], list[str],
     known_lines: list[str] = []
     seen_pairs: set[tuple[str, str]] = set()
     scanned: set[str] = set()
-    for path in iter_modules():
+    for path in iter_modules(include_untracked=True):
         rel = path.relative_to(PACKAGE_ROOT)
         own_layer = module_layer(rel)
         module_parts = tuple(rel.with_suffix("").parts)
@@ -894,7 +1217,16 @@ def scan_layering() -> tuple[list[str], list[str],
         tree = ast.parse(path.read_text(encoding="utf-8"),
                          filename=str(path))
         for target, lineno in imported_nomorals(tree, module_parts):
-            target_layer = layer_of_dotted(target)
+            try:
+                target_layer = layer_of_dotted(target)
+            except ValueError:
+                # A broken import (target module does not exist) is
+                # not a layer violation: it is tracked separately by
+                # KNOWN_MISSING_IMPORTS / test_missing_imports_are_frozen.
+                # Anything else (a real but unmapped package) re-raises.
+                if (importer, target) in KNOWN_MISSING_IMPORTS:
+                    continue
+                raise
             if target_layer > own_layer:
                 pair = (importer, target)
                 seen_pairs.add(pair)
@@ -932,6 +1264,88 @@ class TestLayering(unittest.TestCase):
                 f"{a} -> {b}" for a, b in sorted(stale)),
         )
         self.assertEqual(violations, [], "layer violations:\n  " + "\n  ".join(violations))
+
+    def test_known_violations_have_expiry(self) -> None:
+        """Every grandfathered pair has a repair-by date (M-6)."""
+        import datetime
+
+        today = datetime.date.today().isoformat()
+        missing = {pair for pair in KNOWN_VIOLATIONS
+                   if pair not in KNOWN_VIOLATION_EXPIRY}
+        self.assertEqual(missing, set(),
+                         "KNOWN_VIOLATIONS pairs without an expiry date: "
+                         + ", ".join(f"{a} -> {b}" for a, b in sorted(missing)))
+        stale = {pair for pair in KNOWN_VIOLATION_EXPIRY
+                 if pair not in KNOWN_VIOLATIONS}
+        self.assertEqual(stale, set(),
+                         "expiry entries for pairs no longer grandfathered: "
+                         + ", ".join(f"{a} -> {b}" for a, b in sorted(stale)))
+        overdue = {pair: KNOWN_VIOLATION_EXPIRY[pair]
+                   for pair in KNOWN_VIOLATIONS
+                   if KNOWN_VIOLATION_EXPIRY[pair] < today}
+        self.assertEqual(overdue, {},
+                         "grandfathered violations past their repair-by "
+                         "date — repair them or re-date with a reason: "
+                         + ", ".join(f"{a} -> {b} (due {d})"
+                                     for (a, b), d in sorted(overdue.items())))
+
+    def test_no_unmapped_packages(self) -> None:
+        """Every top-level package has a real layer (CR-15)."""
+        pkgs = sorted(
+            p.name for p in PACKAGE_ROOT.iterdir()
+            if p.is_dir() and not p.name.startswith("__"))
+        unmapped = [name for name in pkgs if name not in LAYERS]
+        self.assertEqual(unmapped, [],
+                         "top-level packages without a layer in LAYERS: "
+                         + ", ".join(unmapped))
+        with self.assertRaises(ValueError):
+            module_layer(Path("nope/mod.py"))
+
+    def test_missing_imports_are_frozen(self) -> None:
+        """Imports of nonexistent modules are ratcheted (CR-15)."""
+        import datetime
+
+        seen = scan_missing_imports()
+        new = seen - KNOWN_MISSING_IMPORTS
+        self.assertEqual(new, set(),
+                         "new imports of nonexistent modules — fix the "
+                         "import instead of grandfathering it:\n  "
+                         + "\n  ".join(f"{a} -> {b}" for a, b in sorted(new)))
+        stale = {pair for pair in KNOWN_MISSING_IMPORTS - seen
+                 if (PACKAGE_ROOT.parent / pair[0].replace(
+                     "nomorals.", "nomorals/").replace(".", "/")).with_suffix(".py").is_file()}
+        self.assertEqual(stale, set(),
+                         "grandfathered missing imports that no longer "
+                         "occur — remove from KNOWN_MISSING_IMPORTS:\n  "
+                         + "\n  ".join(f"{a} -> {b}" for a, b in sorted(stale)))
+        missing = {pair for pair in KNOWN_MISSING_IMPORTS
+                   if pair not in MISSING_IMPORT_EXPIRY}
+        self.assertEqual(missing, set(),
+                         "missing imports without a repair-by date: "
+                         + ", ".join(f"{a} -> {b}" for a, b in sorted(missing)))
+        today = datetime.date.today().isoformat()
+        overdue = {pair: MISSING_IMPORT_EXPIRY[pair]
+                   for pair in KNOWN_MISSING_IMPORTS
+                   if MISSING_IMPORT_EXPIRY[pair] < today}
+        self.assertEqual(overdue, {},
+                         "missing imports past their repair-by date: "
+                         + ", ".join(f"{a} -> {b} (due {d})"
+                                     for (a, b), d in sorted(overdue.items())))
+
+    def test_dynamic_imports_are_frozen(self) -> None:
+        """Dynamic imports of nomorals.* are ratcheted (M-6)."""
+        seen = scan_dynamic_imports()
+        new = seen - KNOWN_DYNAMIC_IMPORTS
+        self.assertEqual(new, set(),
+                         "new dynamic imports of nomorals.* — review before "
+                         "adding to KNOWN_DYNAMIC_IMPORTS:\n  " + "\n  ".join(
+                             f"{f}: import_module({t!r})" for f, t in sorted(new)))
+        stale = {pair for pair in KNOWN_DYNAMIC_IMPORTS - seen
+                 if (PACKAGE_ROOT.parent / pair[0]).is_file()}
+        self.assertEqual(stale, set(),
+                         "dynamic imports that no longer occur — remove "
+                         "from KNOWN_DYNAMIC_IMPORTS:\n  " + "\n  ".join(
+                             f"{f}: import_module({t!r})" for f, t in sorted(stale)))
 
     def test_core_has_no_intra_project_imports(self) -> None:
         """L1 is the kernel: it may not depend on any other subpackage."""

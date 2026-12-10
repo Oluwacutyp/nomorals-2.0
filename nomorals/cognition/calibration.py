@@ -21,11 +21,17 @@ from those pairs it computes:
   confidence, Brier score, and the calibrated Brier (what the score
   *would* have been had the calibrated confidence been used).
 
-Storage is in-memory by design: calibration is a rolling view over
-recent outcomes, recomputed from the recorded pairs, not a second
-persistent ledger.  Callers that need durability keep the
-:class:`TrajectoryStore` as the durable record and replay its rows
-into this store.
+Storage is SQLite-backed: every recorded outcome lands in the
+``cog_calibration`` table of the same database the
+:class:`TrajectoryStore` uses, so calibration survives restarts
+instead of evaporating with the process. ``CalibrationStore(db)``
+shares a database; ``CalibrationStore()`` (no argument) keeps the
+old zero-arg construction working on its own ``:memory:`` database.
+Callers that need durability pass the shared DB; callers that need
+a rolling in-process view keep the default. The
+:class:`TrajectoryStore` remains the durable record of *what
+happened*; this table is the durable record of *what was predicted
+vs what happened*.
 """
 
 from __future__ import annotations
@@ -33,7 +39,10 @@ from __future__ import annotations
 import threading
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
+
+from ..storage.db import Database
 
 __all__ = [
     "CalibrationRecord",
@@ -42,6 +51,21 @@ __all__ = [
     "PRIOR_STRENGTH",
     "SHRINKAGE_K",
 ]
+
+#: DDL for the durable calibration table. Same database as the
+#: TrajectoryStore's ``cog_trajectories`` — one file, one backup story.
+_CALIBRATION_DDL = """
+CREATE TABLE IF NOT EXISTS cog_calibration (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    task        TEXT NOT NULL DEFAULT '',
+    model       TEXT NOT NULL DEFAULT '',
+    predicted   REAL NOT NULL,
+    success     INTEGER NOT NULL DEFAULT 0,
+    created_at  REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_cog_cal_task_model
+    ON cog_calibration(task, model, created_at);
+"""
 
 #: Prior confidence for a (task, model) pair with no data.
 PRIOR_CONFIDENCE = 0.5
@@ -67,11 +91,22 @@ def _clamp(value: float, low: float = 0.01, high: float = 0.99) -> float:
 
 
 class CalibrationStore:
-    """In-memory (task, model) calibration records."""
+    """SQLite-backed (task, model) calibration records.
 
-    def __init__(self) -> None:
+    ``db`` accepts a :class:`Database`, a path, or ``None`` (own
+    ``:memory:`` database — the old zero-arg construction). Pass the
+    shared home database (or the TrajectoryStore's ``db``) to make
+    calibration survive restarts. Writes are synchronous: callers
+    read immediately after recording.
+    """
+
+    def __init__(self, db: Database | str | Path | None = None) -> None:
+        if isinstance(db, Database):
+            self.db = db
+        else:
+            self.db = Database(":memory:" if db is None else str(db))
+        self.db.executescript(_CALIBRATION_DDL)
         self._lock = threading.RLock()
-        self._records: list[CalibrationRecord] = []
 
     # ── recording ────────────────────────────────────────────────────
     def record(
@@ -100,26 +135,49 @@ class CalibrationStore:
             created_at=float(created_at if created_at is not None else time.time()),
         )
         with self._lock:
-            self._records.append(rec)
+            self.db.execute(
+                "INSERT INTO cog_calibration "
+                "(task, model, predicted, success, created_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (rec.task, rec.model, rec.predicted,
+                 1 if rec.success else 0, rec.created_at))
         return rec
 
     def records(
         self, task: str | None = None, model: str | None = None
     ) -> list[CalibrationRecord]:
         """Records for a (task, model) slice; ``None`` acts as wildcard."""
+        sql = ("SELECT task, model, predicted, success, created_at "
+               "FROM cog_calibration")
+        where: list[str] = []
+        params: list[Any] = []
+        if task is not None:
+            where.append("task = ?")
+            params.append(task)
+        if model is not None:
+            where.append("model = ?")
+            params.append(model)
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        sql += " ORDER BY created_at, id"
         with self._lock:
-            rows = list(self._records)
+            rows = self.db.query(sql, params)
         return [
-            r for r in rows
-            if (task is None or r.task == task)
-            and (model is None or r.model == model)
+            CalibrationRecord(
+                task=str(r["task"]), model=str(r["model"]),
+                predicted=float(r["predicted"]),
+                success=bool(r["success"]),
+                created_at=float(r["created_at"]),
+            )
+            for r in rows
         ]
 
     def pairs(self) -> list[tuple[str, str]]:
         """Distinct (task, model) pairs with data, sorted."""
         with self._lock:
-            seen = {(r.task, r.model) for r in self._records}
-        return sorted(seen)
+            rows = self.db.query(
+                "SELECT DISTINCT task, model FROM cog_calibration")
+        return sorted((str(r["task"]), str(r["model"])) for r in rows)
 
     # ── scoring ──────────────────────────────────────────────────────
     def empirical_rate(self, task: str, model: str) -> float | None:

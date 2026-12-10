@@ -179,7 +179,8 @@ class TestMigrationHardening(unittest.TestCase):
         self.runner.apply_all([Migration(1, "a", sql="CREATE TABLE t(x)")])
         row = self.db.query_one("SELECT checksum, source_checksum FROM schema_migrations")
         self.assertEqual(row["checksum"], row["source_checksum"])
-        self.assertEqual(len(row["source_checksum"]), 16)
+        # Full SHA-256 hexdigest (64 chars), not the old [:16] truncation.
+        self.assertEqual(len(row["source_checksum"]), 64)
 
     def test_repair_flow(self):
         self.runner.apply_all([Migration(1, "a", sql="CREATE TABLE t(x)")])
@@ -187,7 +188,8 @@ class TestMigrationHardening(unittest.TestCase):
         self.assertTrue(self.runner.validate([edited]))
         with self.assertRaises(Exception):
             self.runner.apply_all([edited], strict=True)
-        repaired = self.runner.repair([edited])
+        repaired = self.runner.repair(
+            [edited], reason="test: bless edited definition")
         self.assertEqual(repaired, ["0001_a"])
         self.assertEqual(self.runner.validate([edited]), [])
         self.assertEqual(self.runner.apply_all([edited]), [])
@@ -310,13 +312,16 @@ class TestDatabaseUpgrades(unittest.TestCase):
         # 88 (notifications_doc_and_digest_fold) has shipped, so the
         # chain now reaches 88. Test-only; migrations.py is FROZEN
         # (AST tamper guard) and was not touched.
+        # Audit-fix repair (2026-12-09): migrations 89-91 have since
+        # shipped (HEAD already carries them), so the pin moves to 91.
+        # The chain itself is untouched by this change.
         from nomorals.storage.migrations import MIGRATIONS, latest_version
 
-        self.assertEqual(latest_version(), 88)
+        self.assertEqual(latest_version(), 91)
         tmp = tempfile.mkdtemp()
         db = Database(os.path.join(tmp, "mig.db"))
         summary = db.migrate()
-        self.assertEqual(summary.version, 88)
+        self.assertEqual(summary.version, 91)
         cols = {c["name"] for c in db.table_info("kv_store")}
         self.assertIn("expires_at", cols)
         db.close()

@@ -26,6 +26,7 @@ from typing import Any
 
 from ..recruitment import surface as _surface_mod
 from ..recruitment.scraper import scrape_vacancy
+from ..core.policy import Capability
 from ..recruitment.store import (
     RecruitmentError,
     RecruitmentStore,
@@ -73,7 +74,7 @@ def register(registry: Any) -> None:
             "invented; a scrape that cannot fetch says so with the "
             "reason, never a faked intake."
         ),
-        capability="owner",
+        capability=Capability.DB_WRITE,
     )
     def recruit_tool(
         action: str = "status",

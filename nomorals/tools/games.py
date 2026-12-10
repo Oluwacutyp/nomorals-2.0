@@ -18,6 +18,7 @@ from __future__ import annotations
 from typing import Any
 
 from ..core.logging_setup import get_logger
+from ..core.policy import Capability
 
 _log = get_logger(__name__)
 
@@ -236,7 +237,8 @@ def register(registry: Any) -> None:
             "the bank is verified stock; wiping it is an owner "
             "operation, never a public game action."
         ),
-        capability="owner",
+        capability=Capability.DB_ADMIN,
+        confirm=True,
     )
     def trivia_bank_purge(*, question: str = "") -> dict[str, Any]:
         """Run the bank purge (owner capability enforced by the

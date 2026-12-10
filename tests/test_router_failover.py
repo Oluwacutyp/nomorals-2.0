@@ -53,15 +53,19 @@ class EmbedFailoverTests(unittest.TestCase):
                 return {"chat"}
 
         r.add(_NoEmbed(model="x"), name="x")
-        with self.assertRaises(ModelError):
-            r.embed(["hello"])
+        # Contract: embed() never raises — it returns [] and records a
+        # typed error on the router.
+        self.assertEqual(r.embed(["hello"]), [])
+        self.assertIn("embed", r.last_embed_error or "")
+        self.assertEqual(r.last_embed_failure_class, "config")
 
     def test_embed_all_fail(self):
         r = _router()
         r.add(_BoomEmbed(model="b1"), name="b1")
         r.add(_BoomEmbed(model="b2"), name="b2")
-        with self.assertRaises(ProviderUnavailable):
-            r.embed(["hello"])
+        self.assertEqual(r.embed(["hello"]), [])
+        self.assertIsNotNone(r.last_embed_error)
+        self.assertEqual(r.last_embed_failure_class, "unknown")
 
     def test_embed_skips_cooling_down(self):
         r = _router()
@@ -82,9 +86,11 @@ class VisionGatingTests(unittest.TestCase):
     def test_describe_image_requires_vision_capability(self):
         r = _router()
         r.add(MockProvider(model="m"), name="m")  # mock has no "vision" cap
-        with self.assertRaises(ModelError) as ctx:
-            r.describe_image(b"bytes", "what is this")
-        self.assertIn("vision", str(ctx.exception))
+        # Contract: routing failures return a typed error response,
+        # never raise.
+        resp = r.describe_image(b"bytes", "what is this")
+        self.assertFalse(resp.ok)
+        self.assertIn("vision", resp.error or "")
 
 
 class FailoverBookkeepingTests(unittest.TestCase):

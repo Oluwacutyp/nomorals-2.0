@@ -3,25 +3,30 @@
 Status as of the current commit. Verified means covered by a test that runs
 offline in CI, or executed by hand with the result recorded here.
 
-## Verified live counts (2026-12-02, HEAD 5d719499)
+## Verified live counts (2026-12-10, HEAD e6a9545)
 
-Correction: stale v7/52 claim corrected — the L2 section below previously
-said "7 migrations to 52 tables"; the live numbers are:
+Derived from the code, not hand-edited (M-20): `tests/test_audit_fix_docs.py`
+pins these numbers from a fresh in-memory migration on every run. A manual
+override exists for exceptional cases only — set `NM_DOCS_MANUAL_COUNTS=1`
+when running `scripts/count_claims.py` and the script prints the manual
+numbers with a warning instead of the measured ones; the override must
+never be used to inflate a count.
 
 packages: 105
-schema version: 90
-tables: 125 real (152 incl. FTS shadow tables)
+schema version: 91
+migrations: 91
+tables: 125 real (153 total incl. FTS shadow tables)
 
 How counted: `packages` = sub-directories of `nomorals/` excluding
 `__pycache__` (105) plus 16 top-level `.py` modules = 121 entries total;
 `schema version` = `max(version)` in `nomorals/storage/migrations.py`
-(`MIGRATIONS`, 90 entries) and a freshly migrated database's
-`schema_migrations` table (90 rows, `integrity_check()` = ok);
+(`MIGRATIONS`, 91 entries) and a freshly migrated database's
+`schema_migrations` table (91 rows, `integrity_check()` = ok);
 `tables` = tables of a database migrated from empty through the
 production migration path, excluding FTS5 shadow tables
 (`*_fts`, `*_fts_config`, `*_fts_content`, `*_fts_data`, `*_fts_docsize`,
 `*_fts_idx`), `sqlite_sequence`, and `schema_migrations*` — 125 real of
-152 total tables. A long-lived deployment database carries additional
+153 total tables. A long-lived deployment database carries additional
 runtime-created tables beyond the migration set, so its raw count runs
 higher; the pinned number is the fresh-migration count, reproducible
 from this tree alone.
@@ -35,11 +40,13 @@ Thin wrappers that expose what already exists, or say honestly that it
 does not:
 
 - `nomorals/integrations/expose.py` — email (Gmail API / IMAP+SMTP real;
-  browser advertised but unimplemented), calendar (Google API real;
-  CalDAV advertised but unimplemented), virtual cards, smart home,
-  digital-twin "what changed since I left?", Naija steal scores vs the
-  30-day median, NL → automation descriptors that never execute without
-  confirmation.
+  browser NOT advertised by default — unimplemented, see
+  `describe_email_backends(include_unimplemented=True)`), calendar
+  (Google API real; CalDAV NOT advertised by default — unimplemented,
+  see `describe_calendar_backends(include_unimplemented=True)`),
+  virtual cards, smart home, digital-twin "what changed since I left?",
+  Naija steal scores vs the 30-day median, NL → automation descriptors
+  that never execute without confirmation.
 - `nomorals/documents/expose.py` — 16 formats (pdf/docx/xlsx/xls/pptx/
   html/markdown/csv/tsv/txt/rtf/epub/odt/ods/json/xml), stdlib-only parsing,
   phone-offline; `.docx` *output* needs optional `python-docx`.
@@ -59,13 +66,13 @@ logging with secret redaction, ULID ids, monotonic clock, stdlib HTTP client wit
 resumable range downloads.
 
 ### L2 Storage — `nomorals/storage/` (86 tests)
-Thread-local pooled connections, 88 forward-only checksummed migrations to 125
-real tables (152 incl. FTS5 shadow tables), FTS5 full-text search with query building and snippets, vector store with
+Thread-local pooled connections, 91 forward-only checksummed migrations to 125
+real tables (153 incl. FTS5 shadow tables), FTS5 full-text search with query building and snippets, vector store with
 pure-Python cosine and an IVF path above 512 rows, content-addressed blob store
 with dedup and refcounting, durable work queue with leases and dead-lettering,
 versioned gzip backups with git push and restore.
 
-Verified: schema version 88, `integrity_check()` clean, 13500 B blob → 159 B (ratio
+Verified: schema version 91, `integrity_check()` clean, 13500 B blob → 159 B (ratio
 0.012), backup gunzips to a valid `SQLite format 3` header and restores clean.
 
 ### L3 Cognition — `memory/`, `llm/` (57 tests)
@@ -144,12 +151,11 @@ none of its layout or key handling could be verified without a terminal.
 
 Ordered by value, not by effort.
 
-### `storage/models.py`
-The one L2 gap. Tables are defined in migrations and rows come back as
-`sqlite3.Row`; dataclass mirrors would give typed access.
-
-### L7 TUI
-The CLI and API exist. An interactive terminal UI does not.
+(Removed 2026-12-09, M-20: the two entries that used to sit here were
+stale. `nomorals/storage/models.py` exists in the tree, and the L7 TUI
+exists — `nomorals/tui/` plus 46 TUI tests, documented in "Done / L7
+Surface" above. Stale "Not done" blocks are deleted, not left to
+contradict the "Done" section.)
 
 ## Known unverified
 

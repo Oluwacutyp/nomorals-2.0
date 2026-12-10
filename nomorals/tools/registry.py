@@ -2824,11 +2824,71 @@ class OpResult:
 class ToolRegistry:
     """Registers, gates, dispatches, and audits tool calls."""
 
+    # Configurable modes (all options built in; safe default each):
+    # default_grant_mode: "none" (deny-closed, default) | "all" (legacy:
+    #   capabilities=None grants everything) | "explicit" (capabilities=None
+    #   uses default_capabilities, constructor/context-configured).
+    # capability_mode: "strict" (default: reject empty/"owner" capability;
+    #   "none"+read_only allowed for genuinely public tools) | "public"
+    #   (same as strict but also allows "none" without read_only) |
+    #   "legacy" (warn-only, allow empty capability).
+    # confirm_mode: "enforce" (default: spec.confirm requires a valid
+    #   token regardless of capability) | "policy-only" (rely on the
+    #   policy's CONFIRMABLE set) | "off" (legacy: spec.confirm ignored,
+    #   warning logged).
+    # health_mode: "refuse" (default: health down -> typed Err) |
+    #   "warn" (log + proceed) | "off" (ignore health).
+    # lease_mode: "fail_closed" (default: declared lease_needs with no
+    #   lease store -> refuse) | "fail_open" (legacy: proceed, recorded).
+    # lease_require_mode: "warn" (default: destructive tool without
+    #   lease_needs logs a warning at registration) | "require" (raise)
+    #   | "off".
+    # duplicate_mode: "warn" (default: duplicate name is recorded as a
+    #   failure, logged loudly, and the first registration stands) |
+    #   "refuse" (raise) | "allow" (legacy last-wins silent overwrite).
+    DUPLICATE_MODES = ("warn", "refuse", "allow")
+    DEFAULT_GRANT_MODES = ("none", "all", "explicit")
+    CAPABILITY_MODES = ("strict", "public", "legacy")
+    CONFIRM_MODES = ("enforce", "policy-only", "off")
+    HEALTH_MODES = ("refuse", "warn", "off")
+    LEASE_MODES = ("fail_closed", "fail_open")
+    LEASE_REQUIRE_MODES = ("warn", "require", "off")
+
     def __init__(self, context: Any = None, *, enforce: bool = True,
                  needs_brain_cache: str | Path | bool | None = None,
+                 default_grant_mode: str | None = None,
+                 default_capabilities: CapabilitySet | None = None,
+                 capability_mode: str | None = None,
+                 confirm_mode: str | None = None,
+                 health_mode: str | None = None,
+                 lease_mode: str | None = None,
+                 lease_require_mode: str | None = None,
+                 duplicate_mode: str | None = None,
                  ) -> None:
         self.context = context
         self.enforce = enforce
+        _tool_settings = getattr(getattr(context, "settings", None), "tools", None) if context is not None else None
+        def _pick(explicit: str | None, settings_name: str, default: str, choices: tuple[str, ...]) -> str:
+            value = explicit or getattr(_tool_settings, settings_name, None) or default
+            value = str(value).strip().lower()
+            if value not in choices:
+                raise ValueError(f"{settings_name} must be one of {choices}; got {value!r}")
+            return value
+        self.default_grant_mode = _pick(default_grant_mode, "registry_default_grant", "none", self.DEFAULT_GRANT_MODES)
+        self._default_capabilities = default_capabilities if default_capabilities is not None else CapabilitySet.none()
+        self.capability_mode = _pick(capability_mode, "registry_capability_mode", "strict", self.CAPABILITY_MODES)
+        self.confirm_mode = _pick(confirm_mode, "registry_confirm_mode", "enforce", self.CONFIRM_MODES)
+        self.health_mode = _pick(health_mode, "registry_health_mode", "refuse", self.HEALTH_MODES)
+        self.lease_mode = _pick(lease_mode, "registry_lease_mode", "fail_closed", self.LEASE_MODES)
+        self.lease_require_mode = _pick(lease_require_mode, "registry_lease_require_mode", "warn", self.LEASE_REQUIRE_MODES)
+        self.duplicate_mode = _pick(duplicate_mode, "registry_duplicate_mode", "warn", self.DUPLICATE_MODES)
+        # Capabilities outside Capability.ALL, explicitly registered as
+        # extensions (CR-7 self-test: a spec's capability must be in
+        # Capability.ALL or in this set). Discovered-but-unregistered
+        # extension capabilities are tracked separately in
+        # _discovered_extensions and reported by validate_capabilities().
+        self._capability_extensions: set[str] = set()
+        self._discovered_extensions: set[str] = set()
         # Disk cache for the derived needs-brain flags (braindispatch
         # F3): None = the default path ($NM_NEEDS_BRAIN_CACHE or
         # $NM_HOME/cache/needs_brain_v1.json), False = disabled, a
@@ -2878,6 +2938,46 @@ class ToolRegistry:
         self._idempotency_claim_stale_s = 600.0
 
     # ── registration ─────────────────────────────────────────────────────────
+    def register_capability_extension(self, capability: str) -> None:
+        """Register an extension capability (outside Capability.ALL).
+
+        Extension capabilities are real: e.g. ``finance.*``,
+        ``network``, ``memory.write`` used by builtin tools. Registering
+        one makes it a first-class capability for the self-test instead
+        of a silent unknown string.
+        """
+        cap = (capability or "").strip()
+        if not cap:
+            raise ValidationError("extension capability must not be empty")
+        self._capability_extensions.add(cap)
+
+    def validate_capabilities(self) -> dict[str, Any]:
+        """CR-7 self-test: every spec's capability is non-empty and in
+        Capability.ALL or a registered extension.
+
+        Returns {"ok": bool, "bad": [...], "unregistered_extensions": [...]}.
+        "bad" covers empty / "owner" capabilities (never valid). A
+        capability outside ALL that was never registered as an extension
+        is reported under "unregistered_extensions" (not "bad") so a
+        registry with extension tools is not falsely red — register the
+        extension to clear it.
+        """
+        from ..core.policy import Capability as _Cap
+        bad: list[dict[str, str]] = []
+        for name, spec in sorted(self._tools.items()):
+            cap = (spec.capability or "").strip()
+            if not cap:
+                bad.append({"tool": name, "capability": cap, "reason": "empty capability"})
+            elif cap == "owner":
+                bad.append({"tool": name, "capability": cap, "reason": '"owner" is not a real capability'})
+        return {
+            "ok": not bad,
+            "bad": bad,
+            "unregistered_extensions": sorted(self._discovered_extensions - self._capability_extensions),
+            "extensions": sorted(self._capability_extensions),
+            "tools": len(self._tools),
+        }
+
     def register(
         self,
         name: str,
@@ -2911,6 +3011,41 @@ class ToolRegistry:
         def do_register(func: Callable[..., Any]) -> Callable[..., Any]:
             doc = (inspect.getdoc(func) or "").strip()
             first_line = doc.splitlines()[0] if doc else ""
+            # CR-7: reject empty / bogus capabilities at registration.
+            # capability_mode: strict (default) / public / legacy.
+            _cap = (capability or "").strip()
+            if _cap == "owner":
+                raise ValidationError(
+                    f"tool {name!r}: capability 'owner' is not a real "
+                    "capability — use a Capability.* value (plus "
+                    "confirm=True where destructive)")
+            if not _cap:
+                if self.capability_mode == "legacy":
+                    _log.warning("tool %r registered with empty capability (legacy mode)", name)
+                else:
+                    raise ValidationError(
+                        f"tool {name!r}: empty capability — declare a real "
+                        "capability, or capability='none' with "
+                        "read_only=True for a genuinely public tool")
+            elif _cap == "none":
+                _read_only = bool((annotations or {}).get("read_only"))
+                if self.capability_mode == "strict" and not _read_only:
+                    raise ValidationError(
+                        f"tool {name!r}: capability='none' requires "
+                        "read_only=True in annotations (genuinely public "
+                        "tools only)")
+            else:
+                from ..core.policy import Capability as _Cap
+                if _cap not in _Cap.ALL and _cap not in self._capability_extensions:
+                    self._discovered_extensions.add(_cap)
+            # M-14: destructive tools should declare lease_needs.
+            _destructive = _cap in {"fs.delete", "exec.shell", "exec.code", "exec.install", "db.admin", "sys.shutdown", "social.dm", "social.bulk"}
+            if _destructive and lease_needs is None:
+                if self.lease_require_mode == "require":
+                    raise ValidationError(
+                        f"tool {name!r}: destructive tool must declare lease_needs")
+                elif self.lease_require_mode == "warn":
+                    _log.warning("tool %r is destructive (%s) but declares no lease_needs", name, _cap)
             spec = ToolSpec(
                 name=name,
                 fn=func,
@@ -2937,6 +3072,24 @@ class ToolRegistry:
                 effects=effects,
                 needs_brain=needs_brain,
             )
+            if name in self._tools:
+                # H-11: duplicate tool names must never silently
+                # overwrite — last-wins shadowing hid real tools.
+                try:
+                    record_failure(
+                        "tools.registry.duplicate",
+                        ValueError(f"duplicate tool name {name!r}"))
+                except Exception:
+                    pass
+                _log.warning(
+                    "duplicate tool name %r: first registration stands "
+                    "(duplicate_mode=%s)", name, self.duplicate_mode)
+                if self.duplicate_mode == "refuse":
+                    raise ValidationError(
+                        f"duplicate tool name {name!r}")
+                if self.duplicate_mode == "allow":
+                    self._tools[name] = spec
+                return func
             self._tools[name] = spec
             return func
 
@@ -3812,10 +3965,67 @@ class ToolRegistry:
                 else "")
 
         started = time.perf_counter()
-        grant = capabilities if capabilities is not None else CapabilitySet.all()
+        # CR-7: default grant is configurable; "none" (deny-closed) is
+        # the default. "all" is the legacy opt-in; "explicit" uses the
+        # constructor/context-configured default_capabilities.
+        if capabilities is not None:
+            grant = capabilities
+        elif self.default_grant_mode == "all":
+            grant = CapabilitySet.all()
+        elif self.default_grant_mode == "explicit":
+            grant = self._default_capabilities
+        else:
+            grant = CapabilitySet.none()
         policy = getattr(self.context, "policy", None) if self.context else None
+        # M-14: health is enforced, not advisory (health_mode:
+        # refuse/warn/off). A tool whose last health record is "down"
+        # is refused with a typed Err by default.
+        if self.health_mode != "off":
+            _health = self._health.get(name)
+            if _health is not None and getattr(_health, "status", "") == "down":
+                _msg = f"tool {name!r} is down (health: {_health.last_error or 'probe failing'}); refusing to call it"
+                if self.health_mode == "refuse":
+                    self._audit(name, actor, spec.capability, "deny", kwargs, 0.0, error=_msg)
+                    self._bump_stats(denied=1)
+                    return Err(ToolError(_msg, code="tool.health_down"))
+                _log.warning("%s; proceeding (health_mode=warn)", _msg)
+        # CR-11: spec.confirm is enforced regardless of capability
+        # (confirm_mode: enforce/policy-only/off). A "biometric" spec
+        # needs a token minted through the biometric path — tokens are
+        # capability+args bound (see Policy._consume_confirmation);
+        # request_approval() is the biometric minting entry point.
+        if spec.confirm and self.confirm_mode == "enforce":
+            from ..core.oversight import args_digest as _args_digest
+            from ..core.policy import Capability as _Cap2
+            _digest = _args_digest(kwargs)
+            _ok_token = False
+            if policy is not None and spec.capability in _Cap2.CONFIRMABLE:
+                # Policy.check above already consumed (and validated) the
+                # token for CONFIRMABLE capabilities — consuming it again
+                # would falsely deny a valid single-use token. The
+                # spec.confirm gate matters exactly for the other
+                # capabilities, where the policy would not have asked.
+                _ok_token = True
+            elif policy is not None:
+                _ok_token = policy._consume_confirmation(
+                    confirmation or "", spec.capability,
+                    args_digest=_digest)
+            elif confirmation:
+                # No policy to validate against: a presented token cannot
+                # be verified, so fail closed (deny) rather than trusting
+                # an unverifiable string.
+                _ok_token = False
+            if not _ok_token:
+                _msg = (f"tool {name!r} requires a valid confirmation token"
+                        + (" (biometric)" if spec.confirm == "biometric" else "")
+                        + " before it may run")
+                self._audit(name, actor, spec.capability, "deny", kwargs, 0.0, error=_msg)
+                self._bump_stats(denied=1)
+                return Err(CapabilityDenied(_msg, capability=spec.capability, actor=actor))
+        elif spec.confirm and self.confirm_mode == "off":
+            _log.warning("tool %r has confirm=%r but confirm_mode=off; running without confirmation", name, spec.confirm)
 
-        if self.enforce and spec.capability and policy is not None:
+        if self.enforce and spec.capability and spec.capability != "none" and policy is not None:
             # Argument-bound enforcement: the policy sees the exact
             # arguments, not just the capability string, so a
             # confirmation for one target cannot be redirected to
@@ -3839,7 +4049,7 @@ class ToolRegistry:
                 self._audit(name, actor, spec.capability, "deny", kwargs, 0.0, error=decision.reason)
                 self._bump_stats(denied=1)
                 return Err(CapabilityDenied(decision.reason, capability=spec.capability, actor=actor))
-        elif self.enforce and spec.capability and not grant.grants(spec.capability):
+        elif self.enforce and spec.capability and spec.capability != "none" and not grant.grants(spec.capability):
             self._audit(name, actor, spec.capability, "deny", kwargs, 0.0, error="not granted")
             self._bump_stats(denied=1)
             return Err(
@@ -3929,6 +4139,17 @@ class ToolRegistry:
         try:
             store = self._lease_store()
             if store is None:
+                # M-14: lease_mode fail_closed (default) refuses a call
+                # that declares lease_needs when the lease store is
+                # unavailable; fail_open (legacy) proceeds, recorded.
+                if self.lease_mode == "fail_closed":
+                    return [], (
+                        f"tool {spec.name!r} declares lease_needs "
+                        f"{list(spec.lease_needs)} but no lease store is "
+                        "available — refusing to run unfenced")
+                record_failure(
+                    "tools.registry.ToolRegistry._acquire_declared_leases",
+                    RuntimeError("lease store unavailable; proceeding unfenced (lease_mode=fail_open)"))
                 return [], None
             holder = f"tool:{spec.name}"
             holds: list[dict[str, Any]] = []
@@ -3947,10 +4168,14 @@ class ToolRegistry:
                 if not res.get("already_held"):
                     holds.append(res["lease"])
             return holds, None
-        except Exception as exc:  # noqa: BLE001 - fail open, recorded
+        except Exception as exc:  # noqa: BLE001 - fail closed by default, recorded
             record_failure(
                 "tools.registry.ToolRegistry._acquire_declared_leases",
                 exc)
+            if self.lease_mode == "fail_closed":
+                return [], (
+                    f"tool {spec.name!r} lease acquisition failed "
+                    f"({exc}); refusing to run unfenced")
             return [], None
 
     def _release_declared_leases(self, holds: list[dict[str, Any]],
@@ -4070,7 +4295,11 @@ class ToolRegistry:
                 return Ok(_maybe_truncate(result.value,
                                           spec.max_result_chars))
             if result.status == "partial":
-                return Ok(result)
+                # CR-10: partial is NOT success — Err/uncertain, never
+                # Ok, never memoised as a terminal success.
+                return Err(ToolError(
+                    result.error or "the operation only partially completed",
+                    code="tool.result_partial", retryable=bool(result.retryable)))
             if result.status == "uncertain":
                 return Err(ToolError(
                     result.error or "the operation's outcome is uncertain",
@@ -4078,7 +4307,10 @@ class ToolRegistry:
             return Err(ToolError(
                 result.error or "the tool reported failure",
                 retryable=bool(result.retryable)))
-        if spec.result_protocol == "dict_ok" and isinstance(result, dict):
+        # CR-10: dict_ok is the default for a dict carrying an "ok"
+        # key (result_protocol="dict_ok" is now redundant but kept);
+        # result_protocol="raw" opts a tool out explicitly.
+        if spec.result_protocol != "raw" and isinstance(result, dict) and "ok" in result:
             if result.get("ok") is False:
                 return Err(ToolError(
                     str(result.get("error") or "the tool reported failure"),
@@ -4585,12 +4817,29 @@ class ToolRegistry:
     def call_many(self, calls: list[tuple[str, dict[str, Any]]],
                   *, max_workers: int = 1, **common: Any) -> list[Outcome[Any]]:
         """Run several tool calls; ``max_workers > 1`` runs them in parallel
-        (Phase D, bounded — default 8 in the explore phase) and preserves
-        call order in the results.  ``max_workers=1`` is the old serial
-        behavior."""
+        (Phase D) and preserves call order in the results.
+        ``max_workers=1`` is the old serial behavior. There is no hard
+        worker cap: the caller chooses ``max_workers`` (0/None is treated
+        as 1, serial)."""
         if max_workers <= 1 or len(calls) <= 1:
-            return [self.call(name, **{**common, **kwargs})
-                    for name, kwargs in calls]
+            # M-14: budget is checked after EACH call in the tool loop,
+            # not only at entry — a budget object on the context
+            # (check() raising, or spent/check() returning False) stops
+            # the loop with the results so far plus a typed Err.
+            out: list[Outcome[Any]] = []
+            for name, kwargs in calls:
+                out.append(self.call(name, **{**common, **kwargs}))
+                _budget = getattr(self.context, "budget", None) if self.context else None
+                _check = getattr(_budget, "check", None) if _budget is not None else None
+                if _check is not None:
+                    try:
+                        _ok = _check()
+                        if _ok is False:
+                            raise ToolError("budget exhausted")
+                    except Exception as _exc:  # noqa: BLE001 - budget failure stops the loop
+                        out.append(Err(ToolError(f"budget check failed after {name!r}: {_exc}")))
+                        break
+            return out
 
         # Pool threads do not inherit the caller's contextvars, so a
         # bare ``self.call`` on a worker thread runs with an EMPTY
@@ -4606,7 +4855,7 @@ class ToolRegistry:
             (name, kwargs), ctx = item
             return ctx.run(self.call, name, **{**common, **kwargs})
 
-        with ThreadPoolExecutor(max_workers=max_workers,
+        with ThreadPoolExecutor(max_workers=max(1, int(max_workers)),
                                 thread_name_prefix="tool-call") as pool:
             return list(pool.map(_one, captured))
 

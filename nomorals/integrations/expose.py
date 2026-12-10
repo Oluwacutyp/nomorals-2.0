@@ -36,6 +36,7 @@ Verified against the real modules (HEAD 7ba7b40):
 
 from __future__ import annotations
 
+import os
 import statistics
 from typing import Any, Sequence
 
@@ -73,15 +74,34 @@ __all__ = [
 # ── backend descriptors (honest availability) ─────────────────────────────
 
 
-def describe_email_backends() -> list[dict[str, Any]]:
-    """The three email backends, with honest availability.
+def _include_unimplemented(include_unimplemented: bool | None) -> bool:
+    """Whether advertised-but-unimplemented backends are listed (M-20).
+
+    Default (``None``): excluded — an unimplemented backend is removed
+    from the advertised list, not listed as if it worked. Opt in with
+    ``include_unimplemented=True`` (or env
+    ``NM_EXPOSE_ADVERTISE_UNIMPLEMENTED=1``) to see them, explicitly
+    marked ``available: False``. There is no mode in which an
+    unimplemented backend is reported as available.
+    """
+    if include_unimplemented is not None:
+        return bool(include_unimplemented)
+    return os.environ.get("NM_EXPOSE_ADVERTISE_UNIMPLEMENTED", "") == "1"
+
+
+def describe_email_backends(
+    *, include_unimplemented: bool | None = None,
+) -> list[dict[str, Any]]:
+    """The email backends, with honest availability.
 
     ``gmail_api`` and ``imap`` (SMTP send + IMAP read) are the two
     backends ``_detect_backend`` can actually return. ``browser`` is
-    named in that method's docstring but no code path returns it, so
-    it is reported as advertised-but-unimplemented, not as working.
+    named in that method's docstring but no code path returns it, so by
+    default it is NOT advertised at all (M-20: implement it or remove
+    it from the advertised list — removal is the default, opt in with
+    ``include_unimplemented=True`` to see it marked unavailable).
     """
-    return [
+    out = [
         {
             "name": "gmail_api",
             "transport": "Gmail REST API (OAuth)",
@@ -96,26 +116,34 @@ def describe_email_backends() -> list[dict[str, Any]]:
             "evidence": "nomorals/integrations/email_integration.py:326",
             "note": "Default backend for every non-Gmail-API account.",
         },
-        {
-            "name": "browser",
-            "transport": "webmail browser automation",
-            "available": False,
-            "evidence": "nomorals/integrations/email_integration.py:326",
-            "note": "Named in _detect_backend's docstring; no code path returns it. "
-                    "Do not claim webmail email works until a path exists.",
-        },
     ]
+    if _include_unimplemented(include_unimplemented):
+        out.append(
+            {
+                "name": "browser",
+                "transport": "webmail browser automation",
+                "available": False,
+                "evidence": "nomorals/integrations/email_integration.py:326",
+                "note": "Named in _detect_backend's docstring; no code path returns it. "
+                        "Do not claim webmail email works until a path exists.",
+            }
+        )
+    return out
 
 
-def describe_calendar_backends() -> list[dict[str, Any]]:
+def describe_calendar_backends(
+    *, include_unimplemented: bool | None = None,
+) -> list[dict[str, Any]]:
     """Calendar backends, with honest availability.
 
     The module docstring advertises CalDAV (iCloud, Nextcloud), but
     the code has no CalDAV path: ``_detect_backend`` returns only
     ``"google_api"`` or ``"none"`` and every public method raises
-    unless the backend is ``"google_api"``.
+    unless the backend is ``"google_api"``. CalDAV and the browser
+    fallback are therefore NOT advertised by default (M-20); opt in
+    with ``include_unimplemented=True`` to see them marked unavailable.
     """
-    return [
+    out = [
         {
             "name": "google_api",
             "transport": "Google Calendar API (OAuth)",
@@ -123,22 +151,26 @@ def describe_calendar_backends() -> list[dict[str, Any]]:
             "evidence": "nomorals/integrations/calendar_integration.py:451",
             "note": "Returned for @gmail.com accounts with a google_calendar_oauth credential.",
         },
-        {
-            "name": "caldav",
-            "transport": "CalDAV (iCloud, Nextcloud, …)",
-            "available": False,
-            "evidence": "nomorals/integrations/calendar_integration.py:1",
-            "note": "Advertised in the module docstring only. No CalDAV code "
-                    "path exists; _detect_backend never returns it.",
-        },
-        {
-            "name": "browser",
-            "transport": "browser automation fallback",
-            "available": False,
-            "evidence": "nomorals/integrations/calendar_integration.py:1",
-            "note": "Advertised in the module docstring only. No browser code path exists.",
-        },
     ]
+    if _include_unimplemented(include_unimplemented):
+        out.extend([
+            {
+                "name": "caldav",
+                "transport": "CalDAV (iCloud, Nextcloud, …)",
+                "available": False,
+                "evidence": "nomorals/integrations/calendar_integration.py:1",
+                "note": "Advertised in the module docstring only. No CalDAV code "
+                        "path exists; _detect_backend never returns it.",
+            },
+            {
+                "name": "browser",
+                "transport": "browser automation fallback",
+                "available": False,
+                "evidence": "nomorals/integrations/calendar_integration.py:1",
+                "note": "Advertised in the module docstring only. No browser code path exists.",
+            },
+        ])
+    return out
 
 
 def describe_smart_home_backends() -> list[dict[str, Any]]:

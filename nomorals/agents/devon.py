@@ -35,6 +35,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from ..core.errors import ToolError
+from ..core.policy import CapabilitySet
 from ..core.ids import new_short_id
 from ..core.jobs import shared_registry
 from ..core.logging_setup import get_logger
@@ -215,6 +217,16 @@ class DevonAgent:
     database. Either may be ``None`` in a bare test context.
     """
 
+    # CR-8 tool-routing modes (all options, safe default):
+    #   "registry" (default) — every step goes through
+    #     context.tools.call(name, actor="devon", ...) with capability,
+    #     audit, lease, confirmation and idempotency enforcement.
+    #     Devon-only tools (no registry entry) are registered as shims
+    #     with a real capability at init, so they are gated too.
+    #   "legacy" — the old direct _tool_* dispatch (no registry gate);
+    #     opt-in only, for debugging.
+    TOOL_ROUTE_MODES = ("registry", "legacy")
+
     def __init__(
         self,
         context: Any,
@@ -224,6 +236,7 @@ class DevonAgent:
         max_steps: int = _DEFAULT_MAX_STEPS,
         step_timeout: float = _STEP_TIMEOUT,
         repo_root: Path | None = None,
+        tool_route_mode: str = "registry",
     ) -> None:
         self.context = context
         self.brain = brain
@@ -240,11 +253,144 @@ class DevonAgent:
         # heartbeats while the run moves on to other steps. Shared
         # process-wide so parked jobs stay visible for debugging.
         self.jobs = shared_registry()
+        if tool_route_mode not in self.TOOL_ROUTE_MODES:
+            raise ValueError(
+                f"tool_route_mode must be one of {self.TOOL_ROUTE_MODES}; "
+                f"got {tool_route_mode!r}")
+        self.tool_route_mode = tool_route_mode
+        # CR-8: the parallel _tools dict is DERIVED from the registry,
+        # not a second dispatch path. Each entry is a wrapper that routes
+        # through context.tools.call(name, actor="devon", ...); Devon-only
+        # tools are registered into the registry as gated shims first.
+        self._register_devon_shims()
         self._tools: dict[str, Callable[[dict[str, Any]], str]] = {
-            name: getattr(self, f"_tool_{name}")
+            name: self._registry_tool_fn(name)
             for name, _ in TOOL_CATALOG
-            if hasattr(self, f"_tool_{name}")
         }
+
+    #: Devon-only tool -> real capability (CR-7/CR-8). Read-only tools
+    #: use capability "none" + read_only; destructive ones get confirm.
+    _DEVON_CAPS: dict[str, tuple[str, bool]] = {
+        "read_code": ("fs.read", False), "find_code": ("fs.read", False),
+        "db_query": ("db.read", False), "message_flow": ("mem.read", False),
+        "run_tests": ("exec.shell", False), "git_status": ("fs.read", False),
+        "git_diff": ("fs.read", False), "logs_tail": ("fs.read", False),
+        "mood": ("mem.read", False), "chat_stats": ("mem.read", False),
+        "models": ("model.call", False), "env": ("sys.config", False),
+        "history": ("mem.read", False), "trace": ("mem.read", False),
+        "research": ("net.out", False), "code": ("exec.code", False),
+        "browser": ("net.browser", False), "watch": ("sys.config", False),
+        "mission": ("mission.start", False), "api": ("net.out", False),
+        "connector": ("sys.config", False), "db_tables": ("db.read", False),
+        "db_schema": ("db.read", False), "db_counts": ("db.read", False),
+        "speak": ("media.gen", False), "swarm": ("agent.spawn", False),
+        "build_swarm": ("agent.spawn", False),
+        "dns_lookup": ("net.out", False), "whois_lookup": ("net.out", False),
+        "local_services": ("sys.config", False),
+        "osint_report": ("net.out", False),
+        "osint_graph": ("db.write", False),
+        "osint_campaign": ("net.out", False),
+        "attacker": ("exec.shell", True),
+        "osint_people": ("net.out", False),
+        "metadata_extract": ("fs.read", False),
+        "file_create": ("fs.write", False),
+        "file_send": ("social.post", False),
+        "train_mine": ("train.run", False),
+        "train_datasets": ("db.read", False),
+        "dataset_fetch": ("net.download", False),
+        "tts_say": ("media.gen", False), "tts_voices": ("sys.config", False),
+        "evolve_plan": ("sys.config", False),
+        "evolve_apply": ("sys.config", True),
+        "evolve_list": ("sys.config", False),
+        "evolve_research": ("net.out", False),
+        "evolve_audit": ("sys.config", False),
+        "evolve_revert": ("sys.config", True),
+        "evolve_queue": ("sys.config", False),
+        "evolve_git": ("sys.config", False),
+        "proxy_file": ("fs.write", False),
+        "proxy_scrape": ("net.out", False),
+        "proxy_refresh": ("net.out", False),
+        "proxy_pool": ("net.out", False),
+        "proxy_lab_status": ("net.out", False),
+        "proxy_schedule": ("sys.config", False),
+        "proxy_rotate": ("sys.config", False),
+        "proxy_status": ("net.out", False),
+        "proxy_set": ("sys.config", False),
+        "ssh_socks": ("sys.config", False),
+        "script_gen": ("fs.write", False), "macro_run": ("sys.config", False),
+        "username_check": ("net.out", False),
+        "email_investigate": ("net.out", False),
+        "phone_investigate": ("net.out", False),
+        "breach_check": ("net.out", False),
+        "media_edit": ("media.gen", False),
+        "media_edit_video": ("media.gen", False),
+        "media_probe": ("media.gen", False),
+        "media_convert": ("media.gen", False),
+        "media_capability": ("media.gen", False),
+        "reason": ("model.call", False),
+        "reasoning_eval": ("model.call", False),
+        "benchmark": ("sys.config", False),
+    }
+
+    def _register_devon_shims(self) -> None:
+        """Register Devon-only tools into the shared registry as gated
+        shims, so _execute can route every tool through registry.call.
+        Tools already in the registry are left alone. Best-effort: a
+        registry that refuses a shim (strict capability mode, missing
+        context.tools) leaves that tool to the legacy path for this run.
+        """
+        tools = getattr(self.context, "tools", None)
+        if tools is None or self.tool_route_mode == "legacy":
+            return
+        for name, _desc in TOOL_CATALOG:
+            if not hasattr(self, f"_tool_{name}"):
+                continue
+            try:
+                if name in tools.names():
+                    continue
+            except Exception:  # noqa: BLE001 - names() must never break init
+                continue
+            cap, confirm = self._DEVON_CAPS.get(name, ("sys.config", False))
+            method = getattr(self, f"_tool_{name}")
+            def _shim(*, _method: Any = method, **kwargs: Any) -> str:
+                return str(_method(dict(kwargs)))
+            try:
+                tools.register(
+                    name, _shim,
+                    description=f"[devon] {_desc}",
+                    capability=cap, confirm=confirm,
+                    annotations={"read_only": cap in ("fs.read", "db.read", "mem.read", "net.out", "model.call")},
+                )
+            except Exception as exc:  # noqa: BLE001 - shim failure is logged, not fatal
+                _log.warning("devon shim registration failed for %r: %s", name, exc)
+
+    def _registry_tool_fn(self, name: str) -> Callable[[dict[str, Any]], str]:
+        """One _tools entry, derived from the registry: calling it routes
+        through context.tools.call(name, actor="devon", ...). In legacy
+        mode it is the old direct _tool_* method."""
+        method = getattr(self, f"_tool_{name}", None)
+        def _fn(args: dict[str, Any]) -> str:
+            if self.tool_route_mode == "legacy" and method is not None:
+                return str(method(dict(args or {})))
+            tools = getattr(self.context, "tools", None)
+            if tools is None:
+                if method is not None:
+                    return str(method(dict(args or {})))
+                raise ToolError(f"tool {name!r} unavailable (no registry)")
+            # Devon is the owner's agent: its grant is the owner
+            # grant (all), explicitly — the registry still enforces
+            # capability, policy, confirm, health and lease gates on
+            # every call; the grant only says *which* capabilities the
+            # owner principal holds.
+            outcome = tools.call(name, actor="devon",
+                                 capabilities=CapabilitySet.all(),
+                                 **(dict(args or {})))
+            if getattr(outcome, "ok", False):
+                value = getattr(outcome, "value", outcome)
+                return value if isinstance(value, str) else render_tool_value(value)
+            err = getattr(outcome, "error", outcome)
+            raise ToolError(str(getattr(err, "message", err)))
+        return _fn
 
     # ── public API ───────────────────────────────────────────────────────────
 
@@ -821,6 +967,8 @@ class DevonAgent:
         # drain (or on a later run). A job that goes silent is presumed
         # dead by the registry's dead-man's switch: honest UNKNOWN, never
         # a fake failure, and a late result is still recorded.
+        # CR-8: no direct tool_fn call — the job runs the registry
+        # wrapper (which calls context.tools.call(name, actor="devon")).
         tool_fn = self._tools[name]
         job = self.jobs.submit(lambda: tool_fn(args), tool=name,
                                args=args, labels={"owner": "devon"})

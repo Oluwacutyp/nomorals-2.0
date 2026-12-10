@@ -29,6 +29,7 @@ from typing import Any
 
 from ..core.errors import ToolError
 from ..core.logging_setup import get_logger
+from ..core.http import http_urlopen
 from ..core.policy import Capability
 from .network import dns_query
 from .osint import osint_domain, osint_ip
@@ -91,7 +92,7 @@ def _probe_site(site: Site, handle: str, timeout: float) -> dict[str, Any]:
     url = site.url.format(u=urllib.parse.quote(handle))
     request = urllib.request.Request(url, headers={"User-Agent": _UA})
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with http_urlopen(request, timeout=timeout) as response:
             status = response.status
             body = ""
             if site.absent:

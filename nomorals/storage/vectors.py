@@ -118,9 +118,23 @@ class _Centroid:
 
 
 class VectorStore:
-    """Similarity index over the ``embeddings`` table."""
+    """Similarity index over the ``embeddings`` table.
+
+    .. deprecated::
+        Direct use for memory recall is deprecated in favour of
+        :func:`nomorals.memory.vector_backends.select_vector_backend`
+        (``"auto"`` → sqlite-vec first, this store only as the fallback).
+        This class stays as the fallback backend and the parity referee
+        for the other backends — and since the audit fix it no longer
+        reloads the whole table on every search after a write: writes
+        append to the cached matrix incrementally, and :meth:`_load`
+        fetches only the tail (paginated) when the table grew.
+    """
 
     TABLE = "embeddings"
+
+    #: Rows fetched per page when :meth:`_load` appends a grown tail.
+    LOAD_PAGE_SIZE = 1000
 
     def __init__(
         self,
@@ -152,6 +166,14 @@ class VectorStore:
         self._matrix: Any = None
         self._dim_set: frozenset[int] = frozenset()
         self._meta: list[dict[str, Any]] = []
+        #: Rowids already loaded, for the incremental path: a tail fetch
+        #: after an external delete can re-surface a row that shifted
+        #: into the window — the id set dedupes it.
+        self._loaded_ids: set[str] = set()
+        #: Highest rowid seen by the last load. A changed MAX(rowid)
+        #: with an unchanged count means an external writer replaced a
+        #: row — the incremental path cannot trust its offsets then.
+        self._max_rowid: int = 0
         self._centroids: list[_Centroid] = []
         #: Vector count the trained index covers. Writes after training make
         #: the IVF buckets stale, so search() falls back to brute force when
@@ -176,7 +198,7 @@ class VectorStore:
         values = normalize(vector) if normalize_vectors else list(vector)
         record_id = new_id()
         norm = math.sqrt(sum(v * v for v in values))
-        self.db.insert(
+        rowid = self.db.insert(
             self.table,
             {
                 "id": record_id,
@@ -190,8 +212,67 @@ class VectorStore:
             },
         )
         self.stats["puts"] += 1
-        self._index_dirty = True
+        # Incremental append (H-35): when the matrix is already loaded,
+        # the new row joins it in memory instead of invalidating the
+        # whole cache — the next search does not reload the table. A
+        # dimension that disagrees with the loaded set still invalidates
+        # so the next search raises the mixed-dimension StorageError
+        # exactly as before, instead of corrupting the matrix.
+        # The rowid watermark moves too: without it the fingerprint
+        # check in _load() would mistake our own put for an external
+        # change and force a full reload on the next search.
+        if self._matrix is not None and not self._index_dirty:
+            if self._dim_set and len(values) not in self._dim_set:
+                self._index_dirty = True
+            else:
+                self._append_in_memory(record_id, owner_type, owner_id,
+                                       model or self.model, len(values),
+                                       values)
+                self._max_rowid = max(self._max_rowid, int(rowid or 0))
+        else:
+            self._index_dirty = True
         return record_id
+
+    def _append_in_memory(self, record_id: str, owner_type: str,
+                          owner_id: str, model: str, dim: int,
+                          values: list[float]) -> None:
+        """Append one row to the cached matrix/meta (no DB round-trip)."""
+        self._meta.append({
+            "id": record_id,
+            "owner_type": owner_type,
+            "owner_id": owner_id,
+            "model": model,
+            "dim": dim,
+        })
+        self._loaded_ids.add(record_id)
+        self._dim_set = frozenset({*self._dim_set, dim})
+        if self._numpy is not None and not isinstance(self._matrix, list):
+            row = self._numpy.asarray([values], dtype="float32")
+            self._matrix = (self._numpy.concatenate([self._matrix, row])
+                            if len(self._meta) > 1 else row)
+        else:
+            if not isinstance(self._matrix, list):
+                self._matrix = []
+            self._matrix.append(list(values))
+        self._native_flat = None
+
+    def _remove_in_memory(self, record_ids: set[str]) -> None:
+        """Drop rows from the cached matrix/meta (own deletes)."""
+        if self._matrix is None or not record_ids:
+            return
+        keep = [i for i, m in enumerate(self._meta)
+                if m["id"] not in record_ids]
+        if len(keep) == len(self._meta):
+            return
+        self._meta = [self._meta[i] for i in keep]
+        self._loaded_ids -= record_ids
+        if self._numpy is not None and not isinstance(self._matrix, list):
+            self._matrix = self._matrix[keep] if keep else self._numpy.asarray(
+                [], dtype="float32").reshape(0, self._matrix.shape[1])
+        else:
+            self._matrix = [self._matrix[i] for i in keep]
+        self._dim_set = frozenset(m["dim"] for m in self._meta)
+        self._native_flat = None
 
     def put_many(
         self,
@@ -227,17 +308,49 @@ class VectorStore:
                     rows,
                 )
             self.stats["puts"] += len(rows)
-            self._index_dirty = True
+            # Incremental append (H-35): same as put(), in bulk.
+            if self._matrix is not None and not self._index_dirty:
+                dims = {r[4] for r in rows}
+                if self._dim_set and not dims <= set(self._dim_set):
+                    self._index_dirty = True
+                else:
+                    for (record_id, owner_type, owner_id, model,
+                         dim, _norm, _blob, _ts), (vector, _o, _i) in zip(
+                             rows, items):
+                        self._append_in_memory(
+                            record_id, owner_type, owner_id, model, dim,
+                            normalize(vector))
+                    # executemany() reports no rowids: refresh the
+                    # watermark with one MAX(rowid) so _load()'s
+                    # fingerprint does not mistake our own puts for an
+                    # external change (see put()).
+                    self._max_rowid = max(
+                        self._max_rowid,
+                        int(self.db.scalar(
+                            f'SELECT MAX(rowid) FROM "{self.table}"',
+                            default=0) or 0))
+            else:
+                self._index_dirty = True
         return ids
 
     def delete(self, record_id: str) -> int:
         removed = self.db.delete(self.table, "id = ?", (record_id,))
-        self._index_dirty = True
+        if removed:
+            self._remove_in_memory({record_id})
+        if self._matrix is None:
+            # Nothing cached to keep in sync; the next search reloads.
+            self._index_dirty = True
         return removed
 
     def delete_owner(self, owner_type: str, owner_id: str) -> int:
         removed = self.db.delete(self.table, "owner_type = ? AND owner_id = ?", (owner_type, owner_id))
-        self._index_dirty = True
+        if removed and self._matrix is not None:
+            doomed = {m["id"] for m in self._meta
+                      if m["owner_type"] == owner_type
+                      and m["owner_id"] == owner_id}
+            self._remove_in_memory(doomed)
+        if self._matrix is None:
+            self._index_dirty = True
         return removed
 
     def get(self, record_id: str) -> VectorRecord | None:
@@ -259,10 +372,120 @@ class VectorStore:
 
     # ── index construction ───────────────────────────────────────────────────
     def _load(self) -> None:
-        if not self._index_dirty and self._matrix is not None:
+        """Load the matrix, incrementally when possible (H-35).
+
+        The old code ran ``SELECT *`` over the whole table on every
+        search after any write (~14MB per query at 7k×512). Now:
+
+        * own writes append to the cached matrix in :meth:`put` /
+          :meth:`put_many` (and own deletes remove from it), so a
+          search after a local write loads nothing at all;
+        * every search first runs the cheap ``(COUNT(*), MAX(rowid))``
+          fingerprint — one aggregate query, no table scan of vectors.
+          When it matches the cache, the search proceeds with zero
+          reload. When it differs, the table changed behind this
+          store's back (another process wrote) and only the tail is
+          fetched, paginated by ``LOAD_PAGE_SIZE`` in rowid order,
+          skipping rows already loaded — never the whole table;
+        * any shape the incremental path cannot explain (fewer rows
+          than cached, a changed MAX(rowid) with an unchanged count, a
+          tail that does not reconcile) falls back to a full reload.
+          The one corner the fingerprint cannot see — an external
+          writer deleting the newest row and re-inserting a different
+          row that reuses its rowid with the count unchanged — is
+          caught by the next count-changing event at the latest.
+        """
+        if self._matrix is not None:
+            if not self._index_dirty:
+                total, max_rowid = self._table_fingerprint()
+                if total == len(self._meta) and max_rowid == self._max_rowid:
+                    return  # unchanged — no reload at all
+                # Changed behind our back: reconcile below (incremental
+                # tail append, else full reload). The fingerprint check
+                # is what makes external writes visible; without it the
+                # early return above would cache the table forever.
+            self._native_flat = None  # matrix changed — repack lazily
+            if self._meta:
+                if self._load_incremental():
+                    return
+            self._load_full()
             return
         self._native_flat = None  # matrix changed — repack lazily
-        rows = self.db.query(f'SELECT * FROM "{self.table}"')
+        self._load_full()
+
+    def _table_fingerprint(self) -> tuple[int, int]:
+        """``(row count, MAX(rowid))`` — cheap change detection."""
+        try:
+            row = self.db.query_one(
+                f'SELECT COUNT(*) AS n, COALESCE(MAX(rowid), 0) AS mx '
+                f'FROM "{self.table}"')
+            return (int(row["n"]), int(row["mx"]))
+        except Exception:
+            return (len(self._meta), self._max_rowid)
+
+    def _load_incremental(self) -> bool:
+        """Append only the grown tail. True when the cache is now fresh."""
+        total, max_rowid = self._table_fingerprint()
+        cached = len(self._meta)
+        if total < cached:
+            return False  # external deletes — the cache holds dead rows
+        if total == cached:
+            if max_rowid != self._max_rowid:
+                return False  # a row was replaced, count unchanged
+            self._index_dirty = False
+            return True
+        # Table grew: fetch rows beyond the loaded watermark, paginated.
+        # Watermark paging (not OFFSET) is what makes this correct when
+        # an external writer also deleted rows: a delete shifts OFFSET
+        # windows and can skip a new row while the counts still
+        # reconcile; rowid > watermark only ever yields genuinely new
+        # rows. The id set dedupes the rest.
+        last = self._max_rowid
+        while True:
+            page = self.db.query(
+                f'SELECT *, rowid AS _rowid FROM "{self.table}" '
+                "WHERE rowid > ? ORDER BY rowid LIMIT ?",
+                (last, self.LOAD_PAGE_SIZE),
+            )
+            if not page:
+                break
+            for row in page:
+                last = max(last, int(row["_rowid"]))
+                if row["id"] in self._loaded_ids:
+                    continue
+                # Dimension drift in the tail must fail exactly like a
+                # full load does (StorageError, not a ragged matrix) —
+                # and it must fail BEFORE the append: numpy's
+                # concatenate on a mismatched row raises a raw
+                # ValueError and would leave the matrix half-appended.
+                if self._dim_set and int(row["dim"]) not in self._dim_set:
+                    raise StorageError(
+                        "index mixes vector dimensions "
+                        f"{sorted(self._dim_set | {int(row['dim'])})}; "
+                        "rebuild required"
+                    )
+                vector = _unpack(row["vector"], row["dim"])
+                self._append_in_memory(
+                    row["id"], row["owner_type"], row["owner_id"],
+                    row["model"], row["dim"], vector)
+            if len(page) < self.LOAD_PAGE_SIZE:
+                break
+        if len(self._meta) != total:
+            # External deletes happened alongside the growth: the cache
+            # still holds dead rows. Fall back to a full reload.
+            return False
+        # Dimension drift in the tail must fail exactly like a full
+        # load does (StorageError, not a ragged matrix).
+        if len(self._dim_set) > 1:
+            raise StorageError(
+                f"index mixes vector dimensions {sorted(self._dim_set)}; rebuild required"
+            )
+        self._max_rowid = max_rowid
+        self._index_dirty = False
+        return True
+
+    def _load_full(self) -> None:
+        rows = self.db.query(f'SELECT *, rowid AS _rowid FROM "{self.table}" ORDER BY rowid')
         self._meta = [
             {
                 "id": r["id"],
@@ -273,6 +496,8 @@ class VectorStore:
             }
             for r in rows
         ]
+        self._loaded_ids = {r["id"] for r in rows}
+        self._max_rowid = max((int(r["_rowid"]) for r in rows), default=0)
         vectors = [_unpack(r["vector"], r["dim"]) for r in rows]
         # Fail fast on dimension drift HERE, before numpy sees the rows:
         # ``asarray`` on ragged vectors raises a raw ValueError whose message
@@ -678,6 +903,8 @@ class VectorStore:
         self._index_dirty = True
         self._matrix = None
         self._meta = []
+        self._loaded_ids = set()
+        self._max_rowid = 0
 
     def stats_snapshot(self) -> dict[str, Any]:
         return {

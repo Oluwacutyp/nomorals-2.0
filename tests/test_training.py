@@ -302,10 +302,21 @@ class PromotionGateTests(unittest.TestCase):
     def test_force_promotes_but_records_the_override(self):
         run = self._run("forced", 0.10)
         self.runs.evaluate(run)
-        self.assertTrue(self.runs.promote(run, force=True))
+        # Strict gate mode (the default) refuses force outright, even
+        # with an approver — the override lives in approval mode.
+        with self.assertRaises(ValidationError):
+            self.runs.promote(run, force=True)
+        approval = TrainingRegistry(
+            self.context.db,
+            models=ModelRegistry(self.context.db, gate_mode="approval"))
+        self.assertTrue(approval.promote(
+            run, force=True, approver="owner",
+            reason="manual override for test",
+            confirmation_token="tok-1"))
         self.assertEqual(self.models.active().name, "forced-model")
         saved = self.runs.get(run.id)
         self.assertTrue(saved.metadata.get("forced_promotion"))
+        self.assertEqual(saved.metadata.get("forced_by"), "owner")
         self.assertEqual(saved.status, RunStatus.PROMOTED)
 
     def test_evaluation_requires_numeric_metrics(self):

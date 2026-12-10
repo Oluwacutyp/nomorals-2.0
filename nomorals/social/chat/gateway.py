@@ -239,7 +239,7 @@ class ChatGateway:
         identity_store: IdentityStore | None = None,
         artifact_store: Any = None,
         inbound_artifact_hook: Callable[[Any, bytes], Any] | None = None,
-        durable_outbox: bool = False,
+        durable_outbox: bool | None = None,
         outbox: Outbox | None = None,
         durable_drain_sync: bool = True,
         retry_policy: BackoffPolicy | None = None,
@@ -282,18 +282,21 @@ class ChatGateway:
         Fail-open exactly like registration: a hook failure is
         journaled and the message flows on.
 
-        ``durable_outbox`` (default OFF) routes sends through the durable
-        outbox (:mod:`nomorals.social.chat.outbox`): every send becomes a
-        row before it becomes a network call, and receipts are queryable
-        via :meth:`receipts` / ``nm sent``. Per-send ``durable=True``
-        overrides the flag. Durable sends are for anything the owner
-        would care about losing (reports, media, digests); typing
-        indicators never use the outbox. ``durable_drain_sync`` drains
-        the outbox synchronously inside :meth:`send` (so callers still
-        get a delivery verdict); False returns a receipt handle
-        immediately and leaves delivery to a later drain. ``retry_policy``
-        overrides the default classified-retry backoff (tests pass a
-        zero-delay policy).
+        ``durable_outbox`` (H-26, both options, new user rule):
+        ``None`` (the default) means ON wherever a ``db`` is available
+        — every send becomes a row before it becomes a network call,
+        and receipts are queryable via :meth:`receipts` / ``nm sent``.
+        Pass ``False`` to opt out explicitly (fire-and-forget sends,
+        the old behaviour); pass ``True`` to force it on (and log a
+        warning when there is no db to persist to). Per-send
+        ``durable=True`` overrides the flag. Durable sends are for
+        anything the owner would care about losing (reports, media,
+        digests); typing indicators never use the outbox.
+        ``durable_drain_sync`` drains the outbox synchronously inside
+        :meth:`send` (so callers still get a delivery verdict); False
+        returns a receipt handle immediately and leaves delivery to a
+        later drain. ``retry_policy`` overrides the default
+        classified-retry backoff (tests pass a zero-delay policy).
         """
         if not adapters:
             raise ValueError("ChatGateway needs at least one adapter")
@@ -343,10 +346,13 @@ class ChatGateway:
         self.console_mirror: Callable[[Any], None] | None = None
         self._chat_locks: dict[str, threading.Lock] = {}
         self._locks_guard = threading.Lock()
-        #: Durable outbox (G2). Built lazily from ``db`` when the flag is
-        #: on and no outbox was injected. Without a db there is nowhere to
-        #: persist rows, so durability degrades to direct sends (logged,
-        #: never a silent drop).
+        #: Durable outbox (G2, H-26). Built lazily from ``db`` when
+        #: durability is on and no outbox was injected. Without a db
+        #: there is nowhere to persist rows, so durability degrades to
+        #: direct sends (logged, never a silent drop). Default (None)
+        #: is ON when a db is available, OFF without one.
+        if durable_outbox is None:
+            durable_outbox = db is not None or outbox is not None
         self.durable_outbox = bool(durable_outbox)
         self.outbox = outbox
         if self.durable_outbox and self.outbox is None:

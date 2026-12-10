@@ -11840,6 +11840,45 @@ class PartnerRuntime(
                 self._finish_command_progress(
                     chat_key, ok=False, summary="interrupted")
             raise
+        # Brain-gate central post-processing (H-1 / H-2): this wrapper
+        # is the ONE return point for parsed commands, so the honest
+        # note and the digest pass live here — not in each of the 446
+        # handlers. Needs-brain + no model: append no_model_note(kind)
+        # once (handlers that already appended it are not doubled).
+        # Needs-brain + model + a DIGEST_PASS_KIND (search/research/
+        # download/play): run the generic digest/repair pass; a failed
+        # pass keeps the raw reply plus digest_failed_note.
+        if isinstance(reply, str) and reply.strip():
+            try:
+                from .brain_dispatch import (
+                    apply_brain_pass,
+                    digest_failed_note,
+                    digest_pass_kinds,
+                    gate_decision,
+                    no_model_note,
+                )
+                _dec = gate_decision(self.context)
+                if _dec is not None and _dec.mode == "needs_brain":
+                    if not _dec.brain_available:
+                        _note = no_model_note(_dec.kind)
+                        if _note not in reply:
+                            reply = f"{reply}\n\n{_note}"
+                    elif _dec.kind in digest_pass_kinds(self.context):
+                        try:
+                            _chat = self._ref_from_key(chat_key)
+                        except Exception:  # noqa: BLE001 - chat ref is a bonus
+                            _chat = None
+                        _digested, _attempted = apply_brain_pass(
+                            _dec.kind, self, self.context, reply,
+                            chat=_chat, question=text)
+                        if _digested is not None:
+                            reply = _digested
+                        elif _attempted:
+                            _fnote = digest_failed_note()
+                            if _fnote not in reply:
+                                reply = f"{reply}\n\n{_fnote}"
+            except Exception:  # noqa: BLE001 - post-processing never eats a reply
+                pass
         command = _command
         if command is None or command.kind == "error":
             return reply

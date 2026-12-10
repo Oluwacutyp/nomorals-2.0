@@ -23,7 +23,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from ..core.errors import ModelError, ProviderUnavailable, classify
+from ..core.errors import classify
 from ..core.events import EventBus
 from ..core.logging_setup import get_logger
 from ..core.retry import CircuitBreaker, CircuitOpen
@@ -506,13 +506,15 @@ class LLMRouter:
         repair_hooks: dict[str, Callable] | list[Callable] | None = None,
         latency_slo_ms: float = 0.0,
         half_open_probe_budget: int = 2,
-        daily_budget_usd: float = 0.0,
         cost_log_path: str | Path | None = None,
         cassette_dir: str | Path | None = None,
         replay: bool | None = None,
         adaptive_budget: Any | None = None,
         adaptive_config: Any | None = None,
         consent_ledger: Any | None = None,
+        daily_budget_usd: float | None = None,
+        budget_mode: str = "required",
+        model_registry: Any | None = None,
     ) -> None:
         """Create the router.
 
@@ -520,7 +522,30 @@ class LLMRouter:
         :mod:`nomorals.llm.cassette`): ``replay=True`` serves recorded
         responses instead of calling providers; None reads
         ``NM_LLM_REPLAY`` at call time. Recording is default-on
-        (``NM_LLM_CASSETTE=0`` disables it).
+        (``NM_LLM_CASSETTE=0`` disables it). When replay is on, the
+        router logs a warning at construction: a replayed cassette
+        serves stale recorded answers as if live, and that must be
+        visible at startup, not discovered later.
+
+        ``daily_budget_usd`` / ``budget_mode`` (H-15 — both options,
+        default safe):
+
+        * ``budget_mode="required"`` (default): a daily budget must be
+          configured (``daily_budget_usd > 0``). Until it is, any
+          dispatch that could spend real money returns a typed budget
+          error instead of calling a provider. Providers that declare
+          ``zero_cost = True`` (the mock) are exempt — they spend
+          nothing, so a missing budget cannot cause overspend through
+          them, and offline tests keep working.
+        * ``budget_mode="unlimited"``: explicit opt-in to uncapped
+          spend. Logs a warning at construction; the caller chose it.
+        Use :meth:`set_daily_budget` to configure the budget after
+        construction (e.g. once settings load).
+
+        ``model_registry`` (a :class:`nomorals.llm.registry.ModelRegistry`
+        or anything with ``by_name(name).price_in_per_1m``) backs
+        price-aware routing when no broker is attached: ``_route_price``
+        reads registry pricing instead of returning 0.0.
 
         ``adaptive_budget`` attaches a
         :class:`nomorals.llm.adaptive_budget.AdaptiveBudget` for
@@ -587,13 +612,41 @@ class LLMRouter:
         # a recovering provider must not absorb the whole fleet's traffic.
         self.half_open_probe_budget = max(1, int(half_open_probe_budget))
         self._half_open_probes: dict[str, int] = {}
-        # Daily spend cap (gateway-style budget).  0 = unlimited.  When the
-        # metered spend for the current UTC day reaches the cap, calls come
+        # Daily spend cap (gateway-style budget).  ``daily_budget_usd``
+        # is None/0 when not configured; ``budget_mode`` decides what
+        # that means — ``"required"`` (default) blocks spendable
+        # dispatches with a typed budget error until a budget is set
+        # (see :meth:`set_daily_budget`), ``"unlimited"`` is the
+        # explicit opt-in to uncapped spend.  When the metered spend
+        # for the current UTC day reaches a configured cap, calls come
         # back as a typed budget error instead of spending more.
-        self.daily_budget_usd = max(0.0, float(daily_budget_usd))
+        if budget_mode not in ("required", "unlimited"):
+            raise ValueError(
+                f"unknown budget_mode {budget_mode!r}; choose from "
+                "'required', 'unlimited'")
+        self.budget_mode = budget_mode
+        self.daily_budget_usd = max(0.0, float(daily_budget_usd or 0.0))
+        self._budget_configured = self.daily_budget_usd > 0
+        if budget_mode == "unlimited":
+            _log.warning(
+                "LLM router built with budget_mode='unlimited': daily "
+                "spend is UNCAPPED by explicit opt-in")
+        elif not self._budget_configured:
+            _log.warning(
+                "LLM router built with no daily budget configured "
+                "(budget_mode='required'): dispatches to spendable "
+                "providers will return a typed budget error until a "
+                "budget is set (set_daily_budget / daily_budget_usd); "
+                "zero-cost providers (mock) are exempt")
         self._budget_warned: bool = False
         self._budget_checked_at: float = 0.0
         self._budget_cached_spent: float = 0.0
+        #: Last typed embedding failure (see :meth:`embed_safe`): the
+        #: message :meth:`embed` hides when it returns ``[]``.
+        self.last_embed_error: str = ""
+        self.last_embed_failure_class: str = ""
+        #: Model registry backing price-aware routing without a broker.
+        self._model_registry: Any = model_registry
         #: Override for the metered cost log (tests); None → the shared
         #: ~/.nomorals/llm/cost.jsonl.
         self._cost_log_path = Path(cost_log_path) if cost_log_path else None
@@ -620,11 +673,45 @@ class LLMRouter:
         # even when cassettes are never used.
         self._cassette = CassetteStore(cassette_dir)
         self._replay_arg = replay
+        # H-16: replay is explicit per-process and logged at startup —
+        # a replayed cassette serves stale recorded answers as if
+        # live, so "replay is on" must be visible in the log, not
+        # discovered when an answer turns out to be months old.
+        try:
+            if self._replay_on():
+                _log.warning(
+                    "LLM cassette REPLAY is on: recorded responses will "
+                    "be served instead of live providers (replay=True / "
+                    "NM_LLM_REPLAY=1)")
+        except Exception:  # noqa: BLE001 — telemetry never breaks construction
+            pass
 
     def _cost_log(self) -> CostLog:
         if self._cost_log_path is not None:
             return CostLog(self._cost_log_path)
         return _shared_log()
+
+    def set_daily_budget(self, daily_budget_usd: float) -> LLMRouter:
+        """Configure (or re-configure) the daily spend cap.
+
+        The ``budget_mode="required"`` escape hatch for routers built
+        before settings load: once a budget > 0 is set, spendable
+        dispatches are allowed up to the cap. Setting 0 un-configures
+        the budget (dispatches block again in required mode).
+        """
+        self.daily_budget_usd = max(0.0, float(daily_budget_usd))
+        self._budget_configured = self.daily_budget_usd > 0
+        self._budget_warned = False
+        self._budget_checked_at = 0.0
+        self._budget_cached_spent = 0.0
+        return self
+
+    def set_model_registry(self, registry: Any | None) -> LLMRouter:
+        """Attach/detach the registry backing price-aware routing
+        without a broker (see :meth:`_route_price`)."""
+        with self._lock:
+            self._model_registry = registry
+        return self
 
     # ── cost-adaptive token budgeting ──────────────────────────────────────
     def set_adaptive_budget(self, budget: Any | None) -> LLMRouter:
@@ -860,10 +947,16 @@ class LLMRouter:
     def verify(self, *, timeout_seconds: float = 10.0) -> dict[str, Any]:
         """Probe each provider at startup to catch config errors early.
 
-        Makes a cheap probe call against every registered provider. Providers
-        that fail with a 4xx (bad model name, bad key, not hosted) are marked
-        unhealthy immediately with a clear message naming the problem —
-        instead of discovering it at chat time when the user is waiting.
+        Makes a cheap *non-generative* liveness probe against every
+        registered provider — :meth:`LLMProvider.health_detail`
+        (``GET /models`` for OpenAI-compatible backends; the base
+        default is optimistic). The old code made a real
+        ``chat("ping")`` call to every provider at startup: real money
+        and latency on every boot, and a generation for a question
+        nobody asked. A provider whose own ``health()`` needs a
+        minimal generation (Anthropic has no cheap probe endpoint)
+        still does that internally — the router no longer forces one
+        on providers that have a cheaper check.
 
         Returns a report dict:
             {"ok": [...], "failed": [...], "details": {name: ...}}
@@ -873,23 +966,24 @@ class LLMRouter:
         model names (e.g. a stale Groq model, an unhosted HF model) are
         caught here, at boot, with the bad model named in the log.
         """
-        from .base import Message, SamplingParams
-
         report: dict[str, Any] = {"ok": [], "failed": [], "details": {}}
-        probe_messages = [Message.user("ping")]
-        probe_params = SamplingParams(max_tokens=4, temperature=0.0)
 
         for provider in list(self._providers):
             name = provider.name
             model = getattr(provider, "model", "")
             detail: dict[str, Any] = {"model": model}
             try:
-                provider.chat(
-                    probe_messages, probe_params, timeout=timeout_seconds,
-                )
-                detail["ok"] = True
-                report["ok"].append(name)
-                _log.info("llm verify: %s ok (model=%s)", name, model or "?")
+                health_detail = getattr(provider, "health_detail", None)
+                if callable(health_detail):
+                    ok, reason = health_detail()
+                else:
+                    ok, reason = bool(provider.health()), ""
+                if ok:
+                    detail["ok"] = True
+                    report["ok"].append(name)
+                    _log.info("llm verify: %s ok (model=%s)", name, model or "?")
+                else:
+                    raise RuntimeError(reason or "health probe failed")
             except Exception as exc:  # noqa: BLE001 - probe must not raise
                 err = classify(exc)
                 msg = err.message
@@ -904,6 +998,7 @@ class LLMRouter:
                     (isinstance(status, int) and 400 <= status < 500)
                     or "404" in msg or "not found" in msg.lower()
                     or "not hosted" in msg.lower() or "invalid" in msg.lower()
+                    or "401" in msg or "403" in msg
                 )
                 if is_config_error:
                     self._note_failure(name, f"config error: {msg} (model={model})")
@@ -1180,10 +1275,33 @@ class LLMRouter:
         self._cassette_record(key, response)
         return response
 
-    def embed(self, texts: Sequence[str], **kw: Any) -> list[list[float]]:
+    def embed_safe(
+        self, texts: Sequence[str], **kw: Any
+    ) -> tuple[list[list[float]], str]:
+        """Embeddings that never raise (H-15).
+
+        Returns ``(vectors, error)`` — the typed-error twin of
+        :meth:`embed`: ``vectors`` is empty and ``error`` names the
+        failure (with its failure class) when no provider could serve
+        the call. ``(vectors, "")`` on success. This is the contract
+        the brain already expects (``Brain.embed`` returns
+        ``(vectors, error)``); the router is where it should have
+        lived.
+        """
+        from .failures import FailureClass
+
         chain = [p for p in self._chain() if "embed" in p.capabilities]
         if not chain:
-            raise ModelError("no registered provider supports embeddings")
+            error = "no registered provider supports embeddings"
+            self.last_embed_error = error
+            self.last_embed_failure_class = FailureClass.CONFIG.value
+            return [], error
+        blocked = self._budget_block("embed", chain)
+        if blocked is not None:
+            self.last_embed_error = blocked.error
+            self.last_embed_failure_class = (
+                blocked.failure_class or FailureClass.BUDGET.value)
+            return [], blocked.error
         failed: list[str] = []
         skipped: list[str] = []
         last_error = ""
@@ -1219,15 +1337,33 @@ class LLMRouter:
             if failed:
                 _log.warning("embedding failover: %s failed; served by %s",
                              ", ".join(failed), provider.name)
-            return vectors
+            self.last_embed_error = ""
+            self.last_embed_failure_class = ""
+            return vectors, ""
         if not failed and skipped:
             # Nothing was even attempted: name the capable providers
             # that were skipped and why (mirrors _dispatch's honest
             # all-cooling shape) instead of an empty "last error".
-            raise ProviderUnavailable(
+            error = (
                 f"no embedding provider available: {', '.join(skipped)}; "
                 f"all providers are cooling down")
-        raise ProviderUnavailable(f"all embedding providers failed; last error: {last_error}")
+            self.last_embed_error = error
+            self.last_embed_failure_class = FailureClass.UNKNOWN.value
+            return [], error
+        error = f"all embedding providers failed; last error: {last_error}"
+        self.last_embed_error = error
+        self.last_embed_failure_class = FailureClass.UNKNOWN.value
+        return [], error
+
+    def embed(self, texts: Sequence[str], **kw: Any) -> list[list[float]]:
+        """Embed texts. Never raises (H-15): on failure returns ``[]``
+        and records the typed error on :attr:`last_embed_error` /
+        :attr:`last_embed_failure_class`. Prefer :meth:`embed_safe`
+        when the caller needs the reason — that is the typed-error
+        contract; this wrapper keeps the historical return shape for
+        callers that only need vectors."""
+        vectors, _error = self.embed_safe(texts, **kw)
+        return vectors
 
     def describe_image(
         self, image: bytes, prompt: str = "", params: SamplingParams | None = None,
@@ -1270,7 +1406,14 @@ class LLMRouter:
 
     # ── routing policy (OpenRouter-style per-request knobs) ──────────────────
     def _route_price(self, provider_name: str) -> float:
-        """USD/1M input tokens for a provider (broker card when attached)."""
+        """USD/1M input tokens for a provider.
+
+        Broker card when attached; otherwise the attached model
+        registry's pricing (``ModelRegistry.set_pricing``); otherwise
+        0.0 (free/unknown — price sort then falls back to name order,
+        and ``max_price`` cannot exclude an unpriced provider, which
+        the caller sees in the route trace).
+        """
         try:
             broker = self._broker
             if broker is not None:
@@ -1279,6 +1422,28 @@ class LLMRouter:
                         return float(card.price_per_1m_in)
         except Exception as exc:  # noqa: BLE001
             record_failure("router.route_price", exc)
+        try:
+            registry = self._model_registry
+            if registry is not None:
+                record = None
+                by_name = getattr(registry, "by_name", None)
+                if callable(by_name):
+                    record = by_name(provider_name)
+                if record is None:
+                    get = getattr(registry, "get", None)
+                    if callable(get):
+                        try:
+                            record = get(provider_name)
+                        except Exception:  # noqa: BLE001 — unknown id
+                            record = None
+                if record is not None:
+                    price = getattr(record, "price_in_per_1m", None)
+                    if callable(price):
+                        return float(price())
+                    if price is not None:
+                        return float(price)
+        except Exception as exc:  # noqa: BLE001
+            record_failure("router.route_price_registry", exc)
         return 0.0
 
     def _apply_route(
@@ -1395,18 +1560,42 @@ class LLMRouter:
                             error="key rotation exhausted"),
                 FailureClass.RATE_LIMITED.value)
 
-    def _budget_block(self, operation: str) -> LLMResponse | None:
+    def _budget_block(
+        self, operation: str, chain: list[LLMProvider] | None = None
+    ) -> LLMResponse | None:
         """Typed budget error when the daily cap is reached, else None.
+
+        Two block conditions (H-15):
+
+        * ``budget_mode="required"`` and no budget configured: any
+          dispatch that could spend real money is blocked. A chain of
+          only ``zero_cost`` providers (the mock) is exempt — it spends
+          nothing. ``budget_mode="unlimited"`` never blocks here.
+        * a configured cap that the metered spend for the current UTC
+          day has reached.
 
         The spend check is cached for 30s so the metered log is not read on
         every call.  Never raises — a broken budget check must not break
         routing.
         """
-        if self.daily_budget_usd <= 0:
-            return None
-        try:
-            from .failures import FailureClass
+        from .failures import FailureClass
 
+        if self.budget_mode == "unlimited":
+            return None
+        if not self._budget_configured:
+            if chain and all(
+                    getattr(p, "zero_cost", False) for p in chain):
+                return None  # nothing spendable in the chain
+            return LLMResponse(
+                text="",
+                error=("no daily LLM budget configured (budget_mode="
+                       "'required'): set daily_budget_usd or call "
+                       "set_daily_budget(), or pass "
+                       "budget_mode='unlimited' to explicitly opt in to "
+                       "uncapped spend"),
+                failure_class=FailureClass.BUDGET.value,
+            )
+        try:
             now = time.time()
             if now - self._budget_checked_at < 30.0:
                 spent = self._budget_cached_spent
@@ -1457,11 +1646,6 @@ class LLMRouter:
         _verdict = self._adaptive_decide(operation, urgency)
         if _verdict is not None and (_verdict.blocked or _verdict.deferred):
             return self._adaptive_block_response(_verdict, operation)
-        # Budget gate: a capped router returns a typed error instead of
-        # spending.
-        blocked = self._budget_block(operation)
-        if blocked is not None:
-            return blocked
         # Broker consult (opt-in): let the capability broker pick the starting
         # provider for this operation.  The task_kind is threaded through so
         # the broker's task specialisation (code → code-tuned, vision → VLM)
@@ -1486,16 +1670,23 @@ class LLMRouter:
             required = {require} if isinstance(require, str) else set(require)
             capable = [p for p in chain if required & set(p.capabilities)]
             if not capable:
-                # mirror embed(): never silently fall back to providers that
-                # can't do the job — the owner gets one clean error instead
-                # of a chain of doomed attempts.  Name the registered
-                # providers and what they CAN do, so the gap is diagnosable.
+                # H-15: routing failures are typed errors, never raises.
+                # Mirror embed(): never silently fall back to providers
+                # that can't do the job — the owner gets one clean
+                # error instead of a chain of doomed attempts. Name the
+                # registered providers and what they CAN do, so the gap
+                # is diagnosable.
                 registered = ", ".join(
                     f"{p.name}({', '.join(sorted(p.capabilities)) or 'none'})"
                     for p in chain) or "none"
-                raise ModelError(
-                    f"no registered provider supports {', '.join(sorted(required))}; "
-                    f"registered: {registered}")
+                return LLMResponse(
+                    text="",
+                    error=(
+                        f"no registered provider supports "
+                        f"{', '.join(sorted(required))}; "
+                        f"registered: {registered}"),
+                    failure_class="config",
+                )
             chain = capable
         if not chain:
             return LLMResponse(text="", error="no providers registered")
@@ -1504,6 +1695,13 @@ class LLMRouter:
             return LLMResponse(
                 text="", error="routing rules excluded every provider",
                 failure_class="config")
+        # Budget gate, after the chain is known: a capped router returns
+        # a typed error instead of spending, and an unconfigured budget
+        # in required mode blocks spendable chains (zero-cost chains
+        # are exempt — see _budget_block).
+        blocked = self._budget_block(operation, chain)
+        if blocked is not None:
+            return blocked
         allow_fallbacks = True if route is None \
             else bool(route.get("allow_fallbacks", True))
 
@@ -1767,6 +1965,9 @@ class LLMRouter:
                 "active": self._active,
                 "chain": [p.name for p in self._providers],
                 "health": {n: h.to_dict() for n, h in self._health.items()},
+                "budget_mode": self.budget_mode,
+                "budget_configured": self._budget_configured,
+                "daily_budget_usd": self.daily_budget_usd,
             }
         if self.daily_budget_usd > 0:
             try:

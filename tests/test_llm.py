@@ -192,7 +192,7 @@ class RouterTests(unittest.TestCase):
 
 class BuildProviderTests(unittest.TestCase):
     def test_mock_is_always_available(self):
-        provider = build_provider("mock", model="x")
+        provider = build_provider("mock", model="x", allow_mock=True)
         self.assertTrue(provider.chat([Message.user("hi")]).ok)
 
     def test_unknown_backend_raises(self):

@@ -111,6 +111,12 @@ class ExecutionReport:
     by_kind: dict[str, int] = field(default_factory=dict)
     results: dict[str, Any] = field(default_factory=dict)
     failures: dict[str, str] = field(default_factory=dict)
+    #: Process-pool fallbacks (M-15): tasks that could not run in a
+    #: process (unpicklable / pool failure) and fell back to threads.
+    #: Surfaced in every ExecutionReport so a degraded run is visible.
+    process_fallbacks: int = 0
+    #: Per-kind fallback counts: kind -> fallbacks (subset of by_kind).
+    fallback_by_kind: dict[str, int] = field(default_factory=dict)
 
     @property
     def speedup_vs_serial(self) -> float:
@@ -137,6 +143,8 @@ class ExecutionReport:
             "speedup_vs_serial": self.speedup_vs_serial,
             "by_kind": self.by_kind,
             "failures": self.failures,
+            "process_fallbacks": self.process_fallbacks,
+            "fallback_by_kind": self.fallback_by_kind,
         }
 
 
@@ -462,6 +470,8 @@ class HybridExecutor:
         with self._lock:
             for task in graph.tasks.values():
                 report.by_kind[task.kind.value] = report.by_kind.get(task.kind.value, 0) + 1
+            # M-15: the executor's own fallback counters ride the report.
+            report.process_fallbacks = int(self.stats.get("process_fallbacks") or 0)
         return report
 
     def _settle(self, task: Task, future: cf.Future, *, wait: bool = False) -> float:

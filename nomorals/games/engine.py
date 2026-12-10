@@ -339,6 +339,16 @@ class GameEngine:
             "last_ok_at": 0.0, "last_fail_at": 0.0}
         self._settlements: Any = None  # lazy SettlementStore
         self._sweep_count = 0
+        #: (player_key, level) pairs whose LEVEL UP fanfare this
+        #: engine has already announced (M-5 idempotency): two
+        #: concurrent finishes crossing the same level both compute
+        #: the same ``gained`` list, but the fanfare prints once —
+        #: the point grant itself is idempotent via
+        #: ``level_applied``, this set is what dedupes the message.
+        #: In-process only; a restart may re-announce a level whose
+        #: points were already granted, never re-grant them.
+        self._level_announced: set[tuple[str, int]] = set()
+        self._level_announced_lock = threading.Lock()
         self._lock = threading.RLock()
         self._rooms: dict[str, Room] = {}        # chat_key -> live room
         self._by_id: dict[str, Room] = {}
@@ -1193,12 +1203,22 @@ class GameEngine:
             stats = store.get(key)
             # Safety net: top up any level-up points missed due to
             # transient failures at the level-up event. Idempotent —
-            # never double-grants.
+            # never double-grants. The top-up honors the player's
+            # level-up preference (auto-spend / manual / prompt,
+            # see stats.LEVELUP_MODES) and is RECORDED on the room
+            # (M-2) so the battle intro can announce it instead of
+            # silently papering over the missed grant.
             try:
                 from .progression import level_for_xp
                 prof = self.store.get_for(player)
-                _, stats = store.grant_level_points(
+                pts, spent, stats = store.grant_and_auto_spend(
                     key, level_for_xp(prof.xp))
+                if pts:
+                    pref = store.get_levelup_pref(key)
+                    room.state.setdefault("level_topup", {})[key] = {
+                        "points": int(pts), "spent": dict(spent),
+                        "mode": pref["mode"],
+                        "unspent": int(stats.unspent)}
             except Exception as e:  # noqa: BLE001
                 record_failure("_mirror_player:level_points", e)
             room.state.setdefault("rpg_stats", {})[key] = stats.to_dict()
@@ -1881,6 +1901,105 @@ class GameEngine:
             _log.exception("game is_over failed: %s", room.game)
             return False
 
+    def _announce_level_once(self, player_key: str, level: int) -> bool:
+        """True the first time this engine announces (player, level).
+
+        M-5 idempotency for the LEVEL UP fanfare: two concurrent
+        finishes crossing the same level both compute it in
+        ``gained``, but only the first prints it. The point grant
+        stays idempotent separately via ``level_applied``.
+        """
+        key = (player_key, int(level))
+        with self._level_announced_lock:
+            if key in self._level_announced:
+                return False
+            self._level_announced.add(key)
+            return True
+
+    @staticmethod
+    def _points_line(pts: int, spent: dict[str, int], mode: str,
+                     unspent: int) -> str:
+        """The level-up points line for every mode (P2 surfacing).
+
+        Surfacing happens in EVERY mode — the line is emitted
+        whenever points were granted, auto-spent or not:
+        * auto-spent → what the points became;
+        * ``prompt`` → choose where they go, right there;
+        * ``manual`` → the unspent balance + the one-tap spend.
+        """
+        if spent:
+            bits = ", ".join(f"+{v} {k}" for k, v in spent.items())
+            return (f"📊 +{pts} attribute points! Auto-spent: {bits} "
+                    f"({unspent} unspent left).")
+        if mode == "prompt":
+            return (f"📊 +{pts} attribute points! Choose where they "
+                    f"go — /stats strength · /stats stamina · "
+                    f"/stats mana · /stats intelligence "
+                    f"({unspent} unspent).")
+        return (f"📊 +{pts} attribute points! Unspent: {unspent} — "
+                f"spend with /stats (strength · stamina · mana · "
+                f"intelligence).")
+
+    def _recover_replay_xp(self, room: Room, player: Player,
+                           rec: dict[str, Any],
+                           msgs: list[str]) -> None:
+        """Recover XP/points on a settlement REPLAY (H-18).
+
+        A replayed finish normally moves nothing — but the receipt
+        now records whether the XP actually applied. When it did
+        not (``xp_applied`` False, or a legacy receipt with no XP
+        fields at all), the point grant is re-run from the highest
+        level now known (idempotent via ``level_applied`` — it can
+        never double-grant), and the XP itself is re-awarded only
+        when the persisted XP still sits below the level the
+        receipt claims, i.e. the award demonstrably never landed.
+        Residual race, named honestly: a background retry of the
+        original deferred award that is still queued could land
+        after this re-award and double that one award. The check
+        above (persisted XP below the claimed level) means the
+        retry has not landed by replay time; replays run in the
+        recovery sweep, well after the retry's 1s cadence would
+        have landed a freed writer.
+        """
+        from .progression import (
+            award_xp, describe_level_up, level_for_xp, xp_for_level)
+        from .stats import StatStore
+        levels = [int(x) for x in (rec.get("levels_gained") or [])]
+        amount = int(rec.get("xp") or 0)
+        try:
+            cur_xp = int(self.store.get_for(player).xp)
+        except Exception:  # noqa: BLE001
+            cur_xp = 0
+        persisted = level_for_xp(cur_xp)
+        if rec.get("xp_applied") is False and amount > 0 and levels:
+            lowest = min(levels)
+            if cur_xp < xp_for_level(lowest):
+                _nl, gained = award_xp(
+                    self.store, player, amount,
+                    reason=f"{room.game}:replay")
+                levels = sorted(set(levels) | set(gained))
+                persisted = max(persisted, int(_nl))
+        target = max([persisted, *levels]) if levels else persisted
+        if target <= 1 and not levels:
+            return
+        try:
+            pts, spent, stats = StatStore(
+                self.db).grant_and_auto_spend(player.key, target)
+        except Exception as e:  # noqa: BLE001
+            record_failure("_finish_inner:replay_grant", e)
+            return
+        for lvl in levels:
+            if self._announce_level_once(player.key, lvl):
+                msgs.append(describe_level_up(lvl))
+        if pts:
+            try:
+                mode = StatStore(self.db).get_levelup_pref(
+                    player.key)["mode"]
+            except Exception:  # noqa: BLE001
+                mode = "auto"
+            msgs.append(self._points_line(
+                int(pts), dict(spent), mode, int(stats.unspent)))
+
     def _finish(self, room: Room, extra: str | None = None) -> list[str]:
         """Close a room: final message + ledger credits + persistence.
 
@@ -2113,6 +2232,14 @@ class GameEngine:
                         msgs.append(
                             f"{p.name}: {r_coins:+} 🪙 "
                             f"({rec.get('why') or 'settled'})")
+                        # H-18: a receipt that says the XP never
+                        # applied gets its grant (and, when the XP
+                        # demonstrably never landed, its XP) re-run.
+                        try:
+                            self._recover_replay_xp(room, p, rec, msgs)
+                        except Exception as e:  # noqa: BLE001
+                            record_failure(
+                                "_finish_inner:replay_xp", e)
                         continue
                     won = self._settle_won(game, room, p, winner)
                     if (room.state or {}).get("forfeit_loser") == p.key \
@@ -2326,11 +2453,20 @@ class GameEngine:
                         except Exception:  # noqa: BLE001
                             _log.debug("title unlock failed", exc_info=True)
                     # persistent progression: XP for every finished game,
-                    # levels with real stat growth
+                    # levels with real stat growth. XP is UNCAPPED by
+                    # design (user rule 2026-12-09): season, daily
+                    # hunt, charm, title and rank multipliers stack
+                    # freely and multi-level jumps are allowed — the
+                    # balance lives in foe strength, never in a cap.
                     try:
                         from .progression import (
-                            award_xp, describe_level_up, xp_bar)
+                            award_xp, describe_level_up, level_for_xp,
+                            xp_bar)
                         amount = game.xp_reward(won, room, p)
+                        try:
+                            pre_xp = int(self.store.get_for(p).xp)
+                        except Exception:  # noqa: BLE001
+                            pre_xp = 0
                         # seasonal event: the week's multiplier on XP
                         season_xp_note = ""
                         try:
@@ -2386,29 +2522,84 @@ class GameEngine:
                         new_level, gained = award_xp(
                             self.store, p, amount,
                             reason=f"{room.game}:{'win' if won else 'loss' if won is False else 'draw'}")
+                        # Did the XP actually apply? A deferred
+                        # add_xp lands later via retry; the persisted
+                        # total tells us. (CR-1: award_xp already
+                        # derives ``gained`` from the expected total
+                        # when deferred, so the event is not lost.)
+                        try:
+                            post_xp = int(self.store.get_for(p).xp)
+                        except Exception:  # noqa: BLE001
+                            post_xp = pre_xp
+                        xp_applied = bool(post_xp >= pre_xp + amount) \
+                            if amount > 0 else True
                         if amount > 0:
                             prof = self.store.get_for(p)
                             msgs.append(
                                 f"+{amount} XP {xp_bar(prof.xp)}"
                                 f"{season_xp_note}")
-                        for lvl in gained:
-                            msgs.append(describe_level_up(lvl))
-                            # RPG attributes: each level grants points
+                        # Grant from the PERSISTED level, not from
+                        # ``gained`` (P1): even if the level-up event
+                        # was computed from an expected total, the
+                        # grant lands for every level the player now
+                        # stands at. Unconditional — a failure here
+                        # is recorded loudly, never swallowed.
+                        try:
+                            persisted_level = level_for_xp(post_xp)
+                            grant_level = max(new_level, persisted_level)
+                            from .stats import StatStore
+                            stat_store = StatStore(self.db)
+                            if self.db is None and gained:
+                                record_failure(
+                                    "_finish_inner:stat_grant_no_db",
+                                    RuntimeError(
+                                        "level-up points for "
+                                        f"{p.key} levels {gained} "
+                                        "could not be granted: no db"))
+                                pts, spent = 0, {}
+                                stats = stat_store.get(p.key)
+                            else:
+                                pts, spent, stats = (
+                                    stat_store.grant_and_auto_spend(
+                                        p.key, grant_level))
+                            mode = stat_store.get_levelup_pref(
+                                p.key)["mode"]
+                        except Exception as e:  # noqa: BLE001
+                            record_failure(
+                                "_finish_inner:stat_grant", e)
+                            pts, spent, mode = 0, {}, "auto"
                             try:
-                                from .stats import StatStore
-                                pts, _ = StatStore(self.db).grant_level_points(
-                                    p.key, lvl)
-                                if pts:
-                                    msgs.append(
-                                        f"📊 +{pts} attribute points! "
-                                        f"Spend with /stats "
-                                        f"(strength · stamina · mana · "
-                                        f"intelligence).")
+                                stats = StatStore(
+                                    self.db).get(p.key)
                             except Exception:  # noqa: BLE001
-                                _log.debug("stat points grant failed",
-                                           exc_info=True)
-                    except Exception:  # noqa: BLE001
-                        _log.debug("xp award failed", exc_info=True)
+                                stats = None
+                        # LEVEL UP fanfare, once per (player, level)
+                        # even when two finishes cross it together.
+                        for lvl in gained:
+                            if self._announce_level_once(p.key, lvl):
+                                msgs.append(describe_level_up(lvl))
+                        if pts:
+                            msgs.append(self._points_line(
+                                int(pts), dict(spent), mode,
+                                int(getattr(stats, "unspent", 0) or 0)))
+                        elif gained and stats is not None \
+                                and int(getattr(stats, "unspent", 0) or 0) > 0:
+                            # points were already banked by an
+                            # earlier grant (idempotent path) — still
+                            # surface the unspent balance.
+                            msgs.append(
+                                f"📊 level-up points already banked — "
+                                f"{int(stats.unspent)} unspent, spend "
+                                f"with /stats.")
+                        # H-18: the receipt remembers the XP side of
+                        # this settle so a replay can reconcile it.
+                        settle_receipts["players"][p.key].update({
+                            "xp": int(amount),
+                            "xp_applied": bool(xp_applied),
+                            "levels_gained": [int(l) for l in gained],
+                            "points_granted": int(pts)})
+                    except Exception as e:  # noqa: BLE001
+                        record_failure("_finish_inner:xp_award", e)
                 if getattr(game, "takes_wagers", False):
                     # No "— /game leaderboard" text tail (2026-11-06):
                     # a result's next actions are declared buttons

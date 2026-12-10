@@ -160,6 +160,7 @@ class CodeInterpreter:
         network: bool = False,
         backend: str = "auto",
         reset: bool = False,
+        allow_degraded: bool = False,
     ) -> dict[str, Any]:
         """Execute ``code`` and return a structured observation."""
         language = (language or "python").lower().strip()
@@ -194,6 +195,9 @@ class CodeInterpreter:
         if result_file.exists():
             result_file.unlink()
 
+        # H-5: EXEC_CODE refuses the rlimit fallback unless the
+        # caller explicitly opts in (allow_degraded=True or
+        # NM_SANDBOX_ALLOW_DEGRADED=1, honoured inside run_sandboxed).
         started = time.perf_counter()
         try:
             raw = run_sandboxed(
@@ -202,6 +206,7 @@ class CodeInterpreter:
                 timeout=timeout,
                 network=network,
                 backend=backend,
+                allow_degraded=allow_degraded,
                 limits=SandboxLimits(
                     cpu_seconds=max(int(timeout) + 5, 10),
                     address_space_mb=4096,   # 4 GiB — a REPL, not a compiler

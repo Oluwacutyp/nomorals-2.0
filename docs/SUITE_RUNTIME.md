@@ -10,13 +10,25 @@ shard records its executed-vs-collected counts.
 
 ## Current measured shape
 
-- **Date:** 2026-12-02, main `5d719499`
-- **Test files:** 2,287 (`tests/test_*.py`)
-- **Test functions:** 47,958 (`def test_` in `tests/*.py`)
-- **Python in repo:** 2,381,223 lines across 5,280 files
-  (1,509,453 lines in `nomorals/` across 2,970 files)
-- **How counted:** `git ls-tree` for files, `git grep` for lines and
-  test functions — same method `scripts/count_claims.py` uses for the
+- **Date:** 2026-12-10, HEAD `e6a9545`
+- **Test files:** 2,366 (`tests/test_*.py`)
+- **Test functions:** 49,160 (`def test_` in `tests/*.py`; 364 extra
+  `def test_` names are re-used across *different classes* in the same
+  file — those are distinct tests, not shadowed duplicates; the
+  per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
+  finds 0 true shadowed definitions at this HEAD)
+- **Python in repo:** 2,041,057 non-blank, non-comment lines across
+  5,403 files (1,327,022 lines in `nomorals/` across 3,014 files)
+- **Tool census:** 820 tools (measured 2026-12-10 at HEAD `e6a9545`
+  in `/tmp/nm-venv` with numpy/Pillow installed): 820 names, 820
+  schemas, 0 failed modules, 0 aliases, 0 deprecated — see
+  `tests/test_audit_fix_policy.py`, which pins the census. (The
+  2026-11-29 census said 814; tools were added since. An earlier
+  2026-12-09 measurement in the same venv, before numpy/Pillow were
+  installed, was 789 names with 19 failed modules.)
+- **How counted:** `scripts/count_lines.py` for lines and
+  `grep -rhE '^\s*(async )?def test_' tests | wc -l` for test
+  functions — same method `scripts/count_claims.py` uses for the
   README numbers, so the counts cannot drift without that script
   disagreeing.
 
@@ -42,12 +54,39 @@ failures are the 226 known violations T1.5/T1.6 will remove, and the two
 docs failures were fixed by the T0.3-gap commit). T0.4 records the
 runtime honestly rather than claiming green.
 
-## Owed
+## Owed — full sharded pytest run (CR-14)
 
-A fresh full-run timing and failure count for the pytest population is
-owed — record it here when a full run lands. Until then, do not quote
-the 59-minute figure or the 70-failure count as the current state; both
-belong to the retired measurement above.
+A full sharded pytest run of the current suite has still never been
+recorded green. It is owed, with the exact command below. Do NOT claim
+the suite is "tested" (in README, ARCHITECTURE.md, or anywhere else)
+until this run lands here with executed/collected/passed/failed/skipped
++ wall time. Until then, do not quote the 59-minute figure or the
+70-failure count as the current state; both belong to the retired
+measurement above.
+
+Exact command (from the repo root; the suite needs a large TMPDIR —
+see "Temp-disk requirement" below — and the optional deps numpy/Pillow
+for the full tool census):
+
+```bash
+mkdir -p ~/workspace/suite-runs/tmpdir
+TMPDIR=~/workspace/suite-runs/tmpdir python3 -m pytest tests -q \
+  --junitxml=/tmp/junit-full.xml > ~/workspace/suite-runs/full-run.log 2>&1
+echo "exit=$?"
+# Sharded form (the CI shape, 2 shards):
+TMPDIR=~/workspace/suite-runs/tmpdir python3 -m pytest tests --collect-only -q \
+  | grep -oE '^tests/[^:]+\.py' | sort -u > /tmp/all_files.txt
+awk 'NR % 2 == 0' /tmp/all_files.txt > /tmp/shard0.txt
+awk 'NR % 2 == 1' /tmp/all_files.txt > /tmp/shard1.txt
+TMPDIR=~/workspace/suite-runs/tmpdir python3 -m pytest $(cat /tmp/shard0.txt) -q --junitxml=/tmp/junit-s0.xml
+TMPDIR=~/workspace/suite-runs/tmpdir python3 -m pytest $(cat /tmp/shard1.txt) -q --junitxml=/tmp/junit-s1.xml
+```
+
+Record here when it lands: date, HEAD, executed, collected, passed,
+failed, errors, skipped, wall time per shard, and the log path. The
+duplicate-definition gate and the tool-census pin added 2026-12-09
+(`tests/test_audit_fix_docs.py`, `tests/test_audit_fix_policy.py`) are
+part of the suite that run must execute.
 
 ## Stated budget
 

@@ -201,7 +201,10 @@ def _open(url: str, *, timeout: float, data: Any = None,
     merged = {"User-Agent": _USER_AGENT}
     merged.update(headers or {})
     request = urllib.request.Request(url, data=data, headers=merged)
-    return urllib.request.urlopen(request, timeout=timeout)
+    # H-29: routed through HttpClient (SSRF/redirect/TLS/caps); the
+    # returned response still supports read(n) for _read_n.
+    from ..core.http import http_urlopen
+    return http_urlopen(request, timeout=timeout)
 
 
 def _read_n(response: Any, n: int, deadline: float) -> int:
@@ -307,9 +310,11 @@ def _measure_upload(up_url: str, size: int, timeout: float,
                "Content-Length": str(size)}
     start = time.monotonic()
     try:
+        from ..core.http import http_urlopen
+        raw_body = body.read(size)
         request = urllib.request.Request(
-            up_url, data=body, headers=headers, method="POST")
-        with urllib.request.urlopen(request, timeout=timeout) as resp:
+            up_url, data=raw_body, headers=headers, method="POST")
+        with http_urlopen(request, timeout=timeout) as resp:
             resp.read(4096)
     except (OSError, urllib.error.URLError) as exc:
         raise _TransferError(f"upload failed: {exc}") from exc

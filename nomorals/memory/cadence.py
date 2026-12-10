@@ -32,16 +32,28 @@ _log = get_logger(__name__)
 __all__ = [
     "CONSOLIDATION_JOB_NAME",
     "LEGACY_CONSOLIDATION_JOB_NAME",
+    "MAINTENANCE_JOB_NAME",
     "consolidate_now",
     "ensure_consolidation_job",
+    "ensure_maintenance_job",
     "interval_seconds",
+    "maintenance_interval_seconds",
+    "maintenance_now",
+    "maintenance_status",
     "maybe_run",
+    "maybe_run_maintenance",
     "meta_get",
     "meta_set",
     "status",
 ]
 
 CONSOLIDATION_JOB_NAME = "memory-consolidation"
+
+#: The scheduled health()+auto-repair job: ``health()`` drift is fixed
+#: by ``MemoryManager.auto_repair()`` (FTS rebuild + embedding repair)
+#: on this cadence. Default daily — index drift is slow, and the repair
+#: re-embeds, so hourly would be wasteful.
+MAINTENANCE_JOB_NAME = "memory-maintenance"
 
 #: The duplicate registration this module replaces: the partner runtime's
 #: organ loop used to also register a "memory consolidation" job (every
@@ -55,6 +67,9 @@ _META_TABLE = "memory_meta"
 _KEY_LAST_RUN = "consolidation.last_run_at"
 _KEY_LAST_REPORT = "consolidation.last_report"
 _KEY_RUNS = "consolidation.runs"
+_KEY_MAINT_LAST_RUN = "maintenance.last_run_at"
+_KEY_MAINT_LAST_REPORT = "maintenance.last_report"
+_KEY_MAINT_RUNS = "maintenance.runs"
 
 
 # ── durable cadence state (a tiny KV inside the memories DB) ──────────────
@@ -311,4 +326,177 @@ def ensure_consolidation_job(
     except Exception as exc:  # noqa: BLE001 — optional wiring never breaks boot
         _log.warning("consolidation job not registered: %s", exc)
         return {"name": CONSOLIDATION_JOB_NAME, "scheduled": False,
+                "reason": str(exc)[:200]}
+
+
+# ── maintenance: scheduled health() + auto-repair ────────────────────────
+
+def maintenance_interval_seconds(manager: Any) -> float:
+    """The configured maintenance cadence. ``<= 0`` disables the schedule.
+
+    Reads ``memory.maintenance_interval_seconds`` when the setting
+    exists (a config change, not this module — the default is daily,
+    86400s). Index drift is slow and the repair re-embeds, so daily
+    is the sane default; hourly would be wasteful.
+    """
+    try:
+        settings = getattr(getattr(manager, "context", None),
+                           "settings", None)
+        memory_settings = getattr(settings, "memory", None)
+        if memory_settings is not None:
+            return float(getattr(memory_settings,
+                                 "maintenance_interval_seconds", 86400.0))
+    except Exception:  # noqa: BLE001
+        pass
+    return 86400.0
+
+
+def maintenance_now(manager: Any) -> dict[str, Any]:
+    """Run one health()+auto-repair tick and record it. Never raises.
+
+    This is what the schedule runs: ``MemoryManager.auto_repair()``
+    (FTS rebuild + embedding repair) — the fix for whatever
+    ``health()`` reports as drift. Repair-only: no memory record is
+    ever deleted or rewritten, only its indexes are rebuilt.
+    """
+    report: dict[str, Any] = {"ok": False}
+    try:
+        report = manager.auto_repair()
+        report["ok"] = True
+        now = time.time()
+        meta_set(manager.db, _KEY_MAINT_LAST_RUN, str(now))
+        try:
+            meta_set(manager.db, _KEY_MAINT_LAST_REPORT,
+                     json.dumps(report, default=str))
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            runs = int(meta_get(manager.db, _KEY_MAINT_RUNS, "0") or "0")
+        except Exception:  # noqa: BLE001
+            runs = 0
+        meta_set(manager.db, _KEY_MAINT_RUNS, str(runs + 1))
+        report["run_number"] = runs + 1
+    except Exception as exc:  # noqa: BLE001 — the tick never breaks the host
+        _log.warning("maintenance tick failed: %s", exc)
+        report = {"ok": False, "error": str(exc)[:300]}
+    return report
+
+
+def maybe_run_maintenance(manager: Any) -> dict[str, Any]:
+    """Run the maintenance tick iff the interval has elapsed.
+
+    For hosts without the scheduler (CLI, scripts, tests): call this
+    on boot or on a heartbeat and index repair happens on a cadence
+    without any daemon. Returns ``{"ran": False, ...}`` when not due.
+    Never raises.
+    """
+    try:
+        interval = maintenance_interval_seconds(manager)
+        if interval <= 0:
+            return {"ran": False, "reason": "disabled (interval <= 0)"}
+        try:
+            last = float(meta_get(manager.db, _KEY_MAINT_LAST_RUN, "0") or "0")
+        except Exception:  # noqa: BLE001
+            last = 0.0
+        now = time.time()
+        if now - last < interval:
+            return {"ran": False, "reason": "not due",
+                    "due_in_s": round(interval - (now - last), 1)}
+        report = maintenance_now(manager)
+        report["ran"] = True
+        return report
+    except Exception as exc:  # noqa: BLE001
+        return {"ran": False, "reason": f"error: {exc}"}
+
+
+def maintenance_status(manager: Any) -> dict[str, Any]:
+    """The observable maintenance cadence: last run, next due, last
+    report. Never raises."""
+    out: dict[str, Any] = {"job": MAINTENANCE_JOB_NAME}
+    try:
+        interval = maintenance_interval_seconds(manager)
+        out["interval_s"] = interval
+        out["enabled"] = interval > 0
+        try:
+            last = float(meta_get(manager.db, _KEY_MAINT_LAST_RUN, "0") or "0")
+        except Exception:  # noqa: BLE001
+            last = 0.0
+        out["last_run_at"] = last or None
+        out["last_run_ago_s"] = round(time.time() - last, 1) if last else None
+        out["next_due_in_s"] = (
+            max(0.0, round(interval - (time.time() - last), 1))
+            if last and interval > 0 else 0.0)
+        try:
+            out["runs"] = int(meta_get(manager.db, _KEY_MAINT_RUNS, "0") or "0")
+        except Exception:  # noqa: BLE001
+            out["runs"] = 0
+        raw_report = meta_get(manager.db, _KEY_MAINT_LAST_REPORT, "")
+        try:
+            out["last_report"] = json.loads(raw_report) if raw_report else {}
+        except Exception:  # noqa: BLE001
+            out["last_report"] = {}
+        out["mode"] = "repair"
+    except Exception as exc:  # noqa: BLE001
+        out["error"] = str(exc)[:200]
+    return out
+
+
+def ensure_maintenance_job(
+    context: Any,
+    *,
+    scheduler_factory: Any = None,
+) -> dict[str, Any]:
+    """Register the single durable ``memory-maintenance`` job (idempotent).
+
+    Spec ``every <Ns>`` from ``maintenance_interval_seconds`` (default
+    86400, daily). Payload is the ``memory`` tool's ``maintain``
+    action — the same tick ``maintenance_now`` runs by hand. Safe to
+    call on every boot; a changed interval replaces the job. Never raises.
+
+    NOTE: the tool-side ``maintain`` action lives in the tools layer
+    (``nomorals/tools/`` — outside this module's scope); until it
+    exists, the registered job's tick has no tool handler. The
+    scheduler registration and the ``maybe_run_maintenance`` boot path
+    are the wiring this module owns.
+
+    ``scheduler_factory`` builds the scheduler (``Scheduler(context)``,
+    injected — memory is L3 and may not import agents L5). None means
+    the job is not scheduled, reported honestly.
+    """
+    try:
+        if scheduler_factory is None:
+            return {"name": MAINTENANCE_JOB_NAME,
+                    "scheduled": False,
+                    "reason": "no scheduler factory injected"}
+        manager = getattr(context, "memory", None)
+        interval = (maintenance_interval_seconds(manager)
+                    if manager is not None else 86400.0)
+        if interval <= 0:
+            return {"name": MAINTENANCE_JOB_NAME,
+                    "scheduled": False, "reason": "disabled"}
+        spec = f"every {int(interval)}s"
+        sched = scheduler_factory(context)
+        try:
+            jobs = sched.list_jobs()
+        except Exception:  # noqa: BLE001 — scheduler table may not exist yet
+            jobs = []
+        have = [j for j in jobs
+                if j.get("name") == MAINTENANCE_JOB_NAME]
+        if have and have[0].get("spec") == spec:
+            return {"name": MAINTENANCE_JOB_NAME,
+                    "already_scheduled": True,
+                    "job_id": have[0].get("id")}
+        for job in have:  # stale interval → replace
+            try:
+                sched.remove(job["id"])
+            except Exception:  # noqa: BLE001
+                pass
+        job = sched.add(MAINTENANCE_JOB_NAME, spec, "tool",
+                        {"tool": "memory", "args": {"action": "maintain"}})
+        _log.info("scheduled memory-maintenance job: %s", spec)
+        return {"name": MAINTENANCE_JOB_NAME, "scheduled": True,
+                "job_id": job.get("id"), "spec": spec}
+    except Exception as exc:  # noqa: BLE001 — optional wiring never breaks boot
+        _log.warning("maintenance job not registered: %s", exc)
+        return {"name": MAINTENANCE_JOB_NAME, "scheduled": False,
                 "reason": str(exc)[:200]}

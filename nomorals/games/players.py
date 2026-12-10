@@ -873,7 +873,11 @@ class PlayerStore:
         - per_game/items JSON ledgers: union, ID side wins conflicts
         - gear: renamed (instance ids are globally unique, no clashes)
         - skills: union by slug
-        - attributes: max per column
+        - attributes: spent attributes keep the max per column;
+          ``unspent`` is re-derived from the merged
+          ``level_applied`` minus what was spent (M-3) — never
+          max() per column, which could mark levels applied whose
+          points were never granted
         - titles: union by title_id, preserving an active title
         - game_stats: summed counters, max best_score
 
@@ -910,7 +914,9 @@ class PlayerStore:
         - per_game/items JSON ledgers: union, ID side wins conflicts
         - gear: renamed (instance ids are globally unique, no clashes)
         - skills: union by slug
-        - attributes: max per column
+        - attributes: spent attributes keep the max per column;
+          ``unspent`` is re-derived from the merged
+          ``level_applied`` minus what was spent (M-3)
         - titles: union by title_id, preserving an active title
         - game_stats: summed counters, max best_score
 
@@ -1095,7 +1101,15 @@ class PlayerStore:
                 _log.debug("id-identity merge: game_skills merge failed",
                            exc_info=True)
 
-        # Attributes: UNIQUE(player_key) — merge, keep max per column.
+        # Attributes: UNIQUE(player_key) — merge by level range (M-3).
+        # Spent attributes keep the max per column (real points, never
+        # double-counted), but ``unspent`` is RE-DERIVED from the merged
+        # level_applied minus what was spent — never max() per column.
+        # The old max() merge could pair one row's high level_applied
+        # with the other row's low unspent, marking levels applied
+        # whose points were never granted. Total points ever granted
+        # for a level_applied of N is (N-1) * POINTS_PER_LEVEL; what
+        # was not spent is still unspent, the rest is gone.
         if "game_attributes" in have:
             try:
                 with self.db.transaction():
@@ -1106,10 +1120,21 @@ class PlayerStore:
                              "unspent, level_applied FROM game_attributes "
                              "WHERE player_key = ?", (id_key,))
                     if lr and cr:
-                        cols6 = ("strength", "stamina", "mana",
-                                 "intelligence", "unspent", "level_applied")
-                        merged = [max(int(lr.get(c, 0) or 0),
-                                      int(cr.get(c, 0) or 0)) for c in cols6]
+                        from .stats import POINTS_PER_LEVEL
+                        attr_cols = ("strength", "stamina", "mana",
+                                     "intelligence")
+                        merged_attrs = [
+                            max(int(lr.get(c, 0) or 0),
+                                int(cr.get(c, 0) or 0)) for c in attr_cols]
+                        merged_level = max(
+                            int(lr.get("level_applied", 1) or 1),
+                            int(cr.get("level_applied", 1) or 1))
+                        earned = max(
+                            0, (merged_level - 1) * POINTS_PER_LEVEL)
+                        merged_unspent = max(
+                            0, earned - sum(merged_attrs))
+                        merged = [*merged_attrs, merged_unspent,
+                                  merged_level]
                         self.db.execute(
                             "UPDATE game_attributes SET strength = ?, "
                             "stamina = ?, mana = ?, intelligence = ?, "
@@ -1224,8 +1249,16 @@ class PlayerStore:
         return [Profile.from_row(r) for r in rows]
 
     # ── writes ───────────────────────────────────────────────────────────────
-    def add_xp(self, player_key: str, amount: int) -> int:
+    def add_xp(self, player_key: str, amount: int) -> int | None:
         """Atomically add XP. Returns the new XP total.
+
+        Returns ``None`` — never ``0`` — when the write was deferred
+        to the background retry, or the re-read after a landed write
+        failed (CR-1): ``0`` is a valid-looking XP total
+        (``level_for_xp(0) == 1``) and callers used it to conclude no
+        level was crossed, permanently losing the level-up event even
+        though the XP itself landed later. ``None`` means "unknown,
+        derive the crossing from the expected total instead".
 
         Single UPDATE — two concurrent awards can't lose one.  Creates
         the row first if the player is new.
@@ -1243,16 +1276,16 @@ class PlayerStore:
                 self._retry_write_later(
                     "game_players add_xp",
                     lambda: self._add_xp_once(player_key, amount))
-                return 0
+                return None
             try:
                 row = self.db.query_one(
                     "SELECT xp FROM game_players WHERE player_key = ?",
                     (player_key,),
                 )
-                return int(row["xp"]) if row else 0
+                return int(row["xp"]) if row else None
             except Exception as exc:  # noqa: BLE001
                 record_failure("players.add_xp", exc)
-                return 0
+                return None
 
     def _add_xp_once(self, player_key: str, amount: int) -> bool:
         """One bounded attempt at the XP increment. Returns whether
@@ -1569,14 +1602,11 @@ class PlayerStore:
         writes absolute values, so a retry after a rollback lands
         the same row — and a retry never runs after a commit,
         because a committed write returns True and never enqueues).
-        Residual risk, named honestly: if a LATER settle for the
-        same player lands (from a profile read before this write
-        ever landed) while this retry is still queued, the retry
-        writes the older snapshot over it. That needs two settles
-        for one player inside a single writer hold — rare — and
-        the loss is bounded to one settle's award, where the old
-        code lost the award on EVERY held settle after a 30s
-        wait. The window is the price of never holding a reply.
+        Residual risk, closed by the ``updated_at`` guard in
+        :meth:`_write_once` (M-4): if a LATER settle for the same
+        player landed while this retry was still queued, the retry
+        sees the stored row is newer than its snapshot and drops
+        the stale write instead of overwriting the later settle.
         """
         def _run() -> None:
             deadline = time.time() + _WRITE_RETRY_S
@@ -1618,7 +1648,8 @@ class PlayerStore:
         return bool(per_game)
 
     def _write_once(self, p: Profile,
-                    ledger: list[tuple[int, str]] | None = None) -> bool:
+                    ledger: list[tuple[int, str]] | None = None,
+                    *, _retry: bool = False) -> bool:
         """One bounded attempt at writing a profile (plus optional
         wallet rows) in a single transaction. Returns whether the
         row landed. Caller must hold ``self._lock``.
@@ -1630,6 +1661,12 @@ class PlayerStore:
         rows ride the same transaction, so they land exactly
         once with it (or not at all, and the retry inserts
         them).
+
+        ``_retry=True`` (background retry only, M-4): the snapshot
+        is guarded by ``updated_at`` — if the stored row is newer
+        than this snapshot, a later settle already landed and the
+        stale write is dropped (returning True: superseded, not
+        failed) instead of overwriting the newer row.
         """
         if self.db is None:
             return True
@@ -1638,6 +1675,27 @@ class PlayerStore:
             _ctx = _wt(_WRITE_TIMEOUT_S) \
                 if callable(_wt) else _nullcontext()
             with _ctx, self.db.transaction():
+                if _retry:
+                    try:
+                        stored_ts = self.db.query_one(
+                            "SELECT updated_at FROM game_players "
+                            "WHERE player_key = ?",
+                            (p.key,))
+                    except Exception as exc:  # noqa: BLE001
+                        record_failure(
+                            "players.write_guard_read", exc)
+                        return False
+                    if stored_ts is not None:
+                        try:
+                            stored_at = float(
+                                stored_ts.get("updated_at") or 0)
+                        except (TypeError, ValueError):
+                            stored_at = 0.0
+                        if stored_at > float(p.updated_at or 0):
+                            # a later settle already landed; this
+                            # snapshot is stale — drop it, do not
+                            # overwrite the newer row.
+                            return True
                 if getattr(p, "_read_failed", False):
                     # Backstop (2026-12-04): a fabricated snapshot
                     # must NEVER be persisted over a real row, whatever
@@ -1721,7 +1779,7 @@ class PlayerStore:
         if not self._write_once(p, ledger):
             self._retry_write_later(
                 "game_players upsert",
-                lambda: self._write_once(p, ledger))
+                lambda: self._write_once(p, ledger, _retry=True))
 
 
 class Leaderboard:
@@ -1824,7 +1882,8 @@ class Leaderboard:
 
 
 def render_full_profile(prof: "Profile", display_name: str = "",
-                        title: str = "") -> str:
+                        title: str = "",
+                        rpg_stats: Any | None = None) -> str:
     """The combined game profile: level, character sheet, record, per-game.
 
     One view showing everything — the character's stats (with level
@@ -1835,6 +1894,12 @@ def render_full_profile(prof: "Profile", display_name: str = "",
     the name directly under it — and the head line carries the
     level without repeating the name. Without a title the head
     keeps the name inline, exactly as before.
+
+    ``rpg_stats`` (a ``StatBlock``, optional) surfaces the RPG half
+    of levelling up — strength/stamina/mana/intelligence and the
+    unspent balance — which the flat HP/atk/def sheet never showed
+    (CR-2/P2). Callers with a db pass ``StatStore(db).get(key)``;
+    without it the section is omitted, exactly as before.
     """
     from .progression import level_for_xp, level_stat_bonus, xp_bar, xp_for_level
     name = (display_name or "").strip() or prof.name or prof.key
@@ -1880,6 +1945,22 @@ def render_full_profile(prof: "Profile", display_name: str = "",
         lines.append(f"   (+{_number(bonus['max_hp'])} HP, "
                      f"+{_number(bonus['atk'])} atk, "
                      f"+{_number(bonus['def'])} def from levels)")
+    if rpg_stats is not None:
+        # RPG attributes (P2 surfacing): the flat sheet above never
+        # showed them, so a player who spent points saw no change
+        # here. Unspent points are always shown, even at 0 spent.
+        lines.append(_section("ATTRIBUTES"))
+        lines.append(_stat_block([
+            ("Strength", _number(int(getattr(rpg_stats, "strength", 0)))),
+            ("Stamina", _number(int(getattr(rpg_stats, "stamina", 0)))),
+            ("Mana", _number(int(getattr(rpg_stats, "mana", 0)))),
+            ("Intelligence",
+             _number(int(getattr(rpg_stats, "intelligence", 0)))),
+            ("Unspent points",
+             _number(int(getattr(rpg_stats, "unspent", 0)))),
+        ]))
+        if int(getattr(rpg_stats, "unspent", 0)) > 0:
+            lines.append("   (spend unspent points with /stats)")
     lines.append("")
     games = prof.games_played or 0
     pct = round(100 * prof.wins / games) if games else 0

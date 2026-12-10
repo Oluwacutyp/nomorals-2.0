@@ -317,7 +317,7 @@ class BlenderLiveSession:
         back to the scene-summary score. The import is lazy: the rung
         is only loaded when a motion goal is actually directed.
         """
-        from ..directed.motion_score import generate_motion_score
+        from .directed.motion_score import generate_motion_score
 
         try:
             return generate_motion_score(goal, suggest)

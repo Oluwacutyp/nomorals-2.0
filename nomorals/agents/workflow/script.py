@@ -395,7 +395,7 @@ class ScriptRuntime:
         """
         if self._phase_open is None:
             self.phase("main")
-        from ...build_swarm import BuildSwarm
+        from ..build_swarm import BuildSwarm
 
         try:
             result = BuildSwarm(self._context).run(

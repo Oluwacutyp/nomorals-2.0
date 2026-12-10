@@ -302,20 +302,75 @@ def run_sandboxed(
     backend: str = "auto",
     max_output: int = 1_000_000,
     stdin: str = "",
+    allow_degraded: bool = False,
+    degraded_mode: str | None = None,
+    env_mode: str | None = None,
 ) -> dict[str, Any]:
-    """Run a shell command under the strongest isolation available."""
+    """Run a shell command under the strongest isolation available.
+
+    H-5: when the only working backend is the ``rlimit`` floor (no
+    namespace isolation — network reachable, filesystem fully visible)
+    the run is REFUSED with :class:`SandboxError` unless
+    ``allow_degraded`` is set (explicit opt-in, e.g. env
+    ``NM_SANDBOX_ALLOW_DEGRADED=1``) or ``backend`` was explicitly
+    ``"rlimit"``/``"none"``. Every degraded run that does proceed is
+    logged at warning level, not debug.
+    """
     limits = limits or SandboxLimits(**DEFAULT_LIMITS)
     workdir = Path(cwd).expanduser()
     workdir.mkdir(parents=True, exist_ok=True)
     chosen = detect_backend(backend)
+    if chosen == "rlimit" and backend not in ("rlimit", "none"):
+        # H-5 modes: "refuse" (default) | "opt-in" (refuse unless
+        # allow_degraded=True or NM_SANDBOX_ALLOW_DEGRADED=1) | "warn"
+        # (run, warning logged on every degraded run). Resolved:
+        # run_sandboxed(degraded_mode=) > NM_SANDBOX_DEGRADED_MODE >
+        # "refuse".
+        _dmode = (degraded_mode or os.environ.get("NM_SANDBOX_DEGRADED_MODE", "")).strip().lower() or "refuse"
+        _opted_in = bool(allow_degraded) or os.environ.get(
+            "NM_SANDBOX_ALLOW_DEGRADED", "") in {"1", "true", "yes"}
+        if _dmode == "refuse" or (_dmode == "opt-in" and not _opted_in):
+            raise SandboxError(
+                "sandbox degraded to rlimit fallback (no namespace "
+                "isolation: network reachable, filesystem fully visible); "
+                "refusing EXEC_SHELL/EXEC_CODE — set "
+                "NM_SANDBOX_ALLOW_DEGRADED=1, pass allow_degraded=True, "
+                "or set degraded_mode='warn' to opt in explicitly")
+        _log.warning(
+            "sandbox running DEGRADED on rlimit fallback (no namespace "
+            "isolation) for command in %s (mode=%s)", workdir, _dmode)
 
+    # H-6: caller env can never override the scrubbed keys, and
+    # LD_*/DYLD_*/PYTHON* injection is stripped outright.
+    # env_mode: "allowlist" (default — caller env filtered to a small
+    # allowlist) | "deny-only" (legacy — caller env passes except the
+    # scrubbed/denied keys). Resolved: run_sandboxed(env_mode=) >
+    # NM_SANDBOX_ENV_MODE > settings.tools.sandbox_env_mode.
+    _SCRUBBED = {"PATH", "HOME", "TMPDIR"}
+    _DENY_PREFIXES = ("LD_", "DYLD_", "PYTHON")
+    _ALLOWED_ENV = {
+        "LANG", "LC_ALL", "TERM", "TZ", "USER", "LOGNAME",
+        "http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY",
+        "ALL_PROXY", "no_proxy", "NO_PROXY",
+    }
+    _env_mode = (env_mode or os.environ.get("NM_SANDBOX_ENV_MODE", "")).strip().lower()
+    if not _env_mode:
+        _env_mode = "allowlist"
+    _caller_env: dict[str, str] = {}
+    for _k, _v in (env or {}).items():
+        if _k in _SCRUBBED or _k.upper().startswith(_DENY_PREFIXES):
+            _log.warning("shell: caller env key %r rejected (scrubbed/denied)", _k)
+            continue
+        if _env_mode == "allowlist" and _k not in _ALLOWED_ENV:
+            continue
+        _caller_env[_k] = str(_v)
     child_env = {
         "PATH": "/usr/local/bin:/usr/bin:/bin",
         "HOME": str(workdir),
         "TMPDIR": str(workdir),
         "LANG": "C.UTF-8",
         "PYTHONDONTWRITEBYTECODE": "1",
-        **(env or {}),
+        **_caller_env,
     }
     if not network:
         # Not a guarantee — namespace isolation is — but it removes the ambient
@@ -446,6 +501,9 @@ def register(registry: Any) -> None:
             file_size_mb=256,
         )
         backend = getattr(getattr(settings, "tools", None), "sandbox_backend", "auto") if settings else "auto"
+        allow_degraded = bool(getattr(getattr(settings, "tools", None), "sandbox_allow_degraded", False)) if settings else False
+        _dmode = getattr(getattr(settings, "tools", None), "sandbox_degraded_mode", None) if settings else None
+        _emode = getattr(getattr(settings, "tools", None), "sandbox_env_mode", None) if settings else None
         result = run_sandboxed(
             command,
             cwd=workdir,
@@ -454,6 +512,9 @@ def register(registry: Any) -> None:
             network=network,
             limits=limits,
             backend=backend,
+            allow_degraded=allow_degraded,
+            degraded_mode=_dmode,
+            env_mode=_emode,
             max_output=getattr(getattr(settings, "tools", None), "shell_max_output", 1_000_000) if settings else 1_000_000,
         )
         return result
@@ -470,11 +531,14 @@ def register(registry: Any) -> None:
         snippet = workdir / f"_snippet_{os.getpid()}_{int(time.time()*1000)}.py"
         snippet.write_text(code, encoding="utf-8")
         try:
+            _settings = getattr(context, "settings", None) if context is not None else None
+            _allow = bool(getattr(getattr(_settings, "tools", None), "sandbox_allow_degraded", False)) if _settings else False
             return run_sandboxed(
                 f"{sys.executable} {snippet.name}",
                 cwd=workdir,
                 timeout=timeout,
                 limits=SandboxLimits(cpu_seconds=int(timeout)),
+                allow_degraded=_allow,
             )
         finally:
             snippet.unlink(missing_ok=True)

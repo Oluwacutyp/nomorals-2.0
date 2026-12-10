@@ -27,7 +27,7 @@ dependencies = []
 
 [project.optional-dependencies]
 # Numerical acceleration for the vector store and native trainer.
-fast = ["numpy>=1.24"]
+fast = ["numpy>=1.24,<3"]
 # Media download and processing.
 # av is bounded because faster-whisper 1.2.1 calls av.open(...,
 # metadata_errors=...) and PyAV 14+ dropped that parameter — an
@@ -36,45 +36,54 @@ fast = ["numpy>=1.24"]
 # it was never declared, so a fresh box never installed it and
 # every tag write recorded a mutagen_import failure (owner
 # report 2026-12-06: 34 rows) while falling back to ffmpeg.
-media = ["yt-dlp>=2024.4.9", "faster-whisper>=1.1", "av>=11,<14",
-         "mutagen>=1.45"]
+media = ["yt-dlp>=2024.4.9,<2027", "faster-whisper>=1.1,<2",
+         "av>=11,<14", "mutagen>=1.45,<2"]
 # Media editing engine (Pillow + OpenCV + scikit-image advanced ops;
 # ffmpeg used from PATH).
-media-edit = ["Pillow>=10.0", "opencv-python-headless>=4.8",
-              "scikit-image>=0.22"]
+media-edit = ["Pillow>=10.0,<12", "opencv-python-headless>=4.8,<5",
+              "scikit-image>=0.22,<1"]
 # Local model training on GPU.
-train = ["torch>=2.1", "transformers>=4.38", "datasets>=2.17", "peft>=0.9"]
+train = ["torch>=2.1,<3", "transformers>=4.38,<5", "datasets>=2.17,<4",
+         "peft>=0.9,<1"]
 # Fine-tuning backends.
-finetune = ["unsloth", "trl>=0.8"]
+# unsloth is upper-bounded too (M-13): it was completely unpinned.
+# A lockfile for the deploy profiles is generated with
+# `pip-compile --extra <profile> pyproject.toml` on a machine with
+# network access (see docs/DEPENDENCIES.md); the bounds below are the
+# deploy-time ceiling, the lockfile is the exact pin.
+finetune = ["unsloth>=2024.1,<2027", "trl>=0.8,<1"]
 # Hugging Face model management.
-hub = ["huggingface-hub>=0.22"]
+hub = ["huggingface-hub>=0.22,<1"]
 # Technical analysis, finance, data science.
-ta = ["numpy>=1.24", "pandas>=1.5", "matplotlib>=3.7", "scikit-learn>=1.3"]
+ta = ["numpy>=1.24,<3", "pandas>=1.5,<3", "matplotlib>=3.7,<4",
+      "scikit-learn>=1.3,<2"]
 # Data science workspace.
-datasci = ["pandas>=1.5", "matplotlib>=3.7"]
+datasci = ["pandas>=1.5,<3", "matplotlib>=3.7,<4"]
 # Document parsing (office formats, OCR).
-docs = ["python-docx>=1.1", "openpyxl>=3.1", "pytesseract>=0.3", "pdf2image>=1.17"]
+docs = ["python-docx>=1.1,<2", "openpyxl>=3.1,<4", "pytesseract>=0.3,<1",
+        "pdf2image>=1.17,<2"]
 # Voice: TTS/STT engines.
-voice = ["edge-tts>=6.1", "openai-whisper>=20231117", "sounddevice>=0.4"]
+voice = ["edge-tts>=6.1,<7", "openai-whisper>=20231117,<2027",
+         "sounddevice>=0.4,<1"]
 # Chat adapters.
-chat = ["telethon>=1.36", "discord.py>=2.3"]
+chat = ["telethon>=1.36,<2", "discord.py>=2.3,<3"]
 # Cloud connectors.
-cloud = ["boto3>=1.34", "paramiko>=3.4"]
+cloud = ["boto3>=1.34,<2", "paramiko>=3.4,<4"]
 # MongoDB document-store backend (storage/docstore.py). Optional by the
 # zero-dependency law: without it, Devon serves the SQLite rung and the
 # backend status reports "driver_missing" instead of failing.
-mongo = ["pymongo>=4.6"]
+mongo = ["pymongo>=4.6,<5"]
 # Image generation.
-genimg = ["diffusers>=0.27", "rembg>=2.0"]
+genimg = ["diffusers>=0.27,<1", "rembg>=2.0,<3"]
 # Browser automation.
-browser = ["playwright>=1.42"]
+browser = ["playwright>=1.42,<2"]
 # Configuration formats.
-config = ["pyyaml>=6.0"]
+config = ["pyyaml>=6.0,<7"]
 # ApkForge static analysis (pure Python: androguard parses, APKiD
 # fingerprints packers/compilers; runs on the Termux profile too).
-apk = ["androguard>=4.0", "apkid>=2.1"]
+apk = ["androguard>=4.0,<5", "apkid>=2.1,<3"]
 # Development / test tooling.
-dev = ["pytest>=7.4", "ruff>=0.3"]
+dev = ["pytest>=7.4,<9", "ruff>=0.3,<1"]
 # Everything.
 all = ["nomorals[fast,media,media-edit,train,finetune,hub,ta,datasci,docs,voice,chat,cloud,mongo,genimg,browser,config,apk,dev]"]
 

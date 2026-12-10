@@ -1,5 +1,21 @@
 """Self-healing executor: the error catcher that fights back.
 
+Scope (M-8 — this module is NOT :mod:`nomorals.core.self_heal`):
+
+* THIS module (``selfheal``, one word) — RUNTIME recovery of a failed
+  operation, in-process, without editing source: analyze → consult
+  memory → recover (retry / fallback / degraded) → verify → record.
+  Used by :mod:`nomorals.core.error_system` and the mission/agent
+  recovery paths. It never writes source files.
+* :mod:`nomorals.core.self_heal` (two words) — SOURCE repair of broken
+  chat commands: probe → diagnose → AST fix on disk → re-probe →
+  git commit. Used by the partner runtime's ``/heal`` surface. It
+  never runs a live operation's recovery ladder.
+
+Both are kept, deliberately scoped, and selectable: see
+:data:`HEALING_MODES` and :func:`healing_scope` below. Deleting one
+would remove the other's complement, not a duplicate.
+
 The old ``error_intelligence`` classified and explained. This module
 *attempts recovery*:
 
@@ -37,12 +53,46 @@ from .logging_setup import get_logger
 from .retry import BackoffPolicy, CircuitBreaker, default_retryable
 
 __all__ = [
+    "HEALING_MODES",
     "RecoveryOutcome",
     "RecoveryStatus",
     "SelfHealingExecutor",
     "SubsystemSupervisor",
     "RestartStrategy",
+    "healing_scope",
 ]
+
+#: The two self-healing implementations and what each owns (M-8).
+#: ``"executor"`` is this module (runtime recovery, no source edits);
+#: ``"source_repair"`` is :mod:`nomorals.core.self_heal` (AST fixes on
+#: disk + git commit, only for broken chat commands); ``"both"`` runs
+#: the executor first and hands unfixable-by-retry failures to source
+#: repair. Default is ``"executor"`` for runtime callers; source repair
+#: is only entered through an explicit :func:`heal_one` /
+#: :func:`heal_all` call (or ``NM_SELF_HEAL_SOURCE_REPAIR=1`` — see
+#: :mod:`nomorals.core.self_heal`).
+HEALING_MODES: tuple[str, ...] = ("executor", "source_repair", "both")
+
+
+def healing_scope(mode: str = "executor") -> dict[str, Any]:
+    """Describe the self-healing implementation(s) selected by ``mode``.
+
+    Returns ``{"mode", "implementations", "source_edits"}``. Raises
+    :class:`ValueError` for an unknown mode.
+    """
+    if mode not in HEALING_MODES:
+        raise ValueError(
+            f"unknown healing mode {mode!r}; known: {list(HEALING_MODES)}")
+    impls = {
+        "executor": ["nomorals.core.selfheal.SelfHealingExecutor"],
+        "source_repair": ["nomorals.core.self_heal.heal_one",
+                          "nomorals.core.self_heal.heal_all"],
+        "both": ["nomorals.core.selfheal.SelfHealingExecutor",
+                 "nomorals.core.self_heal.heal_one",
+                 "nomorals.core.self_heal.heal_all"],
+    }[mode]
+    return {"mode": mode, "implementations": impls,
+            "source_edits": mode in ("source_repair", "both")}
 
 _log = get_logger(__name__)
 

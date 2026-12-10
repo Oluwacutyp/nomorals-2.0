@@ -1020,50 +1020,161 @@ CREATE TABLE IF NOT EXISTS connector_credentials (
 );
 """
 
-_V11_FIX_ACHIEVEMENTS = """
--- Fix achievements table schema to match code expectations
--- Old schema had: id, achievement_id, name, description, unlocked_at, user_id
--- New schema has: player_key, achievement_id, unlocked_at (composite PK)
+def _apply_v11_fix_achievements(db: object) -> None:
+    """Rebuild achievements / game_stats without losing rows (CR-12).
 
-DROP TABLE IF EXISTS achievements;
+    The original v11 was ``DROP TABLE achievements; CREATE TABLE ...``
+    (same for ``game_stats``) — every pre-v11 row was deleted on
+    upgrade. This replacement is a copy-across rebuild: rows are copied
+    into a staging table under the new schema, the old table is dropped
+    only after the copy lands, and the staging table is renamed in its
+    place. The old schemas are readable (v8 shapes, known columns), so
+    copy-across was chosen over export-first; an *unknown* shape
+    (neither the old nor the new columns) refuses loudly instead of
+    guessing, and a ``game_stats`` holding the RPG schema (``strength``
+    column) is left alone for the later game-attributes migration.
 
-CREATE TABLE achievements (
-    player_key TEXT NOT NULL,
-    achievement_id TEXT NOT NULL,
-    unlocked_at REAL NOT NULL DEFAULT 0,
-    PRIMARY KEY (player_key, achievement_id)
-);
-CREATE INDEX IF NOT EXISTS idx_achievements_player ON achievements(player_key);
+    Idempotent across shapes: a table already in the new schema keeps
+    its rows untouched; a missing table is created empty.
+    """
+    from ..core.logging_setup import get_logger
 
--- Add leaderboards table (missing from migration 0008)
-CREATE TABLE IF NOT EXISTS leaderboards (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    game_name TEXT NOT NULL,
-    player_key TEXT NOT NULL,
-    player_name TEXT NOT NULL DEFAULT '',
-    score INTEGER NOT NULL DEFAULT 0,
-    played_at REAL NOT NULL DEFAULT 0
-);
-CREATE INDEX IF NOT EXISTS idx_leaderboards_game ON leaderboards(game_name);
-CREATE INDEX IF NOT EXISTS idx_leaderboards_score ON leaderboards(game_name, score DESC);
+    _log = get_logger(__name__)
+    ex = db.execute  # type: ignore[attr-defined]
 
--- Fix game_stats table (missing created_at column)
-DROP TABLE IF EXISTS game_stats;
+    def columns(table: str) -> set[str]:
+        try:
+            rows = ex(f"PRAGMA table_info({table})").fetchall()
+            return {str(r[1]) for r in rows}
+        except Exception:
+            return set()
 
-CREATE TABLE game_stats (
-    player_key TEXT NOT NULL,
-    game_name TEXT NOT NULL,
-    games_played INTEGER NOT NULL DEFAULT 0,
-    games_won INTEGER NOT NULL DEFAULT 0,
-    total_score INTEGER NOT NULL DEFAULT 0,
-    best_score INTEGER NOT NULL DEFAULT 0,
-    total_time REAL NOT NULL DEFAULT 0,
-    created_at REAL NOT NULL DEFAULT 0,
-    updated_at REAL NOT NULL DEFAULT 0,
-    PRIMARY KEY (player_key, game_name)
-);
-CREATE INDEX IF NOT EXISTS idx_game_stats_player ON game_stats(player_key);
-"""
+    def count(table: str) -> int:
+        try:
+            row = ex(f"SELECT COUNT(*) FROM {table}").fetchone()
+            return int(row[0]) if row else 0
+        except Exception:
+            return 0
+
+    # ── achievements: old (id, achievement_id, name, description,
+    #    unlocked_at, user_id) → new (player_key, achievement_id,
+    #    unlocked_at, PK(player_key, achievement_id)) ──
+    cols = columns("achievements")
+    if not cols:
+        ex(
+            "CREATE TABLE IF NOT EXISTS achievements ("
+            "player_key TEXT NOT NULL, achievement_id TEXT NOT NULL, "
+            "unlocked_at REAL NOT NULL DEFAULT 0, "
+            "PRIMARY KEY (player_key, achievement_id))"
+        )
+    elif "user_id" in cols:
+        before = count("achievements")
+        ex(
+            "CREATE TABLE achievements_new ("
+            "player_key TEXT NOT NULL, achievement_id TEXT NOT NULL, "
+            "unlocked_at REAL NOT NULL DEFAULT 0, "
+            "PRIMARY KEY (player_key, achievement_id))"
+        )
+        # Old PK was `id`, so (user_id, achievement_id) can repeat —
+        # keep the latest unlock per pair, never silently drop a row
+        # to an INSERT OR IGNORE.
+        ex(
+            "INSERT INTO achievements_new "
+            "(player_key, achievement_id, unlocked_at) "
+            "SELECT COALESCE(user_id, ''), achievement_id, "
+            "MAX(COALESCE(unlocked_at, 0)) FROM achievements "
+            "GROUP BY COALESCE(user_id, ''), achievement_id"
+        )
+        kept = count("achievements_new")
+        ex("DROP TABLE achievements")
+        ex("ALTER TABLE achievements_new RENAME TO achievements")
+        _log.info("migration 11: achievements rebuilt, %d -> %d rows kept",
+                  before, kept)
+    elif "player_key" in cols:
+        _log.info("migration 11: achievements already in new schema; rows kept")
+    else:
+        raise ValueError(
+            "migration 11: achievements has an unknown schema "
+            f"(columns={sorted(cols)}); refusing to rebuild rather "
+            "than risk data loss"
+        )
+    ex("CREATE INDEX IF NOT EXISTS idx_achievements_player "
+       "ON achievements(player_key)")
+
+    # ── leaderboards table (missing from migration 0008) ──
+    ex(
+        "CREATE TABLE IF NOT EXISTS leaderboards ("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "game_name TEXT NOT NULL, player_key TEXT NOT NULL, "
+        "player_name TEXT NOT NULL DEFAULT '', "
+        "score INTEGER NOT NULL DEFAULT 0, "
+        "played_at REAL NOT NULL DEFAULT 0)"
+    )
+    ex("CREATE INDEX IF NOT EXISTS idx_leaderboards_game "
+       "ON leaderboards(game_name)")
+    ex("CREATE INDEX IF NOT EXISTS idx_leaderboards_score "
+       "ON leaderboards(game_name, score DESC)")
+
+    # ── game_stats: old schema lacks created_at ──
+    cols = columns("game_stats")
+    if not cols:
+        ex(
+            "CREATE TABLE IF NOT EXISTS game_stats ("
+            "player_key TEXT NOT NULL, game_name TEXT NOT NULL, "
+            "games_played INTEGER NOT NULL DEFAULT 0, "
+            "games_won INTEGER NOT NULL DEFAULT 0, "
+            "total_score INTEGER NOT NULL DEFAULT 0, "
+            "best_score INTEGER NOT NULL DEFAULT 0, "
+            "total_time REAL NOT NULL DEFAULT 0, "
+            "created_at REAL NOT NULL DEFAULT 0, "
+            "updated_at REAL NOT NULL DEFAULT 0, "
+            "PRIMARY KEY (player_key, game_name))"
+        )
+    elif "strength" in cols:
+        # RPG attributes table won the name race — the later
+        # game-attributes migration renames it aside and creates the
+        # canonical table. Touch nothing here: dropping it would
+        # destroy RPG progress.
+        _log.info("migration 11: game_stats holds the RPG schema; left alone")
+    elif "created_at" in cols:
+        _log.info("migration 11: game_stats already in new schema; rows kept")
+    elif "player_key" in cols:
+        before = count("game_stats")
+        ex(
+            "CREATE TABLE game_stats_new ("
+            "player_key TEXT NOT NULL, game_name TEXT NOT NULL, "
+            "games_played INTEGER NOT NULL DEFAULT 0, "
+            "games_won INTEGER NOT NULL DEFAULT 0, "
+            "total_score INTEGER NOT NULL DEFAULT 0, "
+            "best_score INTEGER NOT NULL DEFAULT 0, "
+            "total_time REAL NOT NULL DEFAULT 0, "
+            "created_at REAL NOT NULL DEFAULT 0, "
+            "updated_at REAL NOT NULL DEFAULT 0, "
+            "PRIMARY KEY (player_key, game_name))"
+        )
+        ex(
+            "INSERT INTO game_stats_new "
+            "(player_key, game_name, games_played, games_won, "
+            "total_score, best_score, total_time, created_at, updated_at) "
+            "SELECT player_key, game_name, "
+            "COALESCE(games_played, 0), COALESCE(games_won, 0), "
+            "COALESCE(total_score, 0), COALESCE(best_score, 0), "
+            "COALESCE(total_time, 0), 0, COALESCE(updated_at, 0) "
+            "FROM game_stats"
+        )
+        kept = count("game_stats_new")
+        ex("DROP TABLE game_stats")
+        ex("ALTER TABLE game_stats_new RENAME TO game_stats")
+        _log.info("migration 11: game_stats rebuilt, %d -> %d rows kept",
+                  before, kept)
+    else:
+        raise ValueError(
+            "migration 11: game_stats has an unknown schema "
+            f"(columns={sorted(cols)}); refusing to rebuild rather "
+            "than risk data loss"
+        )
+    ex("CREATE INDEX IF NOT EXISTS idx_game_stats_player "
+       "ON game_stats(player_key)")
 
 _V12_GOALS_PROJECT_ID = """
 -- Add project_id column to goals table for goal-project cascade
@@ -3189,7 +3300,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(8, "missing_tables", sql=_V8_MISSING_TABLES),
     Migration(9, "agent_tables", sql=_V9_AGENT_TABLES),
     Migration(10, "connectors", sql=_V10_CONNECTORS),
-    Migration(11, "fix_achievements", sql=_V11_FIX_ACHIEVEMENTS),
+    Migration(11, "fix_achievements", fn=_apply_v11_fix_achievements),
     Migration(12, "goals_project_id", sql=_V12_GOALS_PROJECT_ID),
     Migration(13, "placeholder_13", sql=_V13_PLACEHOLDER),
     Migration(14, "placeholder_14", sql=_V14_PLACEHOLDER),

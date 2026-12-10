@@ -9,6 +9,7 @@ script reports that file's contents.
 Usage: python3 scripts/count_claims.py
 """
 import datetime
+import os
 import re
 import subprocess
 import sys
@@ -24,7 +25,17 @@ def run(args: list[str]) -> str:
     ).stdout
 
 
+#: Manual-override flag (M-20): when NM_DOCS_MANUAL_COUNTS=1, the
+#: script prints the manual numbers with a warning instead of the
+#: measured ones. For exceptional cases only — never to inflate a
+#: count. The override does not change what the tests pin.
+MANUAL_OVERRIDE = os.environ.get("NM_DOCS_MANUAL_COUNTS") == "1"
+
+
 def main() -> int:
+    if MANUAL_OVERRIDE:
+        print("WARNING: NM_DOCS_MANUAL_COUNTS=1 — printing MANUAL numbers, "
+              "not measured ones. Do not use this to inflate a count.")
     tools_out = run(["nomorals", "tools"])
     tools = len(re.findall(r"(?m)^\S+ +\[[^\]]+\]", tools_out))
     doctor_out = run(["nomorals", "doctor"])

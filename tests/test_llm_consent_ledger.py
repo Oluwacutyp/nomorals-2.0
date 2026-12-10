@@ -192,7 +192,7 @@ class ProviderBinding(unittest.TestCase):
         self.assertFalse(decision.allowed)
 
     def test_guarded_chat_local_runs_without_a_grant(self):
-        provider = build_provider("mock")
+        provider = build_provider("mock", allow_mock=True)
         resp = guarded_chat(self.ledger, provider,
                             [Message.user("hello")])
         self.assertTrue(resp.ok)

@@ -27,6 +27,7 @@ from typing import Any
 
 from ..core.logging_setup import get_logger
 from ..scheduler.failures import record_failure
+from ..core.policy import Capability
 
 __all__ = ["register"]
 
@@ -106,7 +107,7 @@ def register(registry: Any) -> None:
         "the outbox when offline. Scheduler-internal; runs daily at "
         "02:00. Routine and silent on success — the run reports "
         "itself through the notifier.",
-        capability="owner",
+        capability=Capability.SYS_BACKUP,
         result_protocol="dict_ok",
     )
     def _backup_tick_tool() -> dict[str, Any]:
@@ -141,7 +142,7 @@ def register(registry: Any) -> None:
         "Scheduler-internal; runs monthly on the 1st at 03:00. "
         "Reports itself through the notifier; a failed drill is a "
         "failed run.",
-        capability="owner",
+        capability=Capability.SYS_BACKUP,
         result_protocol="dict_ok",
     )
     def _backup_drill_tool(backup_id: str = "") -> dict[str, Any]:

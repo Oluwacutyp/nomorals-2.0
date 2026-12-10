@@ -1706,6 +1706,27 @@ class RuntimeGamesMixin:
             lines.append(f"   arena stats: {', '.join(bits)}")
         else:
             lines.append("   arena stats: base (level up to grow)")
+        try:
+            from ...games.stats import StatStore
+            rpg = StatStore(engine.db).get(player.key)
+            pref = StatStore(engine.db).get_levelup_pref(player.key)
+            lines.append(
+                f"   attributes: strength {rpg.strength} · stamina "
+                f"{rpg.stamina} · mana {rpg.mana} · intelligence "
+                f"{rpg.intelligence}")
+            if rpg.unspent:
+                lines.append(
+                    f"   📊 {rpg.unspent} unspent attribute point(s) — "
+                    f"spend with /stats <attr> · level-up mode: "
+                    f"{pref['mode']} ({pref['alloc']}) — "
+                    f"change with /stats mode <auto|manual|prompt> [alloc]")
+            else:
+                lines.append(
+                    f"   level-up mode: {pref['mode']} "
+                    f"({pref['alloc']}) — change with /stats mode "
+                    f"<auto|manual|prompt> [alloc]")
+        except Exception as e:
+            record_failure("runtime_games.RuntimeGamesMixin._control_level", e)
         lines.append(
             f"   earn: arena win +{ARENA_WIN_XP} / loss +{ARENA_LOSS_XP}, "
             f"other games win +{GAME_WIN_XP} / loss +{GAME_LOSS_XP}")
@@ -2339,6 +2360,35 @@ class RuntimeGamesMixin:
         # state.
         stats = store.get(player.key)
         tail = (tail or "").strip().lower()
+        if tail == "mode" or tail.startswith("mode "):
+            from ...games.stats import LEVELUP_ALLOCS, LEVELUP_MODES
+            parts = tail.split()
+            if len(parts) == 1:
+                pref = store.get_levelup_pref(player.key)
+                return (
+                    f"📊 level-up mode: {pref['mode']} "
+                    f"({pref['alloc']})\n"
+                    f"   modes: auto (spend at level-up) · manual "
+                    f"(spend by hand) · prompt (ask at level-up)\n"
+                    f"   auto allocations: "
+                    f"{', '.join(LEVELUP_ALLOCS)}\n"
+                    f"   change: /stats mode "
+                    f"<auto|manual|prompt> [alloc]")
+            mode = parts[1] if len(parts) > 1 else ""
+            alloc = parts[2] if len(parts) > 2 else None
+            if mode not in LEVELUP_MODES:
+                return (
+                    f"unknown level-up mode {mode!r} — use one of "
+                    f"{', '.join(LEVELUP_MODES)}")
+            if alloc is not None and alloc not in LEVELUP_ALLOCS:
+                return (
+                    f"unknown allocation {alloc!r} — use one of "
+                    f"{', '.join(LEVELUP_ALLOCS)}")
+            pref = store.set_levelup_pref(
+                player.key, mode=mode, alloc=alloc)
+            return (
+                f"📊 level-up mode set to {pref['mode']} "
+                f"({pref['alloc']}) — unspent points: {stats.unspent}")
         lines: list[str] = []
         if not tail or tail in ("show", "list"):
             gear_bonus = {n: 0 for n in STAT_NAMES}

@@ -42,10 +42,69 @@ _STOP = frozenset(
     "as by from".split()
 )
 
+#: Suffix-strip stemmer — copied from ``nomorals.memory.embeddings._stem``
+#: (the canonical source). Retrieval is layer 0 and memory is layer 3,
+#: so the spine must NOT import memory; the copy keeps tokenization
+#: identical across the two hashing embedders (spine ``HashEmbedder``
+#: vs memory ``Embedder``'s hashing fallback) so their rankings agree.
+#: Keep in sync with ``memory/embeddings.py`` when either changes.
+_SUFFIXES = (
+    "ational", "iveness", "fulness", "ousness", "ization", "isation",
+    "ements", "ement", "ations", "ation", "ically", "ingly", "edly",
+    "ings", "ing", "ness", "ment", "able", "ible", "ally", "ence",
+    "ance", "ies", "ers", "est", "ed", "es", "ly", "er", "s",
+)
+
+
+def _stem(token: str) -> str:
+    """Strip common English suffixes so morphological variants collide.
+
+    Iterative on purpose: "preferred" -> "preferr" -> "pref" has to land
+    on the same feature as "prefers" -> "pref". Deliberately crude —
+    a full Porter stemmer is not worth the dependency, and
+    over-stemming is harmless in a bag-of-features hash because the
+    bigram features still carry word order.
+    """
+    if len(token) <= 3:
+        return token
+    for _ in range(3):
+        stripped = token
+        for suffix in _SUFFIXES:
+            if stripped.endswith(suffix) and len(stripped) - len(suffix) >= 3:
+                stripped = stripped[: -len(suffix)]
+                if suffix in ("ed", "ing", "ingly", "edly"):
+                    stripped = _undouble(stripped)
+                break
+        if stripped == token:
+            break
+        token = stripped
+    return token
+
+
+_DO_NOT_UNDOUBLE = frozenset({"ll", "ss", "zz"})
+
+
+def _undouble(word: str) -> str:
+    """Undo consonant doubling after dropping -ed/-ing.
+
+    "preferred" -> "preferr" is wrong; Porter undoubles it to "prefer"
+    so it lands on the same feature as "prefers". ll/ss/zz are real
+    endings, not doubling, so they are left alone.
+    """
+    if len(word) >= 3 and word[-1] == word[-2] and word[-1].isalpha() and word[-1] not in "aeiou":
+        if word[-2:] not in _DO_NOT_UNDOUBLE:
+            return word[:-1]
+    return word
+
 
 def tokenize(text: str) -> list[str]:
-    """Lowercase word tokens, stopwords removed."""
-    return [t for t in _TOKEN.findall((text or "").lower()) if t not in _STOP]
+    """Lowercase word tokens, stopwords removed, suffix-stemmed.
+
+    Stemming matches ``nomorals.memory.embeddings`` so the spine's
+    keyword lane and memory's hashing embedder tokenize identically.
+    """
+    return [_stem(t) for t in _TOKEN.findall((text or "").lower())
+            if t not in _STOP]
 
 
 def cosine_sim(a: Sequence[float], b: Sequence[float]) -> float:
@@ -138,13 +197,17 @@ class HashEmbedder:
     """Deterministic dependency-free embedder (fallback, not a model).
 
     Token-hashed bag-of-words projected to ``dim`` dims, L2-normalized.
-    Similarity is meaningful for near-duplicate / topical overlap, and
-    the interface matches the real backends so the spine never branches
-    on backend type. Real backends (wisdom/embeddings) are preferred
-    whenever importable — see :meth:`RetrievalSpine._resolve_embedder`.
+    Default dim is 512 — the same as memory's hashing embedder
+    (``nomorals.memory.embeddings.Embedder`` default) — so spine
+    vectors and memory hashing vectors live in the same space and
+    their rankings agree. Similarity is meaningful for near-duplicate
+    / topical overlap, and the interface matches the real backends so
+    the spine never branches on backend type. Real backends
+    (wisdom/embeddings) are preferred whenever importable — see
+    :meth:`RetrievalSpine._resolve_embedder`.
     """
 
-    def __init__(self, dim: int = 128) -> None:
+    def __init__(self, dim: int = 512) -> None:
         self.dim = dim
         self.name = "hash"
 

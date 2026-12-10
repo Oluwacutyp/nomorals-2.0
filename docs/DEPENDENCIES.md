@@ -18,11 +18,25 @@
 > ```
 
 Verified against the actual code on branch `main` (AST scan of all
-5,280 Python files in the repo — 2,970 under `nomorals/` — plus
+5,403 Python files in the repo — 3,014 under `nomorals/` — plus
 `pyproject.toml`, the `compat.py` feature table, and the
 `bridge/package.json`). Every pip package below is imported somewhere in
-`nomorals/` — nothing is listed on guesswork. Re-verified 2026-12-02
-at main `5d719499`.
+`nomorals/` — nothing is listed on guesswork. Re-verified 2026-12-10
+at HEAD `e6a9545` (M-13: every optional extra in `pyproject.toml` now
+carries an upper bound; `unsloth` is no longer unpinned).
+
+Lockfile (M-13): the upper bounds are the deploy-time ceiling, not an
+exact pin. Generate the exact lockfile for a deploy profile on a
+machine with network access with:
+
+```bash
+pip install pip-tools
+pip-compile --extra <profile> pyproject.toml -o requirements-<profile>.lock
+# e.g. pip-compile --extra media,fast pyproject.toml -o requirements-media.lock
+```
+
+No lockfile is committed yet — it must be generated, not hand-written.
+Until one exists, deploys pin by the upper bounds in `pyproject.toml`.
 
 ## Quick install
 
@@ -42,7 +56,9 @@ features need (see API keys / env vars).
 
 ## Extras reference
 
-Exactly what's in `pyproject.toml` (`[project.optional-dependencies]`):
+Exactly what's in `pyproject.toml` (`[project.optional-dependencies]`),
+lower bounds shown; every extra also carries an upper bound in
+`pyproject.toml` (M-13, 2026-12-09) — see that file for the ceilings.
 
 | Extra | Packages | Unlocks |
 |---|---|---|

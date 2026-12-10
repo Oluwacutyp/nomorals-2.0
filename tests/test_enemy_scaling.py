@@ -1,5 +1,5 @@
 """Dynamic enemy scaling: power ratings, rolled enemies, house skill
-casting, rank-scaled XP, and the 20% power cap."""
+casting, rank-scaled XP, and the 35% power cap."""
 import random
 import unittest
 from types import SimpleNamespace
@@ -142,8 +142,10 @@ class SpawnIntegrationTest(unittest.TestCase):
 
     def test_power_cap_holds(self) -> None:
         # across ranks and seeds the house never out-powers the
-        # player by more than 20% — 30% when it fights with forbidden
-        # techniques (they're scary, but cooldown-gated)
+        # player by more than 35% — 50% when it fights with forbidden
+        # techniques (they're scary, but cooldown-gated). The cap was
+        # raised from 20%/30%: arena XP is uncapped by design, so
+        # the balance lives in a stronger foe, not a weaker reward.
         from nomorals.games.skills import is_enemy_skill
         for level, prog in (
                 (1, {"level": 1, "max_hp": 0, "atk": 0, "def": 0}),
@@ -155,11 +157,38 @@ class SpawnIntegrationTest(unittest.TestCase):
                 you = room.state["player_power"]
                 foe = room.state["house_power"]
                 skills = room.state.get("house_skills", {})
-                cap = 1.3 if any(is_enemy_skill(s) for s in skills) \
-                    else 1.2
+                cap = 1.5 if any(is_enemy_skill(s) for s in skills) \
+                    else 1.35
                 self.assertLessEqual(
                     foe, you * cap + 1,
                     f"level {level} seed {seed}: {foe} vs {you}")
+
+    def test_myth_foe_ascends_to_player_power(self) -> None:
+        # myth-foe ascension targets 100% of player power (up from
+        # 85%): with uncapped XP the foe must scale to match a fast
+        # leveller. The 35% power cap is still the ceiling.
+        game = BattleArenaGame()
+        room = FakeRoom({"level": 20, "max_hp": 100, "atk": 20,
+                         "def": 10})
+        room.state.update(game.new_state(random.Random(7)))
+        room.state["progression"] = {"p1": {"level": 20, "max_hp": 100,
+                                            "atk": 20, "def": 10}}
+        room.state["loadout"] = {"p1": {"weapon": {
+            "id": "myth-blade", "slug": "myth_blade",
+            "name": "Myth Blade", "slot": "weapon", "grade": "myth",
+            "atk": 10, "def": 0, "durability": 10,
+            "max_durability": 10, "set": None, "unbreakable": False}}}
+        game.setup(room, GameMind(seed=7))
+        self.assertTrue(room.state.get("myth_foe"))
+        you = room.state["player_power"]
+        foe = room.state["house_power"]
+        self.assertGreaterEqual(foe, you * 0.9)
+        # the ceiling is 35% — 50% when the foe fights with
+        # forbidden techniques, same rule as test_power_cap_holds.
+        from nomorals.games.skills import is_enemy_skill
+        skills = room.state.get("house_skills", {})
+        cap = 1.5 if any(is_enemy_skill(s) for s in skills) else 1.35
+        self.assertLessEqual(foe, you * cap + 1)
 
     def test_enemy_gear_is_battle_worn(self) -> None:
         # gear contributes at 50%: house atk gain <= half the piece atk

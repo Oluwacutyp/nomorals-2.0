@@ -24,13 +24,16 @@ from __future__ import annotations
 
 import fnmatch
 import hashlib
+import json
 import re
 import threading
 import time
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Protocol, runtime_checkable
 
+from .clock import Clock, FakeClock, SystemClock
 from .failures import record_failure
 from .logging_setup import get_logger
 
@@ -49,15 +52,26 @@ __all__ = [
     "GRADIENT_PROPOSE",
     "Capability",
     "CapabilitySet",
+    "Clock",
+    "ExplicitOverride",
+    "FakeClock",
     "MemoryPolicyStore",
+    "PROGRESSION_GRANTABLE",
     "PermissionGradient",
     "Policy",
+    "PolicyAuditLog",
     "PolicyDecision",
     "PolicyStore",
+    "SystemClock",
     "TimedGrant",
     "approve_with_biometric",
+    "ensure_policy_audit_schema",
     "is_explicit_instruction",
+    "mask_error_body",
+    "match_explicit_phrase",
     "narrow_grant",
+    "redact_text",
+    "redact_url",
 ]
 
 
@@ -203,11 +217,15 @@ ROLE_PRESETS: dict[str, tuple[str, ...]] = {
         Capability.DB_READ,
         Capability.DB_WRITE,
     ),
+    # Enumerated explicitly (M-9): no "*" wildcard. A future extension
+    # capability is NOT granted to either role until it is added to
+    # Capability.ALL and re-audited here. Owner and orchestrator hold
+    # exactly the same enumerated set; they differ in provenance (the
+    # owner is the operator; the orchestrator is a delegated role) and
+    # in that grant_for_role() may narrow the orchestrator under a
+    # default_grant ceiling.
     "orchestrator": tuple(Capability.ALL),
-    # Local operator. Unrestricted by construction ("*"), not by enumeration, so
-    # future extension capabilities are covered too. Policy.grant_for_role pins
-    # this role explicitly: a default_grant ceiling never narrows it.
-    "owner": ("*",),
+    "owner": tuple(Capability.ALL),
     "critic": (Capability.MEM_READ, Capability.DB_READ, Capability.MODEL_CALL),
     "readonly": (Capability.FS_READ, Capability.MEM_READ, Capability.DB_READ),
 }
@@ -288,6 +306,104 @@ def _expand(patterns: Iterable[str]) -> set[str]:
         else:
             out.add(pattern)
     return out
+
+
+# --- secret redaction for audit records / error bodies -------------------
+# Generic URL + text redaction (M-12). ``nomorals/core/http.py`` owns the
+# live HTTP path and should import these (see the return note for the exact
+# http.py change); policy applies them to every audit record it stores,
+# so a secret that rode in a check's ``context`` never lands in the
+# durable audit trail.
+
+#: Query parameters whose value is always a credential, case-insensitive.
+_SENSITIVE_PARAMS = frozenset({
+    "api_key", "apikey", "api-key", "access_token", "auth", "authorization",
+    "key", "secret", "password", "passwd", "token", "session", "sessionid",
+    "bearer", "client_secret", "private_key",
+})
+
+_URL_CRED_RE = re.compile(r"(?P<scheme>[a-zA-Z][a-zA-Z0-9+.-]*://)"
+                          r"(?P<user>[^/@:\s?#]+)(?::[^/@\s?#]*)?@")
+_BEARER_RE = re.compile(r"(?i)(authorization\s*:\s*bearer\s+)\S+")
+_KEYVAL_RE = re.compile(
+    r"(?i)(\b(?:api[_-]?key|access[_-]?token|client[_-]?secret|password"
+    r"|passwd|secret|token)\b\s*[:=]\s*)([^\s'&,;]+)")
+
+
+def redact_url(url: str) -> str:
+    """Strip credentials from a URL.
+
+    ``user:pass@host`` becomes ``user:***@host`` (user kept, password
+    dropped); a bare ``user@host`` is left alone. Known credential query
+    parameters (``api_key``, ``token``, ``access_token``, ``secret``,
+    ``password``, …) have their values replaced with ``***``.
+    Never raises; returns the input unchanged when it is not a string.
+    """
+    if not isinstance(url, str) or not url:
+        return url
+    try:
+        out = _URL_CRED_RE.sub(lambda m: f"{m.group('scheme')}{m.group('user')}:***@", url)
+        if "?" not in out:
+            return out
+        head, _, query = out.partition("?")
+        frag = ""
+        if "#" in query:
+            query, _, frag = query.partition("#")
+            frag = "#" + frag
+        parts = []
+        for pair in query.split("&"):
+            if "=" in pair:
+                k, _, v = pair.partition("=")
+                if k.strip().lower() in _SENSITIVE_PARAMS:
+                    pair = f"{k}=***"
+            parts.append(pair)
+        return head + "?" + "&".join(parts) + frag
+    except Exception:  # noqa: BLE001 - redaction must never raise
+        return url
+
+
+def redact_text(text: str) -> str:
+    """Redact credentials inside free text: URLs, bearer tokens, and
+    ``key=value`` credential assignments. Never raises."""
+    if not isinstance(text, str) or not text:
+        return text
+    try:
+        out = _BEARER_RE.sub(r"\1***", text)
+        out = _KEYVAL_RE.sub(r"\1***", out)
+        # Redact any URL-shaped substring (scheme://... with @ or ?key=).
+        out = re.sub(r"[a-zA-Z][a-zA-Z0-9+.-]*://[^\s'<>]+",
+                     lambda m: redact_url(m.group(0)), out)
+        return out
+    except Exception:  # noqa: BLE001 - redaction must never raise
+        return text
+
+
+def mask_error_body(body: Any, *, max_len: int = 500) -> str:
+    """Mask an error body before logging/returning it: redact secrets,
+    then truncate to ``max_len`` characters (with an explicit marker).
+    Accepts bytes or str; never raises."""
+    if isinstance(body, bytes):
+        try:
+            body = body.decode("utf-8", "replace")
+        except Exception:  # noqa: BLE001
+            body = repr(body)
+    text = redact_text(str(body or ""))
+    if len(text) > max_len:
+        return text[:max_len] + f"…[truncated, {len(text) - max_len} chars omitted]"
+    return text
+
+
+#: Capabilities a game-achievement progression unlock may grant (M-9).
+#: Game-scoped only. Anything in ``fs.*``, ``exec.*``, ``db.admin`` or
+#: ``social.bulk`` is NEVER grantable this way, whatever the progression
+#: callable returns. The whitelist is deliberately narrow; widen it only
+#: by adding an explicitly game-scoped capability here, never by pattern.
+PROGRESSION_GRANTABLE: frozenset[str] = frozenset({
+    Capability.SOCIAL_PLAY,   # public game playing
+    Capability.MEDIA,         # media generation for game rewards
+    Capability.MEM_READ,
+    Capability.MODEL_CALL,
+})
 
 
 AUDIT_ALLOW = "allow"
@@ -386,6 +502,35 @@ class PolicyDecision:
         return "\n".join(lines)
 
 
+@dataclass(frozen=True)
+class ExplicitOverride:
+    """Structured explicit-owner-instruction confirmation (H-24).
+
+    Minted by :meth:`Policy.mint_explicit_override` from a REAL operator
+    turn — the exact operator message, the phrase it matched, the
+    capability it was minted for (``""`` = any), and the ``args_digest``
+    of the exact arguments approved (``None`` = unbound; unbound
+    overrides cannot bypass confirmable/oversight actions). Single-use
+    (the :class:`Policy` records consumed ids) and time-bounded
+    (``minted_at + ttl_s``). This object — not a free-text inference,
+    not a classifier's guess, not a bare ``True`` — is what authorises
+    the confirmation-token bypass in :meth:`Policy.check`.
+    """
+
+    override_id: str
+    operator_message: str
+    matched_phrase: str
+    args_digest: str | None = None
+    capability: str = ""
+    source_turn_id: str = ""
+    minted_at: float = 0.0
+    ttl_s: float = 300.0
+
+    @property
+    def expired_at(self) -> float:
+        return self.minted_at + self.ttl_s
+
+
 def ensure_policy_rules_schema(db: Any) -> None:
     """Create the durable ``policy_rules`` / ``policy_grants`` tables."""
     db.execute(
@@ -399,6 +544,114 @@ def ensure_policy_rules_schema(db: Any) -> None:
     db.execute(
         "CREATE TABLE IF NOT EXISTS policy_grants ("
         " capability TEXT NOT NULL PRIMARY KEY)")
+
+
+def ensure_policy_audit_schema(db: Any) -> None:
+    """Create the durable, append-only ``policy_audit`` table (H-20).
+
+    One row per decision, hash-chained: each row stores the SHA-256 of
+    (previous row hash + canonical row JSON), so deleting or editing a
+    row breaks the chain. There is no UPDATE/DELETE path in this module;
+    the table is append-only by construction. ``context_json`` is stored
+    redacted (see :func:`redact_text`).
+    """
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS policy_audit ("
+        " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        " audit_id TEXT NOT NULL UNIQUE,"
+        " ts REAL NOT NULL,"
+        " kind TEXT NOT NULL,"
+        " capability TEXT NOT NULL,"
+        " actor TEXT NOT NULL,"
+        " reason TEXT NOT NULL,"
+        " context_json TEXT NOT NULL DEFAULT '{}',"
+        " prev_hash TEXT NOT NULL DEFAULT '',"
+        " hash TEXT NOT NULL)")
+
+
+class PolicyAuditLog:
+    """Hash-chained append-only audit log file (H-20, log-file option).
+
+    Each line is one JSON record with ``prev_hash`` / ``hash`` chaining
+    it to the previous line, so tampering with any line breaks
+    :meth:`verify_chain`. This is the ``audit_mode="log"`` (or
+    ``"both"``) sink for :class:`Policy`; the DB table is the default.
+    The file is append-only: this class never rewrites or truncates it.
+    """
+
+    def __init__(self, path: str | Path) -> None:
+        self.path = Path(path)
+        self._lock = threading.RLock()
+        self._prev_hash = ""
+        if self.path.exists():
+            try:
+                last = self._read_last()
+                if last is not None:
+                    self._prev_hash = str(last.get("hash", ""))
+            except Exception:  # noqa: BLE001 - corrupt tail = verify will say so
+                self._prev_hash = ""
+
+    def _read_last(self) -> dict[str, Any] | None:
+        last = None
+        with self.path.open("r", encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if line:
+                    last = json.loads(line)
+        return last
+
+    @staticmethod
+    def _chain_hash(prev_hash: str, record: dict[str, Any]) -> str:
+        canonical = json.dumps(record, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(f"{prev_hash}:{canonical}".encode("utf-8")).hexdigest()
+
+    def append(self, entry: dict[str, Any]) -> dict[str, Any]:
+        """Append ``entry`` (a dict without ``prev_hash``/``hash``) and
+        return the chained record actually written. Never raises into
+        the caller — a failed append is logged and the entry is returned
+        unchained with ``hash`` empty."""
+        record = dict(entry)
+        record["prev_hash"] = self._prev_hash
+        record["hash"] = self._chain_hash(self._prev_hash, record)
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with self._lock, self.path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(record, sort_keys=True) + "\n")
+            self._prev_hash = record["hash"]
+        except Exception:  # noqa: BLE001 - audit must never break the call
+            _log.warning("policy audit log append failed for %s",
+                         self.path, exc_info=True)
+            record["hash"] = ""
+        return record
+
+    def verify_chain(self) -> list[str]:
+        """Verify the hash chain. Returns a list of problems (empty = ok)."""
+        problems: list[str] = []
+        prev = ""
+        try:
+            with self.path.open("r", encoding="utf-8") as fh:
+                for lineno, line in enumerate(fh, 1):
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        record = json.loads(line)
+                    except Exception as exc:  # noqa: BLE001
+                        problems.append(f"line {lineno}: unparseable ({exc})")
+                        continue
+                    if record.get("prev_hash") != prev:
+                        problems.append(f"line {lineno}: prev_hash mismatch")
+                    stored = record.get("hash", "")
+                    check = dict(record)
+                    check.pop("hash", None)
+                    if self._chain_hash(prev, check) != stored:
+                        problems.append(f"line {lineno}: hash mismatch")
+                    prev = stored
+        except FileNotFoundError:
+            return []
+        except Exception as exc:  # noqa: BLE001
+            problems.append(f"unreadable log: {exc}")
+        return problems
 
 
 @dataclass
@@ -442,6 +695,11 @@ class Policy:
         confirmation_ttl: float = 300.0,
         clock: Any = None,
         progression: Callable[[], set[str]] | None = None,
+        audit_db: Any = None,
+        audit_log_path: str | Path | None = None,
+        audit_mode: str = "db",
+        dropped_conditional_mode: str = "deny",
+        override_mode: str = "structured",
     ) -> None:
         """Args:
             progression: optional zero-arg callable returning extra granted
@@ -449,19 +707,59 @@ class Policy:
                 unlocks). Consulted alongside the actor's CapabilitySet at
                 the grant step. Never raises — failures degrade to no extra
                 grants. Kept as a callable so policy.py stays decoupled from
-                the games DB.
+                the games DB. Grants are additionally restricted to
+                :data:`PROGRESSION_GRANTABLE` (M-9).
+            audit_db: DB handle (``execute``/``query`` interface, e.g.
+                ``nomorals.storage.db.Database``) receiving the durable
+                append-only ``policy_audit`` table (H-20).
+            audit_log_path: path of the hash-chained audit log file
+                (:class:`PolicyAuditLog`) — the log-file persistence option.
+            audit_mode: which durable audit sink(s) to use — ``"db"``
+                (default, safe: the append-only table), ``"log"`` (the
+                hash-chained file), ``"both"`` (table AND file), or
+                ``"memory"`` (in-memory ring only; NOT durable — opt in
+                explicitly, e.g. for throwaway unit tests). The in-memory
+                ring is always kept as a cache regardless of mode. When
+                the configured mode's sink is not attached, ``_record``
+                logs a loud warning once and keeps the ring; the
+                decision is still recorded in-memory, never lost
+                silently — attach the sink to make it durable.
+            dropped_conditional_mode: what :meth:`load_rules` /
+                :meth:`rules_from_dict` do when conditional (``when=``)
+                rules are dropped on load — ``"deny"`` (default, safe:
+                raise, refuse to start with a weakened policy) or
+                ``"warn"`` (log loudly, record the count in
+                :attr:`conditional_dropped_count`, and continue — the
+                operator must re-add the conditional rules in-process).
+            override_mode: which explicit-override shapes
+                :meth:`check` accepts — ``"structured"`` (default, safe:
+                only an :class:`ExplicitOverride` minted from a real
+                operator turn, single-use, args-digest-bound) or
+                ``"message"`` (also accept ``explicit_override=True``
+                together with the exact operator message text, validated
+                against the phrase list and logged). Bare
+                ``explicit_override=True`` with no message and no
+                structured override is refused in BOTH modes.
         """
         self.default_grant = default_grant if default_grant is not None else CapabilitySet.none()
         self.enforce = enforce
         self.confirmation_ttl = confirmation_ttl
         self.progression = progression
+        self.audit_mode = audit_mode
+        self.dropped_conditional_mode = dropped_conditional_mode
+        self.override_mode = override_mode
+        self._audit_db = audit_db
+        self._audit_log = PolicyAuditLog(audit_log_path) if audit_log_path else None
+        self._audit_sink_warned = False
+        self._conditional_dropped = 0
+        self._used_overrides: set[str] = set()
         self._rules: list[_Rule] = []
         # token -> (expiry_ts, capability it was minted for, args digest or None)
         self._confirmations: dict[str, tuple[float, str, str | None]] = {}
         self._audit: list[dict[str, Any]] = []
         self._audit_limit = 2000
         self._lock = threading.RLock()
-        self._clock = clock or _DefaultClock()
+        self._clock = clock if clock is not None else SystemClock()
         self._counts = {
             "allow": 0,
             "deny": 0,
@@ -539,14 +837,29 @@ class Policy:
                 for r in self._rules
             ]
 
-    def rules_from_dict(self, rows: list[dict[str, Any]]) -> int:
+    @property
+    def conditional_dropped_count(self) -> int:
+        """Conditional rules dropped by the most recent
+        :meth:`rules_from_dict` / :meth:`load_rules` call (H-20)."""
+        return self._conditional_dropped
+
+    def rules_from_dict(self, rows: list[dict[str, Any]],
+                        *, strict: bool | None = None) -> int:
         """Replace this policy's rules with ``rows`` (unconditional only).
 
         Returns the number of conditional rules skipped (they cannot be
         restored from storage — their ``when`` callable lives only in
         the process that created them). Callers that need conditional
         rules must re-add them in-process after loading.
+
+        ``strict`` defaults to ``dropped_conditional_mode == "deny"``:
+        when strict and any conditional rule is dropped, raise
+        :class:`RuntimeError` instead of returning — the policy refuses
+        to start weakened (H-20). With ``strict=False`` the drop is
+        logged loudly and recorded in :attr:`conditional_dropped_count`.
         """
+        if strict is None:
+            strict = self.dropped_conditional_mode == "deny"
         skipped = 0
         with self._lock:
             self._rules.clear()
@@ -560,6 +873,19 @@ class Policy:
                     str(row.get("note", "")),
                     int(row.get("priority", 10)), None))
             self._rules.sort(key=lambda r: -r.priority)
+            self._conditional_dropped = skipped
+        if skipped:
+            _log.warning(
+                "policy: %d conditional rule(s) dropped on load — "
+                "their 'when' conditions cannot be restored from storage; "
+                "re-add them in-process or the policy runs weakened",
+                skipped)
+            if strict:
+                raise RuntimeError(
+                    f"policy load dropped {skipped} conditional rule(s); "
+                    "refusing to start with a weakened policy "
+                    "(dropped_conditional_mode='deny'; pass strict=False "
+                    "or mode='warn' to load anyway and re-add them)")
         return skipped
 
     # -- durable grants (the other half of standing authority) ----
@@ -606,23 +932,30 @@ class Policy:
             db.execute(
                 "INSERT INTO policy_grants (capability) VALUES (?)", (cap,))
 
-    def load_rules(self, db: Any) -> int:
+    def load_rules(self, db: Any, *, strict: bool | None = None) -> int:
         """Load persisted rules + grants into this policy (replacing
         current rules and the default grant). Returns the number of
         conditional rules skipped. Missing table / empty tables = no
-        rules, no grants (default-deny stands)."""
+        rules, no grants (default-deny stands).
+
+        ``strict`` defaults to ``dropped_conditional_mode`` (``"deny"``:
+        raise when conditional rules were dropped; ``"warn"``: log
+        loudly and continue). See :meth:`rules_from_dict`."""
         ensure_policy_rules_schema(db)
         try:
             rows = db.query(
                 "SELECT capability, effect, note, priority, conditional"
                 " FROM policy_rules ORDER BY priority DESC")
-        except Exception:  # noqa: BLE001 - unreadable table = no rules
+        except Exception as exc:  # noqa: BLE001 - unreadable table = no rules
+            _log.warning("policy load_rules: policy_rules unreadable: %s", exc)
             rows = []
-        skipped = self.rules_from_dict([dict(r) for r in (rows or [])])
+        skipped = self.rules_from_dict([dict(r) for r in (rows or [])],
+                                       strict=strict)
         try:
             grant_rows = db.query(
                 "SELECT capability FROM policy_grants")
-        except Exception:  # noqa: BLE001 - unreadable table = no grants
+        except Exception as exc:  # noqa: BLE001 - unreadable table = no grants
+            _log.warning("policy load_rules: policy_grants unreadable: %s", exc)
             grant_rows = []
         with self._lock:
             self.default_grant = CapabilitySet.of(
@@ -788,6 +1121,14 @@ class Policy:
         prog = self.progression
         if prog is None:
             return False
+        # Whitelist first (M-9): a progression unlock can never grant
+        # fs.*, exec.*, db.admin or social.bulk — or anything outside
+        # PROGRESSION_GRANTABLE — whatever the callable returns.
+        if capability not in PROGRESSION_GRANTABLE:
+            _log.debug(
+                "progression grant refused for %r: not in "
+                "PROGRESSION_GRANTABLE", capability)
+            return False
         try:
             granted = prog()
         except Exception:  # noqa: BLE001 - fail closed on callable errors
@@ -798,6 +1139,123 @@ class Policy:
         except Exception:  # noqa: BLE001
             return False
 
+    # -- explicit overrides (H-24 / M-9) -------------------------------------
+    def mint_explicit_override(
+        self,
+        operator_message: str,
+        *,
+        capability: str = "",
+        args_digest: str | None = None,
+        source_turn_id: str = "",
+    ) -> "ExplicitOverride":
+        """Mint a structured explicit override from a REAL operator turn.
+
+        ``operator_message`` must be the exact operator message (not
+        agent-classified text, not a paraphrase, not tool output): it
+        must contain one of the explicit phrases
+        (:func:`match_explicit_phrase`), and that phrase is logged.
+        Raises :class:`ValueError` when the message carries no explicit
+        phrase. The override is single-use, expires after
+        ``confirmation_ttl``, and — for confirmable capabilities — must
+        carry the ``args_digest`` of the exact arguments approved.
+        """
+        phrase = match_explicit_phrase(operator_message or "")
+        if phrase is None:
+            raise ValueError(
+                "operator message carries no explicit instruction phrase; "
+                "refusing to mint an explicit override")
+        from .ids import new_short_id
+
+        override = ExplicitOverride(
+            override_id=new_short_id("ovr_"),
+            operator_message=operator_message,
+            matched_phrase=phrase,
+            args_digest=args_digest,
+            capability=capability,
+            source_turn_id=source_turn_id,
+            minted_at=self._clock.now(),
+            ttl_s=self.confirmation_ttl,
+        )
+        _log.info("explicit override minted: phrase=%r capability=%r "
+                  "args_digest=%s turn=%s",
+                  phrase, capability or "*",
+                  bool(args_digest), source_turn_id or "-")
+        return override
+
+    def _validate_explicit_override(
+        self,
+        override: Any,
+        capability: str,
+        ctx: dict[str, Any],
+        *,
+        confirmable: bool,
+        oversight: bool,
+        explicit_override_message: str | None = None,
+    ) -> tuple[bool, str | None, str]:
+        """Validate an explicit-override claim for this check.
+
+        Returns ``(ok, matched_phrase, denial_reason)``. ``ok`` is False
+        for a bare ``True`` with no message and no structured override,
+        for an expired/reused override, for a capability/digest
+        mismatch, and — for confirmable/oversight actions — for any
+        override that is not args-digest-bound.
+        """
+        if override is None or override is False:
+            return False, None, ""
+        if isinstance(override, ExplicitOverride):
+            with self._lock:
+                if override.override_id in self._used_overrides:
+                    return False, None, "explicit override already used (single-use)"
+            if self._clock.now() > override.minted_at + override.ttl_s:
+                return False, None, "explicit override expired"
+            if override.capability and override.capability != capability:
+                return False, None, (
+                    f"explicit override was minted for "
+                    f"{override.capability!r}, not {capability!r}")
+            if (confirmable or oversight) and override.args_digest is None:
+                return False, None, (
+                    "confirmable/oversight action requires an explicit "
+                    "override bound to the exact arguments (args_digest)")
+            if (override.args_digest is not None
+                    and ctx.get("args_digest") != override.args_digest):
+                return False, None, (
+                    "explicit override args_digest does not match the "
+                    "arguments of this call")
+            with self._lock:
+                self._used_overrides.add(override.override_id)
+            _log.info("explicit override accepted: phrase=%r capability=%r",
+                      override.matched_phrase, capability)
+            return True, override.matched_phrase, ""
+        if override is True:
+            if self.override_mode != "message":
+                return False, None, (
+                    "explicit_override=True is refused: override_mode="
+                    f"{self.override_mode!r} requires a structured "
+                    "ExplicitOverride minted from a real operator turn "
+                    "(Policy.mint_explicit_override); bare True never "
+                    "bypasses the confirmation gate")
+            if not explicit_override_message:
+                return False, None, (
+                    "explicit_override=True without the exact operator "
+                    "message is refused; pass explicit_override_message= "
+                    "the operator's own words, or mint an ExplicitOverride")
+            phrase = match_explicit_phrase(explicit_override_message)
+            if phrase is None:
+                return False, None, (
+                    "explicit_override_message carries no explicit "
+                    "instruction phrase; refusing the bypass")
+            if confirmable or oversight:
+                return False, None, (
+                    "confirmable/oversight action requires a structured "
+                    "ExplicitOverride bound to args_digest; an exact "
+                    "operator message alone cannot bypass it")
+            _log.info("explicit override accepted (message mode): "
+                      "phrase=%r capability=%r", phrase, capability)
+            return True, phrase, ""
+        return False, None, (
+            "explicit_override must be an ExplicitOverride or True; "
+            f"got {type(override).__name__}")
+
     # -- evaluation ----------------------------------------------------------
     def check(
         self,
@@ -807,16 +1265,31 @@ class Policy:
         grant: CapabilitySet | None = None,
         confirmation: str | None = None,
         context: dict[str, Any] | None = None,
-        explicit_override: bool = False,
+        explicit_override: Any = False,
+        explicit_override_message: str | None = None,
         audit_kind: str | None = None,
     ) -> PolicyDecision:
         """Evaluate whether ``actor`` may exercise ``capability``.
 
-        ``explicit_override``: an explicit owner instruction ("post it",
-        "send it", "do it now") jumps straight to execution — the
-        confirmation-token gate is bypassed. Deny rules and grants still
-        apply, and biometric (fingerprint) approval remains mandatory.
-        The bypass does NOT apply to oversight-targeting actions:
+        ``explicit_override`` (H-24): a structured confirmation, never
+        a free-text inference. Two modes, configured by
+        ``override_mode`` on the :class:`Policy` (default
+        ``"structured"``, the safe one):
+
+        * ``"structured"`` — pass an :class:`ExplicitOverride` minted
+          by :meth:`mint_explicit_override` from a real operator turn
+          (exact operator message, matched phrase logged, single-use,
+          args-digest-bound for confirmable actions). Bare ``True`` is
+          refused.
+        * ``"message"`` — also accept ``explicit_override=True`` together
+          with ``explicit_override_message=`` the exact operator message
+          (not agent-classified text); the matched phrase is logged.
+          This mode still cannot bypass confirmable/oversight/biometric
+          actions — those need a structured, args-bound override.
+
+        Deny rules and grants still apply in both modes, and biometric
+        (fingerprint) approval remains mandatory. The bypass does NOT
+        apply to oversight-targeting actions:
         ``context={"oversight": True}`` (see
         :mod:`nomorals.core.oversight`) forces the confirmation gate
         even under an explicit override, and the token must be bound
@@ -829,8 +1302,11 @@ class Policy:
         needs_confirm = False
         needs_biometric = False
         ctx = dict(context or {})
-        if explicit_override:
-            ctx["explicit_override"] = True
+        # Normalise the override claim to a bool for the decision
+        # record; the validated phrase (if any) rides in ctx so the
+        # audit record names it.
+        override_claim = explicit_override
+        explicit_override = bool(explicit_override)
 
         with self._lock:
             for rule in self._rules:
@@ -854,7 +1330,7 @@ class Policy:
                                     f"{rule.capability!r}; failing closed"),
                             capability=capability,
                             actor=actor,
-                            explicit_override=explicit_override,
+                            explicit_override=False,
                         )
                         self._record(AUDIT_DENY, decision, ctx)
                         return decision
@@ -866,7 +1342,7 @@ class Policy:
                         reason=rule.note or f"denied by policy rule: {rule.capability}",
                         capability=capability,
                         actor=actor,
-                        explicit_override=explicit_override,
+                        explicit_override=False,
                     )
                     self._record(AUDIT_DENY, decision, ctx)
                     return decision
@@ -902,7 +1378,7 @@ class Policy:
                 reason="policy enforcement disabled",
                 capability=capability,
                 actor=actor,
-                explicit_override=explicit_override,
+                explicit_override=False,
             )
             self._record(AUDIT_ALLOW, decision, ctx)
             return decision
@@ -913,10 +1389,41 @@ class Policy:
                 reason=f"actor {actor or 'anonymous'!r} lacks capability {capability!r}",
                 capability=capability,
                 actor=actor,
-                explicit_override=explicit_override,
+                explicit_override=False,
             )
             self._record(AUDIT_DENY, decision, ctx)
             return decision
+
+        # Validate the explicit-override claim (H-24) BEFORE it can skip
+        # any gate. A claim that fails validation is a denial, not a
+        # silent fall-through to the token gate.
+        override_ok = False
+        override_phrase: str | None = None
+        if override_claim:
+            override_ok, override_phrase, override_reason = (
+                self._validate_explicit_override(
+                    override_claim, capability, ctx,
+                    confirmable=confirmable, oversight=oversight,
+                    explicit_override_message=explicit_override_message))
+            if override_ok:
+                ctx["explicit_override"] = True
+                ctx["explicit_override_phrase"] = override_phrase
+                if isinstance(override_claim, ExplicitOverride):
+                    ctx["explicit_override_id"] = override_claim.override_id
+            else:
+                decision = PolicyDecision(
+                    allowed=False,
+                    reason=override_reason or "explicit override refused",
+                    capability=capability,
+                    actor=actor,
+                    needs_confirmation=confirmable,
+                    needs_biometric=biometric_required,
+                    explicit_override=False,
+                )
+                self._record(
+                    AUDIT_BIOMETRIC if biometric_required else AUDIT_CONFIRM,
+                    decision, ctx)
+                return decision
 
         # Explicit owner instructions bypass the confirmation-token gate
         # (execute without reconfirming), but biometric fingerprint approval
@@ -925,7 +1432,7 @@ class Policy:
         # itself, and an oversight action needs a token bound to the exact
         # arguments approved, not a generic capability token.
         skip_confirmation = (
-            explicit_override and not biometric_required and not oversight
+            override_ok and not biometric_required and not oversight
         )
         if confirmable and not skip_confirmation and (
             not confirmation
@@ -952,7 +1459,7 @@ class Policy:
                 actor=actor,
                 needs_confirmation=True,
                 needs_biometric=biometric_required,
-                explicit_override=explicit_override,
+                explicit_override=False,
             )
             self._record(
                 AUDIT_BIOMETRIC if biometric_required else AUDIT_CONFIRM,
@@ -964,11 +1471,11 @@ class Policy:
         decision = PolicyDecision(
             allowed=True,
             reason="granted (explicit owner instruction)"
-            if explicit_override
+            if override_ok
             else "granted",
             capability=capability,
             actor=actor,
-            explicit_override=explicit_override,
+            explicit_override=override_ok,
         )
         self._record(audit_kind or AUDIT_ALLOW, decision, ctx)
         return decision
@@ -989,6 +1496,134 @@ class Policy:
         decision.raise_if_denied()
         return decision
 
+    # -- durable audit sinks (H-20) ----------------------------------------
+    def set_audit_db(self, db: Any) -> None:
+        """Attach (or replace) the durable audit DB sink."""
+        with self._lock:
+            self._audit_db = db
+            self._audit_sink_warned = False
+
+    def set_audit_log_path(self, path: str | Path) -> None:
+        """Attach (or replace) the hash-chained audit log-file sink."""
+        with self._lock:
+            self._audit_log = PolicyAuditLog(path)
+            self._audit_sink_warned = False
+
+    def _audit_prev_hash(self) -> str:
+        if self._audit_db is None:
+            return ""
+        try:
+            rows = self._audit_db.query(
+                "SELECT hash FROM policy_audit ORDER BY id DESC LIMIT 1")
+            return str(rows[0].get("hash", "")) if rows else ""
+        except Exception:  # noqa: BLE001 - unreadable table = fresh chain
+            return ""
+
+    def _persist_audit(self, entry: dict[str, Any]) -> None:
+        """Write ``entry`` to the configured durable sink(s) (H-20).
+
+        The in-memory ring is only a cache; this is the durable record.
+        ``audit_mode`` selects ``"db"`` (append-only table, default),
+        ``"log"`` (hash-chained file), ``"both"``, or ``"memory"``
+        (explicitly non-durable). A persistence failure is logged loudly
+        and recorded via ``record_failure`` — it never breaks the call,
+        but it is never silent either.
+        """
+        mode = self.audit_mode
+        if mode == "memory":
+            return
+        redacted_ctx = {k: redact_text(v) if isinstance(v, str) else v
+                        for k, v in (entry.get("context") or {}).items()}
+        payload = {
+            "audit_id": entry["audit_id"],
+            "ts": entry["ts"],
+            "kind": entry["kind"],
+            "capability": entry["capability"],
+            "actor": entry["actor"],
+            "reason": redact_text(entry.get("reason", "")),
+            "context": redacted_ctx,
+        }
+        wrote = False
+        if mode in ("db", "both") and self._audit_db is not None:
+            try:
+                ensure_policy_audit_schema(self._audit_db)
+                prev = self._audit_prev_hash()
+                ctx_json = json.dumps(redacted_ctx, sort_keys=True, default=str)
+                canonical = json.dumps({**payload, "context_json": ctx_json,
+                                        "prev_hash": prev},
+                                       sort_keys=True, separators=(",", ":"))
+                digest = hashlib.sha256(
+                    f"{prev}:{canonical}".encode("utf-8")).hexdigest()
+                self._audit_db.execute(
+                    "INSERT INTO policy_audit"
+                    " (audit_id, ts, kind, capability, actor, reason,"
+                    " context_json, prev_hash, hash)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (payload["audit_id"], payload["ts"], payload["kind"],
+                     payload["capability"], payload["actor"],
+                     payload["reason"], ctx_json, prev, digest))
+                wrote = True
+            except Exception as exc:  # noqa: BLE001 - audit never breaks calls
+                _log.warning("policy audit DB persist failed", exc_info=True)
+                record_failure("policy.audit_db_persist", exc)
+        if mode in ("log", "both") and self._audit_log is not None:
+            try:
+                self._audit_log.append(payload)
+                wrote = True
+            except Exception as exc:  # noqa: BLE001
+                _log.warning("policy audit log persist failed", exc_info=True)
+                record_failure("policy.audit_log_persist", exc)
+        if mode in ("db", "log", "both") and not wrote and not self._audit_sink_warned:
+            self._audit_sink_warned = True
+            _log.warning(
+                "policy audit_mode=%r but no %s sink is attached — "
+                "audit records are in-memory only until a sink is attached "
+                "(set_audit_db / set_audit_log_path)",
+                mode, "db" if mode == "db" else "log" if mode == "log" else "db/log")
+
+    def verify_audit_chain(self) -> list[str]:
+        """Verify the durable audit chain(s). Returns problems (empty = ok).
+
+        Checks the DB table's hash chain and, when attached, the log
+        file's chain. An empty list means every durable record verified.
+        """
+        problems: list[str] = []
+        if self._audit_db is not None:
+            try:
+                rows = self._audit_db.query(
+                    "SELECT audit_id, ts, kind, capability, actor, reason,"
+                    " context_json, prev_hash, hash FROM policy_audit"
+                    " ORDER BY id ASC")
+                prev = ""
+                for row in rows or []:
+                    row = dict(row)
+                    if row.get("prev_hash") != prev:
+                        problems.append(
+                            f"db audit {row.get('audit_id')}: prev_hash mismatch")
+                    payload = {
+                        "audit_id": row.get("audit_id"), "ts": row.get("ts"),
+                        "kind": row.get("kind"),
+                        "capability": row.get("capability"),
+                        "actor": row.get("actor"),
+                        "reason": row.get("reason"),
+                        "context": json.loads(row.get("context_json") or "{}"),
+                    }
+                    canonical = json.dumps(
+                        {**payload, "context_json": row.get("context_json"),
+                         "prev_hash": prev},
+                        sort_keys=True, separators=(",", ":"))
+                    digest = hashlib.sha256(
+                        f"{prev}:{canonical}".encode("utf-8")).hexdigest()
+                    if digest != row.get("hash"):
+                        problems.append(
+                            f"db audit {row.get('audit_id')}: hash mismatch")
+                    prev = str(row.get("hash", ""))
+            except Exception as exc:  # noqa: BLE001
+                problems.append(f"db audit unreadable: {exc}")
+        if self._audit_log is not None:
+            problems.extend(self._audit_log.verify_chain())
+        return problems
+
     # -- audit ---------------------------------------------------------------
     def _record(self, kind: str, decision: PolicyDecision, context: dict[str, Any] | None) -> None:
         from .ids import new_short_id
@@ -1008,6 +1643,9 @@ class Policy:
             self._audit.append(entry)
             if len(self._audit) > self._audit_limit:
                 del self._audit[: len(self._audit) - self._audit_limit]
+        # Durable write happens outside the ring lock: the ring is the
+        # cache, the DB table / hash-chained log is the record (H-20).
+        self._persist_audit(entry)
 
     def audit_log(self, limit: int = 100, kind: str | None = None) -> list[dict[str, Any]]:
         with self._lock:
@@ -1040,6 +1678,19 @@ class Policy:
                 (e for e in self._audit if e.get("audit_id") == decision.audit_id),
                 None,
             )
+        if entry is None and self._audit_db is not None:
+            # The ring is only a cache (H-20): a decision older than the
+            # 2000-entry ring may still be verifiable from the durable
+            # append-only table.
+            try:
+                rows = self._audit_db.query(
+                    "SELECT audit_id, kind FROM policy_audit WHERE audit_id = ?",
+                    (decision.audit_id,))
+                if rows:
+                    entry = {"audit_id": rows[0].get("audit_id"),
+                             "kind": rows[0].get("kind")}
+            except Exception:  # noqa: BLE001 - unreadable table = unverifiable
+                entry = None
         if entry is None:
             return False
         kind = entry.get("kind")
@@ -1065,30 +1716,23 @@ class Policy:
     def grant_for_role(self, role: str) -> CapabilitySet:
         """Grant capabilities for a role preset, honoring ``default_grant`` as a ceiling.
 
-        Semantics (Wave H3 audit — chosen deliberately):
+        Semantics:
 
         * Unknown roles raise :exc:`KeyError` via :meth:`CapabilitySet.role`,
           as before.
-        * The owner role — any preset containing the ``"*"`` wildcard — is the
-          operator's own unrestricted grant and is returned unchanged. A
-          ceiling exists to narrow *delegated* roles, never to clip the
-          operator's full power. The pin must be explicit: plain
-          ``preset.intersect(default_grant)`` would hand a wildcard left side
-          straight back as ``default_grant`` (see
-          :meth:`CapabilitySet.intersect`), silently demoting the owner.
-        * With no ceiling configured (``default_grant`` empty/unset, the
-          default), the preset passes through unchanged. This preserves the
-          method's historical observable behavior — ``default_grant`` was
-          previously dead code here (it was unioned with
-          ``CapabilitySet.all()``, whose ``"*"`` made ``intersect`` return the
-          role preset untouched) — so nothing silently tightens.
-        * With a non-empty ceiling configured, the result is
-          ``preset ∩ default_grant``: the ceiling actually narrows the role
-          grant, which is what the constructor parameter always promised.
+        * ``owner`` and ``orchestrator`` are enumerated explicitly in
+          :data:`ROLE_PRESETS` (M-9) — no ``"*"`` wildcard, so a future
+          extension capability is not granted until it is added to
+          :attr:`Capability.ALL` and re-audited. With no ceiling
+          configured (``default_grant`` empty/unset, the default), the
+          preset passes through unchanged. With a non-empty ceiling
+          configured, the result is ``preset ∩ default_grant``: the
+          ceiling actually narrows the role grant, which is what the
+          constructor parameter always promised. (The old ``"*"``
+          special case that returned the owner preset unchanged is
+          gone with the wildcard itself.)
         """
         preset = CapabilitySet.role(role)
-        if "*" in preset.patterns:
-            return preset
         if not self.default_grant.patterns:
             return preset
         return preset.intersect(self.default_grant)
@@ -1403,10 +2047,9 @@ def approve_with_biometric(
         return None
 
 
-class _DefaultClock:
-    @staticmethod
-    def now() -> float:
-        return time.time()
+# Backwards-compatible alias: the private clock policy.py used to define
+# inline now lives in :mod:`nomorals.core.clock` as :class:`SystemClock`.
+_DefaultClock = SystemClock
 
 
 # -- permission gradient (Dots pattern) --------------------------------------
@@ -1459,18 +2102,21 @@ _EXPLICIT_PATTERNS: tuple[str, ...] = (
 _NEGATION_RE = re.compile(r"\b(don't|do not|never|stop|not)\b")
 
 
-def is_explicit_instruction(text: str) -> bool:
-    """True when ``text`` is an explicit owner directive to execute.
+def match_explicit_phrase(text: str) -> str | None:
+    """Return the explicit-instruction phrase matched in ``text``, or None.
 
-    ("post it", "send it", "do it now", ...). Explicit instructions jump
-    straight to execution regardless of gradient level; the gradient
-    governs *autonomous* action. A trailing "?" (asking) or a negation
-    ("don't post it") disqualifies the match. Never raises.
+    The phrase list is the same heuristic :func:`is_explicit_instruction`
+    uses; the difference is that this function NAMES the phrase, so the
+    mint/accept path can log it. A matched phrase is necessary but NOT
+    sufficient for a bypass — the phrase must come from the exact
+    operator message of a real operator turn (see
+    :meth:`Policy.mint_explicit_override`), never from agent-classified
+    text, tool output, or a quoted/pasted message. Never raises.
     """
     try:
         t = (text or "").strip().lower()
         if not t or t.endswith("?"):
-            return False
+            return None
         for pattern in _EXPLICIT_PATTERNS:
             match = re.search(r"\b" + re.escape(pattern) + r"\b", t)
             if not match:
@@ -1478,10 +2124,26 @@ def is_explicit_instruction(text: str) -> bool:
             before = t[max(0, match.start() - 14) : match.start()]
             if _NEGATION_RE.search(before):
                 continue
-            return True
-        return False
+            return pattern
+        return None
     except Exception:  # noqa: BLE001 - never raises
-        return False
+        return None
+
+
+def is_explicit_instruction(text: str) -> bool:
+    """True when ``text`` matches an explicit-instruction phrase.
+
+    ("post it", "send it", "do it now", ...). A trailing "?" (asking)
+    or a negation ("don't post it") disqualifies the match. Never raises.
+
+    HEURISTIC ONLY (H-24): this function classifies text; it does NOT
+    authorise anything. A ``True`` here must never, on its own, bypass
+    a confirmation gate — the bypass requires a structured
+    :class:`ExplicitOverride` minted from the exact operator message
+    (:meth:`Policy.mint_explicit_override`), or, in ``override_mode=
+    "message"``, that exact message passed to :meth:`Policy.check`.
+    """
+    return match_explicit_phrase(text) is not None
 
 
 class PermissionGradient:
@@ -1499,11 +2161,13 @@ class PermissionGradient:
       :class:`Policy` flow).
     * **act_silent** — fully autonomous (explicit allow rules, owner role).
 
-    The gradient governs *autonomous* action. An explicit owner instruction
-    (see :func:`is_explicit_instruction`) bypasses the gradient entirely:
-    ``check(..., explicit_override=True)`` executes per the underlying
-    rules, skipping the confirmation-token gate. Deny rules and grants
-    still apply, and biometric (fingerprint) approval remains mandatory.
+    The gradient governs *autonomous* action. A structured explicit
+    owner instruction (see :class:`ExplicitOverride`) bypasses the
+    gradient entirely: ``check(..., explicit_override=<override>)``
+    executes per the underlying rules, skipping the confirmation-token
+    gate. Deny rules and grants still apply, and biometric (fingerprint)
+    approval remains mandatory. A bare ``explicit_override=True`` is
+    refused by the underlying policy (H-24).
     """
 
     def __init__(self, policy: Policy | None = None,
@@ -1550,15 +2214,19 @@ class PermissionGradient:
         actor: str = "",
         grant: CapabilitySet | None = None,
         autonomous: bool = True,
-        explicit_override: bool = False,
+        explicit_override: Any = False,
+        explicit_override_message: str | None = None,
         draft: str = "",
         context: dict[str, Any] | None = None,
     ) -> PolicyDecision:
         """Evaluate ``capability`` under the gradient. Never raises.
 
-        * ``explicit_override=True`` — bypass the gradient, execute per the
-          underlying rules (confirmation-token gate skipped; deny rules,
-          grants, and biometric approval still enforced).
+        * ``explicit_override=<ExplicitOverride>`` — bypass the gradient,
+          execute per the underlying rules (confirmation-token gate
+          skipped; deny rules, grants, and biometric approval still
+          enforced). In ``override_mode="message"`` also accepts
+          ``explicit_override=True`` with ``explicit_override_message=``
+          the exact operator message. Bare ``True`` alone is refused.
         * ``autonomous=True`` (default) — the propose level records a
           proposal and returns a denied-pending-approval decision carrying
           its id.
@@ -1572,7 +2240,8 @@ class PermissionGradient:
                     actor=actor,
                     grant=grant,
                     context=context,
-                    explicit_override=True,
+                    explicit_override=explicit_override,
+                    explicit_override_message=explicit_override_message,
                 )
                 decision.gradient = GRADIENT_ACT_SILENT
                 decision.explicit_override = True
@@ -1644,7 +2313,7 @@ class PermissionGradient:
             "actor": actor,
             "draft": draft,
             "status": "pending",
-            "ts": time.time(),
+            "ts": self.policy._clock.now(),
             "context": dict(context or {}),
         }
         try:

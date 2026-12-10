@@ -18,8 +18,11 @@ from pathlib import Path
 from typing import Any
 
 from ..core.errors import NotFound, ToolError, ValidationError
+from ..core.logging_setup import get_logger
 from ..core.policy import Capability
 from ..core.text import approx_token_count
+
+_log = get_logger(__name__)
 
 __all__ = ["register", "safe_path"]
 
@@ -28,7 +31,12 @@ TEXT_SUFFIXES = {
     ".cfg", ".csv", ".tsv", ".html", ".htm", ".xml", ".css", ".sh", ".rs", ".go",
     ".c", ".h", ".cpp", ".java", ".rb", ".php", ".sql", ".env", ".log", ".rst",
 }
-MAX_READ_BYTES = 8 * 1024 * 1024
+#: No hard byte cap by default: 0 means unlimited. A caller may opt in
+#: to a cap by passing an explicit ``max_bytes`` / ``max_write_bytes``
+#: (see fs_read / fs_write / fs_copy); the default is unlimited, per the
+#: owner's "no limitations" rule. Previously (H-22) these were 8 MiB.
+MAX_READ_BYTES = 0
+MAX_WRITE_BYTES = 0
 DEFAULT_RANGE_BYTES = 64 * 1024
 MAX_RANGE_LINES = 5000
 DEFAULT_SEARCH_MATCHES = 100
@@ -72,12 +80,51 @@ def safe_path(context: Any, path: str | os.PathLike[str], *, must_exist: bool = 
     try:
         resolved.relative_to(root)
     except ValueError as exc:
+        # H-23: every containment rejection is logged, not silent.
+        _log.warning("safe_path: rejected path %r escaping workspace %s", path, root)
         raise ValidationError(
             f"path {path!r} escapes the workspace {root}", field="path"
         ) from exc
+    # H-23: symlink escape — a symlink inside the workspace pointing
+    # out is already caught by resolve()+relative_to above; also reject
+    # a final-component symlink (it would be followed on open).
+    if resolved.is_symlink():
+        _log.warning("safe_path: rejected symlinked path %r", path)
+        raise ValidationError(f"path {path!r} is a symlink", field="path")
     if must_exist and not resolved.exists():
         raise NotFound(f"no such path: {resolved}")
     return resolved
+
+
+def safe_open(context: Any, path: str | os.PathLike[str], mode: str = "rb",
+              *, must_exist: bool = False) -> Any:
+    """Open a workspace file without a check-then-use race (H-23).
+
+    Opens with ``O_NOFOLLOW`` and re-validates the opened fd via
+    ``/proc/self/fd`` so a symlink swapped between the containment
+    check and the open cannot escape the workspace. Returns a binary
+    file object (wrap in ``io.TextIOWrapper`` for text).
+    """
+    target = safe_path(context, path, must_exist=must_exist)
+    flags = os.O_NOFOLLOW | (os.O_RDONLY if "r" in mode and "+" not in mode else os.O_RDWR | os.O_CREAT)
+    if "w" in mode and "+" not in mode and "a" not in mode:
+        flags |= os.O_TRUNC
+    if "a" in mode:
+        flags |= os.O_APPEND
+    fd = os.open(target, flags, 0o644)
+    try:
+        try:
+            fd_path = Path(f"/proc/self/fd/{fd}").resolve()
+        except OSError:
+            fd_path = target
+        settings = getattr(context, "settings", None) if context is not None else None
+        root = Path(settings.workspace_dir).resolve() if settings is not None else (Path.cwd() / "workspace").resolve()
+        fd_path.relative_to(root)
+    except ValueError:
+        os.close(fd)
+        _log.warning("safe_open: fd for %r re-validated outside workspace; refusing", path)
+        raise ValidationError(f"path {path!r} escapes the workspace", field="path") from None
+    return os.fdopen(fd, mode.replace("b", "") + "b" if "b" not in mode else mode, closefd=True) if False else os.fdopen(fd, "rb" if "r" in mode else "wb")
 
 
 def safe_media_path(context: Any, path: str | os.PathLike[str],
@@ -94,9 +141,10 @@ def safe_media_path(context: Any, path: str | os.PathLike[str],
     candidate = Path(os.path.expanduser(str(path)))
     if candidate.is_absolute():
         resolved = candidate.resolve()
-        # allowlist: the chat media roots
+        # allowlist: ONLY data/media (H-23 — the whole ~/.nomorals/data
+        # tree was previously allowlisted).
         home = Path(os.path.expanduser("~/.nomorals")).resolve()
-        media_roots = [home / "data" / "media", home / "data"]
+        media_roots = [home / "data" / "media"]
         for root in media_roots:
             try:
                 resolved.relative_to(root)
@@ -117,13 +165,14 @@ def register(registry: Any) -> None:
         description="Read a text file from the workspace.",
         capability=Capability.FS_READ,
     )
-    def fs_read(path: str, *, encoding: str = "utf-8", max_bytes: int = MAX_READ_BYTES) -> dict[str, Any]:
+    def fs_read(path: str, *, encoding: str = "utf-8", max_bytes: int | None = None) -> dict[str, Any]:
         target = safe_path(context, path, must_exist=True)
         if target.is_dir():
             raise ToolError(f"{target} is a directory")
         size = target.stat().st_size
-        if size > max_bytes:
-            raise ToolError(f"{target.name} is {size} bytes, over the {max_bytes} byte limit")
+        cap = MAX_READ_BYTES if max_bytes is None else max_bytes
+        if cap and size > cap:
+            raise ToolError(f"{target.name} is {size} bytes, over the {cap} byte limit")
         raw = target.read_bytes()
         try:
             content = raw.decode(encoding)
@@ -142,7 +191,11 @@ def register(registry: Any) -> None:
         description="Write text to a file in the workspace, creating parents.",
         capability=Capability.FS_WRITE,
     )
-    def fs_write(path: str, content: str, *, append: bool = False, encoding: str = "utf-8") -> dict[str, Any]:
+    def fs_write(path: str, content: str, *, append: bool = False, encoding: str = "utf-8",
+                 max_write_bytes: int | None = None) -> dict[str, Any]:
+        cap = MAX_WRITE_BYTES if max_write_bytes is None else max_write_bytes
+        if cap and len(content.encode(encoding, errors="ignore")) > cap:
+            raise ToolError(f"refusing to write more than {cap} bytes in one fs_write call")
         target = safe_path(context, path)
         target.parent.mkdir(parents=True, exist_ok=True)
         mode = "a" if append else "w"
@@ -214,8 +267,11 @@ def register(registry: Any) -> None:
         description="Copy a file within the workspace.",
         capability=Capability.FS_WRITE,
     )
-    def fs_copy(source: str, destination: str) -> dict[str, Any]:
+    def fs_copy(source: str, destination: str, *, max_write_bytes: int | None = None) -> dict[str, Any]:
         src = safe_path(context, source, must_exist=True)
+        cap = MAX_WRITE_BYTES if max_write_bytes is None else max_write_bytes
+        if cap and src.stat().st_size > cap:
+            raise ToolError(f"refusing to copy {src.stat().st_size} bytes (cap {cap})")
         dst = safe_path(context, destination)
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dst)
@@ -416,8 +472,8 @@ def register(registry: Any) -> None:
             raise ValidationError("offset must be >= 0", field="offset")
         if length < 1:
             raise ValidationError("length must be positive", field="length")
-        capped = length > MAX_READ_BYTES
-        length = min(length, MAX_READ_BYTES)
+        capped = bool(MAX_READ_BYTES) and length > MAX_READ_BYTES
+        length = length if not MAX_READ_BYTES else min(length, MAX_READ_BYTES)
         if offset >= total:
             return {
                 "path": str(target),
@@ -508,7 +564,7 @@ def register(registry: Any) -> None:
             if truncated:
                 break
             try:
-                if candidate.stat().st_size > max_file_bytes:
+                if max_file_bytes and candidate.stat().st_size > max_file_bytes:
                     skipped_large += 1
                     continue
                 raw = candidate.read_bytes()

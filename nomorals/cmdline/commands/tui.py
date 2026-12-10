@@ -1,11 +1,123 @@
-"""``nm tui`` — terminal UI launcher."""
+"""``nm tui`` — terminal UI launcher.
+
+TUI modes (H-27, both options, new user rule):
+
+* ``"partner"`` (default, safe): plain text routes through the
+  partner runtime — ``PartnerRuntime._handle_control_inner`` for
+  slash commands and ``agent_loop.run_loop`` for plain text — so the
+  TUI gets the same tools, brain gate and Devon as Telegram/WhatsApp.
+  When no runtime/mind is available in this process the TUI falls
+  back to raw model chat and says so.
+* ``"raw"``: raw model chat only (the old behaviour) — no tools, no
+  gate, no Devon. Choose it with ``NM_TUI_MODE=raw`` or
+  ``settings.tui_mode = "raw"`` (or ``context.tui_mode``).
+
+Cancellation: ``/cancel`` sets the submit cancellation token
+(``state._tui_cancel_event``); a pending plain-text dispatch checks
+it before starting and reports "cancelled" instead of running. A
+brain call already in flight cannot be interrupted from here — true
+mid-call interruption needs the curses driver
+(``nomorals/tui/app.py``, outside this worker's file set) to set the
+same token from its cancel key; see the worker report.
+"""
 
 from __future__ import annotations
 
 import argparse
+import os
 import sys
+import threading
+from types import SimpleNamespace
 from typing import Any
 from ...llm.brain import brain_for
+
+#: TUI input modes.
+TUI_MODES = frozenset({"partner", "raw"})
+
+
+def tui_mode_for(context: Any) -> str:
+    """Effective TUI mode: ``"partner"`` (default) or ``"raw"``."""
+    raw = ""
+    try:
+        settings = getattr(context, "settings", None)
+        raw = str(getattr(settings, "tui_mode", "") or "")
+    except Exception:  # noqa: BLE001 - settings read never breaks the TUI
+        raw = ""
+    if not raw:
+        raw = str(getattr(context, "tui_mode", "") or "")
+    if not raw:
+        raw = os.environ.get("NM_TUI_MODE", "")
+    mode = (raw or "partner").strip().lower()
+    return mode if mode in TUI_MODES else "partner"
+
+
+def tui_cancel_event(state: Any) -> threading.Event:
+    """The submit cancellation token for this TUI state (created once)."""
+    event = getattr(state, "_tui_cancel_event", None)
+    if event is None or not isinstance(event, threading.Event):
+        event = threading.Event()
+        try:
+            state._tui_cancel_event = event
+        except Exception:  # noqa: BLE001 - a state that cannot hold it gets a fresh event per call
+            pass
+    return event
+
+
+def _partner_runtime(context: Any) -> Any | None:
+    """The PartnerRuntime attached to this context, if any."""
+    for attr in ("partner_runtime", "runtime", "partner"):
+        runtime = getattr(context, attr, None)
+        if runtime is not None and hasattr(runtime, "_handle_control_inner"):
+            return runtime
+    return None
+
+
+def _route_partner_text(context: Any, state: Any, text: str) -> bool | None:
+    """Route one plain-text line through the partner runtime (H-27).
+
+    Returns True when the runtime answered (reply shown), False when
+    the runtime ran but produced no reply, and None when routing was
+    not possible (no runtime/mind) — the caller then falls back to
+    raw model chat. Never raises.
+    """
+    runtime = _partner_runtime(context)
+    if runtime is None:
+        return None
+    if text.startswith("/"):
+        try:
+            reply = runtime._handle_control_inner(text, "tui", message=None)
+        except Exception as exc:  # noqa: BLE001 - routing failure falls back to raw
+            state.error(f"partner routing failed ({exc}); using raw chat")
+            return None
+        if reply:
+            state.say(str(reply), kind="assistant")
+            return True
+        return False
+    mind = getattr(runtime, "mind", None) or getattr(context, "mind", None)
+    if mind is None:
+        return None
+    try:
+        from ...agents.agent_loop import run_loop
+        from ...social.chat.base import ChatMessage, ChatRef
+        message = ChatMessage(chat=ChatRef.parse("local:tui"),
+                              incoming=True, text=text)
+    except Exception:
+        # A duck-typed stand-in is enough for the loop's context pack.
+        message = SimpleNamespace(
+            chat=SimpleNamespace(platform="local", chat_id="tui",
+                                 kind="dm", thread_id="",
+                                 key="local:tui"),
+            text=text, incoming=True, media=None)
+    try:
+        reply, _ctx = run_loop(mind, text, message=message,
+                               chat_key="local:tui", runtime=runtime)
+    except Exception as exc:  # noqa: BLE001 - routing failure falls back to raw
+        state.error(f"partner routing failed ({exc}); using raw chat")
+        return None
+    if reply:
+        state.say(str(reply), kind="assistant")
+        return True
+    return False
 
 
 
@@ -15,6 +127,9 @@ def _cmd_tui(args: argparse.Namespace, context: Any) -> int:
     from ...tui.app import TuiApp
 
     state = TuiState(status=f"profile {context.settings.profile}")
+    # The submit cancellation token lives on the state so /cancel (a
+    # later submit) and the dispatch below share it.
+    tui_cancel_event(state)
 
     def on_submit(text: str) -> None:
         _dispatch_tui_command(context, state, text)
@@ -44,14 +159,26 @@ def _dispatch_tui_command(context: Any, state: Any, text: str) -> None:
         if command in {"q", "quit", "exit"}:
             raise KeyboardInterrupt
         if command == "help":
+            _mode = tui_mode_for(context)
             state.say(
-                "plain text chats with the active model\n"
+                f"plain text routes through the partner runtime "
+                f"(mode={_mode}; NM_TUI_MODE=raw for raw model chat only)\n"
+                "/cancel cancel the pending submit   "
                 "/mem <text> remember   /recall <query> search memory\n"
                 "/tools list tools   /models list models   /missions list missions\n"
                 "/doctor environment   /clear clear   /quit exit\n"
                 "press ? (or F1) for the full key-binding overlay",
                 kind="info",
             )
+        elif command == "cancel":
+            tui_cancel_event(state).set()
+            state.say("cancelled — the pending submit will not run",
+                      kind="info")
+        elif command == "mode":
+            state.say(f"tui mode: {tui_mode_for(context)} "
+                      "(partner = runtime + tools + brain gate; "
+                      "raw = model chat only; NM_TUI_MODE switches)",
+                      kind="info")
         elif command == "tools":
             for name in context.tools.names():
                 state.tool(name)
@@ -76,9 +203,33 @@ def _dispatch_tui_command(context: Any, state: Any, text: str) -> None:
         elif command == "clear":
             state.clear()
         else:
+            # H-27: the TUI only owns its own commands; any other slash
+            # command belongs to the partner runtime (which serves all
+            # 667 kinds) — route it there in partner mode instead of
+            # erroring. Raw mode, or no runtime, keeps the old error.
+            if tui_mode_for(context) == "partner":
+                _routed = _route_partner_text(context, state, text)
+                if _routed is not None:
+                    return
             state.error(f"unknown command /{command} — try /help")
         return
 
+    # Cancellation token: a /cancel since the last submit stops this
+    # dispatch before it starts (a call already in flight cannot be
+    # interrupted from here — see the module docstring).
+    _cancel = tui_cancel_event(state)
+    if _cancel.is_set():
+        _cancel.clear()
+        state.say("cancelled", kind="info")
+        return
+    # H-27: partner mode routes through the runtime (tools + brain
+    # gate); raw mode — or an unavailable runtime — is raw model chat.
+    if tui_mode_for(context) == "partner":
+        _routed = _route_partner_text(context, state, text)
+        if _routed is not None:
+            return
+        state.say("partner runtime unavailable — raw model chat",
+                  kind="info")
     from ...llm.base import Message, SamplingParams
 
     response = brain_for(context).chat(

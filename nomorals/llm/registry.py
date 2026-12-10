@@ -11,6 +11,19 @@ Two jobs:
 The registry is what makes promotion safe: a fine-tune only becomes the active
 model after its eval row says it beat the incumbent.
 
+The gate has three modes (CR-13 — all implemented, default safe):
+
+* ``"strict"`` (default): :meth:`ModelRegistry.activate` refuses a
+  ``finetune`` with no passing gate record, and ``force`` is not
+  accepted at all — there is no override in strict mode.
+* ``"approval"``: the gate is enforced, but a force override is
+  accepted when it carries a named approver, a reason, and a
+  confirmation token (which must match the registry's expected token
+  when one is configured). The override is logged and recorded.
+* ``"disabled"``: the gate is not enforced — activation works as
+  before, with a loud warning every time. For tests and recovery only;
+  never the production default.
+
 A note on what "uncensored" means here: these are models published without an
 vendor-side refusal layer, chosen because you are running them on your own
 hardware and want the model to follow *your* instructions rather than a vendor's.
@@ -21,10 +34,12 @@ them.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import time
 from dataclasses import dataclass, field
-from typing import Any, Iterable
+from typing import Any, Iterable, Sequence
 
 from ..core.errors import NotFound, ValidationError
 from ..core.ids import new_id
@@ -32,7 +47,13 @@ from ..core.logging_setup import get_logger
 from ..storage.db import Database
 from ..storage.repository import Repository
 
-__all__ = ["CatalogEntry", "MODEL_CATALOG", "ModelRecord", "ModelRegistry", "search_catalog"]
+__all__ = ["CatalogEntry", "GATE_MODES", "MODEL_CATALOG", "ModelRecord", "ModelRegistry", "search_catalog"]
+
+#: Promotion-gate modes (CR-13). ``"strict"`` is the default: no gate
+#: record, no activation, no override. ``"approval"`` allows a force
+#: override with approver + reason + confirmation token. ``"disabled"``
+#: enforces nothing (loud warning per activation).
+GATE_MODES = ("strict", "approval", "disabled")
 
 _log = get_logger(__name__)
 
@@ -315,13 +336,34 @@ class ModelRecord:
 
 
 class ModelRegistry:
-    """Persistent model registry backed by the ``models`` table."""
+    """Persistent model registry backed by the ``models`` table.
 
-    def __init__(self, db: Database) -> None:
+    ``gate_mode`` selects the promotion-gate posture (CR-13):
+    ``"strict"`` (default), ``"approval"``, or ``"disabled"`` — see
+    the module docstring. ``force_token`` is the expected confirmation
+    token for force overrides in ``"approval"`` mode; when empty, the
+    ``NM_PROMOTION_FORCE_TOKEN`` env var is used, and when neither is
+    set any non-empty token counts as confirmation (deliberate, but
+    weak — configure a token in production).
+    """
+
+    def __init__(self, db: Database, *, gate_mode: str = "strict",
+                 force_token: str | None = None) -> None:
+        if gate_mode not in GATE_MODES:
+            raise ValidationError(
+                f"unknown gate_mode {gate_mode!r}; choose from "
+                f"{', '.join(GATE_MODES)}",
+                field="gate_mode",
+            )
         self.repo = Repository(
             db, "models", json_columns=("eval_scores", "metadata"), timestamp_columns=("created_at",)
         )
         self.db = db
+        self.gate_mode = gate_mode
+        self.force_token = (
+            force_token if force_token is not None
+            else os.environ.get("NM_PROMOTION_FORCE_TOKEN", "")
+        )
 
     # ── registration ─────────────────────────────────────────────────────────
     def register(
@@ -419,17 +461,147 @@ class ModelRegistry:
         return ModelRecord.from_row(row) if row else None
 
     # ── activation ───────────────────────────────────────────────────────────
-    def activate(self, name_or_id: str) -> ModelRecord:
-        """Make one model active, deactivating all others. Atomic."""
+    def _has_passing_gate_record(self, model_name: str) -> bool:
+        """True when a training run for this model passed the gate.
+
+        The gate record is the ``training_runs`` row with
+        ``output_model == name`` and ``gate_passed == 1`` — the evidence
+        :meth:`nomorals.training.registry.TrainingRegistry.evaluate`
+        writes. Never raises: a missing table (or any read failure) is
+        "no record", not a pass.
+        """
+        try:
+            rows = self.db.query(
+                "SELECT 1 FROM training_runs "
+                "WHERE output_model = ? AND gate_passed = 1 LIMIT 1",
+                (model_name,),
+            )
+            return bool(rows)
+        except Exception:  # noqa: BLE001 — no evidence is not a pass
+            return False
+
+    def _check_force_token(self, confirmation_token: str) -> bool:
+        """True when the supplied token confirms a force override.
+
+        When the registry has an expected token configured it must
+        match exactly; otherwise any non-empty token counts (the
+        caller still had to deliberately supply one).
+        """
+        token = (confirmation_token or "").strip()
+        if not token:
+            return False
+        if self.force_token:
+            return token == self.force_token
+        return True
+
+    def gate_status(self, name_or_id: str) -> dict[str, Any]:
+        """The gate evidence for a model, shaped for diagnostics."""
         row = self.repo.get(name_or_id) or self.repo.find_one(name=name_or_id)
         if row is None:
             raise NotFound(f"model {name_or_id!r} is not registered")
+        record = ModelRecord.from_row(row)
+        return {
+            "name": record.name,
+            "kind": record.kind,
+            "gate_mode": self.gate_mode,
+            "has_passing_gate_record": (
+                self._has_passing_gate_record(record.name)
+                if record.kind == "finetune" else True
+            ),
+            "gate_required": record.kind == "finetune"
+            and self.gate_mode != "disabled",
+        }
+
+    def _activate_row(self, row: dict[str, Any]) -> ModelRecord:
+        """The raw active-switch, no gate. Used by :meth:`activate`
+        after the gate passes, and by the demote/restore path
+        (:meth:`nomorals.training.registry.TrainingRegistry.demote`),
+        which restores a model that already served — restoring is not
+        a promotion, so the gate does not apply to it."""
         with self.db.transaction():
             self.db.execute("UPDATE models SET active = 0 WHERE active = 1")
             self.db.execute("UPDATE models SET active = 1 WHERE id = ?", (row["id"],))
-        record = self.get(row["id"])
-        _log.info("activated model %s (%s)", record.name, record.kind)
-        return record
+        return self.get(row["id"])
+
+    def activate(
+        self,
+        name_or_id: str,
+        *,
+        force: bool = False,
+        approver: str = "",
+        reason: str = "",
+        confirmation_token: str = "",
+    ) -> ModelRecord:
+        """Make one model active, deactivating all others. Atomic.
+
+        The promotion gate lives here (CR-13), not just in the training
+        registry — any caller that activates a ``finetune`` goes through
+        it, including ``register(activate=True)`` and the CLI. A
+        ``finetune`` activates only with a passing gate record, unless:
+
+        * ``gate_mode == "disabled"`` (loud warning, no enforcement), or
+        * ``gate_mode == "approval"`` and the call is a force override
+          carrying a named ``approver``, a ``reason``, and a valid
+          ``confirmation_token`` (all three; the override is logged).
+
+        In ``"strict"`` mode (the default) ``force`` is not accepted at
+        all. Foundation models are unaffected — the gate is about
+        self-trained models regressing the system, not about choosing a
+        downloaded checkpoint.
+        """
+        row = self.repo.get(name_or_id) or self.repo.find_one(name=name_or_id)
+        if row is None:
+            raise NotFound(f"model {name_or_id!r} is not registered")
+        record = ModelRecord.from_row(row)
+        if record.kind == "finetune" and self.gate_mode != "disabled":
+            if self._has_passing_gate_record(record.name):
+                pass  # gate evidence exists — proceed
+            elif self.gate_mode == "strict":
+                raise ValidationError(
+                    f"refusing to activate finetune {record.name!r}: no "
+                    "passing gate record (no training run with "
+                    "gate_passed=1 for this model); force is not accepted "
+                    "in strict gate mode — evaluate the run first, or "
+                    "rebuild the registry with gate_mode='approval' for "
+                    "an approver-backed override",
+                    field="gate",
+                )
+            else:  # approval mode: force needs all three, or refuse
+                missing = [
+                    part for part, value in (
+                        ("force=True", force),
+                        ("approver", (approver or "").strip()),
+                        ("reason", (reason or "").strip()),
+                        ("confirmation_token",
+                         self._check_force_token(confirmation_token)),
+                    )
+                    if not value
+                ]
+                if missing:
+                    raise ValidationError(
+                        f"refusing to activate finetune {record.name!r} "
+                        "without a passing gate record: force override "
+                        f"is missing {', '.join(missing)} (approval mode "
+                        "requires force=True plus a named approver, a "
+                        "reason, and a valid confirmation token)",
+                        field="gate",
+                    )
+                _log.warning(
+                    "force-activating finetune %s (no passing gate "
+                    "record) — approver=%r reason=%r token=%s",
+                    record.name, approver, reason,
+                    hashlib.sha256(
+                        confirmation_token.encode()).hexdigest()[:16],
+                )
+        elif record.kind == "finetune":
+            _log.warning(
+                "activating finetune %s with the promotion gate DISABLED "
+                "(gate_mode='disabled'); no gate evidence was checked",
+                record.name,
+            )
+        activated = self._activate_row(row)
+        _log.info("activated model %s (%s)", activated.name, activated.kind)
+        return activated
 
     def deactivate(self, name_or_id: str) -> int:
         row = self.repo.get(name_or_id) or self.repo.find_one(name=name_or_id)
@@ -449,27 +621,46 @@ class ModelRegistry:
         return self.get(row["id"])
 
     def beats_incumbent(
-        self, candidate: str, metric: str = "score", *, tolerance: float = 0.0
+        self, candidate: str, metric: str = "score", *, tolerance: float = 0.0,
+        metrics: Sequence[str] | None = None,
     ) -> bool:
         """The promotion gate: is the candidate at least as good as what is live?
 
         Without this check, an auto-finetune loop monotonically degrades the
         system: every run that "trains successfully" gets promoted regardless of
         whether it actually improved anything.
+
+        True only when *both* models are scored on the same metric set
+        (CR-13): an unscored champion used to pass by default
+        (``margin is None`` → pass), and an unscored candidate used to
+        pass when there was no incumbent at all. Now a missing score on
+        either side is a fail, not a pass. ``metrics`` compares on a
+        whole set at once — the candidate must win on *every* metric in
+        it; ``metric`` is the single-metric shorthand for the same rule.
+        With no incumbent live, the candidate still has to be scored —
+        "nothing to beat" is not evidence it is any good.
         """
-        current = self.active()
-        if current is None:
-            return True
+        wanted = tuple(metrics) if metrics is not None else (metric,)
         candidate_record = self.by_name(candidate) or self.repo.get(candidate)
         if candidate_record is None:
             raise NotFound(f"model {candidate!r} is not registered")
         candidate_scores = _scores_of(candidate_record)
-        current_scores = _scores_of(current)
-        if metric not in candidate_scores:
-            return False
-        if metric not in current_scores:
+        for name in wanted:
+            if name not in candidate_scores:
+                return False
+        current = self.active()
+        if current is None:
             return True
-        return float(candidate_scores[metric]) >= float(current_scores[metric]) - tolerance
+        current_scores = _scores_of(current)
+        for name in wanted:
+            if name not in current_scores:
+                return False
+            try:
+                if float(candidate_scores[name]) < float(current_scores[name]) - tolerance:
+                    return False
+            except (TypeError, ValueError):
+                return False
+        return True
 
     # ── maintenance ──────────────────────────────────────────────────────────
     def delete(self, name_or_id: str) -> int:

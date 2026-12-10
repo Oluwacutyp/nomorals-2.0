@@ -13,21 +13,27 @@ One deliberate thought cycle for an autonomous task:
    <nomorals.cognition.trajectories.TrajectoryStore>` so the broker and
    the failure KB learn from it, and returns the reflection.
 
-:class:`ThinkingStore` is the in-memory coordinator: it holds plans and
-acts, delegates the pure steps to the module functions, and owns the
-single impure step (writing trajectories).  Nothing here calls a model
-or takes an autonomous outward action — thinking is deliberation, and
-deliberation never acts on its own.
+:class:`ThinkingStore` is the SQLite-backed coordinator: it holds plans
+and acts in the ``cog_plans`` / ``cog_acts`` tables of the same database
+the :class:`TrajectoryStore
+<nomorals.cognition.trajectories.TrajectoryStore>` uses, delegates the
+pure steps to the module functions, and owns the single impure step
+(writing trajectories).  Nothing here calls a model or takes an
+autonomous outward action — thinking is deliberation, and deliberation
+never acts on its own.
 """
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from ..core.ids import new_short_id
+from ..storage.db import Database
 
 __all__ = [
     "Plan",
@@ -38,6 +44,39 @@ __all__ = [
     "reflect_on",
     "ThinkingStore",
 ]
+
+#: DDL for the durable plan/act tables. Same database as the
+#: TrajectoryStore's ``cog_trajectories`` — one file, one backup story.
+_THINKING_DDL = """
+CREATE TABLE IF NOT EXISTS cog_plans (
+    id                      TEXT PRIMARY KEY,
+    goal                    TEXT NOT NULL DEFAULT '',
+    steps                   TEXT NOT NULL DEFAULT '[]',
+    task_kind               TEXT NOT NULL DEFAULT '',
+    capability              TEXT NOT NULL DEFAULT '',
+    model_id                TEXT NOT NULL DEFAULT '',
+    predicted_confidence    REAL NOT NULL DEFAULT 0.5,
+    status                  TEXT NOT NULL DEFAULT 'planned',
+    created_at              REAL NOT NULL,
+    metadata                TEXT NOT NULL DEFAULT '{}'
+);
+CREATE TABLE IF NOT EXISTS cog_acts (
+    id              TEXT PRIMARY KEY,
+    plan_id         TEXT NOT NULL,
+    step_index      INTEGER NOT NULL DEFAULT 0,
+    step            TEXT NOT NULL DEFAULT '',
+    action_class    TEXT NOT NULL DEFAULT '',
+    success         INTEGER NOT NULL DEFAULT 0,
+    outcome         TEXT NOT NULL DEFAULT '',
+    error           TEXT NOT NULL DEFAULT '',
+    latency_s       REAL NOT NULL DEFAULT 0.0,
+    created_at      REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_cog_acts_plan
+    ON cog_acts(plan_id, step_index);
+CREATE INDEX IF NOT EXISTS idx_cog_plans_created
+    ON cog_plans(created_at);
+"""
 
 
 @dataclass
@@ -186,35 +225,104 @@ def reflect_on(plan: Plan, acts: list[ActRecord]) -> ReflectResult:
 
 
 class ThinkingStore:
-    """In-memory plan/act store + the single impure step (remember).
+    """SQLite-backed plan/act store + the single impure step (remember).
 
     The store never calls a model and never takes an outward action.
-    ``remember`` is the only method that touches durable state, and it
-    only *appends* trajectory rows — it never rewrites history.
+    ``remember`` is the only method that touches durable state beyond
+    the plan/act tables, and it only *appends* trajectory rows — it
+    never rewrites history.
+
+    ``db`` accepts a :class:`Database`, a path, or ``None``. With
+    ``None`` the store uses the trajectory store's database when one
+    is given, else its own ``:memory:`` database — the old zero-arg
+    construction keeps working. Writes are synchronous: callers read
+    immediately after writing.
     """
 
-    def __init__(self, trajectory_store: Any | None = None) -> None:
+    def __init__(
+        self,
+        trajectory_store: Any | None = None,
+        db: Database | str | Path | None = None,
+    ) -> None:
         if trajectory_store is None:
             from .trajectories import TrajectoryStore
 
             trajectory_store = TrajectoryStore(":memory:")
         self.trajectory_store = trajectory_store
+        if db is not None:
+            self.db = db if isinstance(db, Database) else Database(str(db))
+        elif isinstance(getattr(trajectory_store, "db", None), Database):
+            self.db = trajectory_store.db
+        else:
+            self.db = Database(":memory:")
+        self.db.executescript(_THINKING_DDL)
         self._lock = threading.RLock()
-        self._plans: dict[str, Plan] = {}
-        self._acts: dict[str, list[ActRecord]] = {}
+
+    # ── row mapping ──────────────────────────────────────────────────
+    @staticmethod
+    def _plan_from_row(row: dict[str, Any]) -> Plan:
+        try:
+            steps = json.loads(row.get("steps") or "[]")
+        except Exception:  # noqa: BLE001 — corrupt JSON degrades to []
+            steps = []
+        try:
+            metadata = json.loads(row.get("metadata") or "{}")
+        except Exception:  # noqa: BLE001
+            metadata = {}
+        return Plan(
+            id=str(row["id"]),
+            goal=str(row.get("goal") or ""),
+            steps=[str(s) for s in steps] if isinstance(steps, list) else [],
+            task_kind=str(row.get("task_kind") or ""),
+            capability=str(row.get("capability") or ""),
+            model_id=str(row.get("model_id") or ""),
+            predicted_confidence=float(row.get("predicted_confidence") or 0.5),
+            status=str(row.get("status") or "planned"),
+            created_at=float(row.get("created_at") or 0.0),
+            metadata=metadata if isinstance(metadata, dict) else {},
+        )
+
+    @staticmethod
+    def _act_from_row(row: dict[str, Any]) -> ActRecord:
+        return ActRecord(
+            id=str(row["id"]),
+            plan_id=str(row["plan_id"]),
+            step_index=int(row.get("step_index") or 0),
+            step=str(row.get("step") or ""),
+            action_class=str(row.get("action_class") or ""),
+            success=bool(row.get("success")),
+            outcome=str(row.get("outcome") or ""),
+            error=str(row.get("error") or ""),
+            latency_s=float(row.get("latency_s") or 0.0),
+            created_at=float(row.get("created_at") or 0.0),
+        )
+
+    def _set_plan_status(self, plan_id: str, status: str) -> None:
+        self.db.execute(
+            "UPDATE cog_plans SET status = ? WHERE id = ?",
+            (status, plan_id))
 
     # ── plan ─────────────────────────────────────────────────────────
     def new_plan(self, goal: str, steps: list[str] | tuple[str, ...], **kwargs: Any) -> Plan:
         """Create and store a plan (see :func:`make_plan`)."""
         plan = make_plan(goal, steps, **kwargs)
         with self._lock:
-            self._plans[plan.id] = plan
-            self._acts.setdefault(plan.id, [])
+            self.db.execute(
+                "INSERT INTO cog_plans "
+                "(id, goal, steps, task_kind, capability, model_id, "
+                "predicted_confidence, status, created_at, metadata) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (plan.id, plan.goal, json.dumps(plan.steps),
+                 plan.task_kind, plan.capability, plan.model_id,
+                 plan.predicted_confidence, plan.status, plan.created_at,
+                 json.dumps(plan.metadata)))
         return plan
 
     def plan(self, plan_id: str) -> Plan | None:
         with self._lock:
-            return self._plans.get(plan_id)
+            rows = self.db.query(
+                "SELECT * FROM cog_plans WHERE id = ?", (plan_id,))
+        return self._plan_from_row(rows[0]) if rows else None
 
     # ── act ──────────────────────────────────────────────────────────
     def act(
@@ -227,27 +335,36 @@ class ThinkingStore:
     ) -> ActRecord:
         """Execute (record) one step of a stored plan (see :func:`record_act`)."""
         with self._lock:
-            plan = self._plans.get(plan_id)
+            plan = self.plan(plan_id)
             if plan is None:
                 raise ValueError(f"unknown plan {plan_id!r}")
             rec = record_act(plan, step_index, action_class, success, **kwargs)
-            self._acts.setdefault(plan_id, []).append(rec)
-            plan.status = "running"
+            self.db.execute(
+                "INSERT INTO cog_acts "
+                "(id, plan_id, step_index, step, action_class, success, "
+                "outcome, error, latency_s, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (rec.id, rec.plan_id, rec.step_index, rec.step,
+                 rec.action_class, 1 if rec.success else 0, rec.outcome,
+                 rec.error, rec.latency_s, rec.created_at))
+            self._set_plan_status(plan_id, "running")
             return rec
 
     def acts(self, plan_id: str) -> list[ActRecord]:
         with self._lock:
-            return list(self._acts.get(plan_id, []))
+            rows = self.db.query(
+                "SELECT * FROM cog_acts WHERE plan_id = ? "
+                "ORDER BY step_index, created_at, id",
+                (plan_id,))
+        return [self._act_from_row(r) for r in rows]
 
     # ── reflect ──────────────────────────────────────────────────────
     def reflect(self, plan_id: str) -> ReflectResult:
         """Reflect on a stored plan's acts (see :func:`reflect_on`)."""
-        with self._lock:
-            plan = self._plans.get(plan_id)
-            if plan is None:
-                raise ValueError(f"unknown plan {plan_id!r}")
-            acts = list(self._acts.get(plan_id, []))
-        return reflect_on(plan, acts)
+        plan = self.plan(plan_id)
+        if plan is None:
+            raise ValueError(f"unknown plan {plan_id!r}")
+        return reflect_on(plan, self.acts(plan_id))
 
     # ── remember ─────────────────────────────────────────────────────
     def remember(self, plan_id: str) -> dict[str, Any]:
@@ -261,11 +378,10 @@ class ThinkingStore:
         the plan ``done`` (``failed`` when every act failed and at
         least one act exists).
         """
-        with self._lock:
-            plan = self._plans.get(plan_id)
-            if plan is None:
-                raise ValueError(f"unknown plan {plan_id!r}")
-            acts = list(self._acts.get(plan_id, []))
+        plan = self.plan(plan_id)
+        if plan is None:
+            raise ValueError(f"unknown plan {plan_id!r}")
+        acts = self.acts(plan_id)
         reflection = reflect_on(plan, acts)
         written = 0
         for act in acts:
@@ -280,9 +396,9 @@ class ThinkingStore:
             written += 1
         with self._lock:
             if acts and all(not a.success for a in acts):
-                plan.status = "failed"
+                self._set_plan_status(plan_id, "failed")
             else:
-                plan.status = "done"
+                self._set_plan_status(plan_id, "done")
         return {
             "plan_id": plan_id,
             "trajectories_written": written,
@@ -291,11 +407,10 @@ class ThinkingStore:
 
     def summary(self, plan_id: str) -> str:
         """One-paragraph owner-readable summary of a thought cycle."""
-        with self._lock:
-            plan = self._plans.get(plan_id)
-            if plan is None:
-                return f"Unknown plan {plan_id!r}."
-            acts = list(self._acts.get(plan_id, []))
+        plan = self.plan(plan_id)
+        if plan is None:
+            return f"Unknown plan {plan_id!r}."
+        acts = self.acts(plan_id)
         reflection = reflect_on(plan, acts)
         lines = [
             f"🧠 Plan {plan.goal!r} — {plan.status}"

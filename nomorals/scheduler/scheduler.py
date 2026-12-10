@@ -650,6 +650,10 @@ class Scheduler:
         self.run_history_limit = max(1, int(run_history_limit or 100))
         self._started_at: float | None = None
         self._tick_errors = 0
+        #: Consecutive tick-query failures (H-25) + mission watchdog
+        #: (an injected MissionRunner; None = no watchdog on this tick).
+        self._tick_query_failures = 0
+        self.mission_runner = None
         self._ensure_schema()
         _log.info("Scheduler initialized")
     
@@ -2255,7 +2259,15 @@ class Scheduler:
                 WHERE c.next_run <= ? AND t.status = 'pending'
             """, (now,))
         except Exception as exc:  # noqa: BLE001
+            # H-25: a query failure is not "no jobs due" — the rows
+            # were never read, so the jobs stay due and re-queue on
+            # the next tick. Count the streak; the tick must not
+            # silently skip them.
             record_failure("scheduler.tick_cron_rows", exc)
+            self._tick_errors += 1
+            self._tick_query_failures += 1
+            _log.error("scheduler tick: cron query failed (%s, streak %d)",
+                       type(exc).__name__, self._tick_query_failures)
             cron_rows = []
         for row in cron_rows:
             if self._maybe_defer(row, defer_heavy, pressure_reasons):
@@ -2274,6 +2286,8 @@ class Scheduler:
             """, (now,))
         except Exception as exc:  # noqa: BLE001
             record_failure("scheduler.tick_reminder_rows", exc)
+            self._tick_errors += 1
+            self._tick_query_failures += 1
             reminder_rows = []
         for row in reminder_rows:
             if self._maybe_defer(row, defer_heavy, pressure_reasons):
@@ -2289,6 +2303,8 @@ class Scheduler:
             """)
         except Exception as exc:  # noqa: BLE001
             record_failure("scheduler.tick_task_rows", exc)
+            self._tick_errors += 1
+            self._tick_query_failures += 1
             task_rows = []
         for row in task_rows:
             metadata = self._row_metadata(row)
@@ -2308,6 +2324,15 @@ class Scheduler:
             )
             self._emit("deferred", {"count": deferred,
                                     "reasons": pressure_reasons})
+        # H-25: run health() + self_heal() on stuck missions each tick.
+        runner = getattr(self, "mission_runner", None)
+        if runner is not None:
+            try:
+                _health = runner.health()
+                for _mid in (_health or {}).get("stuck") or []:
+                    runner.self_heal(_mid, background=True)
+            except Exception as exc:  # noqa: BLE001 - watchdog never breaks the tick
+                record_failure("scheduler.mission_watchdog", exc)
 
     # ── firing (missed-fire / overlap / timeout / retry / dead-letter) ──
 
@@ -2368,7 +2393,10 @@ class Scheduler:
         meta = self._row_metadata(row)
         action = row["action"]
         parameters = json.loads(row["parameters"])
-        timeout_s = float(meta.get("timeout_s") or 0.0)
+        # H-25: a per-job execution-time bound (default 300s; an
+        # explicit timeout_s=0 in metadata opts out). A slow _fire_*
+        # used to stall every other due job in this single-threaded tick.
+        timeout_s = float(meta.get("timeout_s") if meta.get("timeout_s") is not None else 300.0)
 
         decision = self._overlap_decision(task_id, meta)
         if decision == "skip":
@@ -2529,7 +2557,7 @@ class Scheduler:
         meta = self._row_metadata(row)
         action = row["action"]
         parameters = json.loads(row["parameters"])
-        timeout_s = float(meta.get("timeout_s") or 0.0)
+        timeout_s = float(meta.get("timeout_s") if meta.get("timeout_s") is not None else 300.0)
 
         decision = self._overlap_decision(task_id, meta)
         if decision == "skip":
@@ -2680,7 +2708,7 @@ class Scheduler:
         meta = self._row_metadata(row)
         action = row["action"]
         parameters = json.loads(row["parameters"])
-        timeout_s = float(meta.get("timeout_s") or 0.0)
+        timeout_s = float(meta.get("timeout_s") if meta.get("timeout_s") is not None else 300.0)
         run_at = float(meta.get("run_at") or now)
 
         decision = self._overlap_decision(task_id, meta)

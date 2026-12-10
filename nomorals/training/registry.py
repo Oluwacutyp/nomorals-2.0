@@ -9,6 +9,20 @@ The gate is not advisory. ``promote()`` refuses to activate a model that did not
 pass ``ModelRegistry.beats_incumbent()`` unless the caller explicitly overrides
 with ``force=True`` — and an override is recorded in the run row, because a human
 deciding to ship a worse model should be visible in the history.
+
+Gate modes (CR-13 — all implemented, default safe; see
+``nomorals.llm.registry.GATE_MODES``):
+
+* ``"strict"`` (default): the gate decides. ``force`` is not accepted.
+* ``"approval"``: the gate decides, but a force override is accepted
+  with a named approver, a reason, and a valid confirmation token.
+* ``"disabled"``: the gate is not consulted — promotion works as
+  before, with a loud warning. Tests and recovery only.
+
+``demote()`` restores the displaced model through the registry's
+restore path (not a promotion, so the gate does not apply); if the
+restore fails the failure is loud and the run stays ``PROMOTED``
+until the old model is actually serving again.
 """
 
 from __future__ import annotations
@@ -21,10 +35,10 @@ from typing import Any
 from ..core.errors import NotFound, ValidationError
 from ..core.ids import new_id
 from ..core.logging_setup import get_logger
-from ..llm.registry import ModelRegistry
+from ..llm.registry import GATE_MODES, ModelRegistry
 from ..storage.repository import Repository
 
-__all__ = ["TrainingRun", "TrainingRegistry", "RunStatus", "PROMOTION_STAGES"]
+__all__ = ["TrainingRun", "TrainingRegistry", "RunStatus", "PROMOTION_STAGES", "GATE_MODES"]
 
 _log = get_logger(__name__)
 
@@ -156,13 +170,35 @@ def _decode(raw: Any) -> dict[str, Any]:
 class TrainingRegistry:
     """Run bookkeeping plus the promotion decision."""
 
-    def __init__(self, db: Any, *, models: ModelRegistry | None = None) -> None:
+    def __init__(
+        self,
+        db: Any,
+        *,
+        models: ModelRegistry | None = None,
+        gate_mode: str = "strict",
+        force_token: str | None = None,
+    ) -> None:
         self.db = db
         self.repo = Repository(
             db, "training_runs", json_columns=("config", "metrics"),
             timestamp_columns=("created_at",),
         )
-        self.models = models or ModelRegistry(db)
+        # The ModelRegistry owns activate(), so its mode governs the
+        # gate. When the caller supplies a registry, its mode wins;
+        # otherwise this registry builds one in the requested mode.
+        if models is not None:
+            self.models = models
+            self.gate_mode = models.gate_mode
+        else:
+            if gate_mode not in GATE_MODES:
+                raise ValidationError(
+                    f"unknown gate_mode {gate_mode!r}; choose from "
+                    f"{', '.join(GATE_MODES)}",
+                    field="gate_mode",
+                )
+            self.gate_mode = gate_mode
+            self.models = ModelRegistry(
+                db, gate_mode=gate_mode, force_token=force_token)
 
     # ── seam table (None on the SQLite default) ──────────────────────────
     # Mongo P3: with a document store attached, training_runs route
@@ -298,7 +334,25 @@ class TrainingRegistry:
         margin: float | None = None
         if challenger_score is not None and champion_score is not None:
             margin = challenger_score - champion_score
-        passed = beats and (margin is None or margin >= min_gain)
+        # CR-13: an unscored champion (or challenger) used to pass
+        # because ``margin is None`` satisfied the check. Now a missing
+        # margin is a fail — "no evidence it is better" is not a pass.
+        # The one honest exception is no champion at all: with nothing
+        # live, a scored challenger cannot regress anything.
+        if champion is None:
+            passed = beats and challenger_score is not None
+            reason = "" if passed else "challenger has no score to promote on"
+        elif margin is None:
+            passed = False
+            reason = (
+                "cannot compare: "
+                + ("challenger unscored on " if challenger_score is None else "")
+                + ("champion unscored on " if champion_score is None else "")
+                + f"'{metric}'"
+            )
+        else:
+            passed = beats and margin >= min_gain
+            reason = "" if passed else f"margin {margin:.6f} < min_gain {min_gain}"
         run.gate_passed = passed
         run.metadata = {
             **run.metadata,
@@ -308,6 +362,7 @@ class TrainingRegistry:
                 "champion": champion_name or None, "champion_score": champion_score,
                 "margin": margin, "beats_incumbent": beats,
                 "evaluated_at": time.time(),
+                "reason": reason,
             },
         }
         self.save(run)
@@ -368,15 +423,26 @@ class TrainingRegistry:
         }
 
     def promote(
-        self, run: TrainingRun, *, force: bool = False, stage: str = "full"
+        self, run: TrainingRun, *, force: bool = False, stage: str = "full",
+        approver: str = "", reason: str = "", confirmation_token: str = "",
     ) -> bool:
         """Promote the trained model through ``stage``.
 
         Stages (the progressive-rollout ladder): ``shadow`` (registered,
         serves 0% traffic — observation only), ``canary`` (partial traffic),
         ``full`` (activated — the old behavior).  Refuses unless the gate
-        passed, unless ``force=True`` (recorded).  The displaced model is
-        recorded so :meth:`demote` can roll back to it.
+        passed, unless the gate mode allows an override:
+
+        * ``"strict"`` (default): ``force`` is not accepted — a failed
+          gate is a rejection, full stop.
+        * ``"approval"``: ``force=True`` is accepted only with a named
+          ``approver``, a ``reason``, and a valid ``confirmation_token``
+          (all three; the override is recorded on the run).
+        * ``"disabled"``: the gate is not consulted at all (loud
+          warning); the model promotes on the training result alone.
+
+        The displaced model is recorded so :meth:`demote` can roll back
+        to it.
         """
         if stage not in PROMOTION_STAGES:
             raise ValidationError(
@@ -395,10 +461,42 @@ class TrainingRegistry:
                 run.name, run.metrics.get("score"),
             )
             return False
+        if not run.gate_passed and force:
+            if self.gate_mode == "strict":
+                raise ValidationError(
+                    f"run {run.name} failed the gate and force is not "
+                    "accepted in strict gate mode — rebuild the registry "
+                    "with gate_mode='approval' for an approver-backed "
+                    "override, or fix the model",
+                    field="force",
+                )
+            if self.gate_mode == "approval":
+                missing = [
+                    part for part, value in (
+                        ("approver", (approver or "").strip()),
+                        ("reason", (reason or "").strip()),
+                        ("confirmation_token",
+                         self.models._check_force_token(confirmation_token)),
+                    )
+                    if not value
+                ]
+                if missing:
+                    raise ValidationError(
+                        "force-promotion requires a named approver, a "
+                        f"reason, and a valid confirmation token; missing "
+                        f"{', '.join(missing)}",
+                        field="force",
+                    )
+            # "disabled": the gate is not consulted; force is a no-op.
         previous = self.models.active()
         previous_name = previous.name if previous and previous.name != run.output_model else ""
         if stage == "full":
-            self.models.activate(run.output_model)
+            self.models.activate(
+                run.output_model,
+                force=force and not run.gate_passed,
+                approver=approver, reason=reason,
+                confirmation_token=confirmation_token,
+            )
             run.status = RunStatus.PROMOTED
         else:
             # shadow/canary: the model is registered and marked, but the
@@ -413,8 +511,29 @@ class TrainingRegistry:
         }
         if force and not run.gate_passed:
             # A human overrode the gate. That belongs in the record.
-            run.metadata = {**run.metadata, "forced_promotion": True, "forced_at": time.time()}
-            _log.warning("run %s force-promoted despite failing the gate", run.name)
+            # The confirmation token itself is never stored — only a
+            # fingerprint, so the audit trail proves a token was
+            # presented without leaking it.
+            import hashlib as _hashlib
+
+            run.metadata = {
+                **run.metadata,
+                "forced_promotion": True,
+                "forced_at": time.time(),
+                "forced_by": approver,
+                "force_reason": reason,
+                "force_token_fingerprint": _hashlib.sha256(
+                    confirmation_token.encode()).hexdigest()[:16],
+            }
+            _log.warning(
+                "run %s force-promoted despite failing the gate "
+                "(approver=%r reason=%r)", run.name, approver, reason)
+        if self.gate_mode == "disabled" and not run.gate_passed:
+            _log.warning(
+                "run %s promoted with the promotion gate DISABLED "
+                "(gate_mode='disabled') despite failing the gate",
+                run.name,
+            )
         return self.save(run).status in {RunStatus.PROMOTED, RunStatus.SHADOW, RunStatus.CANARY}
 
     def demote(self, run: TrainingRun, *, reason: str = "") -> bool:
@@ -423,6 +542,14 @@ class TrainingRegistry:
         The run keeps its evaluation history; its status returns to DONE
         with a demotion record, so the audit trail shows the full
         promote → demote arc instead of a deletion.
+
+        CR-13: a failed restore is LOUD and the run stays ``PROMOTED``
+        until the old model is actually serving again. The old code
+        swallowed the reactivation failure, marked the run DONE, and
+        left the bad model live while the record claimed it was rolled
+        back. Now a restore failure logs at error level, records the
+        error on the run, and returns ``False`` with the status
+        untouched — the caller must retry or intervene, not assume.
         """
         previous = run.metadata.get("promoted_over")
         if run.status not in {RunStatus.PROMOTED, RunStatus.SHADOW, RunStatus.CANARY}:
@@ -432,9 +559,32 @@ class TrainingRegistry:
             )
         if previous:
             try:
-                self.models.activate(previous)
+                # Restore, not promotion: the displaced model already
+                # served, so the gate does not apply — use the raw
+                # switch, and fail loudly if the model is gone.
+                prev_row = (self.models.repo.get(previous)
+                            or self.models.repo.find_one(name=previous))
+                if prev_row is None:
+                    raise NotFound(
+                        f"displaced model {previous!r} is no longer "
+                        "registered; cannot restore it")
+                self.models._activate_row(prev_row)
             except Exception as exc:  # noqa: BLE001 — the old artifact may be gone
-                _log.warning("demote: could not reactivate %s: %s", previous, exc)
+                _log.error(
+                    "demote: could not reactivate %s: %s — run %s STAYS "
+                    "PROMOTED until the old model is serving again",
+                    previous, exc, run.name,
+                )
+                run.metadata = {
+                    **run.metadata,
+                    "demote_failed": True,
+                    "demote_error": str(exc)[:300],
+                    "demote_failed_at": time.time(),
+                    "demote_reason": reason,
+                    "restored_model": None,
+                }
+                self.save(run)
+                return False
         run.status = RunStatus.DONE
         run.metadata = {
             **run.metadata,

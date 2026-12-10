@@ -157,10 +157,16 @@ def _step_policy(step: Any) -> dict[str, Any]:
     backoff = max(0.0, min(300.0, backoff))
     if retries and backoff <= 0.0:
         backoff = 2.0
-    try:
-        timeout_s = float(payload.get("timeout_s") or 0.0)
-    except (TypeError, ValueError):
-        timeout_s = 0.0
+    # H-7: an absent timeout_s takes the default bound (300s); an
+    # explicit 0 opts out (no timeout, the old behaviour).
+    _raw_timeout = payload.get("timeout_s")
+    if _raw_timeout is None:
+        timeout_s = DEFAULT_AGENT_STEP_TIMEOUT_S
+    else:
+        try:
+            timeout_s = float(_raw_timeout)
+        except (TypeError, ValueError):
+            timeout_s = DEFAULT_AGENT_STEP_TIMEOUT_S
     timeout_s = max(0.0, timeout_s)
     try:
         schedule_timeout_s = float(payload.get("schedule_timeout_s") or 0.0)
@@ -205,6 +211,18 @@ _NONRETRYABLE_PREFIXES = ("ValidationError:",)
 #: Error classes (adaptive-retry practice: rate_limit gets gentler,
 #: longer backoff than a plain transient blip).
 ERROR_TRANSIENT = "transient"
+
+#: Default per-step agent timeout (H-7): a step with no explicit
+#: ``timeout_s`` in its policy runs under this bound instead of
+#: running forever. An explicit ``timeout_s: 0`` in the step policy
+#: opts out (no timeout); an absent key takes this default.
+DEFAULT_AGENT_STEP_TIMEOUT_S = 300.0
+
+#: Sentinel for MissionRunner's ``idempotency`` parameter: omitted
+#: (default) -> build an IdempotencyStore from the context db
+#: (dedupe ON by default); ``None`` -> explicit opt-out (the old
+#: always-execute path); a store -> that store.
+_IDEMPOTENCY_UNSET = object()
 ERROR_RATE_LIMIT = "rate_limit"
 ERROR_SERVER = "server_error"
 ERROR_PERMANENT = "permanent"
@@ -474,6 +492,14 @@ class MissionResult:
     seconds: float = 0.0
     error: str = ""
 
+    #: Process fallbacks + per-kind step counts (M-15): surfaced in
+    #: every ExecutionReport / mission summary so a degraded run is
+    #: visible, never silent. ``process_fallbacks`` counts steps whose
+    #: executor fell back from a process pool to threads (0 when the
+    #: runner never saw one); ``per_kind`` counts steps by plan kind.
+    process_fallbacks: int = 0
+    per_kind: dict[str, int] = field(default_factory=dict)
+
     @property
     def ok(self) -> bool:
         return self.status == MissionStatus.DONE
@@ -494,6 +520,8 @@ class MissionResult:
             "lessons": self.lessons,
             "seconds": round(self.seconds, 3),
             "error": self.error,
+            "process_fallbacks": self.process_fallbacks,
+            "per_kind": dict(self.per_kind),
         }
 
 
@@ -515,7 +543,7 @@ class MissionRunner:
         clock: Callable[[], float] = time.monotonic,
         milestones: bool = True,
         milestone_reporter: MissionMilestones | None = None,
-        idempotency: IdempotencyStore | None = None,
+        idempotency: Any = _IDEMPOTENCY_UNSET,
         artifact_store: Any | None = None,
         orchestrator_factory: Callable[[], Any] | None = None,
     ) -> None:
@@ -543,14 +571,24 @@ class MissionRunner:
         # MasterOrchestrator; tests inject a stub so replanning is
         # deterministic.  None = build the real one lazily per use.
         self._orchestrator_factory = orchestrator_factory
-        # Idempotency (Wave J): when set, each step execution is wrapped in
-        # ``dedupe`` keyed by (mission, step name, goal, role). A step that
-        # already completed is never re-executed on resume/retry — its stored
-        # outcome is replayed instead — so a crash between a step's side
-        # effects and its checkpoint cannot duplicate them. A step that ran
-        # but reported ok=False is recorded as *failed* and may retry.
-        # ``None`` (the default) keeps the historical always-execute path.
-        self.idempotency = idempotency
+        # Idempotency (Wave J, H-7): when set, each step execution is
+        # wrapped in ``dedupe`` keyed by (mission, step name, goal,
+        # role). A step that already completed is never re-executed on
+        # resume/retry — its stored outcome is replayed instead — so a
+        # crash between a step's side effects and its checkpoint cannot
+        # duplicate them. A step that ran but reported ok=False is
+        # recorded as *failed* and may retry. Wired by DEFAULT now:
+        # omitted -> a store is built from the context db (opt-out is
+        # ``idempotency=None``); a db-less context stays store-less.
+        # NOTE (registry change needed, outside this worker's files):
+        # destructive tools should additionally REQUIRE an
+        # idempotency key at the registry boundary
+        # (``nomorals/tools/registry.py`` ``registry.call``) — this
+        # runner can only scope its own steps; see the worker report.
+        if idempotency is _IDEMPOTENCY_UNSET:
+            self.idempotency = self._default_idempotency_store()
+        else:
+            self.idempotency = idempotency
         # Artifact store for acceptance verification (see _verify_acceptance).
         # Injected in tests; otherwise built lazily from the context db so
         # merely constructing a runner never touches the filesystem.
@@ -577,6 +615,23 @@ class MissionRunner:
             self.reporter = None
 
     # ── lifecycle ────────────────────────────────────────────────────────────
+
+    def _default_idempotency_store(self) -> IdempotencyStore | None:
+        """Build the default IdempotencyStore from the context db.
+
+        Best-effort: a db-less context, or a db that cannot create
+        the table, yields None (no dedupe) instead of breaking
+        construction — merely constructing a runner never touches
+        the filesystem beyond the store's own schema ensure.
+        """
+        db = getattr(self.context, "db", None)
+        if db is None:
+            return None
+        try:
+            return IdempotencyStore(db)
+        except Exception as exc:  # noqa: BLE001 - dedupe is best-effort at construction
+            _log.debug("mission idempotency store unavailable: %s", exc)
+            return None
 
     def cancel(self, reason: str = "cancelled") -> None:
         """Cooperative cancellation, checked between steps."""
@@ -1125,11 +1180,76 @@ class MissionRunner:
             return False
         return age <= _stale_heartbeat_after()
 
+    def _claim_run_atomic(self, mission: Mission, token: str,
+                          now: float) -> bool | None:
+        """Atomic claim attempt (H-25).
+
+        ``UPDATE missions SET state = json_set(state, '$.run_claim',
+        ...) WHERE id = ? AND (no claim OR claim stale)`` — a single
+        statement, so two drivers racing cannot both claim. Returns
+        True when this driver won the claim, False when a live claim
+        already holds it, and None when the DB cannot do the atomic
+        path (caller falls back to the legacy check-then-save).
+        """
+        db = getattr(self.store, "db", None)
+        if db is None:
+            return None
+        try:
+            stale_after = _stale_heartbeat_after()
+        except Exception:  # noqa: BLE001 - stale window is a constant
+            stale_after = 300.0
+        try:
+            cur = db.execute(
+                "UPDATE missions SET state = json_set("
+                "state, '$.run_claim', json_object("
+                "'token', ?, 'pid', ?, 'at', ?)) "
+                "WHERE id = ? AND ("
+                "json_extract(state, '$.run_claim.token') IS NULL "
+                "OR json_extract(state, '$.run_claim.at') IS NULL "
+                "OR json_extract(state, '$.run_claim.at') < ?)",
+                (token, os.getpid(), now, mission.id, now - stale_after))
+        except Exception as exc:  # noqa: BLE001 - atomic path unavailable
+            _log.debug("mission atomic claim unavailable for %s: %s",
+                       mission.id, exc)
+            return None
+        try:
+            rowcount = int(getattr(cur, "rowcount", -1))
+        except (TypeError, ValueError):
+            return None
+        if rowcount == 1:
+            return True
+        if rowcount == 0:
+            return False
+        return None
+
     def _claim_run(self, mission: Mission) -> str:
         """Claim ``mission`` for this run. Raises ValidationError when a
         live driver already holds it."""
         from ..core.ids import new_id
 
+        _token = new_id("run")
+        _now = time.time()
+        _atomic = self._claim_run_atomic(mission, _token, _now)
+        if _atomic is True:
+            mission.state["run_claim"] = {
+                "token": _token, "pid": os.getpid(), "at": _now}
+            self._run_claims[mission.id] = _token
+            return _token
+        if _atomic is False:
+            # A live claim holds it (or a stale one the SQL could not
+            # steal — re-read to tell the two apart before refusing).
+            persisted = (self.store.get(mission.id).state or {}).get(
+                "run_claim") or {}
+            if isinstance(persisted, dict) and persisted.get("token") \
+                    and self._claim_is_live(persisted):
+                raise ValidationError(
+                    f"mission {mission.id} is already being driven "
+                    f"(pid {persisted.get('pid')}) — refusing a second "
+                    "concurrent driver; resume it after the current run "
+                    "finishes or dies")
+            # Stale claim the atomic path could not steal (odd DB):
+            # fall through to the legacy path below, which re-checks
+            # liveness and overwrites it.
         existing = (mission.state or {}).get("run_claim")
         if (isinstance(existing, dict) and existing.get("token")
                 and self._claim_is_live(existing)):
@@ -1453,16 +1573,18 @@ class MissionRunner:
     def _max_parallel(self, mission: Mission) -> int:
         """Bounded intra-level parallelism, from ``metadata["max_parallel"]``.
 
-        Default 1: the historical strictly-sequential path. Above 1, the
-        independent steps of one dependency level run on a thread pool
-        (levels stay the synchronization barrier). Clamped to 1..8.
-        Opt-in because agents share ``self.context`` — parallel steps must
-        be thread-safe.
+        Default 2 (M-15, bounded > 1): independent steps of one
+        dependency level run on a thread pool (levels stay the
+        synchronization barrier). Clamped to 1..8. An explicit
+        ``max_parallel: 1`` in metadata still opts back to the
+        strictly-sequential path; agents share ``self.context``, so
+        parallel steps must be thread-safe.
         """
         try:
-            n = int((mission.metadata or {}).get("max_parallel") or 1)
+            raw = (mission.metadata or {}).get("max_parallel")
+            n = int(raw) if raw is not None else 2
         except (TypeError, ValueError):
-            n = 1
+            n = 2
         return max(1, min(8, n))
 
     def _record_blocked(self, mission: Mission, step: Any,
@@ -2544,6 +2666,21 @@ class MissionRunner:
         })
         if status == MissionStatus.FAILED:
             self._escalate(mission, error)
+        # M-15: surface per-kind counts + process fallbacks in the
+        # terminal summary. Kinds come from the persisted plan; a step
+        # with no plan kind counts under "unknown".
+        _kind_by_name: dict[str, str] = {}
+        try:
+            for _entry in (mission.state or {}).get("plan") or []:
+                if isinstance(_entry, dict) and _entry.get("name"):
+                    _kind_by_name[str(_entry.get("name"))] = str(
+                        _entry.get("kind") or "unknown")
+        except Exception:  # noqa: BLE001 - summary telemetry never breaks finish
+            _kind_by_name = {}
+        _per_kind: dict[str, int] = {}
+        for _outcome in steps:
+            _kind = _kind_by_name.get(_outcome.step, "unknown")
+            _per_kind[_kind] = _per_kind.get(_kind, 0) + 1
         _log.info("mission %s finished: %s (success=%s)", mission.id, status, mission.success)
         return MissionResult(
             mission_id=mission.id,
@@ -2555,6 +2692,8 @@ class MissionRunner:
             lessons=lessons,
             seconds=self._clock() - started,
             error=error,
+            process_fallbacks=int(getattr(self, "_process_fallbacks", 0) or 0),
+            per_kind=_per_kind,
         )
 
     def _verify_delegation(

@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Sequence
 
 from ..core.logging_setup import get_logger
+from ..retrieval.spine import rrf_fuse as _spine_rrf_fuse
 
 _log = get_logger(__name__)
 
@@ -49,14 +50,34 @@ class Hit:
 def rrf_fuse(vector_ids: Sequence[str], bm25_ids: Sequence[str],
              k: int = RRF_K, *,
              vector_weight: float = 1.0,
-             bm25_weight: float = 1.0) -> list[tuple[str, float, int | None, int | None]]:
+             bm25_weight: float = 1.0,
+             via_spine: bool = True) -> list[tuple[str, float, int | None, int | None]]:
     """Reciprocal Rank Fusion: score = Σ weight/(k + rank) per signal.
 
     Returns (id, fused_score, vector_rank, bm25_rank) sorted by score desc,
     ties broken on id for determinism. Lane weights let the caller lean on
     the signal it trusts more for a query (e.g. BM25 up for identifier-
     heavy queries like "Ada" or "2026-10-14").
+
+    ``via_spine=True`` (default) delegates the scoring to the single
+    retrieval spine (:func:`nomorals.retrieval.spine.rrf_fuse`) so
+    memory and the spine can never drift apart again. The spine
+    scores ``weight / (k + rank + 1)`` while this function scores
+    ``weight / (k + rank)``, so ``k - 1`` is passed to compensate the
+    off-by-one — scores are identical either way.
+    ``via_spine=False`` keeps the original local loop (e.g. for
+    callers that cannot import the spine).
     """
+    if via_spine:
+        fused = _spine_rrf_fuse(
+            [list(vector_ids), list(bm25_ids)], k=k - 1,
+            weights=[vector_weight, bm25_weight])
+        vranks = {uid: rank for rank, uid in enumerate(vector_ids)}
+        branks = {uid: rank for rank, uid in enumerate(bm25_ids)}
+        return sorted(
+            ((uid, s, vranks.get(uid), branks.get(uid))
+             for uid, s in fused.items()),
+            key=lambda t: (-t[1], t[0]))
     scores: dict[str, float] = {}
     vranks: dict[str, int] = {}
     branks: dict[str, int] = {}

@@ -468,13 +468,18 @@ class SettingsFallbackTests(unittest.TestCase):
         server = APIServer(SimpleNamespace(tools=_registry(), settings=settings))
         self.assertEqual(server.max_body_bytes, 2 * 1_048_576)
 
-    def test_max_body_bytes_defaults_to_1mib_without_settings(self) -> None:
+    def test_max_body_bytes_defaults_to_unlimited_without_settings(self) -> None:
         server = APIServer(SimpleNamespace(tools=_registry()))
+        self.assertEqual(server.max_body_bytes, 0)
         self.assertEqual(server.max_body_bytes, DEFAULT_MAX_BODY_BYTES)
 
     def test_invalid_max_body_bytes_rejected(self) -> None:
         with self.assertRaises(ValueError):
-            APIServer(SimpleNamespace(tools=_registry()), max_body_bytes=0)
+            APIServer(SimpleNamespace(tools=_registry()), max_body_bytes=-1)
+
+    def test_max_body_bytes_zero_means_unlimited(self) -> None:
+        server = APIServer(SimpleNamespace(tools=_registry()), max_body_bytes=0)
+        self.assertEqual(server.max_body_bytes, 0)
 
 
 if __name__ == "__main__":

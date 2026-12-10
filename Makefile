@@ -24,8 +24,9 @@ test-verbose: ## Run the full suite, naming each test
 test-one: ## Run one module: make test-one M=tests/test_agents.py
 	@$(PYTHON) -u -m pytest $(M) -v
 
-lint: ## Ruff check (absent tool = honest skip; installed tool's findings FAIL)
+lint: ## Ruff check (absent tool FAILS in CI, honest skip locally)
 	@if ! $(PYTHON) -c "import ruff" 2>/dev/null; then \
+		if [ -n "$${CI:-}" ]; then echo "ruff not installed in CI — failing (H-36: missing lint tool must fail in CI)"; exit 1; fi; \
 		echo "ruff not installed — pip install ruff (optional); lint skipped"; \
 	else \
 		$(PYTHON) -m ruff check $(PKG) tests; \
@@ -36,15 +37,17 @@ gates: ## The gates CI enforces: ruff ratchet + committed-secret scan + personal
 	@$(PYTHON) -m nomorals.tools.secret_scan
 	@$(PYTHON) -m unittest tests.test_surface_laws
 
-typecheck: ## mypy check (absent tool = honest skip; installed tool's findings FAIL)
+typecheck: ## mypy check (absent tool FAILS in CI, honest skip locally)
 	@if ! command -v mypy >/dev/null 2>&1; then \
+		if [ -n "$${CI:-}" ]; then echo "mypy not installed in CI — failing (H-36: missing typecheck tool must fail in CI)"; exit 1; fi; \
 		echo "mypy not installed — pip install mypy (optional); typecheck skipped"; \
 	else \
 		mypy $(PKG); \
 	fi
 
-fmt: ## Format with ruff (absent tool = honest skip; a format error FAILS)
+fmt: ## Format with ruff (absent tool FAILS in CI, honest skip locally)
 	@if ! $(PYTHON) -c "import ruff" 2>/dev/null; then \
+		if [ -n "$${CI:-}" ]; then echo "ruff not installed in CI — failing (H-36)"; exit 1; fi; \
 		echo "ruff not installed — pip install ruff (optional); fmt skipped"; \
 	else \
 		$(PYTHON) -m ruff format $(PKG) tests; \

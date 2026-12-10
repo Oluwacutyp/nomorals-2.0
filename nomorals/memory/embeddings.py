@@ -174,6 +174,25 @@ class Embedder:
     #: :func:`select_for_profile` and surfaced in stats.
     QUALITY_LADDER = ("hashing", "native", "router")
 
+    #: Fallback modes for provider failure (H-14 — both implemented,
+    #: default safe). ``"hashing"`` (default) falls back to
+    #: deterministic hashing vectors — recall keeps working offline,
+    #: and the degradation is now LOUD (bus event + health flag +
+    #: warning log on first fallback), not a debug line.
+    #: ``"raise"`` fails loudly instead: the provider error propagates
+    #: so a caller that must have semantic quality never silently
+    #: gets lexical vectors.
+    FALLBACK_MODES = ("hashing", "raise")
+
+    #: Re-probe the provider this often (seconds) even after a
+    #: successful probe — a provider that comes back must be picked up
+    #: again (the old code cached the probe result forever).
+    DEFAULT_PROBE_TTL_S = 3600.0
+    #: Re-probe after this many consecutive hashing fallbacks even
+    #: inside the TTL — a provider flapping back to life between
+    #: probes should not wait out the hour.
+    DEFAULT_REPROBE_AFTER_FALLBACKS = 10
+
     def __init__(
         self,
         *,
@@ -183,21 +202,57 @@ class Embedder:
         router: Any = None,
         ngram: int = 2,
         cache_size: int = 4096,
+        fallback_mode: str = "hashing",
+        probe_ttl_s: float = DEFAULT_PROBE_TTL_S,
+        reprobe_after_fallbacks: int = DEFAULT_REPROBE_AFTER_FALLBACKS,
+        bus: Any = None,
     ) -> None:
+        if fallback_mode not in self.FALLBACK_MODES:
+            raise ValueError(
+                f"unknown fallback_mode {fallback_mode!r}; choose from "
+                f"{', '.join(self.FALLBACK_MODES)}")
         self.provider = provider
         self.model = model
+        # The store dimension is PINNED at construction (H-14): a probe
+        # must never mutate it. Provider vectors that arrive in another
+        # dimension are truncated/padded to this one (see _fit) — the
+        # exact drift that used to break VectorStore._load() and force
+        # lexical-only recall is now impossible by construction.
         self.dimensions = dimensions
         self.router = router
         self.ngram = max(1, ngram)
         self._cache: dict[str, list[float]] = {}
         self._cache_size = cache_size
         self.stats = {"calls": 0, "texts": 0, "cache_hits": 0, "fallbacks": 0}
+        self.fallback_mode = fallback_mode
+        self.probe_ttl_s = max(0.0, float(probe_ttl_s))
+        self.reprobe_after_fallbacks = max(1, int(reprobe_after_fallbacks))
+        #: Optional event bus for degradation surfacing (see _emit).
+        self.bus = bus
+        #: Health flags: the degradation surface health() reports.
+        #: ``degraded`` is True while hashing fallback is in effect.
+        self.health_flags: dict[str, Any] = {
+            "degraded": False,
+            "fallback_mode": fallback_mode,
+            "provider_dimensions": None,
+            "consecutive_fallbacks": 0,
+            "dimension_changes": 0,
+        }
         # Auto-mode probe state: None = not probed yet, True/False = result.
         self._auto_probed: bool | None = None
         self._auto_works: bool = False
+        self._auto_probed_at: float = 0.0
+        self._auto_fallbacks_since_probe: int = 0
+        #: Pending raise-mode error from a failed probe, raised by
+        #: :meth:`_produce` instead of silently hashing.
+        self._probe_error: RuntimeError | None = None
+        self._fallback_announced: bool = False
+        self._announced_provider_dims: set[int] = set()
         # qwen3-mode state: lazily-built embedder, None = not probed yet.
         self._qwen3: Qwen3Embedder | None = None
         self._qwen3_works: bool | None = None
+        self._qwen3_probed_at: float = 0.0
+        self._qwen3_fallbacks_since_probe: int = 0
         # Brain over the router for embeddings: the never-raises
         # ``brain.embed`` returns (vectors, error) instead of raising, so
         # the hashing fallback below stays simple and honest.
@@ -214,6 +269,129 @@ class Embedder:
             except Exception:  # noqa: BLE001
                 return self.router
         return self._brain
+
+    # ── degradation surfacing (H-14) ─────────────────────────────────
+    def _emit(self, event: str, **fields: Any) -> None:
+        """Emit a bus event when a bus is attached. Never raises."""
+        bus = self.bus
+        if bus is None:
+            return
+        try:
+            bus.emit(event, **fields)
+        except Exception:  # noqa: BLE001 — telemetry never breaks embedding
+            _log.debug("embedding event %s failed to emit", event)
+
+    def _fit(self, vector: Sequence[float]) -> list[float]:
+        """Fit a provider vector to the pinned store dimension.
+
+        Longer vectors are truncated (Matryoshka order — the head
+        carries the most signal); shorter ones are zero-padded. The
+        result is L2-normalized. The store dimension itself is never
+        mutated — that was the drift that broke the vector store.
+        """
+        fitted = matryoshka_truncate(vector, self.dimensions)
+        if len(fitted) < self.dimensions:
+            fitted = list(fitted) + [0.0] * (self.dimensions - len(fitted))
+        return _l2(fitted)
+
+    def _note_provider_dims(self, dim: int) -> None:
+        """Record a provider dimension; announce changes loudly."""
+        if self.health_flags.get("provider_dimensions") != dim:
+            if self.health_flags.get("provider_dimensions") is not None:
+                self.health_flags["dimension_changes"] = (
+                    int(self.health_flags.get("dimension_changes") or 0) + 1)
+            self.health_flags["provider_dimensions"] = dim
+        if dim != self.dimensions and dim not in self._announced_provider_dims:
+            self._announced_provider_dims.add(dim)
+            _log.warning(
+                "embedding provider dimension changed: provider=%d vs "
+                "pinned store dimension=%d — vectors are truncated/padded "
+                "to %d, not re-dimensioned",
+                dim, self.dimensions, self.dimensions)
+            self._emit("embedding.dimension_changed",
+                       provider_dimensions=dim,
+                       store_dimensions=self.dimensions)
+
+    def _note_fallback(self, reason: str, *, lane: str = "auto") -> RuntimeError | None:
+        """Record one hashing fallback; return the raise-mode error.
+
+        ``lane`` is the probe epoch the fallback belongs to ("auto",
+        "qwen3", "router") — only that lane's consecutive-fallback
+        counter moves, so a flapping qwen3 server cannot force an
+        auto re-probe and vice versa.
+
+        The FIRST fallback in a probe epoch logs at warning level and
+        emits ``embedding.fallback`` (plus sets the health flag) —
+        silent quality loss was the bug. Later fallbacks in the same
+        epoch are debug-only. Returns a ``RuntimeError`` to raise when
+        ``fallback_mode == "raise"``, else None.
+        """
+        self.stats["fallbacks"] += 1
+        if lane == "qwen3":
+            self._qwen3_fallbacks_since_probe += 1
+            consecutive = self._qwen3_fallbacks_since_probe
+        elif lane == "router":
+            self._auto_fallbacks_since_probe += 1
+            consecutive = self._auto_fallbacks_since_probe
+        else:
+            self._auto_fallbacks_since_probe += 1
+            consecutive = self._auto_fallbacks_since_probe
+        self.health_flags["consecutive_fallbacks"] = consecutive
+        self.health_flags["degraded"] = True
+        if not self._fallback_announced:
+            self._fallback_announced = True
+            _log.warning(
+                "embedding provider failed (%s); falling back to hashing "
+                "vectors (fallback_mode=%s) — semantic recall degraded",
+                reason, self.fallback_mode)
+            self._emit("embedding.fallback", reason=reason,
+                       fallback_mode=self.fallback_mode)
+        else:
+            _log.debug("embedding fallback (%s); using hashing", reason)
+        if self.fallback_mode == "raise":
+            return RuntimeError(
+                f"embedding provider failed ({reason}); "
+                "fallback_mode='raise' refuses the hashing fallback")
+        return None
+
+    def _note_recovery(self) -> None:
+        """Clear the degraded flag when the provider works again."""
+        if self.health_flags.get("degraded"):
+            self.health_flags["degraded"] = False
+            self.health_flags["consecutive_fallbacks"] = 0
+            self._auto_fallbacks_since_probe = 0
+            self._qwen3_fallbacks_since_probe = 0
+            self._fallback_announced = False
+            _log.info("embedding provider recovered; semantic recall restored")
+            self._emit("embedding.recovered")
+
+    @property
+    def degraded(self) -> bool:
+        """True while hashing fallback is in effect."""
+        return bool(self.health_flags.get("degraded"))
+
+    def health(self) -> dict[str, Any]:
+        """Embedder health: degradation state, probe state, dimensions."""
+        return {
+            "provider": self.provider,
+            "fallback_mode": self.fallback_mode,
+            "degraded": self.degraded,
+            "dimensions": self.dimensions,
+            "auto_probed": self._auto_probed,
+            "auto_works": self._auto_works,
+            "qwen3_works": self._qwen3_works,
+            **self.health_flags,
+            **{k: v for k, v in self.stats.items()},
+        }
+
+    def _probe_due(self, probed_at: float, fallbacks_since: int) -> bool:
+        """True when a cached probe result must be re-checked: the TTL
+        expired, or the consecutive-fallback threshold was hit."""
+        if probed_at <= 0:
+            return True
+        if self.probe_ttl_s > 0 and (time.time() - probed_at) >= self.probe_ttl_s:
+            return True
+        return fallbacks_since >= self.reprobe_after_fallbacks
 
     # ── public API ───────────────────────────────────────────────────────────
     @property
@@ -234,13 +412,20 @@ class Embedder:
     def _probe_auto(self) -> bool:
         """Probe the router for working embeddings (auto mode only).
 
-        Called once on first use. Returns True if embeddings work.
-        Skips mock providers — their embeddings are just a different hash,
-        not semantic, so hashing is equally good (and faster).
+        Re-probed on TTL expiry (default 1h) and after the consecutive
+        fallback threshold — the old code probed once and cached the
+        result forever, so a provider that came back was never picked
+        up again. Returns True if embeddings work. Skips mock
+        providers — their embeddings are just a different hash, not
+        semantic, so hashing is equally good (and faster).
         """
-        if self._auto_probed is not None:
+        if (self._auto_probed is not None
+                and not self._probe_due(self._auto_probed_at,
+                                        self._auto_fallbacks_since_probe)):
             return self._auto_works
         self._auto_probed = True
+        self._auto_probed_at = time.time()
+        self._auto_fallbacks_since_probe = 0
         if self.router is None:
             self._auto_works = False
             return False
@@ -265,15 +450,21 @@ class Embedder:
             vectors, error = self._brain_for_embed().embed(["probe"])
             if vectors and len(vectors[0]) > 0:
                 self._auto_works = True
-                self.dimensions = len(vectors[0])
-                _log.info("embedding auto-mode: using router backend (dim=%d)", self.dimensions)
+                self._probe_error = None
+                self._note_provider_dims(len(vectors[0]))
+                self._note_recovery()
+                _log.info("embedding auto-mode: using router backend "
+                          "(provider dim=%d, store dim=%d)",
+                          len(vectors[0]), self.dimensions)
                 return True
             if error:
                 _log.debug("embedding auto-mode probe failed (%s); using hashing", error)
         except Exception as exc:  # noqa: BLE001
             _log.debug("embedding auto-mode probe failed (%s); using hashing", classify(exc).message)
         self._auto_works = False
-        self.stats["fallbacks"] += 1
+        # In raise mode the probe failure is carried out for _produce
+        # to raise; in hashing mode it is just recorded.
+        self._probe_error = self._note_fallback("auto probe failed")
         return False
 
     def embed(self, text: str) -> list[float]:
@@ -313,49 +504,72 @@ class Embedder:
         # selection picks; "qwen3" is the explicit pin.
         if self.provider in ("native", "qwen3"):
             return self._produce_qwen3(texts)
-        # Auto mode: probe once, then use the cached result.
+        # Auto mode: probe (re-probed on TTL / fallback threshold),
+        # then use the cached result.
         if self.provider == "auto":
             if self._probe_auto():
                 vectors, error = self._brain_for_embed().embed(list(texts))
                 if vectors and all(len(v) == len(vectors[0]) for v in vectors):
-                    self.dimensions = len(vectors[0])
-                    return [_l2(v) for v in vectors]
+                    self._note_provider_dims(len(vectors[0]))
+                    self._note_recovery()
+                    return [self._fit(v) for v in vectors]
                 if error:
                     _log.debug("embedding backend failed (%s); using hashing", error)
-                self.stats["fallbacks"] += 1
+                err = self._note_fallback(error or "ragged vectors",
+                                          lane="auto")
+                if err is not None:
+                    raise err
+            elif self._probe_error is not None:
+                # Raise mode: the provider is down and the last probe
+                # failed — keep raising until a re-probe succeeds.
+                raise self._probe_error
             return [self._hash(text) for text in texts]
         if self.is_semantic:
             vectors, error = self._brain_for_embed().embed(list(texts))
             if vectors and all(len(v) == len(vectors[0]) for v in vectors):
-                self.dimensions = len(vectors[0])
-                return [_l2(v) for v in vectors]
+                self._note_provider_dims(len(vectors[0]))
+                self._note_recovery()
+                return [self._fit(v) for v in vectors]
             if error:
                 _log.debug("embedding provider failed (%s); using hashing", error)
             else:
                 _log.warning("embedding provider returned ragged vectors; using hashing")
-            self.stats["fallbacks"] += 1
+            err = self._note_fallback(error or "ragged vectors", lane="router")
+            if err is not None:
+                raise err
         return [self._hash(text) for text in texts]
 
     def _produce_qwen3(self, texts: Sequence[str]) -> list[list[float]]:
-        """Local Qwen3 embedding server with hashing fallback. Never raises.
+        """Local Qwen3 embedding server with hashing fallback. Never raises
+        (unless ``fallback_mode="raise"``).
 
         Offline-only: the router/API is never consulted here — an embedding
         provider that phones home is not a native embedding provider.
+        The server is re-probed on TTL expiry and after the consecutive
+        fallback threshold, so a restarted server is picked up again
+        instead of hashing forever.
         """
-        if self._qwen3_works is not False:
+        if self._qwen3_works is not False or self._probe_due(
+                self._qwen3_probed_at, self._qwen3_fallbacks_since_probe):
             try:
                 if self._qwen3 is None:
                     self._qwen3 = Qwen3Embedder(model=self.model or "")
                 vectors = self._qwen3.embed_many(list(texts))
                 if vectors and all(len(v) == len(vectors[0]) for v in vectors):
                     self._qwen3_works = True
-                    self.dimensions = len(vectors[0])
-                    return [_l2(v) for v in vectors]
+                    self._qwen3_probed_at = time.time()
+                    self._qwen3_fallbacks_since_probe = 0
+                    self._note_provider_dims(len(vectors[0]))
+                    self._note_recovery()
+                    return [self._fit(v) for v in vectors]
                 _log.warning("qwen3 embedding server returned ragged vectors; using hashing")
             except Exception as exc:  # noqa: BLE001 - never fail recall over embeddings
                 _log.debug("qwen3 embedding server failed (%s); using hashing", exc)
             self._qwen3_works = False
-            self.stats["fallbacks"] += 1
+            self._qwen3_probed_at = time.time()
+            err = self._note_fallback("qwen3 server unavailable", lane="qwen3")
+            if err is not None:
+                raise err
         return [self._hash(text) for text in texts]
 
     def _hash(self, text: str) -> list[float]:
@@ -405,6 +619,9 @@ class Embedder:
             "model": self.model,
             "dimensions": self.dimensions,
             "cached": len(self._cache),
+            "fallback_mode": self.fallback_mode,
+            "degraded": self.degraded,
+            "health": self.health(),
         }
 
 

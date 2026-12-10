@@ -550,6 +550,96 @@ class _SessionRegistryView:
 
 
 
+class _TracedRegistryView:
+    """M-16: ACP tool-call tracing as a registry WRAPPER, not a
+    monkey-patch of the shared registry.
+
+    Delegates schemas/get/call/call_many to the wrapped registry (the
+    shared one, or the per-turn _SessionRegistryView) and emits the
+    session/update tool_call / tool_call_update notifications around
+    each call. Concurrent turns each get their own view, so no turn can
+    ever trace (or un-trace) another turn's calls.
+    """
+
+    def __init__(self, shared: Any, session: Any, emit: Any,
+                 session_update: Any = None) -> None:
+        self._shared = shared
+        self._session = session
+        self._emit = emit
+        self._session_update = session_update or (
+            lambda sid, update: {"jsonrpc": "2.0", "method": "session/update",
+                                 "params": {"sessionId": sid, "update": update}})
+
+    def schemas(self, *, capabilities: Any = None) -> list[dict[str, Any]]:
+        return self._shared.schemas(capabilities=capabilities)
+
+    def get(self, name: str) -> Any | None:
+        return self._shared.get(name)
+
+    def names(self) -> list[str]:
+        names = getattr(self._shared, "names", None)
+        return names() if callable(names) else []
+
+    def call(self, name: str, /, *args: Any, actor: str = "system",
+             capabilities: Any = None, confirmation: str | None = None,
+             idempotency_key: str | None = None, **kwargs: Any) -> Any:
+        if self._session.cancel_event.is_set():
+            raise _CancelTurn()
+        tool_call_id = f"tc_{new_id()[:8]}"
+        kind = _tool_kind(name)
+        raw_input = _safe_json(kwargs if kwargs else list(args))
+        locations = _tool_locations(
+            kwargs if isinstance(kwargs, dict) else {})
+        tool_call: dict[str, Any] = {
+            "sessionUpdate": "tool_call",
+            "toolCallId": tool_call_id,
+            "title": name,
+            "name": name,
+            "kind": kind,
+            "status": "in_progress",
+            "rawInput": raw_input,
+        }
+        if locations:
+            tool_call["locations"] = locations
+        self._emit(self._session_update(self._session.id, tool_call))
+        outcome = self._shared.call(
+            name, *args, actor=actor, capabilities=capabilities,
+            confirmation=confirmation, idempotency_key=idempotency_key,
+            **kwargs)
+        status = "completed"
+        content: list[dict[str, Any]] = []
+        raw_output: Any = None
+        try:
+            ok = bool(getattr(outcome, "ok", False)) if hasattr(outcome, "ok") else True
+            if not ok:
+                status = "failed"
+            val = getattr(outcome, "value", outcome)
+            if hasattr(outcome, "error") and not ok:
+                val = getattr(outcome, "error")
+            raw_output = _safe_json(val)
+            content = [{"type": "content",
+                        "content": {"type": "text",
+                                    "text": str(val)[:4000]}}]
+        except Exception:  # noqa: BLE001 - tracing must never break a turn
+            pass
+        update: dict[str, Any] = {
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": tool_call_id,
+            "status": status,
+            "content": content,
+        }
+        if raw_output is not None:
+            update["rawOutput"] = raw_output
+        self._emit(self._session_update(self._session.id, update))
+        if self._session.cancel_event.is_set():
+            raise _CancelTurn()
+        return outcome
+
+    def call_many(self, calls: list[tuple[str, dict[str, Any]]],
+                  *, max_workers: int = 1, **common: Any) -> list[Any]:
+        return self._shared.call_many(calls, max_workers=max_workers, **common)
+
+
 # ── server ────────────────────────────────────────────────────────────────
 
 EmitFn = Callable[[dict[str, Any]], None]
@@ -765,68 +855,16 @@ class ACPServer:
             # untouched and a session that declared nothing gets it
             # directly (behavior identical to before this lane).
             registry = self._session_view(session, grant)
-        orig_call = registry.call
-
-        def traced_call(name: str, /, *args: Any, **kwargs: Any) -> Any:
-            if session.cancel_event.is_set():
-                raise _CancelTurn()
-            tool_call_id = f"tc_{new_id()[:8]}"
-            kind = _tool_kind(name)
-            raw_input = _safe_json(kwargs if kwargs else list(args))
-            locations = _tool_locations(
-                kwargs if isinstance(kwargs, dict) else {})
-            tool_call: dict[str, Any] = {
-                "sessionUpdate": "tool_call",
-                "toolCallId": tool_call_id,
-                "title": name,
-                "name": name,
-                "kind": kind,
-                "status": "in_progress",
-                "rawInput": raw_input,
-            }
-            if locations:
-                tool_call["locations"] = locations
-            emit(self._session_update(session.id, tool_call))
-            outcome = orig_call(name, *args, **kwargs)
-            status = "completed"
-            content: list[dict[str, Any]] = []
-            raw_output: Any = None
-            try:
-                ok = bool(getattr(outcome, "ok", False)) if hasattr(
-                    outcome, "ok") else True
-                if not ok:
-                    status = "failed"
-                val = getattr(outcome, "value", outcome)
-                if hasattr(outcome, "error") and not ok:
-                    val = getattr(outcome, "error")
-                raw_output = _safe_json(val)
-                content = [{"type": "content",
-                            "content": {"type": "text",
-                                        "text": str(val)[:4000]}}]
-            except Exception:  # noqa: BLE001 - tracing must never break a turn
-                pass
-            update: dict[str, Any] = {
-                "sessionUpdate": "tool_call_update",
-                "toolCallId": tool_call_id,
-                "status": status,
-                "content": content,
-            }
-            if raw_output is not None:
-                update["rawOutput"] = raw_output
-            emit(self._session_update(session.id, update))
-            if session.cancel_event.is_set():
-                raise _CancelTurn()
-            return outcome
-
-        # The patch, the run, and the restore all happen under the turn
-        # lock: concurrent turns must never interleave monkeypatches.
+        # M-16: tracing is a per-turn WRAPPER view over the registry
+        # (shared, or the session's MCP view) — the shared registry is
+        # never monkey-patched, so concurrent turns cannot interleave.
+        traced_registry = _TracedRegistryView(registry, session, emit, self._session_update)
         with self._turn_lock:
-            registry.call = traced_call  # type: ignore[method-assign]
             try:
                 result = run_agentic(
                     prompt_text,
                     llm=llm,
-                    registry=registry,
+                    registry=traced_registry,
                     history=list(session.history),
                     actor=actor,
                     capabilities=grant,
@@ -834,8 +872,6 @@ class ACPServer:
                 )
             except _CancelTurn:
                 return "__CANCELLED__"
-            finally:
-                registry.call = orig_call  # type: ignore[method-assign]
         # Persist resumable state for session/load.
         session.history.append(("user", prompt_text))
         session.history.append(("assistant", result.response))
@@ -1169,11 +1205,26 @@ class ACPServer:
         Yields ``data: <json>`` frames: first every session/update
         notification as it happens, then the final JSON-RPC response.
         """
-        q: "queue.Queue[dict[str, Any] | None]" = queue.Queue()
+        # No hard cap by default: an unbounded queue (maxsize=0). A
+        # caller that wants a bound can pass one in; the default is
+        # unlimited, per the owner's "no limitations" rule. Previously
+        # (H-22) this was maxsize=1000, dropping the oldest notification
+        # when full.
+        q: "queue.Queue[dict[str, Any] | None]" = queue.Queue(maxsize=0)
         result_box: dict[str, Any] = {}
 
         def emit(notification: dict[str, Any]) -> None:
-            q.put(notification)
+            try:
+                q.put(notification, block=False)
+            except queue.Full:
+                try:
+                    q.get_nowait()
+                except queue.Empty:
+                    pass
+                try:
+                    q.put(notification, block=False)
+                except queue.Full:
+                    pass
 
         def worker() -> None:
             try:

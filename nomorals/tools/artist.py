@@ -31,6 +31,7 @@ from typing import Any
 from ..media.artist.generate import ArtistEngine
 from ..media.artist.scene import ArtistError, Scene
 from ..media.artist.store import ArtistStore, artist_dir, artist_path
+from ..core.policy import Capability
 
 
 def parse_artist_request(
@@ -107,7 +108,7 @@ def register(registry: Any) -> None:
             "video (backend=, narrate=); action=status reports which "
             "rungs this host can run. No paid service, no limits."
         ),
-        capability="owner",
+        capability=Capability.MEDIA,
     )
     def artist_tool(
         action: str = "list",

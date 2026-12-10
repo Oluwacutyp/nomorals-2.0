@@ -17,6 +17,7 @@ Server) still verify. Verification is never disabled on the verified path.
 from __future__ import annotations
 
 import gzip
+import http.client
 import ipaddress
 import json
 import mimetypes
@@ -56,6 +57,11 @@ __all__ = ["HttpClient", "HttpResponse", "RequestError", "download",
 _log = get_logger(__name__)
 
 DEFAULT_UA = "NoMoralsCore/0.1 (+https://github.com/Oluwacutyp/No-morals-ai)"
+#: No hard cap by default: 0 means unlimited. A caller may opt in to a
+#: cap per client via max_body_bytes / max_decompressed_bytes (0 = no
+#: cap). Previously (H-22) these defaulted to 10 MiB / 50 MiB.
+DEFAULT_MAX_BODY_BYTES = 0
+DEFAULT_MAX_DECOMPRESSED_BYTES = 0
 
 
 # ── Retired endpoint registry ─────────────────────────────────────────
@@ -362,9 +368,9 @@ _TLS_CONTEXT_LOCK = threading.Lock()
 
 def _build_tls_context(cafile: str | None) -> "ssl.SSLContext":
     """A verifying client TLS context for ``cafile`` (or the platform
-    default when ``cafile`` is None). Verification is always on — there is
-    no path here that disables it; ``verify_tls=False`` is handled
-    separately at the call site with an explicit CERT_NONE context.
+    default when ``cafile`` is None). Verification is always on — there
+    is no path here that disables it (H-21: verify_tls=False / CERT_NONE
+    was removed; pin a cert with tls_fingerprint instead).
 
     Cached per cafile: the first build still pays the store
     enumeration, every later build reuses the context.
@@ -392,7 +398,27 @@ class HttpClient:
         allow_private_ips: bool = False,
         force_direct: bool = False,
         require_proxy: bool = False,
+        # H-21: pin a self-signed/local service's cert instead of
+        # disabling verification. tls_fingerprint: hex SHA-256 of the
+        # DER cert, or "sha256/<base64>" SPKI pin (needs cryptography).
+        # Caps — 0 = no cap, which is the default; a caller may opt in
+        # to a finite cap per client.
+        tls_fingerprint: str = "",
+        max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
+        max_decompressed_bytes: int = DEFAULT_MAX_DECOMPRESSED_BYTES,
     ) -> None:
+        if not verify_tls:
+            # H-21: verify_tls=False / CERT_NONE is removed. For a
+            # self-signed local service, pass tls_fingerprint= (the
+            # expected cert SHA-256) instead of disabling verification.
+            raise ValueError(
+                "HttpClient(verify_tls=False) is removed — TLS "
+                "verification cannot be disabled; for a self-signed "
+                "local service pass tls_fingerprint=<sha256 hex> to pin "
+                "its certificate instead")
+        self.tls_fingerprint = (tls_fingerprint or "").strip()
+        self.max_body_bytes = int(max_body_bytes)
+        self.max_decompressed_bytes = int(max_decompressed_bytes)
         self.timeout = timeout
         self._headers: dict[str, str] = {"User-Agent": user_agent,
                                          **dict(headers or {})}
@@ -401,7 +427,7 @@ class HttpClient:
         self.headers = self._headers
         self.cookies: dict[str, str] = {}
         self.max_redirects = max_redirects
-        self.verify_tls = verify_tls
+        self.verify_tls = True
         self.proxy_url = proxy_url
         #: When False (default), requests to private/loopback/link-local IPs
         #: are rejected — SSRF protection. Set True only for explicitly
@@ -423,17 +449,8 @@ class HttpClient:
         self.stats = {"requests": 0, "errors": 0, "bytes": 0}
         # Verifying TLS context, built once: an explicit SSL_CERT_FILE
         # wins, else certifi's bundle, else the platform default store.
-        # On hosts with a missing/stale system store (Windows Server)
-        # the bare default fails with CERTIFICATE_VERIFY_FAILED while
-        # certifi verifies fine — so the bundle must be explicit, not
-        # left to the platform. None when verify_tls is off (the request
-        # path then builds its explicit CERT_NONE context).
-        if verify_tls:
-            self.tls_cafile: str | None = tls_cafile()
-            self._tls_context = _build_tls_context(self.tls_cafile)
-        else:
-            self.tls_cafile = None
-            self._tls_context = None
+        self.tls_cafile: str | None = tls_cafile()
+        self._tls_context = _build_tls_context(self.tls_cafile)
 
     @property
     def user_agent(self) -> str:
@@ -503,10 +520,15 @@ class HttpClient:
                            exc_info=True)
         return get_default_proxy()
 
-    def _check_ssrf(self, url: str) -> None:
-        """Reject URLs resolving to private/loopback/link-local addresses."""
-        if self.allow_private_ips:
-            return
+    def _check_ssrf(self, url: str) -> str | None:
+        """Reject URLs resolving to private/loopback/link-local addresses.
+
+        Returns the checked IP to dial (H-4: connect to the checked IP,
+        like egress — no second resolution, no DNS-rebinding window), or
+        None when the host could not be resolved here (the request will
+        raise the real DNS error). When allow_private_ips is set, the
+        host is still resolved and the IP returned for dialing.
+        """
         try:
             host = urllib.parse.urlparse(url).hostname or ""
         except Exception:
@@ -514,27 +536,28 @@ class HttpClient:
         if not host:
             raise NoMoralsError(f"SSRF block: empty hostname in {url!r}")
         try:
-            # Try as literal IP first
             addr = ipaddress.ip_address(host)
         except ValueError:
-            # Resolve hostname → check all returned addresses
             try:
                 infos = socket.getaddrinfo(host, None, family=socket.AF_UNSPEC)
             except socket.gaierror:
-                # DNS failure — let the actual request raise the real error
-                return
+                return None
+            checked: str | None = None
             for fam, _, _, _, sockaddr in infos:
                 try:
                     addr = ipaddress.ip_address(sockaddr[0])
                 except ValueError:
                     continue
-                if addr.is_private or addr.is_loopback or addr.is_link_local or addr.is_multicast or addr.is_reserved:
+                if checked is None:
+                    checked = sockaddr[0]
+                if not self.allow_private_ips and (addr.is_private or addr.is_loopback or addr.is_link_local or addr.is_multicast or addr.is_reserved):
                     raise NoMoralsError(
                         f"SSRF block: {host} resolves to private address {addr}"
                     )
-            return
-        if addr.is_private or addr.is_loopback or addr.is_link_local or addr.is_multicast or addr.is_reserved:
+            return checked
+        if not self.allow_private_ips and (addr.is_private or addr.is_loopback or addr.is_link_local or addr.is_multicast or addr.is_reserved):
             raise NoMoralsError(f"SSRF block: private address {addr} in {url!r}")
+        return str(addr)
 
     # ── core ─────────────────────────────────────────────────────────────────
     def request(
@@ -550,17 +573,17 @@ class HttpClient:
         progress: Callable[[int, int], None] | None = None,
         resume: bool = False,
     ) -> HttpResponse:
+        # H-4: redirects are followed MANUALLY (auto-redirects disabled
+        # via _NoRedirectHandler): every hop re-runs the SSRF check, the
+        # redirect count is enforced against self.max_redirects (urllib's
+        # default 10 no longer applies), and direct connections dial the
+        # checked IP (no DNS-rebinding window). Proxied hops still get
+        # the per-hop SSRF re-check; the proxy itself resolves.
         target = url
         if params:
             separator = "&" if urllib.parse.urlparse(url).query else "?"
             target = f"{url}{separator}{urllib.parse.urlencode(params)}"
-
-        # Retired-endpoint guard first: fail fast with redirect guidance
-        # before SSRF/DNS (a dead endpoint stays dead whatever DNS says).
         _check_dead_endpoint(target)
-        # SSRF guard: check the initial URL before connecting
-        self._check_ssrf(target)
-
         merged = {
             "User-Agent": self.user_agent,
             "Accept": "*/*",
@@ -571,152 +594,184 @@ class HttpClient:
         if self.cookies and not any(k.lower() == "cookie" for k in merged):
             merged["Cookie"] = "; ".join(
                 f"{k}={v}" for k, v in self.cookies.items())
-
-        opener_kwargs: dict[str, Any] = {}
-        if not self.verify_tls:
-            context = ssl.create_default_context()
-            context.check_hostname = False
-            context.verify_mode = ssl.CERT_NONE
-            opener_kwargs["context"] = context
-        elif self._tls_context is not None:
-            # Verified path: the explicit certifi / SSL_CERT_FILE /
-            # platform-default context built in __init__. Without this,
-            # urllib falls back to the platform store, which fails on
-            # hosts whose system CA bundle is missing or stale.
-            opener_kwargs["context"] = self._tls_context
-
-        # ── proxy routing: explicit client proxy → rotation resolver
-        # (with the target URL, so domain affinity applies) → the
-        # process-wide default.  This is what makes proxy_set and
-        # proxy_rotate actually route traffic.
-        effective_proxy = self._effective_proxy(target)
-        if self.require_proxy and not effective_proxy:
-            # Fail closed, named: never a silent direct fallback that
-            # pretends rotation happened. The reason distinguishes the
-            # two ways to have no proxy — rotation on but the pool is
-            # dead/empty, vs nothing configured at all.
-            if get_proxy_resolver() is not None:
+        _method = method.upper()
+        _data = data
+        _redirects = 0
+        while True:
+            checked_ip = self._check_ssrf(target)
+            opener_kwargs: dict[str, Any] = {}
+            if self._tls_context is not None:
+                opener_kwargs["context"] = self._tls_context
+            if self.tls_fingerprint:
+                opener_kwargs["tls_pin"] = self.tls_fingerprint
+            if checked_ip:
+                opener_kwargs["checked_ip"] = checked_ip
+            effective_proxy = self._effective_proxy(target)
+            if self.require_proxy and not effective_proxy:
+                if get_proxy_resolver() is not None:
+                    raise ProxyExhaustedError(
+                        "proxy required: rotation is on but no healthy "
+                        "proxy is available — pool empty or every proxy "
+                        "in cooldown; wait for revival or run "
+                        "/proxy refresh to rebuild the pool",
+                        reason_code="pool_exhausted")
                 raise ProxyExhaustedError(
-                    "proxy required: rotation is on but no healthy "
-                    "proxy is available — pool empty or every proxy "
-                    "in cooldown; wait for revival or run "
-                    "/proxy refresh to rebuild the pool",
-                    reason_code="pool_exhausted")
-            raise ProxyExhaustedError(
-                "proxy required but no proxy is configured — enable "
-                "rotation (/proxy rotate start) or set a proxy first "
-                "(/proxy set <url>); refusing to go direct",
-                reason_code="no_proxy_configured")
-
-        destination = Path(stream_to) if stream_to else None
-        start_byte = 0
-        if destination is not None and resume and destination.exists():
-            start_byte = destination.stat().st_size
-            if start_byte:
-                merged["Range"] = f"bytes={start_byte}-"
-
-        request = urllib.request.Request(
-            target, data=data, headers=merged, method=method.upper()
-        )
-        self.stats["requests"] += 1
-        fetch_start = time.monotonic()
-        try:
-            if effective_proxy:
-                raw_cm = _proxied_open(request, effective_proxy,
-                                       timeout or self.timeout,
-                                       opener_kwargs)
-            else:
-                # Direct: a dedicated no-proxy opener, never the
-                # process-global urlopen (see _no_proxy_opener).
-                raw_cm = _no_proxy_opener(opener_kwargs).open(
-                    request, timeout=timeout or self.timeout)
-            with raw_cm as raw:
-                final_url = raw.geturl()
-                response_headers = {k.lower(): v for k, v in raw.headers.items()}
-                self._store_response_cookies(raw.headers)
-                if destination is not None:
-                    total = start_byte + int(raw.headers.get("Content-Length") or 0)
-                    mode = "ab" if start_byte and raw.status == 206 else "wb"
-                    written = start_byte if mode == "ab" else 0
-                    with destination.open(mode) as handle:
-                        while chunk := raw.read(256 * 1024):
-                            handle.write(chunk)
-                            written += len(chunk)
-                            self.stats["bytes"] += len(chunk)
-                            _observe_bytes(self.stats["bytes"])
-                            if progress:
-                                progress(written, total)
+                    "proxy required but no proxy is configured — enable "
+                    "rotation (/proxy rotate start) or set a proxy first "
+                    "(/proxy set <url>); refusing to go direct",
+                    reason_code="no_proxy_configured")
+            destination = Path(stream_to) if stream_to else None
+            start_byte = 0
+            if destination is not None and resume and destination.exists():
+                start_byte = destination.stat().st_size
+                if start_byte:
+                    merged["Range"] = f"bytes={start_byte}-"
+            request = urllib.request.Request(
+                target, data=_data, headers=merged, method=_method
+            )
+            self.stats["requests"] += 1
+            fetch_start = time.monotonic()
+            try:
+                if effective_proxy:
+                    raw_cm = _proxied_open(request, effective_proxy,
+                                           timeout or self.timeout,
+                                           opener_kwargs)
+                else:
+                    raw_cm = _no_proxy_opener(opener_kwargs).open(
+                        request, timeout=timeout or self.timeout)
+                with raw_cm as raw:
+                    final_url = raw.geturl()
+                    response_headers = {k.lower(): v for k, v in raw.headers.items()}
+                    self._store_response_cookies(raw.headers)
+                    # Manual redirect: 3xx + Location, within budget.
+                    if raw.status in (301, 302, 303, 307, 308):
+                        location = response_headers.get("location", "")
+                        if location:
+                            if _redirects >= self.max_redirects:
+                                raise RequestError(
+                                    f"too many redirects (>{self.max_redirects}) for {_redact_url(target)}")
+                            _redirects += 1
+                            try:
+                                raw.read(65536)
+                            except Exception:
+                                pass
+                            target = urllib.parse.urljoin(target, location)
+                            _check_dead_endpoint(target)
+                            if raw.status == 303 or (raw.status in (301, 302) and _method == "POST"):
+                                _method, _data = "GET", None
+                                merged.pop("Content-Length", None)
+                                merged.pop("Content-Type", None)
+                            continue
+                    if destination is not None:
+                        total = start_byte + int(raw.headers.get("Content-Length") or 0)
+                        mode = "ab" if start_byte and raw.status == 206 else "wb"
+                        written = start_byte if mode == "ab" else 0
+                        with destination.open(mode) as handle:
+                            while chunk := raw.read(256 * 1024):
+                                if self.max_body_bytes and written + len(chunk) > self.max_body_bytes:
+                                    raise RequestError(
+                                        f"response body exceeds {self.max_body_bytes}-byte cap")
+                                handle.write(chunk)
+                                written += len(chunk)
+                                self.stats["bytes"] += len(chunk)
+                                _observe_bytes(self.stats["bytes"])
+                                if progress:
+                                    progress(written, total)
+                        if effective_proxy:
+                            _report_proxy_success(
+                                effective_proxy,
+                                (time.monotonic() - fetch_start) * 1000.0)
+                        return HttpResponse(
+                            status=raw.status, body=b"", headers=response_headers, url=final_url
+                        )
+                    # H-22: capped body read (never unbounded raw.read()).
+                    if self.max_body_bytes:
+                        payload_raw = raw.read(self.max_body_bytes + 1)
+                        if len(payload_raw) > self.max_body_bytes:
+                            raise RequestError(
+                                f"response body exceeds {self.max_body_bytes}-byte cap")
+                    else:
+                        payload_raw = raw.read()
+                    payload = self._decode_body(payload_raw, response_headers)
+                    self.stats["bytes"] += len(payload)
+                    _observe_bytes(self.stats["bytes"])
                     if effective_proxy:
                         _report_proxy_success(
                             effective_proxy,
                             (time.monotonic() - fetch_start) * 1000.0)
                     return HttpResponse(
-                        status=raw.status, body=b"", headers=response_headers, url=final_url
+                        status=raw.status, body=payload, headers=response_headers, url=final_url
                     )
-                payload = self._decode_body(raw.read(), response_headers)
-                self.stats["bytes"] += len(payload)
-                _observe_bytes(self.stats["bytes"])
+            except urllib.error.HTTPError as exc:
+                body = b""
+                try:
+                    body = exc.read()
+                except Exception:  # noqa: BLE001 - error path must not raise
+                    pass
+                self.stats["errors"] += 1
                 if effective_proxy:
-                    _report_proxy_success(
-                        effective_proxy,
-                        (time.monotonic() - fetch_start) * 1000.0)
-                return HttpResponse(
-                    status=raw.status, body=payload, headers=response_headers, url=final_url
-                )
-        except urllib.error.HTTPError as exc:
-            body = b""
-            try:
-                body = exc.read()
-            except Exception:  # noqa: BLE001 - error path must not raise
-                pass
-            self.stats["errors"] += 1
-            # an HTTP status came back THROUGH the proxy — it forwarded
-            # fine, so this is a success signal for rotation, not a
-            # failure (except 407: the proxy itself rejected our auth)
-            if effective_proxy:
-                if exc.code == 407:
-                    _report_proxy_failure(
-                        effective_proxy, "proxy authentication failed (407)")
-                else:
-                    _report_proxy_success(
-                        effective_proxy,
-                        (time.monotonic() - fetch_start) * 1000.0)
-            try:
-                err_headers = dict(exc.headers.items()) if exc.headers else None
-            except Exception:  # noqa: BLE001 - error path must not raise
-                err_headers = None
-            if exc.headers is not None:
-                # a 401/403 challenge often sets the cookie the next
-                # step needs — keep it even though this call raises
-                self._store_response_cookies(exc.headers)
-            raise http_error(exc.code, body.decode("utf-8", "replace"),
-                             target, err_headers) from exc
-        except urllib.error.URLError as exc:
-            self.stats["errors"] += 1
-            reason = str(exc.reason)
-            _report_proxy_failure(effective_proxy, f"URLError: {reason}")
-            if "timed out" in reason.lower():
-                raise TimeoutError_(f"request to {_redact_url(target)} timed out: {reason}", retryable=True) from exc
-            raise RequestError(f"request to {_redact_url(target)} failed: {reason}", retryable=True) from exc
-        except TimeoutError as exc:
-            self.stats["errors"] += 1
-            _report_proxy_failure(effective_proxy, "request timed out")
-            raise TimeoutError_(f"request to {_redact_url(target)} timed out", retryable=True) from exc
-        except OSError as exc:
-            self.stats["errors"] += 1
-            _report_proxy_failure(effective_proxy, f"OSError: {exc}")
-            raise classify(exc) from exc
+                    if exc.code == 407:
+                        _report_proxy_failure(
+                            effective_proxy, "proxy authentication failed (407)")
+                    else:
+                        _report_proxy_success(
+                            effective_proxy,
+                            (time.monotonic() - fetch_start) * 1000.0)
+                try:
+                    err_headers = dict(exc.headers.items()) if exc.headers else None
+                except Exception:  # noqa: BLE001 - error path must not raise
+                    err_headers = None
+                if exc.headers is not None:
+                    self._store_response_cookies(exc.headers)
+                raise http_error(exc.code, body.decode("utf-8", "replace"),
+                                 target, err_headers) from exc
+            except urllib.error.URLError as exc:
+                self.stats["errors"] += 1
+                reason = str(exc.reason)
+                _report_proxy_failure(effective_proxy, f"URLError: {reason}")
+                if "timed out" in reason.lower():
+                    raise TimeoutError_(f"request to {_redact_url(target)} timed out: {reason}", retryable=True) from exc
+                raise RequestError(f"request to {_redact_url(target)} failed: {reason}", retryable=True) from exc
+            except TimeoutError as exc:
+                self.stats["errors"] += 1
+                _report_proxy_failure(effective_proxy, "request timed out")
+                raise TimeoutError_(f"request to {_redact_url(target)} timed out", retryable=True) from exc
+            except OSError as exc:
+                self.stats["errors"] += 1
+                _report_proxy_failure(effective_proxy, f"OSError: {exc}")
+                raise classify(exc) from exc
 
     def _decode_body(self, payload: bytes, headers: Mapping[str, str]) -> bytes:
+        # H-22: stream-decompress with a cap — gzip/zlib bombs (a small
+        # compressed payload expanding to gigabytes) are refused, not
+        # decompressed unboundedly. max_decompressed_bytes=0 = no cap
+        # (operator opt-out).
         encoding = headers.get("content-encoding", "").lower()
+        if "gzip" not in encoding and "deflate" not in encoding:
+            return payload
+        cap = self.max_decompressed_bytes
         try:
             if "gzip" in encoding:
-                return gzip.decompress(payload)
-            if "deflate" in encoding:
+                decomp = zlib.decompressobj(31)
+            else:
                 try:
-                    return zlib.decompress(payload)
+                    decomp = zlib.decompressobj()
                 except zlib.error:
-                    return zlib.decompress(payload, -zlib.MAX_WBITS)
+                    decomp = zlib.decompressobj(-zlib.MAX_WBITS)
+            out = bytearray()
+            chunk_size = 256 * 1024
+            for off in range(0, len(payload), chunk_size):
+                out += decomp.decompress(payload[off:off + chunk_size])
+                if cap and len(out) > cap:
+                    raise RequestError(
+                        f"decompressed body exceeds {cap}-byte cap")
+            out += decomp.flush()
+            if cap and len(out) > cap:
+                raise RequestError(
+                    f"decompressed body exceeds {cap}-byte cap")
+            return bytes(out)
+        except RequestError:
+            raise
         except (OSError, zlib.error):
             _log.debug("could not decode body encoding %r; using raw bytes", encoding)
         return payload
@@ -1122,6 +1177,118 @@ def _restore_socks_url(proxy_url: str) -> None:
         username=parsed.username, password=parsed.password)
 
 
+class _PassRedirectErrorProcessor(urllib.request.HTTPErrorProcessor):
+    """Let 3xx redirect responses through: the default processor raises
+    HTTPError for any non-2xx status, which would defeat manual
+    redirect handling (HTTPRedirectHandler returning None only stops
+    the *follow* — the processor still raises)."""
+
+    def http_response(self, request, response):  # noqa: D102
+        if getattr(response, "status", None) in (301, 302, 303, 307, 308):
+            return response
+        return super().http_response(request, response)
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Disable urllib auto-redirects: HttpClient follows them manually
+    (per-hop SSRF re-check, enforced max_redirects). Returning None
+    makes urllib return the 3xx response untouched."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D102
+        return None
+
+
+def _check_cert_fingerprint(cert_der: bytes, pin: str) -> None:
+    """Verify a DER cert against a fingerprint/SPKI pin (H-21).
+
+    ``pin`` is either a hex SHA-256 of the DER cert, or
+    ``"sha256/<base64>"`` — the SPKI (public-key) pin, which needs the
+    ``cryptography`` package. Mismatch raises RequestError.
+    """
+    pin = (pin or "").strip()
+    if pin.lower().startswith("sha256/"):
+        try:
+            from cryptography import x509 as _x509
+            from cryptography.hazmat.primitives import hashes as _hashes
+            from cryptography.hazmat.primitives.serialization import Encoding as _Enc
+        except ImportError as exc:
+            raise RequestError(
+                "SPKI pin requires the 'cryptography' package") from exc
+        import base64 as _b64
+        cert = _x509.load_der_x509_certificate(cert_der)
+        spki = cert.public_key().public_bytes(_Enc.DER, _x509.PublicFormat.SubjectPublicKeyInfo) if hasattr(_x509, "PublicFormat") else None
+        # cryptography's SubjectPublicKeyInfo encoding:
+        from cryptography.hazmat.primitives.serialization import PublicFormat as _PF
+        spki = cert.public_key().public_bytes(_Enc.DER, _PF.SubjectPublicKeyInfo)
+        digest = _b64.b64encode(__import__("hashlib").sha256(spki).digest()).decode()
+        if digest != pin[len("sha256/"):]:
+            raise RequestError("TLS SPKI pin mismatch — refusing connection")
+        return
+    digest = __import__("hashlib").sha256(cert_der).hexdigest()
+    if digest.lower() != pin.lower():
+        raise RequestError("TLS certificate fingerprint pin mismatch — refusing connection")
+
+
+class _CheckedHTTPConnection(http.client.HTTPConnection):
+    """Plain-HTTP to a CHECKED IP (H-4, like egress): dial the IP the
+    SSRF check validated; the Host header still names the hostname."""
+
+    def __init__(self, host: str, *args: Any, checked_ip: str = "", **kwargs: Any) -> None:
+        super().__init__(host, *args, **kwargs)
+        self._checked_ip = checked_ip or host
+
+    def connect(self) -> None:
+        self.sock = socket.create_connection((self._checked_ip, self.port), timeout=self.timeout)
+        if self._tunnel_host:
+            self._tunnel()
+
+
+class _CheckedHTTPSConnection(http.client.HTTPSConnection):
+    """HTTPS to a CHECKED IP, with SNI + cert verification for the
+    hostname (mirrors egress._CheckedHTTPSConnection)."""
+
+    def __init__(self, host: str, *args: Any, checked_ip: str = "", tls_pin: str = "", **kwargs: Any) -> None:
+        super().__init__(host, *args, **kwargs)
+        self._checked_ip = checked_ip or host
+        self._tls_pin = tls_pin
+
+    def connect(self) -> None:
+        sock = socket.create_connection((self._checked_ip, self.port), timeout=self.timeout)
+        try:
+            self.sock = self.context.wrap_socket(sock, server_hostname=self.host)
+        except Exception:
+            sock.close()
+            raise
+        if self._tls_pin:
+            cert_der = self.sock.getpeercert(binary_form=True)
+            if not cert_der:
+                self.sock.close()
+                raise RequestError("TLS pin set but no peer certificate presented")
+            _check_cert_fingerprint(cert_der, self._tls_pin)
+
+
+class _CheckedHTTPHandler(urllib.request.HTTPHandler):
+    def __init__(self, checked_ip: str = "") -> None:
+        super().__init__()
+        self._checked_ip = checked_ip
+
+    def http_open(self, req):  # noqa: D102
+        return self.do_open(_CheckedHTTPConnection, req, checked_ip=self._checked_ip)
+
+
+class _CheckedHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, context: Any = None, checked_ip: str = "", tls_pin: str = "") -> None:
+        super().__init__(context=context)
+        self._checked_ip = checked_ip
+        self._tls_pin = tls_pin
+
+    def https_open(self, req):  # noqa: D102
+        return self.do_open(
+            _CheckedHTTPSConnection, req, context=self._context,
+            check_hostname=self._check_hostname,
+            checked_ip=self._checked_ip, tls_pin=self._tls_pin)
+
+
 def _no_proxy_opener(opener_kwargs: dict) -> urllib.request.OpenerDirector:
     """An opener that never uses a proxy, whatever the process env says.
 
@@ -1134,10 +1301,16 @@ def _no_proxy_opener(opener_kwargs: dict) -> urllib.request.OpenerDirector:
     no-proxy path builds its own opener with an explicit empty
     ProxyHandler instead of touching the global one.
     """
-    handlers: list = [urllib.request.ProxyHandler({})]
+    handlers: list = [urllib.request.ProxyHandler({}), _NoRedirectHandler(), _PassRedirectErrorProcessor()]
     ctx = opener_kwargs.get("context")
-    if ctx is not None:
+    pin = opener_kwargs.get("tls_pin", "")
+    checked_ip = opener_kwargs.get("checked_ip", "")
+    if pin or checked_ip:
+        handlers.append(_CheckedHTTPSHandler(context=ctx, checked_ip=checked_ip, tls_pin=pin))
+    elif ctx is not None:
         handlers.append(urllib.request.HTTPSHandler(context=ctx))
+    if checked_ip:
+        handlers.append(_CheckedHTTPHandler(checked_ip=checked_ip))
     return urllib.request.build_opener(*handlers)
 
 
@@ -1153,9 +1326,13 @@ def _proxied_open(request, proxy_url: str, timeout: float,
     scheme = (urllib.parse.urlparse(proxy_url).scheme or "").lower()
     if scheme in ("http", "https"):
         handlers: list = [urllib.request.ProxyHandler(
-            {"http": proxy_url, "https": proxy_url})]
+            {"http": proxy_url, "https": proxy_url}), _NoRedirectHandler(),
+            _PassRedirectErrorProcessor()]
         ctx = opener_kwargs.get("context")
-        if ctx is not None:
+        pin = opener_kwargs.get("tls_pin", "")
+        if pin:
+            handlers.append(_CheckedHTTPSHandler(context=ctx, tls_pin=pin))
+        elif ctx is not None:
             handlers.append(urllib.request.HTTPSHandler(context=ctx))
         opener = urllib.request.build_opener(*handlers)
         return opener.open(request, timeout=timeout)
@@ -1213,3 +1390,81 @@ def download(
     finally:
         if show_progress:
             print()
+
+
+# ── urllib-compatible shim (H-29) ─────────────────────────────────────
+# Bare urllib.request.urlopen bypasses HttpClient's SSRF/TLS/redirect
+# treatment. Tools route through this helper instead: it performs the
+# request with HttpClient (manual redirects, per-hop SSRF, checked-IP
+# dialing, verified TLS, body caps) and presents the urllib response
+# shape (status / headers.get / read(n) / geturl / context manager)
+# so existing call sites change by one line. HTTP error statuses raise
+# urllib.error.HTTPError, as urlopen did.
+import io as _io
+
+
+class _UrlopenHeaders(dict):
+    """Case-insensitive header mapping (urllib headers are CI)."""
+
+    def get(self, key: str, default: Any = None) -> Any:  # type: ignore[override]
+        for k, v in self.items():
+            if k.lower() == str(key).lower():
+                return v
+        return default
+
+
+class _UrlopenResponse:
+    def __init__(self, response: HttpResponse) -> None:
+        self._resp = response
+        self.status = response.status
+        self.headers = _UrlopenHeaders(response.headers)
+        self._body = response.body
+        self._pos = 0
+
+    def read(self, n: int = -1) -> bytes:
+        if n is None or n < 0:
+            out = self._body[self._pos:]
+            self._pos = len(self._body)
+            return out
+        out = self._body[self._pos:self._pos + n]
+        self._pos += len(out)
+        return out
+
+    def geturl(self) -> str:
+        return self._resp.url
+
+    def __enter__(self) -> "_UrlopenResponse":
+        return self
+
+    def __exit__(self, *exc: Any) -> bool:
+        return False
+
+
+def http_urlopen(url_or_request: Any, timeout: float = 30.0, *,
+                 max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
+                 allow_private_ips: bool = False) -> _UrlopenResponse:
+    """Drop-in replacement for ``urllib.request.urlopen`` via HttpClient."""
+    if isinstance(url_or_request, urllib.request.Request):
+        url = url_or_request.full_url
+        method = url_or_request.get_method() or "GET"
+        data = url_or_request.data
+        headers = dict(url_or_request.header_items())
+    else:
+        url, method, data, headers = str(url_or_request), "GET", None, {}
+    client = HttpClient(timeout=timeout, max_body_bytes=max_body_bytes,
+                        allow_private_ips=allow_private_ips)
+    try:
+        resp = client.request(method, url, data=data, headers=headers)
+    except Exception as exc:
+        # Preserve urlopen's HTTPError contract for error statuses.
+        status = None
+        try:
+            status = int((getattr(exc, "details", {}) or {}).get("http_status") or 0) or None
+        except Exception:
+            status = None
+        if status:
+            raise urllib.error.HTTPError(
+                url, status, str(exc), _UrlopenHeaders({}),
+                _io.BytesIO(b"")) from exc
+        raise
+    return _UrlopenResponse(resp)

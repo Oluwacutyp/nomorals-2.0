@@ -725,6 +725,15 @@ def select_vector_backend(
 ) -> VectorBackend:
     """Pick a vector backend.
 
+    Backend options (all user-configurable via ``preference``):
+    ``"auto"`` (the default) — first available in quality order
+    sqlite-vec → usearch → legacy; ``"sqlite-vec"`` — the primary,
+    ``vec0`` tables inside the existing database file; ``"usearch"``
+    — HNSW sidecar index for the large-memory end;
+    ``"legacy"`` — the built-in :class:`VectorStore` (deprecated as
+    the default path — it full-loads the table on first search — kept
+    as the always-available fallback and the parity referee).
+
     ``preference="auto"`` (the default) takes the first available backend in
     quality order: sqlite-vec → usearch → legacy. A named preference that is
     not installed raises :class:`RuntimeError` with the install command —

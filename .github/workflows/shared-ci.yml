@@ -124,6 +124,16 @@ jobs:
       # ratchet not tightened). Pay debt down, then re-record with
       # `python3 -m nomorals.tools.ruff_ratchet --update`. See
       # docs/CI_GATES.md.
+      # H-36: a `--update` commit must show a net DECREASE per code (or
+      # carry a second reviewer's approval) — enforced by CODEOWNERS on
+      # ruff-ratchet.json + branch protection requiring code-owner
+      # review; the ratchet tool itself only enforces "no increase".
+      # H-36: a missing lint tool must FAIL in CI, never silently skip.
+      - name: Lint tool present (H-36 — missing tool fails CI)
+        run: |
+          python3 -c "import ruff" || { echo "ruff not installed in CI — failing (H-36)"; exit 1; }
+          python3 -m ruff --version
+
       - name: Lint ratchet (ruff — debt may only decrease)
         run: python3 -m nomorals.tools.ruff_ratchet
 
@@ -132,6 +142,27 @@ jobs:
 
       - name: Error scan
         run: python3 -m nomorals.tools.error_scan nomorals/
+
+      # H-36 / M-18: the E101 rule (bare `except:`) is a GATE, not just
+      # a scanner report. The scan step above already exits non-zero on
+      # any error-severity finding; this step names the E101 count
+      # explicitly and fails on any E101 outside the vendored trees
+      # (nomorals/voice/rvc_runtime and nomorals/voice/vits ship
+      # third-party code that is not ours to rewrite).
+      - name: Error scan gate (E101 bare except must be zero)
+        run: |
+          python3 -m nomorals.tools.error_scan --json nomorals/ > /tmp/error_scan.json
+          python3 - <<'PYEOF'
+          import json, sys
+          report = json.load(open("/tmp/error_scan.json"))
+          vendored = ("nomorals/voice/rvc_runtime", "nomorals/voice/vits")
+          e101 = [f for f in report["findings"] if f["rule"] == "E101"
+                  and not f["file"].startswith(vendored)]
+          print(f"E101 bare-except findings (excluding vendored): {len(e101)}")
+          for f in e101:
+              print(f"  {f['file']}:{f['line']} {f['message']}")
+          sys.exit(1 if e101 else 0)
+          PYEOF
 
       - name: Collection gate (a broken test import must fail CI)
         run: |
@@ -185,7 +216,10 @@ jobs:
             --junitxml=/tmp/junit.xml > /tmp/suite.log 2>&1 || CODE=$?
           echo "=== SUITE SUMMARY (shard ${{ matrix.shard }}) ==="
           tail -2 /tmp/suite.log || true
-          python3 - "$COLLECTED" <<'PYEOF'
+          # Capture the mismatch gate's exit code without aborting
+          # the step (bash -e): the failures listing below still runs,
+          # then the step exits with the mismatch code.
+          python3 - "$COLLECTED" <<'PYEOF' || MISMATCH=$?
           import sys
           import xml.etree.ElementTree as ET
 
@@ -201,17 +235,30 @@ jobs:
                     f"executed={executed} passed={executed - failures - errors - skipped} "
                     f"failed={failures} errors={errors} skipped={skipped}")
               if str(executed) != str(collected):
-                  # Visible, not fatal: module-level skips legitimately
-                  # compress several collected items into one report.
-                  print(f"NOTE: executed != collected (delta "
-                        f"{executed - int(collected) if collected.isdigit() else '?'}); "
-                        "inspect for deselection drift")
+                  # H-36: executed != collected beyond tolerance FAILS the
+                  # step. Module-level skips legitimately compress several
+                  # collected items into one report, so the tolerance is
+                  # max(5, 1% of collected); anything beyond that is
+                  # deselection drift, not a skip.
+                  delta = (executed - int(collected)
+                           if collected.isdigit() else 0)
+                  tol = max(5, int(collected) // 100) if collected.isdigit() else 5
+                  print(f"EXECUTED_VS_COLLECTED_MISMATCH delta={delta} tolerance={tol}")
+                  if abs(delta) > tol:
+                      print("FAIL: executed != collected beyond tolerance")
+                      sys.exit(2)
+                  print("NOTE: executed != collected within tolerance "
+                        "(module-level skips)")
           except Exception as exc:  # noqa: BLE001 - report, never mask the suite result
               print(f"EXECUTED_VS_COLLECTED collected={collected} "
                     f"executed=UNPARSED ({type(exc).__name__}: {exc})")
           PYEOF
           echo "=== FAILURES (first 30) ==="
           grep -E "^FAILED" /tmp/suite.log | head -30 || true
+          if [ -n "${MISMATCH:-}" ]; then
+            echo "suite step fails: executed-vs-collected mismatch (code $MISMATCH)"
+            exit "$MISMATCH"
+          fi
           exit ${CODE:-0}
 
       - name: Upload suite report (shard ${{ matrix.shard }})

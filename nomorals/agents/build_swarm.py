@@ -700,6 +700,20 @@ class BuildSwarm:
 
         result.legs = legs
         result.seconds = time.time() - started
+        # M-15: abandoned legs are logged, never silently dropped —
+        # a leg that timed out (its worker thread was abandoned and
+        # keeps running) or was rejected after its one retry is named
+        # here with its reason, so the swarm's lost work is visible.
+        # (Devon parked jobs are the same shape in devon.py, which is
+        # outside this worker's file set — see the worker report.)
+        _abandoned = [leg for leg in legs if not leg.accepted]
+        if _abandoned:
+            _log.warning(
+                "buildswarm %s abandoned %d leg(s): %s",
+                result.run_id, len(_abandoned),
+                "; ".join(
+                    f"{leg.name} ({'; '.join(leg.reasons[:1]) or 'no reason'})"
+                    for leg in _abandoned))
         _log.info("buildswarm %s done: %d/%d legs accepted, %.0fs",
                   result.run_id,
                   sum(1 for leg in legs if leg.accepted), len(legs),

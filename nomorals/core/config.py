@@ -155,7 +155,9 @@ class AdaptiveBudgetSettings:
 
 @dataclass
 class ProviderSettings:
-    name: str = "mock"
+    # Empty = no provider configured (model-less boot, loud error).
+    # "mock" is an explicit opt-in only, never the silent default.
+    name: str = ""
     base_url: str = ""
     api_key: str = ""
     model: str = ""
@@ -168,8 +170,12 @@ class ProviderSettings:
 
 @dataclass
 class LLMSettings:
-    provider: str = "mock"
-    fallback_chain: list[str] = field(default_factory=lambda: ["mock"])
+    # Empty = no provider configured (model-less boot, loud error).
+    # "mock" is an explicit opt-in only, never the silent default.
+    # Modes: set provider to a real provider, or to "mock" explicitly
+    # with allow_mock_fallback=True to use the scripted mock.
+    provider: str = ""
+    fallback_chain: list[str] = field(default_factory=list)
     active_model: str = ""
     hf_token: str = ""
     hf_base_url: str = "https://router.huggingface.co/hf-inference"
@@ -302,6 +308,26 @@ class TrainingSettings:
 class ToolSettings:
     sandbox: bool = True
     sandbox_backend: str = "auto"  # auto | bwrap | unshare | rlimit | none
+    # H-5 degraded-sandbox modes (all options, safe default):
+    #   "refuse" (default) — EXEC_SHELL/EXEC_CODE on the rlimit floor is
+    #     refused. "opt-in" — refused unless allow_degraded=True or
+    #     NM_SANDBOX_ALLOW_DEGRADED=1. "warn" — runs, warning logged on
+    #     every degraded run.
+    sandbox_degraded_mode: str = "refuse"
+    # H-6 sandbox env modes: "allowlist" (default — caller env is
+    #   filtered to a small allowlist, PATH/HOME/TMPDIR/LD_*/DYLD_*/
+    #   PYTHON* never overridable) | "deny-only" (legacy — caller env
+    #   passes except the scrubbed/denied keys).
+    sandbox_env_mode: str = "allowlist"
+    # CR-7/M-14 registry modes (see ToolRegistry docstring for the
+    # option lists; safe defaults): default grant, capability
+    # strictness, confirm enforcement, health, leases.
+    registry_default_grant: str = "none"
+    registry_capability_mode: str = "strict"
+    registry_confirm_mode: str = "enforce"
+    registry_health_mode: str = "refuse"
+    registry_lease_mode: str = "fail_closed"
+    registry_lease_require_mode: str = "warn"
     shell_timeout: float = 120.0
     shell_max_output: int = 1_000_000
     allow_network: bool = True
@@ -842,10 +868,17 @@ class APISettings:
     weather_latitude: float = 6.5244  # Enugu, the owner's coordinates
     weather_longitude: float = 7.5186
     request_timeout: float = 10.0
-    host: str = "0.0.0.0"
+    host: str = "127.0.0.1"
     port: int = 8731
     token: str = ""
-    cors_origins: str = "*"
+    cors_origins: str = ""
+    # CR-3/M-16 bind modes (all options, safe default):
+    #   "loopback" (default) — non-loopback host is a startup error.
+    #   "token" — non-loopback allowed only with a non-empty api.token.
+    #   "open" — non-loopback allowed without a token, but ONLY with the
+    #     explicit env opt-in NM_API_ALLOW_OPEN=1 (a bare config value
+    #     can never open the API by itself).
+    bind_mode: str = "loopback"
     max_body_mb: int = 64
     workers: int = 8
     #: Public prefix for live-tick page links (the working
@@ -1449,6 +1482,7 @@ _ENV_MAP: dict[str, str] = {
     "NM_EMBED_MODEL": "embedding.model",
     "NM_MEMORY_TWO_TIER": "memory.two_tier_enabled",
     "NM_API_HOST": "api.host",
+    "NM_API_BIND_MODE": "api.bind_mode",
     "NM_API_PORT": "api.port",
     "NM_API_TOKEN": "api.token",
     "NM_API_CORS_ORIGINS": "api.cors_origins",
@@ -1900,10 +1934,17 @@ _looks_secret = _is_secret_key
 
 def _env_file_candidates(environ: Mapping[str, str],
                          default_home: str) -> list[Path]:
-    """The .env files load_settings consults, in order. First existing wins."""
+    """The .env files load_settings consults, in order. First existing wins.
+
+    Home first: running inside a cloned/untrusted directory must not
+    load that directory's .env. The CWD .env is loaded only with the
+    explicit opt-in NM_LOAD_CWD_ENV=1.
+    """
     env_home = environ.get("NM_HOME") or default_home
-    return [Path.cwd() / ".env",
-            Path(os.path.expanduser(env_home)) / ".env"]
+    home_env = Path(os.path.expanduser(env_home)) / ".env"
+    if environ.get("NM_LOAD_CWD_ENV", "") in {"1", "true", "yes"}:
+        return [home_env, Path.cwd() / ".env"]
+    return [home_env]
 
 
 def _read_env_file(environ: Mapping[str, str], default_home: str) -> dict[str, str]:
@@ -2179,6 +2220,29 @@ def _validate(settings: Settings) -> None:
         problems.append("memory.context_budget_tokens must be >= 256")
     if settings.api.port < 1 or settings.api.port > 65535:
         problems.append("api.port out of range")
+    # CR-3: a non-loopback bind with no auth token is a startup failure,
+    # not a warning — unauthenticated LAN exposure.
+    _api_host = (settings.api.host or "").strip().lower()
+    _loopback = _api_host in {"127.0.0.1", "::1", "localhost", ""} or _api_host.startswith("127.")
+    _bind_mode = (getattr(settings.api, "bind_mode", "loopback") or "loopback").strip().lower()
+    if _bind_mode not in {"loopback", "token", "open"}:
+        problems.append(f"api.bind_mode must be loopback|token|open; got {_bind_mode!r}")
+    elif not _loopback and _bind_mode == "loopback":
+        problems.append(
+            f"api.host is non-loopback ({settings.api.host!r}) but "
+            "api.bind_mode is 'loopback'; bind 127.0.0.1 or set "
+            "bind_mode='token' (with api.token) / 'open' (with "
+            "NM_API_ALLOW_OPEN=1)")
+    elif not _loopback and _bind_mode == "token" and not (settings.api.token or "").strip():
+        problems.append(
+            "api.host is non-loopback "
+            f"({settings.api.host!r}) with no api.token configured; "
+            "refusing to start unauthenticated on a non-loopback "
+            "interface (bind 127.0.0.1 or set NM_API_TOKEN)")
+    elif not _loopback and _bind_mode == "open" and os.environ.get("NM_API_ALLOW_OPEN", "") not in {"1", "true", "yes"}:
+        problems.append(
+            "api.bind_mode='open' with a non-loopback host requires the "
+            "explicit env opt-in NM_API_ALLOW_OPEN=1")
     # LLM provider settings: catch typos and nonsense values at load time
     # instead of failing silently at runtime with "no model is answering".
     _KNOWN_PROVIDERS = {
@@ -2201,6 +2265,23 @@ def _validate(settings: Settings) -> None:
     for fb in settings.llm.fallback_chain or []:
         if (fb or "").strip().lower() not in _KNOWN_PROVIDERS:
             problems.append(f"llm.fallback_chain contains unknown provider {fb!r}")
+    # Provider-key cross-check: a non-local, non-mock provider with no
+    # credential fails validation instead of booting model-less / mock.
+    _provider_key = {
+        "groq": "groq_api_key",
+        "openrouter": "openrouter_api_key",
+        "venice": "venice_api_key",
+        "openai": "openai_api_key",
+        "hf": "hf_token",
+        "hf_serverless": "hf_token",
+        "huggingface": "hf_token",
+        "hf_endpoint": "hf_token",
+    }
+    _key_attr = _provider_key.get(provider)
+    if _key_attr and not (getattr(settings.llm, _key_attr, "") or "").strip():
+        problems.append(
+            f"llm.provider {provider!r} requires "
+            f"llm.{_key_attr} to be set (non-empty)")
     if settings.llm.timeout <= 0:
         problems.append("llm.timeout must be > 0")
     if settings.chat.webhook_port < 0 or settings.chat.webhook_port > 65535:

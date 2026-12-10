@@ -753,10 +753,18 @@ class Brain:
         """Embeddings.  Never raises — returns ``(vectors, error)``.
 
         ``vectors`` is empty and ``error`` names the problem on failure.
+        Delegates to the router's typed-error :meth:`LLMRouter.embed_safe`
+        (H-15) instead of catching a raise from :meth:`LLMRouter.embed`.
         """
         try:
-            vectors = self._get_router().embed(list(texts), **kw)
-            return list(vectors), ""
+            router = self._get_router()
+            embed_safe = getattr(router, "embed_safe", None)
+            if callable(embed_safe):
+                return embed_safe(list(texts), **kw)
+            vectors = router.embed(list(texts), **kw)
+            if vectors:
+                return list(vectors), ""
+            return [], getattr(router, "last_embed_error", "") or "embedding failed"
         except Exception as exc:  # noqa: BLE001 — honest failure, not a raise
             _log.debug("brain.embed failed: %s", exc, exc_info=True)
             return [], f"brain.embed failed: {exc}"

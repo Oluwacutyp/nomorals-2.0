@@ -57,6 +57,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..core.logging_setup import get_logger
+from ..core.http import http_urlopen
 from .proxysources import BUILT_IN_SOURCES, SourceRegistry
 
 __all__ = [
@@ -899,7 +900,7 @@ def fetch_proxifly(*, protocol: str = "http", quantity: int = 1,
             headers={"Content-Type": "application/x-www-form-urlencoded",
                      "User-Agent": "nomorals-proxy-lab/1.0"},
             method="POST")
-        with urllib.request.urlopen(request, timeout=timeout) as resp:
+        with http_urlopen(request, timeout=timeout) as resp:
             raw = resp.read()
     text = raw.decode("utf-8", "replace")
     if fmt == "json":

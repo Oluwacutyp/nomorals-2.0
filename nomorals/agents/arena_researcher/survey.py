@@ -240,10 +240,14 @@ def _is_entry_module(tree: ast.Module) -> bool:
 def _entry_points(root: Path) -> set[str]:
     """Dotted names that are reached from outside the tree."""
     names: set[str] = set()
-    try:
-        from nomorals.top_level_layer import TOP_LEVEL_LAYER
-    except Exception:
-        TOP_LEVEL_LAYER = {}
+    # TOP_LEVEL_LAYER lives in tests/test_layering.py; production code
+    # must not import from tests/, so the entry-point map is inlined
+    # here (keep in sync with tests/test_layering.py:TOP_LEVEL_LAYER).
+    TOP_LEVEL_LAYER = {
+        "cli": 7, "__main__": 7, "archives": 7, "bench": 7,
+        "builders_proxy": 7, "execbox": 7, "exporter": 7,
+        "self_improvement": 7,
+    }
     for name in TOP_LEVEL_LAYER:
         names.add("nomorals." + name)
     for pkg in ENTRY_POINT_PACKAGES:

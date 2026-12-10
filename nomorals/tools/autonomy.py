@@ -71,6 +71,7 @@ nervous system through plain language:
 """
 
 from __future__ import annotations
+from ..core.policy import Capability
 
 from typing import Any
 
@@ -210,31 +211,31 @@ TOOLS = {
     "weakness_list": {
         "fn": weakness_list,
         "description": "List open system weaknesses and fix proposals.",
-        "capabilities": {"owner"},
+        "capabilities": {"db.read"},
     },
     "weakness_approve": {
         "fn": weakness_approve,
         "description": "Approve a weakness fix proposal by id. Owner only.",
-        "capabilities": {"owner"},
+        "capabilities": {"sys.config"},
         "args": {"weakness_id": "the weakness id"},
     },
     "weakness_dismiss": {
         "fn": weakness_dismiss,
         "description": "Dismiss a weakness by id. Owner only.",
-        "capabilities": {"owner"},
+        "capabilities": {"sys.config"},
         "args": {"weakness_id": "the weakness id"},
     },
     "presence_sense": {
         "fn": presence_sense,
         "description": "What the system knows right now: time, predicted "
                        "active windows, interests, open weaknesses.",
-        "capabilities": {"owner"},
+        "capabilities": {"sys.config"},
     },
     "interests": {
         "fn": interests,
         "description": "The owner's interest model — topics with "
                        "time-decayed scores, plus rising interests.",
-        "capabilities": {"owner"},
+        "capabilities": {"sys.config"},
     },
 }
 
@@ -258,12 +259,23 @@ def _gradient_for_shift(db: Any) -> Any:
 
 
 def register(registry: Any) -> None:
+    _AUTONOMY_CAPS: dict[str, tuple[str, bool]] = {
+        # name -> (capability, confirm). Owner-only tools get a real
+        # capability; destructive approvals get confirm=True.
+        "weakness_list": (Capability.DB_READ, False),
+        "weakness_approve": (Capability.SYS_CONFIG, True),
+        "weakness_dismiss": (Capability.SYS_CONFIG, True),
+        "presence_sense": (Capability.MEM_READ, False),
+        "interests": (Capability.MEM_READ, False),
+    }
     for name, spec in TOOLS.items():
+        _cap, _confirm = _AUTONOMY_CAPS.get(name, (Capability.SYS_CONFIG, False))
         registry.register(
             name,
             spec["fn"],
             description=spec["description"],
-            capability="owner",
+            capability=_cap,
+            confirm=_confirm,
             result_protocol="dict_ok",
         )
     # Scheduler-internal heartbeat tool. The ``presence-heartbeat`` job is
@@ -285,7 +297,7 @@ def register(registry: Any) -> None:
         description="Run the slow presence heartbeat: notice rising "
         "interests, prepare surfaces, surface one due item. "
         "Scheduler-internal; runs every ~30 min.",
-        capability="owner",
+        capability=Capability.MEM_READ,
         result_protocol="dict_ok",
     )
     def _presence_heartbeat_tool() -> dict[str, Any]:
@@ -303,7 +315,7 @@ def register(registry: Any) -> None:
                     "sources across physics/chemistry/biology, digest them "
                     "into the Library, shelve for the brain. "
                     "Scheduler-internal; runs every ~6h.",
-        capability="owner",
+        capability=Capability.NET_OUT,
         result_protocol="dict_ok",
     )
     def _impossible_digest_tick_tool() -> dict[str, Any]:
@@ -345,7 +357,7 @@ def register(registry: Any) -> None:
         description="Run one agency worker shift: observe every system, "
         "fire proactive triggers, work them through the rotation, "
         "verify. Scheduler-internal; runs every ~30 min.",
-        capability="owner",
+        capability=Capability.SYS_CONFIG,
         result_protocol="dict_ok",
     )
     def _agency_shift_tool() -> dict[str, Any]:
@@ -403,7 +415,7 @@ def register(registry: Any) -> None:
         "autonomous mode gets one self-initiation cycle (sources propose "
         "initiatives; ones needing approval land in /proposals). "
         "Scheduler-internal; runs every ~30 min.",
-        capability="owner",
+        capability=Capability.SYS_CONFIG,
         result_protocol="dict_ok",
     )
     def _agent_modes_tick_tool() -> dict[str, Any]:
@@ -462,7 +474,7 @@ def register(registry: Any) -> None:
         "quarantined (never learned) while an incident is active. "
         "Consults the adaptive cancer gate on each sample. "
         "Scheduler-internal; runs every ~1 min.",
-        capability="owner",
+        capability=Capability.SYS_CONFIG,
         result_protocol="dict_ok",
     )
     def _immune_sampler_tool() -> dict[str, Any]:
@@ -553,7 +565,7 @@ def register(registry: Any) -> None:
         "sandbox-check each, and file the proposals as FailureKB "
         "notes. Proposals never auto-apply — approval stays the "
         "owner's. Scheduler-internal; runs every ~1h.",
-        capability="owner",
+        capability=Capability.SYS_CONFIG,
         result_protocol="dict_ok",
     )
     def _failure_loop_tool() -> dict[str, Any]:
@@ -580,7 +592,7 @@ def register(registry: Any) -> None:
         "otherwise grows to its 64MB cap while long reads hold "
         "snapshots, and every new connection pays the walk. "
         "Scheduler-internal; runs every ~1h. Routine and silent.",
-        capability="owner",
+        capability=Capability.DB_ADMIN,
         result_protocol="dict_ok",
     )
     def _wal_checkpoint_tool() -> dict[str, Any]:
@@ -602,7 +614,7 @@ def register(registry: Any) -> None:
         "Scheduler-internal; runs every ~1h. Routine and silent — "
         "thresholds are advisory values the abstention gate reads, "
         "targets surface in the weakness ledger; nothing auto-applies.",
-        capability="owner",
+        capability=Capability.SYS_CONFIG,
         result_protocol="dict_ok",
     )
     def _calibration_loop_tool() -> dict[str, Any]:
@@ -650,7 +662,7 @@ def register(registry: Any) -> None:
         "group with a season board into the current quarter and pay "
         "closed seasons' prizes (ranks 1-3) through the group "
         "economy. Scheduler-internal; runs every ~1h.",
-        capability="owner",
+        capability=Capability.SYS_CONFIG,
         result_protocol="dict_ok",
     )
     def _season_tick_tool() -> dict[str, Any]:
@@ -669,7 +681,7 @@ def register(registry: Any) -> None:
         "its configured hour). Scheduler-internal; runs every ~1h. "
         "Routine and silent — each run journals to its group's "
         "audit log and never posts anywhere.",
-        capability="owner",
+        capability=Capability.SYS_BACKUP,
         result_protocol="dict_ok",
     )
     def _group_backup_tick_tool() -> dict[str, Any]:
@@ -691,7 +703,7 @@ def register(registry: Any) -> None:
         "Scheduler-internal; runs every ~1h. Routine and silent — "
         "each run journals to its group's audit log and never "
         "posts anywhere.",
-        capability="owner",
+        capability=Capability.NET_OUT,
         result_protocol="dict_ok",
     )
     def _group_roster_diff_tick_tool() -> dict[str, Any]:
@@ -723,7 +735,7 @@ def register(registry: Any) -> None:
         "Routine and silent — silent hours hold notices into "
         "the morning digest, each run journals to its group's "
         "audit log.",
-        capability="owner",
+        capability=Capability.SOCIAL_POST,
         result_protocol="dict_ok",
     )
     def _group_rhythm_tick_tool() -> dict[str, Any]:
@@ -749,7 +761,7 @@ def register(registry: Any) -> None:
         "threads — published to the owner via the Notifier. "
         "Scheduler-internal; runs every ~6h. Routine and silent — "
         "a second run with no new messages publishes nothing.",
-        capability="owner",
+        capability=Capability.SOCIAL_POST,
         result_protocol="dict_ok",
     )
     def _group_digest_tick_tool() -> dict[str, Any]:
@@ -772,7 +784,7 @@ def register(registry: Any) -> None:
         "empty weeks. Scheduler-internal; runs Sundays 20:00 local. "
         "Routine and silent — a second run in the same week publishes "
         "nothing.",
-        capability="owner",
+        capability=Capability.SOCIAL_POST,
         result_protocol="dict_ok",
     )
     def _weekly_review_tick_tool() -> dict[str, Any]:
@@ -794,7 +806,7 @@ def register(registry: Any) -> None:
         "files), and write durable last-sweep state. Scheduler-"
         "internal; runs daily 03:00 local. Routine and silent — a "
         "clean sweep publishes nothing.",
-        capability="owner",
+        capability=Capability.FS_WRITE,
         result_protocol="dict_ok",
     )
     def _av_sweep_tick_tool() -> dict[str, Any]:
@@ -817,7 +829,7 @@ def register(registry: Any) -> None:
         "and silent — a clean day, or a day with nothing new, "
         "publishes nothing. Without an HIBP key the tick reports "
         "ok False and publishes nothing.",
-        capability="owner",
+        capability=Capability.NET_OUT,
         result_protocol="dict_ok",
     )
     def _breach_watch_tick_tool() -> dict[str, Any]:
@@ -841,7 +853,7 @@ def register(registry: Any) -> None:
         "old table in place. Scheduler-internal; runs monthly on the "
         "1st at 04:00 local. Routine and silent on success; a "
         "failure is published to the owner.",
-        capability="owner",
+        capability=Capability.NET_OUT,
         result_protocol="dict_ok",
     )
     def _airport_refresh_tick_tool() -> dict[str, Any]:
@@ -868,7 +880,7 @@ def register(registry: Any) -> None:
         "per event, never twice. Scheduler-internal; runs every "
         "15 minutes. Routine and silent when nothing changed; a "
         "feed failure reports the reason and never kills the job.",
-        capability="owner",
+        capability=Capability.NET_OUT,
         result_protocol="dict_ok",
     )
     def _flight_track_tick_tool() -> dict[str, Any]:
@@ -893,7 +905,7 @@ def register(registry: Any) -> None:
         "and silent when nothing changed; a quiet tick (no "
         "watches) makes no network call at all; a fetch failure "
         "is reported, never a dead job.",
-        capability="owner",
+        capability=Capability.NET_OUT,
         result_protocol="dict_ok",
     )
     def _price_history_tick_tool() -> dict[str, Any]:
@@ -921,7 +933,8 @@ def register(registry: Any) -> None:
         "what went. Scheduler-internal; runs daily at 03:00. "
         "Routine and silent when nothing is due; a tick with no "
         "snapshots makes no network call at all.",
-        capability="owner",
+        capability=Capability.FS_DELETE,
+        confirm=True,
         result_protocol="dict_ok",
     )
     def _snapshot_prune_tick_tool() -> dict[str, Any]:
@@ -945,7 +958,7 @@ def register(registry: Any) -> None:
         "runs every 4 minutes. Routine and silent when nothing "
         "changed; a quiet tick (no targets) makes no network call "
         "at all; a probe failure is a sample, never a dead job.",
-        capability="owner",
+        capability=Capability.NET_OUT,
         result_protocol="dict_ok",
     )
     def _watchtower_tick_tool() -> dict[str, Any]:
@@ -969,7 +982,7 @@ def register(registry: Any) -> None:
         "Scheduler-internal; runs daily at 06:00. Routine and "
         "silent when nothing changed; a quiet tick (empty watchlist) "
         "makes no network call at all.",
-        capability="owner",
+        capability=Capability.NET_OUT,
         result_protocol="dict_ok",
     )
     def _offer_reconcile_tick_tool() -> dict[str, Any]:
@@ -990,7 +1003,8 @@ def register(registry: Any) -> None:
         "and log each burn with its reason. Scheduler-internal; "
         "runs hourly. Routine and silent — a run with nothing "
         "expired deletes nothing, and a live note is never touched.",
-        capability="owner",
+        capability=Capability.DB_WRITE,
+        confirm=True,
         result_protocol="dict_ok",
     )
     def _burn_note_tick_tool() -> dict[str, Any]:
@@ -1010,7 +1024,8 @@ def register(registry: Any) -> None:
         "and report live counts. Scheduler-internal; runs every 5 "
         "minutes. Routine and silent — a run with nothing expired "
         "deletes nothing, and a live mailbox is never touched.",
-        capability="owner",
+        capability=Capability.DB_WRITE,
+        confirm=True,
         result_protocol="dict_ok",
     )
     def _own_domain_mail_tick_tool() -> dict[str, Any]:
@@ -1030,7 +1045,8 @@ def register(registry: Any) -> None:
         "reason. Scheduler-internal; runs hourly. Routine and silent "
         "— a run with nothing expired deletes nothing, and a live "
         "share is never touched.",
-        capability="owner",
+        capability=Capability.DB_WRITE,
+        confirm=True,
         result_protocol="dict_ok",
     )
     def _share_tick_tool() -> dict[str, Any]:
@@ -1050,7 +1066,7 @@ def register(registry: Any) -> None:
         "new papers — a paper is reported exactly once. "
         "Scheduler-internal; runs daily 08:00 local. Routine and "
         "silent when nothing is watched or nothing is new.",
-        capability="owner",
+        capability=Capability.NET_OUT,
         result_protocol="dict_ok",
     )
     def _paper_feed_tick_tool() -> dict[str, Any]:
@@ -1072,7 +1088,7 @@ def register(registry: Any) -> None:
         "Devon, then marked delivered. Scheduler-internal; runs "
         "every ~5m. Routine and silent — a run with nothing due "
         "posts nothing.",
-        capability="owner",
+        capability=Capability.SOCIAL_POST,
         result_protocol="dict_ok",
     )
     def _group_ritual_tick_tool() -> dict[str, Any]:
@@ -1093,7 +1109,7 @@ def register(registry: Any) -> None:
         "reachable again, and re-mine the reasoning journal for new "
         "prevention skills. Scheduler-internal; runs every ~5m. "
         "Routine and silent — an all-quiet tick pages nobody.",
-        capability="owner",
+        capability=Capability.SYS_CONFIG,
         result_protocol="dict_ok",
     )
     def _watch_loop_tick_tool() -> dict[str, Any]:
@@ -1114,7 +1130,7 @@ def register(registry: Any) -> None:
         "\"watch\" report is returned for the morning briefing and "
         "never pinged. Scheduler-internal; runs daily at 07:00. "
         "Routine and silent — a stable timeline pings nobody.",
-        capability="owner",
+        capability=Capability.MEM_READ,
         result_protocol="dict_ok",
     )
     def _health_drift_tick_tool() -> dict[str, Any]:
@@ -1137,7 +1153,7 @@ def register(registry: Any) -> None:
         "interrupted (record + journal survive; the owner re-runs "
         "the saved script). Scheduler-internal; runs every ~5m. "
         "Routine and silent — nothing queued means nothing happens.",
-        capability="owner",
+        capability=Capability.SYS_CONFIG,
         result_protocol="dict_ok",
     )
     def _workflow_tick_tool() -> dict[str, Any]:
@@ -1154,7 +1170,7 @@ def register(registry: Any) -> None:
     @registry.register(
         "__swarm_board_tick__",
         description="Run one swarm-board tick: wake stalled swarm boards — a board quiet past 10 minutes with unfinished work gets one @monitor wake-up naming the unfinished workers, and the owner is told once per stall episode. Scheduler-internal; runs every ~5m. Routine and silent — a live board pings nobody.",
-        capability="owner",
+        capability=Capability.SYS_CONFIG,
         result_protocol="dict_ok",
     )
     def _swarm_board_tick_tool() -> dict[str, Any]:
@@ -1171,7 +1187,7 @@ def register(registry: Any) -> None:
     @registry.register(
         "__continual_update_tick__",
         description="Run one continual-update tick: harvest fresh owner-correction pairs from the representation ledger into the durable replay buffer and, when due (every ~24h), run one confined adapter-only update against the frozen eval harness. An accepted candidate is saved as the live preference adapter and the owner is told once; a rejection leaves the previous adapter in place. Scheduler-internal; runs every ~24h. Routine and silent — a not-due or deferred tick pings nobody.",
-        capability="owner",
+        capability=Capability.SYS_CONFIG,
         result_protocol="dict_ok",
     )
     def _continual_update_tick_tool() -> dict[str, Any]:
@@ -1188,7 +1204,7 @@ def register(registry: Any) -> None:
     @registry.register(
         "__distill_tick__",
         description="Run one distillation tick: harvest kept cloud turns from the conversation log into the durable distillation store and, when enough pairs exist (32+), train the local adapter and run it through the TrainingRegistry promotion gate. A promoted adapter notifies the owner once; a failed gate means the candidate never lands. Scheduler-internal; runs every ~24h. Routine and silent — a deferred or not-due tick pings nobody.",
-        capability="owner",
+        capability=Capability.SYS_CONFIG,
         result_protocol="dict_ok",
     )
     def _distill_tick_tool() -> dict[str, Any]:
@@ -1205,7 +1221,7 @@ def register(registry: Any) -> None:
     @registry.register(
         "__visual_idle_tick__",
         description="Run one visual idle tick: when the owner has gone idle after acting (danpeg's acted-since-last-check gate — a pause can never fire twice, and an AFK owner never fires at all), and a workflow or plan is still open, publish exactly one note naming it. Scheduler-internal; runs every ~5m. Routine and silent — a tick with nothing open pings nobody.",
-        capability="owner",
+        capability=Capability.SOCIAL_POST,
         result_protocol="dict_ok",
     )
     def _visual_idle_tick_tool() -> dict[str, Any]:
@@ -1230,7 +1246,7 @@ def register(registry: Any) -> None:
         "finished render notifies the owner once with the output path. "
         "Scheduler-internal; runs every ~5m. Routine and silent — a "
         "tick with nothing due pings nobody.",
-        capability="owner",
+        capability=Capability.MEDIA,
         result_protocol="dict_ok",
     )
     def _render_tick_tool() -> dict[str, Any]:
@@ -1247,7 +1263,7 @@ def register(registry: Any) -> None:
     @registry.register(
         "__offline_sync_tick__",
         description="Run one offline sync tick: drain the durable offline queue through the sync engine (FIFO, conflicts flagged, failed actions retried), pump the gateway outbox's queued replies, and publish any new sync conflict once. Scheduler-internal; runs every ~5m. Routine and silent — a tick with nothing queued pings nobody.",
-        capability="owner",
+        capability=Capability.SYS_CONFIG,
         result_protocol="dict_ok",
     )
     def _offline_sync_tick_tool() -> dict[str, Any]:
@@ -1276,7 +1292,7 @@ def register(registry: Any) -> None:
         "runs every ~15m. Routine and silent — it never publishes "
         "and never posts anywhere; publishing stays the owner's "
         "tap on /show publish.",
-        capability="owner",
+        capability=Capability.SYS_CONFIG,
         result_protocol="dict_ok",
     )
     def _show_schedule_tick_tool() -> dict[str, Any]:
@@ -1300,7 +1316,7 @@ def register(registry: Any) -> None:
         "silent — the driver the unified scheduler never had: before "
         "this wiring only `nm why run` ever called run_due(), so a "
         "scheduled mission fired only if someone happened to run it.",
-        capability="owner",
+        capability=Capability.SYS_CONFIG,
         result_protocol="dict_ok",
     )
     def _unified_scheduler_tick_tool() -> dict[str, Any]:
@@ -1340,7 +1356,7 @@ def register(registry: Any) -> None:
         "owner's chat via the notifier). Scheduler-internal; runs "
         "every ~5m. Never raises — a bad tick is recorded, never "
         "fatal to the job.",
-        capability="owner",
+        capability=Capability.SYS_CONFIG,
         result_protocol="dict_ok",
     )
     def _delegation_manager_tick_tool() -> dict[str, Any]:
@@ -1361,7 +1377,7 @@ def register(registry: Any) -> None:
         "the Router pick the device that should speak, and dispatch "
         "due scheduled group posts through the social gateway. "
         "Scheduler-internal; runs every ~1 min.",
-        capability="owner",
+        capability=Capability.SOCIAL_POST,
         result_protocol="dict_ok",
     )
     def _orchestration_tool() -> dict[str, Any]:

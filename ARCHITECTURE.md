@@ -30,35 +30,55 @@ single model vendor.
 
 Strictly layered. Lower layers never import higher layers. Dependencies point downward only.
 
+Diagram regenerated 2026-12-10 at HEAD `e6a9545` from
+`tests/test_layering.py` (`LAYERS`: 105 packages, 105 `MODULE_PINS`,
+9 grandfathered pairs — see that file for the authoritative map;
+this diagram is a rendering of it, not a second source of truth).
+
 ```
 ┌───────────────────────────────────────────────────────────────────────────┐
-│ L7  SURFACE        cli.py · api/server.py · api/routes.py · tui · builders/    │
-│                    (scaffolding + app lifecycle: templates, run/serve/smoke,  │
-│                    policy-gated install, export)                              │
+│ L7  SURFACE        api · builders · cmdline                                │
+│                    (entry points: HTTP API, app lifecycle, nm CLI)        │
 ├───────────────────────────────────────────────────────────────────────────┤
-│ L6  MISSIONS       mission · planner · reflector · runner · checkpoints   │
+│ L6  CONTROL        os · tui                                                │
+│                    (control plane; terminal UI)                           │
 ├───────────────────────────────────────────────────────────────────────────┤
-│ L5  AGENTS         orchestrator · supervisor · runtime · roles · spawn    │
-│                    blackboard · tasks (DAG) · budgets · comms             │
-│                    partner/ (brain dispatch, DevonAgent — brain directs, │
-│                    agents do; see README "Brain directs, agents do")     │
+│ L5  AGENTS         agency · agents · autonomy · backup · books · codews    │
+│                    connectors · console · context · craft · files ·      │
+│                    games · health · hub · immune · impossible ·           │
+│                    integrations · mesh · missions · partner · power ·     │
+│                    relay · search · stream · sync · travel · triage ·     │
+│                    triggers · visuals · wisdom · workspace                │
 ├───────────────────────────────────────────────────────────────────────────┤
-│ L4  CAPABILITIES   tools/* (vision, media, web, fs, shell, parsers, social)│
-│                    social/chat/* (design, mentions, live_edit, telegram, │
-│                    whatsapp) · games/* (engine, economy) · media/*       │
-│                    (lyrics, beat producer, label) · music_sources/*      │
+│ L4  CAPABILITIES   anime · audio · browser · careers · characters ·       │
+│                    commerce · community · computer · craftlibs ·         │
+│                    datasci · documents · finance · goals · hardware ·    │
+│                    learn · legal · maps · marketing · media ·             │
+│                    media_edit · music_sources · offline · plugins ·      │
+│                    property · recruitment · research · scheduler ·       │
+│                    skills · social · sources · studio · tools ·          │
+│                    vision · voice · web · webgames · wiki                 │
 ├───────────────────────────────────────────────────────────────────────────┤
-│ L3  COGNITION      memory/manager.py (episodic, semantic, working, consol.)│
-│                    llm/* (providers, router, registry, sampling)          │
-│                    training/* (datasets, trainers, eval, model registry)  │
+│ L3  COGNITION      cognition · i18n · llm · matching · memory · planning  │
+│                    retrieval · security · ta · training                   │
 ├───────────────────────────────────────────────────────────────────────────┤
-│ L2  STATE          storage/* (db, schema, migrations, repo, fts, vectors, │
-│                    blob, backup, queue)                                   │
+│ L2  STATE          accounts · assets · commitments · decisions · family   │
+│                    focus · household · legacy · life · location · meta   │
+│                    native · people · preferences · publicface · pulses   │
+│                    reviews · scam · shows · storage                      │
 ├───────────────────────────────────────────────────────────────────────────┤
-│ L1  KERNEL         core/* (config, events, errors, ids, result, retry,    │
-│                    ratelimit, policy, logging, observability)             │
+│ L1  KERNEL         core · identity                                         │
 └───────────────────────────────────────────────────────────────────────────┘
 ```
+
+Per-module pins (`MODULE_PINS`, 105 entries) place individual modules
+at their true layer when the package is too coarse a unit (e.g.
+`nomorals.agency.sourcehealth` at L3, `nomorals.agency.wiring` at L5).
+Grandfathered upward imports (`KNOWN_VIOLATIONS`, 9 pairs) each carry
+a repair-by date (`KNOWN_VIOLATION_EXPIRY`, 2027-06-30) and fail the
+test when the date passes. Dynamic imports of `nomorals.*` are frozen
+by a separate ratchet (`KNOWN_DYNAMIC_IMPORTS`) because the static
+scan cannot see them.
 
 **Rule enforced by `tests/test_layering.py`:** a module in layer *n* may import only from
 layers `< n`. The test parses the AST of every module and fails the build on a violation.
@@ -88,7 +108,10 @@ No-morals-ai/
 │   │   ├── errors.py          typed error hierarchy + Outcome interop
 │   │   ├── result.py          Ok/Err monad, used as every boundary return type
 │   │   ├── ids.py             ULID-style monotonic ids (stdlib only)
-│   │   ├── clock.py           injectable monotonic/wall clock (testability)
+│   │   ├── clock.py           injectable monotonic/wall clock (testability;
+│   │   │                      see §3 — the clock is injected where it is
+│   │   │                      wired; time.time() still appears in
+│   │   │                      unwired logic paths, tracked by test)
 │   │   ├── config.py          layered settings: defaults → TOML → env → overrides
 │   │   ├── events.py          thread-safe pub/sub bus, glob topics, sync/async
 │   │   ├── logging_setup.py   structured logging, rotating files, redaction
@@ -120,8 +143,7 @@ No-morals-ai/
 │   │
 │   ├── llm/                   L3
 │   │   ├── base.py            LLMProvider protocol, messages, sampling params
-│   │   ├── sampling.py        temperature/top-p/top-k/min-p/repetition control
-│   │   ├── providers/
+│   │   │   ├── providers/
 │   │   │   ├── mock.py        deterministic offline provider (drives all tests)
 │   │   │   ├── openai_compat.py  OpenAI-compatible: vLLM, Ollama, LM Studio, OpenRouter
 │   │   │   ├── hf_serverless.py  HF Inference API + Inference Endpoints
@@ -188,7 +210,7 @@ No-morals-ai/
 │   │       │                  actions win over the generic game strip)
 │   │       └── tgbot_buttons.py     text-pattern button fallbacks
 │   │
-│   ├── games/                 L4 — arena, economy, moderation in chat
+│   ├── games/                 L5 — arena, economy, moderation in chat
 │   │   ├── engine.py          game engine: turns, stalls, forfeit, settle
 │   │   ├── economy.py         coins, points, wallet, bank, shop
 │   │   └── combat.py          arena combat, skills, damage
@@ -219,7 +241,7 @@ No-morals-ai/
 │   │   └── singing.py         DiffSingerBackend (score-driven singing)
 │   │
 │   ├── characters/            L4 — character store (voice, RVC, persona)
-│   ├── travel/                L4 — trips, airports, refresh (data home)
+│   ├── travel/                L5 — trips, airports, refresh (data home)
 │   ├── finance/               L4 — market data, Sentinel finance brain
 │   │
 │   ├── agents/                L5
@@ -238,7 +260,7 @@ No-morals-ai/
 │   │   ├── runtime.py     the 446-branch slash-command dispatch chain
 │   │   ├── brain.py       PartnerBrain (generate_with_tools — the tool loop)
 │   │   ├── brain_dispatch.py  brain-in-front-of-dispatch: classifies every
-│   │   │                  command from the live code; 72 of 814 tools need
+│   │   │                  command from the live code; 72 of 820 tools need
 │   │   │                  the brain; no pasted table, derivation only
 │   │   ├── tool_loop.py   the tool loop (bounded listing; media turns carry
 │   │   │                  media_notes as the goal when there is no text)
@@ -251,7 +273,7 @@ No-morals-ai/
 │                          data_collection · training · memory · execution
 │                          social · reflection
 │
-│   ├── missions/              L6
+│   ├── missions/              L5 — peers of agents (see §1)
 │   │   ├── mission.py         Mission spec, state machine, checkpoints
 │   │   ├── planner.py         goal decomposition, dependency discovery
 │   │   ├── reflector.py       self-evaluation, lesson extraction, policy tuning
@@ -281,37 +303,47 @@ No-morals-ai/
 └── docs/                      deployment, termux, models, security
 ```
 
-`nomorals/` holds 105 packages (measured 2026-12-02; `tests/test_ten_packages_expose.py`
-re-asserts the count against `ROADMAP.md` on every run). The tree above shows the
-load-bearing ones; the rest — `accounts/`, `agency/`, `anime/`, `audio/`,
-`autonomy/`, `books/`, `builders/`, `characters/`, `commerce/`, `community/`,
-`craft/`, `datasci/`, `documents/`, `family/`, `finance/`, `focus/`, `goals/`,
-`health/`, `household/`, `hub/`, `i18n/`, `identity/`, `integrations/`, `learn/`,
-`legal/`, `life/`, `location/`, `maps/`, `marketing/`, `matching/`,
-`missions/`, `native/`, `offline/`, `os/`, `people/`, `planning/`,
-`plugins/`, `property/`, `pulses/`, `recruitment/`, `research/`, `reviews/`,
-`scam/`, `scheduler/`, `search/`, `security/`, `shows/`, `skills/`, `sources/`,
-`stream/`, `studio/`, `sync/`, `ta/`, `travel/`, `triage/`, `triggers/`,
-`tui/`, `vision/`, `visuals/`, `web/`, `webgames/`, `wiki/`, `wisdom/`,
-`workspace/` and more — are single-purpose organs under the same layering
-rule. Unmapped top-level packages fall to `SHARED_LAYER` (0) in
-`tests/test_layering.py`, which exempts them from the import-direction check;
-a new organ earns a layer entry when it grows imports worth enforcing.
+`nomorals/` holds 105 packages (measured 2026-12-10 at HEAD `e6a9545`;
+`tests/test_layering.py::TestLayering::test_no_unmapped_packages`
+re-asserts the count and that every package has a layer on every run).
+The tree above shows the load-bearing ones; the rest are
+single-purpose organs under the same layering rule. There are NO
+unmapped top-level packages anymore (CR-15, fixed 2026-12-09): every
+package has a real layer in `LAYERS`, and `module_layer()` /
+`layer_of_dotted()` raise on an unmapped package instead of
+defaulting to `SHARED_LAYER` (0). A new organ must earn a layer entry
+in `LAYERS` (or a `MODULE_PINS` entry) before it can be imported.
 
 ---
 
-## 3. Kernel invariants
+## 3. Kernel invariants (corrected 2026-12-09 — the previous version
+of this section was false; see audit M-7)
 
-1. **Every fallible boundary returns `Outcome[T]`** (`Ok(v)` / `Err(e)`), never raises across
-   a layer boundary. Exceptions are for programmer errors, not for "the network was down".
-2. **No global mutable state.** Singletons live in one `SystemContext` object that is
-   explicitly threaded through. This is what makes the whole thing testable in parallel.
-3. **The clock is injected.** `core/clock.py` — no `time.time()` calls in logic paths.
-   Every decay, backoff, and schedule is therefore unit-testable at arbitrary speed.
+1. **Fallible boundaries return `Outcome[T]` OR raise a typed error —
+   never both silently.** The old claim ("every fallible boundary
+   returns `Outcome[T]`, never raises") is false: `llm/router.py`
+   raises `ModelError` / `ProviderUnavailable`, `storage/vectors.py`
+   raises `StorageError`, and `Policy.require()` raises
+   `CapabilityDenied` by design. The real invariant is: a boundary
+   either returns `Outcome[T]` or raises a *typed* error from the
+   hierarchy in `core/errors.py` — never a bare `Exception`, never a
+   swallowed failure.
+2. **No global mutable state — except the settings singleton.**
+   Singletons live in one `SystemContext` object that is explicitly
+   threaded through, AND `core/config.py` publishes process-wide
+   global settings via `get_settings()` / `set_settings()`. The
+   settings global is the one deliberate exception; new global
+   mutable state must not be added.
+3. **The clock is injected where it is wired.** `core/clock.py`
+   provides `SystemClock` (real time) and `FakeClock` (deterministic,
+   for tests) behind the `Clock` protocol. `core/policy.py` and
+   `core/process_isolation.py` take a `clock=` and use it for TTLs,
+   audit timestamps and deadlines. `time.time()` still appears in
+   unwired logic paths across `core/`/`memory/`/`llm/` — the migration
+   is in progress, tracked by `tests/test_audit_fix_docs.py`, not
+   finished.
 4. **No blocking call inside the event loop.** The runtime enforces this by running async
    work and blocking work on separate executors.
-
----
 
 ## 4. Concurrency model
 
@@ -534,8 +566,7 @@ is a config change — not a different build.
 
 ## 12. Build status
 
-Tracked honestly in `ROADMAP.md`. Legend: ✅ implemented & tested · 🟡 implemented, partially
-verified · ⬜ designed, not yet written.
+Tracked honestly in `ROADMAP.md`. Legend: ✅ implemented & tested · 🟡 implemented, partially verified · ⬜ designed, not yet written.
 
 | Layer | Module group        | Status |
 | ----- | ------------------- | ------ |

@@ -19,7 +19,13 @@ from ..core.ids import new_id
 from ..core.logging_setup import get_logger
 from ..core.policy import CapabilitySet
 
-__all__ = ["Agent", "AgentResult", "AgentState"]
+__all__ = ["Agent", "AgentResult", "AgentState", "Budget", "DEFAULT_COST_USD"]
+
+#: Default per-agent cost ceiling (H-10). 0.0 used to mean "unlimited",
+#: so a runaway agent that never charged itself never tripped the
+#: cost wall. A finite default bounds the bill; callers that genuinely
+#: need more pass an explicit Budget(cost_usd=...).
+DEFAULT_COST_USD = 10.0
 
 _log = get_logger(__name__)
 
@@ -39,7 +45,7 @@ class Budget:
     wall_seconds: float = 3600.0
     tokens: int = 2_000_000
     children: int = 256
-    cost_usd: float = 0.0  # 0 = unlimited
+    cost_usd: float = DEFAULT_COST_USD  # 0 = unlimited (explicit opt-in only)
     started_at: float = field(default_factory=time.monotonic)
 
     spent_wall: float = 0.0
@@ -62,6 +68,23 @@ class Budget:
 
     def charge_cost(self, amount: float) -> None:
         self.spent_cost += max(0.0, float(amount))
+
+    def charge_llm(self, *, tokens: int = 0, cost_usd: float = 0.0) -> None:
+        """Charge one LLM call against this budget (the router seam).
+
+        The LLM router (``nomorals/llm/router.py``, outside this
+        worker's file set — see the worker report) should call this
+        on the owning agent's budget for every dispatched call, so
+        ``check()`` can actually trip: before this seam existed,
+        ``spent_tokens``/``spent_cost`` only moved when an agent
+        charged itself explicitly. ``Agent.charge_llm_response`` is
+        the typed wrapper over this method.
+        """
+        if tokens:
+            self.charge_tokens(int(tokens))
+        if cost_usd:
+            self.charge_cost(float(cost_usd))
+        self.check()
 
     def charge_child(self) -> None:
         self.spawned_children += 1
@@ -124,6 +147,7 @@ class AgentResult:
     ok: bool = True
     error: str = ""
     tokens: int = 0
+    cost_usd: float = 0.0
     seconds: float = 0.0
     children: int = 0
     metadata: dict[str, Any] = field(default_factory=dict)
@@ -135,6 +159,7 @@ class AgentResult:
             "ok": self.ok,
             "error": self.error,
             "tokens": self.tokens,
+            "cost_usd": round(self.cost_usd, 4),
             "seconds": round(self.seconds, 3),
             "children": self.children,
             "metadata": self.metadata,
@@ -199,6 +224,7 @@ class Agent(abc.ABC):
                 ok=True,
                 seconds=time.perf_counter() - started,
                 tokens=self.budget.spent_tokens,
+                cost_usd=round(self.budget.spent_cost, 4),
                 children=len(self.children),
             )
         except (BudgetExceeded, DeadlineExceeded) as exc:
@@ -224,6 +250,43 @@ class Agent(abc.ABC):
 
     def __call__(self, task_input: Any = None) -> AgentResult:
         return self.run(task_input)
+
+    def charge_llm_response(self, response: Any) -> None:
+        """Auto-charge this agent's budget from one LLM response.
+
+        Reads token/cost fields from a router ``LLMResponse`` (or a
+        plain dict with the same keys): ``tokens`` / ``usage`` /
+        ``prompt_tokens``+``completion_tokens``, ``cost_usd`` /
+        ``cost`` / ``price_usd``. Unknown shapes charge nothing and
+        never raise — a missed charge is a budget hole, not a crash.
+        The router seam (``nomorals/llm/router.py``) is the caller
+        that must invoke this; see :meth:`Budget.charge_llm`.
+        """
+        tokens = 0
+        cost = 0.0
+        try:
+            if isinstance(response, dict):
+                data = response
+            else:
+                data = {k: getattr(response, k, None)
+                        for k in ("tokens", "usage", "cost_usd", "cost",
+                                  "price_usd", "prompt_tokens",
+                                  "completion_tokens", "total_tokens")}
+            usage = data.get("usage")
+            if isinstance(usage, dict):
+                tokens = int(usage.get("total_tokens") or
+                             (int(usage.get("prompt_tokens") or 0) +
+                              int(usage.get("completion_tokens") or 0)))
+            tokens = tokens or int(data.get("tokens") or
+                                   data.get("total_tokens") or 0)
+            for key in ("cost_usd", "cost", "price_usd"):
+                if data.get(key) is not None:
+                    cost = float(data.get(key) or 0.0)
+                    break
+        except (TypeError, ValueError):
+            return
+        if tokens or cost:
+            self.budget.charge_llm(tokens=tokens, cost_usd=cost)
 
     # ── control ──────────────────────────────────────────────────────────────
     def cancel(self, reason: str = "cancelled") -> None:

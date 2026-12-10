@@ -70,8 +70,24 @@ slow (modifier, non-exhaustive):
     test_wave_e_gaps.py
 live (known live-LLM/network dependent; NOT gated yet — currently fail
 without a live LLM, tracked separately):
-    test_deep_research.py, test_phase_b.py, test_search_and_model.py,
-    test_wave85_core.py, test_wave85_games.py
+    test_phase_b.py, test_search_and_model.py, test_wave85_games.py
+    (test_deep_research.py and test_wave85_core.py were reclassified to
+    unit 2026-12-10: their headers claim hermetic/offline and a targeted
+    offline run passed 35/35 — see TIER_TABLE. test_search_and_model.py
+    and test_wave85_games.py stay live: the same targeted run failed 4
+    tests in them — test_search_and_model.py::NoSilentMockTest::
+    test_opt_in_mock_restores_old_behavior, ::DoctorTest::
+    test_mock_chain_passes_without_network, test_wave85_games.py::
+    PlayerEconomyTests::test_leaderboard_renders and
+    ::test_shop_refuses_overdraft — so gating them is still owed.)
+
+``*_failures.py`` convention (M-19): every ``tests/test_*_failures.py``
+file must name, in its header docstring, the real-world failure it
+models (the ledger, the namespace, the durability wiring, and what
+the pins prove) — a failures file that does not say what failure it
+models is a test file with no stated purpose. 383 such files exist
+(measured 2026-12-10); see ``tests/SKIP_REGISTER.md`` for the
+centralised skip/xfail register.
 """
 
 from __future__ import annotations
@@ -167,10 +183,16 @@ TIER_TABLE: dict[str, str] = {
     "test_wave71_decoder": "integration",
     # adversarial by design
     "test_fault_injection": "chaos",
-    # live tier: known live-LLM/network dependent (not gated yet)
-    "test_deep_research": "live",
+    # reclassified 2026-12-10 from live to unit: headers claim
+    # hermetic/offline (stubbed search, canned pages, fake routers,
+    # in-memory DBs) and a targeted offline run passed 35/35
+    # (test_deep_research 14 + test_wave85_core 21).
+    "test_deep_research": "unit",
+    "test_wave85_core": "unit",
+    # live tier: known live-LLM/network dependent (not gated yet).
+    # Targeted offline run 2026-12-10 failed 4 tests here, so these
+    # stay live and gating is still owed (see the module docstring).
     "test_search_and_model": "live",
-    "test_wave85_core": "live",
     "test_wave85_games": "live",
 }
 
