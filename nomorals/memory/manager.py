@@ -533,7 +533,7 @@ class MemoryManager:
         vector = None
         if index:
             # Embedding is slow (model server / router round-trip) and must
-            # NOT run inside the transaction: with the single-writer actor
+            # NOT run inside the transaction: with the write agents
             # an open transaction serializes every other writer. Embed
             # first; if it raises, nothing is stored — the same outcome as
             # the rollback the old code got.

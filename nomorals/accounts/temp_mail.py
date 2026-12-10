@@ -575,7 +575,7 @@ class OwnDomainStore:
 
     def _init_db(self) -> None:
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
-        # One held handle: the writer actor funnels every op, with the
+        # One held handle: the write agents funnels every op, with the
         # reaper, the watchdog, and the DB agent's supervision on top
         # when the handle comes from the agent. (Database's defaults
         # already set WAL + foreign_keys, which _connect used to set

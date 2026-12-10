@@ -97,7 +97,13 @@ def ensure_agency_shift_job(scheduler: Any, *,
                 break
         return scheduler.add(AGENCY_SHIFT_JOB, spec, "tool",
                              {"tool": AGENCY_SHIFT_TOOL},
-                             run_timeout_s=SHIFT_RUN_TIMEOUT_S)
+                             run_timeout_s=SHIFT_RUN_TIMEOUT_S,
+                             # The shift runs systems: its work unit is
+                             # systems (the total is the live system
+                             # roster, unknowable at registration —
+                             # the counted-iterator organ reports the
+                             # position as each system runs).
+                             progress_unit="systems")
     except Exception:  # noqa: BLE001 - scheduling is best-effort
         return None
 

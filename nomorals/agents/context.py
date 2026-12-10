@@ -57,7 +57,7 @@ class AgentContext:
     tools: Any = None
     blackboard: Any = None
     error_system: Any = None  # ErrorSystem bundle (journal/budgets/ladders)
-    db_agent: Any = None  # DbAgent: owns all DB writes (supervises the writer actor)
+    db_agent: Any = None  # DbAgent: owns all DB writes (supervises the write agents)
     # Signed identities + peer reputation (AgentStamp): the store the
     # A2A tools read for signing Devon's card and recording peer
     # observations. Published here so the tools never construct their
@@ -290,18 +290,18 @@ def build_context(
     # DB agent (the dedicated agent that owns all database writes): start
     # it on the main database and publish it process-wide, so every other
     # agent and worker writes through it. The supervisor thread polls the
-    # writer actor about once a second and restarts it explicitly — loudly
-    # — when it dies. The 5-minute WatchLoop stays as a second, slower
-    # supervisor; double-heal is a no-op (restart_writer_actor() returns
-    # False when the actor is alive). A test can pass with_db_agent=False.
+    # write agents about once a second and restarts them explicitly — loudly
+    # — when they die. The 5-minute WatchLoop stays as a second, slower
+    # supervisor; double-heal is a no-op (restart_write_agents() returns
+    # False when the agents are alive). A test can pass with_db_agent=False.
     db_agent = None
     if with_db_agent and isinstance(database, Database):
         from .db_agent import start_db_agent
 
         db_agent = start_db_agent(database=database)
     # NOTE: a non-Database handle (a test stub with only migrate()) gets
-    # no agent — there is no writer actor to supervise, and the agent's
-    # contract (lock_state / restart_writer_actor / _writer_actor) is
+    # no agent — there are no write agents to supervise, and the agent's
+    # contract (lock_state / restart_write_agents / _write_agents) is
     # Database's. build_context must still boot on such a handle.
     event_bus = bus or EventBus().start()
 

@@ -729,7 +729,7 @@ class CredentialVault:
 
         # The existence check + encryption happen OUTSIDE the transaction:
         # _encrypt_password is a PBKDF2 KDF (~40ms) and must not run while
-        # holding the writer — with the single-writer actor an open
+        # holding the writer — with the write agents an open
         # transaction serializes every other writer. (The NEW-credential
         # path below is a deliberate exception: the key salt is
         # credential-{cred_id} and the id is only known after the INSERT,
@@ -1181,7 +1181,7 @@ class CredentialVault:
         from ..core.cipher import CipherError as _CipherError
         # Crypto OUTSIDE the transaction: per-credential decrypt/re-encrypt
         # is 2x100k PBKDF2 iterations per row and must not run while holding
-        # the writer — with the single-writer actor an open transaction
+        # the writer — with the write agents an open transaction
         # serializes every other writer. Atomicity is preserved two ways:
         # crypto failures happen before any write, and the short
         # transaction below applies conditional UPDATEs (old blob must

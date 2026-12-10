@@ -40,9 +40,27 @@ Execution policies (per-job data, not code branches):
 * **Overlap policy** — when a job is due while its previous run is still
   executing: ``concurrent`` (run anyway), ``skip`` (drop this firing),
   ``queue`` (leave for the next tick).
-* **Run timeout** — ``run_timeout_s`` caps one execution's wall clock
-  (0 = the scheduler default).  A timed-out run is marked failed and its
-  worker abandoned; the tick loop is never blocked forever.
+* **Run timeout** — ``run_timeout_s`` is a *silence window* (0 = the
+  scheduler default), not a wall-clock cap on legitimate work.  The
+  scheduler hands the job a progress reporter
+  (:func:`current_progress_reporter` / :func:`note_progress`); the
+  deadline extends only when the reported value ADVANCES (pages
+  read, rows processed, phase changed).  A heartbeat proves the
+  thread is alive, not that it is progressing — a heartbeat with a
+  frozen value never extends the deadline.  A worker silent for a
+  whole window is abandoned; a worker whose value keeps moving is
+  slow, not stuck, and is never abandoned for being slow.  An
+  abandoned run records status ``abandoned`` — never ``failed``:
+  the job didn't fail, the system gave up on it, and the worker may
+  still be running.  On abandonment the stuck call is diagnosed by
+  error intelligence and the self-heal executor attempts recovery
+  of the wedged subsystem, with the outcome recorded.
+* **Detached long jobs** — a job that cannot report progress (e.g.
+  a long read with no per-unit callback) declares ``detached`` on
+  its row: it runs off the tick loop on its own thread, never on
+  the tick's worker, and is never abandoned for being slow.  Its
+  completion is recorded when it finishes.  The tick loop is never
+  blocked forever by a stuck tool or command.
 * **Resource-aware** — pass a ``resources`` advisor (duck-typed
   ``consult() -> dict``, e.g. the injected ``ResourceManager``); heavy
   jobs (``heavy=True`` or ``weight >= HEAVY_WEIGHT_THRESHOLD``) defer
@@ -76,6 +94,7 @@ the Notifier, so alerts are durable and multi-channel.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import os
@@ -94,6 +113,15 @@ from ..core.events import Event, global_bus
 from ..core.ids import min_unique_prefix_len, new_id, resolve_id_prefix
 from ..core.logging_setup import get_logger
 from ..core.policy import CapabilitySet
+from ..core.progress import (
+    current_worker_abandoned as _current_worker_abandoned,
+)
+from ..core.progress import (
+    describe_for as _describe_progress_for,
+    register_worker as _register_progress_worker,
+    snapshot_for as _snapshot_progress_for,
+    unregister_worker as _unregister_progress_worker,
+)
 from ..scheduler.recurrence import (
     CronSpec,
     cron_matches as _rec_cron_matches,
@@ -257,6 +285,119 @@ def _backoff_delay(
         factor = 1.0 + (r.random() * 2.0 - 1.0) * jitter
         delay = delay * max(0.1, factor)
     return max(1.0, delay)
+
+
+class ProgressReporter:
+    """The SELF-REPORT channel a running job may use — NOT progress.
+
+    A job emitting its own progress is the basic version, and this
+    channel is exactly that: the job calls :meth:`report` at its own
+    checkpoints.  It is recorded for diagnosis only and NEVER extends
+    the deadline — only the OBSERVED position in the progress ledger
+    (``nomorals.core.progress``: the system's own organs reporting
+    their own activity) extends it.  A job that self-reports with a
+    frozen observed position is abandoned, however often it reports.
+
+    Progress means a reported value that ADVANCES (pages read, rows
+    processed, bytes written, phase changed) — not aliveness.  A
+    heartbeat proves the thread is still running; a thread can
+    heartbeat forever while stuck in a loop, so a heartbeat is
+    explicitly NOT progress: :meth:`heartbeat` stamps aliveness only
+    and never moves the value.
+
+    The scheduler creates one per worker run and binds it to the
+    worker thread (see :func:`current_progress_reporter`).  A job
+    that cannot report at all (e.g. a long read with no per-unit
+    callback) is silent — it runs DETACHED from the tick loop
+    instead, never on the tick's worker (see ``detached`` on the job
+    row).
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._value: Any = None
+        self._has_value = False
+        self._value_at = time.monotonic()
+        self._last_heartbeat_at = time.monotonic()
+
+    def report(self, value: Any) -> None:
+        """Record a self-reported progress value.
+
+        Recorded for diagnosis only.  This NEVER extends the
+        deadline — only the observed position in the progress ledger
+        does.  A job that self-reports with a frozen observed
+        position is abandoned.
+        """
+        with self._lock:
+            self._value = value
+            self._has_value = True
+            self._value_at = time.monotonic()
+
+    def heartbeat(self) -> None:
+        """Record aliveness only.  This is NOT progress and never
+        extends the deadline — a thread heartbeating with a frozen
+        value is stuck, not slow."""
+        with self._lock:
+            self._last_heartbeat_at = time.monotonic()
+
+    def snapshot(self) -> tuple[Any, bool, float]:
+        """``(value, has_value, value_at_monotonic)``."""
+        with self._lock:
+            return self._value, self._has_value, self._value_at
+
+
+_progress_local = threading.local()
+
+
+def current_progress_reporter() -> ProgressReporter | None:
+    """The progress reporter for the job running on this thread.
+
+    None outside a guarded worker run.  The job calls
+    ``reporter.report(value)`` at natural checkpoints; the value
+    must ADVANCE — reporting the same value again is a frozen value,
+    not progress.
+    """
+    return getattr(_progress_local, "reporter", None)
+
+
+def note_progress(value: Any) -> None:
+    """Self-report progress from the job running on this thread.
+
+    No-op outside a guarded worker run.  Recorded for diagnosis
+    only — this NEVER extends the deadline.  Only the observed
+    position in the progress ledger (the system's own organs
+    reporting their own activity) extends it.  The value is whatever
+    the job's natural checkpoint measures (pages read, rows
+    processed, bytes written, phase changed).
+    """
+    reporter = current_progress_reporter()
+    if reporter is not None:
+        reporter.report(value)
+
+
+def note_worker_heartbeat() -> None:
+    """Record aliveness from the job running on this thread.
+
+    No-op outside a guarded worker run.  A heartbeat is NOT progress:
+    it never extends the deadline.  Use it only to say the thread is
+    alive between checkpoints; the value is what counts.
+    """
+    reporter = current_progress_reporter()
+    if reporter is not None:
+        reporter.heartbeat()
+
+
+def current_worker_abandoned() -> bool:
+    """True when the scheduler has abandoned the job on this thread.
+
+    Loops check this at natural checkpoints and unwind promptly with
+    an honest partial result instead of lingering — an abandoned
+    worker is never stopped by Python, but it can stop itself.  The
+    flag is set on the worker thread by ``_record_abandoned``; the
+    implementation lives in ``nomorals.core.progress`` (no scheduler
+    import needed, so any loop in the repo can check it).
+    """
+    return _current_worker_abandoned()
 
 
 def _parse_depends(raw: Any) -> list[str]:
@@ -962,6 +1103,9 @@ class Scheduler:
         blackout_dates: list[str] | str | None = None,
         start_jitter_s: float = 0.0,
         routine: bool | None = None,
+        detached: bool = False,
+        progress_unit: str = "",
+        progress_total: float = 0.0,
     ) -> dict[str, Any]:
         if self.db is None:
             raise RuntimeError("scheduler needs a database context")
@@ -1069,9 +1213,9 @@ class Scheduler:
                 "timezone, depends_on, depends_policy, max_retries, retry_delay, "
                 "retry_count, backoff, backoff_max_s, backoff_jitter, "
                 "missed_fire_policy, overlap_policy, run_timeout_s, heavy, weight, "
-                "blackout_dates, routine) "
+                "blackout_dates, routine, detached, progress_unit, progress_total) "
                 "VALUES (?, ?, ?, ?, ?, ?, 1, ?, NULL, '', ?, ?, ?, ?, ?, ?, ?, "
-                "0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     job_id, (name or "").strip() or "job", kind,
                     spec_str,
@@ -1084,6 +1228,9 @@ class Scheduler:
                     1 if heavy else 0, float(weight or 0.0),
                     json.dumps(blackout),
                     1 if routine_flag else 0,
+                    1 if detached else 0,
+                    str(progress_unit or "").strip(),
+                    max(0.0, float(progress_total or 0.0)),
                 ),
             )
         self._ledger("schedule", job_id,
@@ -1980,6 +2127,31 @@ class Scheduler:
         except Exception:  # noqa: BLE001 - classification never fails the run
             return {"retryable": None, "category": "unknown"}
 
+    def _run_payload(self, row: dict[str, Any]) -> dict[str, Any]:
+        """Run one payload; return the box (result/doc/silent or error).
+
+        The shared payload runner: the guarded worker and the
+        detached thread both run through here, so a payload behaves
+        identically on either path.  A failure is a result (in
+        ``box["error"]``), never a raise.
+        """
+        box: dict[str, Any] = {}
+        try:
+            payload = json.loads(row.get("payload") or "{}")
+            if row["payload_kind"] == "message":
+                box["result"] = self._run_message(payload)
+            elif row["payload_kind"] == "tool":
+                box["result"], box["doc"], box["silent"] = \
+                    self._run_tool_report(
+                        payload, job_name=str(row.get("name") or ""))
+            else:
+                box["result"], box["doc"], box["silent"] = \
+                    self._run_command_report(
+                        payload, job_name=str(row.get("name") or ""))
+        except Exception as exc:  # noqa: BLE001 - a job failure is a result
+            box["error"] = exc
+        return box
+
     def _run_payload_guarded(
         self, row: dict[str, Any], timeout_s: float
     ) -> tuple[bool, str, bool, bool, Any, Any]:
@@ -2022,22 +2194,37 @@ class Scheduler:
         # retryable flag from an earlier run must never retry this one.
         self._last_run_failure = None
         box: dict[str, Any] = {}
+        # Progress channel (owner 2026-12-09): the worker gets a
+        # self-report reporter bound to its thread (diagnosis only —
+        # self-report NEVER extends the deadline).  The deadline
+        # extends only on OBSERVED progress: the worker is registered
+        # in the progress ledger with the job's declared unit/total,
+        # and the system's own organs report their activity to that
+        # ledger as the work flows through them.
+        reporter = ProgressReporter()
+        try:
+            progress_unit = str(row.get("progress_unit") or "").strip()
+        except Exception:  # noqa: BLE001 - a bad row never breaks the run
+            progress_unit = ""
+        try:
+            progress_total = float(row.get("progress_total") or 0.0)
+        except (TypeError, ValueError):
+            progress_total = 0.0
 
         def _target() -> None:
+            _progress_local.reporter = reporter
+            _register_progress_worker(
+                threading.get_ident(), unit=progress_unit,
+                total=progress_total)
             try:
-                payload = json.loads(row.get("payload") or "{}")
-                if row["payload_kind"] == "message":
-                    box["result"] = self._run_message(payload)
-                elif row["payload_kind"] == "tool":
-                    box["result"], box["doc"], box["silent"] = \
-                        self._run_tool_report(
-                            payload, job_name=str(row.get("name") or ""))
-                else:
-                    box["result"], box["doc"], box["silent"] = \
-                        self._run_command_report(
-                            payload, job_name=str(row.get("name") or ""))
-            except Exception as exc:  # noqa: BLE001 - a job failure is a result
-                box["error"] = exc
+                box.update(self._run_payload(row))
+            finally:
+                # The reporter and the ledger observation belong to
+                # this run only; a leaked binding would let a later
+                # job on a reused thread report into a dead run's
+                # deadline.
+                _unregister_progress_worker(threading.get_ident())
+                _progress_local.reporter = None
 
         if timeout_s <= 0:
             _target()
@@ -2101,6 +2288,20 @@ class Scheduler:
                 deadline = time.monotonic() + float(timeout_s)
                 last_stack = ""
                 samples: Counter[str] = Counter()
+                # Observed progress, not aliveness, not self-report
+                # (owner 2026-12-09): the deadline is a SILENCE
+                # window.  It extends only when the OBSERVED position
+                # in the progress ledger moves — the system's own
+                # organs reporting their own activity as the work
+                # flows through them.  A heartbeat, a self-report,
+                # or a re-report of the same observed position never
+                # extends it.  A job whose observed position is
+                # frozen for a whole window is abandoned; a job
+                # whose observed position keeps moving is slow, not
+                # stuck, and runs as long as it keeps progressing.
+                # (No observation yet is {}, not None — an empty
+                # observation must not extend the deadline once.)
+                last_seen_units: dict[str, Any] = {}
                 while True:
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
@@ -2108,6 +2309,12 @@ class Scheduler:
                     worker.join(min(self._WATCHDOG_SLICE_S, remaining))
                     if not worker.is_alive():
                         break
+                    snap = _snapshot_progress_for(worker.ident or 0)
+                    if snap is not None:
+                        units = snap["units"]
+                        if units != last_seen_units:
+                            last_seen_units = dict(units)
+                            deadline = time.monotonic() + float(timeout_s)
                     last_stack = self._sample_worker_stack(worker)
                     if last_stack:
                         samples[last_stack] += 1
@@ -2140,12 +2347,36 @@ class Scheduler:
                                if interrupted else
                                " — db interrupt not sent "
                                "(no live db connection for the worker)")
+                    # Observed progress at the wall: what the organs
+                    # saw the worker doing ("" when it was silent).
+                    # A self-report is recorded here for diagnosis
+                    # but never counted as progress.
+                    observed = ""
+                    try:
+                        observed = _describe_progress_for(
+                            worker.ident or 0)
+                    except Exception:  # noqa: BLE001 - diagnosis is best-effort
+                        observed = ""
+                    if observed:
+                        detail += f" — observed progress: {observed}"
+                    else:
+                        detail += " — observed progress: none (silent)"
+                    _self_value, _self_has, _self_at = reporter.snapshot()
+                    if _self_has:
+                        detail += (f" — self-reported: {_self_value!r} "
+                                   "(not progress)")
+                    # Diagnose the stuck call and attempt recovery of
+                    # the wedged subsystem — live, not decoration.
+                    detail += self._diagnose_and_heal_abandonment(
+                        job_id, job_name, worker, stuck, samples,
+                        timeout_s, interrupted, observed)
                     self._last_guard_timeout = {
                         "stuck": stuck, "abandoned": outstanding,
                         "timeout_s": float(timeout_s),
                         "samples": dict(samples),
                         "interrupted": interrupted,
                         "db_lock": lock_info,
+                        "observed_progress": observed,
                     }
                     # A timeout is a transient failure: the payload hung,
                     # most often on a stuck DB step or a slow network —
@@ -2154,9 +2385,12 @@ class Scheduler:
                     # re-firing until the abandoned worker dies).
                     self._last_run_failure = {
                         "retryable": True, "category": "timeout"}
+                    # Honest status (owner 2026-12-09): the job did not
+                    # FAIL — the system abandoned it.  The worker may
+                    # still be running; the outcome is unknown.
                     return (False,
-                            f"job failed: timed out after {timeout_s:g}s "
-                            f"in {stuck} (worker abandoned; "
+                            f"job abandoned: timed out after {timeout_s:g}s "
+                            f"silent in {stuck} (worker abandoned; "
                             f"{outstanding} abandoned worker(s) "
                             f"outstanding for {job_name!r}; the stuck "
                             f"call may still be running){detail}",
@@ -2217,9 +2451,18 @@ class Scheduler:
 
     def _record_abandoned(self, job_id: str, worker: threading.Thread,
                           last_stack: str, timeout_s: float) -> None:
-        """File one abandoned worker under its job, pruning the dead."""
+        """File one abandoned worker under its job, pruning the dead.
+
+        Also sets the worker thread's ``_scheduler_abandoned`` flag:
+        the worker itself cannot be stopped by Python, but a loop
+        that checks :func:`current_worker_abandoned` at natural
+        checkpoints unwinds promptly with an honest partial result
+        instead of lingering.
+        """
         if not job_id:
             return
+        with contextlib.suppress(Exception):  # noqa: BLE001 - best-effort
+            worker._scheduler_abandoned = True  # type: ignore[attr-defined]
         with self._lock:
             entries = [e for e in self._abandoned.get(job_id, [])
                        if e.get("thread") is not None
@@ -2252,6 +2495,111 @@ class Scheduler:
             return bool(interrupt(worker.ident))
         except Exception:  # noqa: BLE001 - teardown is best-effort
             return False
+
+    def _diagnose_and_heal_abandonment(
+        self, job_id: str, job_name: str, worker: threading.Thread,
+        stuck: str, samples: Counter[str], timeout_s: float,
+        interrupted: bool, observed: str,
+    ) -> str:
+        """Diagnose the stuck call and attempt recovery. Live, not decoration.
+
+        Error intelligence fingerprints the stuck call — what it was
+        stuck in, classified, learned (shared with the retry
+        classifier's in-memory intel, so a recurring wedge is learned
+        once) — and the self-heal executor attempts recovery of the
+        wedged subsystem: the stuck worker's DB step is interrupted
+        and the write lock must come free; a lock still held BY THIS
+        worker falls back to restarting the write path.  Returns a
+        one-line outcome for the run record.  Never raises: a
+        diagnosis or recovery that itself fails is recorded, not
+        swallowed.
+        """
+        diagnosis = ""
+        intel = None
+        try:
+            from ..core.error_intelligence import ErrorIntelligence
+
+            intel = getattr(self, "_run_failure_intel", None)
+            if intel is None:
+                intel = ErrorIntelligence(store_path="")
+                self._run_failure_intel = intel
+            exc = TimeoutError(
+                f"worker abandoned after {timeout_s:g}s silent in {stuck}")
+            analysis = intel.analyze(
+                exc,
+                context={"subsystem": "scheduler",
+                         "job": job_name, "job_id": job_id,
+                         "stuck": stuck,
+                         "samples": dict(samples),
+                         "db_interrupted": interrupted,
+                         "observed_progress": observed},
+                include_stack=False)
+            diagnosis = (f"diagnosed: {analysis.category.value} "
+                         f"[{analysis.fingerprint[:16]}] "
+                         f"(seen {analysis.group_count}x)")
+            if analysis.learned_fix:
+                diagnosis += f" — learned fix: {analysis.learned_fix}"
+        except Exception as exc:  # noqa: BLE001 - diagnosis never breaks the run
+            diagnosis = f"diagnosis failed: {exc}"
+        recovery = ""
+        try:
+            from ..core.selfheal import SelfHealingExecutor
+
+            def _recover() -> bool:
+                # Primary recovery: the write lock must come free.  The
+                # abandonment branch already interrupted the worker's
+                # DB step — that attempt is the interrupt, and this
+                # recovery must not prod the worker a second time for
+                # one abandonment (the tick's re-interrupt accounting
+                # counts prods per abandonment).  This recovery's job
+                # is to VERIFY the lock came free and escalate when it
+                # did not: a lock still held BY THIS worker means the
+                # wedge survived the interrupt, so raise and the
+                # executor falls back to restarting the write path.  A
+                # lock held by ANOTHER worker is not this abandonment's
+                # wedge — restarting would kill that job's transaction,
+                # so it is not our recovery.
+                _summary, info = self._db_lock_summary()
+                holder = (info or {}).get("write_lock_holder") or {}
+                if holder and holder.get("ident") == worker.ident:
+                    raise RuntimeError(
+                        "write lock still held by the abandoned worker")
+                return True
+
+            def _verify(_result: Any) -> bool:
+                _summary, info = self._db_lock_summary()
+                holder = (info or {}).get("write_lock_holder") or {}
+                return holder.get("ident") != worker.ident
+
+            def _restart_write_path() -> bool:
+                db = getattr(self, "db", None)
+                if db is None:
+                    raise RuntimeError("no db to restart")
+                restart = getattr(db, "restart_write_agents", None) \
+                    or getattr(db, "restart_writer_actor", None)
+                if restart is None:
+                    raise RuntimeError("no write-path restart available")
+                return bool(restart())
+
+            executor = SelfHealingExecutor(
+                subsystem="scheduler", intelligence=intel)
+            outcome = executor.execute(
+                _recover,
+                context={"operation": "abandoned_worker_recovery",
+                         "job": job_name, "job_id": job_id,
+                         "stuck": stuck},
+                fallbacks=[("restart_write_path", _restart_write_path)],
+                verify=_verify)
+            recovery = (f"recovery: {outcome.status}"
+                        + (f" via {outcome.strategy_used}"
+                           if outcome.strategy_used else "")
+                        + (" (verified)" if outcome.verified else
+                           " (not verified)")
+                        + (f" — {outcome.degraded_reason}"
+                           if outcome.degraded_reason else ""))
+        except Exception as exc:  # noqa: BLE001 - recovery never breaks the run
+            recovery = f"recovery failed: {exc}"
+        return f" — {diagnosis}; {recovery}"
 
     def _db_lock_summary(self) -> tuple[str, dict[str, Any]]:
         """One-line DB lock state for a stuck-call report.
@@ -2354,6 +2702,163 @@ class Scheduler:
             self._abandoned[str(job_id)] = entries
             return [dict(e) for e in entries]
 
+    def _execute_detached(self, row: dict[str, Any], started: float,
+                          trigger_source: str) -> dict[str, Any]:
+        """Dispatch a detached job off the tick loop; return at once.
+
+        A job that declares ``detached`` has work going through no
+        instrumented organ (a raw blocking library call): it is
+        silent, indistinguishable from stuck from the outside, so it
+        never runs on the tick's worker and is never abandoned for
+        being slow.  The payload runs on its own daemon thread — not
+        counted against the tick's ``max_concurrent`` budget, not
+        subject to the abandoned-worker cap, not joined.  The tick
+        records the dispatch (status ``detached``) and advances the
+        schedule; the completion callback records the real outcome
+        when the job finishes.
+        """
+        job_id = row["id"]
+        job_name = row["name"]
+        now = started
+
+        def _detached_target() -> None:
+            try:
+                progress_unit = str(row.get("progress_unit") or "").strip()
+            except Exception:  # noqa: BLE001 - a bad row never breaks the run
+                progress_unit = ""
+            try:
+                progress_total = float(row.get("progress_total") or 0.0)
+            except (TypeError, ValueError):
+                progress_total = 0.0
+            _register_progress_worker(
+                threading.get_ident(), unit=progress_unit,
+                total=progress_total)
+            try:
+                box = self._run_payload(row)
+            finally:
+                _unregister_progress_worker(threading.get_ident())
+            self._finish_detached(row, started, box, trigger_source)
+
+        thread = threading.Thread(
+            target=_detached_target, daemon=True,
+            name=f"sched-detached-{str(job_name)[:24]}-"
+                 f"{str(job_id)[:8]}")
+        thread.start()
+        next_run, still_enabled = self._next_after_run(row, now)
+        summary = ("job dispatched detached; running off the tick loop "
+                   "(never abandoned for being slow)")
+        with self.db.transaction():
+            self.db.execute(
+                "UPDATE schedule_jobs SET last_run = ?, last_result = ?, "
+                "next_run = ?, enabled = ?, updated_at = ? WHERE id = ?",
+                (now, summary[:2000], next_run,
+                 1 if still_enabled else 0, time.time(), row["id"]),
+            )
+        self._record_run(job_id, started, 0.0, True, summary, 0,
+                         trigger_source, status="detached")
+        self._ledger("run", job_id,
+                     f"{job_name}: {summary[:160]}",
+                     cost_seconds=0.0, ok=True,
+                     learned="dispatched detached; completion recorded "
+                             "on finish",
+                     metadata={"kind": row.get("kind"),
+                               "payload_kind": row.get("payload_kind"),
+                               "trigger_source": trigger_source,
+                               "detached": True})
+        self._emit_bus("scheduler.job.finished", {
+            "job_id": job_id, "name": job_name, "kind": row.get("kind"),
+            "ok": True, "seconds": 0.0, "will_retry": False,
+            "retry_count": 0, "timed_out": False,
+            "trigger_source": trigger_source,
+            "detached": True,
+        })
+        return {
+            "id": job_id, "name": job_name, "ok": True,
+            "result": summary[:2000], "seconds": 0.0,
+            "next_run": next_run, "will_retry": False,
+            "retry_count": 0, "timed_out": False,
+            "silent": False,
+            "trigger_source": trigger_source,
+            "detached": True,
+        }
+
+    def _finish_detached(self, row: dict[str, Any], started: float,
+                         box: dict[str, Any],
+                         trigger_source: str) -> None:
+        """Record a detached job's real outcome when it finishes.
+
+        Runs on the detached thread.  The run row is append-only
+        (the durable history); ``last_result`` is updated only when
+        no newer dispatch has happened since this one, so a detached
+        job outliving its own interval never clobbers a newer
+        dispatch's record.  A detached failure pages like any
+        failure — the dispatch recorded no outcome, so this is the
+        job's only failure report.  Never raises: a broken completion
+        record must not kill the thread.
+        """
+        try:
+            job_id = row["id"]
+            job_name = row["name"]
+            seconds = round(time.time() - started, 2)
+            if "error" in box:
+                ok = False
+                summary = f"job failed: {box['error']}"
+                status = "failed"
+            else:
+                ok = True
+                summary = str(box.get("result") or "")
+                status = "ran"
+            current = self._find(row["id"])
+            if current is not None and \
+                    float(current.get("last_run") or 0.0) == started:
+                with self.db.transaction():
+                    self.db.execute(
+                        "UPDATE schedule_jobs SET last_result = ? "
+                        "WHERE id = ?",
+                        (summary[:2000], job_id),
+                    )
+            self._record_run(job_id, started, seconds, ok, summary, 0,
+                             trigger_source, status=status)
+            self._ledger("run", job_id,
+                         f"{job_name}: {summary[:160]}",
+                         cost_seconds=seconds, ok=ok,
+                         learned="detached job finished",
+                         metadata={"kind": row.get("kind"),
+                                   "payload_kind": row.get("payload_kind"),
+                                   "trigger_source": trigger_source,
+                                   "detached": True})
+            self._emit_bus("scheduler.job.finished", {
+                "job_id": job_id, "name": job_name, "kind": row.get("kind"),
+                "ok": ok, "seconds": seconds, "will_retry": False,
+                "retry_count": 0, "timed_out": False,
+                "trigger_source": trigger_source,
+                "detached": True,
+            })
+            if not ok:
+                try:
+                    from .job_reports import failure_doc
+
+                    self.notifier.publish(
+                        "schedule", f"❌ scheduled: {job_name}", "",
+                        doc=failure_doc(job_name, summary),
+                        output_kind="scheduled",
+                        output_meta={"job": job_name, "ok": False,
+                                     "attempt": f"run:{started:.6f}"},
+                        alert_hints={"failed": True, "subject": job_name,
+                                     "reason": summary[:500]},
+                    )
+                except Exception:  # noqa: BLE001 - the alert never breaks completion
+                    record_failure("scheduler.detached_notify",
+                                   RuntimeError("detached alert failed"))
+        except Exception:  # noqa: BLE001 - completion never raises
+            _log.debug("detached completion failed for %s", row.get("id"),
+                       exc_info=True)
+        finally:
+            # The detached job leaves _active only when it finishes —
+            # the overlap gate saw it as running the whole time.
+            with self._lock:
+                self._active.discard(row.get("id", ""))
+
     def _execute(self, row: dict[str, Any], *,
                  trigger_source: str = "tick") -> dict[str, Any]:
         started = time.time()
@@ -2369,7 +2874,19 @@ class Scheduler:
         })
         with self._lock:
             self._active.add(job_id)
+        _detached = False
         try:
+            # Detached (owner 2026-12-09): a job whose work goes
+            # through no instrumented organ is silent — it runs off
+            # the tick loop on its own thread, never on the tick's
+            # worker, never abandoned for being slow.  It stays in
+            # _active until its completion callback finishes it, so
+            # the overlap gate sees it — the finally below must not
+            # discard it at dispatch.
+            if row.get("detached"):
+                _detached = True
+                return self._execute_detached(row, started,
+                                              trigger_source)
             # the per-job cap wins; 0 falls back to the scheduler default
             timeout_s = float(row.get("run_timeout_s") or 0.0) or self.wall_seconds
             # Fresh watchdog detail for this run only: a stale timeout
@@ -2378,8 +2895,9 @@ class Scheduler:
             ok, summary, timed_out, declared, report_doc, \
                 silent_reason = self._run_payload_guarded(row, timeout_s)
         finally:
-            with self._lock:
-                self._active.discard(job_id)
+            if not _detached:
+                with self._lock:
+                    self._active.discard(job_id)
         # -- retry policy -------------------------------------------------
         # On failure, if retries remain, schedule the retry with the job's
         # backoff strategy (constant | linear | exponential, capped,
@@ -2431,9 +2949,13 @@ class Scheduler:
             next_run, still_enabled = self._next_after_run(row, now)
         # transition-only failure alerts: a job that keeps failing pages
         # ONCE (on the first failure of the streak), not on every run.
-        # The previous result is read before the row is updated.
+        # The previous result is read before the row is updated.  An
+        # abandoned previous run counts as a bad previous run too —
+        # the owner was already told the job was abandoned, so the
+        # next abandonment does not page again.
         prev_result = str(row.get("last_result") or "")
-        prev_failed = prev_result.startswith("job failed")
+        prev_failed = prev_result.startswith("job failed") \
+            or prev_result.startswith("job abandoned")
         with self.db.transaction():
             self.db.execute(
                 "UPDATE schedule_jobs SET last_run = ?, last_result = ?, next_run = ?, "
@@ -2442,9 +2964,14 @@ class Scheduler:
                  retry_count, time.time(), row["id"]),
             )
         seconds = round(time.time() - started, 2)
-        # durable per-execution history + unified autonomy ledger
+        # durable per-execution history + unified autonomy ledger.
+        # Honest status (owner 2026-12-09): an abandoned run records
+        # status "abandoned", never "failed" — the job didn't fail,
+        # the system gave up on it.  FAILED means the job's own
+        # logic failed (a payload that raises records failed).
         self._record_run(job_id, started, seconds, ok, summary,
-                         retry_count if will_retry else 0, trigger_source)
+                         retry_count if will_retry else 0, trigger_source,
+                         status="abandoned" if timed_out else "")
         learned = ""
         if will_retry:
             learned = (f"failed; retry {retry_count}/{effective_max} scheduled "

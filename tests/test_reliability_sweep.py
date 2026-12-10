@@ -7,7 +7,7 @@ catcher): the scheduler's retry is classified — a retryable failure
 (database locked, timeout, rate limit) earns a retry even when the
 job never configured one, while a non-retryable failure (code bug,
 validation, declared failure) never retries. Item 3 (DB agent) is
-covered in tests/test_writer_actor.py (inline restart + guard trip).
+covered in tests/test_write_agents.py (inline restart + guard trip).
 
 The link fixtures are a LOCAL HTTP server on 127.0.0.1 — the real
 fetch path, no network.

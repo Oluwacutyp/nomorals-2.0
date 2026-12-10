@@ -312,7 +312,7 @@ class CardStore:
     writers can never silently overwrite each other's revision —
     the loser learns its copy was stale.
 
-    Read-your-writes: a save handed to the writer actor
+    Read-your-writes: a save handed to the write agents
     (``db.submit``) returns before the durable row lands, so a
     read that followed it would see the old row — a tap arriving
     right after a save would resolve against a missing or stale

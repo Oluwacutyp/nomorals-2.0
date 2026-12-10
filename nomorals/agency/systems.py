@@ -35,6 +35,10 @@ from __future__ import annotations
 import time
 from typing import Any, Callable
 
+from ..core.progress import (
+    counted,
+    current_worker_abandoned,
+)
 from .initiatives import Initiative, InitiativeStore
 from .knowledge import KnowledgeStore
 from .checker import Checker
@@ -372,7 +376,12 @@ class ActiveSystems:
         """Observe every system, turn triggers into initiatives."""
         now = time.time() if now is None else now
         fired_all = []
-        for name in SYSTEM_NAMES:
+        # Observed progress (owner 2026-12-09): the scan iterates
+        # through the counted-iterator organ, so the system observes
+        # its position (systems scanned) without the scan reporting
+        # anything — and it unwinds promptly with what it found when
+        # the scheduler abandons it.
+        for name in counted(SYSTEM_NAMES, "systems"):
             triggers = detect_triggers(
                 name, self._detector_source(name), self._proactive_state,
                 now=now, places=self._detector_places(name))
@@ -382,6 +391,8 @@ class ActiveSystems:
             for t in triggers:
                 self._trigger_payloads[t.dedupe_key] = t.payload
             fired_all.extend(triggers)
+            if current_worker_abandoned():
+                break
         self._persist_state()
         return fired_all
 
@@ -1241,7 +1252,12 @@ class ActiveSystems:
         ran: set[str] = set()
         useful = 0
         stood_down = 0
-        for _ in range(len(SYSTEM_NAMES) * 2):
+        # Observed progress (owner 2026-12-09): each turn advances
+        # the observed position (systems run) through the
+        # counted-iterator organ — no self-report — and the cycle
+        # unwinds promptly with an honest partial result when the
+        # scheduler abandons it.
+        for _ in counted(range(len(SYSTEM_NAMES) * 2), "systems"):
             runnable = {n for n in SYSTEM_NAMES if self.has_work(n)}
             stood_down = len(SYSTEM_NAMES) - len(runnable)
             nxt = self.scheduler.next_system(runnable=runnable,
@@ -1257,6 +1273,8 @@ class ActiveSystems:
             self.scheduler.complete_work(key, owner=nxt, now=now)
             ran.add(nxt)
             useful += 1 if result.useful else 0
+            if current_worker_abandoned():
+                break
         return {"systems_run": len(ran), "ran": sorted(ran),
                 "useful_turns": useful, "stood_down": stood_down,
                 "knowledge_items": self.knowledge.count(),
@@ -1278,7 +1296,12 @@ class ActiveSystems:
         """
         tracker = self.plan_tracker
         waits = 0
-        for it in self.store.list_active():
+        # Observed progress (owner 2026-12-09): the reconciliation
+        # iterates through the counted-iterator organ, so the system
+        # observes its position without the loop reporting anything —
+        # and it unwinds promptly with a partial projection when the
+        # scheduler abandons it.
+        for it in counted(self.store.list_active(), "initiatives"):
             if it.blocker:
                 tracker.wait_for(WaitRecord(
                     correlation_id=it.id, trigger="blocker_cleared",
@@ -1286,8 +1309,10 @@ class ActiveSystems:
                     expires_at=now + 7 * 86400, initiative_id=it.id),
                     now=now)
                 waits += 1
+            if current_worker_abandoned():
+                break
         stops = 0
-        for event in self.store.events():
+        for event in counted(self.store.events(), "events"):
             if event.get("kind") != "completed":
                 continue
             if float(event.get("ts") or 0) < since_ts:
@@ -1299,6 +1324,8 @@ class ActiveSystems:
                 tracker.stop(iid, reason=reason,
                              detail=str(event.get("detail") or ""))
                 stops += 1
+            if current_worker_abandoned():
+                break
         return {"waits_tracked": waits,
                 "waits_due": len(tracker.due_waits(now)),
                 "waits_expired": len(tracker.expired_waits(now)),

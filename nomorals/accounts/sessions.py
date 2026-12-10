@@ -526,7 +526,7 @@ class SessionManager:
     def _save_session(self, session: Session) -> None:
         """Persist session to database (session_data encrypted at rest)."""
         # Encryption is a PBKDF2 KDF (~40ms) and must NOT run inside the
-        # transaction: with the single-writer actor an open transaction
+        # transaction: with the write agents an open transaction
         # serializes every other writer. Encrypt first, then a short
         # transaction for the write.
         encrypted = self._encrypt_session_data(json.dumps(session.to_dict()))

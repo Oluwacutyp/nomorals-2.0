@@ -41,7 +41,12 @@ def ensure_pumpdesk_jobs(scheduler: Any) -> list[dict[str, Any]]:
         if name in have:
             out.append({"name": name, "already_scheduled": True})
             continue
-        job = scheduler.add(name, spec, "tool", payload, routine=True)
+        # The study grades calls: its work unit is calls (the total
+        # is the live backlog, unknowable at registration — the
+        # counted-iterator organ reports the position as it grades).
+        progress_unit = "calls" if name == PUMPDESK_STUDY_JOB else ""
+        job = scheduler.add(name, spec, "tool", payload, routine=True,
+                            progress_unit=progress_unit)
         out.append({"name": name, "scheduled": True,
                     "job_id": job.get("id")})
     return out

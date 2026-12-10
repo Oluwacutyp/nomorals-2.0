@@ -542,7 +542,7 @@ def bind_price_source_store(store: Any) -> bool:
 #: Minimum seconds between price-state persists. ``record_quote_outcome``
 #: calls :func:`_persist_price_state` on EVERY fetch outcome, so a tick
 #: that fetches 6 timeframes + 1 quote writes the whole learned state to
-#: the KV store (a DB write through the writer actor) 7+ times — each
+#: the KV store (a DB write through the write agents) 7+ times — each
 #: write a chance to queue behind another job's open transaction (the
 #: 2026-11-14 trading-pipeline timeout waited ~25s in the writer
 #: actor's queue). The state is a learned-health ledger, rebuilt from

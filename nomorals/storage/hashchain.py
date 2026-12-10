@@ -13,8 +13,12 @@ Design (the parts that must not drift):
 * One lock (``chain_lock``) serialises every link in the process. The
   link and the write are one atomic step under it: the inbox submit is
   fire-and-forget, so the link is computed at submit time and the
-  in-memory head advances when the write is accepted — submit order is
-  landing order (the writer actor is FIFO), so the chain follows it.
+  in-memory head advances when the write is accepted — and the write
+  carries the next per-table chain sequence, so the write agents'
+  space lands chained writes in link order (only the next sequence
+  for the table is claimable), and the chain follows it. (The space
+  claims by availability, not FIFO — the sequence is what keeps the
+  chain ordered, not the caller waiting for the apply.)
 * The head lives on the ``Database`` instance (``_hashchain_heads``),
   seeded from the last linked row on disk the first time a process
   links a table. A fresh store starts at :data:`GENESIS` honestly —

@@ -41,7 +41,7 @@ from .runtime_vcpu import RuntimeVCPUAdapter
 __all__ += ["RuntimeVCPUAdapter"]
 
 # DB agent: the dedicated agent that owns all database writes (new file,
-# additive). The writer actor underneath it is in storage.db; this module
+# additive). The write agents underneath it is in storage.db; this module
 # gives it a lifecycle, supervision, and an identity.
 __all__ += [
     "DbAgent",

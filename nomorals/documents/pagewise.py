@@ -33,6 +33,7 @@ Honest limits, carried in every result's ``labels``:
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import io
 import re
@@ -48,6 +49,7 @@ from ..core.pdf import (
     _parse_objects,
     _stream_bytes,
 )
+from ..core.progress import observe as _observe_progress
 from .errors import DocumentError
 
 __all__ = [
@@ -1592,10 +1594,17 @@ def run_pagewise(job: PagewiseJob) -> PagewiseResult:
         raise _fail("this job produced no pages", kind="invalid_argument")
 
     out_pages: list[_OutPage] = []
-    for wp in work:
+    for _page_index, wp in enumerate(work, start=1):
         out_pages.append(_prepare_page(
             wp.page, wp.closure, rotate_deg=wp.rotate, crop=wp.crop,
             appends=wp.appends or None))
+        # The PDF organ reporting its own activity: the page number is
+        # the monotonic position (page N of M), observed by the system
+        # — a long PDF read that reports "page 12 of 400" -> "page 47
+        # of 400" IS progress.  A no-op when the thread has no active
+        # observation.  Never raises.
+        with contextlib.suppress(Exception):  # noqa: BLE001 - best-effort
+            _observe_progress("pages", _page_index, total=len(work))
 
     metadata_obj: bytes | None = None
     extra_catalog: dict[str, Any] = {}

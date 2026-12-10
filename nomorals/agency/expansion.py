@@ -34,6 +34,10 @@ from __future__ import annotations
 import time
 from typing import Any, Callable
 
+from ..core.progress import (
+    counted,
+    current_worker_abandoned,
+)
 from .initiatives import Initiative, InitiativeStore
 from .knowledge import KnowledgeStore
 from .rotation import RotationScheduler, SystemSlot, WorkResult
@@ -313,7 +317,12 @@ class ExpansionSystems:
         ran: set[str] = set()
         useful = 0
         stood_down = 0
-        for _ in range(len(EXPANSION_SYSTEMS) * 2):
+        # Observed progress (owner 2026-12-09): each turn advances
+        # the observed position (systems run) through the
+        # counted-iterator organ — no self-report — and the cycle
+        # unwinds promptly with an honest partial result when the
+        # scheduler abandons it.
+        for _ in counted(range(len(EXPANSION_SYSTEMS) * 2), "systems"):
             runnable = {n for n in EXPANSION_SYSTEMS if self.has_work(n)}
             stood_down = len(EXPANSION_SYSTEMS) - len(runnable)
             nxt = self.scheduler.next_system(runnable=runnable, now=now)
@@ -328,6 +337,8 @@ class ExpansionSystems:
             self.scheduler.complete_work(key, owner=nxt, now=now)
             ran.add(nxt)
             useful += 1 if result.useful else 0
+            if current_worker_abandoned():
+                break
         return {"systems_run": len(ran), "ran": sorted(ran),
                 "useful_turns": useful, "stood_down": stood_down,
                 "knowledge_items": self.knowledge.count(),

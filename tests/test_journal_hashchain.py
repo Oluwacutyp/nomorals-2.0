@@ -233,6 +233,12 @@ class AuditLogChainTests(unittest.TestCase):
             self.agent.drop("vault", {"table": "audit_log",
                                       "fields": _audit_fields(n)},
                             db=self.db)
+        # The drops are fire-and-forget: drain before asserting they
+        # landed. (On the old FIFO actor the read queued behind the
+        # writes and saw them without a drain; the agents' space
+        # claims by availability, so a read can overtake a pending
+        # chained write — drain() is the contract for visibility.)
+        self.assertTrue(self.agent.drain(timeout=5.0))
         rows = self.db.query("SELECT * FROM audit_log ORDER BY rowid")
         self.assertEqual(len(rows), 3)
         self.assertEqual(rows[0]["prev"], GENESIS)

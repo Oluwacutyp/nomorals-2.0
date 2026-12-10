@@ -168,7 +168,7 @@ class IdempotencyStore:
         self.db = db
         # Read-first schema ensure: the table + columns are created
         # once and then never re-written. A plain SELECT (a read on
-        # the caller's connection, never the writer actor) tells us
+        # the caller's connection, never the write agents) tells us
         # whether the schema is already there; only a missing table or
         # column issues a write. Constructing a store used to issue
         # CREATE TABLE + ALTER TABLE writes on EVERY construction — so
@@ -194,7 +194,7 @@ class IdempotencyStore:
 
         Read-only: both statements are SELECTs, so on a file-backed
         database they run directly on the caller's connection and never
-        touch the writer actor. A failed check means "not ready" —
+        touch the write agents. A failed check means "not ready" —
         the caller then issues the schema writes as before.
         """
         try:

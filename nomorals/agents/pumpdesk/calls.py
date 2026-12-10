@@ -29,6 +29,11 @@ import os
 import time
 from dataclasses import asdict, dataclass, field
 from typing import Any, Optional
+
+from ...core.progress import (
+    counted,
+    current_worker_abandoned,
+)
 from .failures import record_failure
 
 __all__ = [
@@ -230,13 +235,22 @@ class CallEngine:
         calls = self.log.calls()
         scored_now = wins_now = 0
         changed = False
-        for c in calls:
+        # Observed progress (owner 2026-12-09): the grading loop
+        # iterates through the counted-iterator organ, so the system
+        # observes its position (calls examined) without the loop
+        # reporting anything — the job author cannot forget to report,
+        # because reporting is not the job's responsibility.  And the
+        # loop unwinds promptly with an honest partial result when
+        # the scheduler abandons it, instead of lingering.
+        for c in counted(calls, "calls"):
             if c.scored is not None or c.expires_at > now:
                 continue
             self._grade(c, store, snapshot_fn)
             scored_now += 1
             wins_now += 1 if c.scored else 0
             changed = True
+            if current_worker_abandoned():
+                break
         if changed:
             self.log.rewrite(calls)
         return calibration(calls, scored_now=scored_now, wins_now=wins_now)

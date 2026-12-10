@@ -692,7 +692,7 @@ class AudiobookStore:
     """Persistence for audiobook runs. Never raises.
 
     Native path: a SQLite file (``audiobooks.db``), reached through the
-    central ``Database`` — its writer actor funnels the writes, with the
+    central ``Database`` — its write agents funnels the writes, with the
     reaper, the watchdog, and the DB agent's supervision on top when the
     handle comes from the agent (pass ``db=``; the composition layer can
     hand over ``get_db_agent().database_for(path)``). When a document

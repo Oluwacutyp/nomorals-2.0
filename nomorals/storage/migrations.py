@@ -1438,6 +1438,21 @@ ALTER TABLE audit_log ADD COLUMN hash TEXT NOT NULL DEFAULT '';
 """
 
 
+_V92_SCHEDULER_DETACHED_PROGRESS = """
+-- Detached long jobs + observed progress (scheduler abandoned-worker
+-- lane, 2026-12-09): a job whose work goes through no instrumented
+-- organ declares detached (it runs off the tick loop, never on the
+-- tick's worker, never abandoned for being slow); a job declares its
+-- work unit at registration (progress_unit: pages/rows/items/bytes)
+-- and, where knowable, its total (progress_total) — the scheduler's
+-- progress ledger observes the position through the system's own
+-- organs and extends the silence window only while it advances.
+ALTER TABLE schedule_jobs ADD COLUMN detached INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE schedule_jobs ADD COLUMN progress_unit TEXT NOT NULL DEFAULT '';
+ALTER TABLE schedule_jobs ADD COLUMN progress_total REAL NOT NULL DEFAULT 0;
+"""
+
+
 _V84_NOTIFICATION_DELIVERIES = """
 -- Per-channel delivery attempts: every Notifier._deliver pass records one
 -- row per resolved owner target (state sent/failed/skipped, the platform's
@@ -3280,6 +3295,8 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(90, "notifications_dedupe_index",
               sql=_V90_NOTIFICATIONS_DEDUPE_INDEX),
     Migration(91, "hashchain_columns", sql=_V91_HASHCHAIN_COLUMNS),
+    Migration(92, "scheduler_detached_progress",
+              sql=_V92_SCHEDULER_DETACHED_PROGRESS),
 )
 
 

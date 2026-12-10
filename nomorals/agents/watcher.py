@@ -2,9 +2,9 @@
 
 ``nm watch`` keeps the system on its feet between human check-ins:
 
-* **Step 0 (db_probe)** — inspects the SQLite single-writer actor via
-  ``db.lock_state()`` and auto-heals a dead writer actor via
-  ``db.restart_writer_actor()`` before any ops step runs;
+* **Step 0 (db_probe)** — inspects the SQLite write agents via
+  ``db.lock_state()`` and auto-heals dead write agents via
+  ``db.restart_write_agents()`` before any ops step runs;
 * **Step 1 (ops_alerts)** — re-scans the ops surfaces (stuck missions
   with self-heal escalation, chronic roles, unrecovered pivots) and
   pages the operator through the notifier when something new is wrong;
@@ -263,7 +263,7 @@ class WatchLoop:
             yield wt_state
 
     def _probe_and_heal_db_writer(self) -> dict[str, Any]:
-        """Zero-write check of the SQLite writer actor; restarts if dead."""
+        """Zero-write check of the SQLite write agents; restarts if dead."""
         info: dict[str, Any] = {
             "writer_healed": False,
             "lock_held_s": 0.0,
@@ -283,19 +283,19 @@ class WatchLoop:
             record_failure("watcher.db_lock_state", exc)
         if self.auto_restart_dead_writer:
             try:
-                actor = getattr(db, "_writer_actor", None)
-                restart_fn = getattr(db, "restart_writer_actor", None)
+                agents = getattr(db, "_write_agents", None)
+                restart_fn = getattr(db, "restart_write_agents", None)
                 if (
-                    actor is not None
-                    and hasattr(actor, "is_alive")
-                    and not actor.is_alive()
+                    agents is not None
+                    and hasattr(agents, "is_alive")
+                    and not agents.is_alive()
                     and callable(restart_fn)
                 ):
                     info["writer_healed"] = bool(restart_fn())
                     if info["writer_healed"]:
-                        _log.warning("WatchLoop restarted dead DB writer actor")
+                        _log.warning("WatchLoop restarted dead DB write agents")
             except Exception as exc:  # noqa: BLE001
-                record_failure("watcher.restart_writer_actor", exc)
+                record_failure("watcher.restart_write_agents", exc)
         return info
 
     # ── core tick ────────────────────────────────────────────────────
@@ -581,7 +581,7 @@ class WatchLoop:
         if result.get("writes_deferred"):
             parts.append(f"{result['writes_deferred']} write(s) deferred")
         if result.get("db_writer_healed"):
-            parts.append("db writer actor restarted")
+            parts.append("db write agents restarted")
         if result.get("workspace"):
             parts.append(str(result["workspace"]))
         if not (

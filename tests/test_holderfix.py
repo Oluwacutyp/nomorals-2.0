@@ -7,14 +7,14 @@ holes, both fixed in ``nomorals/storage/db.py``:
 
 (a) ``Database.transaction()`` closed only on ``except Exception`` / ``else``
     — a ``BaseException`` escaping the body skipped both close branches
-    and the transaction stayed open on the writer actor forever.
-(b) The writer actor never checked whether the transaction's owner thread
+    and the transaction stayed open on the write agents forever.
+(b) The write agents never checked whether the transaction's owner thread
     was still alive — a dead owner's transaction stayed open forever and
     every later writer was deferred until its 30s timeout.
 
 The (b) tests forge nothing: the dead owner is a real thread that issued
 a real manual ``BEGIN`` and then exited without closing. The one
-actor-level test (loop-top branch) is the exception, and its docstring
+agents-level test (loop-top branch) is the exception, and its docstring
 says why: the loop-top window is a race in production.
 """
 
@@ -146,7 +146,7 @@ class DeadOwnerReapTests(unittest.TestCase):
         db = self._dead_owner_db()
         self.addCleanup(db.close)
         # The next write from another thread succeeds promptly: the
-        # actor reaps the dead owner instead of deferring to the 30s
+        # agents reap the dead owner instead of deferring to the 30s
         # timeout. On the unfixed code this raises StorageError.
         with mock.patch(
                 "nomorals.storage.db._WRITE_LOCK_TIMEOUT_S", 0.5):
@@ -229,7 +229,7 @@ class DeadOwnerReapTests(unittest.TestCase):
                 victim_done.set()
 
         # The victim arrives while the owner is alive, so its job is
-        # deferred to the pending deque. Then the owner thread exits
+        # deferred to the space. Then the owner thread exits
         # with the transaction still open. The next arrival reaps the
         # dead owner (rolling back its INSERT 0) and the pending
         # victim drains.
@@ -238,7 +238,7 @@ class DeadOwnerReapTests(unittest.TestCase):
         with mock.patch(
                 "nomorals.storage.db._WRITE_LOCK_TIMEOUT_S", 5.0):
             v.start()
-            time.sleep(0.3)  # let the victim's job reach the pending deque
+            time.sleep(0.3)  # let the victim's job reach the space
             release.set()
             t.join(timeout=10)
             self.assertFalse(t.is_alive())
@@ -251,43 +251,31 @@ class DeadOwnerReapTests(unittest.TestCase):
         self.assertIsNone(db.lock_state()["write_lock_holder"])
 
     def test_reap_at_loop_top_drains_pending_without_new_arrival(self):
-        """Actor-level: the loop-top reap needs no new arrival.
+        """Agents-level: the loop-top reap needs no new arrival.
 
         The loop-top window (owner dies between ``_apply`` and the next
-        ``_next_job`` call, while a victim already waits in pending)
-        is a race in production and cannot be hit deterministically
-        through the public API, so this test drives the actor directly:
-        a real dead owner (real BEGIN + real thread exit) and a real
-        ``_WriteJob`` placed in the actor's pending deque. The ROLLBACK
-        runs on the writer connection, which is ``check_same_thread``
-        False, so driving ``_next_job`` from the test thread is sound.
+        claim, while a victim already waits in the space) is a race in
+        production and cannot be hit deterministically through the
+        public API, so this test drives the space directly: a real dead
+        owner (real BEGIN + real thread exit) and a real ``_WriteJob``
+        placed in the agents' space. No new write arrives afterwards —
+        the pool's own agents must reap the dead owner at the top of
+        their claim loop and drain the victim. On the unfixed code the
+        victim sits in the space forever (nothing reaps the dead
+        owner), so the wait times out instead of hanging the run.
         """
 
         db = self._dead_owner_db()
         self.addCleanup(db.close)
-        actor = db._writer_actor
-        assert actor is not None
+        agents = db._write_agents
+        assert agents is not None
         job = _WriteJob("stmt", "INSERT INTO t VALUES (5)", (),
                         threading.get_ident(), "holderfix-loop-top",
-                        actor.generation)
-        with actor._state_lock:
-            actor._pending.append(job)
-        # Drive _next_job in a thread: on the unfixed code it blocks
-        # forever in queue.get() (nothing reaps the dead owner), so
-        # join with a timeout and fail fast instead of hanging the run.
-        outcome: dict[str, object] = {}
-
-        def drive() -> None:
-            outcome["job"] = actor._next_job()
-
-        driver = threading.Thread(target=drive, name="holderfix-driver",
-                                  daemon=True)
-        driver.start()
-        driver.join(timeout=5.0)
-        self.assertFalse(driver.is_alive())
-        self.assertIs(outcome.get("job"), job)
-        self.assertIsNone(actor.txn_owner)
-        actor._apply(outcome["job"])  # type: ignore[arg-type]
+                        agents.generation)
+        agents._space.submit_job(job, agents.generation)
+        self.assertTrue(job.event.wait(10))
+        self.assertIsNone(job.error)
+        self.assertIsNone(agents.txn_owner)
         self.assertEqual(db.query("SELECT a FROM t"), [{"a": 5}])
         self.assertIsNone(db.lock_state()["write_lock_holder"])
 

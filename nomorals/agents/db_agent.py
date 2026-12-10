@@ -1,35 +1,36 @@
 """The dedicated database agent.
 
 Every other agent and worker writes TO this agent; the agent handles the
-writing itself, through the writer actor underneath it
-(:class:`nomorals.storage.db.Database` / ``_WriterActor``).
+writing itself, through the write agents underneath it
+(:class:`nomorals.storage.db.Database` / ``_WriteAgents``).
 
-The writer actor is real and has been real for a while — it funnels every
-write through one thread, with a statement watchdog, poison rollback, and
-an idle-transaction reaper. What never existed was an *agent* over it: no
-lifecycle, no supervision, no identity, no one to notice the actor had
-died and say so loudly. That is this module.
+The write agents are real and have been real for a while — every write
+drops into the agent's space and one of its own sub-agents claims and
+applies it directly, with a statement watchdog, poison rollback, and
+an idle-transaction reaper. What never existed was an *agent* over them:
+no lifecycle, no supervision, no identity, no one to notice the agents
+had died and say so loudly. That is this module.
 
 The agent owns the main :class:`Database` plus one funneled ``Database``
-per path handed to :meth:`DbAgent.database_for` (each with its own writer
-actor, all supervised). A background supervisor thread polls actor
-liveness about once a second; on a dead actor it calls
-``db.restart_writer_actor()`` EXPLICITLY, logs loudly, and records the
+per path handed to :meth:`DbAgent.database_for` (each with its own write
+agents, all supervised). A background supervisor thread polls agents
+liveness about once a second; on dead agents it calls
+``db.restart_write_agents()`` EXPLICITLY, logs loudly, and records the
 event — never silently, never half-applied. The 5-minute WatchLoop
 (``nomorals/agents/watcher.py``) stays as a second, slower supervisor;
-``restart_writer_actor()`` returns False when the actor is alive, so a
+``restart_write_agents()`` returns False when the agents are alive, so a
 double heal is a no-op.
 
 Callers never queue or block on the agent: ``submit`` is fire-and-forget
-(the actor's queue is the hand-off) and ``execute`` is bounded by the
-writer's own 30s lock timeout. A restart loses any transaction open
+(the agents' space is the hand-off) and ``execute`` is bounded by the
+agents' own 30s lock timeout. A restart loses any transaction open
 across it — the next routed call raises naming the lost transaction
 (generation check in ``storage.db``); the agent does not paper over that.
 
 The collection inbox (``DbAgent.drop``) is the space where agents drop
 messy writings with their identity: the agent tags ownership on every
 item, arranges it (schema-checked, mapped to the right table + columns),
-and writes it itself through the writer actor. The drop returns at once.
+and writes it itself through the write agents. The drop returns at once.
 Arranging runs on one of two rungs, picked by the profile runtime
 (``core.profile`` + ``agents.runtime_profile`` — the same envelope math
 that sizes every other pool in the repo): on a capable workstation/pc a
@@ -80,7 +81,7 @@ __all__ = [
 
 _log = get_logger(__name__)
 
-#: How often the supervisor thread polls writer-actor liveness.
+#: How often the supervisor thread polls write-agents liveness.
 DEFAULT_POLL_S = 1.0
 
 #: Cap on recorded restart events kept in memory (a restart storm must
@@ -414,8 +415,8 @@ class DbAgent(Agent):
                     )
         if not isinstance(database, Database):
             raise TypeError(
-                "DbAgent needs a real Database (it supervises the writer "
-                f"actor); got {type(database).__name__}"
+                "DbAgent needs a real Database (it supervises the write "
+                f"agents); got {type(database).__name__}"
             )
         self.database = database
         self.poll_s = max(0.05, float(poll_s))
@@ -452,7 +453,7 @@ class DbAgent(Agent):
 
         Callers that used to open their own raw sqlite connections ask
         here instead: the handle they get routes its writes through the
-        writer actor, with the reaper, the watchdog, and this agent's
+        write agents, with the reaper, the watchdog, and this agent's
         supervisor on top. Repeated calls for the same path return the
         same handle.
         """
@@ -496,7 +497,7 @@ class DbAgent(Agent):
                              "within %.1fs", timeout)
 
     def work(self, task_input: Any = None) -> Any:
-        """Supervise the writer actors until cancelled.
+        """Supervise the write agents until cancelled.
 
         Runs under :meth:`Agent.run` (budget enforcement, cancellation,
         result accounting). A normal stop (cancel) ends DONE with a
@@ -529,9 +530,9 @@ class DbAgent(Agent):
     def supervise_once(self) -> int:
         """One supervision pass over every owned Database.
 
-        Returns how many dead actors were restarted. An actor that has
+        Returns how many dead agents were restarted. Agents that have
         not started yet (no write has been routed — lazy start is
-        Database's design) is nothing to supervise. A dead actor is
+        Database's design) are nothing to supervise. Dead agents are
         restarted EXPLICITLY and LOUDLY: a warning, a failure record,
         and an entry in ``self.restarts``. A restart that raises is
         recorded and does not kill the loop — the next round retries.
@@ -539,18 +540,18 @@ class DbAgent(Agent):
         restarted = 0
         for path, db in self.databases.items():
             try:
-                actor = getattr(db, "_writer_actor", None)
-                if actor is None:
+                agents = getattr(db, "_write_agents", None)
+                if agents is None:
                     continue
-                if not hasattr(actor, "is_alive") or actor.is_alive():
+                if not hasattr(agents, "is_alive") or agents.is_alive():
                     continue
-                dead_error = getattr(actor, "dead_error", None)
+                dead_error = getattr(agents, "dead_error", None)
                 _log.warning(
-                    "db-agent: writer actor dead for %s (%s) — "
+                    "db-agent: write agents dead for %s (%s) — "
                     "restarting explicitly",
                     path, dead_error or "no error recorded",
                 )
-                healed = db.restart_writer_actor()
+                healed = db.restart_write_agents()
                 event = {
                     "at": time.time(),
                     "path": path,
@@ -564,21 +565,21 @@ class DbAgent(Agent):
                 if healed:
                     restarted += 1
                     _log.warning(
-                        "db-agent: writer actor restarted for %s "
+                        "db-agent: write agents restarted for %s "
                         "(restart #%d)", path, self.restart_count,
                     )
                     record_failure(
-                        "db_agent.restart_writer_actor",
+                        "db_agent.restart_write_agents",
                         RuntimeError(
-                            f"writer actor for {path} died "
+                            f"write agents for {path} died "
                             f"({dead_error or 'no error recorded'}) "
-                            "and was restarted by the db agent",
+                            "and were restarted by the db agent",
                         ),
                     )
                 else:
                     _log.warning(
-                        "db-agent: restart_writer_actor() reported the "
-                        "actor for %s alive after all — no restart taken",
+                        "db-agent: restart_write_agents() reported the "
+                        "agents for %s alive after all — no restart taken",
                         path,
                     )
             except Exception as exc:  # noqa: BLE001 - a failed heal must not kill supervision
@@ -590,8 +591,8 @@ class DbAgent(Agent):
     # ── write surface (main database) ─────────────────────────────────────
     #
     # Callers never queue or block on the agent: ``submit`` hands the
-    # write to the actor's queue and returns; ``execute`` is bounded by
-    # the writer's own lock timeout. These are thin passthroughs — the
+    # write to the agents' space and returns; ``execute`` is bounded by
+    # the agents' own lock timeout. These are thin passthroughs — the
     # funnel IS the Database, the agent is its owner and supervisor.
 
     def submit(self, sql: str, params: Any = (), *,
@@ -624,14 +625,14 @@ class DbAgent(Agent):
             yield db
 
     def drain(self, timeout: float = 5.0) -> bool:
-        """Wait until the writer actor's queue is empty."""
+        """Wait until the write agents' space is empty."""
         return self.database.drain(timeout)
 
     # ── collection inbox ──────────────────────────────────────────────────
     #
     # Agents drop messy writings with their identity; this agent tags
     # ownership on every item, arranges it, and writes it itself through
-    # the writer actor. The drop returns at once — no agent waits for
+    # the write agents. The drop returns at once — no agent waits for
     # another's write. ``drop`` takes a single writing (one receipt) or
     # a list of writings (one receipt each, in order). A payload that
     # cannot be arranged is dead-lettered with owner + reason and
@@ -898,17 +899,21 @@ class DbAgent(Agent):
 
     def _submit_arranged(self, receipt: str, owner: str,
                          arranged: dict[str, Any], target: Database) -> None:
-        """Hand one arranged writing to the writer actor (fire-and-forget).
+        """Hand one arranged writing to the write agents (fire-and-forget).
 
-        A submit that cannot even be enqueued — inside a transaction,
+        A submit that cannot even be taken — inside a transaction,
         readonly, closed — is an honest dead letter, not a silent loss.
 
-        A chained table's row is linked under the chain lock before the
-        submit, and the submit happens under the same lock: the link is
-        computed at submit time, the in-memory head advances on accept,
-        and submit order is landing order (the writer actor is FIFO),
-        so the chain follows it. A link that cannot be made (unmigrated
-        table, raw-SQL drop) submits the row unlinked, never blocks it.
+        A chained table's row is linked under the chain lock and the
+        submit happens under the same lock: the link is computed at
+        submit time, the in-memory head advances on accept, and the
+        write carries the next per-table chain sequence — so the
+        space lands chained writes in link order (the space only
+        hands out a chained job whose sequence is next), and the
+        chain follows it, WITHOUT the drop waiting for the apply.
+        The drop returns at once, as the inbox promises. A link that
+        cannot be made (unmigrated table, raw-SQL drop) submits the
+        row unlinked, never blocks it.
         """
         effective = arranged
         prev_head: str | None = None
@@ -918,15 +923,16 @@ class DbAgent(Agent):
                 if linked is not None:
                     effective, prev_head = linked
                 try:
-                    target.submit(effective["sql"], effective["params"])
+                    target.submit(effective["sql"], effective["params"],
+                                  chain_table=arranged["table"])
                 except Exception as exc:  # noqa: BLE001 - an unenqueueable write is dead, honestly
                     if prev_head is not None:
                         _chain_reset_head(target, arranged["table"], prev_head)
-                    _log.warning("db-agent inbox: could not hand %s to the writer "
-                                 "actor (%s)", receipt, exc)
+                    _log.warning("db-agent inbox: could not hand %s to the write "
+                                 "agents (%s)", receipt, exc)
                     self._dead_letter(receipt, owner, arranged["table"],
-                                      f"could not hand the write to the writer "
-                                      f"actor: {exc}",
+                                      f"could not hand the write to the write "
+                                      f"agents: {exc}",
                                       repr(effective["sql"])[:200], target)
                     return
             self._set_receipt(receipt, "accepted")
@@ -938,11 +944,11 @@ class DbAgent(Agent):
         try:
             target.submit(arranged["sql"], arranged["params"])
         except Exception as exc:  # noqa: BLE001 - an unenqueueable write is dead, honestly
-            _log.warning("db-agent inbox: could not hand %s to the writer "
-                         "actor (%s)", receipt, exc)
+            _log.warning("db-agent inbox: could not hand %s to the write "
+                         "agents (%s)", receipt, exc)
             self._dead_letter(receipt, owner, arranged["table"],
-                              f"could not hand the write to the writer "
-                              f"actor: {exc}",
+                              f"could not hand the write to the write "
+                              f"agents: {exc}",
                               repr(arranged["sql"])[:200], target)
             return
         self._set_receipt(receipt, "accepted")
@@ -954,7 +960,7 @@ class DbAgent(Agent):
     def _dead_letter(self, receipt: str, owner: str, table: str,
                      reason: str, summary: str, target: Database) -> None:
         """Record a writing that could not be arranged (or could not be
-        handed to the writer): in-memory list + receipt registry +
+        handed to the agents): in-memory list + receipt registry +
         owner-visible failure record + durable journal row. Never
         silent, never faked as written."""
         entry = {"receipt": receipt, "ts": time.time(), "owner": owner,
@@ -1056,7 +1062,7 @@ class DbAgent(Agent):
             "databases": {},
         }
         for path, db in self.databases.items():
-            actor = getattr(db, "_writer_actor", None)
+            agents = getattr(db, "_write_agents", None)
             try:
                 lock = db.lock_state()
             except Exception as exc:  # noqa: BLE001 - health must not raise
@@ -1066,9 +1072,9 @@ class DbAgent(Agent):
             except Exception as exc:  # noqa: BLE001 - health must not raise
                 stats = {"error": str(exc)}
             out["databases"][path] = {
-                "actor_alive": bool(actor.is_alive()) if actor is not None else None,
-                "generation": getattr(actor, "generation", None),
-                "dead_error": str(getattr(actor, "dead_error", None) or ""),
+                "agents_alive": bool(agents.is_alive()) if agents is not None else None,
+                "generation": getattr(agents, "generation", None),
+                "dead_error": str(getattr(agents, "dead_error", None) or ""),
                 "lock": lock,
                 "stats": stats,
             }

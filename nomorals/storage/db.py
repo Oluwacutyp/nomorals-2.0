@@ -16,16 +16,18 @@ wrong:
    through a statement batch.
 3. **Savepoints for nesting.** ``transaction()`` is re-entrant: an inner call
    becomes a ``SAVEPOINT`` so composed repository methods behave correctly.
-4. **One writer *thread* (the actor).** SQLite allows exactly one writer at a
+4. **One writer *at a time* (the agents).** SQLite allows exactly one writer at a
    time — that is the format, not this code — so concurrent workers used to
    serialize on a process-wide lock and fail at a 30s bound. Instead, every
-   write is handed to a queue (:class:`_WriterActor`): one dedicated thread
-   owns the one write connection and passes the queued writes into SQLite
-   serially, while readers keep reading directly through WAL thread-local
-   connections. A write is acknowledged only after the writer applied it
-   (and, for a transaction, after COMMIT returned), so a write the caller
-   was told succeeded is durable to exactly the degree SQLite's configured
-   ``synchronous`` mode makes it; a write still sitting in the queue when
+   worker writes DIRECTLY to the database agent: the write is dropped in
+   the agent's space (:class:`_WriteSpace`), one of the agent's own
+   sub-agents (:class:`_WriteAgents`) claims it and applies it itself,
+   directly, on its own connection, under the bounded write lock — while
+   readers keep reading directly through WAL thread-local connections.
+   A write is acknowledged only after an agent applied it (and, for a
+   transaction, after COMMIT returned), so a write the caller was told
+   succeeded is durable to exactly the degree SQLite's configured
+   ``synchronous`` mode makes it; a write still sitting in the space when
    the process dies was never acknowledged and is lost — that is the loss
    window, and it is bounded by the caller's wait. No acknowledged write is
    ever lost to the queue.
@@ -36,7 +38,6 @@ from __future__ import annotations
 import collections
 import itertools
 import os
-import queue
 import random
 import re
 import sqlite3
@@ -48,8 +49,23 @@ from typing import Any, Callable, Iterable, Iterator, Sequence
 
 from ..core.errors import ConstraintViolation, NotFound, StorageError
 from ..core.logging_setup import get_logger
+from ..core.progress import observe_count as _observe_progress_count
 from ..core.style import active_theme, header, kv_lines, paint, styled_table
 from .failures import record_failure
+
+
+def _observe_statement() -> None:
+    """Report one executed statement to the progress ledger.
+
+    The DB organ reporting its own activity: a statement the job's
+    thread issued is the job making progress, observed by the system
+    (not self-reported by the job).  A no-op when the thread has no
+    active observation — the ledger's fast path is a dict lookup, so
+    the hot path costs nothing on non-scheduler threads.  Never
+    raises: observation must not break the statement.
+    """
+    with suppress(Exception):  # noqa: BLE001 - observation is best-effort
+        _observe_progress_count("statements")
 
 __all__ = ["AsyncDatabase", "Database", "Row", "split_sql", "transaction", "open_database"]
 
@@ -80,17 +96,17 @@ WAL_CHECKPOINT_SPEC = "every 1h"
 #: it must fail fast with the holder named instead of hanging the
 #: process.
 _WRITE_LOCK_TIMEOUT_S = 30.0
-#: Inline-restart guard for a dead writer actor (see
-#: :meth:`Database._ensure_writer`): at most this many demand-driven
+#: Inline-restart guard for dead write agents (see
+#: :meth:`Database._ensure_write_agents`): at most this many demand-driven
 #: restarts inside the window before the write path goes loud again.
-#: A rapidly-dying actor means a poisoned database, and a hot restart
+#: A rapidly-dying pool means a poisoned database, and a hot restart
 #: loop on the write path is worse than a loud failure. The db-agent's
 #: supervise loop is unaffected — it restarts on its own poll.
 _INLINE_RESTART_MAX = 3
 _INLINE_RESTART_WINDOW_S = 60.0
 #: Bound (seconds) for how long one transaction may hold the writer
-#: before the actor's watchdog rolls it back (see
-#: :meth:`_WriterActor._maybe_reap_stale_txn`). Surveyed 2026-11-17 over
+#: before the agents' watchdog rolls it back (see
+#: :meth:`_WriteAgents._maybe_reap_stale_txn`). Surveyed 2026-11-17 over
 #: all 304 ``transaction()`` blocks in the repo: no block does network,
 #: subprocess, sleep, LLM, or retry work; the largest live bodies are
 #: tens of DML statements (one news batch, one file's code-graph rows,
@@ -104,8 +120,8 @@ _INLINE_RESTART_WINDOW_S = 60.0
 #: and the work is retried, never half-applied.
 _STALE_TXN_REAP_S = 300.0
 #: Bound (seconds) for how long ONE statement may run on the writer
-#: before the actor's statement watchdog interrupts it (see
-#: :meth:`_WriterActor._stmt_watchdog`). The transaction reaper above
+#: before the agents' statement watchdog interrupts it (see
+#: :meth:`_WriteAgents._stmt_watchdog`). The transaction reaper above
 #: only fires between jobs, so a single long statement — one CREATE
 #: INDEX over a huge table, one giant executemany, one huge SELECT +
 #: fetchall — sat on the writer indefinitely while every other writer
@@ -114,15 +130,15 @@ _STALE_TXN_REAP_S = 300.0
 #: rule for both bounds: nothing holds the writer past 300s. The
 #: interrupt is SQLite's own cross-thread abort; a statement inside a
 #: transaction is rolled back by the poison arm in
-#: :meth:`_WriterActor._apply`, and the generation bump there makes
+#: :meth:`_WriteAgents._apply`, and the generation bump there makes
 #: the owner fail loudly instead of continuing outside its lost
 #: transaction. A legitimate statement longer than this fails LOUDLY
 #: (the caller gets "interrupted" and may retry) instead of wedging
 #: the process — the same trade the transaction reaper already makes.
 _STALE_STMT_S = 300.0
 #: Bound (seconds) for how long an OPEN transaction may sit IDLE — no
-#: statement in flight — before the actor reclaims it (see
-#: :meth:`_WriterActor._maybe_reap_stale_txn`). The 300s total bound
+#: statement in flight — before the agents reclaim it (see
+#: :meth:`_WriteAgents._maybe_reap_stale_txn`). The 300s total bound
 #: above never fired on the live idle holder: a scheduler job
 #: (``sched-job-O1M87M2F``) held an open transaction with the writer
 #: idle for 4.8s and counting, while every waiter behind it burned its
@@ -150,9 +166,9 @@ _IDLE_TXN_REAP_S = 10.0
 #: way (the epoch bump). The 10s bound above still governs the
 #: no-waiter case, so a quiet box never reaps a merely-slow owner.
 _IDLE_TXN_REAP_WAITING_S = 1.0
-#: How often (seconds) the writer actor wakes from its queue wait to run
+#: How often (seconds) a write agent wakes from its space wait to run
 #: the stale-transaction check, so a wedge is reaped within
-#: ``_STALE_TXN_REAP_S + _WATCHDOG_POLL_S`` even when the actor is idle.
+#: ``_STALE_TXN_REAP_S + _WATCHDOG_POLL_S`` even when the agents are idle.
 _WATCHDOG_POLL_S = 5.0
 
 
@@ -244,8 +260,9 @@ class Database:
         self._local = threading.local()
         self._write_lock = threading.RLock()
         #: Which thread holds _write_lock (ident/name/since), if any. With
-        #: the writer actor this record is owned by the actor's transaction
-        #: state (see _WriterActor._sync_txn_state); the direct path (readonly
+        #: the write agents: this record is owned by the agents' transaction
+        #: (the record's txn id) — the applying agent's own connection
+        #: state (see _WriteAgents._sync_txn_state); the direct path (readonly
         #: databases) still sets it itself.
         self._write_lock_holder: dict[str, Any] | None = None
         #: Thread ident -> that thread's live connection (for
@@ -259,26 +276,32 @@ class Database:
         self._stats_lock = threading.Lock()
         self._closed = False
         self._depth = threading.local()
-        #: Per-thread actor generation of the transaction that thread owns
+        #: Per-thread agents generation of the transaction that thread owns
         #: (set by transaction() after a successful begin). A restart
         #: between begin and the next routed call is loud, not silent:
         #: the transaction is gone and the caller is told so.
         self._txn_gen = threading.local()
-        #: The writer actor (None until the first routed write; readonly
+        #: The write agents (None until the first routed write; readonly
         #: databases never get one). Guarded by _writer_lock.
-        self._writer_actor: _WriterActor | None = None
-        self._writer_conn: sqlite3.Connection | None = None
+        self._write_agents: _WriteAgents | None = None
+        #: Per-table chained-write sequence (see _WriteSpace): the next
+        #: sequence to assign when a caller submits a chained write.
+        #: Guarded by _chain_seq_lock; the counter lives on the
+        #: Database (one per space), so the order holds however many
+        #: agents submit to it.
+        self._chain_seq: dict[str, int] = {}
+        self._chain_seq_lock = threading.Lock()
         self._writer_lock = threading.Lock()
         self._writer_generation = 0
         #: Monotonic timestamps of demand-driven (inline) writer
-        #: restarts, for the restart-rate guard in _ensure_writer.
+        #: restarts, for the restart-rate guard in _ensure_write_agents.
         #: Guarded by _writer_lock.
         self._writer_inline_restarts: collections.deque[float] = (
             collections.deque())
         #: Shared-cache URI for :memory: databases: one per Database
         #: instance, fixed at construction (NOT id(self) — ids are reused
         #: after GC). Every connection of this instance (readers + writer
-        #: actor) shares one in-memory database; two Database instances
+        #: agents) shares one in-memory database; two Database instances
         #: never share. Plain ":memory:" is per-connection.
         self._memory_uri = f"file:nomorals-mem-{next(_MEMORY_DB_COUNTER)}?mode=memory&cache=shared"
 
@@ -367,11 +390,10 @@ class Database:
     def close(self) -> None:
         """Close every connection opened by any thread."""
         self._closed = True
-        actor = self._writer_actor
-        if actor is not None:
-            actor.stop()
-            self._writer_actor = None
-            self._writer_conn = None
+        agents = self._write_agents
+        if agents is not None:
+            agents.stop()
+            self._write_agents = None
         with self._all_lock:
             connections, self._all_connections = self._all_connections, []
             self._by_thread.clear()
@@ -423,14 +445,14 @@ class Database:
         between VDBE steps) — that limitation is real and named here.
         Never raises; False when the thread has no live connection.
 
-        With the writer actor the stuck step usually runs on the WRITER
-        connection, not the worker's own: when *ident* owns the job the
-        writer is currently applying, the writer connection is
+        With the write agents the stuck step usually runs on an AGENT's
+        connection, not the worker's own: when *ident* owns the job an
+        agent is currently applying, that agent's connection is
         interrupted (and the owner's queued jobs are cancelled so their
         waits unwind immediately). A worker's own connection is
         interrupted first — a stuck read on it is the worker's own step.
-        An idle writer connection is NOT interrupted: a stale interrupt
-        flag would abort the next innocent writer's statement.
+        An idle agent connection is NOT interrupted: a stale interrupt
+        flag would abort the next innocent agent's statement.
         """
         try:
             interrupted = False
@@ -439,14 +461,14 @@ class Database:
             if conn is not None:
                 conn.interrupt()
                 interrupted = True
-            actor = self._writer_actor
-            if actor is not None:
-                if actor.current_job_owner() == int(ident):
-                    writer_conn = self._writer_conn
-                    if writer_conn is not None and writer_conn is not conn:
-                        writer_conn.interrupt()
+            agents = self._write_agents
+            if agents is not None:
+                if agents.current_job_owner() == int(ident):
+                    agent_conn = agents.current_job_connection()
+                    if agent_conn is not None and agent_conn is not conn:
+                        agent_conn.interrupt()
                         interrupted = True
-                if actor.cancel_pending(int(ident)) > 0:
+                if agents.cancel_pending(int(ident)) > 0:
                     interrupted = True
             return interrupted
         except Exception:  # noqa: BLE001 - teardown is best-effort
@@ -480,14 +502,15 @@ class Database:
                 except Exception:  # noqa: BLE001 - closed conn
                     pass
             n_conns = len(self._all_connections)
-        # With the writer actor the holder is the transaction's OWNER
-        # thread (its name stays in "thread", as before); the writer
-        # thread + the statement it is applying are extra fields.
-        actor = self._writer_actor
-        if holder is not None and actor is not None:
-            work = actor.current_work()
-            holder["writer_thread"] = "nm-db-writer"
-            holder["writer_ident"] = actor.thread_ident
+        # With the write agents the holder is the transaction's OWNER
+        # thread (its name stays in "thread", as before); the agent
+        # holding the transaction + the statement it is applying are
+        # extra fields.
+        agents = self._write_agents
+        if holder is not None and agents is not None:
+            work = agents.current_work()
+            holder["writer_thread"] = (work or {}).get("agent") or "nm-db-agent"
+            holder["writer_ident"] = (work or {}).get("agent_ident")
             holder["current_sql"] = work.get("sql", "") if work else ""
         try:
             journal = self.journal_mode()
@@ -505,70 +528,58 @@ class Database:
             "open_transactions": open_txns,
         }
 
-    # ── writer actor ─────────────────────────────────────────────────────
-    def _writer_connection(self) -> sqlite3.Connection:
-        """The writer actor's own connection, created on the actor thread.
-
-        Registered like any other connection (so close() and interrupt()
-        see it), and kept in ``_writer_conn`` so the actor can apply jobs
-        on it. Called once, from the actor thread, before its loop starts.
-        """
-
-        conn = self._connection()
-        self._writer_conn = conn
-        return conn
-
-    def _start_writer_actor(self) -> _WriterActor:
-        """Create + start a fresh actor. Caller must hold _writer_lock."""
+    # ── write agents ─────────────────────────────────────────────────────
+    def _start_write_agents(self) -> _WriteAgents:
+        """Create + start fresh write agents. Caller must hold _writer_lock."""
 
         self._writer_generation += 1
-        actor = _WriterActor(self, generation=self._writer_generation)
-        self._writer_actor = actor
-        actor.start()
-        return actor
+        agents = _WriteAgents(self, generation=self._writer_generation)
+        self._write_agents = agents
+        agents.start()
+        return agents
 
-    def _ensure_writer(self) -> _WriterActor:
-        """The live writer actor, starting one lazily on first write.
+    def _ensure_write_agents(self) -> _WriteAgents:
+        """The live write agents, starting them lazily on first write.
 
         Readonly databases never get one (None is returned by the
-        callers' readonly check, not here). A DEAD actor is restarted
+        callers' readonly check, not here). A DEAD pool is restarted
         inline, on the write path, instead of failing every write
         until the db-agent's next poll — the recovery is the same
-        explicit ``restart_writer_actor()``, triggered by demand
+        explicit ``restart_write_agents()``, triggered by demand
         instead of poll. The restart is bounded by the inline-restart
-        guard: a rapidly-dying actor means a poisoned database, and
+        guard: a rapidly-dying pool means a poisoned database, and
         past the guard the loud failure returns (the db-agent's
         supervise loop stays the backstop).
         """
 
-        actor = self._writer_actor
-        if actor is not None and actor.is_alive():
-            return actor
+        agents = self._write_agents
+        if agents is not None and agents.is_alive():
+            return agents
         with self._writer_lock:
-            actor = self._writer_actor
-            if actor is not None and actor.is_alive():
-                return actor
-            if actor is not None:
+            agents = self._write_agents
+            if agents is not None and agents.is_alive():
+                return agents
+            if agents is not None:
                 if self._inline_restart_allowed():
-                    dead_error = actor.dead_error
+                    dead_error = agents.dead_error
                     _log.warning(
-                        "database writer actor dead (%s) — restarting "
+                        "database write agents dead (%s) — restarting "
                         "inline on the write path",
                         dead_error or "no error recorded")
-                    self._restart_writer_actor_locked()
+                    self._restart_write_agents_locked()
                     self._bump_stat("writer_inline_restarts")
-                    fresh = self._writer_actor
+                    fresh = self._write_agents
                     assert fresh is not None  # noqa: S101 - restart just started one
                     return fresh
                 raise StorageError(
-                    "database writer actor is dead"
-                    + (f" ({actor.dead_error})" if actor.dead_error else "")
+                    "database write agents are dead"
+                    + (f" ({agents.dead_error})" if agents.dead_error else "")
                     + " — inline restart refused: restarting too fast, "
                     "the database may be poisoned; "
-                    "call restart_writer_actor()")
+                    "call restart_write_agents()")
             if self._closed:
                 raise StorageError("database is closed")
-            return self._start_writer_actor()
+            return self._start_write_agents()
 
     def _inline_restart_allowed(self) -> bool:
         """True when the inline-restart guard permits one more restart.
@@ -585,40 +596,40 @@ class Database:
         restarts.append(now)
         return True
 
-    def _restart_writer_actor_locked(self) -> bool:
-        """Restart a DEAD writer actor. Caller must hold _writer_lock.
+    def _restart_write_agents_locked(self) -> bool:
+        """Restart DEAD write agents. Caller must hold _writer_lock.
 
-        Closes the old writer connection (rolling back any dangling
-        transaction it held and releasing the file lock) and starts a
-        fresh actor on a new connection. Returns False when the current
-        actor is alive (nothing to restart). Any transaction a caller
-        had open across the restart is GONE — its next routed call
-        raises StorageError naming the lost transaction instead of
+        Stops the old pool and closes every sub-agent connection
+        (rolling back any dangling transaction they held and releasing
+        the file lock), then starts a fresh pool. Returns False when
+        the current pool is alive (nothing to restart). Any transaction
+        a caller had open across the restart is GONE — its next routed
+        call raises StorageError naming the lost transaction instead of
         silently continuing outside one.
         """
-        actor = self._writer_actor
-        if actor is not None and actor.is_alive():
+        agents = self._write_agents
+        if agents is not None and agents.is_alive():
             return False
-        old = self._writer_conn
-        self._writer_conn = None
-        if old is not None:
-            with self._all_lock:
-                if old in self._all_connections:
-                    self._all_connections.remove(old)
-                for ident, conn in list(self._by_thread.items()):
-                    if conn is old:
-                        self._by_thread.pop(ident, None)
-            try:
-                old.close()
-            except sqlite3.Error as exc:
-                _log.debug("old writer connection close failed: %s", exc)
-        self._start_writer_actor()
+        if agents is not None:
+            agents.stop(reason="write agents restarted")
+            for old in agents.agent_connections():
+                with self._all_lock:
+                    if old in self._all_connections:
+                        self._all_connections.remove(old)
+                    for ident, conn in list(self._by_thread.items()):
+                        if conn is old:
+                            self._by_thread.pop(ident, None)
+                try:
+                    old.close()
+                except sqlite3.Error as exc:
+                    _log.debug("old agent connection close failed: %s", exc)
+        self._start_write_agents()
         return True
 
-    def restart_writer_actor(self) -> bool:
-        """Restart a DEAD writer actor (explicit operator recovery).
+    def restart_write_agents(self) -> bool:
+        """Restart DEAD write agents (explicit operator recovery).
 
-        Same recovery as the inline restart in :meth:`_ensure_writer`,
+        Same recovery as the inline restart in :meth:`_ensure_write_agents`,
         on the operator's call instead of the write path's. Raises
         StorageError when the database is closed.
         """
@@ -626,25 +637,25 @@ class Database:
         if self._closed:
             raise StorageError("database is closed")
         with self._writer_lock:
-            return self._restart_writer_actor_locked()
+            return self._restart_write_agents_locked()
 
     def _in_routed_txn(self) -> bool:
-        """True when this thread owns a transaction on the writer actor.
+        """True when this thread owns a transaction on the write agents.
 
         Covers both shapes: a transaction() block (thread-local depth)
-        and a manual BEGIN issued via execute() (the actor's txn_owner
+        and a manual BEGIN issued via execute() (the agents' txn_owner
         is this thread). While True, every statement — reads included —
-        routes to the writer connection, so the transaction sees its own
-        writes.
+        routes to the owning agent's connection, so the transaction
+        sees its own writes.
         """
 
         if getattr(self._depth, "value", 0) > 0:
             return True
-        actor = self._writer_actor
-        return actor is not None and actor.txn_owner == threading.get_ident()
+        agents = self._write_agents
+        return agents is not None and agents.txn_owner == threading.get_ident()
 
     def _check_txn_generation(self) -> None:
-        """Fail loudly if the writer actor was restarted mid-transaction.
+        """Fail loudly if the write agents were restarted mid-transaction.
 
         Also the loud end of a watchdog reap: the reaper bumps the writer
         epoch exactly like a restart moves it, so the owner's next routed
@@ -657,36 +668,36 @@ class Database:
 
         if getattr(self._depth, "value", 0) <= 0:
             return
-        actor = self._writer_actor
+        agents = self._write_agents
         gen = getattr(self._txn_gen, "value", None)
-        if actor is not None and gen is not None and gen != actor.generation:
-            if actor.generation_reason == "watchdog":
+        if agents is not None and gen is not None and gen != agents.generation:
+            if agents.generation_reason == "watchdog":
                 raise StorageError(
                     "transaction was rolled back by the stale-transaction "
                     "watchdog; the transaction was lost")
             raise StorageError(
-                "writer actor was restarted; the transaction was lost")
+                "write agents were restarted; the transaction was lost")
 
     def _invalidate_writer_generation(self, reason: str) -> None:
         """Advance the writer epoch, invalidating every open transaction.
 
-        Called by the writer actor's stale-transaction reaper and by
-        ``_WriterActor._apply``'s poison arm (an interrupted statement
+        Called by the write agents' stale-transaction reaper and by
+        ``_WriteAgents._apply``'s poison arm (an interrupted statement
         inside a transaction is rolled back there): after the rollback,
         the owner's next routed call — or its ``transaction()`` exit —
         must fail loudly via :meth:`_check_txn_generation` instead of
         continuing outside the transaction it thought it held. The
-        actor and its connection stay alive; only the epoch moves,
+        agents and their connections stay alive; only the epoch moves,
         exactly as a restart moves it, and the invariant
-        ``actor.generation == _writer_generation`` is kept so a later
+        ``agents.generation == _writer_generation`` is kept so a later
         real restart can never reuse a bumped value.
         """
 
         with self._writer_lock:
             self._writer_generation += 1
-            actor = self._writer_actor
-            if actor is not None:
-                actor.note_generation_bump(self._writer_generation, reason)
+            agents = self._write_agents
+            if agents is not None:
+                agents.note_generation_bump(self._writer_generation, reason)
 
     def _holder_timeout_error(self, what: str,
                               timeout: float | None = None) -> StorageError:
@@ -695,7 +706,7 @@ class Database:
         Names the holder's thread (a scheduler worker's name carries
         its job: ``sched-job-<job-name>-<run>``), how long it has held
         the lock, AND what it is doing (the statement kind + SQL from
-        the actor's current work) — a lock nobody can identify is half
+        the agents' current work) — a lock nobody can identify is half
         the defect. ``retryable=False``: a stuck holder is not
         transient — retrying just burns another 30s wait against the
         same holder, which is exactly what selfheal's learned 'retry'
@@ -703,8 +714,8 @@ class Database:
         """
         waited = (timeout if timeout is not None
                   else _WRITE_LOCK_TIMEOUT_S)
-        actor = self._writer_actor
-        work = actor.current_work() if actor is not None else None
+        agents = self._write_agents
+        work = agents.current_work() if agents is not None else None
         if work is not None:
             who = work.get("thread") or work.get("ident") or "?"
             held = float(work.get("held_s") or 0.0)
@@ -719,11 +730,11 @@ class Database:
                 retryable=False)
         return StorageError(
             f"database write for {what} timed out after "
-            f"{waited:g}s (writer actor did not respond)",
+            f"{waited:g}s (write agents did not respond)",
             retryable=False)
 
     def _convert_execute_error(self, exc: BaseException) -> BaseException:
-        """Map a raw error delivered by the actor onto the public types."""
+        """Map a raw error delivered by the agents onto the public types."""
 
         if isinstance(exc, (StorageError, ConstraintViolation)):
             return exc
@@ -736,31 +747,44 @@ class Database:
         return exc
 
     def _enqueue_job(self, kind: str, sql: str, params: Any,
-                     *, fire_and_forget: bool = False) -> _WriteJob:
-        """Build + enqueue a job for this thread on the live actor.
+                     *, fire_and_forget: bool = False,
+                     chain_table: str | None = None) -> _WriteJob:
+        """Build + take a job for this thread into the live agents' space.
 
-        One retry on the dead-actor race: the actor can die between
-        ``_ensure_writer`` returning it and ``enqueue`` — re-ensure
+        One retry on the dead-agents race: the pool can die between
+        ``_ensure_write_agents`` returning it and ``enqueue`` — re-ensure
         (which restarts it inline) and enqueue once. Only the
-        dead-actor error retries: a generation mismatch means the
+        dead-agents error retries: a generation mismatch means the
         caller's transaction is gone, and that stays loud.
+
+        ``chain_table`` orders a hash-chained write: the job carries
+        the next per-table sequence, assigned here, so the space lands
+        chained writes in link order without the caller waiting for
+        the apply (see _WriteSpace).
         """
 
-        actor = self._ensure_writer()
+        agents = self._ensure_write_agents()
+        chain_seq = 0
+        if chain_table is not None:
+            with self._chain_seq_lock:
+                chain_seq = self._chain_seq.get(chain_table, 0)
+                self._chain_seq[chain_table] = chain_seq + 1
         job = _WriteJob(kind, sql, params, threading.get_ident(),
-                        threading.current_thread().name, actor.generation,
-                        fire_and_forget=fire_and_forget)
+                        threading.current_thread().name, agents.generation,
+                        fire_and_forget=fire_and_forget,
+                        chain_table=chain_table, chain_seq=chain_seq)
         try:
-            actor.enqueue(job)
+            agents.enqueue(job)
         except StorageError as exc:
-            if "writer actor is dead" not in str(exc):
+            if "write agents are dead" not in str(exc):
                 raise
-            actor = self._ensure_writer()
+            agents = self._ensure_write_agents()
             job = _WriteJob(kind, sql, params, threading.get_ident(),
                             threading.current_thread().name,
-                            actor.generation,
-                            fire_and_forget=fire_and_forget)
-            actor.enqueue(job)
+                            agents.generation,
+                            fire_and_forget=fire_and_forget,
+                            chain_table=chain_table, chain_seq=chain_seq)
+            agents.enqueue(job)
         return job
 
     def _wait_job(self, job: _WriteJob, *, what: str,
@@ -772,21 +796,26 @@ class Database:
             timeout = _WRITE_LOCK_TIMEOUT_S
         state = getattr(self._local, "write_timeout_state", None)
         if state is not None and state.wedged:
-            # Smart re-probe: if the writer actor is STILL holding a transaction
+            # Smart re-probe: if the write agents are STILL holding a transaction
             # or active job, fail fast in 0ms as designed. If the writer is now
             # completely idle, un-wedge and let this job run!
-            actor = self._writer_actor
+            agents = self._write_agents
             still_held = (
-                actor is not None
-                and (actor.txn_owner is not None or actor.current_job_owner() is not None)
+                agents is not None
+                and (agents.txn_owner is not None or agents.current_job_owner() is not None)
             )
             if still_held:
                 job.cancelled = True
+                if agents is not None:
+                    agents._space.discard(job)
                 state.deferred += 1
                 raise self._holder_timeout_error(what, timeout)
             state.wedged = False
         if not job.event.wait(timeout):
             job.cancelled = True
+            agents = self._write_agents
+            if agents is not None:
+                agents._space.discard(job)
             if state is not None:
                 state.deferred += 1
                 state.wedged = True
@@ -859,31 +888,31 @@ class Database:
         job = self._enqueue_job("stmt", sql, ())
         return self._wait_job(job, what=f"statement {sql[:60]!r}")
 
-    def _actor_begin(self, *, immediate: bool) -> None:
-        """Open a transaction on the writer actor (bounded wait)."""
+    def _agents_begin(self, *, immediate: bool) -> None:
+        """Open a transaction on the write agents (bounded wait)."""
 
         sql = "BEGIN IMMEDIATE" if immediate else "BEGIN"
         job = self._enqueue_job("begin", sql, ())
         self._wait_job(job, what="transaction begin")
 
-    def _actor_close(self, kind: str) -> None:
-        """Close a transaction on the writer actor; best-effort like _safe.
+    def _agents_close(self, kind: str) -> None:
+        """Close a transaction on the write agents; best-effort like _safe.
 
         Waits in _WRITE_LOCK_TIMEOUT_S slices (3 max) with loud logging,
         then gives up — the transaction stays open on the writer and the
         holder naming + the next begin's failure surface it. Never raises
         out of a transaction() exit path. A close job is never cancelled:
-        a close that never applies wedges the actor forever.
+        a close that never applies wedges the agents forever.
         """
 
-        actor = self._writer_actor
-        if actor is None or not actor.is_alive():
+        agents = self._write_agents
+        if agents is None or not agents.is_alive():
             return
         try:
             job = _WriteJob(kind, kind.upper(), (),
                             threading.get_ident(), threading.current_thread().name,
-                            actor.generation)
-            actor.enqueue(job)
+                            agents.generation)
+            agents.enqueue(job)
         except StorageError as exc:
             _log.warning("transaction %s not enqueued: %s", kind, exc)
             return
@@ -895,8 +924,8 @@ class Database:
             _log.warning("transaction %s close wait exceeded %gs (writer busy?)",
                          kind, _WRITE_LOCK_TIMEOUT_S)
         _log.warning(
-            "transaction %s close abandoned after %gs; the writer actor "
-            "still holds the transaction", kind, 3 * _WRITE_LOCK_TIMEOUT_S)
+            "transaction %s close abandoned after %gs; the write agents "
+            "still hold the transaction", kind, 3 * _WRITE_LOCK_TIMEOUT_S)
 
     def __enter__(self) -> "Database":
         return self
@@ -942,7 +971,7 @@ class Database:
         """Run a single statement. Returns the cursor (use ``.lastrowid``/``.rowcount``).
 
         Writes — and every statement inside a transaction, or on a
-        :memory: database — route to the writer actor and return a
+        :memory: database — route to the write agents and return a
         :class:`_RoutedCursor` over the materialized rows; plain reads on
         a file-backed database run directly on the caller's WAL connection.
         """
@@ -950,7 +979,9 @@ class Database:
                 self._in_routed_txn() or self.path is None or _is_write_sql(sql)):
             if _is_txn_control_sql(sql):
                 return self._routed_txn_control(sql)
-            return self._routed_execute(sql, params)
+            result = self._routed_execute(sql, params)
+            _observe_statement()
+            return result
         started = time.perf_counter()
         try:
             cursor = self._with_lock_retry(lambda: self._connection().execute(sql, params))
@@ -970,27 +1001,35 @@ class Database:
             self._note_slow(sql, elapsed)
         if sql.lstrip()[:6].upper() in {"INSERT", "UPDATE", "DELETE", "REPLAC"}:
             self._bump_stat("writes")
+        _observe_statement()
         return cursor
 
     def submit(self, sql: str,
-               params: Sequence[Any] | dict[str, Any] = ()) -> None:
+               params: Sequence[Any] | dict[str, Any] = (),
+               *, chain_table: str | None = None) -> None:
         """Hand a write to the DB agent and return immediately.
 
         The owner's design: a DB agent that every other agent writes
         TO — it handles the writing itself, so the others keep working
         without queueing. ``submit`` IS that hand-off: the write is
-        enqueued on the writer actor in FIFO order and this call
+        taken into the write agents' space and this call
         returns at once, never waiting on the write lock. Use it for
         writes that do not need a result — benchmark records,
         trajectory records, history purges — never for a write whose
         row id / rowcount the next line uses (that is what ``execute``
-        is for). Best-effort by design: if the actor later fails the
-        write it is logged by the actor and counted in stats
+        is for). Best-effort by design: if the agents later fail the
+        write it is logged by the agents and counted in stats
         (``submit_errors`` / ``submit_dropped``), never raised to the
         caller. Raises StorageError when called inside a routed
         transaction (a fire-and-forget write has no ordering against
         the transaction's statements), for transaction-control SQL,
         or on a readonly or closed database.
+
+        ``chain_table`` orders a hash-chained write: the write carries
+        the next per-table sequence, so the space lands chained writes
+        in link order — the drop returns at once and the chain still
+        follows link order, because the ordering lives in the space,
+        not in the caller waiting for the apply.
         """
 
         if self.readonly:
@@ -1004,7 +1043,8 @@ class Database:
             raise StorageError(
                 "cannot submit transaction-control SQL fire-and-forget "
                 "— use transaction()")
-        self._enqueue_job("stmt", sql, params, fire_and_forget=True)
+        self._enqueue_job("stmt", sql, params, fire_and_forget=True,
+                          chain_table=chain_table)
 
     def drain(self, timeout: float = 5.0) -> bool:
         """Wait until every write submitted so far has been applied.
@@ -1013,20 +1053,20 @@ class Database:
         caller that submitted fire-and-forget writes and then needs
         them durable (a test asserting the row landed, a shutdown
         flushing before exit) calls drain() instead of waiting per
-        write. Returns True when the actor is idle (nothing queued,
-        in flight, or waiting on a transaction), False on timeout.
+        write. Returns True when the agents are idle (nothing in the
+        space, in flight, or waiting on a transaction), False on timeout.
         Never raises.
         """
 
         if self._closed:
             return False
         try:
-            actor = self._ensure_writer()
+            agents = self._ensure_write_agents()
         except StorageError:
             return False
         deadline = time.monotonic() + max(0.0, timeout)
         while True:
-            if actor.is_idle():
+            if agents.is_idle():
                 return True
             if time.monotonic() >= deadline:
                 return False
@@ -1043,7 +1083,9 @@ class Database:
 
     def executemany(self, sql: str, seq: Iterable[Sequence[Any]]) -> sqlite3.Cursor | _RoutedCursor:
         if not self.readonly:
-            return self._routed_executemany(sql, seq)
+            result = self._routed_executemany(sql, seq)
+            _observe_statement()
+            return result
         started = time.perf_counter()
         try:
             cursor = self._with_lock_retry(lambda: self._connection().executemany(sql, list(seq)))
@@ -1062,6 +1104,7 @@ class Database:
             self._bump_stat("query_seconds", elapsed)
             self._note_slow(sql, elapsed)
         self._bump_stat("writes")
+        _observe_statement()
         return cursor
 
     def executescript(self, script: str) -> None:
@@ -1071,29 +1114,31 @@ class Database:
         before running. Never call this inside :meth:`transaction` — use
         :meth:`execute_statements` instead, which keeps atomicity.
         """
-        # Fail fast instead of deadlocking: the writer actor defers script
+        # Fail fast instead of deadlocking: the write agents defer script
         # jobs while a transaction is open, so executescript inside a
         # transaction waits out the whole write-lock timeout and then
         # raises the holder error. The same-thread check covers both
         # transaction() (thread-local depth) and a manual BEGIN issued via
-        # execute() (the actor's recorded owner).
-        actor = self._writer_actor
+        # execute() (the agents' recorded owner).
+        agents = self._write_agents
         if self.in_transaction or (
-                actor is not None
-                and actor.txn_owner == threading.get_ident()):
+                agents is not None
+                and agents.txn_owner == threading.get_ident()):
             raise StorageError(
                 "executescript() cannot run inside transaction() — the "
-                "writer actor defers script jobs while a transaction is "
+                "write agents defer script jobs while a transaction is "
                 "open, so this would wait out the write-lock timeout; use "
                 "execute_statements() instead, which keeps atomicity")
         if not self.readonly:
             self._routed_script(script)
+            _observe_statement()
             return
         try:
             self._connection().executescript(script)
         except sqlite3.Error as exc:
             self._bump_stat("errors")
             raise StorageError(str(exc)) from exc
+        _observe_statement()
 
     def execute_statements(self, script: str) -> int:
         """Run every statement in ``script`` individually, in the current transaction.
@@ -1198,8 +1243,8 @@ class Database:
 
         ``immediate=True`` acquires the write lock at BEGIN, so two writers fail
         fast rather than deadlocking after doing half their work. Writes go
-        through the writer actor (see the module docstring): the begin waits
-        on the actor's queue with the same 30s bound, and the holder named
+        through the write agents (see the module docstring): the begin waits
+        in the agents' space with the same 30s bound, and the holder named
         on timeout is the transaction's owner thread.
         """
         depth = getattr(self._depth, "value", 0)
@@ -1229,23 +1274,23 @@ class Database:
                 yield handle
             return
 
-        self._actor_begin(immediate=immediate)
+        self._agents_begin(immediate=immediate)
         self._depth.value = 1
-        actor = self._writer_actor
-        self._txn_gen.value = actor.generation if actor is not None else None
+        agents = self._write_agents
+        self._txn_gen.value = agents.generation if agents is not None else None
         self._bump_stat("transactions")
         try:
             yield self
         except BaseException:  # noqa: BLE001 — rollback, then re-raise
             # BaseException, not Exception: see the savepoint arm above.
-            self._actor_close("rollback")
+            self._agents_close("rollback")
             raise
         else:
-            self._actor_close("commit")
+            self._agents_close("commit")
             # The close job is best-effort and reads the CURRENT writer
             # epoch, so a transaction the watchdog rolled back (or a
             # restart swallowed mid-body) would otherwise exit normally
-            # here: the close fails inside the actor as "no transaction
+            # here: the close fails inside the agents as "no transaction
             # is active" and is swallowed as a warning. Fail loudly
             # instead — the work did not commit.
             self._check_txn_generation()
@@ -1255,9 +1300,9 @@ class Database:
 
     @contextmanager
     def _transaction_direct(self, *, immediate: bool = True) -> Iterator[Database]:
-        """The pre-actor transaction body (RLock + own connection).
+        """The pre-agents transaction body (RLock + own connection).
 
-        Used only by readonly databases, which have no writer actor. The
+        Used only by readonly databases, which have no write agents. The
         RLock serializes writers the old way; the bounded acquire and the
         holder naming are unchanged.
         """
@@ -1318,25 +1363,25 @@ class Database:
         # blind retry is the correct action (not a fresh BEGIN).
         #
         # If this thread owns a transaction that is dangling on the writer
-        # actor (its COMMIT was swallowed, or it was opened by a manual
+        # agents (its COMMIT was swallowed, or it was opened by a manual
         # BEGIN), the COMMIT/ROLLBACK belongs on the writer connection,
-        # not this thread's own connection — route it there. The actor's
-        # own close path calls _safe from the actor thread, where the
+        # not this thread's own connection — route it there. The agents'
+        # own close path calls _safe from an agent thread, where the
         # owner check below is False, so it runs directly on the writer
         # connection as before. Never raises.
         try:
-            actor = self._writer_actor
+            agents = self._write_agents
             word = _sql_first_word(sql)
-            if (actor is not None and actor.is_alive()
+            if (agents is not None and agents.is_alive()
                     and word in ("COMMIT", "ROLLBACK")
-                    and actor.txn_owner == threading.get_ident()
-                    and threading.get_ident() != actor.thread_ident):
+                    and agents.txn_owner == threading.get_ident()
+                    and not agents.is_agent_thread()):
                 job = _WriteJob(word.lower(), sql, (),
                                 threading.get_ident(),
                                 threading.current_thread().name,
-                                actor.generation)
+                                agents.generation)
                 try:
-                    actor.enqueue(job)
+                    agents.enqueue(job)
                 except StorageError as exc:
                     _log.warning("%s not enqueued: %s", sql, exc)
                     return
@@ -1347,7 +1392,7 @@ class Database:
                     _log.warning("%s failed: %s", sql, job.error)
                 return
         except Exception:  # noqa: BLE001 - _safe never raises; direct path below
-            _log.debug("_safe actor routing failed; using direct path", exc_info=True)
+            _log.debug("_safe agents routing failed; using direct path", exc_info=True)
         try:
             self._with_lock_retry(lambda: self._connection().execute(sql))
         except sqlite3.Error as exc:  # pragma: no cover - rollback of a broken txn
@@ -1367,7 +1412,7 @@ class Database:
         (``SQLITE_FULL`` on a full disk is the case that matters) still shows
         up here as a dangling transaction whose work never landed. The
         migration runner checks it to prove a commit actually committed.
-        With the writer actor the transaction lives on the writer
+        With the write agents the transaction lives on the owning agent's
         connection, so a routed transaction owned by this thread counts
         here too — the runner's check must see it.
         """
@@ -1387,8 +1432,25 @@ class Database:
         return self.scalar(f"PRAGMA {name}")
 
     def journal_mode(self) -> str:
-        """The journal mode SQLite actually achieved for this database."""
-        return str(self.scalar("PRAGMA journal_mode", default="unknown"))
+        """The journal mode SQLite actually achieved for this database.
+
+        Read directly on the caller's own connection, never routed
+        through the write agents: this is called by lock_state(), a
+        diagnostic that must never wedge behind an open transaction.
+        A routed PRAGMA would sit in the agents' space unclaimable
+        while another owner's transaction is open — and its mere
+        presence reads as a waiter, tightening the idle reaper onto
+        the live owner, while lock_state() itself blocks waiting for
+        the PRAGMA (a circular wait broken only by the reaper rolling
+        the live transaction back). The mode is a per-database fact,
+        so any connection reports the same value.
+        """
+        try:
+            row = self._connection().execute(
+                "PRAGMA journal_mode").fetchone()
+        except Exception:  # noqa: BLE001 - diagnostic, never raises
+            return "unknown"
+        return str(row[0]) if row else "unknown"
 
     def optimize(self, mask: int = 0x10002) -> None:
         """Run ``PRAGMA optimize`` so the query planner sees fresh statistics.
@@ -1854,12 +1916,12 @@ def _is_retryable_sqlite(exc: sqlite3.Error) -> bool:
 
 
 #: Shared-cache in-memory databases: one URI per Database instance so every
-#: connection of that instance (reader threads + the writer actor) sees the
+#: connection of that instance (reader threads + the write agents) sees the
 #: SAME database. Plain ":memory:" is per-connection, which made a
 #: multi-thread :memory: use silently read a different empty database.
 _MEMORY_DB_COUNTER = itertools.count(1)
 
-#: First keywords that make a statement a write (routed to the writer actor).
+#: First keywords that make a statement a write (routed to the write agents).
 _WRITE_FIRST = frozenset({
     "INSERT", "UPDATE", "DELETE", "REPLACE", "CREATE", "DROP", "ALTER",
     "VACUUM", "ANALYZE", "REINDEX", "ATTACH", "DETACH",
@@ -1891,7 +1953,7 @@ def _sql_first_word(sql: str) -> str:
 
 
 def _is_write_sql(sql: str) -> bool:
-    """True when *sql* writes (so it belongs on the writer actor)."""
+    """True when *sql* writes (so it belongs on the write agents)."""
 
     word = _sql_first_word(sql)
     if not word or word == "EXPLAIN":
@@ -1920,7 +1982,7 @@ class _RoutedCursor:
     """Cursor-shaped view over rows materialized on the writer thread.
 
     A live sqlite3.Cursor cannot cross threads, so a routed execute()
-    fetches on the writer actor and hands the caller this shim: the same
+    fetches on an agent thread and hands the caller this shim: the same
     fetchone/fetchall/fetchmany/close/lastrowid/rowcount/description
     surface the direct path returns. Iterating it iterates the materialized
     rows. It cannot be re-executed (call db.execute() again instead).
@@ -1967,17 +2029,19 @@ class _RoutedCursor:
 
 
 class _WriteJob:
-    """One unit of work for the writer actor: a SQL statement (or a
-    transaction boundary) handed over by a caller thread, applied on the
-    writer connection, with the outcome delivered back to the waiter."""
+    """One unit of work for the write agents: a SQL statement (or a
+    transaction boundary) handed over by a caller thread, applied on an
+    agent's own connection, with the outcome delivered back to the waiter."""
 
     __slots__ = ("kind", "sql", "params", "owner", "owner_name", "event",
                  "result", "error", "cancelled", "enqueued_at", "generation",
-                 "fire_and_forget")
+                 "fire_and_forget", "chain_table", "chain_seq")
 
     def __init__(self, kind: str, sql: str, params: Any, owner: int,
                  owner_name: str, generation: int,
-                 fire_and_forget: bool = False) -> None:
+                 fire_and_forget: bool = False,
+                 chain_table: str | None = None,
+                 chain_seq: int = 0) -> None:
         self.kind = kind
         self.sql = sql
         self.params = params
@@ -1990,46 +2054,276 @@ class _WriteJob:
         self.enqueued_at = time.monotonic()
         self.generation = generation
         # Fire-and-forget (see Database.submit): nobody waits on this
-        # job's event, so the actor must log + count its failure itself
+        # job's event, so the agents must log + count its failure itself
         # instead of delivering the error to a waiter that never comes.
         self.fire_and_forget = fire_and_forget
+        # Hash-chain ordering (see _WriteSpace): a chained write
+        # carries its table + the per-table sequence assigned at
+        # submit time, so the space can land chained writes in link
+        # order without the caller waiting for the apply.
+        self.chain_table = chain_table
+        self.chain_seq = chain_seq
 
 
-class _WriterActor:
-    """The single-writer actor: one dedicated thread owns the one SQLite
-    write connection and applies queued writes serially.
+#: How many arranging sub-agent threads the Database runs (the agent
+#: as ordered: sub-agents arranging, writing directly). The writes
+#: serialize on the bounded ``_write_lock``, so more agents is not
+#: more throughput — 4 is enough that one stuck agent never stalls
+#: the intake, small enough for the t3.small box. This is NOT a cap
+#: on callers: jobs wait in the space, never on pool size.
+_WRITE_AGENT_COUNT = 4
 
-    Durability contract (stated here, not implied): the queue is a HANDOFF,
-    not storage. A write is acknowledged to its caller only after the
-    writer applied it (and, for a transaction, after COMMIT returned) — so
-    a write the caller was told succeeded is durable to exactly the degree
-    SQLite's configured ``synchronous`` mode makes it (``NORMAL`` by
-    default). A write still sitting in the queue when the process dies was
-    never acknowledged and is lost; that is the loss window, and it is
-    bounded by the caller's wait (a waiter that times out is told the write
-    failed). No acknowledged write is ever lost to the queue.
+
+class _WriteSpace:
+    """The intake space: every write from anyone, claimed by availability.
+
+    The agent as ordered has a SPACE to take every write, not a
+    queue: pending writes sit in a registry, and the arranging
+    sub-agents claim any unclaimed write — no FIFO ordering, no
+    single-thread funnel. A write is acknowledged only after a
+    sub-agent applies it (and, for a transaction, after COMMIT
+    returns); ``submit`` (fire-and-forget) is acknowledged at intake,
+    as before.
+    """
+
+    def __init__(self) -> None:
+        self._cond = threading.Condition()
+        self._pending: dict[int, _WriteJob] = {}
+        self._dead = False
+        self._dead_error: str | None = None
+        #: Per chained table, the sequence of the next write to APPLY.
+        #: Chained writes land in link order (not submit order): the
+        #: space only hands out a chained job whose sequence is next,
+        #: so a later link can never overtake an earlier one even
+        #: though agents claim by availability. Set when the first
+        #: chained write for a table arrives; recomputed when a write
+        #: is done (applied, failed, or discarded) from the lowest
+        #: still-pending sequence for the table — so a discarded link
+        #: leaves a gap the next link jumps over, never a wedge.
+        self._chain_next: dict[str, int] = {}
+        #: Highest chained sequence ever submitted, per table.
+        self._chain_seen: dict[str, int] = {}
+
+    def submit_job(self, job: _WriteJob, generation: int) -> None:
+        """Take a write into the space. Raises when dead or stale."""
+        with self._cond:
+            if self._dead:
+                raise StorageError(
+                    "database write agents are dead"
+                    + (f" ({self._dead_error})" if self._dead_error else "")
+                    + " — call restart_write_agents()")
+            if job.generation != generation:
+                raise StorageError(
+                    "write agents were restarted; the transaction was lost")
+            self._pending[id(job)] = job
+            if job.chain_table is not None:
+                self._chain_seen[job.chain_table] = max(
+                    self._chain_seen.get(job.chain_table, -1),
+                    job.chain_seq)
+                self._chain_next.setdefault(job.chain_table, job.chain_seq)
+            self._cond.notify_all()
+
+    def note_chain_done(self, job: _WriteJob) -> None:
+        """A chained job is done — the next link may now apply.
+
+        Called when a claimed chained job finishes (applied, failed,
+        or skipped as cancelled) and when a chained job is removed
+        from the space without applying (discard / cancel_pending).
+        Recomputes the next sequence from the lowest still-pending
+        link for the table (or one past the highest ever submitted,
+        when none is pending), so a discarded link leaves a gap the
+        next link jumps over instead of wedging the table.
+        """
+        if job.chain_table is None:
+            return
+        with self._cond:
+            table = job.chain_table
+            pending = [j.chain_seq for j in self._pending.values()
+                       if j.chain_table == table]
+            if pending:
+                self._chain_next[table] = min(pending)
+            else:
+                self._chain_next[table] = (
+                    self._chain_seen.get(table, job.chain_seq) + 1)
+            self._cond.notify_all()
+
+    def claim(self, agent_ident: int, txn_owner: int | None,
+              txn_agent: int | None) -> _WriteJob | None:
+        """Claim any claimable job, or None when nothing is claimable.
+
+        While a transaction is open only its owner's jobs are
+        claimable, and only by the sub-agent whose connection holds
+        the transaction; everyone else's waits in the space and drains
+        when the transaction closes. A shutdown job is claimable by
+        any agent. Non-blocking: the caller polls, so the
+        stale-transaction check runs even when the pool is idle.
+        """
+        with self._cond:
+            for key, job in list(self._pending.items()):
+                if job.cancelled:
+                    del self._pending[key]
+                    continue
+                if job.kind == "shutdown":
+                    del self._pending[key]
+                    return job
+                if (
+                    txn_owner is not None
+                    and (
+                        job.owner != txn_owner
+                        or agent_ident != txn_agent
+                        or job.kind == "script"
+                    )
+                ):
+                    continue
+                if (
+                    job.chain_table is not None
+                    and self._chain_next.get(job.chain_table) != job.chain_seq
+                ):
+                    # Hash-chain order: a later link must not overtake
+                    # an earlier one. Only the next sequence for the
+                    # table is claimable; the rest wait in the space
+                    # until it lands (note_chain_done advances it).
+                    continue
+                del self._pending[key]
+                return job
+            return None
+
+    def resubmit(self, job: _WriteJob) -> None:
+        """Put a claimed job back in the space (it must not apply yet).
+
+        The waiter is still waiting on the job's event — only the
+        claim is undone, never the wait. Used when a job was claimed
+        before a transaction opened and cannot apply while it is open.
+        """
+        with self._cond:
+            self._pending[id(job)] = job
+            self._cond.notify_all()
+
+    def discard(self, job: _WriteJob) -> None:
+        """Drop a job from the space (it will never be claimed).
+
+        The waiter gave up (its wait timed out) — the job must not
+        linger in the space: a cancelled job left behind keeps the
+        space non-empty, so the stale-transaction reaper reads a
+        waiter as waiting and tightens its idle bound onto a live
+        owner that nobody is actually waiting on. A no-op when the
+        job was already claimed (in flight) — the claiming agent
+        skips it via the cancelled flag instead.
+        """
+        with self._cond:
+            removed = self._pending.pop(id(job), None)
+            self._cond.notify_all()
+        if removed is not None:
+            # A discarded chained link must not wedge the table: the
+            # next link jumps over the gap (see note_chain_done).
+            self.note_chain_done(removed)
+
+    def wait(self, timeout: float) -> None:
+        """Sleep until a write arrives or the timeout lapses."""
+        with self._cond:
+            self._cond.wait(timeout=timeout)
+
+    def notify(self) -> None:
+        """Wake every claiming agent (stop / new transaction state)."""
+        with self._cond:
+            self._cond.notify_all()
+
+    def is_empty(self) -> bool:
+        with self._cond:
+            return not self._pending
+
+    def pending_count(self) -> int:
+        with self._cond:
+            return len(self._pending)
+
+    def cancel_pending(self, owner: int) -> int:
+        """Drop + fail every unclaimed job of *owner* in the space."""
+        dropped = 0
+        removed_chained: list[_WriteJob] = []
+        with self._cond:
+            for key, job in list(self._pending.items()):
+                if job.owner != owner:
+                    continue
+                del self._pending[key]
+                job.error = sqlite3.OperationalError("interrupted")
+                job.event.set()
+                dropped += 1
+                if job.chain_table is not None:
+                    removed_chained.append(job)
+                if job.fire_and_forget:
+                    _log.warning(
+                        "fire-and-forget write dropped by interrupt "
+                        "(%s): %s", job.kind, job.sql[:120])
+        for job in removed_chained:
+            self.note_chain_done(job)
+        return dropped
+
+    def fail_all(self, error: BaseException) -> None:
+        """Fail every unclaimed job (pool death / close)."""
+        with self._cond:
+            for key, job in list(self._pending.items()):
+                del self._pending[key]
+                job.error = error
+                job.event.set()
+
+    def mark_dead(self, error: str) -> None:
+        with self._cond:
+            self._dead = True
+            self._dead_error = error
+
+
+class _WriteAgents:
+    """The Database's arranging sub-agents: direct writes, no queue.
+
+    The agent as ordered: every worker writes DIRECTLY to the
+    database agent; the agent has a space (see :class:`_WriteSpace`)
+    to take every write from anyone, and its OWN sub-agents to
+    arrange them; the agents write directly to the database
+    themselves. There is no queue and no single writer thread.
+
+    Each sub-agent owns its own SQLite connection and applies the
+    jobs it claims from the space, directly, under the Nov 12
+    bounded ``_write_lock`` (30s, holder named) — the lock is the
+    single serializer now, not a funnel thread. A transaction's jobs
+    all land on the one sub-agent whose connection holds the
+    transaction (transaction stickiness), so the transaction sees
+    its own writes exactly as it did on the single writer.
+
+    Durability contract (stated here, not implied): the space is a
+    HANDOFF, not storage. A write is acknowledged to its caller only
+    after a sub-agent applied it (and, for a transaction, after
+    COMMIT returned) — so a write the caller was told succeeded is
+    durable to exactly the degree SQLite's configured ``synchronous``
+    mode makes it (``NORMAL`` by default). A write still sitting in
+    the space when the process dies was never acknowledged and is
+    lost; that is the loss window, and it is bounded by the caller's
+    wait (a waiter that times out is told the write failed). No
+    acknowledged write is ever lost to the space.
 
     The one exception is ``Database.submit`` (fire-and-forget): a
-    submitted write is acknowledged at ENQUEUE, before the writer
+    submitted write is acknowledged at INTAKE, before any sub-agent
     applies it — the caller trades durability for never blocking on
     the write lock. A submitted write that fails is logged by the
-    actor and counted (``submit_errors`` / ``submit_dropped``), never
-    raised to a caller that has already moved on. Submit is for
-    writes whose loss is survivable (telemetry, purges), never for
-    writes the caller needs to know landed.
+    agents and counted (``submit_errors`` / ``submit_dropped``),
+    never raised to a caller that has already moved on. Submit is
+    for writes whose loss is survivable (telemetry, purges), never
+    for writes the caller needs to know landed.
 
-    Failure contract: the actor loop catches per-job errors and keeps
-    going; a loop-level exception marks the actor dead, fails every pending
-    waiter loudly, and exits. Enqueueing on a dead actor raises
-    StorageError naming the dead writer. Recovery is explicit —
-    :meth:`Database.restart_writer_actor` — never a silent restart.
+    Failure contract: the agents catch per-job errors and keep
+    going; a loop-level exception marks the pool dead, fails every
+    pending waiter loudly, and exits. Submitting to a dead pool
+    raises StorageError naming the dead agents. Recovery is
+    explicit — :meth:`Database.restart_write_agents` — never a
+    silent restart.
     """
 
     def __init__(self, db: Database, generation: int) -> None:
         self._db = db
-        self._queue: queue.Queue[_WriteJob] = queue.Queue()
-        self._pending: collections.deque[_WriteJob] = collections.deque()
-        self._thread = threading.Thread(target=self._run, name="nm-db-writer", daemon=True)
+        self._space = _WriteSpace()
+        self._agents: list[threading.Thread] = []
+        self._agent_ready: list[threading.Event] = []
+        #: agent ident -> its own SQLite connection.
+        self._agent_conns: dict[int, sqlite3.Connection] = {}
         self._state_lock = threading.Lock()
         self._txn_owner: int | None = None
         self._txn_owner_name: str = ""
@@ -2038,10 +2332,18 @@ class _WriterActor:
         #: The idle reaper reads this: a transaction whose owner has
         #: issued nothing for _IDLE_TXN_REAP_S is idle, not working.
         self._txn_last_activity: float = 0.0
-        self._current: tuple[_WriteJob, float] | None = None
+        #: The sub-agent whose connection holds the open transaction.
+        self._txn_agent: int | None = None
+        self._txn_conn: sqlite3.Connection | None = None
+        #: agent ident -> (claimed job, claim time). A claimed job is
+        #: held by its agent (waiting on the lock or applying); only
+        #: the agent holding the _write_lock is in a SQLite step.
+        self._in_flight: dict[int, tuple[_WriteJob, float]] = {}
+        #: The agent currently holding the _write_lock (in a step), if any.
+        self._applying_agent: int | None = None
         self._generation = generation
-        # Why the epoch last moved: "restart" (a fresh actor after a
-        # restart — the default, since every new actor is born of one)
+        # Why the epoch last moved: "restart" (a fresh pool after a
+        # restart — the default, since every new pool is born of one)
         # or "watchdog" (the stale-transaction reaper rolled a
         # transaction back without restarting anything). Read by
         # Database._check_txn_generation so the owner's loud error names
@@ -2049,28 +2351,37 @@ class _WriterActor:
         self._generation_reason = "restart"
         self._dead = False
         self._dead_error: str | None = None
-        self._started = threading.Event()
+        self._stop = threading.Event()
         # Statement watchdog (see _stmt_watchdog): the transaction
         # reaper only fires between jobs, so a single long statement
-        # needs its own daemon watching _current.
+        # needs its own daemon watching the applying agent.
         self._watchdog_stop = threading.Event()
         self._watchdog_thread: threading.Thread | None = None
 
     # -- lifecycle ------------------------------------------------------
     def start(self) -> None:
-        self._thread.start()
-        if not self._started.wait(10.0):
-            raise StorageError("database writer actor did not start")
-        # The statement watchdog starts with the actor and dies with
-        # it (stop() below). It reads _current only — it never takes
-        # the write lock and never touches the connection except for
-        # the interrupt it exists to deliver.
+        for index in range(_WRITE_AGENT_COUNT):
+            ready = threading.Event()
+            self._agent_ready.append(ready)
+            thread = threading.Thread(
+                target=self._agent_run, args=(index,),
+                name=f"nm-db-agent-{index}", daemon=True)
+            self._agents.append(thread)
+            thread.start()
+        for ready in self._agent_ready:
+            if not ready.wait(10.0):
+                raise StorageError("database write agents did not start")
+        # The statement watchdog starts with the pool and dies with
+        # it (stop() below). It reads the applying agent only — it
+        # never takes the write lock and never touches a connection
+        # except for the interrupt it exists to deliver.
         self._watchdog_thread = threading.Thread(
             target=self._stmt_watchdog, name="nm-db-watchdog", daemon=True)
         self._watchdog_thread.start()
 
     def is_alive(self) -> bool:
-        return self._thread.is_alive() and not self._dead
+        return not self._dead and any(
+            t.is_alive() for t in self._agents)
 
     @property
     def generation(self) -> int:
@@ -2088,45 +2399,42 @@ class _WriterActor:
             self._generation = generation
             self._generation_reason = reason
 
-    @property
-    def thread_ident(self) -> int | None:
-        return self._thread.ident
+    def is_agent_thread(self, ident: int | None = None) -> bool:
+        """True when *ident* (or the current thread) is a pool sub-agent."""
+        if ident is None:
+            ident = threading.get_ident()
+        return any(t.ident == ident for t in self._agents)
 
     @property
     def dead_error(self) -> str | None:
         return self._dead_error
 
     def enqueue(self, job: _WriteJob) -> None:
-        if self._dead:
-            raise StorageError(
-                "database writer actor is dead"
-                + (f" ({self._dead_error})" if self._dead_error else "")
-                + " — call restart_writer_actor()")
-        if job.generation != self._generation:
-            raise StorageError("writer actor was restarted; the transaction was lost")
-        self._queue.put(job)
+        """Take a write into the space (the pool's intake)."""
+        self._space.submit_job(job, self._generation)
 
-    def stop(self) -> None:
-        """Ask the actor to exit (drain-fail pending waiters) and join it."""
+    def stop(self, reason: str = "database is closed") -> None:
+        """Ask the agents to exit (fail pending waiters) and join them."""
 
         # Stop the watchdog first: it must not interrupt a connection
         # that is being torn down by close().
         self._watchdog_stop.set()
         if self._watchdog_thread is not None:
             self._watchdog_thread.join(5.0)
-        with suppress(Exception):  # close must never raise
-            self._queue.put(_WriteJob("shutdown", "", (), 0, "", self._generation))
-        self._thread.join(5.0)
+        self._stop.set()
+        self._fail_all(StorageError(reason))
+        self._space.notify()
+        for thread in self._agents:
+            thread.join(5.0)
 
     def is_idle(self) -> bool:
-        """True when no job is queued, in flight, or waiting on a
+        """True when no job is in the space, in flight, or waiting on a
         transaction — the drain seam for Database.drain() (and for
         tests that submit fire-and-forget writes and then assert the
         rows landed)."""
 
         with self._state_lock:
-            return (self._queue.empty() and not self._pending
-                    and self._current is None
+            return (self._space.is_empty() and not self._in_flight
                     and self._txn_owner is None)
 
     # -- state readers (for lock_state / interrupt / routing) -----------
@@ -2135,87 +2443,217 @@ class _WriterActor:
         with self._state_lock:
             return self._txn_owner
 
+    @property
+    def txn_agent(self) -> int | None:
+        """The sub-agent whose connection holds the open transaction."""
+        with self._state_lock:
+            return self._txn_agent
+
     def current_work(self) -> dict[str, Any] | None:
-        """Who/what the writer is doing now (holder naming)."""
+        """Who/what the write path is doing now (holder naming)."""
 
         now = time.monotonic()
         with self._state_lock:
             if self._txn_owner is not None:
+                applying = self._in_flight.get(self._txn_agent or 0)
                 return {
                     "thread": self._txn_owner_name,
                     "ident": self._txn_owner,
                     "held_s": max(0.0, now - self._txn_since),
                     "kind": "transaction",
-                    "sql": self._current[0].sql[:120] if self._current else "",
+                    "sql": applying[0].sql[:120] if applying else "",
+                    "agent": self._agent_name(self._txn_agent),
+                    "agent_ident": self._txn_agent,
                 }
-            if self._current is not None:
-                job, started = self._current
-                return {
-                    "thread": job.owner_name,
-                    "ident": job.owner,
-                    "held_s": max(0.0, now - started),
-                    "kind": job.kind,
-                    "sql": job.sql[:120],
-                }
+            if self._applying_agent is not None:
+                job, started = self._in_flight.get(
+                    self._applying_agent, (None, now))
+                if job is not None:
+                    return {
+                        "thread": job.owner_name,
+                        "ident": job.owner,
+                        "held_s": max(0.0, now - started),
+                        "kind": job.kind,
+                        "sql": job.sql[:120],
+                        "agent": self._agent_name(self._applying_agent),
+                        "agent_ident": self._applying_agent,
+                    }
         return None
 
-    def current_job_owner(self) -> int | None:
-        """Owner of the job the writer is applying RIGHT NOW, else None.
+    def _agent_name(self, ident: int | None) -> str:
+        if ident is None:
+            return ""
+        for thread in self._agents:
+            if thread.ident == ident:
+                return thread.name
+        return ""
 
-        Distinct from current_work(): a transaction can be open while the
-        writer is idle between statements. Only a job in flight has a
-        SQLite step to abort — interrupting an idle writer connection
-        would leave a stale flag that aborts the NEXT innocent writer's
-        statement.
+    def current_job_owner(self) -> int | None:
+        """Owner of the job a sub-agent is applying RIGHT NOW, else None.
+
+        Distinct from current_work(): a transaction can be open while
+        every agent is idle between statements. Only a job in a SQLite
+        step has something to abort — interrupting an idle connection
+        would leave a stale flag that aborts the NEXT innocent
+        sub-agent's statement.
         """
 
         with self._state_lock:
-            if self._current is None:
+            if self._applying_agent is None:
                 return None
-            return self._current[0].owner
+            held = self._in_flight.get(self._applying_agent)
+            return held[0].owner if held is not None else None
+
+    def current_job_connection(self) -> sqlite3.Connection | None:
+        """The connection of the sub-agent applying RIGHT NOW, else None."""
+        with self._state_lock:
+            if self._applying_agent is None:
+                return None
+            return self._agent_conns.get(self._applying_agent)
+
+    def agent_connections(self) -> list[sqlite3.Connection]:
+        """Every sub-agent's own connection (for restart teardown)."""
+        with self._state_lock:
+            return list(self._agent_conns.values())
 
     def cancel_pending(self, owner: int) -> int:
-        """Drop + fail every queued job of *owner* (interrupt path)."""
+        """Drop + fail every job of *owner* not yet applied (interrupt path).
 
-        dropped = 0
+        Unclaimed jobs leave the space; claimed jobs (an agent holds
+        them, waiting on the lock) are marked cancelled so the agent
+        skips them instead of applying a write whose waiter already
+        gave up. The applying job is untouched — its step is aborted
+        by the connection interrupt, not by this.
+        """
+
+        dropped = self._space.cancel_pending(owner)
         with self._state_lock:
-            kept: collections.deque[_WriteJob] = collections.deque()
-            while self._pending:
-                job = self._pending.popleft()
-                if job.owner == owner:
-                    job.error = sqlite3.OperationalError("interrupted")
-                    job.event.set()
-                    dropped += 1
-                    if job.fire_and_forget:
-                        # Nobody waits on this job's event, so the drop
-                        # must be logged + counted here or it vanishes.
-                        _log.warning(
-                            "fire-and-forget write dropped by interrupt "
-                            "(%s): %s", job.kind, job.sql[:120])
-                        self._db._bump_stat("submit_dropped")
-                else:
-                    kept.append(job)
-            self._pending = kept
+            for agent_ident, (job, _started) in list(
+                    self._in_flight.items()):
+                if job.owner != owner:
+                    continue
+                if agent_ident == self._applying_agent:
+                    continue
+                job.cancelled = True
+                job.error = sqlite3.OperationalError("interrupted")
+                job.event.set()
+                dropped += 1
+                if job.fire_and_forget:
+                    _log.warning(
+                        "fire-and-forget write dropped by interrupt "
+                        "(%s): %s", job.kind, job.sql[:120])
+                    self._db._bump_stat("submit_dropped")
         return dropped
 
-    # -- the loop -------------------------------------------------------
-    def _run(self) -> None:
+    # -- the sub-agent loop ----------------------------------------------
+    def _agent_run(self, agent_index: int) -> None:
+        """One arranging sub-agent: claim from the space, write directly."""
         try:
-            self._db._writer_connection()
-            self._started.set()
-            while True:
-                job = self._next_job()
-                if job is None:  # shutdown
-                    break
-                if job.cancelled:
+            conn = self._db._connection()
+        except Exception as exc:  # noqa: BLE001 - a dead agent must be loud
+            self._agent_failed(exc)
+            return
+        ident = threading.get_ident()
+        with self._state_lock:
+            self._agent_conns[ident] = conn
+        self._agent_ready[agent_index].set()
+        try:
+            while not self._stop.is_set():
+                self._maybe_reap_stale_txn()
+                with self._state_lock:
+                    txn_owner = self._txn_owner
+                    txn_agent = self._txn_agent
+                job = self._space.claim(ident, txn_owner, txn_agent)
+                if job is None:
+                    # A waiter is queued behind the holder (jobs in the
+                    # space but none claimable): the idle trigger
+                    # tightens, so a move's write is freed in ~1s
+                    # instead of burning its whole bound behind an
+                    # idle holder.
+                    if not self._space.is_empty():
+                        self._maybe_reap_stale_txn(waiter_waiting=True)
+                    self._space.wait(_WATCHDOG_POLL_S)
                     continue
-                self._apply(job)
-        except Exception as exc:  # noqa: BLE001 - a dead writer must be loud
-            self._dead = True
-            self._dead_error = str(exc)
-            self._started.set()
-            self._fail_all(StorageError(f"database writer actor died: {exc}"))
-            _log.error("writer actor died: %s", exc, exc_info=True)
+                if job.kind == "shutdown":
+                    break
+                with self._state_lock:
+                    self._in_flight[ident] = (job, time.monotonic())
+                try:
+                    if job.cancelled:
+                        job.event.set()
+                        continue
+                    # The bounded _write_lock is the single serializer:
+                    # every sub-agent writes directly, under the Nov 12
+                    # bound, with the holder named. A sub-agent that
+                    # cannot get the lock in 30s fails its job loudly
+                    # instead of queueing behind the holder forever.
+                    if not self._db._write_lock.acquire(
+                            timeout=_WRITE_LOCK_TIMEOUT_S):
+                        job.error = self._db._holder_timeout_error(
+                            f"statement {job.sql[:60]!r}")
+                        job.event.set()
+                        continue
+                    try:
+                        # A job for another owner must not apply while a
+                        # transaction is open. The claim filter already
+                        # refuses such jobs, but a job can be claimed
+                        # BEFORE a transaction opens and reach here
+                        # after it: its statement would then block on
+                        # SQLite's RESERVED lock (held by the open
+                        # transaction's connection) while this agent
+                        # holds the Python _write_lock — and the open
+                        # transaction's next statement waits for that
+                        # same Python lock. That is a deadlock (seen
+                        # live: two begins claimed concurrently, one
+                        # frozen on BEGIN IMMEDIATE for the full 30s).
+                        # The check runs under the Python lock, and the
+                        # transaction owner only changes under that
+                        # same lock, so it is atomic: re-queue the job
+                        # and wait for the transaction to close (the
+                        # close notifies the space). The job's own
+                        # owner, and every job while no transaction is
+                        # open, applies normally.
+                        with self._state_lock:
+                            open_owner = self._txn_owner
+                        if open_owner is not None and open_owner != job.owner:
+                            self._space.resubmit(job)
+                            continue
+                        with self._state_lock:
+                            self._applying_agent = ident
+                            # The watchdog measures the APPLY, not the
+                            # lock wait: re-stamp the claim time now.
+                            self._in_flight[ident] = (
+                                job, time.monotonic())
+                        try:
+                            if job.cancelled:
+                                job.event.set()
+                                continue
+                            self._apply(job, conn)
+                        finally:
+                            with self._state_lock:
+                                if self._applying_agent == ident:
+                                    self._applying_agent = None
+                    finally:
+                        self._db._write_lock.release()
+                finally:
+                    with self._state_lock:
+                        self._in_flight.pop(ident, None)
+                    # A claimed chained job is done (applied, failed,
+                    # or skipped as cancelled) — the next link for its
+                    # table may now apply (see _WriteSpace).
+                    self._space.note_chain_done(job)
+        except Exception as exc:  # noqa: BLE001 - a dead pool must be loud
+            self._agent_failed(exc)
+
+    def _agent_failed(self, exc: BaseException) -> None:
+        """One sub-agent died: the pool is dead, fail everyone loudly."""
+        if self._dead:
+            return
+        self._dead = True
+        self._dead_error = str(exc)
+        self._space.mark_dead(str(exc))
+        self._fail_all(StorageError(f"database write agents died: {exc}"))
+        _log.error("write agent died: %s", exc, exc_info=True)
 
     def _maybe_reap_stale_txn(self, *, waiter_waiting: bool = False) -> bool:
         """Roll back a transaction that can never close cleanly.
@@ -2235,7 +2673,7 @@ class _WriterActor:
         it burned its whole wait. An idle gap is not work (surveyed
         bodies are tens of DML statements with sub-second gaps), and the
         scheduler's abandon interrupt cannot free it (it only aborts a
-        step in flight, and an idle holder has none) — so the actor
+        step in flight, and an idle holder has none) — so the pool
         reclaims it in seconds instead of waiting out the 300s total
         bound. A transaction with a statement in flight is never reaped
         by the idle trigger; that is the statement watchdog's job.
@@ -2247,13 +2685,17 @@ class _WriterActor:
         bound applies ONLY when a non-owner job is queued behind the
         holder — a quiet box still gives a slow owner the full 10s.
 
-        The rollback runs here, on the actor thread, directly on the
-        writer connection — the actor's own close path, same shape as
-        ``_apply``'s poison rollback. NEVER via ``conn.interrupt()``:
-        interrupting an idle writer would poison the next writer's
-        statement (see ``Database.interrupt_thread``). A thread blocked
-        inside its ``with`` body is alive and is never reaped before
-        its time; only a dead owner or an over-age transaction is.
+        The rollback runs here, on the reaping agent, directly on the
+        owning agent's connection — under the _write_lock, so no
+        sub-agent can be applying a statement on it concurrently.
+        The lock is taken NON-BLOCKING: a sub-agent mid-statement
+        holds it, and the reaper skips this round instead of blocking
+        the claim loop (the statement watchdog covers a long
+        statement). NEVER via ``conn.interrupt()``: interrupting an
+        idle connection would poison the next statement (see
+        ``Database.interrupt_thread``). A thread blocked inside its
+        ``with`` body is alive and is never reaped before its time;
+        only a dead owner or an over-age transaction is.
 
         After a successful rollback the writer epoch is bumped (see
         ``Database._invalidate_writer_generation``) so the owner fails
@@ -2270,7 +2712,9 @@ class _WriterActor:
             idle_s = (time.monotonic() - self._txn_last_activity
                       if owner is not None and self._txn_last_activity
                       else 0.0)
-            in_flight = self._current is not None
+            in_flight = self._applying_agent is not None
+            txn_conn = self._txn_conn
+            txn_agent = self._txn_agent
         if owner is None:
             return False
         dead = not any(t.ident == owner for t in threading.enumerate())
@@ -2288,46 +2732,66 @@ class _WriterActor:
             trigger = (f"idle for {idle_s:.1f}s with no statement in "
                        "flight (writer idle)")
         _log.warning(
-            "writer actor: rolling back transaction held by thread %s "
+            "write agents: rolling back transaction held by thread %s "
             "(ident %s) for %.1fs — %s",
             owner_name or "?", owner, held_s, trigger)
-        conn = self._db._writer_conn
-        if conn is None:
+        if txn_conn is None:
+            return False
+        # Non-blocking: a sub-agent mid-statement holds the lock, and
+        # the reaper never blocks the claim loop on it.
+        if not self._db._write_lock.acquire(blocking=False):
             return False
         try:
-            conn.execute("ROLLBACK")
-        except sqlite3.Error as exc:
-            _log.warning("writer actor: stale-transaction rollback failed: %s",
-                         exc)
-        # Trust SQLite's state, never the actor's assumption: if the
-        # rollback landed, this clears the owner (and the holder
-        # record); if it did not, the owner stays and the next check
-        # retries the reap.
-        self._sync_txn_state(_WriteJob(
-            "rollback", "ROLLBACK", (), owner, owner_name, self._generation))
-        with self._state_lock:
-            cleared = self._txn_owner is None
-        if cleared:
-            self._db._invalidate_writer_generation("watchdog")
-        return cleared
+            with self._state_lock:
+                if self._txn_owner != owner:
+                    return False
+                conn = self._txn_conn
+            if conn is None:
+                return False
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.Error as exc:
+                _log.warning(
+                    "write agents: stale-transaction rollback failed: %s",
+                    exc)
+            # Trust SQLite's state, never the agents' assumption: if the
+            # rollback landed, this clears the owner (and the holder
+            # record); if it did not, the owner stays and the next check
+            # retries the reap. The adopting agent is the one whose
+            # connection was rolled back (the txn agent), not the
+            # reaping agent — but the adopt branch cannot run here
+            # (the connection is out of the transaction after a
+            # successful rollback, and the refresh branch runs when
+            # the rollback failed), so the ident is carried for
+            # completeness.
+            self._sync_txn_state(_WriteJob(
+                "rollback", "ROLLBACK", (), owner, owner_name,
+                self._generation), conn, txn_agent)
+            with self._state_lock:
+                cleared = self._txn_owner is None
+            if cleared:
+                self._db._invalidate_writer_generation("watchdog")
+            return cleared
+        finally:
+            self._db._write_lock.release()
 
     def _stmt_watchdog(self) -> None:
-        """Interrupt a single statement that holds the writer past the bound.
+        """Interrupt a single statement that holds the write path past the bound.
 
-        The stale-transaction reaper only fires between jobs (from
-        _next_job): while the actor sits inside one statement — one
-        CREATE INDEX over a huge table, one giant executemany, one
-        huge SELECT + fetchall — _next_job never runs and the reaper
-        never runs, so the statement held the writer for 995s on the
-        owner's box while every other writer timed out at 30s. This
-        daemon watches _current directly and, past _STALE_STMT_S,
-        interrupts the writer connection (SQLite's cross-thread abort;
-        the poison arm in _apply rolls the statement's transaction
-        back and bumps the epoch so the owner fails loudly).
+        The stale-transaction reaper only fires between jobs: while a
+        sub-agent sits inside one statement — one CREATE INDEX over a
+        huge table, one giant executemany, one huge SELECT + fetchall —
+        the reaper never runs, so the statement held the write path
+        for 995s on the owner's box while every other writer timed out
+        at 30s. This daemon watches the applying agent directly and,
+        past _STALE_STMT_S, interrupts that agent's connection
+        (SQLite's cross-thread abort; the poison arm in _apply rolls
+        the statement's transaction back and bumps the epoch so the
+        owner fails loudly).
 
         It never touches an open-but-idle transaction — that is the
         reaper's job: current_job_owner() exists precisely because
-        interrupting an idle writer would poison the next writer's
+        interrupting an idle connection would poison the next
         statement with a stale flag. The interrupt is delivered only
         while a job is in flight, re-checked immediately before the
         call; a log line fires on the first interrupt and at most
@@ -2338,129 +2802,62 @@ class _WriterActor:
         last_log = 0.0
         while not self._watchdog_stop.wait(_WATCHDOG_POLL_S):
             with self._state_lock:
-                current = self._current
-            if current is None:
+                applying = self._applying_agent
+                held = self._in_flight.get(applying) \
+                    if applying is not None else None
+                conn = self._agent_conns.get(applying) \
+                    if applying is not None else None
+            if held is None or conn is None:
                 watched = None
                 continue
-            job, started = current
+            job, started = held
             if job is not watched:
                 watched = job
                 last_log = 0.0
-            held = time.monotonic() - started
-            if held <= _STALE_STMT_S:
+            held_s = time.monotonic() - started
+            if held_s <= _STALE_STMT_S:
                 continue
             now = time.monotonic()
             if now - last_log < 60.0:
                 continue
             with self._state_lock:
-                still = self._current is not None and self._current[0] is job
+                still = (self._applying_agent == applying
+                         and self._in_flight.get(applying, (None, 0))[0]
+                         is job)
             if not still:
-                continue
-            conn = self._db._writer_conn
-            if conn is None:
                 continue
             last_log = now
             _log.warning(
-                "writer actor: interrupting %s job held by thread %s "
+                "write agents: interrupting %s job held by thread %s "
                 "for %.1fs (past the %.0fs statement bound): %s",
-                job.kind, job.owner_name or "?", held, _STALE_STMT_S,
+                job.kind, job.owner_name or "?", held_s, _STALE_STMT_S,
                 job.sql[:120])
             try:
                 conn.interrupt()
             except Exception as exc:  # noqa: BLE001 - best-effort abort
-                _log.warning("writer actor: statement interrupt failed: %s",
+                _log.warning("write agents: statement interrupt failed: %s",
                              exc)
 
-    def _next_job(self) -> _WriteJob | None:
-        """Next job to apply, preserving FIFO and transaction ownership.
-
-        While a transaction is open only its owner's jobs apply; everyone
-        else's waits in the pending deque and drains first when the
-        transaction closes. Shutdown is checked before the owner check.
-
-        The queue wait is timed (``_WATCHDOG_POLL_S``), not blocking:
-        the stale-transaction check at the top of the loop must run even
-        when the actor is idle, so a wedge is reaped within
-        ``_STALE_TXN_REAP_S + _WATCHDOG_POLL_S``. The same check runs
-        before a non-owner job is deferred, so a new arrival clears a
-        wedge immediately.
-        """
-
-        while True:
-            self._maybe_reap_stale_txn()
-            with self._state_lock:
-                if self._pending and self._txn_owner is None:
-                    job = self._pending.popleft()
-                    return job
-            try:
-                job = self._queue.get(timeout=_WATCHDOG_POLL_S)
-            except queue.Empty:
-                continue
-            if job.kind == "shutdown":
-                self._fail_all(StorageError("database is closed"))
-                return None
-            if job.cancelled:
-                continue
-            with self._state_lock:
-                owner = self._txn_owner
-            if owner is not None and job.owner != owner:
-                # A waiter is queued behind this holder: the idle
-                # trigger tightens (see _IDLE_TXN_REAP_WAITING_S), so
-                # a move's 0.5s-bounded write is freed in ~1s instead
-                # of burning its whole bound behind an idle holder.
-                if self._maybe_reap_stale_txn(waiter_waiting=True):
-                    # The owner's transaction is gone; this job applies now.
-                    pass
-                else:
-                    with self._state_lock:
-                        self._pending.append(job)
-                    continue
-            with self._state_lock:
-                if job.kind == "script" and self._txn_owner is not None:
-                    self._pending.append(job)
-                    continue
-            return job
-
     def _fail_all(self, error: BaseException) -> None:
+        """Fail every pending + claimed waiter loudly (pool death / close)."""
+        self._space.fail_all(error)
         with self._state_lock:
-            pending, self._pending = self._pending, collections.deque()
-        for job in pending:
-            job.error = error
-            job.event.set()
-            if job.fire_and_forget:
-                # Nobody waits on this job's event: log + count the
-                # drop here or the write vanishes silently.
-                _log.warning(
-                    "fire-and-forget write dropped (%s): %s — %s",
-                    job.kind, job.sql[:120], error)
-                self._db._bump_stat("submit_dropped")
-        while True:
-            try:
-                job = self._queue.get_nowait()
-            except queue.Empty:
-                break
-            job.error = error
-            job.event.set()
-            if job.fire_and_forget:
-                _log.warning(
-                    "fire-and-forget write dropped (%s): %s — %s",
-                    job.kind, job.sql[:120], error)
-                self._db._bump_stat("submit_dropped")
+            for _agent_ident, (job, _started) in list(
+                    self._in_flight.items()):
+                job.error = error
+                job.event.set()
 
-    def _apply(self, job: _WriteJob) -> None:
+    def _apply(self, job: _WriteJob, conn: sqlite3.Connection) -> None:
+        """Apply one job on the claiming agent's own connection.
+
+        The agent holds the _write_lock for the whole apply, so no
+        other agent can be on its connection or on the database at
+        the same time. The poison arm is unchanged: an interrupted
+        statement inside a transaction is rolled back here, and the
+        generation bump makes the owner fail loudly instead of
+        continuing outside the transaction it thought it held.
+        """
         db = self._db
-        # Resolve the writer connection per job (not cached from startup):
-        # _connection() is the seam the retry tests patch, and it returns
-        # the actor thread's cached connection normally — so this is the
-        # same object every time unless the seam was deliberately replaced.
-        try:
-            conn = db._writer_connection()
-        except Exception as exc:  # noqa: BLE001 - delivered to the waiter
-            job.error = exc
-            job.event.set()
-            return
-        with self._state_lock:
-            self._current = (job, time.monotonic())
         try:
             if job.kind == "begin":
                 if conn.in_transaction:
@@ -2469,8 +2866,8 @@ class _WriterActor:
             elif job.kind in ("commit", "rollback"):
                 if not conn.in_transaction:
                     raise StorageError(f"cannot {job.kind} - no transaction is active")
-                # _safe is sabotage-aware and runs on the actor thread, so
-                # _connection() IS the writer connection here.
+                # _safe runs on the agent thread, on the agent's own
+                # connection.
                 db._safe(job.sql)
             elif job.kind == "script":
                 conn.executescript(job.sql)
@@ -2501,7 +2898,8 @@ class _WriterActor:
                     and conn.in_transaction):
                 # An interrupted statement inside a transaction must not
                 # leave the transaction dangling (the caller may be
-                # abandoned) — roll it back now so the queue never wedges.
+                # abandoned) — roll it back now so the write path never
+                # wedges.
                 try:
                     conn.execute("ROLLBACK")
                 except sqlite3.Error as exc:
@@ -2522,34 +2920,37 @@ class _WriterActor:
                     job.kind, job.sql[:120], exc)
                 db._bump_stat("submit_errors")
         finally:
-            with self._state_lock:
-                self._current = None
-            self._sync_txn_state(job)
+            self._sync_txn_state(job, conn, threading.get_ident())
             job.event.set()
 
-    def _sync_txn_state(self, job: _WriteJob) -> None:
-        """Trust SQLite's state, never the actor's assumption.
+    def _sync_txn_state(self, job: _WriteJob,
+                        conn: sqlite3.Connection,
+                        agent_ident: int | None) -> None:
+        """Trust SQLite's state, never the agents' assumption.
 
         After every job, adopt the owner when a transaction opened (covers
         a manual BEGIN issued via execute()) and clear it when the
         transaction closed (covers COMMIT/ROLLBACK as statements and
-        implicit commits). The holder record follows the same sync.
+        implicit commits). The holder record follows the same sync. The
+        adopting agent is the one whose connection opened the
+        transaction — its jobs are the only ones claimable while it is
+        open, so the transaction stays on one connection.
         """
 
         db = self._db
-        conn = db._writer_conn
-        if conn is None:
-            return
         try:
             in_txn = bool(conn.in_transaction)
         except sqlite3.Error:
             in_txn = False
+        closed = False
         with self._state_lock:
             if in_txn and self._txn_owner is None:
                 self._txn_owner = job.owner
                 self._txn_owner_name = job.owner_name
                 self._txn_since = time.monotonic()
                 self._txn_last_activity = self._txn_since
+                self._txn_agent = agent_ident
+                self._txn_conn = conn
                 with db._all_lock:
                     db._write_lock_holder = {
                         "ident": job.owner,
@@ -2567,8 +2968,18 @@ class _WriterActor:
                 self._txn_owner = None
                 self._txn_owner_name = ""
                 self._txn_last_activity = 0.0
+                self._txn_agent = None
+                self._txn_conn = None
                 with db._all_lock:
                     db._write_lock_holder = None
+                closed = True
+        if closed:
+            # The transaction just closed: every job that was waiting
+            # behind it in the space is claimable NOW. Wake the agents
+            # sleeping in the space's poll wait — otherwise each
+            # transaction handoff costs up to a full _WATCHDOG_POLL_S
+            # and concurrent transactions stack up past the 30s bound.
+            self._space.notify()
 
 
 def split_sql(script: str) -> list[str]:

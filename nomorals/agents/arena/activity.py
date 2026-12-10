@@ -163,12 +163,12 @@ _INDEX_SQL = (
     "CREATE INDEX IF NOT EXISTS idx_arena_activity_ts "
     "ON arena_activity (ts)")
 
-# Dbs whose DDLs have already been handed to the writer actor.
+# Dbs whose DDLs have already been handed to the write agents.
 _ensured_dbs: set[int] = set()
 
 
 def _ensure_table(db: Any) -> bool:
-    """Hand the activity table's DDLs to the writer actor, once.
+    """Hand the activity table's DDLs to the write agents, once.
 
     Fire-and-forget: the DDLs used to run inside a synchronous
     transaction on EVERY record() call, so a held writer made a
@@ -210,7 +210,7 @@ def _ensure_table(db: Any) -> bool:
 def record(db: Any, kind: str, detail: str = "") -> None:
     """Log one activity event. Never raises, never blocks the caller.
 
-    The INSERT is fire-and-forget (the writer actor applies it
+    The INSERT is fire-and-forget (the write agents applies it
     FIFO behind the DDLs above), so a held writer never holds a
     command's reply for it.
     """

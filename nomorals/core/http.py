@@ -30,13 +30,25 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zlib
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, BinaryIO, Callable, Mapping, Sequence
 
 from .errors import NoMoralsError, ProviderError, RateLimited, TimeoutError_, classify
 from .logging_setup import get_logger
+from .progress import observe as _observe_progress
+
+
+def _observe_bytes(total_bytes: int) -> None:
+    """Report the HTTP organ's byte position to the progress ledger.
+
+    The byte offset is the monotonic position: bytes flowed through
+    this client.  A no-op when the thread has no active observation.
+    Never raises: observation must not break the request.
+    """
+    with suppress(Exception):  # noqa: BLE001 - observation is best-effort
+        _observe_progress("bytes", int(total_bytes))
 
 __all__ = ["HttpClient", "HttpResponse", "RequestError", "download",
            "tls_cafile", "unwrap_redirect_url", "url_filename"]
@@ -631,6 +643,7 @@ class HttpClient:
                             handle.write(chunk)
                             written += len(chunk)
                             self.stats["bytes"] += len(chunk)
+                            _observe_bytes(self.stats["bytes"])
                             if progress:
                                 progress(written, total)
                     if effective_proxy:
@@ -642,6 +655,7 @@ class HttpClient:
                     )
                 payload = self._decode_body(raw.read(), response_headers)
                 self.stats["bytes"] += len(payload)
+                _observe_bytes(self.stats["bytes"])
                 if effective_proxy:
                     _report_proxy_success(
                         effective_proxy,

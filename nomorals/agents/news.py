@@ -887,7 +887,7 @@ class NewsAgent:
     # ── retention prune ────────────────────────────────────────────────
     #: Rows deleted per statement inside prune_news_items (2026-11-19
     #: stall): the old single DELETE dropped the whole 60-day backlog in
-    #: one statement — 25.8s at 500k rows, holding the writer actor for
+    #: one statement — 25.8s at 500k rows, holding the write agents for
     #: its whole duration while every other routed write in the process
     #: queued behind it.  A batch this size applies in well under a
     #: second, so no single statement ever wedges the writer.

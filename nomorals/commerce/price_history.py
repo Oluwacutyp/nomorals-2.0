@@ -840,7 +840,7 @@ class PriceHistoryStore:
             self._port = port
             return
         # Native path through the DB agent's funnel: every write routes
-        # to the writer actor. Layering: commerce is L4, agents is L5,
+        # to the write agents. Layering: commerce is L4, agents is L5,
         # so the handle is a Database opened directly (the temp_mail
         # shape), not database_for. The actor owns commits; rows come
         # back as sqlite3.Row on the Database connection itself.

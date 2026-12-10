@@ -128,7 +128,7 @@ def _ensure_index(db: Any) -> None:
     message, so a held DB writer made every inbound message burn
     the full write-lock timeout (30s) here before the reply path
     even started. The table is a best-effort hint store: the DDL
-    goes through the writer actor's fire-and-forget hand-off
+    goes through the write agents's fire-and-forget hand-off
     (``submit``) when one exists, and is only ever enqueued once
     per db — a later read that lands before the DDL applies just
     reads as "no title yet", which the callers already treat as
@@ -217,7 +217,7 @@ def note_chat_title(db: Any, chat: Any) -> None:
 def chat_title_index(db: Any) -> list[tuple[str, str]]:
     """Every (chat_key, title) pair the index holds. Never raises.
 
-    Pending notes (handed to the writer actor, durable row not
+    Pending notes (handed to the write agents, durable row not
     yet landed) read back through the overlay: the overlay wins
     while its stamp is at-or-newer than the durable row's, and an
     entry is dropped once the durable row carries the same title

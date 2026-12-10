@@ -335,7 +335,7 @@ class FactStore:
                     source_ts=source_ts if source_ts is not None else now,
                     created_at=now, valid_from=now)
         # Embedding is slow (model server / router round-trip) and must NOT
-        # run inside the transaction: with the single-writer actor an open
+        # run inside the transaction: with the write agents an open
         # transaction serializes every other writer. Embed first; if it
         # raises, nothing is stored — the same outcome as a rollback.
         vector = self.embedder.embed(text)
