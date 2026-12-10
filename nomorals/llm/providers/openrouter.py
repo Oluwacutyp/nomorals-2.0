@@ -185,7 +185,11 @@ class OpenRouterProvider(OpenAICompatProvider):
     @property
     def is_free_model(self) -> bool:
         """True when the configured model costs nothing (``:free`` or alias)."""
-        return self.model == OPENROUTER_FREE_ALIAS or self.model.endswith(":free")
+        return self._is_free_model(self.model)
+
+    def _is_free_model(self, model_id: str) -> bool:
+        """True when ``model_id`` costs nothing (``:free`` or alias)."""
+        return model_id == OPENROUTER_FREE_ALIAS or model_id.endswith(":free")
 
     def _fallback_models(self) -> list[str]:
         """The ``openrouter/free`` alias, for when the configured id 404s.

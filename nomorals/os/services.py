@@ -67,8 +67,8 @@ def _factory_browser() -> Any:
 
 
 def _factory_model() -> Any:
-    from ..llm.router import LLMRouter
-    return LLMRouter()
+    from ..llm.router import LLMRouter, daily_budget_from_env
+    return LLMRouter(daily_budget_usd=daily_budget_from_env())
 
 
 def _factory_bridge() -> Any:

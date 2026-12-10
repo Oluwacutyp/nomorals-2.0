@@ -113,7 +113,11 @@ class GroqProvider(OpenAICompatProvider):
     @property
     def is_free_tier(self) -> bool:
         """True when the configured model is one of the free-plan models."""
-        return self.model in {m["id"] for m in GROQ_FREE_MODELS}
+        return self._is_free_model(self.model)
+
+    def _is_free_model(self, model_id: str) -> bool:
+        """True when ``model_id`` is on Groq's free-tier roster."""
+        return model_id in {m["id"] for m in GROQ_FREE_MODELS}
 
     def free_model_cards(self) -> list[dict[str, Any]]:
         """The free-tier model table, for broker cards / operator UI."""

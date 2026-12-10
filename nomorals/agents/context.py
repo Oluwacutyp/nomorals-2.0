@@ -655,7 +655,7 @@ def build_router(settings: Settings, bus: EventBus, *, db: Any | None = None,
     credentials, and partner-runtime hot-swaps use it for live model changes.
     """
     from ..llm.providers import build_provider, canonical_kind, get_provider_spec
-    from ..llm.router import LLMRouter
+    from ..llm.router import LLMRouter, daily_budget_from_env
 
     if db is not None:
         # a live /model switch (or `nm models --set-provider`) beats .env
@@ -761,7 +761,7 @@ def build_router(settings: Settings, bus: EventBus, *, db: Any | None = None,
             "model": llm.openai_model,
         }
 
-    router = LLMRouter(bus=bus)
+    router = LLMRouter(bus=bus, daily_budget_usd=daily_budget_from_env())
     registered: set[str] = set()
 
     def add(kind: str, *, primary: bool = False) -> None:

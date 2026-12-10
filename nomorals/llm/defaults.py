@@ -259,10 +259,10 @@ def build_chain(specs: list[ProviderSpec] | None = None):
     """
     from ..core.logging_setup import get_logger
     from .providers import build_provider
-    from .router import LLMRouter
+    from .router import LLMRouter, daily_budget_from_env
 
     _log = get_logger(__name__)
-    router = LLMRouter()
+    router = LLMRouter(daily_budget_usd=daily_budget_from_env())
     for index, spec in enumerate(specs if specs is not None else specs_from_env()):
         kwargs = dict(spec.kwargs)
         # Key pool (Bifrost): extra keys from the spec or <PREFIX>_API_KEYS.

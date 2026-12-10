@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import random
 import statistics
 import threading
@@ -482,6 +483,30 @@ _CONSENT_DATA_KINDS = {
     "complete": "chat_history",
     "vision": "images",
 }
+
+
+#: Env var naming the daily LLM spend cap in USD — the general
+#: mechanism for paid models (free models are exempt via ``zero_cost``
+#: regardless).  Read by every live router construction site.
+DAILY_BUDGET_ENV_VAR = "NM_DAILY_BUDGET_USD"
+
+
+def daily_budget_from_env() -> float | None:
+    """Daily LLM budget in USD from the environment, or None.
+
+    Reads ``NM_DAILY_BUDGET_USD``.  Missing, empty, unparsable, or
+    non-positive values mean "no budget configured" — the caller keeps
+    the router's default (``budget_mode="required"`` blocks spendable
+    chains; zero-cost chains stay exempt).  Never raises.
+    """
+    raw = (os.environ.get(DAILY_BUDGET_ENV_VAR, "") or "").strip()
+    if not raw:
+        return None
+    try:
+        value = float(raw)
+    except ValueError:
+        return None
+    return value if value > 0 else None
 
 
 class LLMRouter:

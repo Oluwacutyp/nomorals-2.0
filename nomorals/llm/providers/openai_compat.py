@@ -261,6 +261,31 @@ class OpenAICompatProvider(LLMProvider):
         return self.model or self.base_url
 
     @property
+    def zero_cost(self) -> bool:
+        """True when every model this provider could call costs nothing.
+
+        The router's budget gate exempts a chain of only ``zero_cost``
+        providers from the "no daily budget configured" block — they
+        spend nothing, so a missing budget cannot cause overspend
+        through them.  The check follows the whole model chain
+        (primary + fallbacks): a paid fallback means the provider can
+        spend, so the exemption must not apply.  Subclasses define
+        what "free" means for their backend via
+        :meth:`_is_free_model`; the generic base knows no free model.
+        """
+        chain = self._model_chain()
+        return bool(chain) and all(self._is_free_model(m) for m in chain)
+
+    def _is_free_model(self, model_id: str) -> bool:
+        """True when ``model_id`` costs nothing on this backend.
+
+        Subclasses override: Groq with its free-tier roster,
+        OpenRouter with the ``:free`` / ``openrouter/free`` rule.
+        The generic base knows no free model.
+        """
+        return False
+
+    @property
     def capabilities(self) -> set[str]:
         return {"chat", "complete", "embed", "vision"}
 
