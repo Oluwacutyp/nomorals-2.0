@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/types/events"
 	waCommon "go.mau.fi/whatsmeow/proto/waCommon"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
@@ -398,5 +399,108 @@ func TestButtonsFormName(t *testing.T) {
 		buttonsFormName("list", flat) != "list" ||
 		buttonsFormName("list", nil) != "" {
 		t.Fatal("form names wrong")
+	}
+}
+
+// ── withheld view-once (2026-12-08, Nov 2026 platform change) ────
+
+func TestWithheldViewOnceWrapperWithNilInner(t *testing.T) {
+	// The empty envelope: wrapper present, inner absent.
+	for _, msg := range []*waE2E.Message{
+		{ViewOnceMessage: &waE2E.FutureProofMessage{}},
+		{ViewOnceMessageV2: &waE2E.FutureProofMessage{}},
+		{ViewOnceMessageV2Extension: &waE2E.FutureProofMessage{}},
+	} {
+		v := &events.Message{Message: msg}
+		if !withheldViewOnce(v) {
+			t.Fatalf("nil-inner wrapper not named withheld: %#v", msg)
+		}
+	}
+}
+
+func TestWithheldViewOnceIgnoresContentShapes(t *testing.T) {
+	// A real view-once (IsViewOnce set, inner present) is NOT
+	// withheld — it has content to download.
+	inner := &waE2E.Message{
+		ImageMessage: &waE2E.ImageMessage{
+			Mimetype: proto.String("image/jpeg"),
+		},
+	}
+	v := &events.Message{
+		Message:   &waE2E.Message{ViewOnceMessage: &waE2E.FutureProofMessage{Message: inner}},
+		IsViewOnce: true,
+	}
+	if withheldViewOnce(v) {
+		t.Fatal("content view-once named withheld")
+	}
+	// A plain message is not withheld either.
+	if withheldViewOnce(&events.Message{Message: &waE2E.Message{}}) {
+		t.Fatal("plain message named withheld")
+	}
+	if withheldViewOnce(nil) {
+		t.Fatal("nil event named withheld")
+	}
+}
+
+func TestWithheldUndecryptableGate(t *testing.T) {
+	info := types.MessageInfo{ID: "wvo1"}
+	if !isWithheldUndecryptable(&events.UndecryptableMessage{
+		Info: info, IsUnavailable: true,
+		UnavailableType: events.UnavailableTypeViewOnce,
+	}) {
+		t.Fatal("view_once unavailable not gated in")
+	}
+	// Other unavailable types and decrypt failures stay silent.
+	for _, v := range []*events.UndecryptableMessage{
+		{Info: info, IsUnavailable: true,
+			UnavailableType: events.UnavailableTypeUnknown},
+		{Info: info, IsUnavailable: false,
+			UnavailableType: events.UnavailableTypeViewOnce},
+		nil,
+	} {
+		if isWithheldUndecryptable(v) {
+			t.Fatalf("non-withheld event gated in: %#v", v)
+		}
+	}
+	// The handler itself never panics on any of these (it
+	// broadcasts to zero clients — a no-op — for the gated-in
+	// one, and returns for the rest).
+	b := &bridge{}
+	for _, v := range []*events.UndecryptableMessage{
+		{Info: info, IsUnavailable: true,
+			UnavailableType: events.UnavailableTypeViewOnce},
+		{Info: info, IsUnavailable: true,
+			UnavailableType: events.UnavailableTypeUnknown},
+		nil,
+	} {
+		b.onUndecryptable(v)
+	}
+}
+
+func TestViewOnceWithheldEventShape(t *testing.T) {
+	info := types.MessageInfo{
+		ID:        "wvo9",
+		Chat:      types.JID{User: "2347111111111", Server: types.DefaultUserServer},
+		Sender:    types.JID{User: "2347111111111", Server: types.DefaultUserServer},
+		Timestamp: time.Unix(1760000000, 0),
+		PushName:  "Ada",
+	}
+	ev := viewOnceWithheldEvent(info)
+	if ev["type"] != "view_once_withheld" {
+		t.Fatalf("type = %v", ev["type"])
+	}
+	if ev["id"] != "wvo9" {
+		t.Fatalf("id = %v", ev["id"])
+	}
+	chat, ok := ev["chat"].(map[string]any)
+	if !ok || chat["id"] != "2347111111111@s.whatsapp.net" {
+		t.Fatalf("chat = %#v", ev["chat"])
+	}
+	from, ok := ev["from"].(map[string]any)
+	if !ok || from["id"] != "2347111111111@s.whatsapp.net" || from["name"] != "Ada" {
+		t.Fatalf("from = %#v", ev["from"])
+	}
+	if ev["ts"] != int64(1760000000000) {
+		t.Fatalf("ts = %v", ev["ts"])
 	}
 }

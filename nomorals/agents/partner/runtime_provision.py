@@ -2462,7 +2462,11 @@ class RuntimeProvisionMixin:
         # (status/delete/call_offer carry their own flags).
         media_missing = bool(meta.get("view_once_media_missing"))
         if (not service and meta.get("view_once") and media_missing
-                and not media and platform == "whatsapp"):
+                and not media and platform == "whatsapp"
+                and not meta.get("view_once_withheld")):
+            # Not for withheld arrivals: the content was withheld
+            # server-side, never lost in transit — there is
+            # nothing in the bridge cache to re-fetch.
             recovered = self._viewonce_redownload(message)
             if recovered is not None:
                 media = list(media) + [recovered]
@@ -2559,8 +2563,14 @@ class RuntimeProvisionMixin:
                     media_missing=media_missing,
                     download_error=str(
                         meta.get("view_once_download_error") or ""),
+                    withheld=bool(meta.get("view_once_withheld")),
                     incoming=bool(getattr(message, "incoming", False)),
                     ts=ts)
+                if meta.get("view_once_withheld"):
+                    # An empty evidentiary event, not
+                    # conversation: journaled above, never a
+                    # prompt for the brain.
+                    return True
             return False
         if kind != "dm":
             return False
@@ -2593,8 +2603,13 @@ class RuntimeProvisionMixin:
                 media_missing=media_missing,
                 download_error=str(meta.get("view_once_download_error")
                                    or ""),
+                withheld=bool(meta.get("view_once_withheld")),
                 incoming=bool(getattr(message, "incoming", False)),
                 ts=ts)
+            if meta.get("view_once_withheld"):
+                # An empty evidentiary event, not conversation:
+                # journaled above, never a prompt for the brain.
+                return True
         return False
 
     def _viewonce_redownload(self, message: Any) -> dict[str, Any] | None:

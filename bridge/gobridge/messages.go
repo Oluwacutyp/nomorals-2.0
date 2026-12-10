@@ -754,8 +754,78 @@ func (b *bridge) stampQuoted(ctx context.Context, out map[string]any, m *waE2E.M
 
 // ── inbound events ────────────────────────────────────────────────
 
+// ── inbound events ────────────────────────────────────────────────
+
+// viewOnceWithheldEvent is the wire shape for an empty envelope:
+// a view-once that reached this companion, but whose content
+// WhatsApp withheld before it arrived (November 2026). The
+// Python side journals it as a withheld-arrival trace row so
+// /vv can name it instead of reporting "zero trace rows".
+func viewOnceWithheldEvent(info types.MessageInfo) map[string]any {
+	chat := info.Chat.ToNonAD()
+	sender := info.Sender.ToNonAD()
+	return map[string]any{
+		"type": "view_once_withheld", "id": string(info.ID),
+		"chat": map[string]any{"id": chat.String(), "kind": kindOf(chat)},
+		"from": map[string]any{"id": sender.String(), "name": info.PushName},
+		"ts":   info.Timestamp.UnixMilli(),
+	}
+}
+
+// isWithheldUndecryptable is the gate: only a message WhatsApp
+// marked unavailable as view-once counts as a withheld arrival.
+func isWithheldUndecryptable(v *events.UndecryptableMessage) bool {
+	return v != nil && v.IsUnavailable &&
+		v.UnavailableType == events.UnavailableTypeViewOnce
+}
+
+// onUndecryptable handles messages WhatsApp never sent this
+// companion the ciphertext for. The library already asks the
+// phone to resend; this bridge only speaks for the one type
+// that is a deliberate withholding, not a decrypt failure:
+// <unavailable type="view_once"> — a view-once the server
+// withheld from this linked device (whatsmeow #1362: "expected
+// behavior"). Anything else stays silent, as before.
+func (b *bridge) onUndecryptable(v *events.UndecryptableMessage) {
+	if !isWithheldUndecryptable(v) {
+		return
+	}
+	b.broadcast(viewOnceWithheldEvent(v.Info))
+}
+
+// withheldViewOnce names the empty envelope WhatsApp sends a
+// web-class companion for a view-once since November 2026: the
+// ViewOnceMessage wrapper is present but its inner message is
+// absent — the content was withheld server-side before it ever
+// arrived. whatsmeow's UnwrapRaw only sets IsViewOnce when the
+// inner is non-nil, so this shape reaches onMessage with
+// IsViewOnce false and no media; without this check it
+// broadcasts as an empty ordinary message and the arrival is
+// invisible.
+func withheldViewOnce(v *events.Message) bool {
+	if v == nil || v.IsViewOnce || v.Message == nil {
+		return false
+	}
+	msg := v.Message
+	if w := msg.GetViewOnceMessage(); w != nil && w.GetMessage() == nil {
+		return true
+	}
+	if w := msg.GetViewOnceMessageV2(); w != nil && w.GetMessage() == nil {
+		return true
+	}
+	if w := msg.GetViewOnceMessageV2Extension(); w != nil &&
+		w.GetMessage() == nil {
+		return true
+	}
+	return false
+}
+
 func (b *bridge) onMessage(v *events.Message) {
 	if v.Message == nil {
+		return
+	}
+	if withheldViewOnce(v) {
+		b.broadcast(viewOnceWithheldEvent(v.Info))
 		return
 	}
 	chat := v.Info.Chat.ToNonAD()

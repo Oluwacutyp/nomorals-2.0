@@ -2156,6 +2156,57 @@ class WhatsAppAdapter(ChatAdapter):
                 msg.meta["envelope"] = _wa_envelope(
                     obj, msg.text)
                 self._deliver(handler, msg)
+        elif kind == "view_once_withheld":
+            # The empty envelope (Nov 2026): a view-once reached
+            # this linked device, but WhatsApp withheld its
+            # content before it arrived — there is nothing to
+            # download. The arrival itself is real and must
+            # reach the personal surface as a withheld-arrival
+            # trace row, so /vv can name it instead of reporting
+            # "zero trace rows". Not conversation: empty text,
+            # no media — the runtime consumes it after journaling.
+            _mid = str(obj.get("id") or "")
+            if _mid and self._seen_inbound_redelivery(_mid):
+                _log.info("whatsapp: dropping redelivered "
+                          "withheld view-once %s", _mid)
+                return
+            chat = obj.get("chat") or {}
+            chat_id = str(chat.get("id") or "")
+            if not chat_id:
+                return
+            ts = obj.get("ts") or 0
+            try:
+                ts = float(ts) / 1000.0
+            except (TypeError, ValueError):
+                ts = time.time()
+            _from = obj.get("from") or {}
+            _from_id = str(_from.get("id") or "")
+            wa_msg = ChatMessage(
+                chat=ChatRef(
+                    platform=self.name,
+                    chat_id=chat_id,
+                    kind=_kind_for_jid(
+                        chat_id, str(chat.get("kind") or "")),
+                    title=str(chat.get("title") or ""),
+                    peer=_from_id or chat_id,
+                ),
+                incoming=True,
+                text="",
+                sender=str(_from.get("name") or ""),
+                sender_id=_from_id,
+                message_id=_mid,
+                ts=ts,
+            )
+            wa_msg.meta["view_once"] = True
+            wa_msg.meta["view_once_withheld"] = True
+            wa_msg.meta["view_once_media_missing"] = True
+            wa_msg.meta["view_once_download_error"] = \
+                "withheld_by_whatsapp"
+            _own_ids = {v for v in (self.user_jid, self.user_lid)
+                        if v}
+            if _from_id and _from_id in _own_ids:
+                wa_msg.meta["own_message"] = True
+            self._deliver(handler, wa_msg)
         elif kind == "message":
             # Bridge redelivery dedupe (groupdup): the same
             # platform message id inside the window is a replay,

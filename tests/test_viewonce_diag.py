@@ -900,3 +900,137 @@ def test_viewonce_reply_fallback_miss_when_no_recent(tmp_path):
     rows = _rows(personal, "viewonce_reveal")
     assert rows[-1]["outcome"] == "miss"
     assert rows[-1]["form"] == "reply"
+
+
+# ── 8. Withheld arrivals (2026-12-08, Nov 2026 platform change) ──
+#
+# Since WhatsApp's November 2026 update, view-once content is
+# withheld server-side before it reaches a web-class companion
+# (Baileys #2930, whatsmeow #1362). What the bridge CAN see is the
+# empty envelope: whatsmeow dispatches UndecryptableMessage with
+# UnavailableType "view_once"; Baileys upserts an entry with
+# key.isViewOnce and no message. Both bridges must turn that into
+# a view_once_withheld event, the organ must journal it as outcome
+# "withheld", and /vv must name it — never "zero trace rows" while
+# a view-once arrived, never a promise that capture works.
+
+
+def _withheld_wire(mid="wvo1", chat_id=CHAT_A):
+    """A view-once the bridge saw withheld: the empty envelope,
+    as the bridges now emit it."""
+    return {"type": "view_once_withheld", "id": mid,
+            "chat": {"id": chat_id, "kind": "dm", "title": "Ada"},
+            "from": {"id": chat_id, "name": "Ada"},
+            "text": "", "ts": _now_ms()}
+
+
+def _withheld_arrival(personal, *, ts, message_id="m-withheld"):
+    """A withheld arrival, journaled the way the organ must
+    journal it: trace outcome "withheld", reason named."""
+    personal.observe_message(
+        "whatsapp", chat_key=f"whatsapp:{CHAT_A}",
+        counterpart_id=CHAT_A, sender_id=CHAT_A,
+        sender_name="Ada", message_id=message_id, text="",
+        media=[], view_once=True, media_missing=True,
+        download_error="withheld_by_whatsapp", withheld=True,
+        ts=ts)
+
+
+def test_withheld_wire_event_delivers_withheld_meta(tmp_path):
+    """The adapter carries a view_once_withheld bridge event to
+    the runtime with the withheld stamps — it is not an unknown
+    kind to drop."""
+    wa = _real_wa_adapter()
+    delivered: list = []
+    wa._dispatch(_withheld_wire(), delivered.append)
+    assert len(delivered) == 1
+    msg = delivered[0]
+    assert msg.meta.get("view_once") is True
+    assert msg.meta.get("view_once_withheld") is True
+    assert msg.meta.get("view_once_media_missing") is True
+    assert msg.meta.get("view_once_download_error") \
+        == "withheld_by_whatsapp"
+
+
+def test_withheld_arrival_traces_and_consumes(tmp_path):
+    """End to end: the withheld DM writes ONE trace row with
+    outcome "withheld" (no missed row — nothing was ever there
+    to download), saves nothing, and is consumed so the empty
+    event never reaches the brain as a prompt."""
+    rt, svc, rec = _provision_runtime(
+        tmp_path, _NullSurfaceAdapter(), view_once=True)
+    personal = svc["personal"]
+    wa = _real_wa_adapter()
+    delivered: list = []
+    wa._dispatch(_withheld_wire(), delivered.append)
+    assert len(delivered) == 1
+    assert rt._personal_surface_turn(delivered[0]) is True
+    assert _saved_viewonce(personal) == []
+    assert _rows(personal, "view_once_missed") == []
+    traces = _rows(personal, "view_once_trace")
+    assert len(traces) == 1
+    assert traces[0]["outcome"] == "withheld"
+    assert traces[0].get("download_error") \
+        == "withheld_by_whatsapp"
+    assert traces[0].get("media_missing") is True
+
+
+def test_withheld_arrival_skips_redownload(tmp_path):
+    """A withheld arrival is never re-fetched: there is nothing
+    in the bridge cache to recover — the content was withheld,
+    not lost in transit."""
+    surface = _NullSurfaceAdapter(redownload={
+        "ok": True, "media": {"path": "/x.jpg", "kind": "image"}})
+    rt, svc, rec = _provision_runtime(
+        tmp_path, surface, view_once=True)
+    wa = _real_wa_adapter()
+    delivered: list = []
+    wa._dispatch(_withheld_wire(), delivered.append)
+    rt._personal_surface_turn(delivered[0])
+    assert surface.redownload_calls == []
+
+
+def test_observe_message_withheld_writes_withheld_trace(tmp_path):
+    """The organ half, direct: observe_message(withheld=True)
+    journals outcome "withheld", not "no_media"."""
+    rt, svc = _chatops_runtime(tmp_path, view_once=True)
+    personal = svc["personal"]
+    personal.observe_message(
+        "whatsapp", chat_key=f"whatsapp:{CHAT_A}",
+        counterpart_id=CHAT_A, sender_id=CHAT_A,
+        sender_name="Ada", message_id="m-direct", text="",
+        media=[], view_once=True, media_missing=True,
+        download_error="withheld_by_whatsapp", withheld=True,
+        ts=MIDDAY_TS)
+    traces = _rows(personal, "view_once_trace")
+    assert len(traces) == 1
+    assert traces[0]["outcome"] == "withheld"
+    assert _rows(personal, "view_once_missed") == []
+
+
+def test_vv_empty_names_withheld_last_arrival(tmp_path):
+    """State (b-withheld): the last trace is a withheld arrival
+    — /vv names it as withheld and tells the owner to open it
+    on his phone, not "outcome no_media"."""
+    rt, svc = _chatops_runtime(tmp_path, view_once=True)
+    personal = svc["personal"]
+    ts = MIDDAY_TS - 3600
+    _withheld_arrival(personal, ts=ts)
+    reply = rt._chatops_viewonce("viewonce", "", _dm_message(CHAT_C))
+    assert "no view-once captures yet" in reply
+    assert "withheld" in reply
+    assert "open it on your phone" in reply
+    assert "outcome no_media" not in reply
+
+
+def test_vv_empty_zero_traces_states_whatsapp_capture_impossible(tmp_path):
+    """State (a) on a WhatsApp account: zero traces must not
+    read as "nothing arrived" while the toggle promises capture
+    — the reply states capture is impossible from a linked
+    device and never says media is kept in the vault."""
+    rt, svc = _chatops_runtime(tmp_path, view_once=True)
+    reply = rt._chatops_viewonce("viewonce", "", _dm_message(CHAT_C))
+    assert "no view-once captures yet" in reply
+    assert "cannot be captured from a linked device" in reply
+    assert "open it on your phone" in reply
+    assert "kept in your vault before it vanishes" not in reply

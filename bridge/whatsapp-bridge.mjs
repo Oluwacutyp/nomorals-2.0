@@ -938,6 +938,33 @@ function unwrapViewOnce(m) {
   return { msg: m, viewOnce: false };
 }
 
+// isWithheldViewOnce names the empty envelope WhatsApp sends a
+// web-class companion for a view-once since November 2026
+// (Baileys #2930): the content was withheld server-side before
+// it arrived, so there is nothing to download — but the arrival
+// itself is real. Shapes, in order:
+//   - an upsert entry with key.isViewOnce and no message field;
+//   - a stub whose parameters name the unavailable fanout
+//     (view_once_unavailable);
+//   - a viewOnceMessage wrapper whose inner message is absent.
+// A bare "Message absent from node" stub with no view-once
+// marker is indistinguishable from any other absent message
+// and stays dropped — it carries no evidence it was view-once.
+function isWithheldViewOnce(m) {
+  if (!m) return false;
+  if (!m.message) {
+    if (m.key?.isViewOnce) return true;
+    const params = m.messageStubParameters || [];
+    if (params.some((p) => String(p).includes('view_once_unavailable'))) return true;
+    return false;
+  }
+  const msg = m.message;
+  for (const w of ['viewOnceMessage', 'viewOnceMessageV2', 'viewOnceMessageV2Extension']) {
+    if (msg[w] && !msg[w].message) return true;
+  }
+  return false;
+}
+
 const EXT_MIME = {
   '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png',
   '.webp': 'image/webp', '.gif': 'image/gif', '.mp4': 'video/mp4',
@@ -1037,7 +1064,7 @@ async function downloadInbound(m) {
         ...(sound ? { sound: true } : {}) };
     } catch (e) {
       log('media download failed:', e.message);
-      return { path: '', mime, kind,
+      return { path: '', mime, kind, download_error: e.message,
         ...(sound ? { sound: true } : {}) };
     }
   })();
@@ -1345,9 +1372,28 @@ async function connect() {
   wa.ev.on('messages.upsert', async ({ messages, type }) => {
     for (const m of messages) {
       try {
-        if (!m.message) continue;
         const jid = jidNormalizedUser(m.key.remoteJid || '');
         if (!jid) continue;
+        const tsMs = Number(m.messageTimestamp || Date.now() / 1000) * 1000;
+        if (isWithheldViewOnce(m)) {
+          // Empty envelope (Nov 2026): WhatsApp withheld the
+          // view-once content from this web-class companion
+          // before it arrived (Baileys #2930). There is nothing
+          // to download — but the arrival itself is real, and
+          // the Python side journals it as a withheld arrival
+          // so /vv can name it instead of reporting zero rows.
+          // Evidentiary, not conversation: like status posts,
+          // it proceeds from any upsert type.
+          const actorId = m.key.participant
+            ? jidNormalizedUser(m.key.participant) : jid;
+          broadcast({ type: 'view_once_withheld',
+            id: m.key.id || '',
+            chat: { id: jid, kind: kindOf(jid) },
+            from: { id: actorId, name: m.pushName || '' },
+            ts: tsMs });
+          continue;
+        }
+        if (!m.message) continue;
         // Non-'notify' upserts ('append': history sync and
         // reconnect catch-up) are NOT conversation — flooding
         // the runtime with backlog is exactly what this filter
@@ -1365,7 +1411,6 @@ async function connect() {
         }
         const actorId = m.key.participant
           ? jidNormalizedUser(m.key.participant) : jid;
-        const tsMs = Number(m.messageTimestamp || Date.now() / 1000) * 1000;
         // Protocol messages are not conversation: a REVOKE (type 0)
         // is a delete-for-everyone, a MESSAGE_EDIT (type 14) is an
         // edit.  Broadcast them as the evidentiary feeds the Python

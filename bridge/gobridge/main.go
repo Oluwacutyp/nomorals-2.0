@@ -636,6 +636,8 @@ func (b *bridge) handleEvent(evt any) {
 		b.noteAppState(v)
 	case *events.Message:
 		b.onMessage(v)
+	case *events.UndecryptableMessage:
+		b.onUndecryptable(v)
 	case *events.Receipt:
 		b.onReceipt(v)
 	case *events.CallOffer:

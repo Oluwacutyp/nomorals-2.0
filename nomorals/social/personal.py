@@ -876,6 +876,7 @@ class PersonalSurfaces:
                         view_once: bool = False, ttl_seconds: int = 0,
                         media_missing: bool = False,
                         download_error: str = "",
+                        withheld: bool = False,
                         incoming: bool = True,
                         account_id: str = "",
                         ts: float = 0.0) -> list[dict[str, Any]]:
@@ -887,8 +888,12 @@ class PersonalSurfaces:
         the miss is journaled, exactly like a vanished file.
         ``download_error`` is the bridge's own failure string
         when it has one, so the miss names the reason instead
-        of a bare "download failed".  Returns the vault entries
-        written."""
+        of a bare "download failed".  ``withheld`` is the
+        November 2026 shape: WhatsApp withheld the view-once
+        content from this linked device before it arrived —
+        there was never anything to download, so the arrival
+        journals as outcome "withheld" (no missed row) and /vv
+        can name it.  Returns the vault entries written."""
         rec = self.resolve_event_account(platform, account_id)
         out: list[dict[str, Any]] = []
         media = media or []
@@ -996,13 +1001,17 @@ class PersonalSurfaces:
                             "bytes": 0,
                             "note": "capture write failed: "
                                     f"{type(exc).__name__}: {exc}"})
-            if media_missing and not media and vo_toggle:
+            if media_missing and not media and vo_toggle \
+                    and not withheld:
                 # The adapter saw the ephemeral message but its
                 # media never made it to disk (expired file
                 # reference, a failed download) — the same honest
                 # miss as a vanished file, journaled instead of
                 # silently dropped.  The bridge's failure string
-                # names the reason when it has one.
+                # names the reason when it has one.  A WITHHELD
+                # arrival writes no missed row: nothing was ever
+                # there to download, and the trace row below is
+                # the whole record of it.
                 missed_any = True
                 _append_jsonl(self.vault.journal_path, {
                     "ts": ts, "kind": "view_once_missed",
@@ -1015,7 +1024,9 @@ class PersonalSurfaces:
                              if download_error
                              else "media could not be downloaded "
                                   "before it expired")})
-            if not vo_toggle:
+            if withheld:
+                vo_outcome = "withheld"
+            elif not vo_toggle:
                 vo_outcome = "skipped_toggle_off"
             elif saved_any:
                 vo_outcome = "saved"
@@ -1041,9 +1052,13 @@ class PersonalSurfaces:
                     "media_missing": bool(media_missing),
                     "download_error": download_error,
                     "outcome": vo_outcome,
-                    "note": "view-once arrival — capture "
-                            f"{'on' if vo_toggle else 'OFF'}; "
-                            f"outcome {vo_outcome}"})
+                    "note": ("view-once arrival — WhatsApp "
+                             "withheld its content from this "
+                             "linked device; open it on your phone"
+                             if withheld else
+                             "view-once arrival — capture "
+                             f"{'on' if vo_toggle else 'OFF'}; "
+                             f"outcome {vo_outcome}")})
         return out
 
     def observe_delete(self, platform: str, *, chat_key: str,

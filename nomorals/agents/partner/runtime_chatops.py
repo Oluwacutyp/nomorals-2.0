@@ -1185,13 +1185,24 @@ class RuntimeChatOpsMixin:
                     if resolved is not None else [])
             if mine:
                 last = mine[-1]
-                arrival_note = (
-                    f" Arrivals WERE observed ({len(mine)}) but "
-                    f"none saved — last {_when(last)}, outcome "
-                    f"{str(last.get('outcome') or 'unknown')}"
-                    + (" (media missing at arrival)"
-                       if last.get("media_missing") else "")
-                    + ".")
+                if str(last.get("outcome") or "") == "withheld":
+                    # A withheld arrival (Nov 2026): the view-once
+                    # reached this linked device, but WhatsApp
+                    # withheld its content before it arrived —
+                    # name it as withheld, never as a missed
+                    # download, and tell him where to open it.
+                    arrival_note = (
+                        f" A view-once arrived {_when(last)} but "
+                        "WhatsApp withheld its content from this "
+                        "linked device — open it on your phone.")
+                else:
+                    arrival_note = (
+                        f" Arrivals WERE observed ({len(mine)}) but "
+                        f"none saved — last {_when(last)}, outcome "
+                        f"{str(last.get('outcome') or 'unknown')}"
+                        + (" (media missing at arrival)"
+                           if last.get("media_missing") else "")
+                        + ".")
             elif traces:
                 others = sorted({str(r.get("account") or "?")
                                  for r in traces})
@@ -1205,9 +1216,35 @@ class RuntimeChatOpsMixin:
                     " No view-once arrival has ever been "
                     "observed on this account (zero trace "
                     "rows).")
+            # ── WhatsApp platform truth (Nov 2026): on a
+            # WhatsApp account the capture promise is dead —
+            # view-once is withheld from linked devices before
+            # it ever arrives, and no toggle changes that. The
+            # reply says so instead of promising the vault will
+            # keep it. Telegram accounts keep the capture story:
+            # Telegram still delivers the bytes to clients.
+            _wa_account = False
+            if resolved is not None:
+                _wa_account = str(
+                    getattr(resolved, "platform", "") or "") \
+                    == "whatsapp"
+            elif personal_recs and all(
+                    str(getattr(r, "platform", "") or "")
+                    == "whatsapp" for r in personal_recs):
+                _wa_account = True
             if multi:
                 state = ("ON" if resolved.toggle("view_once")
                          else "OFF")
+                if _wa_account:
+                    return (
+                        f"no view-once captures yet on {label} — "
+                        f"capture is {state} for that account. On "
+                        "WhatsApp, view-once cannot be captured "
+                        "from a linked device: since November 2026 "
+                        "WhatsApp withholds it before it ever "
+                        "arrives, so open it on your phone."
+                        + arrival_note
+                        + _others())
                 return (
                     f"no view-once captures yet on {label} — "
                     f"capture is {state} for that account. When "
@@ -1234,6 +1271,13 @@ class RuntimeChatOpsMixin:
                     and not resolved.toggle("view_once")):
                 turn_on = (f" Turn it on with /pair toggle "
                            f"{resolved.id} view_once on.")
+            if _wa_account:
+                return ("no view-once captures yet — on WhatsApp, "
+                        "view-once cannot be captured from a linked "
+                        "device: since November 2026 WhatsApp "
+                        "withholds it before it ever arrives, so "
+                        "open it on your phone. Right now: "
+                        f"{state}." + arrival_note)
             return ("no view-once captures yet — when the "
                     "view_once toggle is on, view-once media "
                     "sent to your personal accounts is kept in "

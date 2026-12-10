@@ -425,11 +425,17 @@ def test_single_account_empty_vault_is_the_shipped_bytes(
     # here), and the turn-on pointer is suppressed when the
     # toggle is ON — the old bytes told the owner to turn on a
     # toggle that was ON and said nothing about arrivals.
+    # 2026-12-08 (withheld-arrival lane): the old bytes ALSO
+    # promised WhatsApp capture ("kept in your vault before it
+    # vanishes") — a promise WhatsApp's November 2026 change
+    # makes false for linked devices. The pin now carries the
+    # honest bytes: capture impossible from a linked device,
+    # open it on the phone.
     assert reply == (
-        "no view-once captures yet — when the view_once "
-        "toggle is on, view-once media sent to your personal "
-        "accounts is kept in your vault before it vanishes, "
-        "and /viewonce shows it back. Right now: "
+        "no view-once captures yet — on WhatsApp, view-once "
+        "cannot be captured from a linked device: since "
+        "November 2026 WhatsApp withholds it before it ever "
+        "arrives, so open it on your phone. Right now: "
         f"{A_ID}: capture ON. No view-once arrival has ever "
         "been observed on this account (zero trace rows).")
     rows = _reveals(svc)
