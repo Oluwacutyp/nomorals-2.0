@@ -304,12 +304,19 @@ class ExpansionSystems:
 
     # ── rotation cycle ─────────────────────────────────────────────
     def run_cycle(self, *, budget_s: float = 600.0,
-                  now: float | None = None) -> dict[str, Any]:
+                  now: float | None = None,
+                  max_turns: int | None = None) -> dict[str, Any]:
         """One rotation cycle over the expansion systems.
 
         Same contract as the core ``ActiveSystems.run_cycle``: fair
         turns for every system with work, duplicate-work claims,
-        stand-down for systems without work.
+        stand-down for systems without work. ``max_turns`` bounds
+        how many turns this cycle runs (default: the existing
+        2x-systems cap); the ``__agency_shift__`` tool passes the
+        shift's shared allowance here, so a shift's total work is
+        bounded and the shift finishes. Systems that still have
+        work after the cycle are counted in ``systems_with_work``
+        and run next shift.
         """
         now = time.time() if now is None else now
         self.scheduler.cycles_run += 1
@@ -317,12 +324,15 @@ class ExpansionSystems:
         ran: set[str] = set()
         useful = 0
         stood_down = 0
+        turns = 0
+        turn_cap = (max_turns if max_turns is not None
+                    else len(EXPANSION_SYSTEMS) * 2)
         # Observed progress (owner 2026-12-09): each turn advances
         # the observed position (systems run) through the
         # counted-iterator organ — no self-report — and the cycle
         # unwinds promptly with an honest partial result when the
         # scheduler abandons it.
-        for _ in counted(range(len(EXPANSION_SYSTEMS) * 2), "systems"):
+        for _ in counted(range(turn_cap), "systems"):
             runnable = {n for n in EXPANSION_SYSTEMS if self.has_work(n)}
             stood_down = len(EXPANSION_SYSTEMS) - len(runnable)
             nxt = self.scheduler.next_system(runnable=runnable, now=now)
@@ -336,10 +346,14 @@ class ExpansionSystems:
             self.scheduler.record_result(nxt, result, now=now)
             self.scheduler.complete_work(key, owner=nxt, now=now)
             ran.add(nxt)
+            turns += 1
             useful += 1 if result.useful else 0
             if current_worker_abandoned():
                 break
         return {"systems_run": len(ran), "ran": sorted(ran),
+                "turns": turns,
+                "systems_with_work": len(
+                    {n for n in EXPANSION_SYSTEMS if self.has_work(n)}),
                 "useful_turns": useful, "stood_down": stood_down,
                 "knowledge_items": self.knowledge.count(),
                 "preemptions": self.scheduler.preemptions}

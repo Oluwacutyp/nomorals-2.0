@@ -446,6 +446,7 @@ def run_scheduled_expansion(db: Any, *, organs: dict[str, Any] | None = None,
                             registry_collect: Any | None = None,
                             registry_fetcher: Any = None,
                             budget_s: float = 600.0,
+                            max_turns: int | None = None,
                             now: float | None = None) -> dict[str, Any]:
     """Run one scheduled expansion cycle (the SourceHealth entrypoint).
 
@@ -456,7 +457,9 @@ def run_scheduled_expansion(db: Any, *, organs: dict[str, Any] | None = None,
     registry collector (``sources_registry.collect``) and the real
     ``SourceHealth``; callers may inject fakes for tests. Expansion
     organs run under standing authority (gated actions go through
-    the trial-pattern gate).
+    the trial-pattern gate). ``max_turns`` bounds the cycle (see
+    ``ExpansionSystems.run_cycle``); the ``__agency_shift__`` tool
+    passes whatever remains of the shift's shared turn allowance.
     """
     from .sourcehealth import SourceHealth
 
@@ -471,7 +474,8 @@ def run_scheduled_expansion(db: Any, *, organs: dict[str, Any] | None = None,
         registry_collect=registry_collect, registry_fetcher=registry_fetcher,
         authority=authority, explicit_go_aheads=explicit_go_aheads)
     systems.seed_initiatives(now=now)
-    return systems.run_cycle(budget_s=budget_s, now=now)
+    return systems.run_cycle(budget_s=budget_s, now=now,
+                             max_turns=max_turns)
 
 
 def boot_agency(db: Any, *, now: float | None = None,

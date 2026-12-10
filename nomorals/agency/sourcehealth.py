@@ -361,6 +361,16 @@ def check_one(spec: SourceSpec,
 class SourceHealth:
     """Durable per-source health over the injected DB handle."""
 
+    #: Per-turn source-verification bound (the finish lane): one
+    #: sourcehealth turn used to verify EVERY source in the registry
+    #: (~50 specs, one 20s-timeout fetch each — up to ~1000s in a
+    #: single turn, every shift). At most this many sources per
+    #: turn, stalest-first; the cursor IS the persisted per-source
+    #: ``last_checked`` — no new state. Full registry coverage
+    #: every ~5 shifts, which is the right cadence for noticing
+    #: dead sources.
+    DEFAULT_VERIFY_LIMIT = 10
+
     def __init__(self, db: Any,
                  fetcher: Callable[..., FetchResult] | None = None) -> None:
         self.db = db
@@ -494,14 +504,33 @@ class SourceHealth:
 
     def verify_all(self, specs: list[SourceSpec],
                    fetcher: Callable[..., FetchResult] | None = None, *,
-                   now: float | None = None) -> dict[str, Any]:
+                   now: float | None = None,
+                   limit: int | None = DEFAULT_VERIFY_LIMIT
+                   ) -> dict[str, Any]:
+        """Verify sources, at most ``limit`` per call, stalest-first.
+
+        The bound is a WORK bound (a count), not a timer: the
+        cursor is each source's persisted ``last_checked``
+        (never-checked sorts first), so the registry is covered
+        over successive turns and no source is starved. Sources
+        past the bound are counted in ``deferred``, not dropped.
+        ``limit=None`` verifies everything (the old shape, kept
+        for callers that explicitly want a full sweep)."""
         now = time.time() if now is None else now
         summary: dict[str, Any] = {"checked": 0, "verified_live": 0,
                                    "dead": 0, "bot_blocked": 0,
                                    "geo_blocked": 0, "unverifiable": 0,
                                    "stood_down": 0, "disabled": 0,
-                                   "changed": []}
-        for spec in specs:
+                                   "changed": [], "deferred": 0}
+
+        def _last_checked(spec: SourceSpec) -> float:
+            rec = self.record(spec.key)
+            return rec.last_checked if rec is not None else 0.0
+
+        ordered = sorted(specs, key=_last_checked)
+        chosen = ordered if limit is None else ordered[:limit]
+        summary["deferred"] = len(specs) - len(chosen)
+        for spec in chosen:
             before = self.record(spec.key)
             rec = self.verify(spec, fetcher=fetcher, now=now)
             summary["checked"] += 1

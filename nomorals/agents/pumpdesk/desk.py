@@ -664,7 +664,10 @@ class PumpDesk:
         return any(c.mint == mint and c.expires_at > now
                    for c in self.calls.log.calls())
 
-    def study_cycle(self) -> dict[str, Any]:
+    def study_cycle(self,
+                    max_grades: int = CallEngine.DEFAULT_MAX_GRADES,
+                    max_snapshots: int = CallEngine.DEFAULT_MAX_SNAPSHOTS
+                    ) -> dict[str, Any]:
         """The slower cycle: grade due calls, recompute dev
         profiles, classify launch outcomes — the desk learning
         from its own journal.  P2 completes the loop: the wallet
@@ -673,11 +676,23 @@ class PumpDesk:
         attempt journaled — adjust, hold, or INSUFFICIENT_DATA,
         never silent drift: design §4.4.6), and the dossiers and
         wallet records that earned it are shelved into the
-        Library."""
+        Library.
+
+        The grading batch is bounded per tick (see
+        CallEngine.score_due): ``max_grades`` obs-backed grades
+        and ``max_snapshots`` snapshot-needing grades; the rest
+        stays due for the next tick, and the scoring result carries
+        ``due_remaining`` — the backlog size, recorded every tick
+        so the next run can see it draining.  The store is indexed
+        once per tick (see PumpStore._StoreIndex): within this
+        tick each ledger file is read once, not once per grade /
+        per launch / per creator — that is what makes the tick
+        finish at any history size."""
         out: dict[str, Any] = {"at": time.time()}
         self._reset_source_budgets()
         out["scoring"] = self.calls.score_due(
-            self.store, snapshot_fn=self._dex_snapshot)
+            self.store, snapshot_fn=self._dex_snapshot,
+            max_grades=max_grades, max_snapshots=max_snapshots)
         profiles = _dossier.refresh_dev_profiles(self.store)
         out["dev_profiles"] = len(profiles)
         out["serial_ruggers"] = sum(1 for p in profiles.values()

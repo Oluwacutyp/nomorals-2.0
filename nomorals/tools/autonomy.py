@@ -377,12 +377,23 @@ def register(registry: Any) -> None:
             research_organ=comp["research_organ"],
             wisdom_organ=comp["wisdom_organ"],
             impossible=comp["impossible"])
-        shift = systems.work_shift()
+        shift = systems.work_shift(
+            max_turns=ActiveSystems.SHIFT_TURN_ALLOWANCE)
         # Expansion runs on the SAME schedule: SourceHealth actually
         # re-verifies sources every shift (the scheduler entrypoint).
+        # One shared turn allowance per shift (the finish lane):
+        # the core cycle and the expansion cycle together run at
+        # most SHIFT_TURN_ALLOWANCE turns — a WORK bound, not a
+        # timer — so the shift finishes; the expansion cycle gets
+        # whatever the core cycle leaves, and systems that still
+        # have work run next shift (has_work() is recomputed from
+        # the store each shift).
+        core_turns = (shift.get("cycle") or {}).get("turns", 0)
         expansion = _try(
             lambda: run_scheduled_expansion(
-                db, authority=comp["authority"]))
+                db, authority=comp["authority"],
+                max_turns=max(
+                    0, ActiveSystems.SHIFT_TURN_ALLOWANCE - core_turns)))
         return {"ok": True, "shift": shift, "expansion": expansion,
                 "composition": comp["readiness"]}
 

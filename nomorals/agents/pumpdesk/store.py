@@ -69,6 +69,49 @@ def _read_jsonl(path: str) -> list[dict[str, Any]]:
     return out
 
 
+class _StoreIndex:
+    """One-pass in-memory index over the desk's JSONL ledgers.
+
+    The store's read methods re-read whole files on EVERY call, so
+    a study tick that grades N calls and profiles C creators pays
+    O(N x file) — the tick grows with total history and can never
+    finish (measured 2026-12-09: ``refresh_dev_profiles`` alone
+    runs ~9,300s at 20k launches / 100k observations vs a 300s
+    wall; one grade costs 0.57s at that size). The index reads each
+    ledger ONCE per store instance and answers every read from
+    memory. Any mutation invalidates it; it rebuilds lazily on the
+    next read. Within one study tick the files are read once, not
+    once per grade / per launch / per creator.
+    """
+
+    def __init__(self, store: PumpStore) -> None:
+        self.launches: list[dict[str, Any]] = []
+        self.launch_by_mint: dict[str, dict[str, Any]] = {}
+        self.launches_by_creator: dict[str, list[dict[str, Any]]] = {}
+        for row in _read_jsonl(store._launches_path):
+            mint = row.get("mint")
+            if mint and mint not in self.launch_by_mint:
+                self.launch_by_mint[mint] = row
+                self.launches.append(row)
+                creator = row.get("creator") or ""
+                self.launches_by_creator.setdefault(creator,
+                                                    []).append(row)
+        self.obs_by_mint: dict[str, list[dict[str, Any]]] = {}
+        for row in _read_jsonl(store._obs_path):
+            mint = row.get("mint")
+            if mint:
+                self.obs_by_mint.setdefault(mint, []).append(row)
+        for rows in self.obs_by_mint.values():
+            rows.sort(key=lambda r: r.get("ts", 0))
+        self.all_trades: list[dict[str, Any]] = _read_jsonl(
+            store._trades_path)
+        self.trades_by_mint: dict[str, list[dict[str, Any]]] = {}
+        for row in self.all_trades:
+            mint = row.get("mint")
+            if mint:
+                self.trades_by_mint.setdefault(mint, []).append(row)
+
+
 class PumpStore:
     def __init__(self, desk_dir: str = ""):
         self.dir = desk_dir or pumpdesk_dir()
@@ -86,6 +129,17 @@ class PumpStore:
         self._knowledge_path = os.path.join(self.dir, "knowledge.jsonl")
         self._health_log_path = os.path.join(self.dir,
                                              "health_events.jsonl")
+        #: Lazily-built ledger index (see _StoreIndex). Any mutation
+        #: invalidates it; the next read rebuilds it.
+        self._index: _StoreIndex | None = None
+
+    def _index_(self) -> _StoreIndex:
+        if self._index is None:
+            self._index = _StoreIndex(self)
+        return self._index
+
+    def _invalidate_index(self) -> None:
+        self._index = None
 
     # ── launches ──────────────────────────────────────────────────
 
@@ -95,24 +149,18 @@ class PumpStore:
         if self.launch(launch.get("mint", "")) is not None:
             return False
         _append_jsonl(self._launches_path, launch)
+        self._invalidate_index()
         return True
 
     def launches(self) -> list[dict[str, Any]]:
-        seen: dict[str, dict[str, Any]] = {}
-        for row in _read_jsonl(self._launches_path):
-            mint = row.get("mint")
-            if mint and mint not in seen:
-                seen[mint] = row
-        return list(seen.values())
+        return list(self._index_().launches)
 
     def launch(self, mint: str) -> Optional[dict[str, Any]]:
-        for row in self.launches():
-            if row.get("mint") == mint:
-                return row
-        return None
+        return self._index_().launch_by_mint.get(mint)
 
     def launches_by_creator(self, creator: str) -> list[dict[str, Any]]:
-        return [r for r in self.launches() if r.get("creator") == creator]
+        return list(
+            self._index_().launches_by_creator.get(creator, []))
 
     def update_launch(self, mint: str, **fields: Any) -> None:
         """Merge outcome fields into a launch row (graduated,
@@ -131,17 +179,18 @@ class PumpStore:
                 for row in rows:
                     fh.write(json.dumps(row) + "\n")
             os.replace(tmp, self._launches_path)
+            self._invalidate_index()
 
     # ── trades (watched mints only) ───────────────────────────────
 
     def record_trade(self, trade: dict[str, Any]) -> None:
         _append_jsonl(self._trades_path, trade)
+        self._invalidate_index()
 
     def trades(self, mint: str = "") -> list[dict[str, Any]]:
-        rows = _read_jsonl(self._trades_path)
         if mint:
-            rows = [r for r in rows if r.get("mint") == mint]
-        return rows
+            return list(self._index_().trades_by_mint.get(mint, []))
+        return list(self._index_().all_trades)
 
     # ── observations ──────────────────────────────────────────────
 
@@ -153,13 +202,14 @@ class PumpStore:
             "mint": mint, "ts": float(ts),
             "price": float(price_lamports), "mc": float(mc_lamports),
             "curve_pct": float(curve_pct_value), "source": source})
+        self._invalidate_index()
 
     def observations(self, mint: str, since: float = 0.0,
                        until: float = 0.0) -> list[dict[str, Any]]:
-        rows = [r for r in _read_jsonl(self._obs_path)
-                if r.get("mint") == mint and r.get("ts", 0) >= since
+        rows = self._index_().obs_by_mint.get(mint, [])
+        return [r for r in rows
+                if r.get("ts", 0) >= since
                 and (not until or r.get("ts", 0) <= until)]
-        return sorted(rows, key=lambda r: r.get("ts", 0))
 
     # ── dossiers ──────────────────────────────────────────────────
 

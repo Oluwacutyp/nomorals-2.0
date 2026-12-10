@@ -1224,14 +1224,33 @@ class ActiveSystems:
             now=now)
 
     # ── rotation cycle ─────────────────────────────────────────────
+    #: One shift's shared turn allowance (the finish lane): the
+    #: core cycle and the expansion cycle together run at most
+    #: this many turns per shift — a WORK bound, not a timer. The
+    #: number is the core cycle's existing cap (11 systems x 2);
+    #: the expansion cycle gets whatever the core cycle leaves.
+    #: Unfinished work carries over (has_work() is recomputed from
+    #: the store each shift), so the backlog drains whenever
+    #: arrivals per shift are below the allowance.
+    SHIFT_TURN_ALLOWANCE = len(SYSTEM_NAMES) * 2
+
     def run_cycle(self, *, budget_s: float = 600.0,
                   now: float | None = None,
-                  scan_first: bool = True) -> dict[str, Any]:
+                  scan_first: bool = True,
+                  max_turns: int | None = None) -> dict[str, Any]:
         """One rotation cycle: proactive scan first, then fair turns.
 
         Urgent = planner when an overdue-critical initiative exists.
         Systems with no useful work stand down (no budget, no
         manufactured work). Duplicate work keys are claimed first.
+
+        ``max_turns`` bounds how many turns this cycle runs
+        (default: the existing 2x-systems cap). The
+        ``__agency_shift__`` tool passes one shared allowance
+        across the core and expansion cycles, so a shift's total
+        work is bounded and the shift finishes; systems that still
+        have work after the cycle are counted in
+        ``systems_with_work`` and run next shift.
         """
         now = time.time() if now is None else now
         if scan_first:
@@ -1252,12 +1271,15 @@ class ActiveSystems:
         ran: set[str] = set()
         useful = 0
         stood_down = 0
+        turns = 0
+        turn_cap = (max_turns if max_turns is not None
+                    else len(SYSTEM_NAMES) * 2)
         # Observed progress (owner 2026-12-09): each turn advances
         # the observed position (systems run) through the
         # counted-iterator organ — no self-report — and the cycle
         # unwinds promptly with an honest partial result when the
         # scheduler abandons it.
-        for _ in counted(range(len(SYSTEM_NAMES) * 2), "systems"):
+        for _ in counted(range(turn_cap), "systems"):
             runnable = {n for n in SYSTEM_NAMES if self.has_work(n)}
             stood_down = len(SYSTEM_NAMES) - len(runnable)
             nxt = self.scheduler.next_system(runnable=runnable,
@@ -1272,10 +1294,14 @@ class ActiveSystems:
             self.scheduler.record_result(nxt, result, now=now)
             self.scheduler.complete_work(key, owner=nxt, now=now)
             ran.add(nxt)
+            turns += 1
             useful += 1 if result.useful else 0
             if current_worker_abandoned():
                 break
         return {"systems_run": len(ran), "ran": sorted(ran),
+                "turns": turns,
+                "systems_with_work": len(
+                    {n for n in SYSTEM_NAMES if self.has_work(n)}),
                 "useful_turns": useful, "stood_down": stood_down,
                 "knowledge_items": self.knowledge.count(),
                 "preemptions": self.scheduler.preemptions}
@@ -1331,7 +1357,8 @@ class ActiveSystems:
                 "waits_expired": len(tracker.expired_waits(now)),
                 "stops_recorded": stops}
 
-    def work_shift(self) -> dict[str, Any]:
+    def work_shift(self, *, max_turns: int | None = None
+                   ) -> dict[str, Any]:
         """One human-worker shift: observe → do → verify → next thing.
 
         No prompt, no owner poke: scan for triggers, run a rotation
@@ -1341,10 +1368,15 @@ class ActiveSystems:
         the follow-through reconciliation — the shift's consumers
         (shift digest, owner surfaces) read these, they are not
         decoration.
+
+        ``max_turns`` bounds the rotation cycle (see run_cycle);
+        the ``__agency_shift__`` tool passes the shift's shared
+        turn allowance here.
         """
         now = time.time()
         triggers = self.scan_proactive(now=now)
-        cycle = self.run_cycle(now=now, scan_first=False)
+        cycle = self.run_cycle(now=now, scan_first=False,
+                               max_turns=max_turns)
         self._persist_state()
         followthrough = self._reconcile_followthrough(now, since_ts=now)
         views: dict[str, Any] = {

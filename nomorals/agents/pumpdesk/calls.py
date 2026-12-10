@@ -221,9 +221,28 @@ class CallEngine:
 
     # ── grading ───────────────────────────────────────────────────
 
+    #: Per-tick grading bounds (the finish lane): the study tick
+    #: must FINISH, so a tick grades a bounded batch and the rest
+    #: carries to the next tick. The scored flags + the end-of-loop
+    #: rewrite ARE the cursor — no new state. Sizing (measured
+    #: 2026-12-09): obs-backed grades are ~1ms once the store is
+    #: indexed, so 500/tick drains the backlog far faster than the
+    #: ≤60 new due calls arriving per tick; a snapshot-needing grade
+    #: costs one DexScreener HTTP call (up to the 45s source budget
+    #: each, no cumulative cap on that transport), so 5/tick keeps
+    #: the worst case (5 × 45s = 225s + ~10s indexed work) inside
+    #: the 300s wall. Snapshot-needing calls are the exception —
+    #: the desk watches what it dossiers, so most calls have
+    #: observations.
+    DEFAULT_MAX_GRADES = 500
+    DEFAULT_MAX_SNAPSHOTS = 5
+
     def score_due(self, store: Any, snapshot_fn: Any = None,
-                  now: Optional[float] = None) -> dict[str, Any]:
-        """Grade every expired call.  Evidence order:
+                  now: Optional[float] = None,
+                  max_grades: int = DEFAULT_MAX_GRADES,
+                  max_snapshots: int = DEFAULT_MAX_SNAPSHOTS
+                  ) -> dict[str, Any]:
+        """Grade expired calls, a bounded batch per tick.  Evidence order:
 
         1. the desk's own observation series inside the window —
            first touch of target vs invalidation decides, peak and
@@ -234,6 +253,7 @@ class CallEngine:
         now = time.time() if now is None else now
         calls = self.log.calls()
         scored_now = wins_now = 0
+        snapshots_now = 0
         changed = False
         # Observed progress (owner 2026-12-09): the grading loop
         # iterates through the counted-iterator organ, so the system
@@ -245,15 +265,40 @@ class CallEngine:
         for c in counted(calls, "calls"):
             if c.scored is not None or c.expires_at > now:
                 continue
+            # Batch bound: at most max_grades per tick. Calls past
+            # the bound stay due — the next tick resumes them (the
+            # scored flags are the cursor), so the backlog drains
+            # tick over tick instead of outrunning the wall.
+            if scored_now >= max_grades:
+                continue
+            # Snapshot bound: a grade with no observations costs one
+            # DexScreener HTTP call (up to 45s each). Past the bound
+            # the call stays due for the next tick — it is not graded
+            # as a miss, and it does not eat the wall.
+            needs_snapshot = not store.observations(
+                c.mint, since=c.published_at, until=c.expires_at)
+            if needs_snapshot and snapshots_now >= max_snapshots:
+                continue
             self._grade(c, store, snapshot_fn)
             scored_now += 1
             wins_now += 1 if c.scored else 0
+            if needs_snapshot:
+                snapshots_now += 1
             changed = True
             if current_worker_abandoned():
                 break
         if changed:
             self.log.rewrite(calls)
-        return calibration(calls, scored_now=scored_now, wins_now=wins_now)
+        out = calibration(calls, scored_now=scored_now,
+                          wins_now=wins_now)
+        # The backlog, recorded every tick: how many expired calls
+        # are still unscored after this tick (batch bound, snapshot
+        # bound, or abandonment — the count does not care why).
+        out["due_remaining"] = sum(
+            1 for c in calls
+            if c.scored is None and c.expires_at <= now)
+        out["snapshots_now"] = snapshots_now
+        return out
 
     def _grade(self, c: PumpCall, store: Any, snapshot_fn: Any) -> None:
         obs = store.observations(c.mint, since=c.published_at,
