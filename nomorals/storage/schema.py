@@ -989,8 +989,7 @@ class MigrationRunner:
             "migration 0011_fix_achievements was edited by the CR-12 fix; "
             "stored hash is the verified pre-CR-12 v11 hash and the tables "
             "are already in the new schema — blessing the repaired "
-            "definition via repair() (%s)",
-            _V11_REPAIR_REASON,
+            "definition via repair() (audit operator: auto-v11-repair)"
         )
         self.repair(
             migrations,
@@ -1046,14 +1045,12 @@ class MigrationRunner:
                 if not mismatch:
                     continue
                 _log.warning(
-                    "repair: migration %s checksum accepted (stored checksum=%s "
-                    "source=%s -> checksum=%s source=%s) reason=%r operator=%r",
+                    "repair: migration %s checksum accepted (stored %s -> "
+                    "current %s) reason=%r operator=%r",
                     migration.label,
-                    record["checksum"],
-                    stored_source,
-                    migration.checksum,
-                    migration.source_checksum,
-                    reason,
+                    str(record["checksum"])[:16],
+                    str(migration.checksum)[:16],
+                    (reason or "")[:120],
                     operator,
                 )
                 self._audit_event(

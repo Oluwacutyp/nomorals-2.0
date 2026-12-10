@@ -2914,6 +2914,12 @@ class ToolRegistry:
         self._health: dict[str, ToolHealth] = {}
         self._health_probes: dict[str, tuple[Callable[[], Any], float]] = {}
         self._deprecated_warned: set[str] = set()
+        # M-14 lease_needs: destructive tools without a declaration are
+        # collected, not warned per tool — ~70 tools warned at every boot
+        # in the 2026-12-10 log. One summary per register_builtins() run
+        # (see report_lease_needs_summary) carries the same information.
+        self._lease_needs_missing: dict[str, str] = {}
+        self._lease_summary_reported = False
         # Idempotency records: (tool name, idempotency_key) -> record.
         # Bound to (actor, argument digest, tool version) so a reused key
         # can never return an unrelated old result, and persisted to the
@@ -3045,7 +3051,15 @@ class ToolRegistry:
                     raise ValidationError(
                         f"tool {name!r}: destructive tool must declare lease_needs")
                 elif self.lease_require_mode == "warn":
-                    _log.warning("tool %r is destructive (%s) but declares no lease_needs", name, _cap)
+                    # Recorded, not warned per tool: ~70 destructive
+                    # tools would each warn at registration (the
+                    # 2026-12-10 boot flood). One summary is emitted by
+                    # report_lease_needs_summary() at the end of
+                    # register_builtins().
+                    self._lease_needs_missing[name] = _cap
+                    _log.debug(
+                        "tool %r is destructive (%s) but declares no lease_needs",
+                        name, _cap)
             spec = ToolSpec(
                 name=name,
                 fn=func,
@@ -3258,6 +3272,37 @@ class ToolRegistry:
         except Exception as exc:  # noqa: BLE001
             return Err(ToolError(f"tool module {name!r} re-register failed: {exc}"))
         return Ok({"reloaded": name, "tools": len(self._tools)})
+
+    def report_lease_needs_summary(self) -> dict[str, str]:
+        """Emit ONE warning for destructive tools without lease_needs.
+
+        Returns the recorded ``{tool: capability}`` map (also covering
+        specs adopted wholesale, e.g. the community registry, which
+        bypass do_register). Idempotent per registry: the summary is
+        emitted once, however many times registration runs.
+        """
+        if self._lease_summary_reported:
+            return dict(self._lease_needs_missing)
+        self._lease_summary_reported = True
+        missing = dict(self._lease_needs_missing)
+        for _name, _spec in self._tools.items():
+            if _name in missing or _spec.lease_needs is not None:
+                continue
+            _cap = str(getattr(_spec, "capability", "") or "")
+            if _cap in {"fs.delete", "exec.shell", "exec.code",
+                        "exec.install", "db.admin", "sys.shutdown",
+                        "social.dm", "social.bulk"}:
+                missing[_name] = _cap
+        self._lease_needs_missing = missing
+        if missing:
+            _shown = sorted(missing)[:10]
+            _more = len(missing) - len(_shown)
+            _log.warning(
+                "%d destructive tools declare no lease_needs "
+                "(lease fencing is off for them; M-14): %s%s",
+                len(missing), ", ".join(_shown),
+                f" (+{_more} more)" if _more else "")
+        return missing
 
     def register_builtins(self) -> "ToolRegistry":
         """Wire up the standard tool set. Imports are deferred per tool."""
@@ -3550,6 +3595,10 @@ class ToolRegistry:
         except Exception as exc:  # noqa: BLE001 - registry must never sink on derivation
             _log.warning("needs-brain derivation failed: %s: %s",
                          type(exc).__name__, exc)
+
+        # One summary line for the destructive tools without
+        # lease_needs, instead of one warning per tool at registration.
+        self.report_lease_needs_summary()
 
         self._builtin_registered = True
         return self

@@ -480,6 +480,12 @@ def main() -> int:
     settings = None
     try:
         settings = load_settings()
+        # Cache it process-wide: get_settings() otherwise reloads (and
+        # re-warns) on first use — the learning/broker builders call it
+        # during build_context.
+        from nomorals.core.config import set_settings
+
+        set_settings(settings)
         progress.stage("config loaded")
         # Ping FIRST — the owner DM hears "starting" before the heavy
         # context build, never after minutes of silence.

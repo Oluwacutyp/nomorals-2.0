@@ -449,9 +449,20 @@ class WeeklyOpportunityHunt:
         tools = getattr(context, "tools", None) if context is not None \
             else None
         if tools is not None:
+            # The weekly hunt runs as a scheduled tool job, granted the
+            # opportunity_hunt tool's own NET_OUT capability by the
+            # scheduler (CR-9 minimal grants) — but the inner web_search
+            # calls below run through tools.call() with no grant, so the
+            # registry's deny-closed default denied every query. Pass
+            # the same minimal NET_OUT grant the job itself was granted;
+            # the hunt's purpose is a web search, and no broader
+            # capability is needed or granted.
+            from ..core.policy import Capability, CapabilitySet
+
             def search_fn(q: str, n: int = 6):  # noqa: E306
-                outcome = tools.call("web_search", query=q,
-                                     max_results=n)
+                outcome = tools.call(
+                    "web_search", query=q, max_results=n,
+                    capabilities=CapabilitySet.of(Capability.NET_OUT))
                 if not outcome.ok:
                     err = outcome.error.message if outcome.error \
                         else "unknown"

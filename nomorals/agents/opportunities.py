@@ -697,20 +697,41 @@ class OpportunityHunter:
         seen = self.load_seen()
 
         found: list[Opportunity] = []
+        # Search failures are collected and reported ONCE per scan, not
+        # once per query: a systematic failure (e.g. the registry denying
+        # web_search for the calling actor) repeats for all 67 queries
+        # and floods the log. A capability denial means search is
+        # unavailable for the whole run — stop trying further queries.
+        search_failures = 0
+        first_search_error = ""
+        search_dead = False
         for finder_cls in FINDERS:
             finder = finder_cls()
             if finder.kind not in kinds:
                 continue
             if use_curated:
                 found.extend(finder.curated_opportunities())
-            if self.search_fn:
+            if self.search_fn and not search_dead:
                 for q in finder.queries:
                     try:
                         results = self.search_fn(q, per_query) or []
                     except Exception as exc:  # noqa: BLE001 - one bad query never kills a scan
-                        _log.warning("opportunity query failed %r: %s", q, exc)
+                        search_failures += 1
+                        if not first_search_error:
+                            first_search_error = str(exc)
+                        # Capability denial / no search backend: every
+                        # further query fails identically — stop now.
+                        if "lacks capability" in str(exc) or "lacks" in str(exc):
+                            search_dead = True
+                            break
                         continue
                     found.extend(finder.parse_results(results))
+        if search_failures:
+            _log.warning(
+                "opportunity scan: web search unavailable (%d quer%s failed; "
+                "first: %s) — returning curated results only",
+                search_failures, "y" if search_failures == 1 else "ies",
+                first_search_error)
 
         # dedupe: exact URL first, then fuzzy title
         unique: list[Opportunity] = []
@@ -789,8 +810,19 @@ def handle_money_command(tail: str, context: Any = None) -> str:
     if tools is not None:
         # Call the web_search tool directly: SearchEngine.search() has a
         # latent bug (passes freshness=, which the tool doesn't accept).
+        # The search runs with the minimal NET_OUT grant this feature
+        # legitimately needs: /money is an owner-invoked control command
+        # (and the money_scan tool is itself NET_OUT-gated), so the
+        # inner search carries the outer call's authority — it is not
+        # a self-grant by an untrusted actor. Without the explicit
+        # grant the registry's deny-closed default (grant none()) denied
+        # every query for actor 'system' and the scan failed 67 times.
+        from ..core.policy import Capability, CapabilitySet
+
         def search_fn(q: str, n: int = 6):  # noqa: E306
-            outcome = tools.call("web_search", query=q, max_results=n)
+            outcome = tools.call(
+                "web_search", query=q, max_results=n,
+                capabilities=CapabilitySet.of(Capability.NET_OUT))
             if not outcome.ok:
                 err = outcome.error.message if outcome.error else "unknown"
                 raise RuntimeError(f"search failed: {err}")

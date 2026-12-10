@@ -5,8 +5,8 @@ Post-audit H-16 changed the LLMSettings.provider default from "mock" to ""
 and made the mock opt-in only, so a setup with no NM_LLM_PROVIDER / .env
 provider (which previously booted on the scripted mock) could not start
 ``scripts/run_chat_bot.py`` at all. The fix restores bootability: an empty
-provider falls back to the mock with a prominent warning (log + stderr),
-and NM_LLM_REQUIRE_PROVIDER=1 restores the hard fail for operators who
+provider falls back to the mock with a prominent warning (stderr, once
+per process), and NM_LLM_REQUIRE_PROVIDER=1 restores the hard fail for operators who
 want strict mode. Explicit provider=mock is itself the opt-in.
 """
 
@@ -19,7 +19,7 @@ import unittest
 from contextlib import redirect_stderr
 from unittest import mock
 
-from nomorals.core.config import load_settings
+from nomorals.core.config import load_settings, reset_settings
 from nomorals.core.errors import ConfigError
 
 
@@ -32,6 +32,9 @@ def _settings(tmp: str, **overrides: str):
 
 class EmptyProviderFallbackTest(unittest.TestCase):
     def setUp(self) -> None:
+        # The mock warning is once-per-process; reset it so each test
+        # that asserts on the warning actually sees it.
+        reset_settings()
         self.tmp = tempfile.TemporaryDirectory(prefix="nm-startup-llm-")
 
     def tearDown(self) -> None:

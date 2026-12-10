@@ -934,7 +934,10 @@ def register(registry: Any) -> None:
         "Routine and silent when nothing is due; a tick with no "
         "snapshots makes no network call at all.",
         capability=Capability.FS_DELETE,
-        confirm=True,
+        # No confirm=True: scheduler-internal expiry sweep — a scheduled
+        # job never carries an interactive confirmation token, and
+        # CR-11 enforcement made every tick fail. Gated by capability
+        # + the scheduler minimal grant, and it deletes expired data only.
         result_protocol="dict_ok",
     )
     def _snapshot_prune_tick_tool() -> dict[str, Any]:
@@ -1004,7 +1007,8 @@ def register(registry: Any) -> None:
         "runs hourly. Routine and silent — a run with nothing "
         "expired deletes nothing, and a live note is never touched.",
         capability=Capability.DB_WRITE,
-        confirm=True,
+        # No confirm=True: see __snapshot_prune_tick__ — a scheduled
+        # expiry sweep cannot present an interactive confirmation token.
         result_protocol="dict_ok",
     )
     def _burn_note_tick_tool() -> dict[str, Any]:
@@ -1025,7 +1029,8 @@ def register(registry: Any) -> None:
         "minutes. Routine and silent — a run with nothing expired "
         "deletes nothing, and a live mailbox is never touched.",
         capability=Capability.DB_WRITE,
-        confirm=True,
+        # No confirm=True: see __snapshot_prune_tick__ — a scheduled
+        # expiry sweep cannot present an interactive confirmation token.
         result_protocol="dict_ok",
     )
     def _own_domain_mail_tick_tool() -> dict[str, Any]:
@@ -1046,7 +1051,8 @@ def register(registry: Any) -> None:
         "— a run with nothing expired deletes nothing, and a live "
         "share is never touched.",
         capability=Capability.DB_WRITE,
-        confirm=True,
+        # No confirm=True: see __snapshot_prune_tick__ — a scheduled
+        # expiry sweep cannot present an interactive confirmation token.
         result_protocol="dict_ok",
     )
     def _share_tick_tool() -> dict[str, Any]:

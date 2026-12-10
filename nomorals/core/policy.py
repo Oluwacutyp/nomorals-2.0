@@ -687,6 +687,10 @@ class Policy:
     is denied.
     """
 
+    # Process-wide flag for the missing-audit-sink warning: one Policy
+    # per context is constructed at boot, and each warned in turn.
+    _audit_sink_warned_global: bool = False
+
     def __init__(
         self,
         *,
@@ -1502,12 +1506,14 @@ class Policy:
         with self._lock:
             self._audit_db = db
             self._audit_sink_warned = False
+            Policy._audit_sink_warned_global = False
 
     def set_audit_log_path(self, path: str | Path) -> None:
         """Attach (or replace) the hash-chained audit log-file sink."""
         with self._lock:
             self._audit_log = PolicyAuditLog(path)
             self._audit_sink_warned = False
+            Policy._audit_sink_warned_global = False
 
     def _audit_prev_hash(self) -> str:
         if self._audit_db is None:
@@ -1574,6 +1580,14 @@ class Policy:
                 _log.warning("policy audit log persist failed", exc_info=True)
                 record_failure("policy.audit_log_persist", exc)
         if mode in ("db", "log", "both") and not wrote and not self._audit_sink_warned:
+            # Once per process, not per Policy instance: build_context
+            # (and sub-contexts) each construct a Policy, and the
+            # warning repeated on every one in the 2026-12-10 log.
+            # The instance flag still gates re-warning after a sink is
+            # attached and then replaced.
+            if Policy._audit_sink_warned_global:
+                return
+            Policy._audit_sink_warned_global = True
             self._audit_sink_warned = True
             _log.warning(
                 "policy audit_mode=%r but no %s sink is attached — "

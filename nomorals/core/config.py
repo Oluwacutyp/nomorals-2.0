@@ -2022,15 +2022,25 @@ _NO_PROVIDER_MOCK_WARNING = (
 )
 
 
+_NO_PROVIDER_MOCK_WARNED = False
+
+
 def _warn_no_provider_mock() -> None:
     """Loud warning for the empty-provider → scripted-mock fallback.
 
-    Goes to both the logger and stderr, because the whole point of the
-    fallback is that it must never be silent: a fresh install boots, but
-    the operator must know the answers are scripted.
+    Once per process, on stderr only (a single channel): load_settings()
+    is re-entered in a long-lived process — run_chat_bot loads settings
+    directly while get_settings() reloads them on first use, and the
+    learning/broker builders call get_settings() again — so without the
+    guard the same warning printed on every re-load (four lines per
+    boot in the 2026-12-10 log). Stderr is the channel because the
+    warning must be visible before logging is configured; the logger
+    call was the duplicate line.
     """
-    logging.getLogger("nomorals.core.config").warning(
-        "%s", _NO_PROVIDER_MOCK_WARNING)
+    global _NO_PROVIDER_MOCK_WARNED
+    if _NO_PROVIDER_MOCK_WARNED:
+        return
+    _NO_PROVIDER_MOCK_WARNED = True
     print(_NO_PROVIDER_MOCK_WARNING, file=sys.stderr, flush=True)
 
 
@@ -2761,8 +2771,12 @@ def set_settings(settings: Settings) -> None:
 
 def reset_settings() -> None:
     """Forget the cached settings (used by tests)."""
-    global _settings
+    global _settings, _NO_PROVIDER_MOCK_WARNED
     _settings = None
+    # A test that reloads settings with an empty provider must see the
+    # mock-fallback warning again; in production the flag stays set for
+    # the life of the process.
+    _NO_PROVIDER_MOCK_WARNED = False
 
 
 def env_var_path(env_var: str) -> str | None:

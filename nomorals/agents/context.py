@@ -319,6 +319,17 @@ def build_context(
     )
     context.ensure_permits()
 
+    # Durable policy-audit sink (H-20): audit_mode='db' with no sink
+    # attached warns once per Policy instance and keeps audit records
+    # in-memory only — and no production caller ever attached one, so
+    # every boot warned and nothing was durable. Attach the context's
+    # own database here; a non-Database handle simply gets no sink.
+    try:
+        if isinstance(database, Database):
+            context.policy.set_audit_db(database)
+    except Exception:  # noqa: BLE001 — audit must never break boot
+        _log.debug("policy audit sink attach failed", exc_info=True)
+
     if with_executor:
         from .runtime import HybridExecutor
 
@@ -803,7 +814,16 @@ def build_router(settings: Settings, bus: EventBus, *, db: Any | None = None,
     for fallback in llm.fallback_chain:
         add(fallback)
     if not router.providers():
-        if llm.allow_mock_fallback:
+        # The mock fallback (load_settings fell back for an empty
+        # provider, or the operator set provider=mock explicitly) is
+        # the last resort, not just allow_mock_fallback: a stored
+        # provider override can replace the mock provider with a
+        # keyless cloud provider that add() then skips, leaving the
+        # chain empty — the 2026-12-10 "Devon has no brain" boot, where
+        # the router held only ocr. Without this check the mock was
+        # opted into but never registered.
+        if llm.allow_mock_fallback or getattr(
+                llm, "mock_fallback_active", False):
             add("mock", primary=True)
         else:
             # No silent fake: a misconfigured chain boots model-less, and the
