@@ -15,7 +15,9 @@ nothing reaches for ``os.environ`` after construction.
 
 from __future__ import annotations
 
+import logging
 import os
+import sys
 import threading
 from dataclasses import MISSING, dataclass, field, fields, is_dataclass, replace
 from functools import lru_cache
@@ -155,8 +157,9 @@ class AdaptiveBudgetSettings:
 
 @dataclass
 class ProviderSettings:
-    # Empty = no provider configured (model-less boot, loud error).
-    # "mock" is an explicit opt-in only, never the silent default.
+    # Empty = no provider configured. The LLM layer (load_settings) falls
+    # back to the scripted mock with a loud warning unless strict mode
+    # (llm.require_provider) is opted in.
     name: str = ""
     base_url: str = ""
     api_key: str = ""
@@ -170,8 +173,10 @@ class ProviderSettings:
 
 @dataclass
 class LLMSettings:
-    # Empty = no provider configured (model-less boot, loud error).
-    # "mock" is an explicit opt-in only, never the silent default.
+    # Empty = no provider configured. load_settings() falls back to the
+    # scripted mock with a LOUD warning (never silently) so a fresh
+    # install still boots; set require_provider=True (NM_LLM_REQUIRE_PROVIDER=1)
+    # to restore the old hard-fail on an empty provider instead.
     # Modes: set provider to a real provider, or to "mock" explicitly
     # with allow_mock_fallback=True to use the scripted mock.
     provider: str = ""
@@ -242,8 +247,20 @@ class LLMSettings:
     #: nm models --promote-local <base> --lora <file>)
     #: opt-in ONLY: when no real provider configures, boot with the scripted
     #: mock instead of booting model-less. Default off — a silent mock pretending
-    #: to answer is worse than an honest "no model configured".
+    #: to answer is worse than an honest "no model configured". (The
+    #: empty-provider fallback in load_settings records itself in
+    #: mock_fallback_active instead, with a loud warning.)
     allow_mock_fallback: bool = False
+    #: Strict opt-in (NM_LLM_REQUIRE_PROVIDER=1): an empty llm.provider is
+    #: a hard ConfigError at load time instead of falling back to the
+    #: scripted mock with a loud warning. Default off — a fresh install
+    #: must boot out of the box.
+    require_provider: bool = False
+    #: Internal marker, set by load_settings() only (no env var): True
+    #: when the empty-provider fallback to the scripted mock fired.
+    #: Kept separate from allow_mock_fallback so that flag keeps meaning
+    #: "the operator opted into the mock" and its default stays False.
+    mock_fallback_active: bool = False
 
 
 @dataclass
@@ -1609,6 +1626,7 @@ _ENV_MAP: dict[str, str] = {
     "NM_WOLFRAM_APPID": "wolfram.appid",
     "NM_TMDB_API_KEY": "tmdb.api_key",
     "NM_LLM_ALLOW_MOCK_FALLBACK": "llm.allow_mock_fallback",
+    "NM_LLM_REQUIRE_PROVIDER": "llm.require_provider",
     "NM_LLM_LOCAL_LORA": "llm.local_lora",
     "NM_MASTODON_TOKEN": "social.mastodon_token",
     "NM_MEDIA_MAX_MB": "chat.media_max_mb",
@@ -1991,6 +2009,31 @@ def _settings_to_dict(settings: Settings) -> dict[str, Any]:
     return asdict(settings)
 
 
+# ── LLM provider fallback warning ──────────────────────────────────────────
+
+_NO_PROVIDER_MOCK_WARNING = (
+    "WARNING: no llm.provider configured (NM_LLM_PROVIDER is unset and no "
+    "provider is set in config) — Devon is running on the SCRIPTED MOCK "
+    "provider, which serves canned replies, not a real model. Set a real "
+    "provider, e.g. NM_LLM_PROVIDER=groq (with NM_GROQ_API_KEY), ollama, "
+    "openai, openrouter, venice, or hf, in .env or the environment. To make "
+    "startup fail instead when no provider is configured, set "
+    "NM_LLM_REQUIRE_PROVIDER=1."
+)
+
+
+def _warn_no_provider_mock() -> None:
+    """Loud warning for the empty-provider → scripted-mock fallback.
+
+    Goes to both the logger and stderr, because the whole point of the
+    fallback is that it must never be silent: a fresh install boots, but
+    the operator must know the answers are scripted.
+    """
+    logging.getLogger("nomorals.core.config").warning(
+        "%s", _NO_PROVIDER_MOCK_WARNING)
+    print(_NO_PROVIDER_MOCK_WARNING, file=sys.stderr, flush=True)
+
+
 def load_settings(
     config_file: str | os.PathLike[str] | None = None,
     *,
@@ -2090,6 +2133,32 @@ def load_settings(
 
     settings = _build(Settings, merged)
     _heal_retired_urls(settings)
+    # Startup regression fix (post-audit H-16): an empty provider used to
+    # boot on the scripted mock; the H-16 fix made it a hard ConfigError
+    # instead, so a setup with no NM_LLM_PROVIDER / .env provider could
+    # not start at all. Restore bootability, loudly: fall back to the
+    # scripted mock with a prominent warning. Strict opt-in
+    # (llm.require_provider / NM_LLM_REQUIRE_PROVIDER=1) keeps the hard
+    # fail for operators who want it. The fallback is recorded in
+    # mock_fallback_active (not allow_mock_fallback, which keeps meaning
+    # "the operator opted into the mock" and stays False by default).
+    if not (settings.llm.provider or "").strip():
+        if not settings.llm.require_provider:
+            settings = replace(
+                settings,
+                llm=replace(
+                    settings.llm, provider="mock", mock_fallback_active=True),
+            )
+            _warn_no_provider_mock()
+    elif (settings.llm.provider or "").strip().lower() in {"mock", "offline", "test"}:
+        # Setting provider=mock explicitly IS opting into the mock — the
+        # registry gate (allow_mock=True / NM_ALLOW_MOCK_PROVIDER=1) would
+        # otherwise refuse to build it and the chain would boot model-less
+        # despite an explicit choice.
+        settings = replace(
+            settings,
+            llm=replace(settings.llm, allow_mock_fallback=True),
+        )
     _validate(settings)
     return settings
 
@@ -2256,7 +2325,17 @@ def _validate(settings: Settings) -> None:
     }
     provider = (settings.llm.provider or "").strip().lower()
     if not provider:
-        problems.append("llm.provider must not be empty")
+        # Empty provider is only a hard error in strict mode
+        # (NM_LLM_REQUIRE_PROVIDER=1). Otherwise load_settings() has
+        # already fallen back to the scripted mock with a loud warning
+        # (or the caller built the tree by hand, in which case the
+        # router boots model-less / mock-fallback, not with a crash).
+        if settings.llm.require_provider:
+            problems.append(
+                "llm.provider must not be empty "
+                "(NM_LLM_REQUIRE_PROVIDER=1 is set; unset it to fall back "
+                "to the scripted mock with a warning, or set "
+                "NM_LLM_PROVIDER)")
     elif provider not in _KNOWN_PROVIDERS:
         problems.append(
             f"llm.provider {provider!r} is not a known provider "

@@ -718,7 +718,20 @@ def build_router(settings: Settings, bus: EventBus, *, db: Any | None = None,
                 kwargs["fallback_models"] = venice_fallbacks
             return kwargs
         if kind == "mock":
-            return {**common, "model": llm.openai_model or "mock-7b"}
+            # The mock's registry spec requires an explicit opt-in
+            # (allow_mock=True / NM_ALLOW_MOCK_PROVIDER=1). The settings
+            # flags allow_mock_fallback (explicit opt-in, incl. an explicit
+            # provider=mock) and mock_fallback_active (load_settings fell
+            # back to the mock for an empty provider, with a loud warning)
+            # ARE that opt-in. Without forwarding it here, build_provider
+            # raises, add() swallows it, and the chain boots model-less
+            # even though the mock was opted into.
+            kwargs: dict[str, Any] = {
+                **common, "model": llm.openai_model or "mock-7b"}
+            if llm.allow_mock_fallback or getattr(
+                    llm, "mock_fallback_active", False):
+                kwargs["allow_mock"] = True
+            return kwargs
         if kind in {"anthropic", "gemini", "deepseek"}:
             # These providers own their endpoint, default model and env
             # key fallback (ANTHROPIC_API_KEY / GEMINI_API_KEY /
