@@ -105,7 +105,8 @@ def test_lookup_key_services_registered():
     svcs = lookup_key_services()
     assert [s.id for s in svcs] == list(LOOKUP_KEY_SERVICE_IDS)
     assert [s.id for s in svcs] == [
-        "numverify", "dehashed", "intelx", "truecaller", "leakcheck"]
+        "numverify", "dehashed", "intelx", "truecaller",
+        "leakcheck", "groq", "openrouter", "venice"]
     by_id = {s.id: s for s in svcs}
     assert by_id["numverify"].env_keys == ("NM_NUMVERIFY_API_KEY",)
     assert by_id["dehashed"].env_keys == (
@@ -115,7 +116,15 @@ def test_lookup_key_services_registered():
     assert by_id["leakcheck"].env_keys == ("NM_LEAKCHECK_API_KEY",)
     for svc in svcs:
         assert svc.token_url.startswith("https://")
+    # Lookup services are pure hand-over; LLM key services
+    # (groq/openrouter/venice) also have a provision drive, so they
+    # are not pure hand-over — /keys set still works via the allowlist.
+    # Five lookup services now (leakcheck joined from lookup-deep).
+    for svc in svcs[:5]:
         assert _is_key_handoff_service(svc) is True
+    for svc in svcs[5:]:
+        assert _is_key_handoff_service(svc) is False
+        assert svc.flow and svc.validator
     assert _is_key_handoff_service(
         get_provision_service("huggingface")) is False
 

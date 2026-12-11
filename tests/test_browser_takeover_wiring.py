@@ -151,6 +151,7 @@ def _make_runtime() -> tuple[PartnerRuntime, FakeTelegramAdapter,
         "partner.platforms": "telegram",
         "partner.owner_chats": "telegram:111",
         "partner.enabled": "false",
+        "takeover.no_public_base": "warn",
     })
     context = build_context(settings, with_executor=False, with_tools=False)
     adapter = FakeTelegramAdapter("telegram")
@@ -191,7 +192,7 @@ def test_escalation_sends_telegram_to_owner_with_attempts_and_link():
     runtime, adapter, tmp = _make_runtime()
     try:
         notifier = runtime._takeover_notifier()
-        mgr = TakeoverManager(TakeoverConfig(),
+        mgr = TakeoverManager(TakeoverConfig(no_public_base="warn"),
                               data_dir=f"{tmp.name}/takeover")
         solver = ChallengeSolver(wait_s=0, takeover_manager=mgr,
                                  notifier=notifier)
@@ -219,7 +220,7 @@ def test_escalation_needs_public_base_warns_honestly():
     runtime, adapter, tmp = _make_runtime()
     try:
         notifier = runtime._takeover_notifier()
-        mgr = TakeoverManager(TakeoverConfig(),
+        mgr = TakeoverManager(TakeoverConfig(no_public_base="warn"),
                               data_dir=f"{tmp.name}/takeover")
         solver = ChallengeSolver(wait_s=0, takeover_manager=mgr,
                                  notifier=notifier)
@@ -253,7 +254,7 @@ def test_escalation_sends_only_to_owner_targets():
     runtime, adapter, tmp = _make_runtime()
     try:
         notifier = runtime._takeover_notifier()
-        mgr = TakeoverManager(TakeoverConfig(),
+        mgr = TakeoverManager(TakeoverConfig(no_public_base="warn"),
                               data_dir=f"{tmp.name}/takeover")
         solver = ChallengeSolver(wait_s=0, takeover_manager=mgr,
                                  notifier=notifier)

@@ -497,7 +497,17 @@ class TasteProfile:
 
 @dataclass
 class LiveDJ:
-    """``/mix live`` session: now-playing + vote-next + requests queue."""
+    """``/mix live`` session: now-playing + vote-next + requests queue.
+
+    NOTE (listening party, 2026-12-10): this class is DEAD — no
+    caller ever drives it (only a test instantiates it).  Its
+    vote-next behaviour lives in the party now:
+    :meth:`PartyManager.vote_track
+    <nomorals.community.parties.PartyManager.vote_track>` is the
+    one live vote-next session, with real audio behind it.  This
+    class stays for compatibility; do not wire a third session
+    class around it — extend the party instead.
+    """
 
     mix_id: str
     queue: list[str] = field(default_factory=list)

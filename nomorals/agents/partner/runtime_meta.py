@@ -112,6 +112,530 @@ def _send_rendered(runtime: Any, path: str, message: Any,
     return "sent."
 
 
+def _literary_house(context: Any) -> Any:
+    """The literary house, imported lazily (patchable in tests as
+    ``runtime_meta._literary_house`` — same seam as runtime_search)."""
+    from ...books.literary_house import LiteraryHouse
+
+    return LiteraryHouse(context)
+
+
+#: Quality priors per provider, for ORDERING house candidates only.
+#: There is no measured quality table on the provider specs, so this
+#: is a transparent prior (adjusted by model-size/name hints in
+#: :func:`_house_quality`); the real gate is the generation ping in
+#: :meth:`DevonHouseProvisioner.verify` — a candidate that does not
+#: answer is never assigned, whatever its prior.
+_HOUSE_PROVIDER_QUALITY = {
+    "anthropic": 0.90, "deepseek": 0.80, "gemini": 0.78,
+    "groq": 0.72, "venice": 0.70, "openrouter": 0.65,
+    "hf_serverless": 0.55, "ollama": 0.50, "llama_cpp": 0.50,
+    "openai_compat": 0.50,
+}
+
+
+def _house_quality(provider: str, model: str) -> float:
+    """Ordering prior 0..1 for one provider/model pair."""
+    quality = _HOUSE_PROVIDER_QUALITY.get(provider, 0.50)
+    low = (model or "").lower()
+    size = re.search(r"(\d+(?:\.\d+)?)\s*b\b", low)
+    if size:
+        billions = float(size.group(1))
+        if billions >= 70:
+            quality += 0.15
+        elif billions >= 30:
+            quality += 0.08
+        elif billions >= 13:
+            quality += 0.03
+        elif billions <= 3:
+            quality -= 0.12
+        elif billions <= 8:
+            quality -= 0.05
+    if any(word in low for word in ("flash", "mini", "small", "lite")):
+        quality -= 0.08
+    if any(word in low for word in ("sonnet", "opus", "pro", "ultra")):
+        quality += 0.05
+    if low.endswith(":free") or low == "openrouter/free":
+        quality -= 0.03
+    return max(0.05, min(0.98, quality))
+
+
+def _house_tier(quality: float) -> str:
+    if quality >= 0.75:
+        return "strong"
+    if quality >= 0.45:
+        return "standard"
+    return "small"
+
+
+class _HouseCandidate:
+    """One model the house could be provisioned onto."""
+
+    __slots__ = ("name", "provider", "model", "tier", "quality",
+                 "tags", "source", "live", "zero_cost", "local",
+                 "in_chain")
+
+    def __init__(self, *, provider: str, model: str, source: str,
+                 live: Any = None, zero_cost: bool = False,
+                 local: bool = False, in_chain: bool = False) -> None:
+        self.provider = provider
+        self.model = model
+        self.name = f"{provider}:{model}" if model else provider
+        self.source = source
+        self.live = live
+        self.zero_cost = bool(zero_cost or local)
+        self.local = bool(local)
+        self.in_chain = bool(in_chain)
+        self.quality = _house_quality(provider, model)
+        self.tier = _house_tier(self.quality)
+        tags = {"chat"}
+        if self.local:
+            tags.add("local")
+        if self.zero_cost:
+            tags.update(("free", "cheap"))
+        low = (model or "").lower()
+        if provider == "groq" or self.quality < 0.45 or any(
+                word in low for word in ("flash", "mini", "small")):
+            tags.add("fast")
+        if self.quality >= 0.75:
+            tags.update(("strong", "quality"))
+        if in_chain:
+            tags.add("chain")
+        self.tags = sorted(tags)
+
+    def as_available(self) -> dict[str, Any]:
+        return {"name": self.name, "tier": self.tier,
+                "quality": round(self.quality, 3), "tags": list(self.tags),
+                "provider": self.provider, "model": self.model,
+                "source": self.source}
+
+
+def _call_bounded(fn: Any, timeout: float) -> Any:
+    """Run ``fn()`` with a hard wall-clock bound (the worker thread is
+    abandoned, not joined, on timeout — a hung provider must not hang
+    the chat command)."""
+    from concurrent.futures import ThreadPoolExecutor
+    from concurrent.futures import TimeoutError as _FutureTimeout
+
+    pool = ThreadPoolExecutor(max_workers=1,
+                              thread_name_prefix="house-provision")
+    try:
+        return pool.submit(fn).result(timeout=timeout)
+    except _FutureTimeout:
+        raise TimeoutError(f"timed out after {timeout:.0f}s") from None
+    finally:
+        pool.shutdown(wait=False)
+
+
+class DevonHouseProvisioner:
+    """Adapter from Devon's provision system to the literary house.
+
+    Implements the duck-typed seam ``LiteraryHouse.provision`` expects
+    (``available()`` / ``assign(role, tier)`` / ``verify(model)``):
+
+    * ``available()`` — candidates from the live router chain, the
+      provider-registry specs whose auth env key is actually present
+      (vault-bridged keys land in env, so ``/keys set groq`` counts),
+      and Ollama's ``list_models`` when reachable (short timeout;
+      failure is a note, never a crash and never a fake model).  The
+      mock is excluded: scripted replies are not a house brain.
+    * ``assign(role, tier)`` — walks candidates in tier order
+      (small: fast/free/local first; strong: highest quality first;
+      standard: closest to the middle) and returns the first that
+      PASSES the generation ping.  Verification happens here, before
+      the house persists anything: a model that does not answer is
+      never handed over for assignment.
+    * ``verify(model)`` — the doctor pattern: a real
+      ``provider.chat('ping', max_tokens=8)`` round-trip (cached per
+      model), or a brain-chain ping for a model named outside the
+      candidate list (e.g. an ``NM_LITERARY_MODEL_<ROLE>`` override).
+
+    ``notes`` / ``missing_keys`` carry the honest failures for the
+    roster report.  Seams (``ping``, ``ollama_models``, ``specs``,
+    ``build``, ``brain_ping``, ``environ``) are injectable for tests.
+    """
+
+    def __init__(self, context: Any = None, *, router: Any = None,
+                 environ: Any = None, ping: Any = None,
+                 ollama_models: Any = None, specs: Any = None,
+                 build: Any = None, brain_ping: Any = None,
+                 ping_timeout: float = 30.0,
+                 ollama_timeout: float = 3.0) -> None:
+        self.context = context
+        self.router = router if router is not None else getattr(
+            context, "router", None)
+        self.environ = os.environ if environ is None else environ
+        self._ping = ping
+        self._ollama_models = ollama_models
+        self._specs = specs
+        self._build = build
+        self._brain_ping = brain_ping
+        self.ping_timeout = float(ping_timeout)
+        self.ollama_timeout = float(ollama_timeout)
+        self.notes: list[str] = []
+        self.missing_keys: list[str] = []
+        self._candidates: list[_HouseCandidate] | None = None
+        self._verify_cache: dict[str, tuple[bool, str]] = {}
+
+    # ── candidate discovery ──────────────────────────────────────────
+    def _note(self, text: str) -> None:
+        if text and text not in self.notes:
+            self.notes.append(text)
+
+    def _spec_list(self) -> list[Any]:
+        if self._specs is not None:
+            return list(self._specs)
+        try:
+            from ...llm.providers.registry import list_provider_specs
+
+            return list(list_provider_specs())
+        except Exception as exc:  # noqa: BLE001 - honest note, no crash
+            self._note(f"provider registry unavailable: {exc}")
+            return []
+
+    def candidates(self) -> list[_HouseCandidate]:
+        if self._candidates is not None:
+            return list(self._candidates)
+        specs = self._spec_list()
+        spec_by_id = {str(getattr(s, "id", "")): s for s in specs}
+        found: list[_HouseCandidate] = []
+        seen: set[tuple[str, str]] = set()
+
+        def add(candidate: _HouseCandidate) -> None:
+            key = (candidate.provider, candidate.model)
+            if key not in seen:
+                seen.add(key)
+                found.append(candidate)
+
+        # 1. The live router chain — what Devon is actually configured
+        #    to think with, in chain order.
+        chain_ollama = None
+        router = self.router
+        if router is not None:
+            try:
+                names = list(router.providers())
+            except Exception as exc:  # noqa: BLE001
+                names = []
+                self._note(f"router chain unreadable: {exc}")
+            for name in names:
+                name = str(name)
+                try:
+                    provider = router.get(name)
+                except Exception:  # noqa: BLE001
+                    provider = None
+                if provider is None:
+                    self._note(f"chain provider {name} not registered")
+                    continue
+                if name == "ollama":
+                    chain_ollama = provider
+                if name == "mock":
+                    self._note("mock is in the chain — scripted replies "
+                               "are not a house brain, skipped")
+                    continue
+                caps = getattr(provider, "capabilities", None) or set()
+                if caps and "chat" not in caps:
+                    continue
+                model = str(getattr(provider, "model_id", "")
+                            or getattr(provider, "model", "") or "")
+                if name == "ollama" and model == "ollama":
+                    model = ""  # OllamaProvider's unset-model placeholder
+                if not model:
+                    continue  # list_models / registry may still offer it
+                spec = spec_by_id.get(name)
+                try:
+                    zero_cost = bool(getattr(provider, "zero_cost", False))
+                except Exception:  # noqa: BLE001
+                    zero_cost = False
+                add(_HouseCandidate(
+                    provider=name, model=model, source="router chain",
+                    live=provider, zero_cost=zero_cost,
+                    local=bool(getattr(spec, "local", False)),
+                    in_chain=True))
+
+        # 2. Ollama's installed models, when reachable.
+        for model in self._ollama_model_names(chain_ollama):
+            add(_HouseCandidate(provider="ollama", model=model,
+                                source="ollama list_models",
+                                zero_cost=True, local=True))
+
+        # 3. Registry specs whose credential is actually present.
+        for spec in specs:
+            provider_id = str(getattr(spec, "id", "") or "")
+            if not provider_id or provider_id in ("mock", "ocr"):
+                continue
+            caps = getattr(spec, "capabilities", None) or set()
+            if caps and "chat" not in caps:
+                continue
+            model = str(getattr(spec, "default_model", "") or "")
+            if not model:
+                continue  # no safe model guess (ollama, openai_compat)
+            auth = getattr(spec, "auth", None)
+            env_keys = tuple(getattr(auth, "env_keys", ()) or ())
+            if env_keys and not any(self.environ.get(k) for k in env_keys):
+                if provider_id not in self.missing_keys:
+                    self.missing_keys.append(provider_id)
+                continue
+            local = bool(getattr(spec, "local", False))
+            add(_HouseCandidate(
+                provider=provider_id, model=model,
+                source="provider registry", local=local,
+                zero_cost=local or model.endswith(":free")
+                or model == "openrouter/free"
+                or provider_id == "groq"))
+
+        found.sort(key=lambda c: (-c.quality, c.name))
+        self._candidates = found
+        return list(found)
+
+    def _ollama_model_names(self, chain_ollama: Any) -> list[str]:
+        try:
+            if self._ollama_models is not None:
+                raw = _call_bounded(self._ollama_models,
+                                    self.ollama_timeout)
+            else:
+                provider = chain_ollama
+                if provider is None or not hasattr(provider, "list_models"):
+                    provider = self._build_provider(
+                        "ollama", "", timeout=self.ollama_timeout)
+                raw = _call_bounded(provider.list_models,
+                                    self.ollama_timeout)
+        except Exception as exc:  # noqa: BLE001 - honest failure note
+            self._note(f"ollama list_models unreachable ({exc}) — "
+                       "local Ollama models not offered")
+            return []
+        names: list[str] = []
+        for item in raw or []:
+            name = (str(item.get("name") or "") if isinstance(item, dict)
+                    else str(item or ""))
+            if name and name not in names:
+                names.append(name)
+        return names
+
+    def _build_provider(self, provider: str, model: str,
+                        timeout: float | None = None) -> Any:
+        if self._build is not None:
+            return self._build(provider, model)
+        from ...llm.providers import build_provider
+
+        return build_provider(
+            provider, model=model,
+            timeout=self.ping_timeout if timeout is None else timeout,
+            max_retries=1)
+
+    # ── the house seam ───────────────────────────────────────────────
+    def available(self) -> list[dict[str, Any]]:
+        return [c.as_available() for c in self.candidates()]
+
+    def _ranked(self, tier: str) -> list[_HouseCandidate]:
+        pool = self.candidates()
+
+        def preferred(c: _HouseCandidate) -> int:
+            return 0 if {"fast", "free", "local"} & set(c.tags) else 1
+
+        if tier == "small":
+            return sorted(pool, key=lambda c: (preferred(c), c.quality,
+                                               c.name))
+        if tier == "strong":
+            return sorted(pool, key=lambda c: (-c.quality,
+                                               0 if c.in_chain else 1,
+                                               c.name))
+        return sorted(pool, key=lambda c: (abs(c.quality - 0.55),
+                                           preferred(c), -c.quality,
+                                           c.name))
+
+    def assign(self, role: str, tier: str) -> str:
+        """First candidate for ``tier`` that actually answers a ping.
+
+        The ping runs HERE, before the house persists the assignment —
+        a failed candidate is skipped for the next one, and when
+        nothing answers the empty string tells the house honestly
+        that this role has no verified model."""
+        for candidate in self._ranked(str(tier or "standard")):
+            ok, _detail = self.verify_detail(candidate.name)
+            if ok:
+                return candidate.name
+        return ""
+
+    def verify(self, model: str) -> bool:
+        return self.verify_detail(model)[0]
+
+    def verify_detail(self, model: str) -> tuple[bool, str]:
+        model = str(model or "")
+        if not model:
+            return False, "no model named"
+        if model in self._verify_cache:
+            return self._verify_cache[model]
+        candidate = next((c for c in self.candidates()
+                          if c.name == model), None)
+        if candidate is None and ":" in model:
+            provider, _, named = model.partition(":")
+            known = {str(getattr(s, "id", "")) for s in self._spec_list()}
+            if provider in known and named:
+                candidate = _HouseCandidate(
+                    provider=provider, model=named, source="named model")
+        if candidate is not None:
+            result = self._ping_candidate(candidate)
+        else:
+            result = self._ping_brain(model)
+        self._verify_cache[model] = result
+        if not result[0]:
+            self._note(result[1])
+        return result
+
+    def _ping_candidate(self, candidate: _HouseCandidate,
+                        ) -> tuple[bool, str]:
+        try:
+            if self._ping is not None:
+                outcome = _call_bounded(
+                    lambda: self._ping(candidate), self.ping_timeout)
+                if isinstance(outcome, tuple):
+                    ok, detail = bool(outcome[0]), str(outcome[1] or "")
+                else:
+                    ok, detail = bool(outcome), ""
+                return ok, detail or (
+                    f"{candidate.name} answered ping" if ok else
+                    f"{candidate.name} ping failed")
+            provider = candidate.live
+            if provider is None:
+                provider = self._build_provider(candidate.provider,
+                                                candidate.model)
+            from ...llm.base import Message, SamplingParams
+
+            resp = _call_bounded(
+                lambda: provider.chat([Message.user("ping")],
+                                      SamplingParams(max_tokens=8)),
+                self.ping_timeout)
+            ok = bool(getattr(resp, "ok", False)) \
+                and not getattr(resp, "error", None)
+            if ok:
+                return True, f"{candidate.name} answered ping"
+            error = str(getattr(resp, "error", "") or "empty reply")
+            return False, f"{candidate.name} ping failed: {error[:160]}"
+        except Exception as exc:  # noqa: BLE001 - failure is the answer
+            return False, f"{candidate.name} ping failed: {exc}"
+
+    def _ping_brain(self, model: str) -> tuple[bool, str]:
+        """Verify a model named outside the candidate list (an env
+        override) through the brain chain — the route the house
+        actually calls — and say plainly that is what was verified."""
+        try:
+            if self._brain_ping is not None:
+                outcome = _call_bounded(
+                    lambda: self._brain_ping(model), self.ping_timeout)
+                if isinstance(outcome, tuple):
+                    return bool(outcome[0]), str(outcome[1] or "")
+                return bool(outcome), ""
+            if self.context is None:
+                return False, (f"{model} is not a known provider:model "
+                               "and no brain is wired to verify it")
+            from ...llm.base import Message, SamplingParams
+            from ...llm.brain import brain_for
+
+            brain = brain_for(self.context)
+            resp = brain.chat([Message.user("ping")],
+                              SamplingParams(max_tokens=8),
+                              task_kind="chat",
+                              timeout_s=self.ping_timeout)
+            if getattr(resp, "ok", False):
+                return True, (f"brain chain answered ping for {model} "
+                              "(named outside the candidate list; "
+                              "verified via brain routing)")
+            error = str(getattr(resp, "error", "") or "empty reply")
+            return False, f"brain ping for {model} failed: {error[:160]}"
+        except Exception as exc:  # noqa: BLE001
+            return False, f"brain ping for {model} failed: {exc}"
+
+
+def _house_provisioner(context: Any) -> DevonHouseProvisioner:
+    """The production house provisioner (patchable in tests)."""
+    return DevonHouseProvisioner(context)
+
+
+def _provision_house(house: Any, adapter: Any) -> dict[str, Any]:
+    """Provision ``house`` through ``adapter``, verify-before-persist.
+
+    ``LiteraryHouse.provision`` persists a persona's model even when
+    verification failed (and its available-pool fallback can resurrect
+    a candidate ``assign`` already rejected), so the snapshot taken
+    here is restored for every failed row and re-saved: nothing
+    unverified stays persisted.  Verified rows keep their assignment.
+    """
+    personas: list[Any] = []
+    try:
+        personas = list(house.list_personas())
+    except Exception:  # noqa: BLE001 - snapshot is best-effort
+        personas = []
+    before = {str(getattr(p, "id", "")): (getattr(p, "model", ""),
+                                          getattr(p, "model_tier", ""))
+              for p in personas}
+    try:
+        report = house.provision(adapter)
+    except Exception:
+        for persona in personas:
+            saved = before.get(str(getattr(persona, "id", "")))
+            if saved is not None:
+                persona.model, persona.model_tier = saved
+        raise
+    rolled_back: list[str] = []
+    by_id = {str(getattr(p, "id", "")): p for p in personas}
+    for row in report.get("roles") or []:
+        if row.get("ok"):
+            continue
+        persona_id = str(row.get("persona_id") or "")
+        persona = by_id.get(persona_id)
+        saved = before.get(persona_id)
+        if persona is None or saved is None:
+            continue
+        if (getattr(persona, "model", ""),
+                getattr(persona, "model_tier", "")) != saved:
+            persona.model, persona.model_tier = saved
+            rolled_back.append(persona_id)
+    if rolled_back:
+        save = getattr(house, "_save", None)
+        if callable(save):
+            save()
+    report["rolled_back"] = rolled_back
+    return report
+
+
+def _render_house_provision(report: dict[str, Any],
+                            adapter: Any = None) -> str:
+    """The roster report: role -> tier -> model -> ok/detail, with
+    each follow-up command on its own copyable line."""
+    rows = list(report.get("roles") or [])
+    summary = report.get("summary") or {}
+    total = int(summary.get("personas") or len(rows))
+    ok_count = int(summary.get("ok")
+                   if summary.get("ok") is not None
+                   else sum(1 for r in rows if r.get("ok")))
+    tiers = summary.get("tiers") or {}
+    tier_text = " · ".join(f"{tier} {tiers[tier]}"
+                            for tier in ("small", "standard", "strong")
+                            if tiers.get(tier))
+    lines = [f"🏠 literary house provisioned — {ok_count}/{total} "
+             f"personas verified" + (f" ({tier_text})" if tier_text else "")]
+    for row in rows:
+        mark = "✅" if row.get("ok") else "❌"
+        model = str(row.get("model") or "no verified model")
+        lines.append(
+            f"  {mark} {row.get('role', '?')} ({row.get('persona', '?')})"
+            f" · {row.get('tier', '?')} → {model}")
+        detail = str(row.get("detail") or "")
+        if detail:
+            lines.append(f"      {detail}")
+    if report.get("rolled_back"):
+        lines.append("  unverified assignments were rolled back — "
+                     "nothing unproven was persisted.")
+    for note in getattr(adapter, "notes", []) or []:
+        lines.append(f"  note: {note}")
+    lines.append("provision again: `/model house`")
+    lines.append("house status: `/model house status`")
+    for provider_id in getattr(adapter, "missing_keys", []) or []:
+        lines.append(f"add a {provider_id} key: `/keys set {provider_id}`")
+        lines.append(f"or fetch one: `/provision {provider_id}`")
+    return "\n".join(lines)
+
+
 class RuntimeMetaMixin:
     """RuntimeMetaMixin for :class:`PartnerRuntime`."""
 
@@ -4316,17 +4840,80 @@ class RuntimeMetaMixin:
         return (f"style override for {where}: {field} = {words[1]} "
                 f"(delta on the mined profile; /style reset clears it).")
 
+    def _house_status_line(self) -> str:
+        """One line of literary-house provision status for plain
+        ``/model`` — how many personas carry a provisioned model,
+        plus the copyable command that provisions/verifies them."""
+        try:
+            house = _literary_house(self.context)
+            personas = list(house.list_personas())
+        except Exception as exc:  # noqa: BLE001 - status never crashes
+            record_failure("runtime_meta._house_status_line", exc)
+            return ("house: status unavailable "
+                    f"({exc}) — provision: `/model house`")
+        provisioned = sum(1 for p in personas
+                          if str(getattr(p, "model", "") or ""))
+        return (f"house: {provisioned}/{len(personas)} personas "
+                "provisioned with a model — provision/verify: "
+                "`/model house`")
+
+    def _control_model_house(self, parts: list[str]) -> str:
+        """``/model house`` — provision the literary house.
+
+        Builds the Devon provisioner adapter over the live system
+        (router chain + provider registry + Ollama), verifies each
+        candidate with a real generation ping BEFORE anything is
+        persisted, then renders the roster report.  ``/model house
+        status`` is the read-only roster; ``/model provision-house``
+        is an alias.  The legacy provider switch is untouched — this
+        never rebuilds the router or persists a provider override."""
+        if parts and parts[0].lower() == "status" and len(parts) == 1:
+            try:
+                house = _literary_house(self.context)
+                personas = list(house.list_personas())
+            except Exception as exc:  # noqa: BLE001
+                return f"house status unavailable: {exc}"
+            lines = [f"🏠 literary house — {len(personas)} personas:"]
+            for persona in personas:
+                model = str(getattr(persona, "model", "") or
+                            "no provisioned model")
+                tier = str(getattr(persona, "model_tier", "") or "?")
+                lines.append(
+                    f"  {getattr(persona, 'role', '?')} "
+                    f"({getattr(persona, 'name', '?')}) · {tier} "
+                    f"→ {model}")
+            lines.append("provision/verify: `/model house`")
+            return "\n".join(lines)
+        if parts:
+            return ("usage: `/model house` provisions and verifies the "
+                    "literary house; `/model house status` shows the "
+                    "roster without pinging anything.")
+        try:
+            house = _literary_house(self.context)
+            adapter = _house_provisioner(self.context)
+            report = _provision_house(house, adapter)
+        except Exception as exc:  # noqa: BLE001 - honest failure line
+            record_failure("runtime_meta._control_model_house", exc)
+            return (f"house provisioning failed: {exc} — nothing was "
+                    "persisted. Retry: `/model house`")
+        return _render_house_provision(report, adapter)
+
     def _control_model(self, arg: str) -> str:
         """Live model switch — no restart.
 
         ``/model`` reports what is answering; ``/model <provider> [fallback …]``
         rebuilds the router in place. The choice is persisted to the kv_store
         (the same store ``nm models --set-provider`` writes), so it also
-        survives a restart.
+        survives a restart. ``/model house`` (alias
+        ``/model provision-house``) provisions the literary house
+        instead — see :meth:`_control_model_house`.
         """
         parts = [p for p in (arg or "").split() if p]
         if not parts:
-            return f"model: {self._model_status_line()}"
+            return (f"model: {self._model_status_line()}\n"
+                    f"{self._house_status_line()}")
+        if parts[0].lower() in ("house", "provision-house"):
+            return self._control_model_house(parts[1:])
         provider = parts[0].lower()
         chain = [p.lower() for p in parts[1:]]
 

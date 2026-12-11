@@ -1247,7 +1247,7 @@ class Scheduler:
         limit = int(getattr(self, "result_limit", 2000) or 0)
         return out[:limit] if limit > 0 else out
 
-    #: Columns added after the original migrations.  Migration v95
+    #: Columns added after the original migrations.  Migration v96
     #: carries them properly; this lazy path stays harmless for
     #: databases that predate it (or were built by hand in tests).
     _POLICY_COLUMNS = {
@@ -1429,7 +1429,12 @@ class Scheduler:
         ``"minimal"`` (default): exactly the tool's declared
         capability, looked up live in the registry — a named, minimal
         grant, never ``all()``. Unknown / capability-less / ``"owner"``
-        tools get ``CapabilitySet.none()`` (deny-closed). ``"all"``:
+        / ``"none"`` tools get ``CapabilitySet.none()`` (deny-closed).
+        A declared capability outside ``Capability.ALL`` (``finance``,
+        ``network``, … — tools extend the namespace, see
+        ``core/policy.py``) is still granted exactly: gating it to
+        ``none()`` would make every scheduled finance job fail at
+        fire time with "actor lacks 'finance'". ``"all"``:
         the legacy full grant, only when explicitly configured.
         NOTE: a capability-less tool is ungated inside the registry
         itself (``registry.py`` checks only ``if spec.capability``) —
@@ -1450,7 +1455,7 @@ class Scheduler:
                 except Exception:  # noqa: BLE001 - lookup failure is deny-closed
                     spec = None
         cap = str(getattr(spec, "capability", "") or "").strip() if spec is not None else ""
-        if cap and cap in Capability.ALL:
+        if cap and cap not in ("owner", "none"):
             return CapabilitySet.of(cap)
         return CapabilitySet.none()
 

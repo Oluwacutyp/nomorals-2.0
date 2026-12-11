@@ -1591,6 +1591,35 @@ class RuntimeGroupMixin:
         posts are system output: the §33 gate and the group's
         quiet mode apply, and every outcome — landed or
         suppressed, with its reason — is journaled."""
+        # B1 (dead-things revival): opt-in new-member auto-dossier.
+        # No-ops unless the group opted in (/gsettings lookupwatch
+        # on); dossiers each member at most once per group.
+        # Delivery is admins-only via the group audit log (/glog) —
+        # the dossier never posts in the group itself.
+        try:
+            from ..lookup_watch import handle_new_member
+
+            def _deliver_lookup_dossier(text: str) -> None:
+                surface._audit(
+                    key, "lookup_watch_dossier",
+                    user_id=str(user_id), dossier=text)
+                surface.store.save()
+
+            _member = {}
+            try:
+                _member = surface.member(key, user_id) or {}
+            except Exception:  # noqa: BLE001 - enrichment is optional
+                _member = {}
+            handle_new_member(
+                self.context, key,
+                {"user_id": str(user_id),
+                 "username": username or _member.get("username", ""),
+                 "name": name or _member.get("name", ""),
+                 "phone": _member.get("phone", ""),
+                 "email": _member.get("email", "")},
+                deliver=_deliver_lookup_dossier)
+        except Exception as exc:  # noqa: BLE001 - join hook must not break
+            _log.debug("lookup watch join hook skipped: %s", exc)
         from ...social.chat.group_notices import (
             reputation_warning_lines,
         )
@@ -7709,6 +7738,9 @@ class RuntimeGroupMixin:
                 "`/gsettings tax PCT` · "
                 "`/gsettings warns N` · "
                 + mute_default_offer,
+                "`/gsettings lookupwatch on|off` — opt-in "
+                "new-member auto-dossier (admins-only, lands in "
+                + cmd("/glog") + ")",
                 "`/gsettings fine N` · "
                 "`/gsettings governance N`",
                 "`/gsettings filter add WORD` · "
@@ -7985,6 +8017,17 @@ class RuntimeGroupMixin:
         if head == "economy" and rest.lower() in ("on", "off"):
             surface.update_settings(key, economy_enabled=on)
             return f"economy {'on' if on else 'off'}."
+        if head == "lookupwatch" and rest.lower() in ("on", "off"):
+            # B1 (dead-things revival): opt-in new-member
+            # auto-dossier. Admin-gated by the handler gate above;
+            # dossiers land in /glog only, never in the group.
+            from ..lookup_watch import set_opt_in
+            set_opt_in(self.context, key, on)
+            return ("lookup watch on — new members get an "
+                    "admins-only dossier in " + cmd("/glog") + "."
+                    if on else
+                    "lookup watch off — no auto-dossiers for new "
+                    "members.")
         if head == "tax" and rest.rstrip("%").isdigit():
             pct = max(0, min(25, int(rest.rstrip("%"))))
             surface.update_settings(key, transfer_tax_pct=pct)
@@ -20405,6 +20448,10 @@ class RuntimeGroupMixin:
     def _control_balance(self, message):  # type: ignore[no-untyped-def]
         key, err = self._economy_gate(message)
         if err:
+            if self._group_key_or_none(message) is None:
+                # B-3: a DM /balance is a read-only listing, not a
+                # refusal — the member's sparks per group, no spends.
+                return self._control_balance_dm(message)
             return err
         from ...social.chat.typography import Card, sparks
 
@@ -20493,6 +20540,232 @@ class RuntimeGroupMixin:
         if exch_cfg.get("enabled", True):
             buttons.append([("🔄 Convert", "convert")])
         return self._card(message, card, buttons)
+
+    def _control_balance_dm(self, message):  # type: ignore[no-untyped-def]
+        """DM-safe read-only balance listing (B-3): the member's
+        sparks, bank, estate gems and quest readiness in every
+        group they belong to that Devon serves. Read-only — no
+        spending, no claiming, no transfers from a DM; the reply
+        says so. Groups whose economy is off are skipped, never
+        invented."""
+        from ...social.chat.typography import sparks
+
+        surface = self._group_surface()
+        user_id = str(message.sender_id or message.sender or "")
+        lines = ["💰 your balances — read-only here; "
+                 "spend and claim inside the group:"]
+        shown = 0
+        for grp in surface.groups_for_member(user_id):
+            key = str(grp.get("key") or "")
+            if not key or grp.get("kind") == "channel":
+                continue
+            if not surface.economy_on(key):
+                continue
+            econ = surface.economy
+            wallet = econ.balance(key, user_id)
+            bank = econ.bank_balance(key, user_id)
+            estate = surface.estate_summary(key, user_id)
+            progress = econ.quest_progress(key, user_id)
+            ready = sum(1 for q in progress.values()
+                        if q.get("complete") and not q.get("claimed"))
+            bits = [f"💰 {sparks(wallet)}"]
+            if bank:
+                bits.append(f"banked {sparks(bank)}")
+            if estate.get("gems"):
+                bits.append(f"{estate['gems']} estate 💎")
+            bits.append(f"quests {ready}/{len(progress)} ready")
+            title = str(grp.get("title") or key)
+            lines.append(f"• {title}: " + " · ".join(bits))
+            shown += 1
+        if not shown:
+            return ("you have no balances in any group I serve yet — "
+                    "join a group and say something there first.")
+        lines.append("run /balance inside a group for the full card.")
+        return "\n".join(lines)
+
+    def _control_tokens(self, tail, message):  # type: ignore[no-untyped-def]
+        """``/tokens`` — the TokenEconomy transfer/admin surface
+        (D-4), wired at last: members transfer tokens and pay
+        the treasury; group admins reverse bad entries, verify
+        the ledger, list flags and clear them. Every spending
+        path refuses BEFORE moving anything (insufficient
+        balance, invalid target, flagged account, cap) — a
+        refusal never takes a fee or a partial leg.
+
+        Grammar (all inside the group; the economy gate applies):
+          /tokens                  — your token balance + flags
+          /tokens transfer @member <n> [reason]
+          /tokens treasury <n>     — pay tokens to the treasury
+          /tokens reverse <entry>  — admin: reverse a ledger entry
+          /tokens verify           — admin: ledger integrity check
+          /tokens flags [member]   — admin: active flags
+          /tokens clear <member>   — admin: clear a member's flags
+        """
+        from ...community.token_economy import TokenEconomy
+
+        key, err = self._economy_gate(message)
+        if err:
+            return err
+        surface = self._group_surface()
+        user_id = str(message.sender_id or message.sender or "")
+        # The token view MUST sit on the surface's own economy
+        # store (same ledger the group commands settle into) —
+        # persistent_token_economy() with no data_dir would bind
+        # the default home dir and read a different ledger.
+        tok = TokenEconomy(key, data_dir=surface.economy.data_dir)
+        econ = surface.economy
+        words = str(tail or "").strip().split()
+        verb = words[0].lower() if words else "balance"
+
+        def _usage() -> str:
+            return ("/tokens — transfer @member <n> · treasury <n> · "
+                    "reverse <entry> · verify · flags [member] · "
+                    "clear <member> (admin)")
+
+        def _admin_only() -> str | None:
+            if self._group_admin_ok(message):
+                return None
+            return "that's an admin job — only a group admin can do that."
+
+        def _ensure_verified(member: str) -> None:
+            # Presence-based verification, the same rule the
+            # message path applies on a member's first message:
+            # a member in the room is verified; the token layer
+            # never invents a binding for a stranger.
+            if member and not econ.is_verified(key, member):
+                econ.verify_member(key, member)
+
+        if verb in ("balance", ""):
+            bal = tok.balance(user_id)
+            flagged = tok.is_flagged(user_id)
+            lines = [f"🪙 your tokens: {bal} "
+                     f"({tok.currency_label})",
+                     f"group treasury: {tok.treasury_balance()}"]
+            if flagged:
+                lines.append("🚩 your account is flagged — transfers "
+                             "are paused until an admin clears it.")
+            lines.append(_usage())
+            return "\n".join(lines)
+
+        if verb == "transfer":
+            if len(words) < 3:
+                return "usage: /tokens transfer @member <amount> [reason]"
+            target, fail = self._named_ref(surface, key, words[1], message)
+            if target is None:
+                return fail or "I can't find that member here."
+            try:
+                amount = int(words[2])
+            except ValueError:
+                return "the amount has to be a whole number."
+            if amount <= 0:
+                return "the amount has to be positive."
+            if target == user_id:
+                return "you can't transfer tokens to yourself."
+            _ensure_verified(user_id)
+            _ensure_verified(target)
+            if tok.is_flagged(user_id):
+                return ("🚩 your account is flagged — transfers are "
+                        "paused until an admin clears it. Nothing moved.")
+            if tok.is_flagged(target):
+                return ("🚩 that member's account is flagged — the "
+                        "transfer is refused. Nothing moved.")
+            if tok.balance(user_id) < amount:
+                return (f"you have {tok.balance(user_id)} tokens — "
+                        f"not {amount}. Nothing moved.")
+            reason = " ".join(words[3:])[:200]
+            if not tok.transfer(user_id, target, amount, reason=reason):
+                return ("the transfer was refused (cap, flag or "
+                        "balance changed) — nothing moved.")
+            return (f"✅ sent {amount} tokens to <{target}> — "
+                    f"your balance is now {tok.balance(user_id)}.")
+
+        if verb == "treasury":
+            if len(words) < 2:
+                return "usage: /tokens treasury <amount>"
+            try:
+                amount = int(words[1])
+            except ValueError:
+                return "the amount has to be a whole number."
+            if amount <= 0:
+                return "the amount has to be positive."
+            _ensure_verified(user_id)
+            if tok.is_flagged(user_id):
+                return ("🚩 your account is flagged — treasury "
+                        "payments are paused until an admin clears it. "
+                        "Nothing moved.")
+            if tok.balance(user_id) < amount:
+                return (f"you have {tok.balance(user_id)} tokens — "
+                        f"not {amount}. Nothing moved.")
+            if not tok.to_treasury(user_id, amount):
+                return "the treasury payment was refused — nothing moved."
+            return (f"✅ paid {amount} tokens to the treasury — "
+                    f"your balance is now {tok.balance(user_id)}.")
+
+        if verb == "reverse":
+            blocked = _admin_only()
+            if blocked:
+                return blocked
+            if len(words) < 2:
+                return "usage: /tokens reverse <entry id>"
+            try:
+                entry_id = int(words[1])
+            except ValueError:
+                return "the entry id has to be a whole number."
+            entry = tok.reverse(entry_id)
+            if entry is None:
+                return ("no such entry, or it was already reversed — "
+                        "nothing changed.")
+            return (f"✅ reversed entry #{entry_id} — the compensating "
+                    f"entry #{entry.entry_id} is on the ledger "
+                    f"({entry.amount:+d}); the original stays on record.")
+
+        if verb == "verify":
+            blocked = _admin_only()
+            if blocked:
+                return blocked
+            report = tok.verify_ledger()
+            ok = report["sequential_ids"] and report["reversals_balanced"]
+            return ("🔍 token ledger: "
+                    f"{report['entries']} entries · "
+                    f"ids sequential: {'yes' if report['sequential_ids'] else 'NO'} · "
+                    f"reversals balanced: {'yes' if report['reversals_balanced'] else 'NO'} · "
+                    f"active flags: {report['flags']} — "
+                    + ("✅ ledger is sound." if ok
+                       else "⚠️ ledger needs eyes — see /tokens flags."))
+
+        if verb == "flags":
+            blocked = _admin_only()
+            if blocked:
+                return blocked
+            member = words[1] if len(words) > 1 else ""
+            found = tok.flags(member)
+            if not found:
+                return "no active token flags." + (
+                    f" ({member} is clean.)" if member else "")
+            lines = ["🚩 active token flags:"]
+            for flag in found:
+                lines.append(f"• {flag.get('member')} — "
+                             f"{flag.get('kind')}: {flag.get('detail')}")
+            lines.append("clear one with /tokens clear <member>.")
+            return "\n".join(lines)
+
+        if verb == "clear":
+            blocked = _admin_only()
+            if blocked:
+                return blocked
+            if len(words) < 2:
+                return "usage: /tokens clear <member>"
+            target, fail = self._named_ref(surface, key, words[1], message)
+            if target is None:
+                return fail or "I can't find that member here."
+            cleared = tok.clear_flag(target, by=user_id)
+            if not cleared:
+                return f"{target} has no active token flags."
+            return (f"✅ cleared {cleared} active flag(s) for "
+                    f"{target} — transfers are open again. "
+                    f"(Cleared flags stay in the audit history.)")
+
+        return _usage()
 
     def _control_mine(self, message):  # type: ignore[no-untyped-def]
         key, err = self._economy_gate(message)
@@ -20646,6 +20919,53 @@ class RuntimeGroupMixin:
                           [[("🪙 My balance", "balance")]],
                           tag_user_id=recipient)
 
+    def _gshop_dj_request(self, key: str, user_id: str,
+                          title: str) -> str:  # type: ignore[no-untyped-def]
+        """Fulfil a bought DJ Request (group shop, 50 sparks).
+
+        With a track title and a live party, the track is queued
+        at the top of the party queue — the purchase does what the
+        shelf promises.  Without a title, without a live party, or
+        when the queue refuses it, the buy is banked as a priority
+        token: the buyer's next ``/party request`` jumps the queue.
+        Never raises and never loses a paid buy to an exception —
+        the fallback is always the banked token.
+        """
+        try:
+            from ...community.parties import _party_manager
+
+            manager = _party_manager(self.context)
+            party = manager.store.live(key)
+            title = (title or "").strip()
+            if party is not None and title:
+                track = manager.request_track(party, user_id, title,
+                                              priority=True)
+                if track is not None:
+                    return (f"🎧 DJ Request — **{track['title']}** "
+                            "jumps the queue at tonight's party!")
+            manager.store.grant_dj_token(key, user_id)
+            if party is not None and title:
+                return ("🎧 DJ Request banked — the queue wouldn't "
+                        "take it right now, so your next /party "
+                        "request jumps the queue instead.")
+            if party is not None:
+                return ("🎧 DJ Request banked — your next /party "
+                        "request jumps the queue.")
+            return ("🎧 DJ Request banked for the next party — your "
+                    "next /party request jumps the queue.")
+        except Exception:  # noqa: BLE001 — a paid buy is never lost
+            try:
+                from ...community.parties import PartyStore, _party_root
+
+                root = _party_root(self.context)
+                store = PartyStore(root / "parties") \
+                    if root else PartyStore()
+                store.grant_dj_token(key, user_id)
+            except Exception:  # noqa: BLE001 — best effort only
+                pass
+            return ("🎧 DJ Request banked — your next /party request "
+                    "jumps the queue.")
+
     def _control_gshop(self, tail, message) -> str:  # type: ignore[no-untyped-def]
         key, err = self._economy_gate(message)
         if err:
@@ -20656,6 +20976,9 @@ class RuntimeGroupMixin:
         user_id = str(message.sender_id or message.sender or "")
         text = str(tail or "").strip()
         if text.lower().startswith("buy "):
+            # ``buy <item> [extra]`` — the extra is the item's
+            # argument where one takes one (DJ Request takes the
+            # track title: ``/gshop buy dj_request <song>``).
             raw = text[4:].strip()
             item_id = raw.split(None, 1)[0].lower() if raw else ""
             arg = raw.split(None, 1)[1].strip() if len(
@@ -20692,18 +21015,15 @@ class RuntimeGroupMixin:
                 return (f"💎 {grant['name']} is yours — granted "
                         "for gems and ledgered.")
             # arg-gated items refuse BEFORE the charge: a DJ request
-            # with no party live, or a nickname with no name, must
-            # never take sparks for nothing.
+            # with no track, or a nickname with no name, must never
+            # take sparks for nothing.  A DJ Request with a track
+            # but no live party is NOT refused — the buy banks a
+            # priority token for the next party (the token is the
+            # value; _gshop_dj_request banks it, never loses it).
             if item_id == "dj_request":
                 if not arg:
                     return ("DJ Request needs a track: "
                             "`gshop buy dj_request <track title>`.")
-                from ...community.parties import live_party
-                _mgr, _party = live_party(self.context, key)
-                if _party is None:
-                    return ("no party is live right now — DJ requests "
-                            "queue into a live party. Your sparks were "
-                            "not spent; start a party first.")
             if item_id == "nickname_change" and not arg:
                 return ("Nickname Change needs a name: "
                         "`gshop buy nickname_change <name>`.")
@@ -20737,6 +21057,22 @@ class RuntimeGroupMixin:
                             "claimed for my bot-system posts, so I'm "
                             "not dropping it here. Your sparks were "
                             "not spent.")
+            # DJ Request: parse the track title (``/gshop buy
+            # dj_request <track>`` — the title rides ``arg``, or
+            # embedded in the item id) and keep the party manager
+            # for the post-buy queue.  No live-party refusal here —
+            # the buy banks a priority token when no party is live
+            # (see _gshop_dj_request); the token is the value.
+            dj_track = ""
+            dj_manager = None
+            if item_id == "dj_request" \
+                    or item_id.startswith("dj_request "):
+                dj_track = (item_id[len("dj_request"):].strip()
+                            or (arg or "").strip())
+                item_id = "dj_request"
+                from ...community.parties import _party_manager
+                dj_manager = _party_manager(self.context,
+                                            chat=message.chat)
             grant = surface.economy.buy_status(key, user_id, item_id)
             if grant is None:
                 item = STATUS_SHOP.get(item_id)
@@ -20753,6 +21089,25 @@ class RuntimeGroupMixin:
                     f"{item['cost']}, you have "
                     f"{surface.economy.balance(key, user_id)}.",
                     [[("⛏️ Mine", "mine"), ("🛠️ Work", "work")]])
+            if item_id == "dj_request":
+                from ...community.parties import grant_dj_request_token
+                grant_dj_request_token(key, user_id,
+                                       store=dj_manager.store)
+                if dj_track:
+                    party = dj_manager.store.live(key)
+                    if party is not None:
+                        track = dj_manager.request_track(
+                            party, user_id, dj_track)
+                        if track is not None:
+                            return (f"🎧 DJ Request bought — "
+                                    f"**{track['title']}** jumps the "
+                                    "party queue!")
+                    return ("🎧 DJ Request bought and banked — your "
+                            "next /party request jumps the queue. "
+                            "(That track couldn't be queued just now; "
+                            "the token is safe.)")
+                return ("🎧 DJ Request bought — your next track "
+                        "request jumps the party queue!")
             if item_id == "pinned_message":
                 surface.grant_pin(key, user_id)
                 return ("📌 Pinned Message bought — your next "
@@ -20764,27 +21119,10 @@ class RuntimeGroupMixin:
                 return (f"📣 SHOUT-OUT for {who}! bought with "
                         "sparks, heard by the whole group.")
             if item_id == "dj_request":
-                # the pre-charge check found a live party; queue the
-                # bought track at the top of its queue.
-                from ...community.parties import live_party
-                _mgr, _party = live_party(self.context, key)
-                track = None
-                if _mgr is not None and _party is not None:
-                    track = _mgr.request_track(_party, user_id, arg)
-                    if track is not None and _party.queue:
-                        _party.queue.remove(track)
-                        _party.queue.insert(0, track)
-                        _mgr.store.put(_party)
-                if track is None:
-                    # the party ended between check and charge: refund
-                    surface.economy.award(key, user_id,
-                                          int(grant["cost"]),
-                                          "refund: dj_request — party ended",
-                                          ref="refund:dj_request")
-                    return ("the party ended before your track queued — "
-                            "sparks refunded.")
-                return (f"🎧 DJ Request — **{track['title']}** jumps "
-                        "to the front of the party queue!")
+                # DJ Request is SOLD with an effector: the named
+                # track jumps the live party queue, or the buy is
+                # banked as a priority token for the next request.
+                return self._gshop_dj_request(key, user_id, arg)
             if item_id == "nickname_change":
                 surface.economy.set_nickname(key, user_id, arg)
                 return (f"✏️ your group nickname is now **{arg}** "

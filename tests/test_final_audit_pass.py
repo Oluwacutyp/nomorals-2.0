@@ -370,37 +370,85 @@ def test_aa45_tool_delegates_to_canonical_composition(tmp_path):
 
 
 def test_aa45_cron_registrar_runs_same_composition(tmp_path):
+    """The digest registrar is a delegating shim, not a second job.
+
+    Given the durable scheduler it delegates to ensure_finance_jobs
+    (the one live path: job "finance digest", tool finance_digest);
+    running that tool composes the identical digest.  Given an async
+    cron scheduler it refuses instead of minting a duplicate job.
+    """
     import asyncio
 
     from nomorals.finance import digest as digest_mod
+    from nomorals.finance import jobs as jobs_mod
+    from nomorals.finance import tools as tools_mod
 
     _RecordingNotifier.published = []
-    actions = {}
-    scheduled = []
+
+    class _FakeDurableScheduler:
+        def __init__(self):
+            self.jobs: list[dict] = []
+
+        def list_jobs(self):
+            return list(self.jobs)
+
+        def add(self, name, spec, kind, payload, **_kw):
+            job = {"id": f"job-{len(self.jobs)}", "name": name,
+                   "spec": spec, "kind": kind, "payload": payload}
+            self.jobs.append(job)
+            return job
 
     class _FakeCronScheduler:
         async def list_cron_jobs(self):
             return []
 
         def register_action(self, action, fn):
-            actions[action] = fn
+            raise AssertionError(
+                "async surface must not register a duplicate digest job")
 
         async def schedule_cron(self, task_id, cron, action,
                                 parameters=None):
-            scheduled.append((task_id, cron, action))
+            raise AssertionError(
+                "async surface must not schedule a duplicate digest job")
 
     ctx = _finance_ctx(tmp_path)
-    ok = asyncio.run(digest_mod.ensure_finance_digest_job(
-        _FakeCronScheduler(), ctx))
-    assert ok is True
-    assert scheduled == [(digest_mod.FINANCE_WEEKLY_TASK_ID,
-                          digest_mod.FINANCE_WEEKLY_CRON,
-                          digest_mod.FINANCE_WEEKLY_ACTION)]
+    # Async surface: honest refusal, no second path.
+    assert asyncio.run(digest_mod.ensure_finance_digest_job(
+        _FakeCronScheduler(), ctx)) is False
+    # Durable surface: delegation schedules the one live job, and the
+    # tool it runs composes the identical digest.
+    sched = _FakeDurableScheduler()
+    assert asyncio.run(digest_mod.ensure_finance_digest_job(
+        sched, ctx)) is True
+    assert [j["name"] for j in sched.list_jobs()] == [
+        jobs_mod.FINANCE_ALERTS_JOB, jobs_mod.FINANCE_DIGEST_JOB]
+    digest_job = [j for j in sched.list_jobs()
+                  if j["name"] == jobs_mod.FINANCE_DIGEST_JOB][0]
+    assert digest_job["payload"] == {"tool": "finance_digest", "args": {}}
+    assert asyncio.run(digest_mod.ensure_finance_digest_job(
+        sched, ctx)) is True  # idempotent: no second row
+    assert len(sched.list_jobs()) == 2
+
+    class _Reg:
+        def __init__(self):
+            self.fns = {}
+
+        def register(self, name, **kw):
+            def deco(fn):
+                self.fns[name] = fn
+                return fn
+            return deco
+
+    reg = _Reg()
+    tools_mod.register(reg)
     with patch("nomorals.agents.notifier.Notifier",
                _RecordingNotifier):
-        asyncio.run(actions[digest_mod.FINANCE_WEEKLY_ACTION]())
+        via_tool = reg.fns["finance_digest"](ctx)
+        direct = digest_mod.compose_weekly_digest(ctx)
+    assert via_tool["ok"] is True and via_tool["delivered"] is True
+    assert via_tool["text"] == direct["text"]
     assert [k for k, _, _ in _RecordingNotifier.published] == [
-        "finance_digest"]
+        "finance_digest", "finance_digest"]
 
 
 # ── AA-51: one /mandate branch, gate on the live path ───────────────

@@ -264,6 +264,27 @@ _OLD_V11_SQL_CHECKSUM = (
     "5e780202d4110b9e750b2a35b32b034c5665bbada972e5e21796d2f16ba990f5"
 )
 
+#: The scheduler branch and main both claimed migration 95
+#: (``scheduler_engine_root`` vs ``media_queue_chat_id``).  At the
+#: merge the scheduler migration was renumbered to 96, its fn
+#: unchanged.  A database that booted the scheduler branch carries
+#: version 95 recorded as ``scheduler_engine_root`` with that fn's
+#: checksums; validating it against main's v95 SQL would refuse to
+#: migrate and brick boot.  The runner renumbers exactly that known
+#: row 95 -> 96 (audited), after which main's v95 is pending and
+#: applies normally.  Any other v95 mismatch still refuses.
+_V95_SCHEDULER_NAME = "scheduler_engine_root"
+_V96_SCHEDULER_VERSION = 96
+
+#: Reason recorded (audit table + warning log) when the v95 row is renumbered.
+_V95_RENUMBER_REASON = (
+    "scheduler branch applied scheduler_engine_root as migration 95; "
+    "main applied media_queue_chat_id as 95. Scheduler migration "
+    "renumbered to 96 at merge (fn unchanged, stored checksums match "
+    "the v96 definition); bookkeeping row moved 95 -> 96 so main's "
+    "v95 can apply. No schema change in this step."
+)
+
 #: Reason recorded (audit table + warning log) when the known v11 edit is blessed.
 _V11_REPAIR_REASON = (
     "CR-12 fix rewrote migration 0011_fix_achievements in place "
@@ -812,6 +833,8 @@ class MigrationRunner:
         """
         with self._migration_lock(timeout_s=lock_timeout_s):
             problems = self.validate(migrations)
+            if problems and self._renumber_v95_scheduler(migrations):
+                problems = self.validate(migrations)
             if problems:
                 # Known-edit auto-repair (CR-12): the in-place v11 rewrite
                 # bricks every database that applied the old v11. When the
@@ -921,6 +944,72 @@ class MigrationRunner:
         return applied
 
     # ── operator tools (explicit only, never automatic) ──────────────────────
+    def _renumber_v95_scheduler(
+        self, migrations: Sequence[Migration]
+    ) -> bool:
+        """Move a known scheduler-at-v95 row to v96.  True if moved.
+
+        Only the exact known collision is touched: version 95 recorded
+        as ``scheduler_engine_root`` whose stored checksums match the
+        current v96 definition of that same migration, v95 now defined
+        as a different migration, and no v96 row yet.  The move is a
+        bookkeeping-only UPDATE inside a transaction, audited with
+        operator ``auto-v95-renumber``; the schema the fn built stays
+        exactly as applied, and the now-pending v95 applies next in
+        the same ``apply_all`` run.  Anything else returns False and
+        the caller refuses as usual.
+        """
+        by_version = {m.version: m for m in migrations
+                      if not m.repeatable}
+        v95 = by_version.get(95)
+        v96 = by_version.get(_V96_SCHEDULER_VERSION)
+        if v95 is None or v96 is None:
+            return False
+        if v96.name != _V95_SCHEDULER_NAME or v95.name == _V95_SCHEDULER_NAME:
+            return False
+        done = self.applied()
+        record = done.get(95)
+        if record is None or _V96_SCHEDULER_VERSION in done:
+            return False
+        if str(record.get("name") or "") != _V95_SCHEDULER_NAME:
+            return False
+        stored_source = record.get("source_checksum")
+        if stored_source:
+            if not _checksum_matches(stored_source, v96.source_checksum):
+                _log.warning(
+                    "migration 95 recorded as %s but its stored source "
+                    "hash is not the known scheduler fn; refusing to "
+                    "renumber", _V95_SCHEDULER_NAME)
+                return False
+        elif not _checksum_matches(record.get("checksum") or "",
+                                   v96.checksum):
+            _log.warning(
+                "migration 95 recorded as %s but its stored hash is "
+                "not the known scheduler fn; refusing to renumber",
+                _V95_SCHEDULER_NAME)
+            return False
+        _log.warning(
+            "migration 95 was applied as %s on the scheduler branch; "
+            "renumbering its bookkeeping row to 96 (audited) so "
+            "0095_%s can apply", _V95_SCHEDULER_NAME, v95.name)
+        with self.db.transaction():
+            self._audit_event(
+                "renumber",
+                version=_V96_SCHEDULER_VERSION,
+                label=v96.label,
+                old_checksum=str(record.get("checksum") or ""),
+                new_checksum=v96.checksum,
+                reason=_V95_RENUMBER_REASON,
+                operator="auto-v95-renumber",
+            )
+            self.db.execute(
+                f"UPDATE {self.TABLE} SET version = ?, checksum = ?, "
+                "source_checksum = ? WHERE version = 95",
+                (_V96_SCHEDULER_VERSION, v96.checksum,
+                 v96.source_checksum),
+            )
+        return True
+
     def _v11_legacy_edit(self, migrations: Sequence[Migration]) -> str | None:
         """Check the known CR-12 v11 edit, without mutating anything.
 

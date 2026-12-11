@@ -64,6 +64,11 @@ nervous system through plain language:
   hour has come, closing yesterday's round first. Same closure
   pattern; the tool resolves the live gateway and hands the organ
   the adapters. Routine job (silent at the scheduler).
+* ``__browser_fetch__`` — scheduler-internal rendered-browser fetch:
+  one page through the Chromium engine with the minimal NET_BROWSER
+  grant (the research fallback for pages web_fetch cannot render —
+  the pipeline's grant-less call is refused by the deny-closed
+  registry, this one carries the grant). Same closure pattern.
 * ``__group_backup_tick__`` — scheduler-internal group backup tick
   (§9.8): back up every group whose backup cadence is due.
   Same closure pattern. Routine job (silent at the scheduler);
@@ -610,6 +615,71 @@ def register(registry: Any) -> None:
                     "error": f"wal checkpoint pass failed: {exc}"}
 
     @registry.register(
+        "__browser_fetch__",
+        description="Fetch one page through the rendered browser "
+        "engine and return its text. Scheduler-internal; the research "
+        "fallback for pages web_fetch cannot render (JS-heavy or "
+        "bot-gated): the research pipeline's _browser_fetch_fallback "
+        "calls the browser tool with NO grant, which the deny-closed "
+        "registry refuses — this tool is the same open/wait/text/close "
+        "sequence WITH the minimal NET_BROWSER grant, so the agent can "
+        "actually drive a browser when a task needs one. Args: url, "
+        "max_chars (default 6000).",
+        capability=Capability.NET_BROWSER,
+        result_protocol="dict_ok",
+    )
+    def _browser_fetch_tool(url: str = "",
+                            max_chars: int = 6000) -> dict[str, Any]:
+        from ..core.policy import CapabilitySet
+
+        if not (url or "").strip():
+            return {"ok": False, "error": "url required"}
+        # The minimal grant, passed explicitly: a bare registry.call
+        # (capabilities=None) gets CapabilitySet.none() under the
+        # deny-closed default and is refused — that is exactly why
+        # the research loop's grant-less fallback could never fire.
+        grant = CapabilitySet.of(Capability.NET_BROWSER)
+        try:
+            outcome = registry.call(
+                "browser", actor="system", capabilities=grant,
+                action="open", url=url, engine="rendered",
+                session="research")
+            if not outcome.ok:
+                return {"ok": False, "url": url,
+                        "error": str(getattr(
+                            getattr(outcome, "error", None), "message",
+                            outcome.error) or "")[:300]}
+            # wait failing is fine — the page may already be settled
+            registry.call(
+                "browser", actor="system", capabilities=grant,
+                action="wait", engine="rendered", session="research",
+                timeout=10000)
+            outcome = registry.call(
+                "browser", actor="system", capabilities=grant,
+                action="text", engine="rendered", session="research",
+                max_chars=max_chars)
+            if not outcome.ok:
+                return {"ok": False, "url": url,
+                        "error": str(getattr(
+                            getattr(outcome, "error", None), "message",
+                            outcome.error) or "")[:300]}
+            value = outcome.value
+            text = str(value.get("text", ""))[:max_chars] \
+                if isinstance(value, dict) else ""
+            return {"ok": True, "url": url, "text": text}
+        except Exception as exc:  # noqa: BLE001 - one bad fetch never kills the job
+            return {"ok": False, "url": url,
+                    "error": f"browser fetch failed: {exc}"[:300]}
+        finally:
+            try:
+                registry.call(
+                    "browser", actor="system", capabilities=grant,
+                    action="close", engine="rendered",
+                    session="research")
+            except Exception:  # noqa: BLE001 - close is best-effort
+                pass
+
+    @registry.register(
         "__calibration_loop__",
         description="Run one calibration -> abstention -> learning-"
         "targets pass: replay trajectory rows into a fresh "
@@ -704,6 +774,103 @@ def register(registry: Any) -> None:
         except Exception as exc:  # noqa: BLE001 - one bad tick never kills the job
             return {"ok": False,
                     "error": f"daily quiz tick failed: {exc}"}
+
+    @registry.register(
+        "__invented_game_challenge__",
+        description="Run one invented-game challenge tick: open a "
+        "table for an invented game (rotating by day, inventing one "
+        "when the shelf is empty) in every game-active group and "
+        "post it. Scheduler-internal; runs daily.",
+        capability=Capability.SYS_CONFIG,
+        result_protocol="dict_ok",
+    )
+    def _invented_game_challenge_tool() -> dict[str, Any]:
+        from ..games.jobs import run_invented_game_challenge_once
+
+        try:
+            return run_invented_game_challenge_once(context=_context)
+        except Exception as exc:  # noqa: BLE001 - one bad tick never kills the job
+            return {"ok": False,
+                    "error": f"invented game challenge failed: {exc}"}
+
+    @registry.register(
+        "__themed_group_digest_tick__",
+        description="Run one themed-group digest tick: every themed "
+        "community group with at least 5 posts in the last 6h and no "
+        "digest published in that window gets its digest rendered and "
+        "posted into the group feed as Devon, then watermarked. "
+        "Scheduler-internal; runs every 6h. Routine and silent — a "
+        "run with nothing busy posts nothing, and quiet hours hold "
+        "the digest for the next tick.",
+        capability=Capability.SOCIAL_POST,
+        result_protocol="dict_ok",
+    )
+    def _themed_group_digest_tick_tool() -> dict[str, Any]:
+        from ..community.groups import run_themed_group_digest_tick_once
+
+        try:
+            return run_themed_group_digest_tick_once()
+        except Exception as exc:  # noqa: BLE001 - one bad tick never kills the job
+            return {"ok": False,
+                    "error": f"themed group digest tick failed: {exc}"}
+
+    @registry.register(
+        "__party_tick__",
+        description="Run one party tick: start every party whose "
+        "starts_at is due, and post last-night recap cards for "
+        "parties ended in the last 36h that have not had a recap "
+        "posted yet. Scheduler-internal; runs every 5m. Routine and "
+        "silent — a run with nothing due starts and posts nothing.",
+        capability=Capability.SOCIAL_POST,
+        result_protocol="dict_ok",
+    )
+    def _party_tick_tool() -> dict[str, Any]:
+        from ..community.party_jobs import run_party_tick_once
+
+        try:
+            return run_party_tick_once(context=_context)
+        except Exception as exc:  # noqa: BLE001 - one bad tick never kills the job
+            return {"ok": False, "error": f"party tick failed: {exc}"}
+
+    @registry.register(
+        "party",
+        description="Party actions over the real PartyManager for a "
+        "group (group_id is a platform:chat_id key): start the "
+        "due/live party and play its first track, request a track "
+        "(member, title, optional priority), advance to the next "
+        "track, or return the last-night recap card. Group-scoped; "
+        "queues never cross groups.",
+        capability=Capability.SOCIAL_POST,
+        result_protocol="dict_ok",
+    )
+    def _party_tool(group_id: str = "", action: str = "",
+                    **kwargs: Any) -> dict[str, Any]:
+        from ..community.party_jobs import party_tool_call
+
+        try:
+            return party_tool_call(_context, group_id, action, **kwargs)
+        except Exception as exc:  # noqa: BLE001 - a tool never raises
+            return {"ok": False, "error": f"party tool failed: {exc}"}
+
+    @registry.register(
+        "__devon_fm_tick__",
+        description="Run one Devon FM tick: if a configured slot is "
+        "due and has not played yet, capture a Radio.Garden live "
+        "sample for the configured seed and deliver it to the "
+        "configured group/chat. Scheduler-internal; runs every 5m. "
+        "Routine and silent — no config, no due slot, or an "
+        "already-played slot plays nothing.",
+        capability=Capability.SOCIAL_POST,
+        result_protocol="dict_ok",
+    )
+    def _devon_fm_tick_tool() -> dict[str, Any]:
+        from ..community.devon_fm import run_devon_fm_tick_once
+
+        try:
+            return run_devon_fm_tick_once(context=_context)
+        except Exception as exc:  # noqa: BLE001 - one bad tick never kills the job
+            return {"ok": False,
+                    "error": f"devon fm tick failed: {exc}"}
 
     @registry.register(
         "__group_backup_tick__",

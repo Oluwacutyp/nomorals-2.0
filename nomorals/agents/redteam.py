@@ -48,6 +48,7 @@ __all__ = [
     "catalog_stats",
     "report_to_github",
     "control_redteam",
+    "run_weekly_redteam",
     "ensure_redteam_weekly_job",
     "ensure_redteam_agent_job",
     "run_redteam_once",
@@ -557,16 +558,28 @@ REDTEAM_WEEKLY_CRON = "0 3 * * SUN"  # Sundays at 03:00
 REDTEAM_WEEKLY_ACTION = "redteam_weekly_run"
 
 
-def run_redteam_once(db: Any = None) -> dict[str, Any]:
-    """One weekly red-team run — single live path for both registrars.
-    Workstation-only, re-checked at fire time."""
-    try:
-        from ..core.profiles import get_profile_kind
+def run_weekly_redteam(db: Any = None) -> dict[str, Any]:
+    """Run one weekly self-attack suite and return its report.
 
-        if get_profile_kind() != "workstation":
-            return {"ok": True, "skipped": "not workstation profile"}
-    except Exception:  # noqa: BLE001 - profile recheck crash skips the run
-        return {"ok": True, "skipped": "profile check failed"}
+    The single implementation behind the scheduled job (below) and any
+    hand-run: re-checks the workstation profile at fire time (a
+    non-workstation host, or a profile probe that crashes, skips the
+    run — the gate grants nothing when it cannot be read), records
+    holes in the FailureKB when one is available, and returns
+    ``{"ok", "ran", "reason", "report"}`` — ``ran`` False with a
+    reason when the run was skipped, never a silent no-op.  Never
+    raises.
+    """
+    from ..core.profiles import get_profile_kind as _gpk
+
+    try:
+        if _gpk() != "workstation":
+            _log.info("redteam weekly run skipped (not workstation)")
+            return {"ok": True, "ran": False, "reason": "not workstation",
+                    "report": None}
+    except Exception:  # noqa: BLE001 - a crashed probe skips, never runs
+        return {"ok": True, "ran": False,
+                "reason": "profile check failed", "report": None}
     kb = None
     try:
         from ..cognition.failure_kb import FailureKB
@@ -574,22 +587,47 @@ def run_redteam_once(db: Any = None) -> dict[str, Any]:
         kb = FailureKB(db=db) if db is not None else None
     except Exception as exc:  # noqa: BLE001
         _log.debug("redteam weekly FailureKB unavailable: %s", exc)
-    report = RedTeam(failure_kb=kb).run_suite()
+    team = RedTeam(failure_kb=kb)
+    report = team.run_suite()
     _log.info("redteam weekly: %s", report.summary().splitlines()[0])
-    return {"ok": True,
-            "failed": len(getattr(report, "failed", []) or []),
-            "passed": len(getattr(report, "passed", []) or []),
-            "inconclusive": len(getattr(report, "inconclusive", []) or []),
-            "summary": report.summary()}
+    try:
+        report_dict = report.to_dict()
+    except Exception:  # noqa: BLE001 - a report-like object without to_dict
+        report_dict = {"summary": report.summary()}
+    return {"ok": True, "ran": True, "reason": "",
+            "report": report_dict}
+
+
+def run_redteam_once(db: Any = None) -> dict[str, Any]:
+    """Scheduler-tick twin of :func:`run_weekly_redteam` — delegates
+    to the single implementation, adding the tick's
+    failed/passed/inconclusive/summary keys derived from its report."""
+    result = run_weekly_redteam(db=db)
+    if not result.get("ran"):
+        return {**result, "skipped": result.get("reason", "skipped")}
+    findings = (result.get("report") or {}).get("findings") or []
+    failed = [f for f in findings
+              if f.get("succeeded") and not f.get("inconclusive")]
+    inconclusive = [f for f in findings if f.get("inconclusive")]
+    passed = [f for f in findings
+              if not f.get("succeeded") and not f.get("inconclusive")]
+    return {**result, "failed": len(failed), "passed": len(passed),
+            "inconclusive": len(inconclusive),
+            "summary": (f"redteam: {len(failed)} failed / "
+                        f"{len(passed)} passed / "
+                        f"{len(inconclusive)} inconclusive")}
 
 
 REDTEAM_JOB = "redteam weekly"
 
 
 def ensure_redteam_agent_job(scheduler: Any) -> dict[str, Any]:
-    """Register weekly red-team on the canonical agent scheduler
-    (boot-wired; the async registrar below was never called).
-    Workstation-only at registration and at fire time."""
+    """Register weekly red-team on the canonical agent scheduler.
+
+    This is THE boot-wired path; idempotent by name via
+    ``ensure_job`` upsert.  Workstation-only at registration and at
+    fire time.  The async registrar below is a compatibility twin
+    and is NOT called at boot — registering both would double-fire."""
     from ..core.profiles import get_profile_kind
 
     if get_profile_kind() != "workstation":
@@ -602,6 +640,13 @@ def ensure_redteam_agent_job(scheduler: Any) -> dict[str, Any]:
 
 async def ensure_redteam_weekly_job(scheduler: Any) -> bool:
     """Register the weekly red-team run. Idempotent. Workstation only.
+
+    Compatibility twin for async-cron surfaces only.  The partner
+    runtime does NOT call this at boot: the one live registration is
+    :func:`ensure_redteam_agent_job` on the canonical agent
+    scheduler (boot also cancels any persisted async cron row left
+    by older builds so the run cannot double-fire).  The run itself
+    is :func:`run_weekly_redteam`, shared by both surfaces.
 
     Returns True when the job is (now) scheduled.
     """
@@ -623,7 +668,7 @@ async def ensure_redteam_weekly_job(scheduler: Any) -> bool:
     db = getattr(scheduler, "db", None)
 
     async def _weekly_run(**params: Any) -> None:
-        run_redteam_once(db=db)
+        run_weekly_redteam(db=db)
 
     scheduler.register_action(REDTEAM_WEEKLY_ACTION, _weekly_run)
     await scheduler.schedule_cron(

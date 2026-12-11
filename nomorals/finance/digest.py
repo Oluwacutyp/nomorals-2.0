@@ -18,10 +18,14 @@ pace flags).
 The composition now lives here, once, as
 :func:`compose_weekly_digest`.  The ``finance_digest`` tool delegates
 to it, and the legacy cron registrar — kept for its
-``ensure_email_triage_job``-pattern signature, with
-:mod:`nomorals.finance.jobs` recorded as the registrar of record for
-the partner runtime — runs the same function, so any surface that
-ever schedules it produces the identical digest.
+``ensure_email_triage_job``-pattern signature — is now a thin
+delegating shim over :func:`nomorals.finance.jobs.ensure_finance_jobs`,
+the registrar of record for the partner runtime.  There is exactly
+one scheduling path for the digest; this module never registers a
+second job that could drift from it.  On a scheduler that is not
+the durable one (e.g. the async cron scheduler) the shim refuses
+honestly instead of minting a duplicate job — the digest already
+runs through ``ensure_finance_jobs`` on the durable scheduler.
 """
 
 from __future__ import annotations
@@ -41,6 +45,9 @@ from .ledger import Ledger, format_naira
 
 _log = get_logger("nomorals.finance")
 
+#: Retired async-cron identity for the digest job.  Kept so existing
+#: imports keep working; the live job is ``"finance digest"`` on the
+#: durable scheduler (see :func:`ensure_finance_digest_job`).
 FINANCE_WEEKLY_TASK_ID = "finance.weekly_digest"
 FINANCE_WEEKLY_CRON = "0 9 * * SUN"  # Sunday 09:00, local
 FINANCE_WEEKLY_ACTION = "finance.weekly_digest"
@@ -155,49 +162,40 @@ def _tracker_goals_section(context: Any) -> str:
 
 
 async def ensure_finance_digest_job(scheduler: Any, context: Any) -> bool:
-    """Register the weekly finance digest on an async cron scheduler.
+    """Register the weekly finance digest — by delegating, not duplicating.
 
-    Idempotent.  NOT the partner runtime's registrar — that is
-    :func:`nomorals.finance.jobs.ensure_finance_jobs`, which
-    schedules the ``finance_digest`` tool.  This registrar remains
-    for async-scheduler surfaces; its run executes the same
-    :func:`compose_weekly_digest`, so the digest is identical
-    whichever surface schedules it.  A canonical agent scheduler
-    delegates to that live registrar instead.
+    The digest's one scheduling path is
+    :func:`nomorals.finance.jobs.ensure_finance_jobs` (canonical
+    agent scheduler, job ``"finance digest"``, tool
+    ``finance_digest``, registered there via ``ensure_job`` upsert,
+    composing via :func:`compose_weekly_digest`).  This registrar is
+    a compatibility shim over it: given the canonical scheduler it
+    delegates and reports whether the digest job is (now) scheduled;
+    given anything else (e.g. the async cron scheduler) it returns
+    False and logs why instead of minting a second job that could
+    drift from — or double-fire against — the live one.
+
+    The ``context`` argument is accepted for signature compatibility
+    with the other ``ensure_*_job`` registrars; the delegated path
+    does not need it.
     """
     from ..scheduler.ensure import is_canonical_scheduler
 
     if is_canonical_scheduler(scheduler):
-        from .jobs import ensure_finance_jobs
+        from .jobs import FINANCE_DIGEST_JOB, ensure_finance_jobs
 
-        ensure_finance_jobs(scheduler)
-        return True
-    try:
-        existing = await scheduler.list_cron_jobs()
-    except Exception as exc:  # noqa: BLE001
-        _log.warning("finance digest: could not list cron jobs: %s", exc)
-        return False
-    if any(getattr(j, "task_id", "") == FINANCE_WEEKLY_TASK_ID
-           for j in existing):
-        return True
-
-    async def _weekly_run(**params: Any) -> None:
         try:
-            result = compose_weekly_digest(context)
-            if result.get("delivered"):
-                _log.info("finance weekly digest delivered")
-            else:
-                _log.warning("finance weekly digest composed but the "
-                             "Notifier publish failed")
+            results = ensure_finance_jobs(scheduler)
         except Exception as exc:  # noqa: BLE001
-            _log.warning("finance weekly digest failed: %s", exc)
-
-    scheduler.register_action(FINANCE_WEEKLY_ACTION, _weekly_run)
-    await scheduler.schedule_cron(
-        FINANCE_WEEKLY_TASK_ID,
-        FINANCE_WEEKLY_CRON,
-        FINANCE_WEEKLY_ACTION,
-        parameters={},
-    )
-    _log.info("finance weekly digest scheduled (%s)", FINANCE_WEEKLY_CRON)
-    return True
+            _log.warning("finance digest: delegation failed: %s", exc)
+            return False
+        for result in results:
+            if result.get("name") == FINANCE_DIGEST_JOB and (
+                    result.get("scheduled") or result.get("already_scheduled")):
+                return True
+        return False
+    _log.info(
+        "finance weekly digest: not registered on %s — the digest "
+        "runs through ensure_finance_jobs on the durable scheduler",
+        type(scheduler).__name__)
+    return False

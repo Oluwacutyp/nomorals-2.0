@@ -717,9 +717,42 @@ def lyric_job_bound_s(audio_path: str) -> float:
     return lyric_render_deadline_s(duration) + 300.0
 
 
+def list_lyric_video_presets() -> list[dict[str, str]]:
+    """The lyric-video typography presets chat can choose from."""
+    from .motion_studio.typography import list_presets
+
+    return [{"name": str(p["name"]), "label": str(p["label"])}
+            for p in list_presets()]
+
+
+def list_lyric_video_grades() -> list[dict[str, str]]:
+    """The lyric-video colour grades chat can choose from."""
+    from .motion_studio.grading import list_grades
+
+    return [{"name": str(p["name"]), "label": str(p["label"])}
+            for p in list_grades()]
+
+
+def lyric_video_look(preset: str = "", grade_preset: str = ""
+                     ) -> tuple[str, str]:
+    """Validate a preset/grade pair from chat: unknown names fall
+    back to the defaults (``neon_pop`` / no grade) and the fallback
+    is reported by the caller.  Returns ``(preset, grade)``."""
+    presets = {p["name"] for p in list_lyric_video_presets()}
+    grades = {p["name"] for p in list_lyric_video_grades()}
+    preset = (preset or "neon_pop").strip()
+    if preset not in presets:
+        preset = "neon_pop"
+    grade = (grade_preset or "").strip()
+    if grade and grade not in grades:
+        grade = ""
+    return preset, grade
+
+
 def build_lyric_video(audio_path: str, title: str, artist: str, *,
                       out: str | None = None,
                       preset: str = "neon_pop",
+                      grade_preset: str = "",
                       size: tuple[int, int] | None = None,
                       fps: float | None = None,
                       deadline_s: float | None = None,
@@ -782,7 +815,9 @@ def build_lyric_video(audio_path: str, title: str, artist: str, *,
     except Exception:  # noqa: BLE001 - probe failure falls back
         song_duration = result.duration or None
     path = studio.make_lyric_video(audio, lyrics_arg, out=out,
-                                   preset=preset, size=size, fps=fps,
+                                   preset=preset,
+                                   grade_preset=grade_preset,
+                                   size=size, fps=fps,
                                    deadline_s=lyric_render_deadline_s(
                                        song_duration, deadline_s),
                                    stall_s=(LYRIC_RENDER_STALL_S
@@ -793,6 +828,7 @@ def build_lyric_video(audio_path: str, title: str, artist: str, *,
     render_s = round(time.monotonic() - started, 2)
     record = {"path": path, "title": result.title, "artist": result.artist,
               "source": result.source, "timing": timing,
+              "preset": preset, "grade_preset": grade_preset,
               "synced_lines": len(result.synced_lines),
               "plain_lines": len(result.plain_lines),
               "duration": result.duration, "render_s": render_s}

@@ -163,6 +163,34 @@ def test_duck_ensure_job_on_fake_scheduler():
     assert c["id"] != a["id"]  # no update_job on fake: remove+add
 
 
+def test_duck_ensure_job_remove_failure_still_adds_new():
+    """Broken delete path on a duck scheduler: stale row stays, the
+    reconciled spec still lands (pre-ensure_job registrar behaviour)."""
+    class Fake:
+        def __init__(self):
+            self.jobs = [{"id": "stale", "name": "a job",
+                          "spec": "every 60s", "kind": "tool",
+                          "payload": {"tool": "t"}}]
+
+        def list_jobs(self):
+            return list(self.jobs)
+
+        def add(self, name, spec, kind, payload, **kw):
+            job = {"id": "new", "name": name, "spec": spec,
+                   "kind": kind, "payload": payload, **kw}
+            self.jobs.append(job)
+            return job
+
+        def remove(self, ref):
+            raise RuntimeError("delete down")
+
+    fake = Fake()
+    out = ensure_job(fake, "a job", "every 5m", "tool", {"tool": "t"})
+    assert out["status"] == "updated" and out["id"] == "new"
+    assert out["remove_failed"] is True
+    assert [j["id"] for j in fake.jobs] == ["stale", "new"]
+
+
 # ── churn registrar regression: two simulated boots ─────────────────
 
 def test_two_boots_no_churn_representative_registrars():

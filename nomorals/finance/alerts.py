@@ -529,14 +529,41 @@ def render_alerts(alerts: list[Alert],
 # ── scheduler hook (follows the digest.py pattern) ─────────────────────
 
 async def ensure_alerts_job(scheduler: Any, context: Any) -> bool:
-    """Register the 15-minute alert evaluation job. Idempotent."""
+    """Register the 15-minute alert evaluation job. Idempotent.
+
+    One live scheduling path at boot: given the canonical agent
+    scheduler this delegates to
+    :func:`nomorals.finance.jobs.ensure_finance_jobs` (``ensure_job``
+    upsert), which already registers the ``"finance alerts"`` job
+    (every 15m, tool ``finance_alert`` action ``check`` with
+    delivery) — the same :func:`evaluate_alerts` this module's own
+    run would call — and reports whether that job is (now)
+    scheduled.  Given an async cron scheduler it registers the
+    async action below instead (same evaluation, same Notifier
+    delivery) as a compatibility twin.
+
+    Do NOT register the job on both schedulers in one process: the
+    two firings would each evaluate and each notify, double-delivering
+    every repeating alert.  In the partner runtime the canonical
+    path (``ensure_finance_jobs``, called at boot) is the one that
+    runs; this registrar is not boot-called.
+    """
     from ..scheduler.ensure import is_canonical_scheduler
 
     if is_canonical_scheduler(scheduler):
-        from .jobs import ensure_finance_jobs
+        from .jobs import FINANCE_ALERTS_JOB, ensure_finance_jobs
 
-        ensure_finance_jobs(scheduler)
-        return True
+        try:
+            results = ensure_finance_jobs(scheduler)
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("alerts: delegation failed: %s", exc)
+            return False
+        for result in results:
+            if result.get("name") == FINANCE_ALERTS_JOB and (
+                    result.get("scheduled")
+                    or result.get("already_scheduled")):
+                return True
+        return False
     try:
         existing = await scheduler.list_cron_jobs()
     except Exception as exc:  # noqa: BLE001

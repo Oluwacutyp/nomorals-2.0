@@ -64,6 +64,10 @@ def _engine(registry: Any) -> Any:
 
 def _player(platform: str, sender: str, name: str) -> Any:
     from ..games.players import Player
+    if (sender or "").strip().lower() == "devon":
+        # C-4: the brain plays as herself through her own wallet
+        from .economy import devon_player
+        return devon_player()
     return Player.from_sender(platform, sender, name or sender)
 
 
@@ -72,10 +76,16 @@ def register(registry: Any) -> None:
         "games",
         description=(
             "Play, host, and invent games. Actions: list (what's playable), "
-            "start (open a game: game name, players), move (play a turn), "
+            "start (open a game: game name, players; tournament=<id> "
+            "links the table to a bracket so its result advances it), "
+            "move (play a turn), "
             "state (current board/transcript), join (enter a live game), "
             "spectate (watch), invent (design a brand-new game from a theme), "
-            "tournament (start a multi-game bracket), trivia_bank (the "
+            "tournament (start a multi-game bracket), leaderboard (the "
+            "points board, game= narrows it), season (this quarter's "
+            "group board, chat= the group), ratings (the ELO boards, "
+            "game= narrows it), profile (a player's record, name=), "
+            "trivia_bank (the "
             "verified Library question bank behind trivia: sub=status "
             "(stock by source + admission rate) | refill (run one "
             "refiller tick)). Purging the bank is owner-only and is "
@@ -98,12 +108,66 @@ def register(registry: Any) -> None:
         rounds: int = 3,
         stake: int = 0,
         sub: str = "",
+        tournament: str = "",
     ) -> dict[str, Any]:
         """Run a game action and return the result."""
         action = (action or "").strip().lower()
         eng = _engine(registry)
 
-        if action == "trivia_bank":
+        if action == "leaderboard":
+            # Read-only standings — the same board /game leaderboard
+            # renders (C1). No money moves, no writes.
+            gname = (game or "").strip().lower()
+            rows = eng.board.top(10, game=gname)
+            return {"ok": True, "game": gname, "entries": rows,
+                    "note": eng.board.render(10, game=gname)}
+
+        if action == "season":
+            # Read-only season board — the same store /game season
+            # renders (C1). ``chat`` is the group the board belongs
+            # to; the store rolls over first, so a stale quarter is
+            # never rendered as the live one.
+            from ..games.tournaments_seasons import current_season
+            context = getattr(registry, "context", None)
+            season, board = current_season(chat, context=context)
+            return {"ok": True, "group": chat, "season": season,
+                    "standings": board.standings(),
+                    "note": board.render()}
+
+        if action == "ratings":
+            # Read-only ELO boards — the same text /game ratings
+            # renders (C1).
+            from ..games.matchmaking import render_ratings
+            gname = (game or "").strip().lower()
+            return {"ok": True, "game": gname,
+                    "note": render_ratings(eng.db, gname)}
+
+        if action == "profile":
+            # Read-only player record — the same profile /game
+            # profile renders (C1). ``name`` matches a player by
+            # name or key, the way the chat handler does; empty
+            # means the caller themself.
+            from ..games.players import render_full_profile
+            from ..games.titles import TitleStore
+            want = (name or "").strip().lower()
+            prof = None
+            if want:
+                for cand in eng.store.all():
+                    if want in cand.key.lower() or want in cand.name.lower():
+                        prof = cand
+                        break
+                if prof is None:
+                    return {"ok": False,
+                            "error": f"no player found matching {name!r}"}
+            else:
+                prof = eng.store.get_for(_player("spine", "devon", "Devon"))
+            return {"ok": True, "player": prof.key, "name": prof.name,
+                    "wins": prof.wins, "losses": prof.losses,
+                    "draws": prof.draws, "points": prof.points,
+                    "coins": prof.coins,
+                    "note": render_full_profile(
+                        prof,
+                        title=TitleStore(eng.db).active(prof.key))}
             forge = eng.forge
             sub_act = (sub or "status").strip().lower()
             if sub_act == "status":
@@ -181,7 +245,13 @@ def register(registry: Any) -> None:
             host = _player("spine", plist[0] if plist else "devon",
                            plist[0] if plist else "Devon")
             try:
-                room_obj, msgs = eng.start(chat, game.lower(), host, kind="group")
+                # tournament=<id> links the table to a bracket (A4):
+                # the finished game's result advances it, no
+                # hand-reporting. Joining a tournament table seats
+                # into the same bracket.
+                room_obj, msgs = eng.start(
+                    chat, game.lower(), host, kind="group",
+                    tournament_id=(tournament or "").strip())
             except ValueError as exc:
                 return {"ok": False, "error": str(exc)}
             # seat extra players (characters / humans)
@@ -226,7 +296,7 @@ def register(registry: Any) -> None:
                     "transcript": rm.transcript(limit=20)}
 
         return {"ok": False,
-                "error": f"unknown action {action!r} — list/start/move/state/join/spectate/invent/tournament"}
+                "error": f"unknown action {action!r} — list/start/move/state/join/spectate/invent/tournament/leaderboard/season/ratings/profile"}
 
     @registry.register(
         "trivia_bank_purge",

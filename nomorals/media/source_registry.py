@@ -399,6 +399,10 @@ BOOK_SOURCE_DOMAINS: dict[str, str] = {
     "ao3": "archiveofourown.org",
     "wattpad": "wattpad.com",
     "webnovel": "webnovel.com",
+    "novelbin": "novelbin.com",
+    "wuxiaworld": "wuxiaworld.com",
+    "lightnovelworld": "lightnovelworld.org",
+    "novelfire": "novelfire.net",
 }
 
 #: Web-search class (Pass #90): the host each federated backend
@@ -2803,6 +2807,11 @@ def _seed(store: Any = None) -> SourceRegistry:
         ("US", "en", "archiveofourown.org", "AO3", ("book", "book-search"), Licence.USER_UPLOAD, TrustTier.COMMUNITY, "Author-posted fanworks — descriptor adapter (books/descriptors.py)", 10),
         ("GLOBAL", "en", "wattpad.com", "Wattpad", ("book", "book-search"), Licence.USER_UPLOAD, TrustTier.COMMUNITY, "Author-posted stories, official API needs a key — descriptor adapter (books/descriptors.py)", 10),
         ("GLOBAL", "en", "webnovel.com", "Webnovel", ("book", "book-search"), Licence.LICENSED, TrustTier.COMMUNITY, "Licensed official webnovels — descriptor adapter (books/descriptors.py)", 10),
+        ("GLOBAL", "en", "novelbin.com", "NovelBin", ("book", "book-search"), Licence.UNLICENSED, TrustTier.UNVERIFIED, "Webnovel aggregator, UNVERIFIED descriptor adapter (books/descriptors.py) — expanded search pool only", 10),
+        ("GLOBAL", "en", "wuxiaworld.com", "Wuxiaworld", ("book", "book-search"), Licence.LICENSED, TrustTier.COMMUNITY, "Licensed translations — descriptor adapter, JSON search API verified live 2026-12-11 (books/descriptors.py)", 10),
+        ("GLOBAL", "en", "lightnovelworld.org", "LightNovelWorld", ("book", "book-search"), Licence.UNLICENSED, TrustTier.UNVERIFIED, "Webnovel aggregator, UNVERIFIED descriptor adapter (books/descriptors.py) — expanded search pool only", 10),
+        ("GLOBAL", "en", "lightnovelworld.com", "LightNovelWorld", ("book", "book-search"), Licence.UNLICENSED, TrustTier.UNVERIFIED, "LightNovelWorld mirror domain (descriptor domains)", 10),
+        ("GLOBAL", "en", "novelfire.net", "NovelFire", ("book", "book-search"), Licence.UNLICENSED, TrustTier.UNVERIFIED, "Webnovel aggregator, UNVERIFIED descriptor adapter (books/descriptors.py) — expanded search pool only", 10),
     ]
     # Download-extraction facts live ON the source (Pass #76): the
     # download kit's extractor registry derives its descriptors from

@@ -972,6 +972,23 @@ class BullsCowsGame(MultiGame):
                 out.append("🏁 the house wins — the code held.")
         return out
 
+    def describe_options(self, room) -> list[str]:
+        # real moves: fresh candidate codes from the same pool the
+        # house's code was drawn from — a button IS a guess — plus
+        # the lock-your-code move while no code is locked.
+        s = room.state
+        opts: list[str] = []
+        if not s.get("human_code"):
+            opts.append("set 1234")
+        seen = set()
+        rng = room.rng()
+        for _ in range(5):
+            code = _ALL_CODES[rng.randrange(len(_ALL_CODES))]
+            if code not in seen:
+                seen.add(code)
+                opts.append(code)
+        return opts[:6]
+
     def ai_turn(self, room, mind):
         return []
 
@@ -1305,6 +1322,22 @@ class ConcentrationGame(MultiGame):
             return ["that card is already matched."]
         return self._take(room, player.name, i, j)
 
+    def describe_options(self, room) -> list[str]:
+        # real moves: two-card flips over the cards still face
+        # down — ``flip r c r c``, the move the rules name. Pairs
+        # are offered in board order; the row builder shows six.
+        s = room.state
+        found = set()
+        for idxs in (s.get("found") or {}).values():
+            found.update(idxs)
+        free = [i for i in range(16) if i not in found]
+        opts = []
+        for k in range(0, len(free) - 1, 2):
+            i, j = free[k], free[k + 1]
+            opts.append(f"flip {i // 4 + 1} {i % 4 + 1} "
+                        f"{j // 4 + 1} {j % 4 + 1}")
+        return opts[:6]
+
     def ai_turn(self, room, mind):
         s = room.state
         if s.get("done"):
@@ -1486,6 +1519,16 @@ class MinesweeperGame(MultiGame):
             out.append(self._board(room))
         return out
 
+    def describe_options(self, room) -> list[str]:
+        # real moves: ``open r c`` over the squares still covered
+        # (not open, not flagged) — row-major, six at a time.
+        s = room.state
+        opened = set(s.get("open") or [])
+        flagged = set(s.get("flag") or [])
+        return [f"open {i // self.N + 1} {i % self.N + 1}"
+                for i in range(self.N * self.N)
+                if i not in opened and i not in flagged][:6]
+
     def ai_turn(self, room, mind):
         return []
 
@@ -1607,6 +1650,17 @@ class WordleGame(MultiGame):
         else:
             out.append(f"{left} guesses left.")
         return out
+
+    def describe_options(self, room) -> list[str]:
+        # real moves: five-letter words from the same pool the
+        # secret was drawn from, skipping the ones already tried —
+        # a button IS a guess.
+        from ..lexicon import FIVE_LETTERS
+        tried = {g for g, _ in (room.state.get("guesses") or [])}
+        pool = [w for w in FIVE_LETTERS() if w not in tried]
+        rng = room.rng()
+        rng.shuffle(pool)
+        return pool[:6]
 
     def ai_turn(self, room, mind):
         return []

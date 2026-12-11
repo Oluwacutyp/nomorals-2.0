@@ -306,6 +306,206 @@ def _cmd_book(args: argparse.Namespace, context: Any) -> int:
               f"open threads: {len(st['open_threads'])}\n" + "\n".join(lines))
         return 0
 
+    # ── novel continuation engine ───────────────────────────────────
+    # NOTE: parser.py's book action choices do not list the novel-*
+    # actions yet (parser.py is outside this change's file list);
+    # these handlers follow the existing generic arg patterns
+    # (--slug / topic / --chapters / --direction / --mode / --words /
+    # --theme as universe name) so they light up the moment the
+    # choices are added there.
+    if action.startswith("novel-"):
+        from ...books.novel_engine import NovelEngine
+
+        engine = NovelEngine(context)
+        rslug = (getattr(args, "slug", "") or "").strip() or \
+            (getattr(args, "topic", "") or "").strip()
+        direction = getattr(args, "direction", "") or "faithful"
+        try:
+            if action == "novel-search":
+                query = (getattr(args, "topic", "") or "").strip()
+                if not query:
+                    print('book novel-search needs a title — nm book '
+                          'novel-search "Cultivation Online"',
+                          file=sys.stderr)
+                    return 2
+                result = engine.search(query)
+                lines = [
+                    f"  {i}. {c.get('title', '?')} — "
+                    f"{c.get('author', '?')} [{c.get('source', '?')}] "
+                    f"latest ch {c.get('latest_chapter', '?')} "
+                    f"{c.get('url', '')}"
+                    for i, c in enumerate(
+                        result.get("candidates") or [], 1)]
+                _emit(args, result,
+                      f"{len(lines)} candidate(s) for {query!r}:\n"
+                      + "\n".join(lines) if lines
+                      else f"no matches for {query!r}")
+                return 0
+            if not rslug:
+                print(f"book {action} needs --slug", file=sys.stderr)
+                return 2
+            if action == "novel-status":
+                result = engine.status(rslug)
+                _emit(args, result,
+                      f"{result.get('slug', rslug)} — "
+                      f"“{result.get('title', '?')}” "
+                      f"[{result.get('source', '?')}] "
+                      f"{result.get('official_status') or 'unknown'}\n"
+                      f"official latest ch "
+                      f"{result.get('official_latest', '?')} · "
+                      f"ingested {result.get('ingested', '?')} · "
+                      f"bible canon {result.get('bible_canon_chapters', '?')} · "
+                      f"continuation head "
+                      f"{result.get('continuation_head') or 'none'} "
+                      f"({result.get('continuation_count', 0)}) · "
+                      f"divergence "
+                      f"{result.get('divergence_chapter') or 'none'} · "
+                      f"direction {result.get('direction') or 'faithful'} · "
+                      f"complete {bool(result.get('complete'))}")
+                return 0
+            if action == "novel-directions":
+                result = engine.directions(rslug)
+                lines = [
+                    f"  {d.get('id', '?'):<20} {d.get('label', '')} — "
+                    f"{d.get('summary', '')}"
+                    for d in result.get("directions") or []]
+                _emit(args, result,
+                      f"directions for {rslug}:\n" + "\n".join(lines))
+                return 0
+            if action == "novel-arc":
+                result = engine.plan_arc(
+                    rslug, direction=direction,
+                    chapters=int(getattr(args, "chapters", 0) or 10))
+                arc = result.get("arc") or {}
+                briefs = (arc.get("briefs") or arc.get("chapters")
+                          if isinstance(arc, dict) else arc) or []
+                lines = []
+                for i, b in enumerate(briefs, 1):
+                    if isinstance(b, dict):
+                        lines.append(
+                            f"  ch {b.get('number') or b.get('chapter') or i}"
+                            f" — {b.get('title', '')}: "
+                            f"{b.get('summary') or b.get('brief') or ''}")
+                    else:
+                        lines.append(f"  {i}. {b}")
+                _emit(args, result,
+                      f"arc for {rslug} [{direction}]:\n"
+                      + "\n".join(lines))
+                return 0
+            if action == "novel-outline":
+                result = engine.plan_completion(
+                    rslug, direction=direction)
+                _emit(args, result,
+                      f"completion outline for {rslug} "
+                      f"[{direction}]: {result}")
+                return 0
+            if action == "novel-complete":
+                result = engine.complete(
+                    rslug, direction=direction,
+                    words=int(getattr(args, "words", 0) or 0) or None)
+                chapters = result.get("chapters") or []
+                _emit(args, {"slug": rslug,
+                             "chapters": [
+                                 {k: c.get(k) for k in
+                                  ("number", "title", "words", "qa")}
+                                 for c in chapters],
+                             "status": result.get("status")},
+                      f"completed {rslug}: {len(chapters)} "
+                      "continuation chapter(s) written")
+                return 0
+            if action == "novel-reconcile":
+                mode = (getattr(args, "mode", "") or
+                        "keep_both").strip().lower()
+                if mode not in ("keep_both", "adopt_official",
+                                "merge"):
+                    print("book novel-reconcile --mode "
+                          "keep_both|adopt_official|merge",
+                          file=sys.stderr)
+                    return 2
+                result = engine.reconcile(rslug, mode=mode)
+                _emit(args, result,
+                      f"reconciled {rslug} [{mode}]: {result}")
+                return 0
+            if action == "novel-analyze":
+                result = engine.analyze(rslug)
+                _emit(args, result, f"analysis of {rslug}: {result}")
+                return 0
+            if action == "novel-original":
+                premise = (getattr(args, "topic", "") or "").strip()
+                if not premise:
+                    print('book novel-original needs a premise — nm '
+                          'book novel-original "..." --genre fantasy',
+                          file=sys.stderr)
+                    return 2
+                result = engine.create_original(
+                    premise, genre=getattr(args, "genre", "") or "")
+                _emit(args, {k: v for k, v in result.items()
+                             if k != "chapters"},
+                      f"original created: {result.get('slug')} — "
+                      f"“{result.get('title', premise[:60])}”")
+                return 0
+            if action == "novel-mode":
+                mode = (getattr(args, "mode", "") or "").strip().lower()
+                if mode:
+                    result = engine.set_mode(rslug, mode)
+                    _emit(args, result,
+                          f"{rslug} mode: {mode}")
+                else:
+                    result = engine.status(rslug)
+                    _emit(args, {"slug": rslug,
+                                 "mode": result.get("mode")},
+                          f"{rslug} mode: "
+                          f"{result.get('mode') or 'not set'} "
+                          "(continue_ongoing|sequel|original_ending|"
+                          "original_unending|continue_unending|"
+                          "extended_ending)")
+                return 0
+            if action == "novel-style":
+                result = engine.style_profile(rslug)
+                _emit(args, result,
+                      f"style profile of {rslug}: {result}")
+                return 0
+            if action == "novel-feedback":
+                reaction = (getattr(args, "topic", "") or "").strip()
+                chapter = int(getattr(args, "chapters", 0) or 0)
+                if not reaction or chapter < 1:
+                    print("book novel-feedback needs --slug, "
+                          "--chapters <chapter> and a reaction as "
+                          "topic", file=sys.stderr)
+                    return 2
+                result = engine.feedback(rslug, chapter, reaction)
+                _emit(args, result,
+                      f"feedback noted: {rslug} ch {chapter}: "
+                      f"{reaction}")
+                return 0
+            if action == "novel-universe":
+                topic = (getattr(args, "topic", "") or "").strip()
+                slugs = [s for s in topic.replace(",", " ").split()
+                         if s]
+                if len(slugs) >= 2:
+                    result = engine.link_universe(
+                        slugs, name=getattr(args, "theme", "") or "")
+                    _emit(args, result,
+                          f"universe linked: {', '.join(slugs)}")
+                else:
+                    result = engine.universe(rslug)
+                    members = result.get("members") or []
+                    lines = [
+                        f"  {m.get('slug') or m} — "
+                        f"{m.get('title', '') if isinstance(m, dict) else ''}"
+                        for m in members]
+                    _emit(args, result,
+                          f"universe of {rslug} "
+                          f"({result.get('name') or 'unnamed'}):\n"
+                          + "\n".join(lines) if lines
+                          else f"{rslug} is not in a universe")
+                return 0
+        except Exception as exc:  # noqa: BLE001
+            print(f"book {action}: {exc}", file=sys.stderr)
+            return 1
+        print(f"book: unknown action {action}", file=sys.stderr)
+        return 2
+
     if action not in ("status", "build", "review"):
         print(f"book: unknown action {action}", file=sys.stderr)
         return 2

@@ -976,7 +976,7 @@ def register(registry: Any) -> None:
             "remember (text, kind) | update (record_id, text) | forget "
             "(record_id) | private (record_id) | public (record_id) | "
             "export | rebuild | curate | anticipate (query) | consolidate | "
-            "health | repair | contradictions (record_id) | timeline (query) "
+            "maintain | health | repair | contradictions (record_id) | timeline (query) "
             "| deep (query) | related (record_id) | scopes | schedule | "
             "backup (dest) | import (path) | maintain | dashboard | "
             "explain (record_id, query) | provenance (record_id) | "
@@ -1070,6 +1070,13 @@ def register(registry: Any) -> None:
             # the scheduled tick, runnable by hand: additive only
             from .cadence import consolidate_now
             return consolidate_now(manager)
+        if action == "maintain":
+            # the scheduled maintenance tick, runnable by hand:
+            # health() + auto-repair (FTS rebuild + embedding
+            # repair). Repair-only: no memory record is ever deleted
+            # or rewritten, only its indexes are rebuilt.
+            from .cadence import maintenance_now
+            return maintenance_now(manager)
         if action == "health":
             return manager.health()
         if action == "repair":
@@ -1101,8 +1108,10 @@ def register(registry: Any) -> None:
             from .scopes import scopes_summary
             return {"scopes": scopes_summary(manager)}
         if action == "schedule":
-            from .cadence import status
-            return status(manager)
+            from .cadence import maintenance_status, status
+            out = status(manager)
+            out["maintenance"] = maintenance_status(manager)
+            return out
         if action == "backup":
             from .backup import backup_to
             if not dest:

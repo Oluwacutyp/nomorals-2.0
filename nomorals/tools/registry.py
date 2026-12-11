@@ -3462,6 +3462,7 @@ class ToolRegistry:
             "trading",
             "characters",
             "games",
+            "economy",  # game + group economy/shop/quests/gems (dead-things revival C-1)
             "gameplayer",
             "goalclass",  # user goal classes (careers/finance/...) — L4, over goals
             "autonomy", "registry_inspect",  # Devon inspects her own registry/policy
@@ -3595,6 +3596,28 @@ class ToolRegistry:
                          type(exc).__name__, exc)
             self._failed_modules.append({
                 "module": "media",
+                "error": f"{type(exc).__name__}: {exc}",
+            })
+
+        # The universal music system (nomorals.music): search, download,
+        # variants, lyrics, lyric video — one register() over the whole
+        # package, same deferred-import shape as the media block above.
+        try:
+            from ..music import tools as _music_tools
+            try:
+                _music_tools.register(self)
+            except Exception as exc:  # noqa: BLE001 — module-level opt-out
+                _log.warning("music tool module failed to register: %s: %s",
+                             type(exc).__name__, exc)
+                self._failed_modules.append({
+                    "module": "nomorals.music.tools",
+                    "error": f"{type(exc).__name__}: {exc}",
+                })
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("music tool package failed to import: %s: %s",
+                         type(exc).__name__, exc)
+            self._failed_modules.append({
+                "module": "music",
                 "error": f"{type(exc).__name__}: {exc}",
             })
 

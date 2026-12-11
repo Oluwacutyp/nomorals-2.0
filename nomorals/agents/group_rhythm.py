@@ -365,6 +365,7 @@ def run_group_rhythm_tick_once(*, context: Any = None,
             summary["groups"] += 1
             notices: list[tuple[str, str]] = []
             notices.extend(surface.estate_cycle(key, now=now))
+            notices.extend(surface.group_quest_notices(key, now=now))
             notices.extend(surface.rhythm_cycle(key, now=now))
             if notices and surface.rhythm_silent(key, now=now):
                 for held_text, _held_uid in notices:

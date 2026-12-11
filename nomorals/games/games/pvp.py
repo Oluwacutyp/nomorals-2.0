@@ -1032,21 +1032,65 @@ class RaidGame(_ArenaCombat, MultiGame):
         alive = self._alive(room)
         if not alive:
             return
+        # the boss telegraphs (A2): every attack shape is a codex
+        # move kind with one tell through the single grammar, and a
+        # player who has discovered the counter sees the hint.
+        # A counter that visibly works — a defended or dodged hit —
+        # is discovered on the spot (the codex's discovery rule).
+        from ..combat import (
+            boss_attack_kind, boss_attack_tell, counter_hint,
+            discover_counter_for,
+        )
+        known = s.setdefault("counters_known", {})
         if rnd % 3 == 0:
-            # cleave: everyone eats it
-            out.append(f"🌪️ {b['name']} CLEAVES — the whole party "
-                       "is in the arc!")
+            kind = boss_attack_kind("cleave")
+            tell = boss_attack_tell(kind)
+            if tell:
+                out.append(f"🌪️ {b['name']} CLEAVES — the whole party "
+                           f"is in the arc! {tell}")
+            else:
+                out.append(f"🌪️ {b['name']} CLEAVES — the whole party "
+                           "is in the arc!")
             for p in alive:
-                msg, _rep = self._strike_msg(
+                hint = counter_hint(known.get(p.key) or [], kind)
+                if hint:
+                    out.append(f"{p.name}: {hint}")
+            for p in alive:
+                fighter = s["fighters"].get(p.key) or {}
+                was_defending = bool(fighter.get("defending"))
+                msg, rep = self._strike_msg(
                     room, mind, "boss", p.key, b["name"], p.name,
                     atk_key=None, dfn_key=p.key, mult=0.9)
                 out.append(msg)
+                if was_defending or rep.get("dodged"):
+                    slugs = known.setdefault(p.key, [])
+                    found = discover_counter_for(slugs, kind)
+                    if found is not None:
+                        out.append(f"📖 {p.name} discovers the "
+                                   f"counter: {found.name}!")
         else:
             target = mind.rng.choice(alive)
-            msg, _rep = self._strike_msg(
+            kind = boss_attack_kind("slam")
+            tell = boss_attack_tell(kind)
+            hint = counter_hint(known.get(target.key) or [], kind)
+            line = f"💥 {b['name']} SLAMS {target.name}!"
+            if tell:
+                line += f" {tell}"
+            if hint:
+                line += f" {hint}"
+            out.append(line)
+            fighter = s["fighters"].get(target.key) or {}
+            was_defending = bool(fighter.get("defending"))
+            msg, rep = self._strike_msg(
                 room, mind, "boss", target.key, b["name"], target.name,
                 atk_key=None, dfn_key=target.key, mult=1.6)
-            out.append(f"💥 {b['name']} SLAMS {target.name}! {msg}")
+            out.append(msg)
+            if was_defending or rep.get("dodged"):
+                slugs = known.setdefault(target.key, [])
+                found = discover_counter_for(slugs, kind)
+                if found is not None:
+                    out.append(f"📖 {target.name} discovers the "
+                               f"counter: {found.name}!")
 
     def on_timeout(self, room: Room, player: Player,
                    mind: GameMind) -> list[str]:
@@ -1150,20 +1194,29 @@ class RaidGame(_ArenaCombat, MultiGame):
     DROP_BASE = 0.05
     DROP_SHARE_BONUS = 0.10
 
-    def victory_loot(self, room: Room) -> dict[str, list[str]]:
+    def victory_loot(self, room: Room) -> dict[str, list]:
         """Raid-exclusive gear drops, rolled on a boss kill.
 
-        Returns {player_key: [gear_slug, ...]}.  Only raid bosses drop
+        Returns {player_key: [gear_slug | LootItem, ...]}.  Only raid bosses drop
         these pieces — they're never sold in the shop.  The engine
         grants them via GearStore (see ``_grant_victory_loot``).
         """
-        from ..gear import RAID_EXCLUSIVE_GEAR
+        from ..gear import GEAR_CATALOG, RAID_EXCLUSIVE_GEAR
+        from ..gear import forge_loot_declarative
         s = room.state
         if s.get("won") is not True or not RAID_EXCLUSIVE_GEAR:
             return {}
         rng = self.rng(room)
         shares = self._shares(room)
-        out: dict[str, list[str]] = {}
+        # the MVP's piece is forged declaratively (A2): the solver
+        # composes its affixes from AFFIX_CATALOG instead of the
+        # shuffle-pick — same drop odds, a different forge. The
+        # engine grants LootItem values through grant_loot.
+        mvp_key = max(shares.items(), key=lambda kv: kv[1],
+                      default=(None, 0))[0]
+        bases = [slug for slug, d in GEAR_CATALOG.items()
+                 if not d.raid_only]
+        out: dict[str, list] = {}
         for p in room.humans:
             share = shares.get(p.key, 0)
             chance = self.DROP_BASE + self.DROP_SHARE_BONUS * (share / 100.0)
@@ -1174,6 +1227,12 @@ class RaidGame(_ArenaCombat, MultiGame):
             if charmed:
                 chance = min(1.0, chance * 2)
             if rng.random() < chance:
+                if p.key == mvp_key and bases:
+                    piece = forge_loot_declarative(
+                        rng.choice(bases), 40, rng=rng)
+                    if piece is not None:
+                        out.setdefault(p.key, []).append(piece)
+                        continue
                 out.setdefault(p.key, []).append(
                     rng.choice(RAID_EXCLUSIVE_GEAR))
                 if charmed:

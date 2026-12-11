@@ -12,7 +12,12 @@ import re
 import unittest
 from pathlib import Path
 
-from nomorals.core.config import env_var_path, load_settings
+from nomorals.core.config import (
+    PartnerSettings,
+    SocialSettings,
+    env_var_path,
+    load_settings,
+)
 
 
 class EnvVarPathTest(unittest.TestCase):
@@ -33,8 +38,6 @@ class EnvVarPathTest(unittest.TestCase):
         self.assertEqual(env_var_path("NM_CHAT_DISCORD_TOKEN"), "chat.discord_token")
         self.assertEqual(env_var_path("NM_CHAT_WHATSAPP_PORT"), "chat.whatsapp_port")
         self.assertEqual(env_var_path("NM_CHAT_LOCAL_ENABLED"), "chat.local_enabled")
-        self.assertEqual(env_var_path("NM_SOCIAL_X_API_KEY"), "social.x_api_key")
-        self.assertEqual(env_var_path("NM_SOCIAL_REDDIT_CLIENT_ID"), "social.reddit_client_id")
         self.assertEqual(env_var_path("NM_TRAINING_BACKEND"), "training.backend")
         self.assertEqual(env_var_path("NM_TRAINING_BASE_MODEL"), "training.base_model")
         self.assertEqual(env_var_path("NM_TRAINING_LORA_R"), "training.lora_r")
@@ -44,6 +47,29 @@ class EnvVarPathTest(unittest.TestCase):
     def test_unknown_variable_resolves_to_none(self) -> None:
         self.assertIsNone(env_var_path("NM_NO_SUCH_SECTION_NO_SUCH_FIELD"))
         self.assertIsNone(env_var_path("UNRELATED_VARIABLE"))
+
+    def test_removed_dead_knobs_resolve_to_none(self) -> None:
+        # Dead-things revival (D8): the social credential fields and
+        # partner.memory_enabled were removed — the adapters take
+        # credentials from Account objects and nothing read
+        # memory_enabled — so the env vars are unknown now instead
+        # of silently-ignored settings.  (Adaptive-budget knobs are
+        # NOT in this list: AdaptiveBudgetConfig.from_settings reads
+        # settings.adaptive_budget, so they stay live.)
+        for var in (
+            "NM_SOCIAL_X_API_KEY", "NM_SOCIAL_X_API_SECRET",
+            "NM_SOCIAL_X_ACCESS_TOKEN", "NM_SOCIAL_X_ACCESS_SECRET",
+            "NM_SOCIAL_BLUESKY_HANDLE", "NM_SOCIAL_BLUESKY_APP_PASSWORD",
+            "NM_SOCIAL_MASTODON_DOMAIN", "NM_SOCIAL_MASTODON_TOKEN",
+            "NM_MASTODON_TOKEN",
+            "NM_SOCIAL_REDDIT_CLIENT_ID", "NM_SOCIAL_REDDIT_CLIENT_SECRET",
+            "NM_SOCIAL_TELEGRAM_TOKEN",
+            "NM_SOCIAL_DISCORD_WEBHOOK", "NM_CHAT_DISCORD_WEBHOOK",
+            "NM_PARTNER_MEMORY_ENABLED",
+        ):
+            self.assertIsNone(env_var_path(var), var)
+        self.assertFalse(hasattr(SocialSettings(), "x_api_key"))
+        self.assertFalse(hasattr(PartnerSettings(), "memory_enabled"))
 
 
 class LoadSettingsChannelConfigTest(unittest.TestCase):

@@ -46,7 +46,7 @@ from nomorals.storage.db import (
     WAL_CHECKPOINT_SPEC,
     WAL_CHECKPOINT_TOOL,
     Database,
-    ensure_wal_checkpoint_job,
+    remove_wal_checkpoint_job,
 )
 from nomorals.storage.migrations import latest_version
 from nomorals.tools.autonomy import register as register_autonomy
@@ -398,23 +398,26 @@ class TestWalCheckpointJob(unittest.TestCase):
 
         return SimpleNamespace(list_jobs=list_jobs, add=add, remove=remove)
 
-    def test_ensure_job_idempotent_and_replaces_stale(self) -> None:
+    def test_registrar_is_retired_but_removal_still_works(self) -> None:
+        # D6: ensure_wal_checkpoint_job is deleted — the checkpoint
+        # lives as the wal-checkpoint organ tick on the unified
+        # scheduler.  Only the removal companion survives (old
+        # databases still carry the durable job once).
+        import nomorals.storage.db as db_mod
+
+        self.assertFalse(hasattr(db_mod, "ensure_wal_checkpoint_job"))
         sched = self._fake_scheduler()
-        job = ensure_wal_checkpoint_job(sched)
-        self.assertEqual(job["name"], WAL_CHECKPOINT_JOB)
-        self.assertEqual(job["spec"], WAL_CHECKPOINT_SPEC)
-        self.assertEqual(job["payload"]["tool"], WAL_CHECKPOINT_TOOL)
-        self.assertTrue(job["kwargs"].get("routine"))
-        again = ensure_wal_checkpoint_job(sched)
-        self.assertEqual(again["id"], job["id"])
-        self.assertEqual(len(sched.list_jobs()), 1)
-        stale = self._fake_scheduler()
-        stale.add(WAL_CHECKPOINT_JOB, "every 5m", "tool",
+        sched.add(WAL_CHECKPOINT_JOB, WAL_CHECKPOINT_SPEC, "tool",
                   {"tool": WAL_CHECKPOINT_TOOL, "args": {}})
-        replaced = ensure_wal_checkpoint_job(stale)
-        self.assertEqual(replaced["spec"], WAL_CHECKPOINT_SPEC)
-        self.assertEqual(len(stale.list_jobs()), 1)
-        self.assertIsNone(ensure_wal_checkpoint_job(None))
+        # NOTE: this file's fake remove() returns None (not a bool),
+        # so the return value is not asserted here — the removal
+        # itself is: the job row is gone, and a second removal finds
+        # nothing.  (The True-return path is pinned in
+        # test_gapfix_unified_missions, whose fake returns a bool.)
+        remove_wal_checkpoint_job(sched)
+        self.assertEqual(sched.list_jobs(), [])
+        self.assertFalse(remove_wal_checkpoint_job(sched))  # idempotent
+        self.assertFalse(remove_wal_checkpoint_job(None))
 
     def test_wal_checkpoint_tool_registered_and_runs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

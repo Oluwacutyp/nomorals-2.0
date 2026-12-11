@@ -209,11 +209,15 @@ def test_minimal_grant_derived_from_tool():
     specs = {
         "read_file": SimpleNamespace(capability="fs.read"),
         "owner_tool": SimpleNamespace(capability="owner"),
+        "finance_alert": SimpleNamespace(capability="finance"),
         "naked": SimpleNamespace(capability=""),
     }
     sched = Scheduler(_sched_ctx(specs))
     assert sched.grant_for_tool("read_file") == CapabilitySet.of("fs.read")
     assert sched.grant_for_tool("owner_tool") == CapabilitySet.none()
+    # Declared capability outside Capability.ALL: granted exactly,
+    # or scheduled finance jobs die at fire time.
+    assert sched.grant_for_tool("finance_alert") == CapabilitySet.of("finance")
     assert sched.grant_for_tool("naked") == CapabilitySet.none()
     assert sched.grant_for_tool("unregistered") == CapabilitySet.none()
     legacy = Scheduler(_sched_ctx(specs), tool_grant_mode="all")

@@ -4684,8 +4684,13 @@ class PartnerRuntime(
                 # engine below does the reading itself, immediately
                 # on the discovery event.  Idempotent by name.
                 try:
-                    from ...books.jobs import ensure_story_jobs
+                    from ...books.jobs import (
+                        ensure_novel_cadence_jobs, ensure_story_jobs)
                     ensure_story_jobs(self._scheduler)
+                    ensure_novel_cadence_jobs(
+                        self._scheduler,
+                        getattr(self.context.settings,
+                                "workspace_dir", None))
                 except Exception as exc:  # noqa: BLE001 - optional
                     _log.warning("story discovery job not "
                                  "registered: %s", exc)
@@ -4760,6 +4765,30 @@ class PartnerRuntime(
                 except Exception as exc:  # noqa: BLE001 - optional
                     _log.warning("trigger engine not started: %s", exc)
                     self._trigger_engine = None
+                # Daily email triage + weekly red-team: ONE live
+                # registration each, on the canonical agent scheduler
+                # (registrar census below: ensure_email_triage_agent_job
+                # / ensure_redteam_agent_job, ensure_job upsert).  An
+                # earlier build registered them on the TriggerEngine's
+                # async cron scheduler instead; those persisted cron
+                # rows are cancelled here so a database that booted
+                # that build cannot double-fire alongside the
+                # canonical jobs.  Idempotent; best-effort.
+                try:
+                    import asyncio
+
+                    from ..email_triage import EMAIL_DAILY_TASK_ID
+                    from ..redteam import REDTEAM_WEEKLY_TASK_ID
+
+                    if getattr(self, "_trigger_engine", None) is not None:
+                        _cron = self._trigger_engine._ensure_scheduler()
+                        asyncio.run(_cron.cancel_cron(EMAIL_DAILY_TASK_ID))
+                        asyncio.run(
+                            _cron.cancel_cron(REDTEAM_WEEKLY_TASK_ID))
+                except Exception as exc:  # noqa: BLE001 - optional
+                    _log.warning(
+                        "legacy email triage / redteam cron rows not "
+                        "retired: %s", exc)
                 # Wave E: always-on research loop — one durable
                 # "research loop" job (every NM_RESEARCH_LOOP_HOURS,
                 # default 6h) ticking the Wave C organs (swarm -> digest
@@ -4799,19 +4828,19 @@ class PartnerRuntime(
                         self.context, scheduler_factory=Scheduler)
                 except Exception as exc:  # noqa: BLE001 - optional
                     _log.warning("consolidation job not registered: %s", exc)
-                # Memory maintenance cadence: health + auto-repair +
-                # rehearsal/tombstone upkeep (memory-maintenance, daily
-                # by default). This registration was missing — the job
-                # existed in cadence.py but nothing ever scheduled it,
-                # and its maintain action had no handler.
+                # Memory maintenance cadence (dead-things revival D5):
+                # one durable "memory-maintenance" job (every
+                # maintenance_interval_seconds, default 1d) running
+                # the memory tool's maintain action (health +
+                # auto-repair). Idempotent; best-effort.
                 try:
                     from ...memory.cadence import ensure_maintenance_job
-                    from ..scheduler import Scheduler
 
                     ensure_maintenance_job(
-                        self.context, scheduler_factory=Scheduler)
+                        self.context, scheduler=self._scheduler)
                 except Exception as exc:  # noqa: BLE001 - optional
-                    _log.warning("maintenance job not registered: %s", exc)
+                    _log.warning(
+                        "maintenance job not registered: %s", exc)
                 # Shadow-parity housekeeping (Mongo program P2): one
                 # durable "storage-shadow-parity" job (every
                 # storage.shadow_parity_interval_seconds, default 1h)
@@ -5076,6 +5105,20 @@ class PartnerRuntime(
                 except Exception as exc:  # noqa: BLE001 - optional
                     _log.warning(
                         "daily quiz job not registered: %s", exc)
+                # Games invented challenge (dead-things revival C2):
+                # one durable daily job — Devon opens a table for an
+                # invented game in every game-active group and posts
+                # it, so the brain challenges members to its own
+                # inventions without being asked. Idempotent;
+                # best-effort.
+                try:
+                    from ...games.jobs import ensure_invented_game_challenge_job
+
+                    ensure_invented_game_challenge_job(self._scheduler)
+                except Exception as exc:  # noqa: BLE001 - optional
+                    _log.warning(
+                        "invented game challenge job not registered: %s",
+                        exc)
                 # Group backups (§9.8): one durable "group backup
                 # tick" job (every 1h) backing up every group
                 # whose cadence is due — the builder is the
@@ -5161,6 +5204,38 @@ class PartnerRuntime(
                     _log.warning(
                         "group ritual tick job not registered: %s",
                         exc)
+                # Themed group digests (dead-things revival): one
+                # durable "themed group digest tick" job (every 6h)
+                # publishing digests into busy themed-group feeds as
+                # Devon. Idempotent; best-effort.
+                try:
+                    from ...community.groups import ensure_themed_group_digest_job
+
+                    ensure_themed_group_digest_job(self._scheduler)
+                except Exception as exc:  # noqa: BLE001 - optional
+                    _log.warning(
+                        "themed group digest tick job not registered: %s",
+                        exc)
+                # Party tick (dead-things revival C1): one durable
+                # "party tick" job (every 5m) starting due parties
+                # and posting last-night recaps. Idempotent;
+                # best-effort.
+                try:
+                    from ...community.party_jobs import ensure_party_job
+
+                    ensure_party_job(self._scheduler)
+                except Exception as exc:  # noqa: BLE001 - optional
+                    _log.warning("party tick job not registered: %s", exc)
+                # Devon FM (dead-things revival C2): one durable
+                # "devon fm tick" job (every 5m) playing a scheduled
+                # Radio.Garden sample into the configured group/chat.
+                # Idempotent; best-effort.
+                try:
+                    from ...community.devon_fm import ensure_devon_fm_job
+
+                    ensure_devon_fm_job(self._scheduler)
+                except Exception as exc:  # noqa: BLE001 - optional
+                    _log.warning("devon fm tick job not registered: %s", exc)
                 # Health drift (audit gap R2-28): one durable
                 # "health drift tick" job (daily 07:00) checking the
                 # owner's 3-day sleep/mood/HRV/activity trends against
@@ -5310,10 +5385,10 @@ class PartnerRuntime(
                 except Exception as exc:  # noqa: BLE001 - optional
                     _log.warning(
                         "show schedule tick job not registered: %s", exc)
-                # Registrar census (scheduler surfaces round): Gmail
-                # triage + weekly red-team had async user-scheduler
-                # registrars that boot never called — wire both onto
-                # the canonical agent scheduler. Idempotent by name;
+                # Registrar census: Gmail triage + weekly red-team on
+                # the canonical agent scheduler — the one live
+                # registration each (legacy async cron rows retired
+                # above). Idempotent by name via ensure_job upsert;
                 # red-team stays workstation-only, triage no-ops
                 # until Gmail is connected.
                 try:
@@ -12820,6 +12895,9 @@ class PartnerRuntime(
         if kind == "quests":
             return self._control_quests(command.tail, message)
 
+        if kind == "tokens":
+            return self._control_tokens(command.tail, message)
+
         if kind == "treasury":
             return self._control_treasury(message)
 
@@ -14164,6 +14242,8 @@ class PartnerRuntime(
                 chat=chat,
                 sender_id=getattr(message, "sender_id", "") if message else "",
                 sender=getattr(message, "sender", "") if message else "",
+                sender_is_admin=self._group_admin_ok(message)
+                if message is not None else None,
             )
         if kind == "room":
             # Live audio rooms (#107) — not owner-gated (shared surfaces,
@@ -14184,15 +14264,35 @@ class PartnerRuntime(
             # DM kind, so the branch rebinds from the message (miniapp
             # does the same) — without it every /party in a group met
             # control_party's "Parties live in group chats" refusal.
+            # The party's audio delivery rides the gateway (same
+            # send_file pattern as the registry play path): a resolved
+            # track file is SENT to the group as audio, not just named.
             from ...community.parties import control_party
             if message is not None:
                 chat = message.chat
+            _party_chat = chat
+            _party_deliver = None
+            if _party_chat is not None:
+                def _party_deliver(path: str, caption: str,
+                                   _chat: Any = _party_chat) -> bool:
+                    try:
+                        res = self.gateway.send_file(
+                            _chat.platform,
+                            f"{_chat.platform}:{_chat.chat_id}",
+                            path, caption=caption[:1024], kind="audio")
+                        if res is not None and getattr(
+                                res, "ok", True) is False:
+                            return False
+                        return True
+                    except Exception:  # noqa: BLE001 — delivery is best-effort
+                        return False
             return control_party(
                 command.tail or arg,
                 context=self.context,
                 chat=chat,
                 sender_id=getattr(message, "sender_id", "") if message else "",
                 sender=getattr(message, "sender", "") if message else "",
+                deliver_audio=_party_deliver,
             )
         if kind == "ajo":
             # Rotating savings circles (AA-22) — not owner-gated
@@ -14465,6 +14565,19 @@ class PartnerRuntime(
         if kind == "distribute":
             return self._control_distribute(command.tail or arg,
                                            chat_key=chat_key)
+        if kind == "mylist":
+            # The personal list: per user, unlimited.  The message
+            # rides along so reply-to commands (/mylist add, remove,
+            # preview, similar) can resolve the song the user
+            # replied to.
+            return self._control_mylist(command.tail or arg,
+                                        chat_key=chat_key,
+                                        message=message)
+        if kind == "save":
+            # /save is /mylist add on the replied-to song message.
+            return self._control_mylist(
+                "add " + (command.tail or arg),
+                chat_key=chat_key, message=message)
         if kind == "play":
             # The owner key binds any pick-list this play opens to
             # the requesting user (Living Chat P1 targeting). It

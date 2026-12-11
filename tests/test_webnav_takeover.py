@@ -579,13 +579,56 @@ def test_session_slots_are_bounded(monkeypatch):
     webnav._nav_slot_semaphores.pop(1, None)
 
 
+def test_max_nav_sessions_unlimited_by_default(monkeypatch):
+    # Standing no-limits rule (2026-12-10): no hard cap on
+    # concurrent browser sessions. Unset / 0 / "unlimited" all
+    # mean unlimited (0); only a positive integer opts into
+    # a bound.
+    monkeypatch.delenv("NM_WEBNAV_MAX_SESSIONS", raising=False)
+    assert webnav.max_nav_sessions() == 0
+    assert webnav._nav_slot_semaphore() is None
+    for raw in ("0", "unlimited", "none", "UNLIMITED", "  "):
+        monkeypatch.setenv("NM_WEBNAV_MAX_SESSIONS", raw)
+        assert webnav.max_nav_sessions() == 0, raw
+    monkeypatch.setenv("NM_WEBNAV_MAX_SESSIONS", "5")
+    assert webnav.max_nav_sessions() == 5
+    assert webnav._nav_slot_semaphore() is not None
+
+
+def test_unlimited_sessions_acquire_without_blocking(monkeypatch):
+    import threading
+
+    monkeypatch.setattr(webnav, "max_nav_sessions", lambda: 0)
+    first = webnav.NavSession()
+    second = webnav.NavSession()
+    third = webnav.NavSession()
+    first._acquire_slot()
+    acquired = threading.Event()
+
+    def grab():
+        second._acquire_slot()
+        third._acquire_slot()
+        acquired.set()
+
+    thread = threading.Thread(target=grab, daemon=True)
+    thread.start()
+    assert acquired.wait(timeout=5.0), \
+        "unlimited sessions must not block on a slot"
+    assert first._slot_held is False
+    assert second._slot_held is False
+    # Release is a no-op without a slot — never raises.
+    first._release_slot()
+    second._release_slot()
+    third._release_slot()
+
+
 # ── the real manager: token discipline through the bridge ──
 
 
 def test_real_manager_token_discipline():
     now = [1000.0]
     manager = TakeoverManager(
-        TakeoverConfig(link_ttl_s=60), clock=lambda: now[0])
+        TakeoverConfig(link_ttl_s=60, no_public_base="warn"), clock=lambda: now[0])
     try:
         sent = []
         page = FakePage()

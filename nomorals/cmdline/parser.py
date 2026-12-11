@@ -4339,13 +4339,17 @@ def _parser() -> argparse.ArgumentParser:
                            help="brightness percent 0-100")
 
     game = sub.add_parser("game", aliases=CLI_ALIASES["game"],
-        help="Play the engine games — list, start, move, state, quit, render",
+        help="Play the engine games — list, start, move, state, quit, render, leaderboard, tournament, season, ratings",
         description=("nm game list\n"
                      "nm game start <name>\n"
                      "nm game move <text...>\n"
                      "nm game state\n"
                      "nm game quit\n"
                      "nm game render [--png PATH]\n"
+                     "nm game leaderboard [game]\n"
+                     "nm game tournament [id]\n"
+                     "nm game season [group]\n"
+                     "nm game ratings [game]\n"
                      "The same rooms the chat games play (local:cli), so a "
                      "game started here can be continued in chat."),
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -4363,6 +4367,22 @@ def _parser() -> argparse.ArgumentParser:
     g_render = game_sub.add_parser("render", help="show the live board")
     g_render.add_argument("--png", default="",
                           help="also save one frame as a PNG (laser only)")
+    g_board = game_sub.add_parser(
+        "leaderboard", help="the points board (same store as /game leaderboard)")
+    g_board.add_argument("game_name", nargs="?", default="",
+                         help="game name to narrow the board, e.g. wordchain")
+    g_tourn = game_sub.add_parser(
+        "tournament", help="list brackets, or show one bracket's standings")
+    g_tourn.add_argument("tournament_id", nargs="?", default="",
+                         help="tournament id (or id prefix)")
+    g_season = game_sub.add_parser(
+        "season", help="this quarter's group season board")
+    g_season.add_argument("season_group", nargs="?", default="",
+                          help="group id; omit for every group with a board")
+    g_ratings = game_sub.add_parser(
+        "ratings", help="the ELO boards (same store as /game ratings)")
+    g_ratings.add_argument("game_name", nargs="?", default="",
+                           help="game name to narrow the board")
     camwall = sub.add_parser("camwall", aliases=CLI_ALIASES["camwall"],
         help="IP cameras wall — constantly refreshing cameras: load, "
              "start, export, serve",
@@ -6483,7 +6503,14 @@ def _parser() -> argparse.ArgumentParser:
                               "search-stories", "follow", "following", "read",
                               "next", "prev", "sync", "progress", "bookmark",
                               "bible", "continue", "fiction", "fiction-write",
-                              "fiction-status"],
+                              "fiction-status",
+                              "novel-status", "novel-search",
+                              "novel-directions", "novel-arc",
+                              "novel-outline", "novel-complete",
+                              "novel-reconcile", "novel-universe",
+                              "novel-analyze", "novel-original",
+                              "novel-mode", "novel-style",
+                              "novel-feedback"],
                      help="Action to perform")
     book.add_argument("topic", nargs="?", default="", help="Book topic / story title / premise")
     book.add_argument("--chapters", type=int, default=5, help="Number of chapters")
@@ -6963,7 +6990,10 @@ def _parser() -> argparse.ArgumentParser:
                                 "playlist-play", "history", "history-clear",
                                 "top", "like",
                                 "unlike", "liked", "search", "stats",
-                                "sources", "enrich", "health", "play-registry"],
+                                "sources", "enrich", "health", "play-registry",
+                                "download", "variant", "variants",
+                                "lyrics-write", "lyric-video",
+                                "radio", "album"],
                        help=("styles | compose <topic> | songs [name] | "
                              "soundfont [status|install] | "
                              "rvc [status|install [name]] | play [n|files…] | "
@@ -6984,7 +7014,12 @@ def _parser() -> argparse.ArgumentParser:
                              "playlist-play <name> | history | history-clear | top | "
                              "like [target] | unlike [target] | liked | "
                              "search <query> | stats | sources [class <c> | pack <a> <v> | licence <t> | <id>] | "
-                             "enrich <file-or-query> | health [id] | play-registry <query> [--source <id>]"))
+                             "enrich <file-or-query> | health [id] | play-registry <query> [--source <id>] | "
+                             "download <track|spotify-playlist-url> | "
+                             "variant <file> <version> | variants | "
+                             "lyrics-write <song> [--artist A] [--lang L] | "
+                             "lyric-video <file> <title> [--quality draft|standard|hd] [--lighting NAME] [--performer] | "
+                             "radio [start|stop|status|<place>] | album <artist> | play --album <artist>"))
     music.add_argument("topic", nargs="?", default="",
                        help="song topic (compose), lookup (songs), index/file "
                             "(play/add), playlist name, query (search), or a "
@@ -7004,6 +7039,9 @@ def _parser() -> argparse.ArgumentParser:
                        help="destination index (move)")
     music.add_argument("--limit", default="20",
                        help="row limit (history/top/liked/playlist)")
+    music.add_argument("--album", default="", metavar="ARTIST",
+                       help="play a random album from the artist "
+                            "(nm music play --album <artist>)")
     music.add_argument("--desc", default="",
                        help="playlist description (playlist-create)")
     music.add_argument("--spotify", action="store_true",
@@ -7016,6 +7054,17 @@ def _parser() -> argparse.ArgumentParser:
                        help="play: force YouTube — the target is a "
                             "youtube.com URL or a search query "
                             "(needs yt-dlp)")
+    music.add_argument("--artist", default="",
+                       help="download / lyrics-write: the artist name")
+    music.add_argument("--lang", default="",
+                       help="lyrics-write: the language to write in")
+    music.add_argument("--quality", default="standard",
+                       help="lyric-video: draft | standard | hd")
+    music.add_argument("--lighting", default="neon",
+                       help="lyric-video: neon | midnight | sunset | "
+                            "forest | mono")
+    music.add_argument("--performer", action="store_true",
+                       help="lyric-video: draw the parametric performer")
     music.add_argument("--json", action="store_true", help="Output as JSON")
 
     exec_cmd = sub.add_parser("exec", aliases=CLI_ALIASES["exec"], help="run code in the sandbox")

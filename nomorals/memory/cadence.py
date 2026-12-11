@@ -313,8 +313,10 @@ def ensure_consolidation_job(
                           "args": {"action": "consolidate"}})
         _log.info("scheduled memory-consolidation job: %s", spec)
         out = {"name": CONSOLIDATION_JOB_NAME,
-               "scheduled": job.get("status") == "created",
-               "already_scheduled": job.get("status") != "created",
+               # created or reconciled-in-place both mean this call
+               # (re)scheduled it; unchanged means it already was.
+               "scheduled": job.get("status") in ("created", "updated"),
+               "already_scheduled": job.get("status") == "unchanged",
                "status": job.get("status"),
                "job_id": job.get("id"), "spec": spec}
         if legacy_removed:
@@ -480,6 +482,7 @@ def ensure_maintenance_job(
     context: Any,
     *,
     scheduler_factory: Any = None,
+    scheduler: Any = None,
 ) -> dict[str, Any]:
     """Register the single durable ``memory-maintenance`` job (idempotent).
 
@@ -488,24 +491,30 @@ def ensure_maintenance_job(
     action — the same tick ``maintenance_now`` runs by hand. Safe to
     call on every boot; a changed interval replaces the job. Never raises.
 
-    The tick payload is the ``memory`` tool's ``maintain`` action
-    (persona.register -> maintenance_now); the partner runtime
-    registers this job beside memory-consolidation at boot.
-
-    ``scheduler_factory`` builds the scheduler (``Scheduler(context)``,
-    injected — memory is L3 and may not import agents L5). None means
-    the job is not scheduled, reported honestly.
+    The scheduler comes from exactly one of two places: a live
+    scheduler instance (``scheduler=``, the runtime's
+    ``self._scheduler`` — the same scheduler the other durable jobs
+    use) or a factory (``scheduler_factory=``, ``Scheduler(context)``
+    — the same injection the consolidation registrar takes, kept so
+    memory stays L3 and never imports agents L5).  An explicit
+    instance wins when both are given.  Neither means the job is not
+    scheduled, reported honestly.
     """
     try:
-        if scheduler_factory is None:
-            return {"name": MAINTENANCE_JOB_NAME,
-                    "scheduled": False,
-                    "reason": "no scheduler factory injected"}
+        if scheduler is None:
+            if scheduler_factory is None:
+                return {"name": MAINTENANCE_JOB_NAME,
+                        "scheduled": False,
+                        "reason": "no scheduler factory injected"}
+            sched = scheduler_factory(context)
+        else:
+            sched = scheduler
         manager = getattr(context, "memory", None)
         interval = (maintenance_interval_seconds(manager)
                     if manager is not None else 86400.0)
-        sched = scheduler_factory(context)
         if interval <= 0:
+            # Disable-via-config actually retires the persisted job,
+            # not just skips registration.
             removed = remove_job_by_name(sched, MAINTENANCE_JOB_NAME)
             return {"name": MAINTENANCE_JOB_NAME,
                     "scheduled": False, "reason": "disabled",
@@ -516,8 +525,8 @@ def ensure_maintenance_job(
                           "args": {"action": "maintain"}})
         _log.info("scheduled memory-maintenance job: %s", spec)
         return {"name": MAINTENANCE_JOB_NAME,
-                "scheduled": job.get("status") == "created",
-                "already_scheduled": job.get("status") != "created",
+                "scheduled": job.get("status") in ("created", "updated"),
+                "already_scheduled": job.get("status") == "unchanged",
                 "status": job.get("status"),
                 "job_id": job.get("id"), "spec": spec}
     except Exception as exc:  # noqa: BLE001 — optional wiring never breaks boot

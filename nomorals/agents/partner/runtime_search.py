@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import re
 import threading
 import time
 from .failures import record_failure
@@ -41,6 +43,194 @@ def _page_ref(kind: str, slug: str) -> str:
     if len(f"{kind} page {slug} 888 888".encode()) <= 47:
         return slug
     return slug[:24]
+
+
+def _novel_engine(context):
+    """The novel-continuation engine, imported lazily (patchable in
+    tests as ``runtime_search._novel_engine``).  Raises ImportError
+    while the engine module is absent — callers fall back to the
+    legacy reader/continuer paths then."""
+    from ...books.novel_engine import NovelEngine
+
+    return NovelEngine(context)
+
+
+def _literary_house(context):
+    """The literary house, imported lazily (patchable in tests as
+    ``runtime_search._literary_house``)."""
+    from ...books.literary_house import LiteraryHouse
+
+    return LiteraryHouse(context)
+
+
+def _novel_ref(slug: str, prefix: str, suffix: str = "") -> str:
+    """Slug reference that keeps ``prefix + ref + suffix`` inside
+    Telegram's 47-byte callback budget: the full slug when it fits,
+    else a prefix (resolved as a unique slug prefix downstream,
+    exactly like :func:`_page_ref`)."""
+    slug = str(slug or "")
+    budget = 47 - len(prefix.encode()) - len(suffix.encode())
+    if len(slug.encode()) <= budget:
+        return slug
+    return slug[:max(0, budget)]
+
+
+def _novel_btn(label: str, data: str):
+    """One button, or None when its callback exceeds 47 bytes —
+    omitted, never truncated into a different command."""
+    if len(data.encode()) > 47:
+        return None
+    return (label, data)
+
+
+def _novel_rows(*rows) -> list:
+    return [[b for b in row if b] for row in rows
+            if any(b for b in row)]
+
+
+def _copy(cmd: str) -> str:
+    """One command as its own copyable code span (owner rule:
+    every command in a system message individually copyable)."""
+    return f"`{str(cmd).replace('`', '')}`"
+
+
+def _novel_section(text: str) -> str:
+    from ...social.chat.design import surface_section
+
+    return surface_section("novel", text)
+
+
+#: The six novel modes (owner taxonomy): how a continuation relates
+#: to the original.  Exact chat command per mode:
+#: ``/novel continue <slug> [n] <mode>``; set standing mode with
+#: ``/novel mode <slug> <mode>``.
+NOVEL_MODES = (
+    ("continue_ongoing", "Continue ongoing",
+     "keep pace with the still-running original"),
+    ("sequel", "Sequel",
+     "a new story after the original's end"),
+    ("original_ending", "Original ending",
+     "finish an original story to its ending"),
+    ("original_unending", "Original unending",
+     "an original story that never has to end"),
+    ("continue_unending", "Continue unending",
+     "continue past the end, indefinitely"),
+    ("extended_ending", "Extended ending",
+     "stretch the ending further than the author took it"),
+)
+_NOVEL_MODE_IDS = frozenset(m[0] for m in NOVEL_MODES)
+_LEGACY_WRITE_MODES = frozenset({"chapter", "arc", "complete",
+                                 "unending"})
+
+
+def _style_text(ch: dict) -> str:
+    """Style score + before/after for a delivered chapter, where
+    the engine reports them (chapter dict or its QA dict)."""
+    qa = ch.get("qa") if isinstance(ch.get("qa"), dict) else {}
+    score = ch.get("style_score", qa.get("style_score",
+                                         qa.get("style")))
+    before = ch.get("style_before", qa.get("style_before"))
+    after = ch.get("style_after", qa.get("style_after"))
+    ba = ch.get("before_after") or qa.get("before_after")
+    if isinstance(ba, dict):
+        before = ba.get("before", before)
+        after = ba.get("after", after)
+    bits = []
+    if score is not None and not isinstance(score, dict):
+        bits.append(f"style {score}")
+
+    def _metric(val, key):
+        return val.get(key) if isinstance(val, dict) else val
+
+    for key, label in (("sentence_len_mean", "sentence"),
+                       ("dialogue_ratio", "dialogue")):
+        b, a = _metric(before, key), _metric(after, key)
+        if b is not None and a is not None and b != a:
+            bits.append(f"{label} {b} → {a}")
+    if not bits and before is not None and after is not None \
+            and not isinstance(before, dict):
+        bits.append(f"style {before} → {after}")
+    human_b = qa.get("human_before")
+    human_a = qa.get("human_after")
+    hb = human_b.get("score") if isinstance(human_b, dict) else human_b
+    ha = human_a.get("score") if isinstance(human_a, dict) else human_a
+    if hb is not None and ha is not None and hb != ha:
+        bits.append(f"human-likeness {hb} → {ha}")
+    deviations = qa.get("style_deviations")
+    if deviations:
+        bits.append(f"{len(deviations)} style deviation(s)")
+    return " · ".join(bits)
+
+
+def _qa_text(qa) -> str:
+    if not qa:
+        return "not scored"
+    if isinstance(qa, dict):
+        verdict = qa.get("verdict") or qa.get("status") or ""
+        scores = qa.get("scores") if isinstance(
+            qa.get("scores"), dict) else {}
+        score = qa.get("score", scores.get("overall"))
+        bits = [str(verdict)] if verdict else []
+        if score is not None:
+            bits.append(f"score {score}")
+        if qa.get("passed") is not None:
+            bits.append("passed" if qa["passed"] else "needs rework")
+        for key, label in (("human_likeness", "human-likeness"),
+                           ("humanlikeness", "human-likeness"),
+                           ("tension", "tension"),
+                           ("style_score", "style"),
+                           ("style", "style")):
+            val = qa.get(key, scores.get(key))
+            if isinstance(val, dict):
+                val = val.get("score")
+            if val is not None:
+                bits.append(f"{label} {val}")
+        return " · ".join(bits) or str(qa)[:80]
+    return str(qa)[:80]
+
+
+def _brief_lines(briefs, *, limit: int = 60) -> list:
+    """Arc/outline briefs (list of dicts or strings) as lines."""
+    lines = []
+    for i, b in enumerate(list(briefs or [])[:limit], 1):
+        if isinstance(b, dict):
+            num = b.get("number") or b.get("chapter") or b.get("n") or i
+            title = b.get("title") or b.get("name") or ""
+            body = (b.get("summary") or b.get("brief") or b.get("beat")
+                    or b.get("description") or "")
+            head = f"  ch {num}" + (f" — {title}" if title else "")
+            lines.append(head + (f": {body}" if body else ""))
+        else:
+            lines.append(f"  {i}. {b}")
+    return lines
+
+
+def _outline_lines(outline) -> list:
+    """A plan_completion outline dict, rendered defensively: its
+    summary, then arcs/chapters/briefs whichever shape it carries."""
+    if not isinstance(outline, dict):
+        return [f"  {outline}"] if outline else []
+    lines = []
+    for key in ("summary", "premise", "ending", "direction"):
+        if outline.get(key):
+            lines.append(f"  {key}: {outline[key]}")
+    for key in ("arcs", "chapters", "briefs", "outline", "beats"):
+        items = outline.get(key)
+        if isinstance(items, list) and items:
+            lines.append(_novel_section(key))
+            for item in items:
+                if isinstance(item, dict) and isinstance(
+                        item.get("briefs") or item.get("chapters"), list):
+                    name = item.get("title") or item.get("name") or "arc"
+                    lines.append(f"  ▸ {name}")
+                    lines.extend("  " + ln for ln in _brief_lines(
+                        item.get("briefs") or item.get("chapters")))
+                else:
+                    lines.extend(_brief_lines([item]))
+    if not lines:
+        lines = [f"  {k}: {v}" for k, v in outline.items()
+                 if not isinstance(v, (dict, list))]
+    return lines
 
 
 def _chapter_actionable(*, kind: str, slug: str, title: str,
@@ -982,18 +1172,1782 @@ class RuntimeSearchMixin:
             has_next=bool(data.get("next")), session=session,
             edit=edit)
 
+    # ── novel engine surface (/novel add|search|status|…) ─────────────
+    def _novel_candidates_reply(self, query: str, candidates: list):
+        """Ambiguous add/search results: every candidate named with
+        its own copyable pick command, plus a pick button each
+        (query-prefix callback inside the 47-byte budget)."""
+        from ...social.chat.tgbot_buttons import actionable
+
+        lines = [_novel_section("which one?"),
+                 f"“{query}” matches {len(candidates)} stories — "
+                 "pick the one you mean:"]
+        buttons = []
+        for i, c in enumerate(candidates, 1):
+            c = c if isinstance(c, dict) else {}
+            meta = " · ".join(str(x) for x in (
+                c.get("author"), c.get("source"),
+                f"latest ch {c['latest_chapter']}"
+                if c.get("latest_chapter") else "",
+                f"match {c['score']}" if c.get("score") is not None
+                else "") if x)
+            lines.append(f"{i}. 📖 {c.get('title', '?')}"
+                         + (f" — {meta}" if meta else ""))
+            if c.get("url"):
+                lines.append(f"   {c['url']}")
+            lines.append(_copy(f"/novel add {query} pick {i}"))
+            suffix = f" pick {i}"
+            ref = _novel_ref(query, "novel add ", suffix).rstrip()
+            if ref:
+                buttons.append(_novel_btn(
+                    f"{i}. {str(c.get('title', 'pick'))[:24]}",
+                    f"novel add {ref}{suffix}"))
+        rows = _novel_rows(*[[b] for b in buttons],
+                           [_novel_btn("🏠 Home", "menu")])
+        return actionable("\n".join(lines), rows)
+
+    def _novel_followed_reply(self, r: dict):
+        from ...social.chat.tgbot_buttons import actionable
+
+        slug = str(r.get("slug") or "")
+        ref = _novel_ref(slug, "novel continue ")
+        lines = [
+            _novel_section("following"),
+            f"📖 “{r.get('title', slug)}”"
+            + (f" by {r['author']}" if r.get("author") else "")
+            + (f" [{r['source']}]" if r.get("source") else ""),
+            f"  official latest │ ch {r.get('official_latest', '?')}",
+            f"  ingested        │ {r.get('ingested', '?')} chapters",
+            _novel_section("next"),
+            _copy(f"/novel read {slug}"),
+            _copy(f"/novel status {slug}"),
+            _copy(f"/novel continue {slug}"),
+            _copy(f"/novel directions {slug}"),
+        ]
+        rows = _novel_rows(
+            [_novel_btn("📖 Read", f"novel read {ref}"),
+             _novel_btn("✍️ Write next", f"novel continue {ref}")],
+            [_novel_btn("📊 Status", f"novel status {ref}"),
+             _novel_btn("🧭 Directions", f"novel directions {ref}")],
+            [_novel_btn("🏠 Home", "menu")])
+        return actionable("\n".join(lines), rows)
+
+    def _novel_status_reply(self, engine, slug: str):
+        from ...social.chat.tgbot_buttons import actionable
+
+        st = engine.status(slug)
+        slug = str(st.get("slug") or slug)
+        ref = _novel_ref(slug, "novel directions ")
+        official = st.get("official_latest")
+        head = st.get("continuation_head")
+        divergence = st.get("divergence_chapter")
+        arc = st.get("arc")
+        if isinstance(arc, dict):
+            briefs = arc.get("briefs") or arc.get("chapters") or []
+            arc_text = (arc.get("title") or arc.get("name")
+                        or f"{len(briefs)} chapter(s) planned"
+                        if briefs else "planned")
+        else:
+            arc_text = str(arc) if arc else "none planned"
+        lines = [
+            _novel_section("novel status"),
+            f"📖 “{st.get('title', slug)}”"
+            + (f" by {st['author']}" if st.get("author") else "")
+            + (f" [{st['source']}]" if st.get("source") else ""),
+            f"  slug              │ {slug}",
+            f"  official          │ {st.get('official_status') or 'unknown'}"
+            f" · latest ch {official if official is not None else '?'}",
+            f"  ingested          │ {st.get('ingested', '?')} chapters",
+            f"  bible canon       │ through ch "
+            f"{st.get('bible_canon_chapters', '?')}",
+            f"  continuation head │ "
+            + (f"ch {head}" if head else "none written yet")
+            + f" ({st.get('continuation_count', 0)} chapter(s))",
+            f"  divergence        │ "
+            + (f"from ch {divergence}" if divergence
+               else "none — continuation follows the official line"),
+            f"  direction         │ {st.get('direction') or 'faithful'}",
+            f"  mode              │ {st.get('mode') or 'not set'}",
+            f"  arc               │ {arc_text}",
+            f"  complete          │ {'yes' if st.get('complete') else 'no'}",
+        ]
+        try:
+            uni = engine.universe(slug) or {}
+        except Exception as exc:  # noqa: BLE001 - status still renders
+            record_failure("runtime_search._novel_status.universe", exc)
+            uni = {}
+        members = uni.get("members") if isinstance(uni, dict) else None
+        if members:
+            names = [str(m.get("title") or m.get("slug") or m)
+                     if isinstance(m, dict) else str(m)
+                     for m in members]
+            lines.append(f"  universe          │ "
+                         f"{uni.get('name') or 'linked'}: "
+                         + ", ".join(names))
+        lines += [
+            _novel_section("read / write"),
+            _copy(f"/novel next {slug}"),
+            _copy(f"/novel continue {slug} 1"),
+            _copy(f"/novel arc {slug} write"),
+            _copy(f"/novel complete {slug}"),
+            _copy(f"/novel continue {slug} unending"),
+            _novel_section("steer / check"),
+            _copy(f"/novel status {slug}"),
+            _copy(f"/novel directions {slug}"),
+            _copy(f"/novel analyze {slug}"),
+            _copy(f"/novel style {slug}"),
+            _copy(f"/novel mode {slug}"),
+            _copy(f"/novel panel {slug} {head or official or 1}"),
+            _copy(f"/novel releases {slug}"),
+            _copy(f"/novel outline {slug}"),
+            _copy("/menu"),
+        ]
+        rows = _novel_rows(
+            [_novel_btn("📖 Read next", f"novel next {ref}"),
+             _novel_btn("✍️ Write next", f"novel continue {ref}")],
+            [_novel_btn("✍️ Chapter", f"novel continue {ref} 1"),
+             _novel_btn("📚 Whole arc", f"novel arc {ref} write"),
+             _novel_btn("🏁 Complete novel", f"novel complete {ref}"),
+             _novel_btn("♾️ Unending", f"novel continue {ref} unending")],
+            [_novel_btn("🧭 Directions", f"novel directions {ref}"),
+             _novel_btn("🔍 Analyze", f"novel analyze {ref}"),
+             _novel_btn("🔔 Check releases", f"novel releases {ref}")],
+            [_novel_btn("🎭 Style", f"novel style {ref}"),
+             _novel_btn("🎛️ Modes", f"novel mode {ref}")],
+            [_novel_btn(f"{'● ' if st.get('mode') == mid else ''}"
+                        f"{label}",
+                        "novel mode "
+                        + _novel_ref(slug, "novel mode ",
+                                     " original_unending")
+                        + f" {mid}")
+             for mid, label, _b in NOVEL_MODES[:3]],
+            [_novel_btn(f"{'● ' if st.get('mode') == mid else ''}"
+                        f"{label}",
+                        "novel mode "
+                        + _novel_ref(slug, "novel mode ",
+                                     " original_unending")
+                        + f" {mid}")
+             for mid, label, _b in NOVEL_MODES[3:]],
+            [_novel_btn("🏠 Home", "menu")])
+        return actionable("\n".join(lines), rows)
+
+    def _novel_engine_chapter_reply(self, engine, slug: str,
+                                    chapter, chat_key: str, *,
+                                    page: int = 1, edit: bool = False,
+                                    user: str = ""):
+        """One engine chapter (official or continuation): live pager
+        where the surface holds it, else the chunked long send."""
+        data = engine.read(slug, chapter, user=user or chat_key)
+        slug = str(data.get("slug") or slug)
+        number = int(data.get("number") or chapter or 0)
+        kind = str(data.get("kind") or "official")
+        label = ("✍️ continuation" if kind == "continuation"
+                 else "📖 official")
+        title = data.get("title") or f"Chapter {number}"
+        text = str(data.get("text") or "")
+        head = f"{label} — chapter {number} · {title}"
+        if not _reading_pager_ok(chat_key):
+            chat = self._ref_from_key(chat_key)
+            return self._send_long_checked(
+                chat.platform, chat, f"{head}\n\n{text}")
+        from ...social.chat.chunking import chunk_message
+        from ...social.chat.tgbot_buttons import actionable
+
+        pages = chunk_message(text, max_text=READING_PAGE_CHARS) or [""]
+        page = min(max(1, int(page or 1)), len(pages))
+        ref = _novel_ref(slug, "novel cpage ", " 888 888")
+        nav = []
+        if page > 1:
+            nav.append(_novel_btn(
+                "◀ Prev", f"novel cpage {ref} {number} {page - 1}"))
+        if page < len(pages):
+            nav.append(_novel_btn(
+                "Next ▶", f"novel cpage {ref} {number} {page + 1}"))
+        chrow = []
+        if number > 1:
+            chrow.append(_novel_btn(
+                f"⏮ ch {number - 1}", f"novel read {ref} {number - 1}"))
+        head_ch = data.get("continuation_head") or \
+            data.get("official_latest") or 0
+        if number and int(head_ch or 0) > number:
+            chrow.append(_novel_btn(
+                f"ch {number + 1} ⏭", f"novel read {ref} {number + 1}"))
+        rows = _novel_rows(
+            nav, chrow,
+            [_novel_btn("📊 Status", f"novel status {ref}"),
+             _novel_btn("🏠 Home", "menu")])
+        foot = (f"— page {page} of {len(pages)} · chapter {number} "
+                f"({kind}) —")
+        return actionable(f"{head}\n\n{pages[page - 1]}\n\n{foot}",
+                          rows, session="novel", session_edit=edit)
+
+    def _novel_write_background(self, slug: str, chat_key: str, *,
+                                label: str, work) -> str:
+        """Background novel writing (continue / arc write / complete):
+        start note now, chapters as they land, then a done screen
+        whose buttons match what was written."""
+        chat = self._ref_from_key(chat_key)
+        ref = _novel_ref(slug, "novel continue ")
+        try:
+            self.gateway.send(
+                chat.platform, chat,
+                f"✍️ {label} “{slug}” — writing in the story's own "
+                "voice; chapters land here as the batch finishes.\n"
+                + _copy(f"/novel status {slug}"))
+        except Exception as exc:  # noqa: BLE001 - note is best-effort
+            record_failure("runtime_search._novel_write_background", exc)
+
+        def _work() -> None:
+            try:
+                result = work() or {}
+                chapters = result.get("chapters") or []
+                for ch in chapters:
+                    ch = ch if isinstance(ch, dict) else {}
+                    self._send_long_checked(
+                        chat.platform, chat,
+                        f"✍️ continuation — chapter "
+                        f"{ch.get('number', '?')} · "
+                        f"{ch.get('title', 'new chapter')} "
+                        f"({ch.get('words', '?')} words · QA: "
+                        f"{_qa_text(ch.get('qa'))}"
+                        + (f" · {_style_text(ch)}"
+                           if _style_text(ch) else "")
+                        + ")\n\n"
+                        f"{ch.get('text') or ''}")
+                first = chapters[0].get("number") if chapters else None
+                last = chapters[-1].get("number") if chapters else None
+                lines = [
+                    _novel_section("continuation done"),
+                    f"✍️ {len(chapters)} new continuation chapter(s) "
+                    f"for “{slug}”.",
+                ]
+                if first:
+                    lines.append(_copy(f"/novel read {slug} {first}"))
+                lines += [_copy(f"/novel continue {slug}"),
+                          _copy(f"/novel status {slug}"),
+                          _copy("/menu")]
+                fb_ref = _novel_ref(slug, "novel feedback ",
+                                    f" {last} complaint")
+                rows = _novel_rows(
+                    [_novel_btn("📖 Read",
+                                f"novel read {ref} {first}")
+                     if first else None,
+                     _novel_btn("✍️ Write more",
+                                f"novel continue {ref}")],
+                    [_novel_btn("👍 Praise",
+                                f"novel feedback {fb_ref} {last} "
+                                "praise"),
+                     _novel_btn("⏭ Skip",
+                                f"novel feedback {fb_ref} {last} "
+                                "skip"),
+                     _novel_btn("💬 Complaint",
+                                f"novel feedback {fb_ref} {last} "
+                                "complaint")] if last else [],
+                    [_novel_btn("📊 Status", f"novel status {ref}"),
+                     _novel_btn("🏠 Home", "menu")])
+                try:
+                    self.gateway.send(chat.platform, chat,
+                                      "\n".join(lines), buttons=rows)
+                except Exception:  # noqa: BLE001 - plain fallback
+                    self._notify(chat, "\n".join(lines))
+            except Exception as exc:  # noqa: BLE001
+                self._notify(chat, f"⚠️ {label} failed for "
+                                   f"“{slug}”: {exc}")
+            finally:
+                self._release_db_thread()
+
+        threading.Thread(target=_work, name=f"novel-write-{slug}",
+                         daemon=True).start()
+        return ""
+
+    def _control_novel_engine(self, verb: str, rest: str,
+                              chat_key: str):
+        """Engine-backed /novel verbs.  Returns the reply, or None
+        to fall through to the legacy reader/continuer handler
+        (official-chapter reads, plain follow, engine absent)."""
+        from ...social.chat.tgbot_buttons import actionable
+
+        user = chat_key
+        try:
+            engine = _novel_engine(self.context)
+        except ImportError as exc:
+            if verb in ("read", "next", "continue", "follow"):
+                return None  # legacy path still serves these
+            return f"novel engine unavailable: {exc}"
+        except Exception as exc:  # noqa: BLE001 - chat surface
+            if verb in ("read", "next", "continue", "follow"):
+                return None
+            return f"novel engine failed: {type(exc).__name__}: {exc}"
+
+        try:
+            if verb in ("add", "follow"):
+                if not rest:
+                    return ("usage: /novel add <name or link> — e.g. "
+                            "/novel add cultivation online")
+                pick = None
+                query = rest
+                m = re.match(r"^(.*?)\s+pick\s+(\d+)$", rest,
+                             re.IGNORECASE)
+                if m:
+                    query, pick = m.group(1).strip(), int(m.group(2))
+                elif verb == "follow":
+                    return None  # plain follow: legacy trigger path
+                self._ensure_story_engine()
+                r = engine.add(query, pick=pick, user=user) or {}
+                if r.get("status") == "candidates" or (
+                        r.get("candidates")
+                        and r.get("status") != "followed"):
+                    return self._novel_candidates_reply(
+                        query, r.get("candidates") or [])
+                return self._novel_followed_reply(r)
+
+            if verb == "search":
+                if not rest:
+                    return "usage: /novel search <title>"
+                r = engine.search(rest) or {}
+                candidates = r.get("candidates") or []
+                if not candidates:
+                    return (f"no matches for “{rest}” across the "
+                            "archives.\n"
+                            + _copy(f"/novel add {rest}"))
+                return self._novel_candidates_reply(rest, candidates)
+
+            if verb == "status":
+                if not rest:
+                    return "usage: /novel status <slug>"
+                return self._novel_status_reply(
+                    engine, rest.split()[0])
+
+            if verb == "directions":
+                if not rest:
+                    return "usage: /novel directions <slug>"
+                slug = rest.split()[0]
+                r = engine.directions(slug) or {}
+                slug = str(r.get("slug") or slug)
+                ref = _novel_ref(slug, "novel direction ", " x")
+                lines = [_novel_section("directions"),
+                         f"🧭 where should “{slug}” go?"]
+                buttons = []
+                for d in r.get("directions") or []:
+                    d = d if isinstance(d, dict) else {}
+                    did = str(d.get("id") or "")
+                    lines.append(
+                        f"• {d.get('label') or did}"
+                        + (f" — {d['summary']}" if d.get("summary")
+                           else ""))
+                    threads = d.get("threads") or []
+                    if threads:
+                        lines.append("  threads: " + ", ".join(
+                            str(t) for t in threads))
+                    lines.append(_copy(
+                        f"/novel direction {slug} {did}"))
+                    buttons.append(_novel_btn(
+                        f"🧭 {str(d.get('label') or did)[:26]}",
+                        f"novel direction {ref} {did}"))
+                rows = _novel_rows(
+                    *[[b] for b in buttons],
+                    [_novel_btn("📊 Status", f"novel status {ref}"),
+                     _novel_btn("🏠 Home", "menu")])
+                return actionable("\n".join(lines), rows)
+
+            if verb == "direction":
+                bits = rest.split()
+                if len(bits) < 2:
+                    return "usage: /novel direction <slug> <id>"
+                slug, direction = bits[0], " ".join(bits[1:])
+                engine.set_direction(slug, direction, user=user)
+                ref = _novel_ref(slug, "novel continue ")
+                lines = [
+                    _novel_section("direction set"),
+                    f"🧭 “{slug}” now continues: {direction}",
+                    _copy(f"/novel continue {slug}"),
+                    _copy(f"/novel arc {slug}"),
+                    _copy(f"/novel status {slug}"),
+                ]
+                rows = _novel_rows(
+                    [_novel_btn("✍️ Write next",
+                                f"novel continue {ref}"),
+                     _novel_btn("📚 Plan arc", f"novel arc {ref}")],
+                    [_novel_btn("📊 Status", f"novel status {ref}"),
+                     _novel_btn("🏠 Home", "menu")])
+                return actionable("\n".join(lines), rows)
+
+            if verb == "arc":
+                bits = rest.split()
+                if not bits:
+                    return ("usage: /novel arc <slug> [chapters] "
+                            "[direction] | /novel arc <slug> write "
+                            "[direction]")
+                slug, tail = bits[0], bits[1:]
+                if tail and tail[0].lower() == "write":
+                    direction = " ".join(tail[1:]) or "faithful"
+                    return self._novel_write_background(
+                        slug, chat_key, label="writing the whole arc of",
+                        work=lambda: engine.write(
+                            slug, direction=direction, mode="arc",
+                            user=user))
+                chapters, direction = 10, "faithful"
+                for tok in tail:
+                    if tok.isdigit():
+                        chapters = int(tok)
+                    else:
+                        direction = tok
+                r = engine.plan_arc(slug, direction=direction,
+                                    chapters=chapters) or {}
+                slug = str(r.get("slug") or slug)
+                arc = r.get("arc") or {}
+                briefs = (arc.get("briefs") or arc.get("chapters")
+                          if isinstance(arc, dict) else arc) or []
+                ref = _novel_ref(slug, "novel arc ", " write")
+                lines = [_novel_section("arc plan"),
+                         f"📚 “{slug}” — {len(briefs)} chapter(s), "
+                         f"direction: {r.get('direction') or direction}"]
+                lines += _brief_lines(briefs)
+                lines += [_copy(f"/novel arc {slug} write"),
+                          _copy(f"/novel continue {slug}"),
+                          _copy(f"/novel status {slug}")]
+                rows = _novel_rows(
+                    [_novel_btn("📚 Write whole arc",
+                                f"novel arc {ref} write"),
+                     _novel_btn("✍️ Chapter",
+                                f"novel continue {ref} 1")],
+                    [_novel_btn("📊 Status", f"novel status {ref}"),
+                     _novel_btn("🏠 Home", "menu")])
+                return actionable("\n".join(lines), rows)
+
+            if verb == "outline":
+                bits = rest.split()
+                if not bits:
+                    return "usage: /novel outline <slug> [direction]"
+                slug = bits[0]
+                direction = " ".join(bits[1:]) or "faithful"
+                r = engine.plan_completion(
+                    slug, direction=direction) or {}
+                outline = r.get("outline") or r
+                ref = _novel_ref(slug, "novel complete ")
+                lines = [_novel_section("completion outline"),
+                         f"🏁 how “{slug}” ends "
+                         f"(direction: {direction}):"]
+                lines += _outline_lines(outline)
+                lines += [_copy(f"/novel complete {slug}"),
+                          _copy(f"/novel directions {slug}"),
+                          _copy(f"/novel status {slug}")]
+                rows = _novel_rows(
+                    [_novel_btn("🏁 Complete novel",
+                                f"novel complete {ref}"),
+                     _novel_btn("🧭 Directions",
+                                f"novel directions {ref}")],
+                    [_novel_btn("📊 Status", f"novel status {ref}"),
+                     _novel_btn("🏠 Home", "menu")])
+                return actionable("\n".join(lines), rows)
+
+            if verb == "complete":
+                bits = rest.split()
+                if not bits:
+                    return "usage: /novel complete <slug> [direction]"
+                slug = bits[0]
+                direction = " ".join(bits[1:]) or "faithful"
+                return self._novel_write_background(
+                    slug, chat_key, label="completing",
+                    work=lambda: engine.complete(
+                        slug, direction=direction, user=user))
+
+            if verb == "continue":
+                bits = rest.split()
+                if not bits:
+                    return ("usage: /novel continue <slug> [n] "
+                            "[direction|mode] | /novel continue "
+                            "<slug> unending [n] — writes n "
+                            "continuation "
+                            "chapters in the story's voice")
+                slug, n, direction, mode = bits[0], 1, "faithful", "chapter"
+                for tok in bits[1:]:
+                    if tok.isdigit():
+                        n = int(tok)
+                    elif tok.lower() in _NOVEL_MODE_IDS \
+                            or tok.lower() in _LEGACY_WRITE_MODES:
+                        mode = tok.lower()
+                    else:
+                        direction = tok
+                n = max(1, n)
+                cap_raw = os.environ.get("NM_NOVEL_CONTINUE_MAX", "")
+                if cap_raw.strip().isdigit() and int(cap_raw) > 0:
+                    n = min(n, int(cap_raw))
+                label = (f"continuing [{mode}] ({n} chapter(s) now)"
+                         if mode != "chapter"
+                         else f"continuing ({n} chapter(s))")
+                return self._novel_write_background(
+                    slug, chat_key, label=label,
+                    work=lambda: engine.write(
+                        slug, n=n, direction=direction, user=user,
+                        mode=mode))
+
+            if verb == "read":
+                bits = rest.split()
+                if not bits:
+                    return "usage: /novel read <slug> [chapter]"
+                slug = bits[0]
+                chapter = int(bits[1]) if len(bits) > 1 \
+                    and bits[1].isdigit() else 0
+                if not chapter:
+                    return None  # resume: legacy reader
+                try:
+                    st = engine.status(slug) or {}
+                    official = st.get("official_latest")
+                except Exception as exc:  # noqa: BLE001
+                    record_failure(
+                        "runtime_search._control_novel.read.status",
+                        exc)
+                    official = None
+                if official is not None and chapter <= int(official):
+                    return None  # official chapter: legacy pager
+                if official is None:
+                    # Unknown boundary: only take over a chapter the
+                    # engine itself calls a continuation.
+                    try:
+                        probe = engine.read(slug, chapter, user=user)
+                    except Exception:  # noqa: BLE001
+                        return None
+                    if (probe or {}).get("kind") != "continuation":
+                        return None
+                return self._novel_engine_chapter_reply(
+                    engine, slug, chapter, chat_key)
+
+            if verb == "cpage":
+                bits = rest.split()
+                if len(bits) < 3 or not bits[1].isdigit() \
+                        or not bits[2].isdigit():
+                    return "usage: /novel cpage <slug> <chapter> <page>"
+                return self._novel_engine_chapter_reply(
+                    engine, bits[0], int(bits[1]), chat_key,
+                    page=int(bits[2]), edit=True)
+
+            if verb == "next":
+                if not rest:
+                    return "usage: /novel next <slug>"
+                slug = rest.split()[0]
+                try:
+                    return self._novel_engine_chapter_reply(
+                        engine, slug, None, chat_key)
+                except Exception as exc:  # noqa: BLE001
+                    record_failure(
+                        "runtime_search._control_novel.next", exc)
+                    return None  # legacy next still serves
+
+            if verb == "releases":
+                if not rest:
+                    return "usage: /novel releases <slug>"
+                slug = rest.split()[0]
+                r = engine.check_releases(slug) or {}
+                slug = str(r.get("slug") or slug)
+                new = int(r.get("new_chapters") or 0)
+                ref = _novel_ref(slug, "novel reconcile ")
+                lines = [
+                    _novel_section("release check"),
+                    f"🔔 “{slug}” — official latest ch "
+                    f"{r.get('official_latest', '?')}",
+                    f"  new official chapters │ {new}",
+                    f"  divergence            │ "
+                    + (f"from ch {r['divergence_chapter']}"
+                       if r.get("divergence_chapter") else "none"),
+                ]
+                if new:
+                    lines += [
+                        "the author published past where the "
+                        "continuation diverged — reconcile decides "
+                        "what survives:",
+                        _copy(f"/novel reconcile {slug} keep_both"),
+                        _copy(f"/novel reconcile {slug} adopt_official"),
+                        _copy(f"/novel reconcile {slug} merge"),
+                    ]
+                lines.append(_copy(f"/novel status {slug}"))
+                rows = _novel_rows(
+                    [_novel_btn("🔀 Reconcile",
+                                f"novel reconcile {ref}")] if new
+                    else [],
+                    [_novel_btn("📊 Status", f"novel status {ref}"),
+                     _novel_btn("🏠 Home", "menu")])
+                return actionable("\n".join(lines), rows)
+
+            if verb == "reconcile":
+                bits = rest.split()
+                if not bits:
+                    return ("usage: /novel reconcile <slug> "
+                            "[keep_both|adopt_official|merge]")
+                slug = bits[0]
+                mode = bits[1].lower() if len(bits) > 1 else "keep_both"
+                if mode not in ("keep_both", "adopt_official",
+                                "merge"):
+                    return ("usage: /novel reconcile <slug> "
+                            "[keep_both|adopt_official|merge]")
+                r = engine.reconcile(slug, mode=mode) or {}
+                ref = _novel_ref(slug, "novel status ")
+                lines = [_novel_section("reconciled"),
+                         f"🔀 “{slug}” — mode: {mode}"]
+                for k, v in r.items():
+                    if isinstance(v, (dict, list)):
+                        lines.append(f"  {k}: {len(v)} item(s)")
+                    else:
+                        lines.append(f"  {k}: {v}")
+                lines += [_copy(f"/novel status {slug}"),
+                          _copy(f"/novel next {slug}"),
+                          _copy("/menu")]
+                rows = _novel_rows(
+                    [_novel_btn("📖 Read next", f"novel next {ref}"),
+                     _novel_btn("📊 Status", f"novel status {ref}")],
+                    [_novel_btn("🏠 Home", "menu")])
+                return actionable("\n".join(lines), rows)
+
+            if verb == "analyze":
+                if not rest:
+                    return "usage: /novel analyze <slug>"
+                slug = rest.split()[0]
+                r = engine.analyze(slug) or {}
+                slug = str(r.get("slug") or slug)
+                ref = _novel_ref(slug, "novel directions ")
+                lines = [_novel_section("analysis"),
+                         f"🔍 “{r.get('title') or slug}” — themes, "
+                         "trajectory, motivations"]
+                for key, label in (
+                        ("themes", "themes"),
+                        ("trajectory", "trajectory"),
+                        ("motivations", "motivations"),
+                        ("character_motivations",
+                         "character motivations"),
+                        ("characters", "character motivations"),
+                        ("building_toward", "building toward"),
+                        ("setups_awaiting_payoff",
+                         "setups awaiting payoff"),
+                        ("power_dynamics", "power dynamics"),
+                        ("tone", "tone"), ("voice", "voice"),
+                        ("arcs", "arcs"),
+                        ("open_threads", "open threads"),
+                        ("summary", "summary")):
+                    val = r.get(key)
+                    if not val:
+                        continue
+                    lines.append(_novel_section(label))
+                    if isinstance(val, list):
+                        for item in val:
+                            if isinstance(item, dict):
+                                name = (item.get("name")
+                                        or item.get("character")
+                                        or item.get("theme")
+                                        or item.get("thread")
+                                        or item.get("title") or "")
+                                body = (item.get("summary")
+                                        or item.get("motivation")
+                                        or item.get("description")
+                                        or item.get("note")
+                                        or item.get("arc") or "")
+                                lines.append(
+                                    f"• {name}" + (f" — {body}"
+                                                   if body else ""))
+                            else:
+                                lines.append(f"• {item}")
+                    elif isinstance(val, dict):
+                        lines += [f"• {k}: {v}"
+                                  for k, v in val.items()]
+                    else:
+                        lines.append(str(val))
+                lines += [_copy(f"/novel directions {slug}"),
+                          _copy(f"/novel continue {slug}"),
+                          _copy(f"/novel status {slug}"),
+                          _copy("/menu")]
+                rows = _novel_rows(
+                    [_novel_btn("🧭 Directions",
+                                f"novel directions {ref}"),
+                     _novel_btn("✍️ Write next",
+                                f"novel continue {ref}")],
+                    [_novel_btn("📊 Status", f"novel status {ref}"),
+                     _novel_btn("🏠 Home", "menu")])
+                return actionable("\n".join(lines), rows)
+
+            if verb == "original":
+                if not rest:
+                    return ("usage: /novel original <premise> [genre] "
+                            "— creates your own story, novel-engine "
+                            "standard")
+                bits = rest.split()
+                genres = {"mystery", "thriller", "horror", "scifi",
+                          "sci-fi", "fantasy", "romance", "cultivation",
+                          "xianxia", "wuxia", "litrpg", "progression"}
+                genre = ""
+                if len(bits) > 1 and bits[-1].lower() in genres:
+                    genre = bits.pop().lower()
+                premise = " ".join(bits).strip()
+                if not premise:
+                    return "usage: /novel original <premise> [genre]"
+                chat = self._ref_from_key(chat_key)
+                try:
+                    self.gateway.send(
+                        chat.platform, chat,
+                        f"✍️ creating your original"
+                        f"{f' [{genre}]' if genre else ''} — "
+                        f"“{premise[:80]}”…")
+                except Exception as exc:  # noqa: BLE001
+                    record_failure(
+                        "runtime_search._control_novel.original", exc)
+
+                def _original_work() -> None:
+                    try:
+                        r = engine.create_original(
+                            premise, genre=genre, user=user) or {}
+                        slug = str(r.get("slug") or "")
+                        chapters = r.get("chapters") or []
+                        if not chapters and isinstance(
+                                r.get("chapter_1"), dict):
+                            chapters = [r["chapter_1"]]
+                        for ch in chapters:
+                            ch = ch if isinstance(ch, dict) else {}
+                            if ch.get("text"):
+                                self._send_long_checked(
+                                    chat.platform, chat,
+                                    f"📖 {ch.get('title', 'chapter 1')}"
+                                    f"\n\n{ch['text']}")
+                        lines = [
+                            _novel_section("original created"),
+                            f"📖 “{r.get('title') or premise[:60]}”"
+                            + (f" [{genre}]" if genre else "")
+                            + " — your story stands on its own now.",
+                        ]
+                        if slug:
+                            lines += [
+                                _copy(f"/novel read {slug}"),
+                                _copy(f"/novel continue {slug}"),
+                                _copy(f"/novel continue {slug} unending"),
+                                _copy(f"/novel status {slug}"),
+                            ]
+                        ref = _novel_ref(slug, "novel continue ")
+                        rows = _novel_rows(
+                            [_novel_btn("📖 Read",
+                                        f"novel read {ref}"),
+                             _novel_btn("✍️ Write next",
+                                        f"novel continue {ref}"),
+                             _novel_btn("♾️ Unending",
+                                        f"novel continue {ref} "
+                                        "unending")],
+                            [_novel_btn("📊 Status",
+                                        f"novel status {ref}"),
+                             _novel_btn("🏠 Home", "menu")]) \
+                            if slug else _novel_rows(
+                                [_novel_btn("🏠 Home", "menu")])
+                        try:
+                            self.gateway.send(chat.platform, chat,
+                                              "\n".join(lines),
+                                              buttons=rows)
+                        except Exception:  # noqa: BLE001
+                            self._notify(chat, "\n".join(lines))
+                    except Exception as exc:  # noqa: BLE001
+                        self._notify(chat,
+                                     f"⚠️ original failed: {exc}")
+                    finally:
+                        self._release_db_thread()
+
+                threading.Thread(target=_original_work,
+                                 name="novel-original",
+                                 daemon=True).start()
+                return ""
+
+            if verb == "mode":
+                bits = rest.split()
+                if not bits:
+                    return "usage: /novel mode <slug> [mode]"
+                slug = bits[0]
+                if len(bits) > 1:
+                    mode = bits[1].lower()
+                    if mode not in _NOVEL_MODE_IDS:
+                        return ("usage: /novel mode <slug> <"
+                                + "|".join(m for m, _l, _b
+                                           in NOVEL_MODES) + ">")
+                    engine.set_mode(slug, mode, user=user)
+                    ref = _novel_ref(slug, "novel continue ")
+                    lines = [
+                        _novel_section("mode set"),
+                        f"🎛️ “{slug}” mode: {mode}",
+                        _copy(f"/novel continue {slug} 1 {mode}"),
+                        _copy(f"/novel mode {slug}"),
+                        _copy(f"/novel status {slug}"),
+                    ]
+                    rows = _novel_rows(
+                        [_novel_btn("✍️ Write next",
+                                    f"novel continue {ref} 1 {mode}"),
+                         _novel_btn("🎛️ Modes",
+                                    f"novel mode {ref}")],
+                        [_novel_btn("📊 Status",
+                                    f"novel status {ref}"),
+                         _novel_btn("🏠 Home", "menu")])
+                    return actionable("\n".join(lines), rows)
+                current = ""
+                try:
+                    current = str((engine.status(slug) or {}).get(
+                        "mode") or "")
+                except Exception as exc:  # noqa: BLE001
+                    record_failure(
+                        "runtime_search._control_novel.mode", exc)
+                ref = _novel_ref(slug, "novel mode ",
+                                 " original_unending")
+                lines = [_novel_section("novel modes"),
+                         f"🎛️ how should “{slug}” run?"
+                         + (f" (current: {current})" if current
+                            else "")]
+                buttons = []
+                for mid, label, blurb in NOVEL_MODES:
+                    mark = "● " if mid == current else ""
+                    lines.append(f"{mark}{label} — {blurb}")
+                    lines.append(_copy(f"/novel mode {slug} {mid}"))
+                    lines.append(_copy(
+                        f"/novel continue {slug} 1 {mid}"))
+                    buttons.append(_novel_btn(
+                        f"{mark}{label}", f"novel mode {ref} {mid}"))
+                rows = _novel_rows(
+                    buttons[:3], buttons[3:],
+                    [_novel_btn("📊 Status", f"novel status {ref}"),
+                     _novel_btn("🏠 Home", "menu")])
+                return actionable("\n".join(lines), rows)
+
+            if verb == "style":
+                if not rest:
+                    return "usage: /novel style <slug>"
+                slug = rest.split()[0]
+                r = engine.style_profile(slug) or {}
+                slug = str(r.get("slug") or slug)
+                ref = _novel_ref(slug, "novel analyze ")
+                lines = [_novel_section("style fingerprint"),
+                         f"🎭 “{r.get('title') or slug}” — the "
+                         "author's fingerprint and its ranges"]
+
+                def _render(label, val, indent=""):
+                    if isinstance(val, dict):
+                        if {"min", "max"} <= set(val) or \
+                                {"low", "high"} <= set(val):
+                            lo = val.get("min", val.get("low"))
+                            hi = val.get("max", val.get("high"))
+                            mean = val.get("mean", val.get("avg"))
+                            lines.append(
+                                f"{indent}• {label}: {lo}–{hi}"
+                                + (f" (mean {mean})"
+                                   if mean is not None else ""))
+                            return
+                        lines.append(f"{indent}{label}:")
+                        for k, v in val.items():
+                            _render(k, v, indent + "  ")
+                    elif isinstance(val, list):
+                        lines.append(f"{indent}• {label}: "
+                                     + ", ".join(str(x) for x in val))
+                    else:
+                        lines.append(f"{indent}• {label}: {val}")
+
+                for key in ("fingerprint", "profile", "aggregate",
+                            "human_ranges", "ranges",
+                            "metrics", "features", "voice"):
+                    if r.get(key):
+                        lines.append(_novel_section(key))
+                        _render(key, r[key])
+                for key, val in r.items():
+                    if key not in ("slug", "title", "fingerprint",
+                                   "profile", "aggregate",
+                                   "human_ranges", "ranges", "metrics",
+                                   "features", "voice"):
+                        _render(key, val)
+                lines += [_copy(f"/novel analyze {slug}"),
+                          _copy(f"/novel continue {slug}"),
+                          _copy(f"/novel status {slug}"),
+                          _copy("/menu")]
+                rows = _novel_rows(
+                    [_novel_btn("🔍 Analyze",
+                                f"novel analyze {ref}"),
+                     _novel_btn("✍️ Write next",
+                                f"novel continue {ref}")],
+                    [_novel_btn("📊 Status", f"novel status {ref}"),
+                     _novel_btn("🏠 Home", "menu")])
+                return actionable("\n".join(lines), rows)
+
+            if verb == "feedback":
+                bits = rest.split(None, 2)
+                if len(bits) < 3 or not bits[1].isdigit():
+                    return ("usage: /novel feedback <slug> <chapter> "
+                            "<continue|skip|praise|complaint|text>")
+                slug, chapter, reaction = bits[0], int(bits[1]), bits[2]
+                r = engine.feedback(slug, chapter, reaction,
+                                    user=user) or {}
+                ref = _novel_ref(slug, "novel continue ")
+                lines = [
+                    _novel_section("feedback noted"),
+                    f"💬 “{slug}” ch {chapter}: {reaction} — noted; "
+                    "it steers what she writes next.",
+                ]
+                if isinstance(r, dict):
+                    for k, v in r.items():
+                        if not isinstance(v, (dict, list)):
+                            lines.append(f"  {k}: {v}")
+                lines += [_copy(f"/novel next {slug}"),
+                          _copy(f"/novel continue {slug}"),
+                          _copy(f"/novel status {slug}")]
+                rows = _novel_rows(
+                    [_novel_btn("📖 Read next", f"novel next {ref}"),
+                     _novel_btn("✍️ Write next",
+                                f"novel continue {ref}")],
+                    [_novel_btn("📊 Status", f"novel status {ref}"),
+                     _novel_btn("🏠 Home", "menu")])
+                return actionable("\n".join(lines), rows)
+
+            if verb == "demo":
+                title = rest.strip()
+                chat = self._ref_from_key(chat_key)
+                try:
+                    house = _literary_house(self.context)
+                except Exception as exc:  # noqa: BLE001
+                    record_failure(
+                        "runtime_search._control_novel.demo.house",
+                        exc)
+                    house = None
+                try:
+                    self.gateway.send(
+                        chat.platform, chat,
+                        "🏛️ novel demo — the whole house, end to "
+                        "end: add/import → analyze → outline → "
+                        "write → editor/critic/beta panel → "
+                        "delivered sample.")
+                except Exception as exc:  # noqa: BLE001
+                    record_failure(
+                        "runtime_search._control_novel.demo", exc)
+
+                def _demo_work() -> None:
+                    try:
+                        from ...books.tools import _run_novel_demo
+
+                        def _progress(stage):
+                            try:
+                                self.gateway.send(
+                                    chat.platform, chat,
+                                    f"⏳ demo stage: {stage}…")
+                            except Exception:  # noqa: BLE001
+                                pass
+
+                        r = _run_novel_demo(
+                            self.context, title=title, user=user,
+                            progress=_progress, engine=engine,
+                            house=house)
+                        slug = str(r.get("slug") or "")
+                        chapter = r.get("chapter") or {}
+                        metrics = r.get("metrics") or {}
+                        if chapter.get("text"):
+                            metric_line = " · ".join(
+                                f"{k} {v}" for k, v in metrics.items()
+                                if v is not None)
+                            self._send_long_checked(
+                                chat.platform, chat,
+                                f"✍️ demo sample — {slug} chapter "
+                                f"{chapter.get('number', '?')} · "
+                                f"{chapter.get('title', '')} "
+                                f"({chapter.get('words', '?')} "
+                                f"words)\nmetrics: {metric_line}\n\n"
+                                f"{chapter['text']}")
+                        lines = [_novel_section("demo done")]
+                        for stage in r.get("stages") or []:
+                            mark = "✓" if stage.get("ok") else "✗"
+                            lines.append(
+                                f"  {mark} {stage.get('stage')}"
+                                + (f" — {stage['error']}"
+                                   if stage.get("error") else ""))
+                        number = chapter.get("number")
+                        if slug and number:
+                            lines += [
+                                _copy(f"/novel read {slug} {number}"),
+                                _copy(f"/novel scores {slug}"),
+                                _copy(f"/novel panel {slug} "
+                                      f"{number}"),
+                                _copy(f"/novel feedback {slug} "
+                                      f"{number} praise"),
+                                _copy(f"/novel status {slug}"),
+                            ]
+                        lines.append(_copy("/menu"))
+                        ref = _novel_ref(
+                            slug, "novel feedback ",
+                            f" {number} complaint")
+                        rows = _novel_rows(
+                            [_novel_btn(
+                                "👍 Praise",
+                                f"novel feedback {ref} {number} "
+                                "praise"),
+                             _novel_btn(
+                                 "⏭ Skip",
+                                 f"novel feedback {ref} {number} "
+                                 "skip"),
+                             _novel_btn(
+                                 "💬 Complaint",
+                                 f"novel feedback {ref} {number} "
+                                 "complaint")],
+                            [_novel_btn("📊 Scores",
+                                        f"novel scores {ref}"),
+                             _novel_btn("🏛️ House",
+                                        "novel house")],
+                            [_novel_btn("🏠 Home", "menu")]) \
+                            if slug and number else _novel_rows(
+                                [_novel_btn("🏠 Home", "menu")])
+                        try:
+                            self.gateway.send(chat.platform, chat,
+                                              "\n".join(lines),
+                                              buttons=rows)
+                        except Exception:  # noqa: BLE001
+                            self._notify(chat, "\n".join(lines))
+                    except Exception as exc:  # noqa: BLE001
+                        self._notify(chat,
+                                     f"⚠️ demo failed: {exc}")
+                    finally:
+                        self._release_db_thread()
+
+                threading.Thread(target=_demo_work,
+                                 name="novel-demo",
+                                 daemon=True).start()
+                return ""
+
+            if verb == "scores":
+                if not rest:
+                    return "usage: /novel scores <slug>"
+                slug = rest.split()[0]
+                from ...books.tools import _novel_scores
+
+                r = _novel_scores(engine, slug)
+                rows_data = r.get("chapters") or []
+                ref = _novel_ref(slug, "novel status ")
+                lines = [_novel_section("qa scores"),
+                         f"📊 “{slug}” — per-chapter QA trend"]
+                if not rows_data:
+                    lines.append("no stored chapter scores yet — "
+                                 "write a chapter first:")
+                    lines.append(_copy(f"/novel continue {slug}"))
+                for row in rows_data:
+                    if not isinstance(row, dict):
+                        lines.append(f"  {row}")
+                        continue
+                    scores = row.get("scores") \
+                        if isinstance(row.get("scores"), dict) \
+                        else row
+                    overall = scores.get("overall",
+                                         row.get("score"))
+                    bar = ""
+                    if isinstance(overall, (int, float)):
+                        filled = max(0, min(10, round(overall * 10)))
+                        bar = "█" * filled + "░" * (10 - filled)
+                    bits = [f"{k} {scores[k]}" for k in
+                            ("continuity", "repetition", "tension",
+                             "human_likeness", "style")
+                            if scores.get(k) is not None]
+                    lines.append(
+                        f"  ch {row.get('number') or row.get('chapter') or '?'}"
+                        f" │ {bar} {overall if overall is not None else '?'}"
+                        + (f" · {' · '.join(bits)}" if bits else ""))
+                lines += [_copy(f"/novel status {slug}"),
+                          _copy(f"/novel continue {slug}"),
+                          _copy("/menu")]
+                rows = _novel_rows(
+                    [_novel_btn("✍️ Write next",
+                                f"novel continue {ref}"),
+                     _novel_btn("📊 Status", f"novel status {ref}")],
+                    [_novel_btn("🏠 Home", "menu")])
+                return actionable("\n".join(lines), rows)
+
+            if verb == "cadence":
+                bits = rest.split()
+                if len(bits) < 2 or bits[1].lower() not in (
+                        "daily", "weekly", "off"):
+                    return ("usage: /novel cadence <slug> "
+                            "daily|weekly|off [hour]")
+                slug, cadence = bits[0], bits[1].lower()
+                hour = int(bits[2]) if len(bits) > 2 \
+                    and bits[2].isdigit() else 9
+                from ...books.tools import _novel_cadence_set
+
+                r = _novel_cadence_set(self.context, slug, cadence,
+                                       hour)
+                ref = _novel_ref(slug, "novel status ")
+                if cadence == "off":
+                    headline = f"🕘 “{slug}” chapter drops: off"
+                else:
+                    headline = (f"🕘 “{slug}” drops a chapter "
+                                f"{cadence} at {hour:02d}:00")
+                lines = [_novel_section("cadence"), headline,
+                         f"  persisted │ {r.get('persisted')}"]
+                if r.get("scheduled"):
+                    lines.append("  scheduler │ job registered: "
+                                 f"{r.get('job_name')} "
+                                 f"({r.get('spec')})")
+                elif r.get("hook_needed"):
+                    lines.append(
+                        "  scheduler │ no scheduler reachable here "
+                        "— setting persisted; boot hook must "
+                        f"register job {r.get('job_name')!r} "
+                        f"spec {r.get('spec')!r} → novel_write "
+                        f"slug={slug}")
+                lines += [_copy(f"/novel cadence {slug} daily {hour}"),
+                          _copy(f"/novel cadence {slug} weekly {hour}"),
+                          _copy(f"/novel cadence {slug} off"),
+                          _copy(f"/novel status {slug}"),
+                          _copy("/menu")]
+                rows = _novel_rows(
+                    [_novel_btn("🕘 Daily",
+                                f"novel cadence {ref} daily {hour}"),
+                     _novel_btn("🕘 Weekly",
+                                f"novel cadence {ref} weekly {hour}"),
+                     _novel_btn("⏹ Off",
+                                f"novel cadence {ref} off")],
+                    [_novel_btn("📊 Status", f"novel status {ref}"),
+                     _novel_btn("🏠 Home", "menu")])
+                return actionable("\n".join(lines), rows)
+
+            if verb == "universe":
+                bits = rest.split()
+                if bits and bits[0].lower() == "link":
+                    tail = bits[1:]
+                    name = ""
+                    if "as" in tail:
+                        i = tail.index("as")
+                        name = " ".join(tail[i + 1:])
+                        tail = tail[:i]
+                    if len(tail) < 2:
+                        return ("usage: /novel universe link <slug1> "
+                                "<slug2> [...] [as <name>]")
+                    r = engine.link_universe(tail, name=name) or {}
+                    members = r.get("members") or tail
+                    lines = [_novel_section("universe linked"),
+                             f"🌌 {r.get('name') or name or 'universe'}"
+                             f" — {len(members)} stories share one "
+                             "world now:"]
+                    buttons = []
+                    for m in members:
+                        mslug = str(m.get("slug") or m) \
+                            if isinstance(m, dict) else str(m)
+                        title = m.get("title") if isinstance(m, dict) \
+                            else ""
+                        lines.append(f"• {title or mslug}")
+                        lines.append(_copy(f"/novel status {mslug}"))
+                        buttons.append(_novel_btn(
+                            f"📖 {str(title or mslug)[:26]}",
+                            "novel status "
+                            + _novel_ref(mslug, "novel status ")))
+                    rows = _novel_rows(
+                        *[[b] for b in buttons],
+                        [_novel_btn("🏠 Home", "menu")])
+                    return actionable("\n".join(lines), rows)
+                if not bits:
+                    return ("usage: /novel universe <slug> | /novel "
+                            "universe link <slug1> <slug2> [as <name>]")
+                slug = bits[0]
+                r = engine.universe(slug) or {}
+                members = r.get("members") or []
+                if not members:
+                    return (f"“{slug}” isn't linked into a universe "
+                            "yet.\n" + _copy(
+                                f"/novel universe link {slug} <slug2>"))
+                lines = [_novel_section("universe"),
+                         f"🌌 {r.get('name') or 'universe'} — "
+                         f"{len(members)} linked stories:"]
+                buttons = []
+                for m in members:
+                    mslug = str(m.get("slug") or m) \
+                        if isinstance(m, dict) else str(m)
+                    title = m.get("title") if isinstance(m, dict) else ""
+                    lines.append(f"• {title or mslug}"
+                                 + (" (this one)" if mslug == slug
+                                    else ""))
+                    lines.append(_copy(f"/novel status {mslug}"))
+                    buttons.append(_novel_btn(
+                        f"📖 {str(title or mslug)[:26]}",
+                        "novel status "
+                        + _novel_ref(mslug, "novel status ")))
+                rows = _novel_rows(*[[b] for b in buttons],
+                                   [_novel_btn("🏠 Home", "menu")])
+                return actionable("\n".join(lines), rows)
+        except Exception as exc:  # noqa: BLE001 - chat surface
+            record_failure(f"runtime_search._control_novel.{verb}", exc)
+            return f"novel {verb} failed: {type(exc).__name__}: {exc}"
+        return None
+
+    # ── literary house (/novel house|personas|persona|ask|convene) ──
+    def _control_novel_house(self, verb: str, rest: str,
+                             chat_key: str):
+        from ...social.chat.tgbot_buttons import actionable
+
+        try:
+            house = _literary_house(self.context)
+        except ImportError as exc:
+            return f"literary house unavailable: {exc}"
+        except Exception as exc:  # noqa: BLE001 - chat surface
+            return (f"literary house failed: "
+                    f"{type(exc).__name__}: {exc}")
+
+        def _persona_lines(personas):
+            lines, buttons = [], []
+            for p in personas or []:
+                if isinstance(p, dict):
+                    name = str(p.get("name") or p.get("id") or "?")
+                    role = p.get("role") or ""
+                    genre = p.get("genre") or ""
+                    voice = p.get("voice") or ""
+                else:
+                    name, role, genre, voice = str(p), "", "", ""
+                lines.append(
+                    f"• {name}"
+                    + (f" — {role}" if role else "")
+                    + (f" [{genre}]" if genre else "")
+                    + (f": {voice}" if voice else ""))
+                lines.append(_copy(f"/novel persona {name}"))
+                lines.append(_copy(f"/novel ask {name} <task>"))
+                ref = _novel_ref(name, "novel persona ")
+                buttons.append(_novel_btn(f"🖋️ {name[:26]}",
+                                          f"novel persona {ref}"))
+            return lines, buttons
+
+        try:
+            if verb == "house":
+                r = house.roster() or {}
+                if isinstance(r, list):
+                    r = {"personas": r}
+                lines = [_novel_section("literary house"),
+                         "🏛️ the house roster — authors, poets, "
+                         "editors and critics on staff"]
+                roles = r.get("roles") or []
+                tiers = r.get("model_tiers") or r.get("tiers") or {}
+                role_names = []
+                if roles:
+                    lines.append(_novel_section("team by role"))
+                for role in roles:
+                    if isinstance(role, dict):
+                        rname = str(role.get("role")
+                                    or role.get("name") or "")
+                        count = role.get("count")
+                        tier = (role.get("model_tier")
+                                or role.get("tier")
+                                or role.get("model")
+                                or (tiers.get(rname)
+                                    if isinstance(tiers, dict)
+                                    else None))
+                        members = role.get("personas") or \
+                            role.get("members") or []
+                        names = [str(m.get("name") or m)
+                                 if isinstance(m, dict) else str(m)
+                                 for m in members]
+                        lines.append(
+                            f"• {rname}"
+                            + (f" — {count} persona(s)"
+                               if count is not None else "")
+                            + (f" · model tier: {tier}" if tier
+                               else "")
+                            + (f" · {', '.join(names)}" if names
+                               else ""))
+                    else:
+                        rname = str(role)
+                        tier = tiers.get(rname) \
+                            if isinstance(tiers, dict) else None
+                        lines.append(
+                            f"• {rname}"
+                            + (f" · model tier: {tier}" if tier
+                               else ""))
+                    if rname:
+                        role_names.append(rname)
+                        lines.append(_copy(f"/novel personas {rname}"))
+                team = r.get("team")
+                if isinstance(team, (dict, list)) and team:
+                    lines.append(_novel_section("team"))
+                    if isinstance(team, dict):
+                        for role_name, members in team.items():
+                            names = [str(m.get("name") or m)
+                                     if isinstance(m, dict)
+                                     else str(m)
+                                     for m in (members or [])]
+                            tier = tiers.get(role_name) \
+                                if isinstance(tiers, dict) else None
+                            lines.append(
+                                f"• {role_name}: "
+                                + ", ".join(names)
+                                + (f" · model tier: {tier}"
+                                   if tier else ""))
+                    else:
+                        for member in team:
+                            lines.append(f"• {member}")
+                queue = r.get("queue") or r.get("commissions")
+                if queue:
+                    lines.append(
+                        f"  commissions queued │ {len(queue)}")
+                personas = r.get("personas") or r.get("members") or []
+                if personas:
+                    lines.append(_novel_section("personas"))
+                    plines, _ = _persona_lines(personas)
+                    lines += plines
+                for key, val in r.items():
+                    if key not in ("roles", "personas", "members") \
+                            and not isinstance(val, (dict, list)):
+                        lines.append(f"  {key}: {val}")
+                lines += [_copy("/novel personas"),
+                          _copy("/novel persona create <role> <name>"),
+                          _copy("/novel convene <task>"),
+                          _copy("/novel debate <topic>"),
+                          _copy("/novel queue"),
+                          _copy("/menu")]
+                buttons = [_novel_btn(
+                    f"🏛️ {role[:26]}",
+                    "novel personas "
+                    + _novel_ref(role, "novel personas "))
+                    for role in role_names]
+                rows = _novel_rows(
+                    *[[b] for b in buttons],
+                    [_novel_btn("🖋️ All personas", "novel personas"),
+                     _novel_btn("🏠 Home", "menu")])
+                return actionable("\n".join(lines), rows)
+
+            if verb == "personas":
+                role = rest.split()[0] if rest else None
+                r = house.list_personas(role=role)
+                personas = r.get("personas") if isinstance(r, dict) \
+                    else r
+                lines = [_novel_section("personas"),
+                         f"🖋️ {role or 'all'} personas "
+                         f"({len(personas or [])}):"]
+                plines, buttons = _persona_lines(personas)
+                lines += plines or ["  none yet — create one:"]
+                lines += [_copy("/novel persona create <role> <name> "
+                                "[genre]"),
+                          _copy("/novel house"), _copy("/menu")]
+                rows = _novel_rows(
+                    *[[b] for b in buttons],
+                    [_novel_btn("🏛️ House", "novel house"),
+                     _novel_btn("🏠 Home", "menu")])
+                return actionable("\n".join(lines), rows)
+
+            if verb == "persona":
+                bits = rest.split()
+                if bits and bits[0].lower() == "create":
+                    if len(bits) < 3:
+                        return ("usage: /novel persona create <role> "
+                                "<name> [genre]")
+                    role, tail = bits[1], bits[2:]
+                    genres = {"mystery", "thriller", "horror",
+                              "scifi", "sci-fi", "fantasy", "romance",
+                              "poetry", "cultivation", "xianxia",
+                              "wuxia", "litrpg", "literary"}
+                    genre = ""
+                    if len(tail) > 1 and tail[-1].lower() in genres:
+                        genre = tail.pop().lower()
+                    name = " ".join(tail)
+                    r = house.create_persona(role, name=name,
+                                             genre=genre) or {}
+                    pname = str(r.get("name") or name) \
+                        if isinstance(r, dict) else name
+                    lines = [
+                        _novel_section("persona created"),
+                        f"🖋️ {pname} joins the house as {role}"
+                        + (f" [{genre}]" if genre else "") + ".",
+                        _copy(f"/novel persona {pname}"),
+                        _copy(f"/novel ask {pname} <task>"),
+                        _copy(f"/novel personas {role}"),
+                        _copy("/novel house"),
+                    ]
+                    ref = _novel_ref(pname, "novel persona ")
+                    rows = _novel_rows(
+                        [_novel_btn("🖋️ Persona",
+                                    f"novel persona {ref}"),
+                         _novel_btn("🏛️ House", "novel house")],
+                        [_novel_btn("🏠 Home", "menu")])
+                    return actionable("\n".join(lines), rows)
+                if not rest:
+                    return ("usage: /novel persona <name> | /novel "
+                            "persona create <role> <name> [genre]")
+                r = house.persona(rest) or {}
+                if not isinstance(r, dict):
+                    r = {"name": rest, "voice": str(r)}
+                name = str(r.get("name") or rest)
+                lines = [_novel_section("persona"),
+                         f"🖋️ {name}"
+                         + (f" — {r['role']}" if r.get("role") else "")
+                         + (f" [{r['genre']}]" if r.get("genre")
+                            else "")]
+                for key in ("voice", "style", "bio", "description",
+                            "works", "id"):
+                    if r.get(key):
+                        lines.append(f"  {key}: {r[key]}")
+                lines += [_copy(f"/novel ask {name} <task>"),
+                          _copy("/novel personas"),
+                          _copy("/novel house"), _copy("/menu")]
+                rows = _novel_rows(
+                    [_novel_btn("🖋️ All personas", "novel personas"),
+                     _novel_btn("🏛️ House", "novel house")],
+                    [_novel_btn("🏠 Home", "menu")])
+                return actionable("\n".join(lines), rows)
+
+            if verb in ("ask", "convene"):
+                if verb == "ask":
+                    bits = rest.split(None, 1)
+                    if len(bits) < 2:
+                        return "usage: /novel ask <persona> <task...>"
+                    persona, task = bits[0], bits[1]
+                    label = f"asking {persona}"
+                    work = lambda: house.work(persona, task)  # noqa: E731
+                else:
+                    if not rest:
+                        return "usage: /novel convene <task...>"
+                    persona, task = "", rest
+                    label = "convening the house"
+                    work = lambda: house.convene(task)  # noqa: E731
+                chat = self._ref_from_key(chat_key)
+                try:
+                    self.gateway.send(
+                        chat.platform, chat,
+                        f"🏛️ {label} — “{task[:80]}”…")
+                except Exception as exc:  # noqa: BLE001
+                    record_failure(
+                        "runtime_search._control_novel_house", exc)
+
+                def _house_work() -> None:
+                    try:
+                        r = work() or {}
+                        if not isinstance(r, dict):
+                            r = {"text": str(r)}
+                        text = str(r.get("text") or r.get("output")
+                                   or "")
+                        attribution = r.get("attribution") or \
+                            r.get("by") or persona
+                        head = "🏛️ literary house"
+                        if attribution:
+                            head += f" — {attribution}"
+                        if text:
+                            self._send_long_checked(
+                                chat.platform, chat,
+                                f"{head}\n\n{text}")
+                        lines = [_novel_section("house done"),
+                                 f"🏛️ done: “{task[:80]}”"]
+                        if persona:
+                            lines.append(_copy(
+                                f"/novel ask {persona} <task>"))
+                        lines += [_copy(f"/novel convene {task}"),
+                                  _copy("/novel house"),
+                                  _copy("/menu")]
+                        rows = _novel_rows(
+                            [_novel_btn("🏛️ House", "novel house"),
+                             _novel_btn("🖋️ Personas",
+                                        "novel personas")],
+                            [_novel_btn("🏠 Home", "menu")])
+                        try:
+                            self.gateway.send(chat.platform, chat,
+                                              "\n".join(lines),
+                                              buttons=rows)
+                        except Exception:  # noqa: BLE001
+                            self._notify(chat, "\n".join(lines))
+                    except Exception as exc:  # noqa: BLE001
+                        self._notify(chat,
+                                     f"⚠️ {label} failed: {exc}")
+                    finally:
+                        self._release_db_thread()
+
+                threading.Thread(target=_house_work,
+                                 name="novel-house", daemon=True).start()
+                return ""
+            if verb == "panel":
+                bits = rest.split()
+                if len(bits) < 2 or not bits[1].isdigit():
+                    return ("usage: /novel panel <slug> <chapter> "
+                            "[n] — parallel beta readers on one "
+                            "chapter")
+                slug, chapter = bits[0], int(bits[1])
+                n = int(bits[2]) if len(bits) > 2 \
+                    and bits[2].isdigit() else None
+                chat = self._ref_from_key(chat_key)
+                try:
+                    self.gateway.send(
+                        chat.platform, chat,
+                        f"🏛️ convening the beta panel on "
+                        f"“{slug}” ch {chapter} — readers in "
+                        "parallel…")
+                except Exception as exc:  # noqa: BLE001
+                    record_failure(
+                        "runtime_search._control_novel.panel", exc)
+
+                def _panel_work() -> None:
+                    try:
+                        r = house.beta_panel(f"{slug}:{chapter}",
+                                             n=n) or {}
+                        if isinstance(r, list):
+                            r = {"readers": r}
+                        readers = (r.get("readers") or r.get("panel")
+                                   or r.get("verdicts") or [])
+                        lines = [
+                            _novel_section("beta panel"),
+                            f"🏛️ “{slug}” ch {chapter} — "
+                            f"{len(readers)} beta reader(s)"]
+                        for reader in readers:
+                            if isinstance(reader, dict):
+                                name = (reader.get("persona")
+                                        or reader.get("name")
+                                        or "reader")
+                                verdict = (reader.get("verdict")
+                                           or reader.get("score")
+                                           or "")
+                                notes = (reader.get("notes")
+                                         or reader.get("note")
+                                         or reader.get("summary")
+                                         or "")
+                                lines.append(
+                                    f"• {name}"
+                                    + (f" — {verdict}" if verdict
+                                       else "")
+                                    + (f": {notes}" if notes
+                                       else ""))
+                            else:
+                                lines.append(f"• {reader}")
+                        consensus = r.get("consensus") or \
+                            r.get("summary")
+                        if consensus:
+                            lines.append(_novel_section("consensus"))
+                            lines.append(str(consensus))
+                        ref = _novel_ref(slug, "novel feedback ",
+                                         f" {chapter} praise")
+                        lines += [
+                            _copy(f"/novel feedback {slug} "
+                                  f"{chapter} praise"),
+                            _copy(f"/novel feedback {slug} "
+                                  f"{chapter} complaint"),
+                            _copy(f"/novel read {slug} {chapter}"),
+                            _copy(f"/novel status {slug}"),
+                            _copy("/menu")]
+                        rows = _novel_rows(
+                            [_novel_btn(
+                                "👍 Praise",
+                                f"novel feedback {ref} {chapter} "
+                                "praise"),
+                             _novel_btn(
+                                 "👎 Complaint",
+                                 f"novel feedback {ref} {chapter} "
+                                 "complaint")],
+                            [_novel_btn("📖 Read chapter",
+                                        f"novel read {ref} "
+                                        f"{chapter}"),
+                             _novel_btn("🏛️ House",
+                                        "novel house")],
+                            [_novel_btn("🏠 Home", "menu")])
+                        try:
+                            self.gateway.send(chat.platform, chat,
+                                              "\n".join(lines),
+                                              buttons=rows)
+                        except Exception:  # noqa: BLE001
+                            self._notify(chat, "\n".join(lines))
+                    except Exception as exc:  # noqa: BLE001
+                        self._notify(chat,
+                                     f"⚠️ beta panel failed: {exc}")
+                    finally:
+                        self._release_db_thread()
+
+                threading.Thread(target=_panel_work,
+                                 name="novel-panel",
+                                 daemon=True).start()
+                return ""
+
+            if verb == "queue":
+                bits = rest.split(None, 2)
+                action = bits[0].lower() if bits else ""
+                if action == "add":
+                    if len(bits) < 3:
+                        return ("usage: /novel queue add <persona> "
+                                "<task...>")
+                    persona, task = bits[1], bits[2]
+                    r = house.queue_work(persona, task) or {}
+                    lines = [
+                        _novel_section("commission queued"),
+                        f"🏛️ queued for {persona}: “{task[:80]}”",
+                    ]
+                    if isinstance(r, dict):
+                        for k, v in r.items():
+                            if not isinstance(v, (dict, list)):
+                                lines.append(f"  {k}: {v}")
+                    lines += [_copy("/novel queue"),
+                              _copy("/novel queue run"),
+                              _copy("/novel house"), _copy("/menu")]
+                    rows = _novel_rows(
+                        [_novel_btn("▶️ Run queue",
+                                    "novel queue run"),
+                         _novel_btn("🏛️ House", "novel house")],
+                        [_novel_btn("🏠 Home", "menu")])
+                    return actionable("\n".join(lines), rows)
+                if action == "run":
+                    chat = self._ref_from_key(chat_key)
+                    try:
+                        self.gateway.send(
+                            chat.platform, chat,
+                            "🏛️ running the house commission "
+                            "queue…")
+                    except Exception as exc:  # noqa: BLE001
+                        record_failure(
+                            "runtime_search._control_novel.queue",
+                            exc)
+
+                    def _queue_work() -> None:
+                        try:
+                            r = house.run_queue() or {}
+                            results = []
+                            if isinstance(r, dict):
+                                results = (r.get("results")
+                                           or r.get("done")
+                                           or r.get("commissions")
+                                           or [])
+                            elif isinstance(r, list):
+                                results = r
+                            for item in results:
+                                if isinstance(item, dict) \
+                                        and item.get("text"):
+                                    who = item.get("attribution") \
+                                        or item.get("persona") \
+                                        or "the house"
+                                    self._send_long_checked(
+                                        chat.platform, chat,
+                                        f"🏛️ {who}\n\n"
+                                        f"{item['text']}")
+                            lines = [
+                                _novel_section("queue done"),
+                                f"🏛️ {len(results)} commission(s) "
+                                "completed.",
+                                _copy("/novel queue"),
+                                _copy("/novel house"),
+                                _copy("/menu")]
+                            rows = _novel_rows(
+                                [_novel_btn("🏛️ House",
+                                            "novel house"),
+                                 _novel_btn("🖋️ Personas",
+                                            "novel personas")],
+                                [_novel_btn("🏠 Home", "menu")])
+                            try:
+                                self.gateway.send(
+                                    chat.platform, chat,
+                                    "\n".join(lines), buttons=rows)
+                            except Exception:  # noqa: BLE001
+                                self._notify(chat, "\n".join(lines))
+                        except Exception as exc:  # noqa: BLE001
+                            self._notify(
+                                chat, f"⚠️ queue run failed: {exc}")
+                        finally:
+                            self._release_db_thread()
+
+                    threading.Thread(target=_queue_work,
+                                     name="novel-queue",
+                                     daemon=True).start()
+                    return ""
+                # bare /novel queue — the commission list
+                commissions = None
+                lister = getattr(house, "queue", None) or \
+                    getattr(house, "list_queue", None) or \
+                    getattr(house, "commissions", None)
+                if callable(lister):
+                    r = lister() or {}
+                    commissions = (r.get("queue")
+                                   or r.get("commissions")
+                                   if isinstance(r, dict) else r)
+                else:
+                    roster = house.roster() or {}
+                    if isinstance(roster, dict):
+                        commissions = roster.get("queue") or \
+                            roster.get("commissions")
+                lines = [_novel_section("house commissions")]
+                if commissions:
+                    for i, item in enumerate(commissions, 1):
+                        if isinstance(item, dict):
+                            lines.append(
+                                f"{i}. {item.get('persona') or '?'}"
+                                f" — {item.get('task') or ''}"
+                                + (f" [{item['status']}]"
+                                   if item.get("status") else ""))
+                        else:
+                            lines.append(f"{i}. {item}")
+                else:
+                    lines.append("no commissions queued.")
+                lines += [
+                    _copy("/novel queue add <persona> <task>"),
+                    _copy("/novel queue run"),
+                    _copy("/novel house"), _copy("/menu")]
+                rows = _novel_rows(
+                    [_novel_btn("▶️ Run queue", "novel queue run"),
+                     _novel_btn("🏛️ House", "novel house")],
+                    [_novel_btn("🏠 Home", "menu")])
+                return actionable("\n".join(lines), rows)
+
+            if verb == "debate":
+                if not rest:
+                    return "usage: /novel debate <topic...>"
+                chat = self._ref_from_key(chat_key)
+                try:
+                    self.gateway.send(
+                        chat.platform, chat,
+                        f"🏛️ the house debates: “{rest[:80]}”…")
+                except Exception as exc:  # noqa: BLE001
+                    record_failure(
+                        "runtime_search._control_novel.debate", exc)
+
+                def _debate_work() -> None:
+                    try:
+                        r = house.debate(rest) or {}
+                        if not isinstance(r, dict):
+                            r = {"text": str(r)}
+                        text = str(r.get("text")
+                                   or r.get("transcript") or "")
+                        if text:
+                            self._send_long_checked(
+                                chat.platform, chat,
+                                f"🏛️ house debate — {rest[:80]}\n\n"
+                                f"{text}")
+                        lines = [_novel_section("debate done")]
+                        if r.get("verdict") or r.get("consensus"):
+                            lines.append(
+                                f"verdict: {r.get('verdict') or r.get('consensus')}")
+                        lines += [_copy(f"/novel debate {rest}"),
+                                  _copy("/novel house"),
+                                  _copy("/menu")]
+                        rows = _novel_rows(
+                            [_novel_btn("🏛️ House", "novel house"),
+                             _novel_btn("🖋️ Personas",
+                                        "novel personas")],
+                            [_novel_btn("🏠 Home", "menu")])
+                        try:
+                            self.gateway.send(chat.platform, chat,
+                                              "\n".join(lines),
+                                              buttons=rows)
+                        except Exception:  # noqa: BLE001
+                            self._notify(chat, "\n".join(lines))
+                    except Exception as exc:  # noqa: BLE001
+                        self._notify(chat,
+                                     f"⚠️ debate failed: {exc}")
+                    finally:
+                        self._release_db_thread()
+
+                threading.Thread(target=_debate_work,
+                                 name="novel-debate",
+                                 daemon=True).start()
+                return ""
+
+        except Exception as exc:  # noqa: BLE001 - chat surface
+            record_failure(f"runtime_search._control_novel.{verb}",
+                           exc)
+            return f"novel {verb} failed: {type(exc).__name__}: {exc}"
+        return None
+
     def _control_novel(self, tail: str, chat_key: str) -> str:
-        """``/novel`` — story reader + continuer.
+        """``/novel`` — story reader + novel-continuation engine.
 
-        follow <url|title> | list | sources | read <slug> [chapter] |
-        next <slug> | sync <slug> | continue <slug> [n]
+        add <name|link> [pick n] | search <title> | status <slug> |
+        directions <slug> | direction <slug> <id> |
+        arc <slug> [chapters] [direction] | arc <slug> write |
+        outline <slug> | complete <slug> [direction] |
+        continue <slug> [n] [direction] | continue <slug> unending [n] |
+        analyze <slug> | original <premise> [genre] | read <slug> [chapter] |
+        next <slug> | releases <slug> | reconcile <slug> [mode] |
+        universe <slug> | universe link <slug1> <slug2> [as <name>] |
+        follow <url|title> | list | sources | sync <slug> |
+        write <premise> | chapter <slug> | branch … | publish … |
+        scene …
 
-        Following is a trigger: the reading engine fetches the whole
-        story and reads it herself (library + bible digestion) in the
-        background; new chapters are read on discovery.  Reading a
-        chapter presents through the live pager where the surface
-        holds it.  Continue writes from the story's true final
-        chapter, never from the reading position.
+        Engine verbs dispatch first (see ``_control_novel_engine``);
+        official-chapter reads, plain follow and an absent engine
+        fall through to the legacy reader/continuer below.  Following
+        is a trigger: the reading engine fetches the whole story and
+        reads it herself (library + bible digestion) in the
+        background; new chapters are read on discovery.
         """
         from ...books.reader import StoryReader, ReaderError
         from ...books.continuation import StoryContinuer
@@ -1001,6 +2955,19 @@ class RuntimeSearchMixin:
         parts = (tail or "").strip().split(None, 1)
         verb = parts[0].lower() if parts else "list"
         rest = parts[1].strip() if len(parts) > 1 else ""
+        if verb in ("house", "personas", "persona", "ask",
+                    "convene", "panel", "queue", "debate"):
+            return self._control_novel_house(verb, rest, chat_key)
+        if verb in ("add", "search", "status", "directions",
+                    "direction", "arc", "outline", "complete",
+                    "analyze", "original", "mode", "style",
+                    "feedback", "demo", "scores", "cadence",
+                    "continue", "read", "next", "cpage", "releases",
+                    "reconcile", "universe", "follow"):
+            engine_reply = self._control_novel_engine(
+                verb, rest, chat_key)
+            if engine_reply is not None:
+                return engine_reply
         try:
             reader = StoryReader(self.context)
         except Exception as exc:  # noqa: BLE001
@@ -1168,7 +3135,12 @@ class RuntimeSearchMixin:
             bits = rest.split()
             slug = bits[0]
             n = int(bits[1]) if len(bits) > 1 and bits[1].isdigit() else 1
-            n = max(1, min(n, 5))
+            # No hard cap (owner rule): NM_NOVEL_CONTINUE_MAX caps
+            # only when the owner sets it; unlimited by default.
+            n = max(1, n)
+            _cap = os.environ.get("NM_NOVEL_CONTINUE_MAX", "")
+            if _cap.strip().isdigit() and int(_cap) > 0:
+                n = min(n, int(_cap))
             chat = self._ref_from_key(chat_key)
             try:
                 self.gateway.send(chat.platform, chat,
@@ -1370,9 +3342,52 @@ class RuntimeSearchMixin:
             except Exception as exc:  # noqa: BLE001
                 return f"scene failed: {exc}"
 
-        return ("usage: /novel follow <url|title> | /novel list | "
-                "/novel sources | "
-                "/novel read <slug> [chapter] | /novel next <slug> | "
-                "/novel continue <slug> [n] | /novel write <premise> [genre] | "
-                "/novel branch <slug> ... | /novel publish <slug> ... | "
-                "/novel scene <slug> <character> <prompt>")
+        lines = [_novel_section("novel"),
+                 "📚 find it, follow it, read it, continue it past "
+                 "the author's last chapter — or finish it whole."]
+        lines += [_copy(cmd) for cmd in (
+            "/novel add <name or link>",
+            "/novel search <title>",
+            "/novel list",
+            "/novel status <slug>",
+            "/novel read <slug> [chapter]",
+            "/novel next <slug>",
+            "/novel continue <slug> [n] [direction]",
+            "/novel continue <slug> unending [n]",
+            "/novel analyze <slug>",
+            "/novel style <slug>",
+            "/novel mode <slug> [mode]",
+            "/novel feedback <slug> <chapter> <reaction>",
+            "/novel house",
+            "/novel personas [role]",
+            "/novel persona create <role> <name> [genre]",
+            "/novel ask <persona> <task>",
+            "/novel convene <task>",
+            "/novel panel <slug> <chapter>",
+            "/novel queue [add <persona> <task> | run]",
+            "/novel debate <topic>",
+            "/novel demo [title]",
+            "/novel scores <slug>",
+            "/novel cadence <slug> daily|weekly|off [hour]",
+            "/novel original <premise> [genre]",
+            "/novel directions <slug>",
+            "/novel direction <slug> <id>",
+            "/novel arc <slug> [chapters] [direction]",
+            "/novel arc <slug> write",
+            "/novel outline <slug>",
+            "/novel complete <slug> [direction]",
+            "/novel releases <slug>",
+            "/novel reconcile <slug> [keep_both|adopt_official|merge]",
+            "/novel universe <slug>",
+            "/novel universe link <slug1> <slug2> [as <name>]",
+            "/novel follow <url or title>",
+            "/novel sync <slug>",
+            "/novel sources",
+            "/novel write <premise> [genre]",
+            "/novel chapter <slug>",
+            "/novel branch <slug> list",
+            "/novel publish <slug> status",
+            "/novel scene <slug> <character> <prompt>",
+            "/menu",
+        )]
+        return "\n".join(lines)

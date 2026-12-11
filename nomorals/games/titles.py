@@ -23,6 +23,8 @@ __all__ = [
     "title_effect_line",
     "title_battle_effects", "describe_title_effects",
     "equipped_title_effects",
+    # dead-things revival: explicit title unlock for one achievement
+    "unlock_title_for_achievement",
 ]
 
 _log = get_logger(__name__)
@@ -276,6 +278,28 @@ def active_title(db: Any, player_key: str) -> str:
         return TitleStore(db).active(player_key)
     except Exception:  # noqa: BLE001
         return ""
+
+
+def unlock_title_for_achievement(db: Any, player_key: str,
+                                 achievement_id: str) -> list[str]:
+    """Unlock every title whose condition IS ``achievement_id``.
+
+    The grant path's explicit re-assertion: ``unlock_achievement``
+    already runs ``TitleStore.check_unlocks`` on every grant, so
+    in the normal case this finds nothing new — but a title must
+    never stay locked because of a hiccup during the grant's own
+    title check (the ``raid_mvp`` title was unreachable for
+    exactly this class of reason: its achievement could never
+    unlock). Idempotent; returns newly unlocked title names.
+    """
+    try:
+        store = TitleStore(db)
+        return [t.name for t in TITLE_CATALOG
+                if t.unlock == achievement_id
+                and store.unlock(player_key, t.id)]
+    except Exception:  # noqa: BLE001 - a title never breaks a grant
+        _log.debug("unlock_title_for_achievement failed", exc_info=True)
+        return []
 
 
 def title_battle_effects(title_name: str) -> dict[str, Any]:

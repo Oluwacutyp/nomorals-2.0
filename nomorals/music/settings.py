@@ -1,0 +1,116 @@
+"""Music settings — where the music system keeps its files and how
+hard it works, with no hard caps anywhere.
+
+Standing rule, enforced here: **no limit on downloads or library
+size**.  Anything that *could* be a limit is user-configurable and
+defaults to unlimited (``None``).  Concurrency is a resource knob,
+not a cap on the collection.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+__all__ = ["MusicSettings", "music_settings"]
+
+#: Env prefix for every music setting (``NM_MUSIC_DOWNLOAD_DIR`` …).
+ENV_PREFIX = "NM_MUSIC_"
+
+
+@dataclass
+class MusicSettings:
+    """All music knobs in one place."""
+
+    #: Where downloaded songs land (default: <home>/data/music).
+    download_dir: str = ""
+    #: Audio format for downloads (``mp3`` | ``m4a`` | ``flac`` | ``opus``).
+    audio_format: str = "mp3"
+    #: Audio quality: yt-dlp quality string (``0`` = best) or bitrate.
+    audio_quality: str = "0"
+    #: File-name template (see :mod:`nomorals.music.tagging`).
+    filename_template: str = "{artist} - {title}"
+    #: Max simultaneous downloads in a playlist run.  A resource knob,
+    #: not a collection cap; default 2, any positive value honoured.
+    max_concurrent: int = 2
+    #: Max tracks per download run.  None = unlimited (the default).
+    max_tracks: int | None = None
+    #: Max library/download-store entries.  None = unlimited (default).
+    max_library_entries: int | None = None
+    #: Lyric-video quality tier: ``draft`` | ``standard`` | ``hd``.
+    lyric_video_quality: str = "standard"
+    #: Suno-compatible AI generation base URL (empty = unconfigured).
+    suno_api_base: str = ""
+    #: Suno-compatible API key (empty = unconfigured).
+    suno_api_key: str = ""
+    #: Ambiguous-title mode when no command/button says otherwise:
+    #: ``popular`` (top match + alternatives shown), ``discover``
+    #: (rotated pick), or ``list`` (show all, pick first).  A
+    #: per-command mode word or a button always overrides this for
+    #: that request; a per-chat default overrides it for that chat.
+    #: Env ``NM_MUSIC_AMBIGUOUS_MODE``.
+    ambiguous_mode: str = "popular"
+
+    @classmethod
+    def from_env(cls, home: str | os.PathLike[str] | None = None) -> "MusicSettings":
+        """Build from the environment (``NM_MUSIC_*``), with defaults."""
+        home_p = Path(home) if home else Path.home()
+        get = lambda name, default="": os.environ.get(ENV_PREFIX + name, default)
+        max_tracks = get("MAX_TRACKS")
+        max_lib = get("MAX_LIBRARY_ENTRIES")
+        max_conc = get("MAX_CONCURRENT")
+        amb = (get("AMBIGUOUS_MODE", "popular") or "popular"
+               ).strip().lower()
+        if amb not in ("popular", "discover", "list"):
+            amb = "popular"
+        return cls(
+            download_dir=get("DOWNLOAD_DIR") or str(home_p / "data" / "music"),
+            audio_format=get("AUDIO_FORMAT", "mp3") or "mp3",
+            audio_quality=get("AUDIO_QUALITY", "0") or "0",
+            filename_template=get("FILENAME_TEMPLATE",
+                                  "{artist} - {title}"),
+            max_concurrent=int(max_conc) if max_conc else 2,
+            max_tracks=int(max_tracks) if max_tracks else None,
+            max_library_entries=int(max_lib) if max_lib else None,
+            lyric_video_quality=get("LYRIC_VIDEO_QUALITY", "standard")
+            or "standard",
+            suno_api_base=get("SUNO_API_BASE"),
+            suno_api_key=get("SUNO_API_KEY"),
+            ambiguous_mode=amb,
+        )
+
+    @classmethod
+    def from_context(cls, context: Any = None) -> "MusicSettings":
+        """Build from a Devon context (settings home) + environment."""
+        home = None
+        settings = getattr(context, "settings", None)
+        if settings is not None:
+            home = getattr(settings, "home", None) or getattr(
+                settings, "home_dir", None)
+        return cls.from_env(home)
+
+    def resolve_download_dir(self) -> Path:
+        """The download directory, created on demand by the caller."""
+        return Path(self.download_dir).expanduser()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "download_dir": self.download_dir,
+            "audio_format": self.audio_format,
+            "audio_quality": self.audio_quality,
+            "filename_template": self.filename_template,
+            "max_concurrent": self.max_concurrent,
+            "max_tracks": self.max_tracks,
+            "max_library_entries": self.max_library_entries,
+            "lyric_video_quality": self.lyric_video_quality,
+            "suno_api_base": self.suno_api_base,
+            "suno_api_key": bool(self.suno_api_key),
+            "ambiguous_mode": self.ambiguous_mode,
+        }
+
+
+def music_settings(context: Any = None) -> MusicSettings:
+    """The music settings for this run."""
+    return MusicSettings.from_context(context)

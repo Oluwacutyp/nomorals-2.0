@@ -829,6 +829,20 @@ class MathCommandHandler:
         reward["ledger_id"] = entry.id
         if first_clear:
             self._tier_clears.setdefault(player, set()).add(tier)
+        # D-1 (dead-things revival): the ladder's badge/title/
+        # shout-out are real now — persist them at credit time.
+        # ``player`` is the games profile key (the runtime passes
+        # player.key). The prestige db is injected by the runtime
+        # (handler.prestige_db); the economy's own db is the
+        # fallback for direct constructions.
+        try:
+            from .reward_ladder import apply_reward
+            db = (getattr(self, "prestige_db", None)
+                  or getattr(self.economy, "db", None))
+            if db is not None:
+                reward["prestige"] = apply_reward(db, player, reward)
+        except Exception:  # noqa: BLE001 - prestige never breaks a payout
+            pass
         return reward
 
 

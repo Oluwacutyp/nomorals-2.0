@@ -383,11 +383,11 @@ class PlaybackEngine:
             return
         self.db.execute(
             "INSERT INTO media_queue (id, position, path, title, kind, "
-            "artist, album, duration, added_at) VALUES "
-            "(?,?,?,?,?,?,?,?,?)",
+            "artist, album, duration, added_at, chat_id) VALUES "
+            "(?,?,?,?,?,?,?,?,?,?)",
             (row["id"], row["position"], row["path"], row["title"],
              row["kind"], row["artist"], row["album"], row["duration"],
-             row["added_at"]))
+             row["added_at"], row.get("chat_id", "") or ""))
 
     def _set_queue_position(self, rid: str, position: float) -> None:
         queue = self._queue_table()
@@ -397,17 +397,32 @@ class PlaybackEngine:
         self.db.execute("UPDATE media_queue SET position=? WHERE id=?",
                         (position, rid))
 
-    def _clear_queue_rows(self) -> None:
+    def _clear_queue_rows(self, chat_id: str | None = None) -> None:
+        """Clear the queue — one chat's rows when ``chat_id`` is
+        given, the whole (legacy global) queue when it is not."""
         queue = self._queue_table()
         if queue is not None:
-            queue.delete_where()
+            if chat_id is None:
+                queue.delete_where()
+            else:
+                queue.delete_where({"chat_id": chat_id})
             return
-        self.db.execute("DELETE FROM media_queue")
+        if chat_id is None:
+            self.db.execute("DELETE FROM media_queue")
+        else:
+            self.db.execute("DELETE FROM media_queue WHERE chat_id=?",
+                            (chat_id,))
 
     def _enqueue(self, path: str, kind: str, title: str, *,
                  artist: str = "", album: str = "",
-                 duration: float = 0.0) -> dict[str, Any]:
-        """Insert one queue row; → the added dict."""
+                 duration: float = 0.0,
+                 chat_id: str = "") -> dict[str, Any]:
+        """Insert one queue row; → the added dict.
+
+        ``chat_id`` scopes the row to the chat that queued it
+        (``""`` keeps the old global meaning).  Group A can no
+        longer clear — or see — Group B's queue.
+        """
         # Monotonic positions within a batch: ORDER BY position, added_at
         # must reproduce insertion order even for same-second inserts.
         seq = getattr(self, "_enqueue_seq", 0)
@@ -416,13 +431,21 @@ class PlaybackEngine:
             "id": f"mq-{time.time_ns()}-{uuid.uuid4().hex[:8]}",
             "position": time.time() + seq * 0.001, "path": path,
             "title": title, "kind": kind, "artist": artist, "album": album,
-            "duration": float(duration or 0), "added_at": time.time()})
+            "duration": float(duration or 0), "added_at": time.time(),
+            "chat_id": chat_id or ""})
         return {"path": path, "kind": kind, "title": title,
                 "artist": artist, "album": album,
-                "duration": float(duration or 0)}
+                "duration": float(duration or 0),
+                "chat_id": chat_id or ""}
 
-    def add(self, *targets: str, title: str = "") -> dict[str, Any]:
+    def add(self, *targets: str, title: str = "",
+            chat_id: str = "") -> dict[str, Any]:
         """Add file(s)/URL(s) to the queue.  Files may be workspace-relative.
+
+        ``chat_id`` scopes the added rows to that chat; ``""`` keeps
+        the old global queue.  (The immediate-play paths
+        ``play_spotify``/``play_soundcloud``/``play_youtube`` stay
+        global: they drive the one local player, not a chat queue.)
 
         Spotify URIs/links (``spotify:track:...``, open.spotify.com) are
         queued as ``spotify`` items — played later through the owner's
@@ -444,13 +467,16 @@ class PlaybackEngine:
                 uri = self._spotify_uri(t)
                 final_title, artist = self._spotify_meta(uri, title)
                 added.append(self._enqueue(
-                    uri, "spotify", final_title, artist=artist))
+                    uri, "spotify", final_title, artist=artist,
+                    chat_id=chat_id))
                 continue
             if source == "soundcloud":
-                added.extend(self._add_soundcloud(t, title=title))
+                added.extend(self._add_soundcloud(t, title=title,
+                                                  chat_id=chat_id))
                 continue
             if source == "youtube":
-                added.extend(self._add_youtube(t, title=title))
+                added.extend(self._add_youtube(t, title=title,
+                                               chat_id=chat_id))
                 continue
             kind = "url" if source == "url" else "file"
             if kind == "file":
@@ -468,11 +494,12 @@ class PlaybackEngine:
             final_title = title or meta["title"] or os.path.basename(t)
             added.append(self._enqueue(
                 path, kind, final_title, artist=meta["artist"],
-                album=meta["album"], duration=meta["duration"]))
-        return {"added": added, "queue": len(self.queue())}
+                album=meta["album"], duration=meta["duration"],
+                chat_id=chat_id))
+        return {"added": added, "queue": len(self.queue(chat_id or None))}
 
-    def _add_soundcloud(self, target: str, title: str = ""
-                        ) -> list[dict[str, Any]]:
+    def _add_soundcloud(self, target: str, title: str = "",
+                        chat_id: str = "") -> list[dict[str, Any]]:
         """Enqueue SoundCloud target(s): track, playlist, or artist page."""
         adapter = self._require_soundcloud()
         resolved = self._adapter_call("soundcloud resolve", adapter.resolve,
@@ -500,7 +527,8 @@ class PlaybackEngine:
                 tr["permalink_url"], "soundcloud",
                 title if title and i == 0 else tr["title"],
                 artist=tr.get("artist", ""),
-                duration=(tr.get("duration_ms") or 0) / 1000.0))
+                duration=(tr.get("duration_ms") or 0) / 1000.0,
+                chat_id=chat_id))
         return out
 
     def play_spotify(self, target: str) -> dict[str, Any]:
@@ -1087,7 +1115,8 @@ class PlaybackEngine:
                 "substituted_from": source_label,
                 "substitute_reason": sc_error}
 
-    def _add_youtube(self, target: str, title: str = "") -> list[dict[str, Any]]:
+    def _add_youtube(self, target: str, title: str = "",
+                     chat_id: str = "") -> list[dict[str, Any]]:
         """Enqueue a YouTube URL or search query (audio extracted at play)."""
         target = (target or "").strip()
         if target.lower().startswith("youtube:"):
@@ -1105,7 +1134,7 @@ class PlaybackEngine:
                 video_id = self._youtube_search_id(target)
                 url = self._youtube_watch_url(video_id)
                 label = title or target
-        return [self._enqueue(url, "youtube", label)]
+        return [self._enqueue(url, "youtube", label, chat_id=chat_id)]
 
     def play_youtube(self, target: str) -> dict[str, Any]:
         """Play a YouTube URL now, or a search query.
@@ -1123,26 +1152,37 @@ class PlaybackEngine:
         return {"video": added[0]["path"], "title": added[0]["title"],
                 **started}
 
-    def _queue_rows(self) -> list[Any]:
+    def _queue_rows(self, chat_id: str | None = None) -> list[Any]:
+        """Queue rows — one chat's when ``chat_id`` is given, the
+        whole (legacy global) queue when it is not."""
         queue = self._queue_table()
         if queue is not None:
             rows = queue.all()
+            if chat_id is not None:
+                rows = [r for r in rows
+                        if (r.get("chat_id") or "") == chat_id]
             rows.sort(key=lambda r: (r.get("position") or 0,
                                      r.get("added_at") or 0))
             return rows
+        if chat_id is None:
+            return self.db.query(
+                "SELECT * FROM media_queue ORDER BY position, added_at")
         return self.db.query(
-            "SELECT * FROM media_queue ORDER BY position, added_at")
+            "SELECT * FROM media_queue WHERE chat_id=? "
+            "ORDER BY position, added_at", (chat_id,))
 
-    def queue(self) -> list[dict[str, Any]]:
-        rows = self._queue_rows()
+    def queue(self, chat_id: str | None = None) -> list[dict[str, Any]]:
+        rows = self._queue_rows(chat_id)
         return [{"index": i, "path": r["path"], "title": r["title"],
                  "kind": r["kind"], "artist": r.get("artist", "") or "",
                  "album": r.get("album", "") or "",
-                 "duration": r.get("duration", 0) or 0}
+                 "duration": r.get("duration", 0) or 0,
+                 "chat_id": r.get("chat_id", "") or ""}
                 for i, r in enumerate(rows)]
 
-    def remove(self, index: int) -> dict[str, Any]:
-        rows = self._queue_rows()
+    def remove(self, index: int,
+               chat_id: str | None = None) -> dict[str, Any]:
+        rows = self._queue_rows(chat_id)
         if not (0 <= int(index) < len(rows)):
             raise ToolError(f"no queue item {index}")
         queue = self._queue_table()
@@ -1152,13 +1192,14 @@ class PlaybackEngine:
             self.db.execute("DELETE FROM media_queue WHERE id=?",
                             (rows[int(index)]["id"],))
         return {"removed": rows[int(index)]["path"],
-                "queue": len(self.queue())}
+                "queue": len(self.queue(chat_id))}
 
-    def clear(self) -> dict[str, Any]:
-        self._clear_queue_rows()
-        self._state["position"] = 0
-        self._save_state()
-        return {"cleared": True, "queue": 0}
+    def clear(self, chat_id: str | None = None) -> dict[str, Any]:
+        self._clear_queue_rows(chat_id)
+        if chat_id is None:
+            self._state["position"] = 0
+            self._save_state()
+        return {"cleared": True, "queue": len(self.queue(chat_id))}
 
     # ── queue management: shuffle / repeat / reorder ──────────────────────
     def shuffle(self, on: bool | None = None) -> dict[str, Any]:

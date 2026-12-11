@@ -157,32 +157,53 @@ def _run_party(ctx, chat, title: str, *, trivia_win_by: str = "") -> str:
                          sender="Ada")
 
 
+def _party_text(result):
+    """A /party reply as text — now-playing replies carry buttons."""
+    if isinstance(result, str):
+        return result
+    return str(getattr(result, "text", result))
+
+
+def _fake_audio_resolver(query: str):
+    """Deterministic stand-in for the production resolver.
+
+    The lifecycle test is about party wiring, not about what a
+    live source happens to return for a query today — mp3.pm
+    answers "Soso" with a track titled "Dyke Look", and on a
+    slow day the download times out instead, so the live path
+    made this test pass or fail on the catalogue's mood.  The
+    fake names the resolved track the way a real fetch would.
+    """
+    return {"path": "/tmp/fake-audio/soso.mp3",
+            "title": "Omah Lay - soso", "artist": "Omah Lay",
+            "duration": 163.0, "source": "fake"}
 def test_party_lifecycle_recap_and_lastnight():
     root = tempfile.mkdtemp()
     ctx, chat = _ctx(root), _chat()
-    created = control_party("new Friday Turnup | amapiano", context=ctx,
-                            chat=chat, sender_id="u1", sender="Ada")
+    kw = dict(context=ctx, chat=chat,
+              audio_resolver=_fake_audio_resolver)
+    created = control_party("new Friday Turnup | amapiano",
+                            sender_id="u1", sender="Ada", **kw)
     assert "Friday Turnup" in created
-    control_party("rsvp yes", context=ctx, chat=chat, sender_id="u2",
-                  sender="Bob")
-    started = control_party("start", context=ctx, chat=chat,
-                            sender_id="u1", sender="Ada")
-    assert "LIVE" in started
-    queued = control_party("request Soso", context=ctx, chat=chat,
-                           sender_id="u2", sender="Bob")
+    control_party("rsvp yes", sender_id="u2", sender="Bob", **kw)
+    started = control_party("start", sender_id="u1", sender="Ada", **kw)
+    assert "LIVE" in _party_text(started)
+    # The start reply carries the party's own buttons (Skip / Queue).
+    assert hasattr(started, "buttons")
+    queued = control_party("request Soso", sender_id="u2",
+                           sender="Bob", **kw)
     track_id = _id_after(queued, "vote")
-    control_party(f"vote {track_id}", context=ctx, chat=chat,
-                  sender_id="u1", sender="Ada")
-    now = control_party("next", context=ctx, chat=chat, sender_id="u1",
-                        sender="Ada")
-    assert "Soso" in now
-    control_party("wall what a night", context=ctx, chat=chat,
-                  sender_id="u2", sender="Bob")
-    recap = control_party("end", context=ctx, chat=chat, sender_id="u1",
-                          sender="Ada")
-    assert "that's a wrap" in recap and "Soso" in recap
-    card = control_party("lastnight", context=ctx, chat=chat,
-                         sender_id="u1", sender="Ada")
+    control_party(f"vote {track_id}", sender_id="u1", sender="Ada", **kw)
+    now = control_party("next", sender_id="u1", sender="Ada", **kw)
+    # The resolver names the real track it fetched (case may differ
+    # from the typed request — "Omah Lay - soso", not "Soso").
+    assert "soso" in _party_text(now).lower()
+    assert hasattr(now, "buttons")
+    control_party("wall what a night", sender_id="u2", sender="Bob", **kw)
+    recap = control_party("end", sender_id="u1", sender="Ada", **kw)
+    # Recap lists the resolved real title, not the typed request.
+    assert "that's a wrap" in recap and "soso" in recap.lower()
+    card = control_party("lastnight", sender_id="u1", sender="Ada", **kw)
     assert "Last night" in card
 
 

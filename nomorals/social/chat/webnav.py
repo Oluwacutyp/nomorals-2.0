@@ -1654,12 +1654,12 @@ class NavOutcome:
 # job's wall or takeover hold occupies only its own
 # session's slot while other jobs proceed on theirs.
 
-#: Default live-session bound (a 2-vCPU / 2 GB host runs
-#: ~3 headless Chromiums comfortably); the profile
-#: runtime lowers it on small devices, and
-#: NM_WEBNAV_MAX_SESSIONS overrides it outright.
-_MAX_SESSIONS_DEFAULT = 3
-_MAX_SESSIONS_BY_PROFILE = {"termux": 2}
+#: Default live-session bound: none. The standing
+#: no-limits rule (2026-12-10) is no hard cap on
+#: concurrent browser sessions — the user runs many at
+#: once and agents spawn their own; the only real limits
+#: are the box's RAM/CPU. NM_WEBNAV_MAX_SESSIONS=N opts
+#: into a bound of N; unset / 0 / "unlimited" = unlimited.
 _SLOT_ACQUIRE_TIMEOUT_S = 180.0
 
 _nav_slot_semaphores: dict[int, threading.BoundedSemaphore] \
@@ -1668,23 +1668,25 @@ _nav_slot_lock = threading.Lock()
 
 
 def max_nav_sessions() -> int:
-    """The live-session bound: env override, else the
-    profile runtime's word, else the default."""
-    raw = os.environ.get("NM_WEBNAV_MAX_SESSIONS", "").strip()
+    """The live-session bound: 0 means unlimited (the default).
+
+    ``NM_WEBNAV_MAX_SESSIONS`` opts into a bound with a
+    positive integer; anything else (unset, 0, "unlimited",
+    "none") is unlimited — no hard cap, per the standing
+    no-limits rule.
+    """
+    raw = os.environ.get("NM_WEBNAV_MAX_SESSIONS", "").strip().lower()
     if raw.isdigit() and int(raw) > 0:
         return int(raw)
-    kind = ""
-    try:
-        from ...core.profiles import get_profile_kind
-        kind = (get_profile_kind() or "").strip().lower()
-    except Exception:  # noqa: BLE001 - profile lookup
-        kind = ""              # never blocks a capture
-    return _MAX_SESSIONS_BY_PROFILE.get(
-        kind, _MAX_SESSIONS_DEFAULT)
+    return 0
 
 
-def _nav_slot_semaphore() -> threading.BoundedSemaphore:
+def _nav_slot_semaphore() -> threading.BoundedSemaphore | None:
+    """The slot semaphore for the configured bound, or None
+    when sessions are unlimited (no semaphore to take)."""
     size = max_nav_sessions()
+    if size <= 0:
+        return None
     with _nav_slot_lock:
         sem = _nav_slot_semaphores.get(size)
         if sem is None:
@@ -1770,6 +1772,10 @@ class NavSession:
         one parked on an owner takeover — holds only its
         own slot; the rest keep serving other jobs."""
         sem = _nav_slot_semaphore()
+        if sem is None:
+            # Unlimited: no slot to take, nothing to hold.
+            self._slot_held = False
+            return
         if not sem.acquire(timeout=_SLOT_ACQUIRE_TIMEOUT_S):
             raise NavUnavailable(
                 "the browser organ is at its session bound "
@@ -1781,7 +1787,9 @@ class NavSession:
         if self._slot_held:
             self._slot_held = False
             with suppress(Exception):
-                _nav_slot_semaphore().release()
+                sem = _nav_slot_semaphore()
+                if sem is not None:
+                    sem.release()
 
     def __enter__(self) -> NavSession:
         # Playwright's sync API refuses outright on a thread running an

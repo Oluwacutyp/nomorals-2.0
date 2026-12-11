@@ -49,7 +49,8 @@ __all__ = [
     "handle_voice_note", "text_to_voice", "translate_in_group",
     "Poll", "Meeting", "BirthdayStore", "explain", "group_health_report",
     "should_send_quiet", "EmergencyBroadcast", "OnboardingDrip",
-    "ONBOARDING_DRIP", "GLOSSARY",
+    "ONBOARDING_DRIP", "GLOSSARY", "PollStore", "MeetingStore",
+    "poll_store_for", "meeting_store_for",
 ]
 
 # ───────────────────────── emoji vocabulary (data) ──────────────────────────
@@ -252,6 +253,150 @@ class Poll:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+# ── persistence for polls + meetings ──────────────────────────────────────
+# Poll and Meeting are pure data classes; without a store they could
+# only ever live in one process.  These stores are the durable half
+# the /cgroup verbs read and write (same JSON-per-group shape as
+# BirthdayStore, same never-raises contract).
+
+def _safe_group_file(root: Path, group_id: str, suffix: str) -> Path:
+    safe = "".join(c for c in str(group_id) if c.isalnum() or c in "-_") or "group"
+    return root / f"{safe}{suffix}"
+
+
+class PollStore:
+    """Per-group polls, JSON under ~/.devon/community/polls."""
+
+    def __init__(self, root: Path | str | None = None) -> None:
+        self.root = Path(root) if root is not None else \
+            Path.home() / ".devon" / "community" / "polls"
+        self.root.mkdir(parents=True, exist_ok=True)
+
+    def _path(self, group_id: str) -> Path:
+        return _safe_group_file(self.root, group_id, ".json")
+
+    def load(self, group_id: str) -> list[Poll]:
+        try:
+            raw = json.loads(self._path(group_id).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        out: list[Poll] = []
+        for item in raw if isinstance(raw, list) else []:
+            try:
+                p = Poll(**item)
+                if p.id and p.question:
+                    out.append(p)
+            except (TypeError, ValueError):
+                continue
+        return out
+
+    def save(self, group_id: str, polls: list[Poll]) -> None:
+        try:
+            path = self._path(group_id)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps([p.to_dict() for p in polls],
+                                     ensure_ascii=False, indent=1),
+                           encoding="utf-8")
+            tmp.replace(path)
+        except OSError as exc:
+            _log.warning("poll save failed for %s: %s", group_id, exc)
+
+    def create(self, group_id: str, question: str,
+               options: list[str]) -> Poll:
+        poll = Poll(id="poll_" + new_short_id(), group_id=group_id,
+                    question=question, options=list(options))
+        polls = self.load(group_id)
+        polls.append(poll)
+        self.save(group_id, polls)
+        return poll
+
+    def get(self, group_id: str, poll_id: str) -> Poll | None:
+        for p in self.load(group_id):
+            if p.id == poll_id or p.id.startswith(poll_id):
+                return p
+        return None
+
+    def put(self, poll: Poll) -> None:
+        polls = [p for p in self.load(poll.group_id) if p.id != poll.id]
+        polls.append(poll)
+        self.save(poll.group_id, polls)
+
+
+class MeetingStore:
+    """Per-group meetings, JSON under ~/.devon/community/meetings."""
+
+    def __init__(self, root: Path | str | None = None) -> None:
+        self.root = Path(root) if root is not None else \
+            Path.home() / ".devon" / "community" / "meetings"
+        self.root.mkdir(parents=True, exist_ok=True)
+
+    def _path(self, group_id: str) -> Path:
+        return _safe_group_file(self.root, group_id, ".json")
+
+    def load(self, group_id: str) -> list[Meeting]:
+        try:
+            raw = json.loads(self._path(group_id).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        out: list[Meeting] = []
+        for item in raw if isinstance(raw, list) else []:
+            try:
+                m = Meeting(**item)
+                if m.id and m.title:
+                    out.append(m)
+            except (TypeError, ValueError):
+                continue
+        return out
+
+    def save(self, group_id: str, meetings: list[Meeting]) -> None:
+        try:
+            path = self._path(group_id)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps([asdict(m) for m in meetings],
+                                     ensure_ascii=False, indent=1),
+                           encoding="utf-8")
+            tmp.replace(path)
+        except OSError as exc:
+            _log.warning("meeting save failed for %s: %s", group_id, exc)
+
+    def create(self, group_id: str, title: str,
+               times: list[str], location: str = "") -> Meeting:
+        meeting = Meeting(id="meet_" + new_short_id(), group_id=group_id,
+                          title=title, proposed_times=list(times),
+                          location=location)
+        meetings = self.load(group_id)
+        meetings.append(meeting)
+        self.save(group_id, meetings)
+        return meeting
+
+    def get(self, group_id: str, meeting_id: str) -> Meeting | None:
+        for m in self.load(group_id):
+            if m.id == meeting_id or m.id.startswith(meeting_id):
+                return m
+        return None
+
+    def put(self, meeting: Meeting) -> None:
+        meetings = [m for m in self.load(meeting.group_id)
+                    if m.id != meeting.id]
+        meetings.append(meeting)
+        self.save(meeting.group_id, meetings)
+
+
+def poll_store_for(context: Any = None) -> PollStore:
+    """The poll store for this deployment (community dir when the
+    context carries one, else the default ~/.devon path)."""
+    root = getattr(getattr(context, "settings", None),
+                   "community_dir", None)
+    return PollStore(Path(root) / "polls") if root else PollStore()
+
+
+def meeting_store_for(context: Any = None) -> MeetingStore:
+    """The meeting store for this deployment (same root rule)."""
+    root = getattr(getattr(context, "settings", None),
+                   "community_dir", None)
+    return MeetingStore(Path(root) / "meetings") if root else MeetingStore()
 
 
 # ───────────────────────── meeting logistics ────────────────────────────────

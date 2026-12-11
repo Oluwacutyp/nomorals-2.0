@@ -198,6 +198,10 @@ __all__ = ["GameEngine", "SendFn", "FencedMove"]
 _log = get_logger(__name__)
 
 SendFn = Callable[[str, str], None]  # (chat_key, text) -> None
+#: (chat_key, image_path, caption) -> True when a real bubble landed.
+#: The gateway media path (adapter ``send_media``); None = text-only
+#: rigs (CLI, bare tests) fall back to naming the file.
+MediaFn = Callable[[str, str, str], bool | None]
 
 
 @dataclass
@@ -297,11 +301,13 @@ class GameEngine:
                  suggest: Callable[[str], str] | None = None,
                  dm_suggest: Callable[[str], str] | None = None,
                  blocked: Callable[[str], bool] | None = None,
-                 send_blocked: Callable[[str], bool] | None = None
+                 send_blocked: Callable[[str], bool] | None = None,
+                 send_media: MediaFn | None = None,
                  ) -> None:
         self.context = context
         self.db = getattr(context, "db", None)
         self._send = send
+        self._send_media = send_media
         self._suggest = suggest
         #: The arena narrator's own model bridge (ladder job
         #: "arena_narration"). None = the narrator has no narration
@@ -384,6 +390,9 @@ class GameEngine:
         self._dm_obj: Any = None  # lazy GameMaster (see dm property)
         self._forge_obj: Any = None  # lazy TriviaForge (see forge property)
         self._last_game: dict[str, tuple[str, list[Player], str]] = {}
+        #: Novelty ledgers for db-less rigs (a db-backed engine persists
+        #: them in the KV store instead — see ``_novelty_reward``).
+        self._novelty_ledgers: dict[str, Any] = {}
         # last finished fair table per chat: (game, fair fragment) —
         # the fairness reveal is served ON DEMAND from here (/game
         # fair), never blasted into the chat at settle time.
@@ -556,23 +565,34 @@ class GameEngine:
                      *WILD_GAMES, *ARCADE_GAMES, *CASINO_GAMES,
                      *INBOX_GAMES, *PUZZLE_GAMES, *PVP_GAMES):
             self.games[game.name] = game
-        # invented games: designs saved by /invent load as real
-        # tables, one bad file never blocks the rest. The referee
-        # is the model when one is connected; model-less, the
-        # seeded fallback narrates honestly — the help says so.
+        # invented games join the roster at boot (A1): a design saved
+        # on disk is a first-class game in chat, on the CLI, and on
+        # the brain tool alike — the chat engine used to be the one
+        # place that never loaded them, so ``/game <invented-name>``
+        # fell through to "unknown game".
+        self.load_invented_designs()
+
+    def load_invented_designs(self) -> list[str]:
+        """(Re)load saved invented designs onto the roster.
+
+        Returns the registered invented names. One bad design can't
+        block the roster; a missing/unreadable design dir just means
+        no invented games yet. Safe to call again after a design is
+        saved mid-process (the invent action, the daily challenge).
+        """
+        names: list[str] = []
         try:
             from .invent import InventedGame, load_designs
             for design in load_designs():
                 try:
-                    invented = InventedGame(design)
-                except Exception:  # noqa: BLE001 - bad design, skip it
-                    _log.debug("invented game skipped: bad design",
-                               exc_info=True)
-                    continue
-                if invented.name not in self.games:
-                    self.games[invented.name] = invented
-        except Exception:  # noqa: BLE001 - invented games are optional
-            _log.debug("invented games failed to load", exc_info=True)
+                    self.register(InventedGame(
+                        design, suggest=self._suggest))
+                    names.append(str(design.get("name", "")))
+                except Exception:  # noqa: BLE001 - one bad design
+                    pass           # can't block the roster
+        except Exception:  # noqa: BLE001 - no designs is not an error
+            pass
+        return [n for n in names if n]
 
     def register(self, game: MultiGame) -> None:
         self.games[game.name] = game
@@ -708,8 +728,16 @@ class GameEngine:
         due: list[Room] = []
         idle: list[Room] = []
         blocked_rooms: list[Room] = []
+        stale_lobbies: list[Room] = []
         with self._lock:
             for room in self._rooms.values():
+                if room.status == "waiting":
+                    # a lobby nobody filled: it never becomes a
+                    # table, and it must not block the chat forever
+                    # — same idle TTL as a live table, then it goes.
+                    if now - room.last_activity > IDLE_ROOM_TTL:
+                        stale_lobbies.append(room)
+                    continue
                 if room.status != "active":
                     continue
                 # §33, unified: a room in a newly-blocked group
@@ -762,6 +790,15 @@ class GameEngine:
                 self._finish_idle(room)
             except Exception:  # noqa: BLE001
                 _log.exception("game idle-expiry failed: %s", room.game)
+        for room in stale_lobbies:
+            # no settle, no message — the lobby simply never filled.
+            try:
+                with self._lock:
+                    self._rooms.pop(room.chat_key, None)
+                    self._by_id.pop(room.id, None)
+                self._delete_room_row(room.id)
+            except Exception:  # noqa: BLE001
+                _log.exception("game lobby reap failed: %s", room.game)
         # Reap the blocked rooms: finish them silently — the
         # settle messages are DISCARDED, never emitted into a
         # room the bot systems must not play in.
@@ -1083,13 +1120,34 @@ class GameEngine:
             # lookups can't resurrect the same room twice
             return self._load_live(chat_key)
 
+    def lobby(self, chat_key: str) -> Room | None:
+        """The waiting lobby at this chat, if one is open.
+
+        ``live()`` only ever returns active rooms, so a lobby is
+        invisible to the move path by design — this is how the list
+        reply and the join path see it instead.
+        """
+        with self._lock:
+            room = self._rooms.get(chat_key)
+            if room is not None and room.status == "waiting":
+                return room
+            return None
+
+    @staticmethod
+    def _lobby_line(game: MultiGame, seated: int) -> str:
+        need = int(getattr(game, "min_humans", 0) or 0)
+        return (f"🎮 {game.name} needs {need} humans — {seated}/{need} "
+                "seated. /game join to sit down.")
+
     def start(self, chat_key: str, game_name: str,
               host: Player, *, kind: str = "dm",
               platform: str = "", daily: bool = False,
               timed: bool = False,
               difficulty: str = "normal",
               variant: str = "",
-              bet: int = 0) -> tuple[Room, list[str]]:
+              bet: int = 0,
+              players: list[Player] | None = None,
+              tournament_id: str = "") -> tuple[Room, list[str]]:
         """Open a room and seat the host (plus AI seats).
 
         Returns (room, messages_to_send). Raises ValueError when the
@@ -1103,6 +1161,21 @@ class GameEngine:
         wager for casino starts (``/blackjack 500``): handed through
         the same opt-in kwargs, so only games whose ``new_state``
         declares it (blackjack) ever see it.
+
+        ``players`` seats extra humans up front (the brain tool's
+        start, the daily challenge) — they count toward the human
+        minimum exactly like the host. ``tournament_id`` links the
+        table to a tournament so its finish auto-advances the
+        bracket (see ``_finish_inner``).
+
+        Human minimum (A5): games that declare ``min_humans`` (mafia:
+        3) do NOT open with fewer humans at the table — a 1-human
+        mafia is a game the town cannot win, and starting it anyway
+        was the bug. Instead the start opens a WAITING lobby: the
+        reply says so honestly (``needs 3 humans — /game join to sit
+        down``) and every ``join`` that seats another human checks
+        the threshold — the lobby activates into a real table the
+        moment the minimum is met. No lobby, no game.
         """
         name = (game_name or "").strip().lower()
         game = self.games.get(name)
@@ -1114,102 +1187,56 @@ class GameEngine:
             raise ValueError(
                 f"{game.name} needs a group — start it in a group chat "
                 f"(/game {game.name} there).")
+        humans: list[Player] = [host]
+        for p in (players or []):
+            if p is not None and not p.is_ai \
+                    and all(p.key != h.key for h in humans):
+                humans.append(p)
         with self._lock:
             existing = self._rooms.get(chat_key)
             if existing is not None and existing.status == "active":
                 raise ValueError(
                     f"a {existing.game} is already live here — /game quit "
                     "first.")
+            if existing is not None and existing.status == "waiting":
+                # a lobby is already open here — re-starting the same
+                # command just restates it, it never orphans the lobby
+                # or opens a second table.
+                egame = self.games.get(existing.game)
+                if egame is not None:
+                    return existing, [self._lobby_line(
+                        egame, len(existing.humans))]
+                return existing, ["a lobby is already open here — "
+                                  "/game join to sit down."]
             room = Room(
                 id=new_id(), game=game.name, chat_key=chat_key,
                 platform=platform, kind=kind,
             )
-            room.players = [host]
-            self._fill_ai(room, game)
-            # the wager purse binds BEFORE setup: buy-in games
-            # (blackjack, craps, poker) stake their escrow there.
-            self._bind_purse(room)
-            # daily/timed/difficulty/variant/history/mastery are opt-in:
-            # only handed to games whose new_state accepts kwargs
-            # (hangman: daily; case: history + timed; connect4/reversi/…:
-            # difficulty; gomoku: variant + mastery). The rest play as
-            # always.
-            history = None
-            load = getattr(game, "load_history", None)
-            if load is not None and _new_state_accepts_kwargs(game):
-                try:
-                    history = load(self.store, host)
-                except Exception:  # noqa: BLE001
-                    _log.debug("history load failed", exc_info=True)
-            # the host's mastery tier gates game-specific unlockables
-            # (harder sudoku boards, bigger gomoku boards, …)
-            try:
-                from .mastery import get_one_game_stats, mastery_tier
-                mastery_idx = mastery_tier(
-                    name, get_one_game_stats(self.db, host.key, name))[1]
-            except Exception as e:  # noqa: BLE001
-                record_failure("start:mastery", e)
-                mastery_idx = 0
-            room.state = game.new_state(
-                game.rng(room),
-                **_new_state_kwargs(
-                    game, daily=daily, timed=timed,
-                    difficulty=difficulty, variant=variant,
-                    mastery=mastery_idx, history=history,
-                    bet=bet,
-                    trivia_forge=self.forge))
-            # stash difficulty on the room so start/status messages can show it
-            room.state["_difficulty"] = difficulty
-            # provably-fair tables: open the commit-reveal table BEFORE
-            # setup() draws anything, so the commitment covers the whole
-            # game (deck order, spins, dice, reels).
-            if getattr(game, "fair", False):
-                try:
-                    from .fairness import get_client_seed, init_table
-                    client = (get_client_seed(self.db, host.key)
-                              if self.db is not None else "house")
-                    room.state["fair"] = init_table(client)
-                except Exception:  # noqa: BLE001
-                    _log.debug("fair table init failed", exc_info=True)
-            self._mirror_inventory(room)
-            self._mirror_arena_bouts(room)
+            room.players = list(humans)
+            if tournament_id:
+                room.state["_tournament_id"] = str(tournament_id)
+            min_humans = int(getattr(game, "min_humans", 0) or 0)
+            if min_humans and len(humans) < min_humans:
+                # lobby, not a table: no AI seats, no state, no
+                # setup — roles and boards are dealt only once the
+                # humans are actually seated (see _activate_lobby).
+                room.status = "waiting"
+                room.state["_lobby_opts"] = {
+                    "daily": bool(daily), "timed": bool(timed),
+                    "difficulty": difficulty, "variant": variant,
+                    "bet": int(bet)}
+                room.last_activity = time.time()
+                self._rooms[chat_key] = room
+                self._by_id[room.id] = room
+                self._persist(room)
+                return room, [self._lobby_line(game, len(humans))]
             self._rooms[chat_key] = room
             self._by_id[room.id] = room
-        msgs: list[str] = []
         try:
-            intro = game.setup(room, self._mind)
-            if intro:
-                msgs.append(intro)
-            # the fairness commitment is MADE before any draw —
-            # the player sees the note before play starts. The hash
-            # itself stays in the engine's records (no ids in chat,
-            # 2026-11-06); the note is the in-chat face of it.
-            if room.state.get("fair") is not None:
-                try:
-                    from .fairness import commit_note
-                    msgs.append(commit_note(room.state["fair"]))
-                except Exception:  # noqa: BLE001
-                    _log.debug("fair commit line failed", exc_info=True)
-            # the season touches this table — say so up front.
-            try:
-                from .seasons import event_blurb
-                blurb = event_blurb(self.db, game.name)
-                if blurb:
-                    msgs.append(blurb)
-            except Exception:  # noqa: BLE001
-                _log.debug("season blurb failed", exc_info=True)
-            # Group starts get a brief how-to-play blurb (join + core
-            # loop) so nobody stares at the table wondering what to do.
-            # Solo/DM games don't need it — the intro is enough there.
-            howto = (getattr(game, "howto", "") or "").strip()
-            if howto and kind != "dm":
-                msgs.append(howto)
-            room.status = "active"
-            room.turn_started = time.time()
-            room.last_activity = time.time()
-            self._persist(room)
-            self._pump_ai(room, msgs)
-            self._persist(room)
+            msgs = self._open_table(room, game, chat_key, host, kind=kind,
+                                    daily=daily, timed=timed,
+                                    difficulty=difficulty, variant=variant,
+                                    bet=bet)
         except Exception:  # noqa: BLE001 - a bad setup must not orphan a room
             with self._lock:
                 self._rooms.pop(chat_key, None)
@@ -1224,6 +1251,139 @@ class GameEngine:
             self._last_game.pop(chat_key, None)
         self._table_event(room, "started")
         return room, msgs
+
+    def _open_table(self, room: Room, game: MultiGame, chat_key: str,
+                    host: Player, *, kind: str = "dm",
+                    daily: bool = False, timed: bool = False,
+                    difficulty: str = "normal", variant: str = "",
+                    bet: int = 0) -> list[str]:
+        """Seat AI, deal state, run setup, activate the room.
+
+        The shared body of a fresh start and a lobby activation —
+        both end with a live table or raise (callers own the cleanup
+        of the room row on failure). ``room.players`` already holds
+        the humans; AI seats, the purse, state, and setup land here.
+        """
+        name = game.name
+        self._fill_ai(room, game)
+        # the wager purse binds BEFORE setup: buy-in games
+        # (blackjack, craps, poker) stake their escrow there.
+        self._bind_purse(room)
+        # daily/timed/difficulty/variant/history/mastery are opt-in:
+        # only handed to games whose new_state accepts kwargs
+        # (hangman: daily; case: history + timed; connect4/reversi/…:
+        # difficulty; gomoku: variant + mastery). The rest play as
+        # always.
+        history = None
+        load = getattr(game, "load_history", None)
+        if load is not None and _new_state_accepts_kwargs(game):
+            try:
+                history = load(self.store, host)
+            except Exception:  # noqa: BLE001
+                _log.debug("history load failed", exc_info=True)
+        # the host's mastery tier gates game-specific unlockables
+        # (harder sudoku boards, bigger gomoku boards, …)
+        try:
+            from .mastery import get_one_game_stats, mastery_tier
+            mastery_idx = mastery_tier(
+                name, get_one_game_stats(self.db, host.key, name))[1]
+        except Exception as e:  # noqa: BLE001
+            record_failure("start:mastery", e)
+            mastery_idx = 0
+        # a lobby activation carries its tournament link in state
+        # already; a fresh start's was set by start() — either way
+        # new_state replaces the blob, so keep the link across it.
+        _tid = (room.state or {}).get("_tournament_id")
+        room.state = game.new_state(
+            game.rng(room),
+            **_new_state_kwargs(
+                game, daily=daily, timed=timed,
+                difficulty=difficulty, variant=variant,
+                mastery=mastery_idx, history=history,
+                bet=bet,
+                trivia_forge=self.forge))
+        if _tid:
+            room.state["_tournament_id"] = _tid
+        # stash difficulty on the room so start/status messages can show it
+        room.state["_difficulty"] = difficulty
+        # provably-fair tables: open the commit-reveal table BEFORE
+        # setup() draws anything, so the commitment covers the whole
+        # game (deck order, spins, dice, reels).
+        if getattr(game, "fair", False):
+            try:
+                from .fairness import get_client_seed, init_table
+                client = (get_client_seed(self.db, host.key)
+                          if self.db is not None else "house")
+                room.state["fair"] = init_table(client)
+            except Exception:  # noqa: BLE001
+                _log.debug("fair table init failed", exc_info=True)
+        self._mirror_inventory(room)
+        self._mirror_arena_bouts(room)
+        msgs: list[str] = []
+        intro = game.setup(room, self._mind)
+        if intro:
+            msgs.append(intro)
+        # the fairness commitment is MADE before any draw —
+        # the player sees the note before play starts. The hash
+        # itself stays in the engine's records (no ids in chat,
+        # 2026-11-06); the note is the in-chat face of it.
+        if room.state.get("fair") is not None:
+            try:
+                from .fairness import commit_note
+                msgs.append(commit_note(room.state["fair"]))
+            except Exception:  # noqa: BLE001
+                _log.debug("fair commit line failed", exc_info=True)
+        # the season touches this table — say so up front.
+        try:
+            from .seasons import event_blurb
+            blurb = event_blurb(self.db, game.name)
+            if blurb:
+                msgs.append(blurb)
+        except Exception:  # noqa: BLE001
+            _log.debug("season blurb failed", exc_info=True)
+        # Group starts get a brief how-to-play blurb (join + core
+        # loop) so nobody stares at the table wondering what to do.
+        # Solo/DM games don't need it — the intro is enough there.
+        howto = (getattr(game, "howto", "") or "").strip()
+        if howto and kind != "dm":
+            msgs.append(howto)
+        room.status = "active"
+        room.turn_started = time.time()
+        room.last_activity = time.time()
+        self._persist(room)
+        self._pump_ai(room, msgs)
+        self._persist(room)
+        return msgs
+
+    def _activate_lobby(self, room: Room, game: MultiGame,
+                        chat_key: str) -> list[str]:
+        """A lobby just hit its human minimum — open the table.
+
+        Runs the same ``_open_table`` a fresh start runs, with the
+        options the lobby stored at creation. On setup failure the
+        lobby dies honestly (popped + row deleted) instead of
+        stranding a half-dealt table.
+        """
+        opts = (room.state or {}).get("_lobby_opts") or {}
+        host = room.humans[0] if room.humans else room.players[0]
+        try:
+            msgs = self._open_table(
+                room, game, chat_key, host, kind=room.kind,
+                daily=bool(opts.get("daily")),
+                timed=bool(opts.get("timed")),
+                difficulty=str(opts.get("difficulty") or "normal"),
+                variant=str(opts.get("variant") or ""),
+                bet=int(opts.get("bet") or 0))
+        except Exception:  # noqa: BLE001 - a bad setup must not orphan a lobby
+            with self._lock:
+                self._rooms.pop(chat_key, None)
+                self._by_id.pop(room.id, None)
+            self._delete_room_row(room.id)
+            raise
+        with self._lock:
+            self._last_game.pop(chat_key, None)
+        self._table_event(room, "started")
+        return msgs
 
     def _mirror_inventory(self, room: Room) -> None:
         """Games that spend real gear (arena, escape) read each human's
@@ -1414,18 +1574,61 @@ class GameEngine:
                 name=f"House {i + 1}", is_ai=True))
 
     def join(self, chat_key: str, player: Player) -> list[str]:
-        """A human joins a live room (groups). Returns messages."""
+        """A human joins a live room (groups). Returns messages.
+
+        A WAITING lobby joins too: the joiner is seated, and the
+        moment the human minimum is met the lobby activates into a
+        real table (setup runs then — see ``_activate_lobby``).
+        """
         with self._lock:
             room = self._rooms.get(chat_key)
-            if room is None or room.status != "active":
+            if room is None or room.status not in ("active", "waiting"):
                 return ["no game is live here — start one with /game <name>."]
             game = self.games.get(room.game)
             if room.player(player.key) is not None:
+                if room.status == "waiting":
+                    egame = self.games.get(room.game)
+                    if egame is not None:
+                        return [self._lobby_line(egame, len(room.humans))]
+                    return ["you're already in the lobby."]
                 return [f"{player.name} is already at the table."]
         with room.guard:
+            if room.status == "waiting":
+                return self._join_lobby(room, game, chat_key, player)
             if room.status != "active":
                 return ["no game is live here — start one with /game <name>."]
             return self._join_inner(room, game, chat_key, player)
+
+    def _join_lobby(self, room: Room, game: MultiGame | None,
+                    chat_key: str, player: Player) -> list[str]:
+        """Seat one more human in a waiting lobby (caller holds the guard).
+
+        At the human minimum the lobby activates: the table opens
+        with the full setup, and the activation messages ride with
+        the join line. Below the minimum the reply restates the
+        lobby honestly — nobody is told a game is live when it isn't.
+        """
+        if game is None:
+            return ["no game is live here — start one with /game <name>."]
+        if len(room.players) >= game.max_players:
+            return ["the lobby is full."]
+        room.players.append(player)
+        room.last_activity = time.time()
+        need = int(getattr(game, "min_humans", 0) or 0)
+        seated = len(room.humans)
+        if need and seated < need:
+            self._persist(room)
+            return [f"{player.name} sits down — "
+                    f"{self._lobby_line(game, seated)}"]
+        try:
+            msgs = self._activate_lobby(room, game, chat_key)
+        except Exception as exc:  # noqa: BLE001 - a bad setup kills the lobby
+            _log.exception("lobby activation failed: %s", room.game)
+            return [f"the {room.game} table failed to open "
+                    f"({type(exc).__name__}) — start it again with "
+                    f"/game {room.game}."]
+        return [f"{player.name} sits down — the table is full, "
+                "game on!"] + msgs
 
     def _join_inner(self, room: Room, game: MultiGame, chat_key: str,
                     player: Player) -> list[str]:
@@ -1673,6 +1876,35 @@ class GameEngine:
         out = self.move(chat_key, text, sender, kind=kind)
         return FencedMove("ok", out, room)
 
+    def _drain_pending_media(self, room: Room, chat_key: str,
+                             out: list[str]) -> None:
+        """Send media a move rendered (laser ``png``) and confirm it.
+
+        The game stashes ``state["_pending_media"] = {"path", "caption"}``
+        — a plain dict, so the room still persists — and this drain,
+        run right after ``on_move``, pops it and sends the file
+        through the gateway media path (``send_media``). When no media
+        callback is installed (CLI, bare rigs) the reply names the
+        file instead of claiming it was sent — the old temp-path
+        text, kept only as the no-transport fallback.
+        """
+        pending = (room.state or {}).pop("_pending_media", None)
+        if not isinstance(pending, dict):
+            return
+        path = str(pending.get("path") or "")
+        caption = str(pending.get("caption") or "")
+        if not path:
+            return
+        sender = getattr(self, "_send_media", None)
+        if callable(sender):
+            try:
+                if sender(chat_key, path, caption):
+                    out.append("🖼️ frame sent")
+                    return
+            except Exception:  # noqa: BLE001 - a failed send falls back
+                _log.debug("game media send failed", exc_info=True)
+        out.append(f"frame saved to {path}")
+
     def _move_inner(self, room: Room, game: MultiGame, chat_key: str,
                     text: str, sender: Player) -> list[str]:
         """The body of :meth:`move`. Caller holds ``room.guard``."""
@@ -1782,6 +2014,10 @@ class GameEngine:
             out.append(
                 f"⚠️ {game.name} errored on that move "
                 f"({detail or 'unknown error'}) — the table is still open.")
+        # a move that rendered media (laser `png`) sends the picture
+        # through the gateway media path — never a bare temp path the
+        # chat user cannot open (see _drain_pending_media).
+        self._drain_pending_media(room, chat_key, out)
         # the DM narrates what just happened (cooldown-guarded).
         # Safe wrapper: narration must never break the move itself.
         self._drain_dm_feed_safe(room, game, out)
@@ -1810,8 +2046,17 @@ class GameEngine:
         with self._lock:
             room = self._rooms.get(chat_key)
             live = room is not None and room.status == "active"
+            lobby = room is not None and room.status == "waiting"
         if live:
             return self._finish(room, "everyone up? table closed.")
+        if lobby:
+            # a lobby never started: no settle, no credits — just
+            # close it and drop the row so a fresh start works.
+            with self._lock:
+                self._rooms.pop(chat_key, None)
+                self._by_id.pop(room.id, None)
+            self._delete_room_row(room.id)
+            return [f"the {room.game} lobby is closed — nobody sat down."]
         # the room may only exist in the DB (a restart stranded it):
         # restore-then-finish so quit actually kills it instead of
         # reporting "no game" while the active row keeps resurrecting
@@ -2468,6 +2713,27 @@ class GameEngine:
                         except Exception:  # noqa: BLE001
                             _log.debug("booster apply failed",
                                        exc_info=True)
+                        # novelty pays (A2): first win with a new
+                        # build / first use of a skill is a one-time
+                        # bonus, folded into this settle's coins so
+                        # it lands in the same credit + receipt.
+                        # Wager games skip it: their settlement is
+                        # the purse's net, and a wallet bonus on top
+                        # would move the money twice.
+                        try:
+                            nov_coins, nov_reasons = \
+                                self._novelty_reward(room, p, won)
+                            if nov_coins > 0:
+                                coins += int(nov_coins)
+                                coin_why += (" + novelty "
+                                             f"{int(nov_coins)}")
+                                msgs.append(
+                                    f"🌱 {p.name}: novelty "
+                                    f"+{int(nov_coins)} 🪙 "
+                                    f"({'; '.join(nov_reasons)})")
+                        except Exception:  # noqa: BLE001
+                            _log.debug("novelty reward failed",
+                                       exc_info=True)
                     prof_after = self.store.record_outcome(
                         p, won=won, game=room.game, points=points,
                         coins=0 if wager_net is not None else coins,
@@ -2834,26 +3100,22 @@ class GameEngine:
                                       season_results, context=self.context)
             except Exception:  # noqa: BLE001
                 _log.debug("season record failed", exc_info=True)
-        # tournament auto-advance: a finished group game feeds every
-        # running tournament in this chat whose round is this game
-        # and whose roster holds the whole table. A settlement
-        # replay advances nothing — the original finish already did.
-        if room.kind == "group" and not settle_replay:
+        # tournaments auto-advance (A4): a finished game is a
+        # recorded match — the bracket used to wait for a human to
+        # hand-report it, and nobody ever did. An explicitly linked
+        # table (``start(..., tournament_id=...)``) always records;
+        # otherwise a group game whose game is the tournament's
+        # current-round game and whose humans are all tournament
+        # players records into every such active tournament. Never
+        # twice for one room (``_tournament_recorded`` + the
+        # room-id check inside ``_tournament_lines``), never on a
+        # settlement replay. Fail-soft like the season fold.
+        if game is not None and not settle_replay:
             try:
-                for line in self._tournament_advance(room, game):
+                for line in self._tournament_lines(room, winner_label):
                     msgs.append(line)
             except Exception:  # noqa: BLE001
-                _log.debug("tournament advance failed", exc_info=True)
-        # double mint, surfaced: group wins pay coins AND sparks
-        # 1:1 into the group purse (the sink fired above). The line
-        # prints only what the sink actually credited — a group that
-        # turned the sparks side off (game_double_mint) sees nothing.
-        sparks_credited = int(getattr(room, "_sink_sparks", 0) or 0)
-        if sparks_credited > 0:
-            msgs.append(
-                f"✨ group share: +{sparks_credited} ✨ sparks to the "
-                "group purse — wins pay coins AND sparks "
-                "(/gsettings game_double_mint off to keep coins only).")
+                _log.debug("tournament record failed", exc_info=True)
         if not settle_replay:
             try:
                 self._reconcile_items(room)
@@ -2880,6 +3142,59 @@ class GameEngine:
                     msgs.append(card)
         except Exception:  # noqa: BLE001
             _log.debug("game over card failed", exc_info=True)
+        # ghosts: this finish is a recorded run other players race
+        # (A2) — one GhostRun per human with a score, then the
+        # percentile line on the settle. Fail-soft: a ghost write
+        # never sinks a finished game.
+        if game is not None and card_scores and not settle_replay:
+            try:
+                from .ghosts import (
+                    GhostRun, best_ghost, load_ghost_runs,
+                    rank_vs_ghosts, record_ghost_run,
+                )
+                humans = [p for p in room.players if not p.is_ai]
+                duration = max(0.0, time.time() - room.started_at)
+                for p in humans:
+                    sc = int(card_scores.get(p.key, 0))
+                    if sc > 0:
+                        record_ghost_run(
+                            room.game,
+                            GhostRun(player=p.name, build=room.game,
+                                     score=sc, duration_s=duration))
+                runs = load_ghost_runs(room.game)
+                best = best_ghost(runs)
+                for p in humans:
+                    sc = int(card_scores.get(p.key, 0))
+                    if sc <= 0:
+                        continue
+                    pct = rank_vs_ghosts(sc, runs)
+                    if pct is None:
+                        continue
+                    line = (f"👻 {p.name} beats {pct}% of "
+                            f"{len(runs)} recorded {room.game} runs")
+                    if best is not None:
+                        line += (f" — best: {best.player} "
+                                 f"{best.score}")
+                    msgs.append(line)
+            except Exception:  # noqa: BLE001
+                _log.debug("ghost record failed", exc_info=True)
+        # post-game suggestion (A2/C3): the recommender reads the
+        # player's real play history and names the next game —
+        # one line per human, after the card. Fail-soft.
+        if game is not None and not settle_replay:
+            try:
+                from .recommender import GameRecommender
+                rec = GameRecommender(self.db)
+                for p in [x for x in room.players if not x.is_ai]:
+                    prof = self.store.get_for(p)
+                    sug = rec.recommend(prof, sorted(self.games),
+                                        player_key=p.key)
+                    if sug:
+                        msgs.append(
+                            f"💡 {p.name}, next up: try "
+                            f"{sug['game']} — {sug['reason']}")
+            except Exception:  # noqa: BLE001
+                _log.debug("post-game suggestion failed", exc_info=True)
         # the settle leaves as ONE joined message (see docstring):
         # record it in the room history exactly as _emit would have,
         # then hand it to the caller as a single-element list.
@@ -2896,6 +3211,116 @@ class GameEngine:
             if humans:
                 rematch_mem = (room.game, humans, room.kind)
         return ([settle] if settle else []), rematch_mem, fair_mem
+
+    def _tournament_lines(self, room: Room,
+                          winner_label: str) -> list[str]:
+        """Record this finish into its tournament(s) (A4).
+
+        Returns the announcement lines (round advance / champion).
+        The room is marked ``_tournament_recorded`` so a re-finish
+        never double-counts, and a tournament that already holds a
+        match for this room id is skipped the same way. A finished
+        tournament pays its pot through the store.
+        """
+        from .tournaments import (
+            MatchResult, list_tournaments, load_tournament,
+        )
+        if room.state.get("_tournament_recorded"):
+            return []
+        tid = str((room.state or {}).get("_tournament_id") or "")
+        tourneys = []
+        if tid:
+            t = load_tournament(tid)
+            if t is not None and t.status != "finished":
+                tourneys.append(t)
+        elif room.kind == "group":
+            humans = [p.name for p in room.players if not p.is_ai]
+            if len(humans) < 1:
+                return []
+            for t in list_tournaments(active_only=True):
+                if t.status == "finished":
+                    continue
+                if room.game != t.game_for_round():
+                    continue
+                if not set(humans) <= set(t.players):
+                    continue
+                if any((m.get("room_id") == room.id)
+                       for m in t.matches):
+                    continue
+                tourneys.append(t)
+        if not tourneys:
+            return []
+        lines: list[str] = []
+        humans = [p.name for p in room.players if not p.is_ai]
+        for t in tourneys:
+            if any((m.get("room_id") == room.id) for m in t.matches):
+                continue
+            winner = winner_label or None
+            # a house/AI win is not a tournament player's win —
+            # it records as a draw for the bracket.
+            if winner is not None and winner not in t.players:
+                winner = None
+            res = MatchResult(game=room.game, players=list(humans),
+                              winner=winner, room_id=room.id)
+            lines.extend(t.record_match(res))
+            if t.status == "finished" and t.pot and t.winner:
+                try:
+                    paid = t.pay_pot(self.store)
+                    if paid:
+                        lines.append(f"🪙 {paid}")
+                except Exception:  # noqa: BLE001 - pot pays best-effort
+                    _log.debug("tournament pot pay failed",
+                               exc_info=True)
+                # champion +25 gems — the gem faucet's third source
+                # (kept from _tournament_advance: a finished
+                # tournament banks gems for its champion).
+                try:
+                    if self.db is not None:
+                        from .economy import grant_gems
+                        grant_gems(self.db, t.winner, 25,
+                                   f"tournament:{t.id}")
+                        lines.append("💎 +25 gems — tournament "
+                                     "champion!")
+                except Exception:  # noqa: BLE001
+                    _log.debug("tournament gem grant failed",
+                               exc_info=True)
+        if lines:
+            room.state["_tournament_recorded"] = True
+        return lines
+
+    def _novelty_reward(self, room: Room, player: Player,
+                        won: bool | None) -> tuple[int, list[str]]:
+        """One-time novelty coins for this finish (A2).
+
+        Build = the room's build when the game tracks one, else the
+        game itself; skills = the skills this player actually cast
+        this table (arena/pvp ``skill_used``). The ledger persists
+        in the KV store (db-backed engines) or in memory (db-less
+        rigs) — either way a bonus pays exactly once.
+        """
+        from .novelty import NoveltyLedger, compute_novelty_rewards
+        build = str((room.state or {}).get("build") or room.game)
+        skills: list[str] = []
+        used = (room.state or {}).get("skill_used") or {}
+        if isinstance(used, dict):
+            skills.extend(str(s) for s in (used.get(player.key) or []))
+        skills.extend(str(s) for s in
+                      ((room.state or {}).get("skills_used") or []))
+        if self.db is not None:
+            from ..storage.kv import KVStore
+            kv = KVStore(self.db)
+            ledger = NoveltyLedger.from_dict(
+                kv.get(f"games.novelty.{player.key}") or {})
+            res = compute_novelty_rewards(
+                ledger, build=build, skills_used=skills,
+                won=bool(won))
+            kv.set(f"games.novelty.{player.key}", ledger.to_dict())
+            return int(res["coins"]), list(res["reasons"])
+        ledger = self._novelty_ledgers.setdefault(
+            player.key, NoveltyLedger())
+        res = compute_novelty_rewards(
+            ledger, build=build, skills_used=skills, won=bool(won))
+        return int(res["coins"]), list(res["reasons"])
 
     def _fire_sink_dues(self, room: Room,
                         sink_due: list[tuple[Player, int]],
@@ -3166,14 +3591,24 @@ class GameEngine:
         for key, slugs in drops.items():
             for slug in slugs or ():
                 try:
-                    inst = self.gear.grant(key, slug)
+                    # a forged piece (LootItem, e.g. the raid's
+                    # declarative forge) grants through grant_loot;
+                    # a catalog slug grants through grant.
+                    if hasattr(slug, "affixes") and hasattr(slug, "slug"):
+                        inst = self.gear.grant_loot(key, slug)
+                    else:
+                        inst = self.gear.grant(key, slug)
                 except Exception:  # noqa: BLE001
                     _log.debug("victory loot grant failed for %s", slug,
                                exc_info=True)
                     continue
+                if inst is None:
+                    continue
                 who = names.get(key, "you")
+                ref = (inst.id if hasattr(slug, "affixes")
+                       else slug)
                 lines.append(f"🎁 {who} loots {inst.display_name()} "
-                             f"from the fallen boss! /equip {slug}")
+                             f"from the fallen boss! /equip {ref}")
         return lines
 
     def _award_achievements(self, room: Room, game: Any, player: Player,
@@ -3222,6 +3657,29 @@ class GameEngine:
         except Exception as e:  # noqa: BLE001
             record_failure("_award_achievements:profile", e)
             prof = None
+
+        # D-3 (dead-things revival): feed the achievement-progress
+        # table from the same settle that grants achievements, so
+        # the progress bars and the unlocks agree. Counters are
+        # absolute; feed_progress keeps the high-water mark.
+        if prof is not None:
+            from .achievements import feed_progress
+            try:
+                feed_progress(
+                    db, player.key,
+                    games_played=int(prof.games_played),
+                    wins=int(prof.wins),
+                    arena_wins=int(
+                        (prof.per_game.get("arena") or {}).get("wins", 0)),
+                    arena_streak=max(0, int(prof.streak)),
+                    dual_casts=int(room.state.get("dual_casts", 0)),
+                    hangman_wins=int(
+                        (prof.per_game.get("hangman") or {}).get("wins", 0)),
+                    case_streak=int(room.state.get("case_streak", 0)),
+                    rpg_level=int(room.state.get("rpg_level", 0)))
+            except Exception:  # noqa: BLE001
+                _log.debug("achievement progress feed failed",
+                           exc_info=True)
 
         if prof is not None:
             if prof.games_played >= 10:
@@ -3389,22 +3847,26 @@ class GameEngine:
                     (player.key, "loss_streak"))
             except Exception as e:  # noqa: BLE001
                 record_failure("_award_achievements:loss_streak_reset", e)
-                if prof is not None:
-                    if prof.streak >= 5:
-                        grant("arena_streak_5")
-                    if prof.streak >= 10:
-                        grant("arena_streak_10")
-                    if prof.streak >= 15:
-                        grant("arena_streak_15")
-                    if prof.streak >= 20:
-                        grant("arena_streak_20")
-                    if prof.streak >= 25:
-                        grant("arena_streak_25")
-                    try:
-                        if int(prof.wins) >= 100:
-                            grant("arena_100_wins")
-                    except Exception as e:  # noqa: BLE001
-                        record_failure("_award_achievements:wins_100", e)
+            # Win-streak / century achievements. These used to sit
+            # inside the except above, so they only ever fired when
+            # the loss-streak reset threw — effectively ungrantable
+            # (dead-things revival).
+            if prof is not None:
+                if prof.streak >= 5:
+                    grant("arena_streak_5")
+                if prof.streak >= 10:
+                    grant("arena_streak_10")
+                if prof.streak >= 15:
+                    grant("arena_streak_15")
+                if prof.streak >= 20:
+                    grant("arena_streak_20")
+                if prof.streak >= 25:
+                    grant("arena_streak_25")
+                try:
+                    if int(prof.wins) >= 100:
+                        grant("arena_100_wins")
+                except Exception as e:  # noqa: BLE001
+                    record_failure("_award_achievements:wins_100", e)
             # witnessing a forbidden technique counts win or lose
             if room.state.get("enemy_skill_cast"):
                 grant("arena_forbidden")
@@ -3413,9 +3875,64 @@ class GameEngine:
         elif game_name == "pvp":
             if won:
                 grant("arena_pvp_win")
+                # D-2 (dead-things revival): arena_pvp_streak_3 had
+                # no grant call anywhere. Maintain the PvP win
+                # streak in game_counters (same pattern as
+                # loss_streak above) and grant at 3+.
+                from .achievements import check_pvp_streak
+                try:
+                    db.execute(
+                        "CREATE TABLE IF NOT EXISTS game_counters ("
+                        "player_key TEXT NOT NULL, "
+                        "counter TEXT NOT NULL, "
+                        "value INTEGER NOT NULL DEFAULT 0, "
+                        "PRIMARY KEY (player_key, counter))")
+                    rows = db.query(
+                        "SELECT value FROM game_counters "
+                        "WHERE player_key = ? AND counter = ?",
+                        (player.key, "pvp_streak"))
+                    cur = int(rows[0]["value"]) + 1 if rows else 1
+                    db.execute(
+                        "INSERT INTO game_counters "
+                        "(player_key, counter, value) VALUES (?, ?, ?) "
+                        "ON CONFLICT(player_key, counter) DO UPDATE SET "
+                        "value = excluded.value",
+                        (player.key, "pvp_streak", cur))
+                    for _name in check_pvp_streak(
+                            db, player.key, cur, titles_out=new_titles):
+                        newly.append(_name)
+                except Exception:  # noqa: BLE001
+                    _log.debug("pvp streak grant failed", exc_info=True)
+            elif won is False:
+                # a PvP loss resets the streak
+                try:
+                    db.execute(
+                        "INSERT INTO game_counters "
+                        "(player_key, counter, value) VALUES (?, ?, 0) "
+                        "ON CONFLICT(player_key, counter) DO UPDATE SET "
+                        "value = 0",
+                        (player.key, "pvp_streak"))
+                except Exception:  # noqa: BLE001
+                    _log.debug("pvp streak reset failed", exc_info=True)
         elif game_name == "raid":
             if won:
                 grant("arena_raid_win")
+                # D-2 (dead-things revival): arena_raid_mvp had no
+                # grant call anywhere. The raid already tracks
+                # per-seat damage in room.state["dmg"] for its loot
+                # split — hand the same table to the MVP grant.
+                from .achievements import award_raid_mvp
+                try:
+                    dmg = room.state.get("dmg", {}) or {}
+                    results = [{"player_key": k, "damage": int(v)}
+                               for k, v in dmg.items()]
+                    mvp = award_raid_mvp(db, results,
+                                         titles_out=new_titles)
+                    # this runs per player; announce only to the MVP
+                    if mvp and mvp == player.key:
+                        newly.append("Raid MVP")
+                except Exception:  # noqa: BLE001
+                    _log.debug("raid mvp grant failed", exc_info=True)
 
         # 2048 achievements
         elif game_name == "2048":
@@ -3772,7 +4289,16 @@ class GameEngine:
                    PVP_GAMES),
                   ("inbox — async, one message per turn, "
                    "no clock", INBOX_GAMES))
-        total = sum(len(g) for _label, g in groups)
+        # invented games are registered on the engine, not in a
+        # group tuple — they list after the built-ins, under their
+        # own heading, so the total counts the real roster.
+        try:
+            from .invent import load_designs
+            invented = [d["name"] for d in load_designs()
+                        if d.get("name") in self.games]
+        except Exception:  # noqa: BLE001 - no designs is not an error
+            invented = []
+        total = sum(len(g) for _label, g in groups) + len(invented)
         lines = [f"games — {total} total, start one with /game <name>:"]
         for label, group in groups:
             lines.append(f"  — {label} —")
@@ -3782,6 +4308,12 @@ class GameEngine:
                         if g.difficulties else "")
                 lines.append(f"  /game {g.name:<18} {g.description}"
                              f"{diff}{extra}")
+        if invented:
+            lines.append("  — invented —")
+            for name in sorted(invented):
+                g = self.games[name]
+                lines.append(f"  /game {g.name:<18} "
+                             f"{getattr(g, 'title', g.name)} (invented)")
         lines.append("  /game leaderboard [game]   the rankings")
         lines.append("  /game profile [name]       your full character sheet")
         lines.append("  /game stats [name]         a player's record")

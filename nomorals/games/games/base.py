@@ -286,6 +286,12 @@ class MultiGame:
     name: str = ""
     description: str = ""
     min_players: int = 1        # humans needed to start
+    #: humans that must be seated before the table opens at all.
+    #: 0 = no minimum (the usual game: the host + AI seats is a
+    #: table). Games whose shape needs real humans (mafia: the town
+    #: IS the humans) set this — below it, start() opens a waiting
+    #: lobby instead of a table nobody can win.
+    min_humans: int = 0
     max_players: int = 8
     ai_seats: int = 1           # AI players to fill in
     needs_group: bool = False   # refuse DM starts

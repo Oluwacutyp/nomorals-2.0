@@ -342,35 +342,34 @@ _PRIMARY_RE = re.compile(
 
 # ── run ──────────────────────────────────────────────────────────────────────
 
-def _tool_text(registry: Any, name: str, **kwargs: Any) -> dict[str, Any] | None:
-    outcome = registry.call(name, actor="system", **kwargs)
-    if not outcome.ok:
-        _log.warning("research tool %s failed: %s", name, outcome.error)
-        return None
-    value = outcome.value
-    return value if isinstance(value, dict) else None
-
-
 def _browser_fetch_fallback(registry: Any, url: str, max_chars: int) -> str:
     """Fetch a page through the rendered Chromium engine.
 
     Used when the plain ``web_fetch`` can't read a page (JS-rendered,
     bot-gated). Returns the page text, or "" when the rendered engine
     isn't available. Never raises.
+
+    Dead-things revival B2: the browser tool requires NET_BROWSER
+    and the registry is deny-closed for bare calls, so every call
+    here carries the explicit minimal grant — without it the
+    fallback was refused before it ever opened a page and the
+    brain's browser sat unused by research.
     """
+    from ..core.policy import Capability, CapabilitySet
+    grant = CapabilitySet.of(Capability.NET_BROWSER)
     try:
         outcome = registry.call("browser", actor="system", action="open",
                                 url=url, engine="rendered",
-                                session="research")
+                                session="research", capabilities=grant)
         if not outcome.ok:
             return ""
         outcome = registry.call("browser", actor="system", action="wait",
                                 engine="rendered", session="research",
-                                timeout=10000)
+                                timeout=10000, capabilities=grant)
         # wait failing is fine — the page may already be settled
         outcome = registry.call("browser", actor="system", action="text",
                                 engine="rendered", session="research",
-                                max_chars=max_chars)
+                                max_chars=max_chars, capabilities=grant)
         if not outcome.ok:
             return ""
         value = outcome.value
@@ -383,7 +382,8 @@ def _browser_fetch_fallback(registry: Any, url: str, max_chars: int) -> str:
     finally:
         try:
             registry.call("browser", actor="system", action="close",
-                          engine="rendered", session="research")
+                          engine="rendered", session="research",
+                          capabilities=grant)
         except Exception:  # noqa: BLE001
             pass
 
@@ -525,15 +525,25 @@ def _dispatch_calls(registry: Any, calls: list[tuple[str, dict[str, Any]]],
 
     Prefers ``registry.call_many`` (order-preserving, bounded workers);
     falls back to the serial loop for registries that predate it.
+
+    Dead-things revival: research dispatches only ``web_search`` /
+    ``web_fetch``, both NET_OUT tools, and the registry is
+    deny-closed for bare calls — so the dispatch carries the
+    explicit minimal NET_OUT grant. Without it every research
+    search/fetch was refused before it ran (the same bug class as
+    the opportunities hunter's grant-less searches).
     """
     if not calls:
         return []
+    from ..core.policy import Capability, CapabilitySet
+    grant = CapabilitySet.of(Capability.NET_OUT)
     call_many = getattr(registry, "call_many", None)
     if callable(call_many):
         return list(call_many(calls,
                               max_workers=_research_workers(len(calls)),
-                              actor=actor))
-    return [registry.call(name, actor=actor, **kwargs)
+                              actor=actor, capabilities=grant))
+    return [registry.call(name, actor=actor, capabilities=grant,
+                          **kwargs)
             for name, kwargs in calls]
 
 
@@ -672,6 +682,14 @@ def run_job(job: ResearchJob, rctx: ResearchContext,
         payload = outcome.value
         if isinstance(payload, dict) and payload.get("text"):
             finding.detail = str(payload["text"])[:_detail_chars]
+        else:
+            # Dead-things revival B2: a web_fetch that "succeeds"
+            # with no text is a JS-rendered page the plain fetcher
+            # couldn't read — same fallback as an outright failure.
+            detail = _browser_fetch_fallback(rctx.registry, finding.url,
+                                             _detail_chars)
+            if detail:
+                finding.detail = detail
     _log.info("research job %s: %d findings", job.id, len(findings))
     return findings
 

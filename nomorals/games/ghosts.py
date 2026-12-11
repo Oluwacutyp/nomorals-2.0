@@ -26,7 +26,9 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-__all__ = ["GhostRun", "GhostBracket", "rank_vs_ghosts", "best_ghost", "seed_brackets"]
+__all__ = ["GhostRun", "GhostBracket", "rank_vs_ghosts", "best_ghost", "seed_brackets",
+           "ghost_dir", "load_ghost_runs", "record_ghost_run",
+           "best_ghost_for", "set_ghost_max_runs", "GHOST_MAX_RUNS"]
 
 
 @dataclass(frozen=True)
@@ -94,3 +96,90 @@ def seed_brackets(runs: list[GhostRun]) -> list[GhostBracket]:
     names = ("bronze", "silver", "gold")
     return [GhostBracket(name=name, runs=group)
             for name, group in zip(names, thirds) if group]
+
+
+# ── persistence: the recorded-run store ──────────────────────────────
+#
+# Ghosts were pure data with nowhere to live: nothing ever recorded
+# a run, so rank_vs_ghosts / best_ghost / seed_brackets had no
+# population to rank against. The engine records every finished
+# human score here (see GameEngine._finish_inner) and reads the
+# population back for the ghost line on the game-over card — the
+# profile/board consumer. One JSON file per game under
+# ``games/data/ghosts/``; a run is a fact, never synthesized.
+
+import json as _json
+from pathlib import Path as _Path
+
+#: Cap on stored runs per game. None = unlimited (the default —
+#: no hard cap; a limit here must be user-configured, so use
+#: :func:`set_ghost_max_runs` to set one deliberately).
+GHOST_MAX_RUNS: int | None = None
+
+
+def set_ghost_max_runs(n: int | None) -> None:
+    """User-configurable cap on stored runs per game (None = unlimited)."""
+    global GHOST_MAX_RUNS
+    GHOST_MAX_RUNS = None if n is None else max(0, int(n))
+
+
+def ghost_dir() -> _Path:
+    p = _Path(__file__).resolve().parent / "data" / "ghosts"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def _ghost_path(game: str) -> _Path:
+    from ..core.text import safe_filename
+    return ghost_dir() / f"{safe_filename(game, fallback='game')}.json"
+
+
+def load_ghost_runs(game: str) -> list[GhostRun]:
+    """Every recorded run for ``game`` (oldest first). Never raises."""
+    try:
+        p = _ghost_path(game)
+        if not p.exists():
+            return []
+        rows = _json.loads(p.read_text(encoding="utf-8"))
+        out = []
+        for row in (rows or []):
+            try:
+                out.append(GhostRun(
+                    player=str(row.get("player", "?")),
+                    build=str(row.get("build", game)),
+                    score=int(row.get("score", 0)),
+                    duration_s=float(row.get("duration_s", 0)),
+                    moves=tuple(row.get("moves") or ()),
+                    recorded_at=float(row.get("recorded_at", 0))))
+            except Exception:  # noqa: BLE001 - one bad row can't kill
+                continue        # the board
+        return out
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def record_ghost_run(game: str, run: GhostRun) -> bool:
+    """Append one real run to the store. Returns False when the
+    write failed (the game already finished — a ghost write never
+    sinks a settle). Prunes to :data:`GHOST_MAX_RUNS` only when a
+    cap was explicitly configured."""
+    try:
+        runs = load_ghost_runs(game)
+        runs.append(run)
+        if GHOST_MAX_RUNS is not None:
+            runs = runs[-GHOST_MAX_RUNS:]
+        rows = [{
+            "player": r.player, "build": r.build, "score": r.score,
+            "duration_s": r.duration_s, "moves": list(r.moves),
+            "recorded_at": r.recorded_at,
+        } for r in runs]
+        _ghost_path(game).write_text(
+            _json.dumps(rows, indent=1), encoding="utf-8")
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def best_ghost_for(game: str) -> GhostRun | None:
+    """The run to beat in ``game``, or None when nobody has played."""
+    return best_ghost(load_ghost_runs(game))

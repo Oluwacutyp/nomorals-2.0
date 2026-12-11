@@ -28,6 +28,9 @@ __all__ = [
     "FARMING_DECAY_FLOOR", "normalize_difficulty", "reward_for",
     "reward_for_game", "streak_bonus", "pool_split", "decay_factor",
     "describe_reward",
+    # prestige persistence (D-1): badges/titles/shout-outs are real now
+    "apply_reward", "prestige_badges", "prestige_title",
+    "prestige_line", "render_prestige",
 ]
 
 #: Canonical difficulty order, easiest first. Every game uses these
@@ -234,3 +237,162 @@ def describe_reward(reward: dict[str, Any]) -> str:
     if reward.get("party_theme_vote"):
         bits.append("🎉 party-theme vote")
     return ", ".join(bits)
+
+
+# ── prestige persistence (D-1) ─────────────────────────────────────────────
+#
+# The ladder's badge/title/shout-out flags used to be display-only:
+# ``describe_reward`` printed them and nothing stored them. They are
+# real now. :func:`apply_reward` persists every badge and title a
+# reward grants into ``ladder_prestige`` (idempotent — re-applying
+# the same reward grants nothing twice) and returns the shout-out
+# text for the caller to send + pin in the group. The profile and
+# leaderboard renderers read the same table through
+# :func:`prestige_line` / :func:`render_prestige`.
+#
+# ``party_theme_vote`` stays display-only in the ladder itself: the
+# shop vote works through parties.py, and theme steering belongs
+# to the theme-aware DJ work — the ladder never casts a vote.
+#
+# Storage is the caller's ``db`` (the same Database the player
+# store uses), never a side file: a prestige grant lives or dies
+# with the profile it belongs to.
+
+def _ensure_prestige_table(db: Any) -> None:
+    try:
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS ladder_prestige ("
+            "player_key TEXT NOT NULL, "
+            "kind TEXT NOT NULL, "          # "badge" | "title"
+            "value TEXT NOT NULL, "
+            "difficulty TEXT NOT NULL DEFAULT '', "
+            "earned_at REAL NOT NULL DEFAULT 0, "
+            "PRIMARY KEY (player_key, kind, value))")
+    except Exception:  # noqa: BLE001 - prestige never breaks a payout
+        pass
+
+
+def apply_reward(db: Any, player_key: str, reward: dict[str, Any], *,
+                 player_name: str = "") -> dict[str, Any]:
+    """Persist a ladder reward's prestige and build its shout-out.
+
+    Call this at credit time, after the coins/XP have landed (the
+    math credit paths are the live callers). Badges from
+    ``reward["badges"]`` (tier badge + streak badge) and
+    ``reward["title"]`` are stored idempotently; a title replaces
+    nothing — every title earned stays on record, the newest is
+    the one :func:`prestige_title` reports. Returns::
+
+        {"badges_new": [...], "title_new": str | None,
+         "badges": [...all stored...], "title": str,
+         "shoutout": bool, "shoutout_text": str | None}
+
+    ``shoutout_text`` is the message the caller sends to the
+    group and pins (the ladder cannot send or pin — it has no
+    adapter; see the wiring snippet in the dead-things report).
+    When the reward carries no prestige at all the stored lists
+    are still returned, so the caller can render them anywhere.
+    """
+    import time as _time
+
+    _ensure_prestige_table(db)
+    reward = reward or {}
+    badges = [b for b in (reward.get("badges") or []) if b]
+    if reward.get("badge") and reward["badge"] not in badges:
+        badges.append(reward["badge"])
+    title = (reward.get("title") or "").strip() or None
+    badges_new: list[str] = []
+    title_new: str | None = None
+    now = _time.time()
+    try:
+        for badge in badges:
+            cur = db.execute(
+                "INSERT OR IGNORE INTO ladder_prestige "
+                "(player_key, kind, value, difficulty, earned_at) "
+                "VALUES (?, 'badge', ?, ?, ?)",
+                (player_key, badge,
+                 reward.get("difficulty") or "", now))
+            if cur.rowcount > 0:
+                badges_new.append(badge)
+        if title:
+            cur = db.execute(
+                "INSERT OR IGNORE INTO ladder_prestige "
+                "(player_key, kind, value, difficulty, earned_at) "
+                "VALUES (?, 'title', ?, ?, ?)",
+                (player_key, title,
+                 reward.get("difficulty") or "", now))
+            if cur.rowcount > 0:
+                title_new = title
+    except Exception:  # noqa: BLE001 - prestige never breaks a payout
+        pass
+    shoutout = bool(reward.get("shoutout"))
+    who = (player_name or player_key or "someone").strip()
+    shoutout_text = None
+    if shoutout:
+        earned = ", ".join(
+            [f"🏅 {b}" for b in badges_new]
+            + ([f"👑 {title_new}"] if title_new else []))
+        shoutout_text = (
+            f"📣 {who} cleared {reward.get('difficulty') or 'the top tier'} "
+            f"— {earned or 'a prestige clear'}! "
+            f"+🪙 {reward.get('coins', 0)} +{reward.get('xp', 0)} XP")
+    return {
+        "badges_new": badges_new,
+        "title_new": title_new,
+        "badges": prestige_badges(db, player_key),
+        "title": prestige_title(db, player_key),
+        "shoutout": shoutout,
+        "shoutout_text": shoutout_text,
+    }
+
+
+def prestige_badges(db: Any, player_key: str) -> list[str]:
+    """Every ladder badge this player has earned, in earn order."""
+    _ensure_prestige_table(db)
+    try:
+        rows = db.query(
+            "SELECT value FROM ladder_prestige "
+            "WHERE player_key = ? AND kind = 'badge' "
+            "ORDER BY earned_at ASC, value ASC",
+            (player_key,)) or []
+        return [str(r["value"]) for r in rows]
+    except Exception:  # noqa: BLE001 - no badges is a valid answer
+        return []
+
+
+def prestige_title(db: Any, player_key: str) -> str:
+    """The newest ladder title this player has earned, or ''."""
+    _ensure_prestige_table(db)
+    try:
+        rows = db.query(
+            "SELECT value FROM ladder_prestige "
+            "WHERE player_key = ? AND kind = 'title' "
+            "ORDER BY earned_at DESC, value ASC LIMIT 1",
+            (player_key,)) or []
+        return str(rows[0]["value"]) if rows else ""
+    except Exception:  # noqa: BLE001 - no title is a valid answer
+        return ""
+
+
+def prestige_line(db: Any, player_key: str) -> str:
+    """``🏅 Master of Numbers · 👑 Grandmaster of the Impossible``.
+
+    Empty when the player has earned no ladder prestige — the
+    profile/leaderboard callers print nothing in that case.
+    """
+    bits = [f"🏅 {b}" for b in prestige_badges(db, player_key)]
+    title = prestige_title(db, player_key)
+    if title:
+        bits.append(f"👑 {title}")
+    return " · ".join(bits)
+
+
+def render_prestige(db: Any, player_key: str,
+                    display_name: str = "") -> str:
+    """The prestige line with a name in front, for a profile head
+    or a leaderboard row. ``""`` when there is nothing to show."""
+    line = prestige_line(db, player_key)
+    if not line:
+        return ""
+    who = (display_name or player_key or "").strip()
+    return f"{who} — {line}" if who else line

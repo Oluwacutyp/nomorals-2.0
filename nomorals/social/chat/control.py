@@ -186,14 +186,15 @@ GAME_START_COMMANDS: frozenset[str] = frozenset(
 #: may run on the public Telegram bot. Owner-only commands stay hidden
 #: from the menu AND denied by :func:`caller_may_run`.
 #:
-#: ⚠️  TENTATIVE — the 32 game commands below are a RECONSTRUCTION
-#: (easy 8 + G1 3 + medium 7 + ambitious 3 + wild 7 + arcade 4), NOT the
-#: confirmed BotFather list. Verify against the list already set in
-#: BotFather and trim this constant to match — it is one line to trim.
-#: Excluded on purpose: pvp/raid (need live opponents), casino 3
-#: (betting), inbox 3 (async), puzzles 3. Those still RUN for everyone
-#: via the any-chat game dispatch (games are social); they are just not
-#: on the public menu.
+#: ⚠️  TENTATIVE — the 44 game commands below are a RECONSTRUCTION
+#: (easy 8 + G1 3 + medium 7 + ambitious 3 + wild 7 + arcade 5 +
+#: casino 3 + inbox 3 + puzzles 3 + pvp 2), NOT the confirmed
+#: BotFather list. Verify against the list already set in BotFather
+#: and trim this constant to match — it is one line to trim.
+#: Every runnable game is on the public menu (dead-things revival:
+#: casino/inbox/puzzles/pvp/raid/laser used to run but were
+#: invisible here). "arena" stays off: /arena is the content arena,
+#: the combat arena is /game arena.
 PUBLIC_GAME_COMMANDS: tuple[str, ...] = (
     # easy (8)
     "wordchain", "hangman", "numberguess", "two_truths", "wyrr", "spy",
@@ -206,8 +207,16 @@ PUBLIC_GAME_COMMANDS: tuple[str, ...] = (
     "world", "escape", "political",
     # wild, wave 95 (7)
     "poker", "ttt", "bulls", "craps", "memory", "mines", "wordle",
-    # arcade, wave 97 (4)
-    "2048", "snake", "connect4", "battleship",
+    # arcade, wave 97 (5)
+    "2048", "snake", "connect4", "battleship", "laser",
+    # casino (3)
+    "blackjack", "roulette", "slots",
+    # inbox (3)
+    "gomoku", "reversi", "checkers",
+    # puzzles (3)
+    "sudoku", "anagram", "cryptogram",
+    # pvp (2)
+    "pvp", "raid",
 )
 
 #: Every kind a non-owner may run on the public bot: the named public
@@ -249,6 +258,7 @@ PUBLIC_COMMANDS: frozenset[str] = frozenset([
     "removebg", "qr", "shorturl", "unshorten", "bible",
     "couplepp", "pp",
     "balance", "mine", "work", "pay", "gshop", "quests", "treasury",
+    "tokens",
     "deposit", "withdraw", "rob", "bail", "coinflip",
     "top", "tax", "grant",
     "gear", "heist", "bunker", "shoot", "kill", "assassinate", "sabotage",
@@ -497,7 +507,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "checkmail": (0, 2),     # /checkmail [read <n> | code | forget] — read your temp inbox
     "vnumber": (0, 2),       # /vnumber [new [country] | status | forget] — temp/SMS number
     "checksms": (0, 1),      # /checksms [code | forget] — read SMS on your temp number
-    "browser": (1, None),    # /browser open|text|links|forms|headings <url> | takeover [url|<session>] | run <url> [goal] | watch [session] | unwatch (owner-only)
+    "browser": (1, None),    # /browser open|text|links|forms|headings <url> | start [url] | sessions | give <session> [goal] | close <session> | takeover [url|<session>] | run <url> [goal] | watch [session] | unwatch | devon [profiles|profile|start …] (owner-only)
     "takeover": (0, None),   # /takeover [url|<session>] — top-level alias of /browser takeover (owner-only; 2026-12-02: /takeover itself did not exist, so the owner typing it got silence)
     "paper": (0, None),      # /paper start|status|stop|list — simulated trading, never real money
     "people": (0, None),     # /people list|show|add|note — the people spine
@@ -854,6 +864,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "repdismiss": (0, None),  # /repdismiss <record id> — dismiss a reputation record's warnings for this group (§32)
     "gsettings": (0, None),   # /gsettings [welcome|goodbye|clean on|off|rules add|clear|flood <n>|links ...] — group settings (admins; P1)
     "balance": (0, 0),        # /balance — your sparks + the group treasury (P2 economy)
+    "tokens": (0, None),      # /tokens [transfer @member <n>|treasury <n>|reverse <entry>|verify|flags [member]|clear <member>] — the TokenEconomy transfer/admin surface (dead-things revival D-4)
     "mine": (0, 0),           # /mine — claim mined sparks at the decaying rate (P2)
     "work": (0, 0),           # /work — a cooldown-bound shift; pay follows engagement + level (P2)
     "thanks": (0, None),      # /thanks @member — thank a helpful answer; it pays +15 sparks (games-economy)
@@ -1065,6 +1076,8 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "music": (0, None),      # /music <topic> [style] | styles | song [slug] | bed | full | voices
     "distribute": (0, 1),   # /distribute [song.wav] | legal
     "play": (0, None),       # /play <paths…> | status | queue | pause | … | L <artist>
+    "mylist": (0, None),     # /mylist [add|remove|shuffle|play|preview|similar] — your personal list (per user, unlimited)
+    "save": (0, None),       # /save — reply to any song message to add it to your list (preview first, unless "now")
     "download": (1, None),   # /download <url> [audio] — any-URL media downloader
     "tiktok": (1, None),     # /tiktok <url> [audio] — TikTok downloader (watermark-honest routes)
     "ttdl": (1, None),       # alias of /tiktok
@@ -1248,6 +1261,19 @@ _HELP_TEXT = "\n".join(
         "  /checksms [code | forget]               read SMS on your temp number",
         "  — reachability wave (capabilities that had no command) —",
         "  /browser open|text|links|forms|headings <url>   the browser tool, in chat",
+        "  /browser start [url]   open the browser for YOU to drive — your own session, no agent task (owner-only)",
+        "  /browser start [url] proxy <ref> browser <name> [profile <id>]   with a pool proxy / engine (owner-only)",
+        "  /browser proxies   the active proxy pool (owner-only)",
+        "  /browser proxies refresh   re-scrape + re-test the pool (owner-only)",
+        "  /browser proxy <session> <proxy|direct>   switch proxy mid-session (owner-only)",
+        "  /browser browser <session> <name> [profile <id>]   switch engine mid-session — chromium, devon (her own browser), adspower, dolphin, octo, kameleo, multilogin (owner-only)",
+        "  /browser sessions   your sessions + live tabs, who holds control (owner-only)",
+        "  /browser give <session> [goal]   hand a session to Devon — she drives the SAME tab, no second tab (owner-only)",
+        "  /browser devon   Devon's own browser: her profiles, live tabs, status (owner-only)",
+        "  /browser devon start [url] [profile <name>] [proxy <ref>] [goal <…>]   she opens her browser and drives it (owner-only)",
+        "  /browser devon profile create <name> [preset <p>] [proxy <ref>] [browser <engine>]   a new profile of hers — built-in, or a vendor profile created + claimed as hers (owner-only)",
+        "  /browser devon profile delete <name> | claim <engine> <id> [name <n>] | list <engine>   manage her profiles (owner-only)",
+        "  /browser close <session>   close a session's tab (owner-only)",
         "  /browser takeover [url]   takeover sessions — status / open (owner-only)",
         "  /browser takeover <session>   take over a live session yourself — park the run, drive the tab, hand it back (owner-only)",
         "  /takeover [url|<session>]   same as /browser takeover (owner-only)",
@@ -1269,12 +1295,13 @@ _HELP_TEXT = "\n".join(
         "  /subscriptions [list | upcoming [days] | used <merchant> [YYYY-MM-DD] | cancel <merchant>]   detected subscriptions, renewals, unused flags, draft cancel notes",
         "  /backup status | verify | key [show]  backup health; key generates the vault backup key (shown once, keep the offline copy) or shows the stored one",
         "  — expansion —",
-        "  /game [list|<name>|quit]                43 games (DM + group): /game list",
+        "  /game [list|<name>|quit]                45 games (DM + group): /game list",
         "  /hangman /mafia /rpg /trivia /spy /wordchain /duel\n"
         "   /king /story /case /world /escape /political /auction\n"
-        "   /shop /wyrr /two_truths /numberguess   start any of the 41 (every chat)",
+        "   /shop /wyrr /two_truths /numberguess   start any of the 45 (every chat)",
         "  /predict <stake> <over|under> <1-99>    prediction pit — call the d100 roll, win 2x (unlock by beating challenges)",
         "  /game leaderboard|stats|shop|balance    the shared table: rankings, record, coins",
+        "  /game achievements [name]               unlocked achievements + progress bars",
         "  /inventory | /equip <gear> | /unequip [slot] | /repair <gear>",
         "   arena gear — persistent swords & armor with durability, grades, sets",
         "  /level                                   XP, level, arena stat growth",
@@ -1375,6 +1402,9 @@ _HELP_TEXT = "\n".join(
         "  /play status | queue | pause | resume | stop | next | prev",
         "  /play seek <s> | volume <n> | remove <n> | clear",
         "  /play L <artist>                        a random album from the artist — every track sent",
+        "  /play discover <title> | list <title>     bare-title modes: rotate a different version, or list them all",
+        "  /mylist [shuffle|play|remove <n>]        your personal list (per user, unlimited) — reply /save to any song to add it",
+        "  /save                                    reply to a song message: hear a preview, then save it to your list",
         "  /video <query> [platform]               find videos across the web (ranked)",
         "  /video download <url> [audio]           download it (yt-dlp)",
         "  /video explain <preset> <content>       Manim-class explainer video (narrated)",
@@ -2775,12 +2805,33 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
              "usage": "/library | /library shelf <class> | /library class <slug> <class> | /library search <words> | /library send <slug> | /library cite <slug>",
              "example": "/library shelf fantasy   ·   /library send dragon-codex",
              "related": "/museum /books"},
-    "novel": {"what": "Story reader + continuer: follow webnovels (freewebnovel, pandanovel, "
-                      "more), read chapters with progress tracking, and continue any story "
-                      "past its ending in the story's own voice (story bible auto-built).",
-             "usage": "/novel follow <url|title> | /novel list | /novel read <slug> [chapter] | /novel continue <slug> [n]",
-             "example": "/novel continue my-vampire-system 3",
-             "related": "/book"},
+    "novel": {"what": "Novel continuation engine + story reader: add a novel by name or link "
+                      "(candidates when ambiguous), she ingests it whole and digests the bible, "
+                      "then continue it past the author's last chapter in its own voice — a "
+                      "chapter, a whole planned arc, or complete the novel to its ending. "
+                      "Steer with directions, check for new official releases and reconcile "
+                      "when the author publishes past the divergence, link novels into one "
+                      "universe. Reading covers official and continuation chapters alike.",
+             "usage": "/novel add <name|link> [pick n] | /novel search <title> | /novel list | "
+                      "/novel status <slug> | /novel read <slug> [chapter] | /novel next <slug> | "
+                      "/novel continue <slug> [n] [direction] | /novel continue <slug> unending [n] | "
+                      "/novel direction <slug> <id> | /novel arc <slug> [chapters] [direction] | "
+                      "/novel arc <slug> write | /novel outline <slug> | "
+                      "/novel complete <slug> [direction] | /novel releases <slug> | "
+                      "/novel reconcile <slug> [keep_both|adopt_official|merge] | "
+                      "/novel universe <slug> | /novel universe link <slug1> <slug2> [as <name>] | "
+                      "/novel original <premise> [genre] | /novel mode <slug> [mode] | "
+                      "/novel style <slug> | /novel feedback <slug> <chapter> <reaction> | "
+                      "/novel house | /novel personas [role] | "
+                      "/novel persona create <role> <name> [genre] | "
+                      "/novel ask <persona> <task> | /novel convene <task> | "
+                      "/novel panel <slug> <chapter> | /novel queue [add <persona> <task> | run] | "
+                      "/novel debate <topic> | /novel demo [title] | "
+                      "/novel scores <slug> | /novel cadence <slug> daily|weekly|off [hour] | "
+                      "/novel follow <url|title> | "
+                      "/novel sync <slug> | /novel sources",
+             "example": "/novel add cultivation online   ·   /novel continue cultivation-online 3",
+             "related": "/book /books"},
     "wisdom": {"what": "WisdomKeeper: ask the esoteric corpus (answer + provenance), "
                        "browse the history timeline, or run a guided breathing / "
                        "sitting session right here in chat with timed messages.",
@@ -4226,6 +4277,10 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
             "usage": "/gshop | /gshop buy <item>",
             "example": "/gshop buy shout_out",
             "related": "/balance"},
+    "tokens": {"what": "your group tokens: transfer, treasury, and (admins) reverse/verify/flags/clear.",
+            "usage": "/tokens | /tokens transfer @member <n> | /tokens treasury <n> | /tokens reverse <entry> | /tokens verify | /tokens flags [member] | /tokens clear <member>",
+            "example": "/tokens transfer @ada 50",
+            "related": "/balance /treasury"},
     "quests": {"what": "the group's quests: daily and weekly goals (helpful answers, streaks, events, invites) with spark rewards, claimable once per period.",
             "usage": "/quests | /quests claim <id>",
             "example": "/quests claim helpful_3",
@@ -4956,14 +5011,24 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                      "and send as files. Vague queries get a pick-list — "
                      "tap a number (Telegram) or reply with it (WhatsApp). "
                      "Ask for a version — /play <song> reverb | nightcore | "
-                     "slowed | sped up — and she pulls that version from "
-                     "the source, or renders it onto the track herself. "
+                     "slowed | sped up | slowed + reverb | daycore | "
+                     "vaporwave | echo | bass boost | 8D — and she pulls "
+                     "that version from the source, or renders it onto "
+                     "the track herself with the DSP chain (renders are "
+                     "cached, so the second ask is instant). "
                      "Every delivered song carries version buttons — "
                      "Reverb, Nightcore, Slowed, Sped up — tap one and "
                      "she fetches or renders that version. /play R "
                      "<song> sends the original plus its reverb, "
-                     "nightcore and slowed versions, all to the chat.",
-              "usage": "/play <song title> | /play <title> by <artist> | /play <url> | /play <song> reverb | nightcore | slowed | sped up | /play R <song> | /play pick <token> <n> | status | queue | pause | resume | stop | next | prev | seek <s> | volume <n> | remove <n> | clear",
+                     "nightcore and slowed versions, all to the chat. "
+                     "Lyrics: /play lyrics <song> fetches the lyrics, "
+                     "or /play lyrics <song> in <language> has Devon "
+                     "write original lyrics in that language when no "
+                     "source has the song (labelled as written, never "
+                     "the artist's own). The 🎬 Lyric video button "
+                     "renders a lyric video (standard 720p, or hd) "
+                     "through the production-team pipeline.",
+              "usage": "/play <song title> | /play <title> by <artist> | /play <url> | /play <song> reverb | nightcore | slowed | sped up | slowed + reverb | daycore | vaporwave | echo | bass boost | 8D | /play R <song> | /play pick <token> <n> | /play lyrics <song> [in <language>] | /play video <token> | status | queue | pause | resume | stop | next | prev | seek <s> | volume <n> | remove <n> | clear",
               "example": "/play lifestyle (YA MAN) by ayo maff",
               "related": "/music (make the thing to play) · nm play on the console"},
     "anime": {"what": "anime lookup: the record for a title — format, status, score (AniList, cross-checked against MyAnimeList), episodes, studio, genres, cover art — from the AniList record with Jikan/MyAnimeList as the second seed. Nothing is invented: a title that isn't found says so, naming the sources tried.",
@@ -5434,7 +5499,7 @@ _HELP_GROUPS: list[tuple[str, list[str]]] = [
                             "undonotice", "flag", "rep", "repclear",
                             "repdismiss",
                             "balance", "mine", "work", "pay", "gshop",
-                            "quests", "treasury", "drop", "claim",
+                            "quests", "treasury", "tokens", "drop", "claim",
                             "property", "buyproperty", "sellproperty",
                             "rent", "listproperty", "auctions",
                             "mortgage", "insure",
@@ -5770,7 +5835,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "undonotice",
       "flag", "rep", "repclear", "repdismiss",
       "balance", "mine", "work", "pay", "gshop", "quests",
-      "treasury", "deposit", "withdraw", "rob", "bail", "coinflip",
+      "treasury", "tokens", "deposit", "withdraw", "rob", "bail", "coinflip",
       "top", "tax", "grant", "drop", "claim",
       "property", "buyproperty", "sellproperty", "rent",
       "listproperty", "auctions", "mortgage", "insure",
@@ -6305,7 +6370,7 @@ LIST_ONELINERS: dict[str, str] = {
     "checkmail": "read your temp inbox: /checkmail [read <n> | code | forget]",
     "vnumber": "temp number: /vnumber new [country] gets a virtual number for SMS codes, per-user",
     "checksms": "read SMS on your temp number: /checksms [code | forget]",
-    "browser": "the browser tool in chat: /browser open|text|links|forms|headings <url> | takeover [url] | takeover <session> — take over a live session yourself, park the run and drive the tab (owner-only) | run <url> [goal] (owner-only, background job) | run status [job] | watch [session] — attach a live view to a running browser session (owner-only) | unwatch — detach the live view",
+    "browser": "the browser tool in chat: /browser open|text|links|forms|headings <url> | start [url] — open the browser for you to drive, your own session (owner-only) | start [url] proxy <ref> browser <name> — with a pool proxy / engine (owner-only) | proxies — the active proxy pool (owner-only) | proxy <session> <proxy|direct> — switch proxy mid-session (owner-only) | browser <session> <name> — switch engine mid-session (owner-only) | sessions — your sessions + live tabs, who holds control (owner-only) | give <session> [goal] — hand a session to Devon (owner-only) | close <session> (owner-only) | takeover [url] | takeover <session> — take over a live session yourself, park the run and drive the tab (owner-only) | run <url> [goal] (owner-only, background job) | run status [job] | watch [session] — attach a live view to a running browser session (owner-only) | unwatch — detach the live view",
     "takeover": "take over Devon's live browser yourself — same as /browser takeover: bare lists active sessions, /takeover <url> opens a live tab, /takeover <session> drives a live session until you tap Done (owner-only)",
     "provision": "self-provisioning: /provision [service] — Devon fetches a missing API key herself (login or account creation; key validated + vaulted, request retried); /provision login <service> <username> hands her an existing login",
     "models": "install every missing model: /models installs all of them (character voice/face, DJ madmom, voice STT/TTS, image, small-ML) that fit this box; /models status shows installed vs missing; /models learners shows the journal-trained learners' status (owner only)",
@@ -6371,7 +6436,7 @@ LIST_ONELINERS: dict[str, str] = {
     "effect": "Motion compositor: /effect create <name> [w h fps dur] | layer <name> <kind> ... | keyframe|expression|effect <name> <layer> ... | camera <name> ... | show <name> | list | effects | render <name> [out] | delete <name>",
     "artist": "Artist studio: /artist create <title> | layer|pose|camera|location|backdrop|stage|shot <id> ... | show <id> | list | status | compose|generate|edit|cutout|upscale|video <id> ...",
     "like": "last production was good: /like [notes…]",
-    "novel": "webnovel tracker: /novel follow <url|title> | list | read <slug> [ch] | continue <slug> [n]",
+    "novel": "novel engine: /novel add <name|link> | search <title> | status <slug> | read <slug> [ch] | next <slug> | continue <slug> [n] [mode] | directions <slug> | mode <slug> | style <slug> | arc <slug> [write] | outline <slug> | complete <slug> | releases <slug> | reconcile <slug> | universe <slug>",
     "produce": "compose original music, taste-aware: /produce [spotify-url|vibe words…]",
     "rewind": "restore a coding checkpoint: /rewind [n]",
     "sham": "reply to an audio/voice note to identify the song: /sham",

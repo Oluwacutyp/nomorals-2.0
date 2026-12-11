@@ -317,6 +317,15 @@ class MathEconomy:
             return {"ok": False, "error": "blocked",
                     "message": "Earn blocked (unverified member or earn cap)."}
         self._lesson_clears[(player, lesson_id)] = clears + 1
+        # D-1 (dead-things revival): persist ladder prestige at
+        # credit time, same as the math command payout path.
+        try:
+            from .reward_ladder import apply_reward
+            db = getattr(self, "prestige_db", None) or self.db
+            if db is not None:
+                reward["prestige"] = apply_reward(db, player, reward)
+        except Exception:  # noqa: BLE001 - prestige never breaks a payout
+            pass
         return {"ok": True, "lesson": lesson_id, "reward": reward,
                 "ledger_id": entry.id, "repeat": clears,
                 "disclaimer": MATH_COINS_DISCLAIMER}

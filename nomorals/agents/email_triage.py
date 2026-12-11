@@ -49,6 +49,7 @@ __all__ = [
     "classify_item",
     "triage",
     "draft_reply",
+    "run_daily_triage",
     "followup_watch",
     "is_explicit_send",
     "check_explicit_send",
@@ -733,15 +734,26 @@ def _get_gmail(context: Any) -> Any | None:
         return None
 
 
-def run_email_triage_once(context: Any) -> dict[str, Any]:
-    """One daily triage run — the single live path both registrars
-    (async user-scheduler + canonical agent scheduler) fire."""
-    gmail = _get_gmail(context)
+def run_daily_triage(context: Any, *, gmail: Any = None) -> dict[str, Any]:
+    """Run one daily triage pass and queue reply drafts. Never raises.
+
+    The single implementation behind both the scheduled job (below)
+    and the ``/email triage`` chat path's queueing: triage is
+    read-only (mail stays unread), needs-reply threads get one draft
+    each (per-thread dedupe against pending drafts), and drafts are
+    queued for review — never sent here.  Returns ``{"ok",
+    "gmail_connected", "unread", "drafts_queued", "drafts_made"}``;
+    ``gmail_connected`` is False (with zero drafts) when no Gmail
+    connector is available instead of raising.
+    """
     if gmail is None:
-        return {"ok": True, "skipped": "gmail not connected", "drafts": 0}
+        gmail = _get_gmail(context)
+    if gmail is None:
+        return {"ok": False, "gmail_connected": False, "unread": 0,
+                "drafts_queued": 0, "drafts_made": 0}
     queue = DraftQueue(context=context)
     report = triage(gmail)
-    queued = 0
+    made = 0
     for item in report.drafts_wanted:
         # Same per-thread dedupe as the chat /email triage path:
         # triage is read-only (mail stays unread), so without this
@@ -754,13 +766,25 @@ def run_email_triage_once(context: Any) -> dict[str, Any]:
             body = draft_reply(item, persona)
             queue.add(thread_id=item.thread_id, to=item.sender,
                       subject=_reply_subject(item.subject), body=body)
-            queued += 1
+            made += 1
         except Exception as exc:  # noqa: BLE001
             _log.debug("triage draft failed for %s: %s", item.id, exc)
-    # Drafts are queued for review — never sent here.
     _log.info("email triage daily: %d unread, %d drafts queued",
               len(report.items), len(queue.pending()))
-    return {"ok": True, "unread": len(report.items), "drafts": queued}
+    return {"ok": True, "gmail_connected": True,
+            "unread": len(report.items),
+            "drafts_queued": len(queue.pending()), "drafts_made": made}
+
+
+def run_email_triage_once(context: Any) -> dict[str, Any]:
+    """Scheduler-tick twin of :func:`run_daily_triage` — delegates to
+    the single implementation, adding the tick's ``drafts``/``skipped``
+    keys.  A disconnected Gmail is a clean skip, not a failure."""
+    result = run_daily_triage(context)
+    if not result.get("gmail_connected"):
+        return {**result, "ok": True,
+                "skipped": "gmail not connected", "drafts": 0}
+    return {**result, "drafts": result.get("drafts_made", 0)}
 
 
 EMAIL_TRIAGE_JOB = "gmail triage"
@@ -769,10 +793,12 @@ EMAIL_TRIAGE_JOB = "gmail triage"
 def ensure_email_triage_agent_job(scheduler: Any) -> dict[str, Any]:
     """Register daily Gmail triage on the canonical agent scheduler.
 
-    The async registrar below targets the user scheduler and was
-    never called at boot — this is the boot-wired path (runtime
-    registrar census). Idempotent by name; routine (drafts queue
-    silently, failures still surface)."""
+    This is THE boot-wired path (runtime registrar census): one live
+    registration, idempotent by name via ``ensure_job`` upsert;
+    routine (drafts queue silently, failures still surface).  The
+    async registrar below is a compatibility twin for async-scheduler
+    surfaces and is NOT called at boot — registering both would
+    double-fire the daily run."""
     job = ensure_job(scheduler, EMAIL_TRIAGE_JOB, f"cron {EMAIL_DAILY_CRON}",
                         "tool", {"tool": "__email_triage_tick__", "args": {}},
                         routine=True)
@@ -781,7 +807,15 @@ def ensure_email_triage_agent_job(scheduler: Any) -> dict[str, Any]:
 
 
 async def ensure_email_triage_job(scheduler: Any, context: Any) -> bool:
-    """Register the daily triage run. Idempotent. Profile-agnostic."""
+    """Register the daily triage run. Idempotent. Profile-agnostic.
+
+    Compatibility twin for async-cron surfaces only.  The partner
+    runtime does NOT call this at boot: the one live registration is
+    :func:`ensure_email_triage_agent_job` on the canonical agent
+    scheduler (boot also cancels any persisted async cron row left
+    by older builds so the run cannot double-fire).  The run itself
+    is :func:`run_daily_triage`, shared by both surfaces.
+    """
     try:
         existing = await scheduler.list_cron_jobs()
     except Exception as exc:  # noqa: BLE001
@@ -792,7 +826,7 @@ async def ensure_email_triage_job(scheduler: Any, context: Any) -> bool:
         return True
 
     async def _daily_run(**params: Any) -> None:
-        run_email_triage_once(context)
+        run_daily_triage(context)
 
     scheduler.register_action(EMAIL_DAILY_ACTION, _daily_run)
     await scheduler.schedule_cron(

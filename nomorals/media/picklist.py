@@ -112,19 +112,38 @@ def _name_token_stream(name: str) -> list[tuple[str, int, int]]:
     the second part is two letters, so it stays two tokens;
     "Blaze_Music" -> [("blaze", …), ("music", …)] — the underscore
     is a word separator. Sub-tokens of one word share the word's
-    span. Never raises.
+    span. Spaced initials merge the same way as dotted ones:
+    "T. I. Blaze" -> [("ti", …), ("blaze", …)] — "T.I" and "T. I"
+    are the same initials written two ways, so the matcher must
+    never call them different artists (the "Lose My Mind" defect:
+    "T.I BLAZE" vs "T. I BLAZE" contradicted). Never raises.
     """
     try:
-        out: list[tuple[str, int, int]] = []
+        out: list[tuple[str, int, int, bool]] = []
         for m in _NAME_WORD_RE.finditer(name or ""):
             word = m.group(0)
             if _INITIALS_RE.match(word):
                 out.append((re.sub(r"[^A-Za-z0-9]", "", word).lower(),
-                            m.start(), m.end()))
+                            m.start(), m.end(), True))
             else:
                 for w in re.findall(r"[A-Za-z0-9]+", word):
-                    out.append((w.lower(), m.start(), m.end()))
-        return out
+                    out.append((w.lower(), m.start(), m.end(),
+                                len(w) == 1 and w.isalpha()))
+        # Merge runs of single-letter tokens: spaced initials.
+        # A merged entry remembers whether it is all initials, so
+        # "T. I" merges to "ti" while a lone "a" before "ti"
+        # ("A.Ti") does not join it.  A dotted-initials token
+        # ("ti" from "T.I") counts as initials too, so dotted and
+        # spaced forms merge identically past the first pair.
+        merged: list[tuple[str, int, int, bool]] = []
+        for tok, start, end, is_initials in out:
+            if (len(tok) == 1 and tok.isalpha() and merged
+                    and merged[-1][3]):
+                prev_tok, prev_start, _, _ = merged[-1]
+                merged[-1] = (prev_tok + tok, prev_start, end, True)
+            else:
+                merged.append((tok, start, end, is_initials))
+        return [(tok, start, end) for tok, start, end, _ in merged]
     except Exception:  # noqa: BLE001
         return []
 

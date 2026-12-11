@@ -25,7 +25,11 @@ __all__ = ["Achievement", "ACHIEVEMENTS", "ACHIEVEMENT_UNLOCKS",
            "live_rarity", "rarity_badge", "track_progress", "get_progress",
            "progress_text", "repeatable_check",
            "achievement_anniversaries", "set_showcase", "get_showcase",
-           "render_showcase"]
+           "render_showcase",
+           # dead-things revival: grant paths for the two
+           # ungrantable achievements + the progress feed/render
+           "set_progress", "feed_progress", "check_pvp_streak",
+           "award_raid_mvp", "progress_lines", "render_progress"]
 
 
 @dataclass(frozen=True)
@@ -312,6 +316,26 @@ def unlock_achievement(db: Database, player_key: str,
         record_failure("achievements.unlock_achievement_insert", exc)
         return False
     if new:
+        # A tracked achievement granted directly (the engine's
+        # grant path) lands its progress row at the goal too, so
+        # the progress table is never empty for an achievement
+        # the player already holds — the grant path feeds the
+        # progress API (D-3), it does not bypass it.
+        if achievement_id in TRACKED_ACHIEVEMENTS:
+            try:
+                _ensure_progress_table(db)
+                goal = TRACKED_ACHIEVEMENTS[achievement_id][0]
+                db.execute(
+                    "INSERT INTO achievement_progress "
+                    "(player_key, achievement_id, progress, updated_at) "
+                    "VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT(player_key, achievement_id) DO UPDATE SET "
+                    "progress = max(progress, excluded.progress), "
+                    "updated_at = excluded.updated_at",
+                    (player_key, achievement_id, goal, now),
+                )
+            except Exception as exc:  # noqa: BLE001
+                record_failure("achievements.unlock_progress_feed", exc)
         # achievements unlock titles — check what this one earned
         try:
             from .titles import TitleStore
@@ -650,6 +674,222 @@ def progress_text(db: Any, player_key: str, achievement_id: str,
     filled = min(width, int(round(width * progress / goal)))
     bar = "█" * filled + "░" * (width - filled)
     return f"{name} {bar} {min(progress, goal)}/{goal}"
+
+
+def set_progress(db: Any, player_key: str, achievement_id: str,
+                 value: int) -> tuple[int, int, bool]:
+    """Set a tracked achievement's progress to at least ``value``.
+
+    The streak/level counterpart to :func:`track_progress`'s
+    additive counter: a 7-win streak is progress 7, not 7 more
+    than whatever was banked before. Progress never moves
+    backwards. Returns ``(progress, goal, newly_unlocked)``;
+    unknown ids return ``(0, 0, False)``.
+    """
+    goal_unit = TRACKED_ACHIEVEMENTS.get(achievement_id)
+    if not goal_unit:
+        return 0, 0, False
+    goal, _unit = goal_unit
+    _ensure_progress_table(db)
+    try:
+        row = db.query_one(
+            "SELECT progress FROM achievement_progress "
+            "WHERE player_key = ? AND achievement_id = ?",
+            (player_key, achievement_id))
+        progress = max(int((row or {}).get("progress") or 0),
+                       max(0, int(value)))
+        db.execute(
+            "INSERT INTO achievement_progress "
+            "(player_key, achievement_id, progress, updated_at) "
+            "VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(player_key, achievement_id) DO UPDATE SET "
+            "progress = excluded.progress, "
+            "updated_at = excluded.updated_at",
+            (player_key, achievement_id, progress, time.time()))
+    except Exception as exc:  # noqa: BLE001
+        record_failure("achievements.set_progress", exc)
+        return 0, goal, False
+    newly = False
+    if progress >= goal:
+        newly = unlock_achievement(db, player_key, achievement_id)
+    return progress, goal, newly
+
+
+#: Counter name → tracked achievement ids it feeds. Cumulative
+#: counters (games played, wins, dual-casts, ...) add their delta;
+#: streak/level counters (arena streak, case streak, RPG level)
+#: set the high-water mark via :func:`set_progress`.
+_FEED_MAP: dict[str, tuple[tuple[str, ...], str]] = {
+    "games_played": (("games_10", "games_100"), "add"),
+    "wins": (("wins_25", "wins_100"), "add"),
+    "arena_wins": (("arena_100_wins",), "add"),
+    "dual_casts": (("arena_dual_10",), "add"),
+    "hangman_wins": (("hangman_5_wins",), "add"),
+    "underdog_wins": (("arena_underdog_5",), "add"),
+    "arena_streak": (("arena_streak_5", "arena_streak_10",
+                      "arena_streak_15", "arena_streak_20",
+                      "arena_streak_25"), "set"),
+    "case_streak": (("case_streak_3", "case_streak_5"), "set"),
+    "rpg_level": (("rpg_level_5",), "set"),
+}
+
+
+def feed_progress(db: Any, player_key: str, **counters: Any
+                  ) -> list[str]:
+    """Feed absolute counters into every tracked goal they touch.
+
+    The engine settle calls this once per finished game with the
+    counters it already knows (``games_played``, ``wins``,
+    ``arena_wins``, ``arena_streak``, ``dual_casts``,
+    ``hangman_wins``, ``case_streak``, ``underdog_wins``,
+    ``rpg_level``) — the progress table is fed from the same
+    settle that grants achievements, so the bars and the unlocks
+    can never disagree. Returns the display names of achievements
+    newly unlocked by this feed.
+    """
+    newly: list[str] = []
+    catalog = _achievement_map()
+    for name, value in counters.items():
+        entry = _FEED_MAP.get(name)
+        if entry is None:
+            continue
+        try:
+            total = int(value)
+        except (TypeError, ValueError):
+            continue
+        if total < 0:
+            continue
+        ids, mode = entry
+        for aid in ids:
+            if mode == "set":
+                _p, _g, unlocked = set_progress(db, player_key, aid, total)
+            else:
+                current, _goal = get_progress(db, player_key, aid)
+                delta = total - current
+                if delta <= 0:
+                    continue
+                _p, _g, unlocked = track_progress(
+                    db, player_key, aid, delta)
+            if unlocked and catalog.get(aid) is not None:
+                newly.append(catalog[aid].name)
+    return newly
+
+
+def progress_lines(db: Any, player_key: str) -> list[str]:
+    """One ``progress_text`` bar per tracked goal, in catalog order."""
+    return [progress_text(db, player_key, aid)
+            for aid in TRACKED_ACHIEVEMENTS]
+
+
+def render_progress(db: Any, player_key: str,
+                    player_name: str = "") -> str:
+    """The achievements display's progress block: every tracked
+    goal's bar, with unlocked ones marked. This is what the
+    achievements/title display renders (D-3) — a player can
+    finally see how close they are to each of the 16 goals."""
+    unlocked = {a["id"] for a in get_achievements(db, player_key)}
+    who = (player_name or player_key or "").strip()
+    lines = [f"🏆 {who} — achievement progress:" if who
+             else "🏆 achievement progress:"]
+    for aid in TRACKED_ACHIEVEMENTS:
+        mark = " ✅" if aid in unlocked else ""
+        lines.append(f"  {progress_text(db, player_key, aid)}{mark}")
+    return "\n".join(lines)
+
+
+# ── the two ungrantable achievements (D-2) ───────────────────────────────
+#
+# ``arena_pvp_streak_3`` and ``arena_raid_mvp`` had zero grant
+# calls anywhere: the engine grants their siblings
+# (``arena_pvp_win`` / ``arena_raid_win``) but never these. The
+# grant logic lives here, next to the catalog; the engine settle
+# wires it in with two short snippets (see the dead-things
+# report) because engine.py belongs to another agent's domain.
+
+def check_pvp_streak(db: Any, player_key: str, pvp_streak: int, *,
+                     titles_out: list[str] | None = None) -> list[str]:
+    """Grant ``arena_pvp_streak_3`` when a PvP streak reaches 3.
+
+    ``pvp_streak`` is the player's CURRENT consecutive PvP wins
+    (the engine maintains it in ``game_counters`` as
+    ``pvp_streak`` — the arena streak is a different counter).
+    Returns the display names of achievements newly unlocked
+    (``["Duel Master"]`` at the threshold, ``[]`` otherwise).
+    Idempotent: a 4th straight win re-grants nothing.
+    """
+    try:
+        streak = int(pvp_streak)
+    except (TypeError, ValueError):
+        return []
+    if streak < 3:
+        return []
+    names: list[str] = []
+    titles: list[str] = []
+    if unlock_achievement(db, player_key, "arena_pvp_streak_3",
+                          titles_out=titles):
+        names.append("Duel Master")
+    if titles_out is not None:
+        titles_out.extend(titles)
+    return names
+
+
+def award_raid_mvp(db: Any, raid_results: Any, *,
+                   titles_out: list[str] | None = None
+                   ) -> str | None:
+    """Grant ``arena_raid_mvp`` to the top damage dealer at raid finish.
+
+    ``raid_results`` is the raid's per-player damage table — a
+    list of mappings with a player key (``player_key`` | ``key`` |
+    ``member`` | ``player``) and damage (``damage`` | ``dmg`` |
+    ``damage_dealt``). The raid already computes this table for
+    its loot split (``room.state["dmg"]`` in the raid game), so
+    the settle just hands it over. Ties go to the first-listed
+    dealer (strict ``>`` comparison — deterministic, no coin
+    flip). Returns the MVP's player key, or None when there is
+    no damage to rank (empty table / all zero). The ``raid_mvp``
+    title unlocks with the achievement: the grant's internal
+    title check covers it, and the explicit
+    :func:`nomorals.games.titles.unlock_title_for_achievement`
+    call below re-asserts it, so the title can never be left
+    behind by a title-store hiccup during the grant.
+    """
+    best_key: str | None = None
+    best_dmg = 0
+    try:
+        rows = list(raid_results or [])
+    except TypeError:
+        return None
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        key = (row.get("player_key") or row.get("key")
+               or row.get("member") or row.get("player") or "")
+        key = str(key).strip()
+        if not key:
+            continue
+        try:
+            dmg = int(row.get("damage", row.get(
+                "dmg", row.get("damage_dealt", 0))) or 0)
+        except (TypeError, ValueError):
+            continue
+        if dmg > best_dmg:
+            best_dmg = dmg
+            best_key = key
+    if best_key is None or best_dmg <= 0:
+        return None
+    titles: list[str] = []
+    unlock_achievement(db, best_key, "arena_raid_mvp",
+                       titles_out=titles)
+    try:
+        from .titles import unlock_title_for_achievement
+        fresh = unlock_title_for_achievement(
+            db, best_key, "arena_raid_mvp")
+        titles.extend(t for t in fresh if t not in titles)
+    except Exception as exc:  # noqa: BLE001
+        record_failure("achievements.raid_mvp_title", exc)
+    if titles_out is not None:
+        titles_out.extend(titles)
+    return best_key
 
 
 # ── repeatable milestones: re-earn the glory ────────────────────────────────

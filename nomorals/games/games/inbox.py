@@ -285,6 +285,30 @@ class GomokuGame(MultiGame):
             return True
         return False
 
+    def describe_options(self, room) -> list[str]:
+        # real moves: empty squares touching a stone (the only
+        # squares worth playing on a 15×15 — the rest is noise),
+        # in board order. A button IS a stone (``h8`` style).
+        s = room.state
+        grid = s.get("grid") or []
+        n = len(grid)
+        if not n:
+            return []
+        occupied = {(r, c) for r in range(n) for c in range(n)
+                    if grid[r][c]}
+        if not occupied:
+            return [f"{chr(ord('a') + n // 2)}{n // 2 + 1}"]
+        opts = []
+        for r in range(n):
+            for c in range(n):
+                if grid[r][c]:
+                    continue
+                if any((r + dr, c + dc) in occupied
+                       for dr in (-1, 0, 1) for dc in (-1, 0, 1)
+                       if dr or dc):
+                    opts.append(f"{chr(ord('a') + c)}{r + 1}")
+        return opts[:6]
+
     def on_move(self, room: Room, player: Player, text: str,
                 mind: GameMind) -> list[str]:
         s = room.state
@@ -442,6 +466,16 @@ class ReversiGame(MultiGame):
     def setup(self, room: Room, mind: GameMind) -> str:
         return ("reversi — you're ⚫ (black, first). say a square like d3 "
                 "that flips at least one ⚪. no clock — play whenever.")
+
+    def describe_options(self, room) -> list[str]:
+        # real moves: the legal squares for black, most flips
+        # first (``_reversi_legal`` already sorts that way) — a
+        # button IS a placement (``d3`` style).
+        grid = (room.state or {}).get("grid") or []
+        if not grid:
+            return []
+        return [_reversi_sq(r, c)
+                for r, c, _flips in _reversi_legal(grid, "B")][:6]
 
     def _board(self, room: Room) -> str:
         from ..boards import render_board
@@ -824,6 +858,17 @@ class CheckersGame(MultiGame):
             s["winner"] = just_moved
             return True
         return False
+
+    def describe_options(self, room) -> list[str]:
+        # real moves: the legal paths for black, captures first
+        # (``_ck_all_moves`` returns captures-only when any exist —
+        # the forced-capture rule, as moves). A button IS a move
+        # (``c3-d4`` style, chains joined with ``-``).
+        grid = (room.state or {}).get("grid") or []
+        if not grid:
+            return []
+        return ["-".join(_ck_sq(r, c) for r, c in path)
+                for path in _ck_all_moves(grid, "B")][:6]
 
     def on_move(self, room: Room, player: Player, text: str,
                 mind: GameMind) -> list[str]:

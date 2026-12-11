@@ -75,6 +75,29 @@ def _fmt_play(v: dict[str, Any]) -> str:
     return text
 
 
+def _cmd_music_album(artist: str, args: argparse.Namespace,
+                     context: Any) -> int:
+    """``nm music play --album <artist>`` / ``nm music album <artist>`` —
+    the chat /play L path, synchronously: pick a random album from
+    the artist (in album order by default; "shuffle" or a variant
+    word in the tail), queue every track and play.  Returns the
+    command's exit code."""
+    from ...agents.partner.runtime_media import RuntimeMediaMixin
+
+    artist = (artist or "").strip()
+    if not artist:
+        print("music: nm music play --album <artist> — pick a random "
+              "album from the artist and play every track in it "
+              "(in album order; add 'shuffle' to shuffle, or a "
+              "variant like 'reverb').", file=sys.stderr)
+        return 2
+    rt = RuntimeMediaMixin.__new__(RuntimeMediaMixin)
+    rt.context = context
+    text = rt._control_play_album(artist)
+    _emit(args, {"action": "play", "album": artist}, text)
+    return 0
+
+
 def _cmd_music(args: argparse.Namespace, context: Any) -> int:
     """Compose songs through music_writer; play everything through player /
     music_library."""
@@ -93,6 +116,39 @@ def _cmd_music(args: argparse.Namespace, context: Any) -> int:
     def show(value: dict[str, Any], text: str) -> int:
         _emit(args, value, text)
         return 0
+
+    # ── radio (Radio.Garden store, same as chat /music radio) ────────────
+    if action == "radio":
+        from ...music_sources.chat import control_music_sources
+
+        sub = (topic or "").strip().lower()
+        tail_words = [t for t in [topic, *extra] if t]
+        if not tail_words:
+            tail = "radio status"
+        elif sub == "start":
+            tail = "radio play " + " ".join(extra)
+        elif sub == "stop":
+            # Radio.Garden plays a live sample, not a stream the CLI
+            # holds open — there is nothing to stop.  Say so
+            # honestly instead of pretending to stop something.
+            return show(
+                {"action": "radio", "verb": "stop"},
+                "📻 radio has nothing to stop — Radio.Garden plays a "
+                "live sample that already landed (nm music radio play "
+                "<place> to hear another).")
+        elif sub in ("status", "globe", "grow", "health", "play", "list"):
+            tail = "radio " + " ".join(tail_words)
+        else:
+            # A bare place name is a play request.
+            tail = "radio play " + " ".join(tail_words)
+        text = control_music_sources(tail, context=context)
+        return show({"action": "radio", "query": " ".join(tail_words)},
+                    text)
+
+    # ── album (same album store as chat /play L) ─────────────────────────
+    if action == "album":
+        artist = " ".join(t for t in [topic, *extra] if t).strip()
+        return _cmd_music_album(artist, args, context)
 
     # ── registry (legal music sources, wired surface) ───────────────────
     if action in ("sources", "enrich", "health", "play-registry"):
@@ -245,6 +301,16 @@ def _cmd_music(args: argparse.Namespace, context: Any) -> int:
     if action == "play":
         from ...media.playback import PlaybackEngine
         targets = [t for t in [topic, *extra] if t]
+        # Album branch: `nm music play --album <artist>` (once the
+        # parser carries the flag) or `nm music play L <artist>` —
+        # the same album store chat /play L uses.
+        album_flag = (getattr(args, "album", "") or "").strip()
+        if album_flag:
+            return _cmd_music_album(
+                album_flag + (" " + " ".join(targets) if targets else ""),
+                args, context)
+        if targets and targets[0].lower() in ("l", "album"):
+            return _cmd_music_album(" ".join(targets[1:]), args, context)
         force_spotify = bool(getattr(args, "spotify", False))
         force_soundcloud = bool(getattr(args, "soundcloud", False))
         force_youtube = bool(getattr(args, "youtube", False))
@@ -581,6 +647,116 @@ def _cmd_music(args: argparse.Namespace, context: Any) -> int:
                     f"plays: {v.get('plays', 0)} "
                     f"({v.get('unique_tracks_played', 0)} unique) · "
                     f"queue: {v.get('queue', 0)}")
+
+    # ── universal music: search / download / variants / lyrics / video ──
+    if action in ("search", "download", "variant", "variants",
+                  "lyrics-write", "lyric-video"):
+        query = " ".join([t for t in [topic, *extra] if t]).strip()
+        if action == "search":
+            if not query:
+                print("music search needs a query", file=sys.stderr)
+                return 2
+            v = call("music_search", query=query)
+            if v is None:
+                return 1
+            lines = [f"{i}. {_fmt_track(t)}"
+                     for i, t in enumerate(v.get("tracks", []), 1)]
+            head = (f"{len(v.get('tracks', []))} tracks for {query!r} "
+                    f"({v.get('per_source', {})})")
+            return show(v, head + ("\n" + "\n".join(lines) if lines else ""))
+        if action == "download":
+            if not query:
+                print("music download needs a track, a Spotify playlist "
+                      "URL, or a URL", file=sys.stderr)
+                return 2
+            from ...media.spotify_meta import parse_spotify_ref
+            ref = parse_spotify_ref(query)
+            if ref and ref[0] == "playlist":
+                v = call("music_download", action="playlist",
+                         playlist=query)
+                if v is None:
+                    return 1
+                lines = [f"playlist: {len(v.get('downloaded', []))}"
+                         f"/{v.get('total', 0)} downloaded"]
+                lines += v.get("downloaded", [])
+                lines += [f"FAILED: {f}" for f in v.get("failed", [])]
+                return show(v, "\n".join(lines))
+            v = call("music_download", action="track", track=query,
+                     artist=getattr(args, "artist", "") or "",
+                     url=query if query.startswith("http") else "")
+            if v is None:
+                return 1
+            if not v.get("ok"):
+                return show(v, f"couldn't download: {v.get('reason', '?')}")
+            return show(v, f"downloaded {v.get('track')} → {v.get('path')}"
+                           f" (match {v.get('match_score', 0):.2f}"
+                           f"{', tagged' if v.get('tagged') else ''}"
+                           f"{', art' if v.get('art') else ''})")
+        if action in ("variant", "variants"):
+            if action == "variants":
+                # Pure data — no file access, so no tool call (the CLI
+                # actor holds no fs.read grant; the list needs none).
+                from ...music.variants import list_variants
+
+                vs = [{"key": v.key, "label": v.label,
+                       "description": v.description, "search": v.search}
+                      for v in list_variants()]
+                return show({"action": "list", "variants": vs}, "\n".join(
+                    f"  {x['key']:<16} {x['description']}"
+                    for x in vs) or "no variants")
+            if not topic or not extra:
+                print("music variant needs a file and a version — "
+                      "nm music variant song.mp3 reverb", file=sys.stderr)
+                return 2
+            v = call("music_variants", action="render", audio=topic,
+                     variant=extra[0])
+            if v is None:
+                return 1
+            if not v.get("ok"):
+                return show(v, f"couldn't render: {v.get('reason', '?')}")
+            return show(v, f"rendered {v.get('variant')} → {v.get('output')}"
+                           + (" (cached)" if v.get("cached") else ""))
+        if action == "lyrics-write":
+            if not query:
+                print("music lyrics-write needs a song title",
+                      file=sys.stderr)
+                return 2
+            v = call("music_lyrics", action="write", title=query,
+                     artist=getattr(args, "artist", "") or "",
+                     language=getattr(args, "lang", "") or "")
+            if v is None:
+                return 1
+            if not v.get("ok"):
+                return show(v, f"couldn't write lyrics: {v.get('reason', '?')}")
+            return show(v, f"✍️ lyrics for {query} "
+                           f"({v.get('language', '')}) — written, not the "
+                           f"artist's own:\n\n{v.get('text', '')}")
+        if action == "lyric-video":
+            if not topic:
+                print("music lyric-video needs an audio file — "
+                      "nm music lyric-video song.mp3 <title>",
+                      file=sys.stderr)
+                return 2
+            title = " ".join(extra).strip() or os.path.splitext(
+                os.path.basename(topic))[0]
+            v = call("music_lyric_video", audio=topic, title=title,
+                     artist=getattr(args, "artist", "") or "",
+                     quality=getattr(args, "quality", "standard") or "standard",
+                     lighting=getattr(args, "lighting", "neon") or "neon",
+                     performer=bool(getattr(args, "performer", False)),
+                     language=getattr(args, "lang", "") or "")
+            if v is None:
+                return 1
+            if not v.get("ok"):
+                return show(v, f"couldn't make the lyric video: "
+                               f"{v.get('reason', '?')}")
+            timings = v.get("timings", {})
+            return show(v, f"lyric video → {v.get('path')}\n"
+                           f"  quality {v.get('quality')} · "
+                           f"{v.get('backend')} render · "
+                           f"timing {v.get('timing')} · "
+                           f"QA {v.get('qa', {})}\n"
+                           f"  timings (s): {timings}")
 
     print(f"music: unknown action {action!r}", file=sys.stderr)
     return 2

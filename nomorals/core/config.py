@@ -808,23 +808,20 @@ class PromptCompilerSettings:
 
 @dataclass
 class SocialSettings:
+    # NOTE (dead-things revival): the per-network credential fields
+    # that used to live here (X keys, Bluesky handle/app password,
+    # Mastodon domain/token, Reddit client id/secret, Telegram token,
+    # Discord webhook) were removed — nothing ever read them.  The
+    # social adapters take credentials from Account objects
+    # (social/adapters/*, social/manager.py), never from settings.
+    # Setting NM_SOCIAL_* in .env is now an unknown variable (and
+    # .env.example no longer documents them) instead of a silently
+    # ignored one.
     enabled: bool = True
     dry_run: bool = False
     rate_limit_per_hour: int = 20
     min_interval_seconds: float = 30.0
     audit: bool = True
-    mastodon_domain: str = ""
-    mastodon_token: str = ""
-    bluesky_handle: str = ""
-    bluesky_app_password: str = ""
-    telegram_token: str = ""
-    discord_webhook: str = ""
-    x_api_key: str = ""
-    x_api_secret: str = ""
-    x_access_token: str = ""
-    x_access_secret: str = ""
-    reddit_client_id: str = ""
-    reddit_client_secret: str = ""
     reddit_user_agent: str = "nomorals-core/0.1"
 
 
@@ -988,7 +985,6 @@ class PartnerSettings:
     owner_chats: str = ""
     us_chats: str = ""
     personality: str = "helpful"
-    memory_enabled: bool = True
     proactive: bool = True
     #: Master switch for proactive *push* sends (morning briefing delivery
     #: + watcher alerts).  Default ON.  Env: NM_PARTNER_PROACTIVE_ENABLED=0
@@ -1301,9 +1297,15 @@ class TakeoverSettings:
     or ``http://host:PORT``. Empty = fall back to the bind address
     (host-network-only). No hostnames/IPs/ports are hardcoded: every
     value here is operator-configured.
+    ``no_public_base`` is the policy when no base URL is configured:
+    "fail" (default) refuses to issue a loopback link that cannot open
+    from the owner's phone; "warn" issues the host-network-only link
+    and says so loudly. The warn option is the local-dev / same-LAN
+    escape hatch — a takeover grant is useless without one of the two.
     Env: NM_TAKEOVER_ENABLED, NM_TAKEOVER_BASE_URL,
     NM_TAKEOVER_BIND_HOST, NM_TAKEOVER_PORT, NM_TAKEOVER_LINK_TTL_S,
-    NM_TAKEOVER_WAIT_TIMEOUT_S, NM_TAKEOVER_POLL_S.
+    NM_TAKEOVER_WAIT_TIMEOUT_S, NM_TAKEOVER_POLL_S,
+    NM_TAKEOVER_NO_PUBLIC_BASE.
     """
     enabled: bool = True
     base_url: str = ""
@@ -1312,6 +1314,7 @@ class TakeoverSettings:
     link_ttl_s: int = 900
     wait_timeout_s: int = 900
     poll_s: float = 2.0
+    no_public_base: str = "fail"
 
 
 @dataclass
@@ -1768,6 +1771,7 @@ _ENV_MAP: dict[str, str] = {
     "NM_TAKEOVER_LINK_TTL_S": "takeover.link_ttl_s",
     "NM_TAKEOVER_WAIT_TIMEOUT_S": "takeover.wait_timeout_s",
     "NM_TAKEOVER_POLL_S": "takeover.poll_s",
+    "NM_TAKEOVER_NO_PUBLIC_BASE": "takeover.no_public_base",
     "NM_DELEGATION_WORKER_TIMEOUT_S": "delegation.worker_timeout_s",
     "NM_CHAT_MEDIA_IN_GROUPS": "chat.media_in_groups",
     "NM_CHAT_MEDIA_MAX_MB": "chat.media_max_mb",
@@ -1786,7 +1790,6 @@ _ENV_MAP: dict[str, str] = {
     "NM_CHAT_TELEGRAM_PERSONAL_BOT_PARTNER_CONTEXT": "chat.telegram_personal_bot_partner_context",
     "NM_CHAT_DISCORD_ENABLED": "chat.discord_enabled",
     "NM_CHAT_DISCORD_TOKEN": "chat.discord_token",
-    "NM_CHAT_DISCORD_WEBHOOK": "social.discord_webhook",
     "NM_CHAT_DISCORD_CHANNELS": "chat.discord_channels",
     "NM_CHAT_WEBHOOK_ENABLED": "chat.webhook_enabled",
     "NM_CHAT_WEBHOOK_HOST": "chat.webhook_host",
@@ -1815,7 +1818,6 @@ _ENV_MAP: dict[str, str] = {
     "NM_PARTNER_OWNER_CHATS": "partner.owner_chats",
     "NM_PARTNER_OWNER_KEY": "partner.owner_key",
     "NM_PARTNER_PERSONALITY": "partner.personality",
-    "NM_PARTNER_MEMORY_ENABLED": "partner.memory_enabled",
     "NM_PARTNER_PROACTIVE": "partner.proactive",
     "NM_PARTNER_PROACTIVE_ENABLED": "partner.proactive_enabled",
     "NM_PARTNER_PROACTIVE_BRIEFING": "partner.proactive_briefing",
@@ -1868,7 +1870,6 @@ _ENV_MAP: dict[str, str] = {
     "NM_LLM_ALLOW_MOCK_FALLBACK": "llm.allow_mock_fallback",
     "NM_LLM_REQUIRE_PROVIDER": "llm.require_provider",
     "NM_LLM_LOCAL_LORA": "llm.local_lora",
-    "NM_MASTODON_TOKEN": "social.mastodon_token",
     "NM_MEDIA_MAX_MB": "chat.media_max_mb",
     "NM_OCR_BINARY": "vision.ocr_binary",
     "NM_PARTNER_OWNER_SENDER_IDS": "partner.owner_sender_ids",
@@ -1876,18 +1877,6 @@ _ENV_MAP: dict[str, str] = {
     "NM_PARTNER_TRAIN_COLLECT": "partner.train_collect",
     "NM_PARTNER_TYPING_CAP_SECONDS": "partner.typing_cap_seconds",
     "NM_REASONING_MODE": "reasoning_mode",
-    "NM_SOCIAL_BLUESKY_APP_PASSWORD": "social.bluesky_app_password",
-    "NM_SOCIAL_BLUESKY_HANDLE": "social.bluesky_handle",
-    "NM_SOCIAL_DISCORD_WEBHOOK": "social.discord_webhook",
-    "NM_SOCIAL_MASTODON_DOMAIN": "social.mastodon_domain",
-    "NM_SOCIAL_MASTODON_TOKEN": "social.mastodon_token",
-    "NM_SOCIAL_REDDIT_CLIENT_ID": "social.reddit_client_id",
-    "NM_SOCIAL_REDDIT_CLIENT_SECRET": "social.reddit_client_secret",
-    "NM_SOCIAL_TELEGRAM_TOKEN": "social.telegram_token",
-    "NM_SOCIAL_X_ACCESS_SECRET": "social.x_access_secret",
-    "NM_SOCIAL_X_ACCESS_TOKEN": "social.x_access_token",
-    "NM_SOCIAL_X_API_KEY": "social.x_api_key",
-    "NM_SOCIAL_X_API_SECRET": "social.x_api_secret",
     "NM_TELEGRAM_API_HASH": "chat.telegram_api_hash",
     "NM_TELEGRAM_API_ID": "chat.telegram_api_id",
     "NM_TELEGRAM_BOT_TOKEN": "chat.telegram_bot_token",

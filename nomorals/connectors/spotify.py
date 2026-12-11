@@ -336,6 +336,33 @@ class SpotifyConnector(Connector):
             "total": data.get("total", 0),
         }
 
+    def list_playlist_tracks(
+        self, playlist_id: str, *, limit: int = 100
+    ) -> list[dict[str, Any]]:
+        """The items of a playlist (``GET /v1/playlists/{id}/tracks``).
+
+        Paginated until the playlist is exhausted (Spotify pages at
+        100); each item carries its ``track`` object.  Used by the
+        music downloader to fetch a whole playlist.  Raises
+        :class:`SpotifyError` when the playlist cannot be read.
+        """
+        items: list[dict[str, Any]] = []
+        offset = 0
+        page = max(1, min(limit, 100))
+        while True:
+            data = self._api(
+                "GET",
+                f"/v1/playlists/{playlist_id}/tracks",
+                params={"limit": page, "offset": offset},
+            )
+            batch = data.get("items", []) or []
+            items.extend(batch)
+            total = int(data.get("total", 0) or 0)
+            offset += len(batch)
+            if not batch or offset >= total:
+                break
+        return items
+
     @staticmethod
     def _summarize_playlist(raw: dict[str, Any]) -> dict[str, Any]:
         return {

@@ -261,9 +261,16 @@ def ensure_job(scheduler: Any, name: str, spec: str, payload_kind: str,
                    changed=sorted(updates))
         return out
     # Last resort for a stack with no in-place update: replace only
-    # on a real mismatch (never on formatting differences).
+    # on a real mismatch (never on formatting differences).  A
+    # remove that raises (broken delete path) must not veto the
+    # replacement: the stale row stays, the new spec still lands —
+    # the pre-ensure_job registrars behaved exactly this way.
+    remove_failed = False
     if job_id is not None:
-        scheduler.remove(job_id)
+        try:
+            scheduler.remove(job_id)
+        except Exception:  # noqa: BLE001 - see above
+            remove_failed = True
     job = scheduler.add(name, spec, payload_kind, payload, **policies)
     out = dict(job) if isinstance(job, dict) else {
         "id": _job_field(job, "id"), "name": name}
@@ -271,6 +278,8 @@ def ensure_job(scheduler: Any, name: str, spec: str, payload_kind: str,
     out.setdefault("spec", spec)
     out.update(status="updated", already_scheduled=True,
                changed=sorted(updates))
+    if remove_failed:
+        out["remove_failed"] = True
     return out
 
 

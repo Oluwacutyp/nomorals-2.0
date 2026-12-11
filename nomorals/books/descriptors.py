@@ -59,8 +59,11 @@ from .sources import (
     StoryMeta,
     _chapter_number_from_text,
     _clean_paragraphs,
+    _hit_extras,
     _links,
     _meta,
+    _status_from_dom,
+    normalize_status,
     normalize_url,
 )
 
@@ -101,6 +104,7 @@ class SourceDescriptor:
     chapter_list_must_contain: str = "chapter"
     body_selectors: tuple[tuple[str, str], ...] = ()
     chapter_url_template: str = ""
+    novel_url_template: str = ""  # "{slug}" — JSON-search archives
     rate_limit_seconds: float = 1.0
     bot_wall: bool = False
     licence: str = ""
@@ -162,6 +166,9 @@ def _descriptor_table() -> list[SourceDescriptor]:
             url_patterns=(r"scribblehub\.com/(series|read)/",),
             search_url_template=(
                 "https://www.scribblehub.com/?s={query}&post_type=series"),
+            search_link_must_contain="/series/",
+            chapter_url_template=(
+                "https://www.scribblehub.com/read/{id}/chapter-{number}"),
             novel_title_selectors=(("class", "fic_title"),),
             chapter_list_selectors=(("class", "toc"), ("id", "chp_contents")),
             chapter_list_must_contain="read",
@@ -193,6 +200,7 @@ def _descriptor_table() -> list[SourceDescriptor]:
             search_url_template=(
                 "https://archiveofourown.org/works/search?"
                 "work_search%5Bquery%5D={query}"),
+            search_link_must_contain="/works/",
             novel_title_selectors=(("class", "title"),),
             chapter_list_selectors=(("id", "chapter_index"),),
             chapter_list_must_contain="chapters",
@@ -218,7 +226,11 @@ def _descriptor_table() -> list[SourceDescriptor]:
             name="wattpad",
             domains=("wattpad.com", "www.wattpad.com"),
             url_patterns=(r"wattpad\.com/story/",),
-            search_url_template="",
+            # template recorded for when a key exists; requires_key
+            # still gates search — never scraped around the key.
+            search_url_template=(
+                "https://www.wattpad.com/search/{query}/stories"),
+            search_link_must_contain="/story/",
             body_selectors=(("class", "story-content"),),
             rate_limit_seconds=1.0,
             licence="Author-posted (Wattpad ToS)",
@@ -234,7 +246,11 @@ def _descriptor_table() -> list[SourceDescriptor]:
                   "search raises the honest key error with no key set. "
                   "Do NOT add wattpad to BOOK_SEARCH_SOURCES until "
                   "WATTPAD_API_KEY is provisioned (owner's hand); no "
-                  "keyless search path exists to verify.",
+                  "keyless search path exists to verify. Re-probe "
+                  "2026-12-11: /search/<q>/stories answers HTTP 200 "
+                  "with /story/ links and story pages expose "
+                  "Ongoing/Completed status, but the key gate above "
+                  "stands — the template is recorded, not scraped.",
         ),
         SourceDescriptor(
             id="webnovel",
@@ -243,6 +259,7 @@ def _descriptor_table() -> list[SourceDescriptor]:
             url_patterns=(r"webnovel\.com/book/",),
             search_url_template=(
                 "https://www.webnovel.com/search?keywords={query}"),
+            search_link_must_contain="/book/",
             novel_title_selectors=(("class", "book-name"),),
             chapter_list_selectors=(("class", "catalog"),),
             chapter_list_must_contain="chapter",
@@ -265,7 +282,130 @@ def _descriptor_table() -> list[SourceDescriptor]:
                   "adapter would return nav links as stories. Do NOT add "
                   "webnovel to BOOK_SEARCH_SOURCES until a live-browser "
                   "probe pins the search-page link shapes (and sets "
-                  "search_link_must_contain='/book/' if verified).",
+                  "search_link_must_contain='/book/' if verified). "
+                  "search_link_must_contain='/book/' is now set for "
+                  "the explicitly-requested expanded pool only "
+                  "(search_all include_unverified / NM_NOVEL_SOURCES"
+                  "=all); the default pool verdict above stands.",
+        ),
+        SourceDescriptor(
+            id="novelbin",
+            name="novelbin",
+            domains=("novelbin.com", "www.novelbin.com"),
+            url_patterns=(r"novelbin\.com/b/",),
+            search_url_template=(
+                "https://novelbin.com/search?keyword={query}"),
+            search_link_must_contain="/b/",
+            novel_title_selectors=(("class", "title"),),
+            chapter_list_selectors=(("id", "list-chapter"),
+                                    ("class", "list-chapter")),
+            chapter_list_must_contain="chapter",
+            body_selectors=(("id", "chr-content"), ("class", "chr-c"),
+                            ("class", "chapter-content")),
+            chapter_url_template=(
+                "https://novelbin.com/b/{slug}/chapter-{number}"),
+            novel_url_template="https://novelbin.com/b/{slug}",
+            licence="Aggregator — rights vary per work; check the source work",
+            rights_class="aggregator",
+            verified=False,
+            notes="Unverified markup — DescriptorAdapter self-tunes "
+                  "via GenericAdapter scoring. Probe 2026-12-11 "
+                  "(plain HTTP, 'Cultivation Online'): search and "
+                  "/b/cultivation-online both HTTP 503 from this "
+                  "box. Expanded-pool only until a live search + "
+                  "chapter fetch succeeds.",
+        ),
+        SourceDescriptor(
+            id="wuxiaworld",
+            name="wuxiaworld",
+            domains=("wuxiaworld.com", "www.wuxiaworld.com"),
+            url_patterns=(r"wuxiaworld\.com/novel/",),
+            # the site's own JSON search API (the HTML /search
+            # route 404s; /novels?search= ignores the query)
+            search_url_template=(
+                "https://www.wuxiaworld.com/api/novels/search"
+                "?query={query}"),
+            search_link_must_contain="/novel/",
+            chapter_list_must_contain="chapter",
+            body_selectors=(("class", "chapter-content"),
+                            ("id", "chapter-content")),
+            novel_url_template="https://www.wuxiaworld.com/novel/{slug}",
+            licence="Licensed official (Wuxiaworld)",
+            licence_note="Licensed translations; paywalled chapters "
+                         "report blocked, never bypassed.",
+            rights_class="licensed_official",
+            verified=True,
+            notes="Verified live 2026-12-11 (plain HTTP): JSON "
+                  "search API answered ('Cultivation Online' -> "
+                  "items:[] — not catalogued there; 'Martial World' "
+                  "-> hit with tags incl. 'Completed' and "
+                  "chapterCount), novel page HTTP 200 exposing "
+                  "Completed status, chapter "
+                  "/novel/martial-world/mw-chapter-1 HTTP 200 with "
+                  "prose. Chapter URLs carry per-novel prefixes "
+                  "(mw-chapter-N), so no chapter_url_template — "
+                  "the chapter list is the route. NOT in the "
+                  "default BOOK_SEARCH_SOURCES pool yet (the "
+                  "gutenberg precedent: verified != pool member); "
+                  "searched via the expanded pool / by name.",
+        ),
+        SourceDescriptor(
+            id="lightnovelworld",
+            name="lightnovelworld",
+            domains=("lightnovelworld.org", "www.lightnovelworld.org",
+                     "lightnovelworld.com", "www.lightnovelworld.com"),
+            url_patterns=(r"lightnovelworld\.(org|com)/novel/",),
+            search_url_template=(
+                "https://lightnovelworld.org/search?query={query}"),
+            search_link_must_contain="/novel/",
+            novel_title_selectors=(("class", "novel-title"),),
+            chapter_list_selectors=(("id", "chapter-list"),
+                                    ("class", "chapter-list")),
+            chapter_list_must_contain="chapter",
+            body_selectors=(("id", "chapter-container"),
+                            ("class", "chapter-content"),
+                            ("class", "txt")),
+            chapter_url_template=(
+                "https://lightnovelworld.org/novel/{slug}"
+                "/chapter-{number}"),
+            novel_url_template=(
+                "https://lightnovelworld.org/novel/{slug}"),
+            licence="Aggregator — rights vary per work; check the source work",
+            rights_class="aggregator",
+            verified=False,
+            notes="Unverified markup — DescriptorAdapter self-tunes "
+                  "via GenericAdapter scoring. Probe 2026-12-11 "
+                  "(plain HTTP, 'Cultivation Online'): .org "
+                  "search/novel dropped the connection, .com "
+                  "search HTTP 403. Expanded-pool only until a "
+                  "live search + chapter fetch succeeds.",
+        ),
+        SourceDescriptor(
+            id="novelfire",
+            name="novelfire",
+            domains=("novelfire.net", "www.novelfire.net"),
+            url_patterns=(r"novelfire\.net/book/",),
+            search_url_template=(
+                "https://novelfire.net/search?keyword={query}"),
+            search_link_must_contain="/book/",
+            novel_title_selectors=(("class", "novel-title"),),
+            chapter_list_selectors=(("id", "chapter-list"),
+                                    ("class", "chapter-list")),
+            chapter_list_must_contain="chapter",
+            body_selectors=(("id", "content"),
+                            ("class", "chapter-content")),
+            chapter_url_template=(
+                "https://novelfire.net/book/{slug}/chapter-{number}"),
+            novel_url_template="https://novelfire.net/book/{slug}",
+            licence="Aggregator — rights vary per work; check the source work",
+            rights_class="aggregator",
+            verified=False,
+            notes="Unverified markup — DescriptorAdapter self-tunes "
+                  "via GenericAdapter scoring. Probe 2026-12-11 "
+                  "(plain HTTP, 'Cultivation Online'): search and "
+                  "/book/cultivation-online both HTTP 403 from "
+                  "this box. Expanded-pool only until a live "
+                  "search + chapter fetch succeeds.",
         ),
     ]
 
@@ -467,7 +607,9 @@ def list_sources(context: Any = None) -> list[dict[str, Any]]:
         out.append({
             "id": agg["id"], "name": agg["id"],
             "domains": [], "rights_class": agg["rights_class"],
-            "licence": agg["licence"], "verified": agg["id"] != "pandanovel",
+            "licence": agg["licence"],
+            "verified": agg["id"] in (
+                "freewebnovel", "novelfull", "royalroad"),
             "requires_key": False, "bot_wall": False,
             "rate_limit_seconds": 1.0,
         })
@@ -520,6 +662,75 @@ class DescriptorAdapter(GenericAdapter):
         return super()._extract_body(dom, host)
 
     # -- SourceAdapter surface -------------------------------------------------
+    def search_url(self, query: str, *, page: int = 1) -> str:
+        """The descriptor's search URL for *query* ("" if unmapped).
+
+        Query-string templates get ``quote_plus``; path templates
+        (wattpad's ``/search/{query}/stories``) get ``quote`` so a
+        space stays ``%20``, never a literal ``+`` in the path."""
+        template = self.descriptor.search_url_template
+        if not template:
+            return ""
+        head = template.split("{query}", 1)[0]
+        encode = (urllib.parse.quote_plus if "?" in head
+                  else lambda q: urllib.parse.quote(q, safe=""))
+        return template.format(query=encode(query), page=page)
+
+    def _json_search_hits(self, raw: str,
+                          limit: int) -> list[SearchHit] | None:
+        """Hits from a JSON search API body (wuxiaworld's
+        ``/api/novels/search`` shape: ``{"items": [{name, slug,
+        tags, chapterCount, ...}]}``), or None when *raw* is not
+        that shape — the caller then reads it as HTML."""
+        text = (raw or "").strip()
+        if not text.startswith("{"):
+            return None
+        try:
+            data = json.loads(text)
+        except Exception:  # noqa: BLE001 - not JSON, HTML path
+            return None
+        items = None
+        if isinstance(data, dict):
+            for key in ("items", "results", "books", "novels"):
+                if isinstance(data.get(key), list):
+                    items = data[key]
+                    break
+        if items is None:
+            return None
+        d = self.descriptor
+        out: list[SearchHit] = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            title = str(item.get("name") or item.get("title") or "")
+            url = str(item.get("url") or item.get("link")
+                      or item.get("href") or "")
+            slug = str(item.get("slug") or "")
+            if not url and slug and d.novel_url_template:
+                url = d.novel_url_template.format(slug=slug)
+            if not title or not url:
+                continue
+            status = normalize_status(item.get("status"))
+            if not status:
+                tags = item.get("tags") or []
+                status = normalize_status(
+                    " ".join(str(t) for t in tags)
+                    if isinstance(tags, list) else str(tags))
+            latest = item.get("chapterCount") or item.get(
+                "latest_chapter") or item.get("chapters") or 0
+            synopsis = re.sub(r"<[^>]+>", " ",
+                              str(item.get("synopsis") or ""))
+            out.append(SearchHit(
+                title=title, url=url, source=self.name,
+                author=str(item.get("author") or ""),
+                snippet=re.sub(r"\s+", " ", synopsis).strip()[:200],
+                status=status,
+                latest_chapter=int(latest) if isinstance(
+                    latest, (int, float)) else 0))
+            if len(out) >= limit:
+                break
+        return out
+
     def search(self, query: str, *, limit: int = 10) -> list[SearchHit]:
         d = self.descriptor
         if d.requires_key:
@@ -529,23 +740,52 @@ class DescriptorAdapter(GenericAdapter):
         if not d.search_url_template:
             raise SourceError(
                 f"{d.id}: search is not mapped — paste the novel URL directly")
-        url = d.search_url_template.format(
-            query=urllib.parse.quote_plus(query), page=1)
-        _final, dom, _ = self.fetcher.get(url)
+        url = self.search_url(query)
+        _final, dom, raw = self.fetcher.get(url)
+        json_hits = self._json_search_hits(raw, limit)
+        if json_hits is not None:
+            return json_hits
         out: list[SearchHit] = []
         seen: set[str] = set()
         for href, text in _links(dom, url):
-            if href in seen or not text.strip():
+            title = text.strip().splitlines()[0].strip() \
+                if text.strip() else ""
+            if href in seen or not title:
                 continue
             if d.search_link_must_contain and \
                     d.search_link_must_contain not in href:
                 continue
+            # the search page linking itself / nav search routes
+            if "/search" in urllib.parse.urlparse(href).path:
+                continue
             seen.add(href)
-            out.append(SearchHit(title=text.strip(), url=href,
-                                 source=self.name))
+            status, latest = _hit_extras(dom, url, href)
+            out.append(SearchHit(title=title, url=href,
+                                 source=self.name, status=status,
+                                 latest_chapter=latest))
             if len(out) >= limit:
                 break
         return out
+
+    def chapter_url(self, novel_url: str, number: int) -> str:
+        """Deterministic chapter URL from the descriptor template
+        (``{slug}`` = last novel-URL path segment, ``{id}`` = first
+        numeric segment); "" when the archive's chapter URLs are
+        not predictable (wuxiaworld prefixes, ao3 chapter ids)."""
+        template = self.descriptor.chapter_url_template
+        if not template or number < 1:
+            return ""
+        segments = [seg for seg in
+                    urllib.parse.urlparse(novel_url).path.split("/")
+                    if seg]
+        if not segments:
+            return ""
+        slug = re.sub(r"\.html?$", "", segments[-1])
+        id_ = next((seg for seg in segments if seg.isdigit()), "")
+        try:
+            return template.format(slug=slug, id=id_, number=number)
+        except (KeyError, IndexError):
+            return ""
 
     def novel(self, url: str) -> StoryMeta:
         _final, dom, _ = self.fetcher.get(url)
@@ -565,6 +805,7 @@ class DescriptorAdapter(GenericAdapter):
             title=title or "Unknown", url=normalize_url(url),
             source=self.name, author=_meta(dom, "author"),
             synopsis=_meta(dom, "og:description"),
+            status=_status_from_dom(dom),
             cover_url=_meta(dom, "og:image"),
             licence=self.descriptor.licence)
 
@@ -738,7 +979,8 @@ class GutenbergAdapter(SourceAdapter):
                 url=f"https://www.gutenberg.org/ebooks/{book.get('id')}",
                 source=self.name, author=authors,
                 snippet=(f"{count} downloads" if isinstance(count, int)
-                         else "")))
+                         else ""),
+                status="completed"))
         return out
 
     def novel(self, url: str) -> StoryMeta:
@@ -758,6 +1000,7 @@ class GutenbergAdapter(SourceAdapter):
             url=f"https://www.gutenberg.org/ebooks/{book_id}",
             source=self.name, author=authors,
             synopsis="; ".join(subjects),
+            status="completed",
             licence="Public domain (US)",
             formats=self._format_labels(book.get("formats") or {}))
 

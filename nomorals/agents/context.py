@@ -784,7 +784,22 @@ def build_router(settings: Settings, bus: EventBus, *, db: Any | None = None,
             "model": llm.openai_model,
         }
 
-    router = LLMRouter(bus=bus, daily_budget_usd=daily_budget_from_env())
+    # Dead-things revival: the NM_ADAPTIVE_BUDGET_* knobs were read
+    # by AdaptiveBudgetConfig.from_settings but no production caller
+    # ever wired them into the router, so they changed nothing.
+    # Attach the adaptive budget only when a budget is actually
+    # configured — with no budget set the router behaves exactly
+    # as before.
+    _adaptive_config = None
+    try:
+        from ..llm.adaptive_budget import AdaptiveBudgetConfig
+        _cfg = AdaptiveBudgetConfig.from_settings(settings)
+        if _cfg.has_budget:
+            _adaptive_config = _cfg
+    except Exception:  # noqa: BLE001 - budget never breaks boot
+        _adaptive_config = None
+    router = LLMRouter(bus=bus, daily_budget_usd=daily_budget_from_env(),
+                       adaptive_config=_adaptive_config)
     registered: set[str] = set()
 
     def add(kind: str, *, primary: bool = False) -> None:

@@ -65,6 +65,13 @@ class OllamaProvider(LLMProvider):
 
     name = "ollama"
 
+    #: Local inference spends nothing — the router's budget gate exempts
+    #: zero-cost providers from the "no daily budget configured" block,
+    #: so a local-only chain (e.g. a literary house provisioned onto
+    #: Ollama models) is never budget-blocked for want of
+    #: NM_DAILY_BUDGET_USD.
+    zero_cost = True
+
     def __init__(
         self,
         *,
