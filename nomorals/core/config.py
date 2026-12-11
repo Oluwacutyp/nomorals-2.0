@@ -240,6 +240,21 @@ class LLMSettings:
     #: Empty = the provider's built-in roster.
     venice_models: str = ""
     venice_base_url: str = "https://api.venice.ai/api/v1"
+    # Anthropic / DeepSeek / Gemini / Ollama / OpenAI: first-class fields
+    # (provisioning round) so /keys set + /model can wire them live
+    # instead of dead-ending on env-only reads.
+    anthropic_api_key: str = ""
+    anthropic_model: str = "claude-sonnet-4-6"
+    anthropic_base_url: str = "https://api.anthropic.com/v1/messages"
+    deepseek_api_key: str = ""
+    deepseek_model: str = "deepseek-chat"
+    deepseek_base_url: str = "https://api.deepseek.com/v1"
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-2.5-flash"
+    gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
+    ollama_base_url: str = "http://localhost:11434"
+    ollama_model: str = ""
+    house_binding: str = "binding"  # binding|tier — persona.model honored at call time
     local_lora: str = ""
 
     #: comma-separated GGUF LoRA adapter(s) the llama.cpp server stacks on
@@ -270,6 +285,23 @@ class EmbeddingSettings:
     dimensions: int = 512
     batch_size: int = 32
     cache: bool = True
+
+
+@dataclass
+class ProvisioningSettings:
+    """Unified provisioning (/models) options — all configurable,
+    no hard caps (0/empty = unlimited where a limit applies)."""
+    profile_gate: str = "respect"      # respect|force
+    verify_depth: str = "smoke"        # quick|smoke|full
+    concurrency: int = 1               # parallel installs (1=serial)
+    timeout_s: float = 0.0             # per-item timeout; 0=unlimited/default per item
+    purge_mode: str = "both"           # bytes|rows|both
+    auto_provision: str = "ask"        # off|ask|auto at use seams
+    house_binding: str = "binding"     # binding|tier
+    ace_weights: str = "install"       # install|defer
+    health_interval_hours: float = 24.0  # 0 disables the housekeeping beat
+    pins: str = ""                     # name=spec,name=spec pip pin overrides
+    floors: str = ""                   # name:disk_gb:ram_gb,... floor overrides
 
 
 @dataclass
@@ -1415,6 +1447,7 @@ class Settings:
         default_factory=AdaptiveBudgetSettings)
     llm: LLMSettings = field(default_factory=LLMSettings)
     embedding: EmbeddingSettings = field(default_factory=EmbeddingSettings)
+    provisioning: ProvisioningSettings = field(default_factory=ProvisioningSettings)
     memory: MemorySettings = field(default_factory=MemorySettings)
     training: TrainingSettings = field(default_factory=TrainingSettings)
     tools: ToolSettings = field(default_factory=ToolSettings)
@@ -1655,6 +1688,25 @@ _ENV_MAP: dict[str, str] = {
     "NM_VENICE_MODEL": "llm.venice_model",
     "NM_VENICE_MODELS": "llm.venice_models",
     "NM_VENICE_BASE_URL": "llm.venice_base_url",
+    "NM_ANTHROPIC_API_KEY": "llm.anthropic_api_key",
+    "NM_ANTHROPIC_MODEL": "llm.anthropic_model",
+    "NM_DEEPSEEK_API_KEY": "llm.deepseek_api_key",
+    "NM_DEEPSEEK_MODEL": "llm.deepseek_model",
+    "NM_GEMINI_API_KEY": "llm.gemini_api_key",
+    "NM_GEMINI_MODEL": "llm.gemini_model",
+    "NM_OLLAMA_BASE_URL": "llm.ollama_base_url",
+    "NM_OLLAMA_MODEL": "llm.ollama_model",
+    "NM_HOUSE_BINDING": "provisioning.house_binding",
+    "NM_PROVISION_PROFILE_GATE": "provisioning.profile_gate",
+    "NM_PROVISION_VERIFY_DEPTH": "provisioning.verify_depth",
+    "NM_PROVISION_CONCURRENCY": "provisioning.concurrency",
+    "NM_PROVISION_TIMEOUT_S": "provisioning.timeout_s",
+    "NM_PROVISION_PURGE_MODE": "provisioning.purge_mode",
+    "NM_PROVISION_AUTO": "provisioning.auto_provision",
+    "NM_PROVISION_ACE_WEIGHTS": "provisioning.ace_weights",
+    "NM_PROVISION_HEALTH_INTERVAL_HOURS": "provisioning.health_interval_hours",
+    "NM_PROVISION_PINS": "provisioning.pins",
+    "NM_PROVISION_FLOORS": "provisioning.floors",
     "NM_LLM_ACTIVE_MODEL": "llm.active_model",
     "NM_LLM_TIMEOUT": "llm.timeout",
     "NM_LLM_CACHE_DIR": "llm.cache_dir",
@@ -1883,7 +1935,6 @@ _ENV_MAP: dict[str, str] = {
     "NM_ACCOUNT_PASSWORD": "direct:nomorals/cmdline/commands/account.py",
     "NM_AGENTIC_MODE": "direct:nomorals/agents/orchestration/bridge.py",
     "NM_AGENT_MODES_STORE": "direct:nomorals/agents/modes.py",
-    "NM_ANTHROPIC_API_KEY": "direct:nomorals/llm/providers/anthropic.py",
     "NM_ARCHIVE_MAX_EXTRACT_FILES": "direct:nomorals/tools/archive.py",
     "NM_ARCHIVE_MAX_EXTRACT_MB": "direct:nomorals/tools/archive.py",
     "NM_AV": "direct:nomorals/core/antivirus.py",
@@ -2548,6 +2599,7 @@ def _validate(settings: Settings) -> None:
         "hf", "hf_serverless", "huggingface", "hf_endpoint",
         "llama_cpp", "llamacpp", "gguf",
         "ocr", "tesseract",
+        "anthropic", "claude", "deepseek", "gemini",
     }
     provider = (settings.llm.provider or "").strip().lower()
     if not provider:
@@ -2581,6 +2633,10 @@ def _validate(settings: Settings) -> None:
         "hf_serverless": "hf_token",
         "huggingface": "hf_token",
         "hf_endpoint": "hf_token",
+        "anthropic": "anthropic_api_key",
+        "claude": "anthropic_api_key",
+        "deepseek": "deepseek_api_key",
+        "gemini": "gemini_api_key",
     }
     _key_attr = _provider_key.get(provider)
     if _key_attr and not (getattr(settings.llm, _key_attr, "") or "").strip():
@@ -2633,6 +2689,21 @@ def _validate(settings: Settings) -> None:
         problems.append("memory.weight_floor/ceiling out of range")
     if settings.memory.weight_floor > settings.memory.weight_ceiling:
         problems.append("memory.weight_floor must be <= weight_ceiling")
+    _prov = getattr(settings, "provisioning", None)
+    if _prov is not None:
+        for _f, _allowed in {
+            "profile_gate": {"respect", "force"},
+            "verify_depth": {"quick", "smoke", "full"},
+            "purge_mode": {"bytes", "rows", "both"},
+            "auto_provision": {"off", "ask", "auto"},
+            "house_binding": {"binding", "tier"},
+            "ace_weights": {"install", "defer"},
+        }.items():
+            _v = str(getattr(_prov, _f, "") or "").strip().lower()
+            if _v not in _allowed:
+                problems.append(f"provisioning.{_f} must be one of {'|'.join(sorted(_allowed))}; got {_v!r}")
+        if int(getattr(_prov, "concurrency", 1) or 0) < 1:
+            problems.append("provisioning.concurrency must be >= 1")
     if problems:
         raise ConfigError("invalid configuration: " + "; ".join(problems))
 

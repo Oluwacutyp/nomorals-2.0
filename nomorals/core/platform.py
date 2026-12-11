@@ -158,11 +158,19 @@ def _from_profile_kind(kind: str, detail: str) -> Platform:
             detail=detail,
         )
     system = _stdlib_platform.system()
+    # GPU truth comes from core.gpu (nvidia-smi / forwarded attestation),
+    # never a hardcoded False on desktop platforms.
+    try:
+        from .gpu import detect_gpu
+        _gpu = bool(detect_gpu().has_gpu)
+    except Exception:  # noqa: BLE001 - probe failure is "no GPU"
+        _gpu = False
     if system == "Windows":
         return Platform(
             name="windows",
             capabilities=PlatformCapabilities(
                 process_pool=True,    # spawn only; slower but works
+                gpu=_gpu,
                 max_workers=max(4, (os.cpu_count() or 4)),
                 detail=detail,
             ),
@@ -172,6 +180,7 @@ def _from_profile_kind(kind: str, detail: str) -> Platform:
             name="macos",
             capabilities=PlatformCapabilities(
                 process_pool=True,    # spawn default since 3.8
+                gpu=_gpu,
                 max_workers=max(4, (os.cpu_count() or 4)),
             ),
             detail=detail,
@@ -180,6 +189,7 @@ def _from_profile_kind(kind: str, detail: str) -> Platform:
         name="linux",
         capabilities=PlatformCapabilities(
             process_pool=True,
+            gpu=_gpu,
             max_workers=max(4, (os.cpu_count() or 4)),
         ),
         detail=detail,

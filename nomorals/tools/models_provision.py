@@ -153,13 +153,13 @@ _BACKEND_INFO: dict[str, dict[str, Any]] = {
                        "size_mb": 850, "disk_gb": 2.0, "ram_gb": 2.0},
     "parakeet": {"family": "voice-stt",
                  "label": "Parakeet TDT 0.6B v3 STT (onnx-asr)",
-                 "size_mb": 2400, "disk_gb": 4.0, "ram_gb": 2.0},
+                 "size_mb": 640, "disk_gb": 2.0, "ram_gb": 2.0},
     "whisper-cpp": {"family": "voice-stt",
                     "label": "whisper.cpp STT (base GGUF)",
                     "size_mb": 150, "disk_gb": 1.0, "ram_gb": 2.0},
     "chatterbox": {"family": "voice-tts",
                    "label": "Chatterbox TTS",
-                   "size_mb": 1000, "disk_gb": 2.0, "ram_gb": 2.0},
+                   "size_mb": 2000, "disk_gb": 2.0, "ram_gb": 2.0},
     "kokoro": {"family": "voice-tts",
                "label": "Kokoro TTS",
                "size_mb": 300, "disk_gb": 1.0, "ram_gb": 2.0},
@@ -228,7 +228,7 @@ _BACKEND_INFO: dict[str, dict[str, Any]] = {
 #: needs, so a provisioned backend works on first use.
 _ENGINE_INSTALL: dict[str, dict[str, str]] = {
     "faster-whisper": {
-        "pip": "faster-whisper", "module": "faster_whisper",
+        "pip": "faster-whisper>=1.1,<2", "module": "faster_whisper", "extra_pip": "av>=11,<14",
         "warm": ("from faster_whisper import WhisperModel; "
                  "WhisperModel('large-v3-turbo', device='cpu', "
                  "compute_type='int8')")},
@@ -298,7 +298,13 @@ _PIPER_DEFAULT_VOICE = "en_US-lessac-medium"
 
 #: ACE-Step repo clone target — the layout ace_step.py itself expects
 #: (``~/ACE-Step-1.5/checkpoints`` is its repo-default weights dir).
-_ACE_REPO_DIR = Path.home() / "ACE-Step-1.5"
+def _ace_repo_dir() -> Path:
+    from ..core.paths import nm_path
+    env = (os.environ.get("NM_ACE_STEP_DIR") or "").strip()
+    return Path(env).expanduser() if env else nm_path("ACE-Step-1.5")
+
+
+_ACE_REPO_DIR = _ace_repo_dir()  # legacy handle; prefer _ace_repo_dir()
 
 #: Learner jobs: the ladder's data-owned jobs. ``store`` is the
 #: ModelStore job name (None = no versioned model: online or
@@ -328,22 +334,38 @@ LEARNER_JOBS: tuple[dict[str, Any], ...] = (
 )
 
 OUT_OF_SCOPE_NOTE = (
-    "Out of scope for /models (separate programmes): codebeast, the "
-    "3.8B specialist model, and the big-merge specialists (vision, "
-    "coding, charts, multitask, agentic, chat/roleplay) — those install "
-    "through their own programmes, not this command.")
+    "Unified registry: legacy backends + brain GGUFs (incl. codebeast) "
+    "+ embeddings, ffmpeg/tesseract/espeak, TTS/STT extras, lipsync, "
+    "house, fonts, kaggle. Big-merge specialists install through their "
+    "own programmes.")
 
 
 # ── seams ────────────────────────────────────────────────────────────
 
-def _run(args: list[str], timeout: int | None = None) -> Any:
-    """Subprocess seam (same shape as characters.provision._run)."""
+def _run(args: list[str], timeout: int | None = None,
+         cwd: str | Path | None = None) -> Any:
+    """Subprocess seam. ``cwd`` is real: trellis/unirig/ace call sites
+    pass it (the missing parameter made those rungs TypeError always)."""
     return subprocess.run(args, capture_output=True, text=True,
-                          timeout=timeout)
+                          timeout=timeout,
+                          cwd=str(cwd) if cwd is not None else None)
+
+
+def _pin_override(package: str) -> str:
+    """NM_PROVISION_PINS=name=spec,… / provisioning.pins override."""
+    raw = os.environ.get("NM_PROVISION_PINS", "")
+    for part in raw.split(","):
+        if "=" in part:
+            name, spec = part.split("=", 1)
+            base = package.split("[")[0].split(">")[0].split("<")[0].split("=")[0].strip().lower()
+            if name.strip().lower() == base and spec.strip():
+                return spec.strip()
+    return package
 
 
 def _pip(package: str, steps: list[str]) -> bool:
-    """pip install one package. True on rc 0."""
+    """pip install one package (pin-overridable). True on rc 0."""
+    package = _pin_override(package)
     proc = _run([sys.executable, "-m", "pip", "install", "-q", package],
                 timeout=1200)
     steps.append(f"pip install {package}: rc={proc.returncode}")
@@ -383,6 +405,70 @@ def _report(ok: bool, status: str, detail: str,
 
 # ── detection ────────────────────────────────────────────────────────
 
+# ── fast, weights-aware detection ────────────────────────────────────
+# Import-only detectors lied: weights deleted/corrupt still read
+# "installed" and were skipped forever. Detectors now check the
+# module spec (no subprocess) AND the weights on disk, cached briefly
+# so status is fast. Env-variant models (FASTER_WHISPER_MODEL etc.)
+# are the ones provisioned and detected.
+
+_DETECT_CACHE: dict[str, tuple[float, bool]] = {}
+_DETECT_TTL_S = 30.0
+
+
+def _module_present(module: str) -> bool:
+    import importlib.util
+    try:
+        return importlib.util.find_spec(module) is not None
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _hf_hub_dir() -> Path:
+    env = (os.environ.get("HF_HUB_CACHE") or os.environ.get("HF_HOME") or "").strip()
+    if env:
+        base = Path(env).expanduser()
+        return base if base.name == "hub" else base / "hub"
+    return Path.home() / ".cache" / "huggingface" / "hub"
+
+
+def _hub_weights(repo: str, min_bytes: int = 1_000_000) -> bool:
+    base = _hf_hub_dir() / ("models--" + repo.replace("/", "--"))
+    try:
+        return base.is_dir() and any(
+            f.is_file() and f.stat().st_size >= min_bytes
+            for f in base.rglob("*"))
+    except OSError:
+        return False
+
+
+def _env_variant_warm(name: str, warm: str) -> str:
+    """Provision the env-configured model variant, not just the default."""
+    variants = {
+        "faster-whisper": ("FASTER_WHISPER_MODEL", "large-v3-turbo"),
+        "parakeet": ("PARAKEET_MODEL", "nemo-parakeet-tdt-0.6b-v3"),
+        "whisper-cpp": ("WHISPERCPP_MODEL", "base"),
+        "f5tts": ("F5TTS_MODEL", "F5TTS_v1_Base"),
+        "whisperx": ("WHISPERX_MODEL", "base"),
+    }
+    if name in variants:
+        env, default = variants[name]
+        model = (os.environ.get(env) or "").strip()
+        if model and model != default:
+            return warm.replace(default, model)
+    return warm
+
+
+def _detect_engine(name: str, module: str, repos: tuple = (),
+                   min_bytes: int = 1_000_000) -> bool:
+    if not _module_present(module):
+        return False
+    if not repos:
+        return True
+    return any(_hub_weights(r, min_bytes) for r in repos)
+
+
+
 def _detect_xtts() -> bool:
     try:
         return bool(_char_provision.backend_status()["xtts"]["installed"])
@@ -413,35 +499,36 @@ def _detect_madmom() -> bool:
 
 
 def _detect_faster_whisper() -> bool:
-    return _verify_import("faster_whisper", [])
+    return _detect_engine("faster-whisper", "faster_whisper",
+        ("Systran/faster-whisper-large-v3-turbo", "Systran/faster-whisper-base")) or (_module_present("faster_whisper") and bool((os.environ.get("FASTER_WHISPER_MODEL") or "").strip()) and _hub_weights("Systran/faster-whisper-" + os.environ["FASTER_WHISPER_MODEL"].strip()))
 
 
 def _detect_parakeet() -> bool:
-    return _verify_import("onnx_asr", [])
+    return _detect_engine("parakeet", "onnx_asr", ("istupakov/parakeet-tdt-0.6b-v3-onnx",))
 
 
 def _detect_whisper_cpp() -> bool:
-    return _verify_import("pywhispercpp", [])
+    return _module_present("pywhispercpp") and any(Path.home().glob(".cache/pywhispercpp/models/*.bin")) if Path.home().joinpath(".cache/pywhispercpp").exists() else _module_present("pywhispercpp") and _hub_weights("ggerganov/whisper.cpp", 10_000_000)
 
 
 def _detect_chatterbox() -> bool:
-    return _verify_import("chatterbox", [])
+    return _detect_engine("chatterbox", "chatterbox", ("ResembleAI/chatterbox",))
 
 
 def _detect_kokoro() -> bool:
-    return _verify_import("kokoro", [])
+    return _detect_engine("kokoro", "kokoro", ("hexgrad/Kokoro-82M",))
 
 
 def _detect_f5tts() -> bool:
-    return _verify_import("f5_tts", [])
+    return _detect_engine("f5tts", "f5_tts", ("SWivid/F5-TTS",))
 
 
 def _detect_librosa() -> bool:
-    return _verify_import("librosa", [])
+    return _module_present("librosa")
 
 
 def _detect_whisperx() -> bool:
-    return _verify_import("whisperx", [])
+    return _detect_engine("whisperx", "whisperx", ("Systran/faster-whisper-base",))
 
 
 def _piper_voice_path() -> Path:
@@ -460,9 +547,10 @@ def _piper_voice_path() -> Path:
 
 def _detect_piper() -> bool:
     try:
-        if not _verify_import("piper", []):
+        voice = _piper_voice_path()
+        if not (voice.is_file() and voice.stat().st_size > 100_000):
             return False
-        return _piper_voice_path().is_file()
+        return _module_present("piper") or bool(shutil.which("piper"))
     except Exception:  # noqa: BLE001 - detection is best-effort
         return False
 
@@ -479,10 +567,11 @@ def _detect_sd15() -> bool:
 def _ace_weights_dir() -> Path | None:
     """Where ACE-Step weights live, if anywhere yet."""
     env = (os.environ.get(CHECKPOINT_ENV, "") or "").strip()
+    from ..core.paths import nm_path
     candidates = ([Path(env)] if env else [])
     candidates += [
-        Path.home() / ".nomorals" / "models" / "acestep-1.5",
-        _ACE_REPO_DIR / "checkpoints",
+        nm_path("models", "acestep-1.5"),
+        _ace_repo_dir() / "checkpoints",
     ]
     for cand in candidates:
         if cand.is_dir():
@@ -497,7 +586,7 @@ def _ace_state() -> str:
             p.suffix in (".safetensors", ".ckpt", ".pt", ".bin")
             for p in weights.iterdir()):
         return "installed"
-    if (_ACE_REPO_DIR / "pyproject.toml").is_file():
+    if (_ace_repo_dir() / "pyproject.toml").is_file():
         return "engine-only"
     return "missing"
 
@@ -574,6 +663,27 @@ _DETECTORS: dict[str, Any] = {
 }
 
 
+def _cached_detect(name: str) -> bool:
+    import time as _time
+    ttl = float(os.environ.get("NM_PROVISION_DETECT_TTL_S") or _DETECT_TTL_S)
+    hit = _DETECT_CACHE.get(name)
+    if hit and ttl > 0 and (_time.time() - hit[0]) < ttl:
+        return hit[1]
+    try:
+        result = bool(_detector(name)())
+    except Exception:  # noqa: BLE001
+        result = False
+    _DETECT_CACHE[name] = (_time.time(), result)
+    return result
+
+
+def _invalidate_detect_cache(name: str | None = None) -> None:
+    if name is None:
+        _DETECT_CACHE.clear()
+    else:
+        _DETECT_CACHE.pop(name, None)
+
+
 def _detector(name: str) -> Any:
     """The current ``_detect_*`` for a backend.
 
@@ -619,7 +729,7 @@ def inventory(profile: str | None = None) -> list[dict[str, Any]]:
         if fam in ("voice-stt", "voice-tts"):
             in_profile = name in orders[fam]
         try:
-            installed = bool(_detector(name)())
+            installed = _cached_detect(name)
         except Exception:  # noqa: BLE001 - a detector never kills inventory
             installed = False
         detail = ""
@@ -686,10 +796,13 @@ def _provision_engine(name: str, box: dict[str, Any]) -> dict[str, Any]:
     """pip install + warm load (downloads weights) + import verify."""
     spec = _ENGINE_INSTALL[name]
     steps: list[str] = []
+    if spec.get("extra_pip") and not _pip(spec["extra_pip"], steps):
+        return _report(False, "failed",
+                       f"pip install {spec['extra_pip']} failed", steps)
     if not _pip(spec["pip"], steps):
         return _report(False, "failed",
                        f"pip install {spec['pip']} failed", steps)
-    warm = spec.get("warm") or ""
+    warm = _env_variant_warm(name, spec.get("warm") or "")
     if warm:
         proc = _run([sys.executable, "-c", warm], timeout=1200)
         steps.append(f"warm load: rc={proc.returncode}")
@@ -726,7 +839,12 @@ def _provision_piper(box: dict[str, Any]) -> dict[str, Any]:
         return _report(False, "failed",
                        f"voice {_PIPER_DEFAULT_VOICE} did not download",
                        steps)
-    if not _verify_import("piper", steps):
+    if profile == "termux":
+        # Termux uses the prebuilt binary — there is no piper module
+        # to import; verify the binary or the voice instead.
+        import shutil as _sh
+        steps.append(f"termux piper binary: {_sh.which('piper') or 'not on PATH (voice-only)'}")
+    elif not _verify_import("piper", steps):
         return _report(False, "failed", "piper still not importable",
                        steps)
     voice = _piper_voice_path()
@@ -742,33 +860,20 @@ def _provision_piper(box: dict[str, Any]) -> dict[str, Any]:
 
 
 def _provision_sd15(box: dict[str, Any]) -> dict[str, Any]:
-    """Stable Diffusion 1.5 weights from Hugging Face into the registry."""
+    """SD1.5 via imggen's own exact-bytes provisioner (never the
+    duplicate snapshot download this module used to carry)."""
     steps: list[str] = []
-    if not _verify_import("huggingface_hub", steps) and not _pip(
-            "huggingface-hub", steps):
-            return _report(False, "failed",
-                           "huggingface_hub is needed for the download",
-                           steps)
-    dest = _imggen_checkpoint_dir()
-    snippet = (
-        "from huggingface_hub import snapshot_download; "
-        f"snapshot_download(repo_id={_SD15_REPO!r}, "
-        f"allow_patterns=[{_SD15_FILE!r}], local_dir={dest!r})")
-    proc = _run([sys.executable, "-c", snippet], timeout=1800)
-    steps.append(f"download {_SD15_FILE}: rc={proc.returncode}")
-    if proc.returncode != 0:
-        steps.append(f"download stderr: {(proc.stderr or '')[-300:]}")
+    try:
+        from ..media.imggen.provision import ensure_stock_checkpoint
+        entry = ensure_stock_checkpoint()
+    except Exception as exc:  # noqa: BLE001
+        return _report(False, "failed", f"sd15 provision failed: {exc}", steps)
+    steps.append(f"registry entry: {entry.get('path') or entry.get('name')}")
+    if not _detect_sd15():
         return _report(False, "failed",
-                       f"{_SD15_FILE} did not download", steps)
-    verify = ("from nomorals.media.imggen.registry import list_models; "
-              "raise SystemExit(0 if any(e.get('model_class') == 'sd15' "
-              "and e.get('loadable') for e in list_models()) else 1)")
-    if _run([sys.executable, "-c", verify], timeout=300).returncode != 0:
-        return _report(False, "failed",
-                       "weights downloaded but the registry cannot load "
-                       "them", steps)
-    return _report(True, "installed",
-                   f"sd15 weights installed in {dest}", steps)
+                       "weights landed but registry cannot load them", steps)
+    return _report(True, "installed", "sd15 weights installed (exact-bytes verified)",
+                   steps)
 
 
 def _provision_ace_step(box: dict[str, Any]) -> dict[str, Any]:
@@ -780,7 +885,8 @@ def _provision_ace_step(box: dict[str, Any]) -> dict[str, Any]:
         return _report(False, "unavailable",
                        "git is not on this box — ACE-Step clones from "
                        "github.com/ace-step/ACE-Step-1.5", steps)
-    repo = _ACE_REPO_DIR
+    repo = _ace_repo_dir()
+    repo.parent.mkdir(parents=True, exist_ok=True)
     if (repo / "pyproject.toml").is_file():
         steps.append("repo already present, skipping clone")
     else:
@@ -797,15 +903,42 @@ def _provision_ace_step(box: dict[str, Any]) -> dict[str, Any]:
             return _report(False, "failed",
                            "uv is needed to sync ACE-Step", steps)
         uv = "uv"
-    proc = _run([str(uv), "sync"], timeout=1800)
+    proc = _run([str(uv), "sync"], timeout=1800, cwd=repo)
     steps.append(f"uv sync: rc={proc.returncode}")
     if proc.returncode != 0:
         steps.append(f"sync stderr: {(proc.stderr or '')[-300:]}")
         return _report(False, "failed", "ACE-Step uv sync failed", steps)
+    # Verify the engine actually landed in the repo (uv sync used to
+    # run in the process cwd and report installed unverified).
+    if not (repo / "pyproject.toml").is_file():
+        return _report(False, "failed",
+                       f"ACE-Step repo missing at {repo} after sync", steps)
+    steps.append(f"verified repo at {repo}")
     gpu_note = _gpu_note()
+    weights_mode = (os.environ.get("NM_PROVISION_ACE_WEIGHTS")
+                    or "install").strip().lower()
+    if weights_mode == "defer":
+        return _report(True, "installed",
+                       "ACE-Step engine installed; weights deferred by "
+                       f"config (NM_PROVISION_ACE_WEIGHTS=defer){gpu_note}",
+                       steps)
+    if _ace_state() != "installed":
+        # Weights option (default install): warm via the repo's own
+        # checkpoint download entry when present; honest failure else.
+        proc = _run([str(uv), "run", "python", "-c",
+                     "from acestep.pipeline_ace_step import ACEStepPipeline; "
+                     "ACEStepPipeline(checkpoint_dir='checkpoints')"],
+                    timeout=3600, cwd=repo)
+        steps.append(f"weights warm load: rc={proc.returncode}")
+        if proc.returncode != 0:
+            steps.append(f"weights stderr: {(proc.stderr or '')[-300:]}")
+            return _report(False, "failed",
+                           "ACE-Step engine installed but weights did not "
+                           "download (set NM_PROVISION_ACE_WEIGHTS=defer "
+                           "to defer them explicitly)", steps)
     return _report(True, "installed",
-                   "ACE-Step engine installed; weights (~5-15 GB) "
-                   f"download on first generation{gpu_note}", steps)
+                   f"ACE-Step engine + weights installed in {repo}{gpu_note}",
+                   steps)
 
 
 def _provision_trellis(box: dict[str, Any]) -> dict[str, Any]:
@@ -1114,6 +1247,10 @@ def _provision_clamav(box: dict[str, Any]) -> dict[str, Any]:
                    f"detected ({verdict.threat})", steps)
 
 
+def _config_gate() -> str:
+    return (os.environ.get("NM_PROVISION_PROFILE_GATE") or "respect").strip().lower()
+
+
 # ── the command ──────────────────────────────────────────────────────
 
 def _floor_refusal(name: str, box: dict[str, Any],
@@ -1125,8 +1262,9 @@ def _floor_refusal(name: str, box: dict[str, Any],
                    f"free and {box.get('total_ram_gb', '?')} GB RAM total")
 
 
-def provision_models(backends: Any = None, *,
-                     box: dict[str, Any] | None = None) -> dict[str, Any]:
+def _provision_legacy(backends: Any = None, *,
+                     box: dict[str, Any] | None = None,
+                     force: bool = False, repair: bool = False) -> dict[str, Any]:
     """Provision the named backends (default: every missing one).
 
     Returns ``{"ok", "box", "backends", "learners"}`` in the character
@@ -1158,16 +1296,17 @@ def provision_models(backends: Any = None, *,
         if name in unknown:
             continue
         info = _BACKEND_INFO[name]
-        if not in_profile[name]:
+        if not in_profile[name] and not force and _config_gate() != "force":
             reports[name] = _report(
-                True, "skipped",
-                f"not in the {profile} profile's order — skipped")
+                False, "skipped",
+                f"not in the {profile} profile's order — skipped "
+                "(force overrides)")
             continue
         try:
-            installed = bool(_detector(name)())
+            installed = _cached_detect(name)
         except Exception:  # noqa: BLE001 - a detector never kills the run
             installed = False
-        if installed:
+        if installed and not force:
             reports[name] = _report(True, "already-installed",
                                     f"{name} already installed")
             continue
@@ -1225,9 +1364,9 @@ def provision_models(backends: Any = None, *,
             _log.debug("models provision %s failed", name, exc_info=True)
             reports[name] = _report(False, "failed",
                                     f"provision crashed: {exc}")
-        if reports[name].get("ok"):
-            disk_left = max(0.0, disk_left
-                            - info["size_mb"] / 1024.0)
+        # Cumulative: bytes are spent by the attempt, success or not
+        # (partial downloads occupy disk too).
+        disk_left = max(0.0, disk_left - info["size_mb"] / 1024.0)
     # Characters go through their own provisioner, once, for the batch
     # that passed this command's floor check (the delegate re-checks
     # its own floors too — the two agree by construction).
@@ -1235,6 +1374,8 @@ def provision_models(backends: Any = None, *,
         try:
             char_result = _char_provision_backends(char_to_provision)
             for b in char_to_provision:
+                disk_left = max(0.0, disk_left
+                                - _BACKEND_INFO[b]["size_mb"] / 1024.0)
                 rep = (char_result.get("backends") or {}).get(b)
                 if rep is None:
                     continue
@@ -1250,7 +1391,8 @@ def provision_models(backends: Any = None, *,
                     reports[b] = _report(False, "failed",
                                          f"character provision crashed: "
                                          f"{exc}")
-    ok = bool(reports) and all(r["ok"] for r in reports.values()) \
+    ok = bool(reports) and all(
+        r["ok"] or r["status"] == "skipped" for r in reports.values()) \
         and not unknown
     result: dict[str, Any] = {"ok": ok, "box": box, "backends": reports,
                               "learners": learner_status()}
@@ -1269,7 +1411,7 @@ def models_report_text(result: dict[str, Any]) -> str:
             f"({box.get('free_ram_gb', '?')} GB free), "
             f"{box.get('free_disk_gb', '?')} GB disk free, "
             f"profile {box.get('profile') or '?'}")
-    for name in BACKENDS:
+    for name in ALL_IDS:
         rep = (result.get("backends") or {}).get(name)
         if rep is None:
             continue
@@ -1286,6 +1428,8 @@ def models_report_text(result: dict[str, Any]) -> str:
                          f"{row['detail']}")
     if result.get("error"):
         lines.append(str(result["error"]))
+    if result.get("verdict"):
+        lines.append(str(result["verdict"]))
     lines.append("")
     lines.append(OUT_OF_SCOPE_NOTE)
     lines.append("XTTS speaks only for the owner's own characters "
@@ -1575,3 +1719,682 @@ def learner_status(store: Any = None) -> list[dict[str, Any]]:
                      "score": score, "instances": instances,
                      "status": status, "detail": detail})
     return rows
+
+
+# ── unified registry orchestration (provisioning round) ──────────────
+# BACKENDS (legacy 22) + provisioning_registry.EXTRA_ENTRIES = the ONE
+# registry /models orchestrates. Verbs: status/plan/install/force/
+# repair/verify/uninstall/purge/update. Lock, progress, cancel,
+# cumulative disk at the NM_HOME volume, honest verdict.
+
+from .provisioning_registry import EXTRA_ENTRIES as _EXTRA_ENTRIES
+from .provisioning_registry import detect_entry as _detect_entry
+from .provisioning_registry import entry_by_id as _entry_by_id
+from .provisioning_registry import install_entry as _install_entry
+from .provisioning_registry import purge_entry as _purge_entry
+from .provisioning_registry import verify_entry as _verify_entry
+
+EXTRA_IDS: tuple[str, ...] = tuple(e.id for e in _EXTRA_ENTRIES)
+ALL_IDS: tuple[str, ...] = BACKENDS + EXTRA_IDS
+_ALIASES = {a: e.id for e in _EXTRA_ENTRIES for a in e.aliases}
+_ALIASES.update({"all": "all", "everything": "all"})
+
+
+def _config():
+    """Provisioning options: env wins, then settings, then defaults."""
+    cfg = {"profile_gate": "respect", "verify_depth": "smoke",
+           "concurrency": 1, "timeout_s": 0.0, "purge_mode": "both",
+           "auto_provision": "ask", "house_binding": "binding",
+           "ace_weights": "install", "health_interval_hours": 24.0}
+    try:
+        from ..core import config as _cfg_mod
+        _loaded = getattr(_cfg_mod, "_SETTINGS", None) or getattr(
+            _cfg_mod, "_settings", None)
+        if _loaded is None:
+            raise LookupError("settings not loaded yet; env/defaults carry")
+        prov = _loaded.provisioning
+        for key in cfg:
+            if hasattr(prov, key):
+                cfg[key] = getattr(prov, key)
+    except Exception:  # noqa: BLE001 - defaults carry
+        pass
+    env_map = {"profile_gate": "NM_PROVISION_PROFILE_GATE",
+               "verify_depth": "NM_PROVISION_VERIFY_DEPTH",
+               "concurrency": "NM_PROVISION_CONCURRENCY",
+               "timeout_s": "NM_PROVISION_TIMEOUT_S",
+               "purge_mode": "NM_PROVISION_PURGE_MODE",
+               "auto_provision": "NM_PROVISION_AUTO",
+               "house_binding": "NM_HOUSE_BINDING",
+               "ace_weights": "NM_PROVISION_ACE_WEIGHTS",
+               "health_interval_hours": "NM_PROVISION_HEALTH_INTERVAL_HOURS"}
+    for key, env in env_map.items():
+        raw = (os.environ.get(env) or "").strip()
+        if raw:
+            cfg[key] = raw
+    try:
+        cfg["concurrency"] = max(1, int(cfg["concurrency"]))
+    except (TypeError, ValueError):
+        cfg["concurrency"] = 1
+    for key in ("timeout_s", "health_interval_hours"):
+        try:
+            cfg[key] = float(cfg[key])
+        except (TypeError, ValueError):
+            cfg[key] = 0.0
+    return cfg
+
+
+def resolve_names(names: Any = None) -> tuple[list[str], list[str]]:
+    """(resolved ids, unknown names). Unknown is NEVER silently filtered."""
+    if names is None:
+        return list(ALL_IDS), []
+    if isinstance(names, str):
+        names = names.replace(",", " ").split()
+    out: list[str] = []
+    unknown: list[str] = []
+    for raw in names or []:
+        name = str(raw).strip().lower()
+        if not name:
+            continue
+        if name in ("all", "everything"):
+            for item in ALL_IDS:
+                if item not in out:
+                    out.append(item)
+            continue
+        name = _ALIASES.get(name, name)
+        if name in ALL_IDS:
+            if name not in out:
+                out.append(name)
+        else:
+            unknown.append(str(raw))
+    return out, unknown
+
+
+def registry_rows() -> list[dict[str, Any]]:
+    """The unified registry as data (legacy derived + extra entries)."""
+    rows = []
+    for name in BACKENDS:
+        info = _BACKEND_INFO[name]
+        rows.append({"id": name, "family": info["family"],
+                     "label": info["label"], "size_mb": info["size_mb"],
+                     "disk_gb": info["disk_gb"], "ram_gb": info["ram_gb"],
+                     "source": "legacy backend (models_provision)",
+                     "kind": "legacy", "key_env": [], "status_only": False})
+    for e in _EXTRA_ENTRIES:
+        rows.append({"id": e.id, "family": e.family, "label": e.label,
+                     "size_mb": e.size_mb, "disk_gb": e.disk_gb,
+                     "ram_gb": e.ram_gb, "source": e.source, "kind": e.kind,
+                     "key_env": list(e.key_env),
+                     "status_only": e.status_only, "notes": e.notes})
+    return rows
+
+
+def _floor_override(name: str, disk_gb: float, ram_gb: float):
+    raw = os.environ.get("NM_PROVISION_FLOORS", "")
+    for part in raw.split(","):
+        bits = part.split(":")
+        if len(bits) == 3 and bits[0].strip() == name:
+            try:
+                return float(bits[1]), float(bits[2])
+            except ValueError:
+                pass
+    return disk_gb, ram_gb
+
+
+def _row_for(name: str) -> dict[str, Any]:
+    for row in registry_rows():
+        if row["id"] == name:
+            disk, ram = _floor_override(name, row["disk_gb"], row["ram_gb"])
+            return {**row, "disk_gb": disk, "ram_gb": ram}
+    raise KeyError(name)
+
+
+def _detect_any(name: str) -> tuple[bool, str]:
+    if name in BACKENDS:
+        return _cached_detect(name), ""
+    entry = _entry_by_id(name)
+    if entry is None:
+        return False, "unknown"
+    import time as _time
+    ttl = float(os.environ.get("NM_PROVISION_DETECT_TTL_S") or _DETECT_TTL_S)
+    hit = _DETECT_CACHE.get(name)
+    if hit and ttl > 0 and (_time.time() - hit[0]) < ttl:
+        return hit[1], ""
+    ok, detail = _detect_entry(entry)
+    _DETECT_CACHE[name] = (_time.time(), ok)
+    return ok, detail
+
+
+def _gpu_gate_reason(name: str, box: dict[str, Any]) -> str:
+    entry = _entry_by_id(name)
+    if entry is not None and entry.gpu_vram_gb:
+        try:
+            info = detect_gpu()
+            if info.path == "local" and info.vram_gb >= entry.gpu_vram_gb:
+                return ""
+            return (f"needs NVIDIA GPU with {entry.gpu_vram_gb} GB VRAM; "
+                    f"detected path={info.path} vram={info.vram_gb} GB")
+        except Exception as exc:  # noqa: BLE001
+            return f"GPU probe failed: {exc}"
+    gate = _GATES.get(name)
+    if gate is not None:
+        ok, reason = gate(box)
+        return "" if ok else reason
+    return ""
+
+
+def plan_models(names: Any = None, *, box: dict[str, Any] | None = None,
+                force_profile: bool = False) -> dict[str, Any]:
+    """Dry-run: per-item source/gate/skip reason + cumulative disk."""
+    wanted, unknown = resolve_names(names)
+    box = dict(box) if box is not None else _measure_box()
+    from ..core.paths import disk_free_gb
+    # Disk is measured at the NM_HOME volume; a caller-supplied box
+    # (tests) keeps its measured number.
+    disk_left = float(box.get("free_disk_gb") or 0) if box.get("free_disk_gb") \
+        else disk_free_gb()
+    total_ram = float(box.get("total_ram_gb") or 0)
+    profile = str(box.get("profile") or detect_profile() or "pc")
+    orders = _profile_order(profile)
+    gate_mode = "force" if force_profile else _config()["profile_gate"]
+    rows, total_mb, to_install = [], 0.0, 0
+    for name in wanted:
+        row = _row_for(name)
+        installed, detail = _detect_any(name)
+        action, reason = "install", ""
+        if row["status_only"]:
+            action, reason = "status", "status only — trains from journals"
+        elif installed:
+            action, reason = "skip", "already installed"
+        elif row["family"] in ("voice-stt", "voice-tts") and name in BACKENDS \
+                and name not in orders[row["family"]] and gate_mode != "force":
+            action = "skip"
+            reason = (f"not in the {profile} profile's order "
+                      "(--force / NM_PROVISION_PROFILE_GATE=force overrides)")
+        else:
+            gate_reason = _gpu_gate_reason(name, box)
+            if gate_reason:
+                action, reason = "unavailable", gate_reason
+            elif total_ram and total_ram < row["ram_gb"]:
+                action = "unavailable"
+                reason = f"needs {row['ram_gb']} GB RAM; box has {total_ram} GB"
+            elif disk_left < max(row["disk_gb"], row["size_mb"] / 1024.0):
+                action = "unavailable"
+                reason = (f"cumulative disk: needs {row['disk_gb']} GB floor / "
+                          f"{row['size_mb'] / 1024:.2f} GB download; "
+                          f"{disk_left:.2f} GB left at NM_HOME volume")
+            else:
+                disk_left -= row["size_mb"] / 1024.0
+                total_mb += row["size_mb"]
+                to_install += 1
+        rows.append({**row, "installed": installed, "action": action,
+                     "reason": reason, "detail": detail})
+    return {"ok": not unknown, "box": box, "profile": profile,
+            "rows": rows, "unknown": unknown,
+            "total_download_mb": total_mb, "to_install": to_install,
+            "disk_left_gb": round(disk_left, 2),
+            "error": ("unknown backend(s): " + ", ".join(unknown)) if unknown else ""}
+
+
+def plan_text(plan: dict[str, Any]) -> str:
+    lines = ["📦 models — plan (dry-run, nothing installed)"]
+    box = plan.get("box") or {}
+    lines.append(f"box: {box.get('total_ram_gb', '?')} GB RAM, "
+                 f"{box.get('free_disk_gb', '?')} GB disk free, "
+                 f"profile {plan.get('profile')}")
+    for row in plan.get("rows") or []:
+        lines.append(f"• {row['id']}: {row['action']} — {row['label']} "
+                     f"({row['size_mb'] / 1024:.2f} GB, {row['source']})"
+                     + (f" — {row['reason']}" if row["reason"] else ""))
+    lines.append(f"total to download: {plan['total_download_mb'] / 1024:.2f} GB "
+                 f"across {plan['to_install']} item(s); "
+                 f"disk left after: {plan['disk_left_gb']} GB")
+    if plan.get("error"):
+        lines.append(plan["error"])
+    lines.append("install: `/models install`")
+    lines.append("install one: `/models install <name>`")
+    return "\n".join(lines)
+
+
+class _ProvisionLock:
+    """Cross-process lock so two /models runs never interleave."""
+
+    def __enter__(self):
+        from ..core.filelock import lock_exclusive_nb
+        from ..core.paths import nm_home
+        home = nm_home()
+        home.mkdir(parents=True, exist_ok=True)
+        self._fh = open(home / "provisioning.lock", "a+")
+        self.acquired = lock_exclusive_nb(self._fh.fileno())
+        return self
+
+    def __exit__(self, *exc):
+        from ..core.filelock import unlock
+        try:
+            if getattr(self, "acquired", False):
+                unlock(self._fh.fileno())
+        finally:
+            self._fh.close()
+        return False
+
+
+def _delegate_install(name: str, entry: Any, *, context: Any = None,
+                      box: dict[str, Any] | None = None) -> dict[str, Any]:
+    delegate = entry.delegate
+    steps: list[str] = []
+    try:
+        if delegate == "soundfont":
+            from ..media.synth_backend import install_soundfont
+            path = install_soundfont()
+            return _report(True, "installed", f"soundfont installed: {path}", steps)
+        if delegate == "facemesh":
+            from ..media.facemesh.provision import ensure_mediapipe, ensure_model
+            ensure_mediapipe(install=True)
+            path = ensure_model(download=True)
+            return _report(True, "installed", f"facemesh model: {path}", steps)
+        if delegate == "lipsync":
+            from ..media.directed.lipsync import BACKENDS as LS, provision_backends
+            result = provision_backends(list(LS))
+            return _report(bool(result.get("ok")),
+                           "installed" if result.get("ok") else "failed",
+                           "lip-sync backends provisioned (see steps)",
+                           [f"{k}: {v.get('status')}" for k, v in
+                            (result.get("backends") or {}).items()])
+        if delegate.startswith("voice-fetch:"):
+            from ..voice.fetch import fetch_model
+            path = fetch_model(delegate.split(":", 1)[1])
+            return _report(True, "installed", f"{name} weights: {path}", steps)
+        if delegate == "comfyui":
+            from ..core.paths import nm_path
+            dest = nm_path("comfyui")
+            if not (dest / "main.py").is_file():
+                if not shutil.which("git"):
+                    return _report(False, "unavailable",
+                                   "git not on PATH — /models git first", steps)
+                proc = _run(["git", "clone", "--depth", "1",
+                             "https://github.com/comfyanonymous/ComfyUI",
+                             str(dest)], timeout=1800)
+                steps.append(f"git clone: rc={proc.returncode}")
+                if proc.returncode != 0:
+                    return _report(False, "failed", "ComfyUI clone failed", steps)
+            proc = _run([sys.executable, "-m", "pip", "install", "-q",
+                         "-r", str(dest / "requirements.txt")],
+                        timeout=1800, cwd=dest)
+            steps.append(f"pip requirements: rc={proc.returncode}")
+            ok = proc.returncode == 0 and (dest / "main.py").is_file()
+            return _report(ok, "installed" if ok else "failed",
+                           f"ComfyUI in {dest}", steps)
+        if delegate == "fonts":
+            from ..media.typography import fontpack
+            result = fontpack.ensure_font_pack()
+            ok = result.get("status") in ("stocked", "partial")
+            return _report(ok, "installed" if ok else "failed",
+                           str(result.get("detail") or result), steps)
+        if delegate == "house":
+            return _provision_house_entry(context=context, box=box)
+    except Exception as exc:  # noqa: BLE001
+        return _report(False, "failed", f"{name} delegate failed: {exc}", steps)
+    return _report(False, "failed", f"no delegate for {name}", steps)
+
+
+def _provision_house_entry(*, context: Any = None,
+                           box: dict[str, Any] | None = None) -> dict[str, Any]:
+    """House actually provisions: assign from answering models; when
+    nothing answers, pull an Ollama model (or install a brain GGUF +
+    llama-server) and retry — never just report the empty roster."""
+    steps: list[str] = []
+    try:
+        from ..agents.partner.runtime_meta import (
+            DevonHouseProvisioner, _literary_house, _provision_house)
+        house = _literary_house(context)
+        adapter = DevonHouseProvisioner(context)
+        report = _provision_house(house, adapter)
+        ok_count = int((report.get("summary") or {}).get("ok") or 0)
+        total = int((report.get("summary") or {}).get("personas") or 0)
+        if ok_count:
+            return _report(True, "installed",
+                           f"house provisioned: {ok_count}/{total} roles verified",
+                           steps + list(adapter.notes))
+        steps.append("nothing answering — provisioning a local model for the house")
+        # 1. Ollama pull when the server is reachable.
+        pulled = _install_entry(_entry_by_id("ollama-model"), run=_run,
+                                pip_install=_pip)
+        steps.append(f"ollama-model: {pulled.get('status')} — {pulled.get('detail')}")
+        if pulled.get("ok"):
+            adapter2 = DevonHouseProvisioner(context)
+            report = _provision_house(house, adapter2)
+            ok_count = int((report.get("summary") or {}).get("ok") or 0)
+            if ok_count:
+                return _report(True, "installed",
+                               f"house provisioned after Ollama pull: "
+                               f"{ok_count}/{total} roles verified", steps)
+        # 2. Local GGUF + llama-server option.
+        for name in ("llama-server", "brain-qwen3.5-4b"):
+            entry = _entry_by_id(name)
+            rep = _install_entry(entry, run=_run, pip_install=_pip)
+            steps.append(f"{name}: {rep.get('status')} — {rep.get('detail')}")
+        return _report(False, "unavailable",
+                       "house: no answering model yet — local GGUF + "
+                       "llama-server provisioned above; start llama-server "
+                       "on the GGUF (or Ollama) and re-run `/model house`",
+                       steps)
+    except Exception as exc:  # noqa: BLE001
+        return _report(False, "failed", f"house provision failed: {exc}", steps)
+
+
+def _install_any(name: str, box: dict[str, Any], *, context: Any = None,
+                 force: bool = False) -> dict[str, Any]:
+    if name in BACKENDS:
+        result = _provision_legacy([name], box=box, force=force)
+        return (result.get("backends") or {}).get(
+            name, _report(False, "failed", f"no report for {name}"))
+    entry = _entry_by_id(name)
+    if entry.status_only:
+        return _report(True, "status", "status only — trains from journals")
+    if entry.kind == "delegate":
+        return _delegate_install(name, entry, context=context, box=box)
+    return _install_entry(entry, run=_run, pip_install=_pip,
+                          timeout=_config()["timeout_s"])
+
+
+def _verdict(reports: dict[str, dict[str, Any]]) -> tuple[bool, str]:
+    counts: dict[str, int] = {}
+    for rep in reports.values():
+        counts[rep.get("status", "?")] = counts.get(rep.get("status", "?"), 0) + 1
+    bad = sum(counts.get(s, 0) for s in ("failed", "unavailable"))
+    skipped = counts.get("skipped", 0)
+    ok = bad == 0
+    parts = ", ".join(f"{n} {s}" for s, n in sorted(counts.items()))
+    verdict = f"verdict: {'OK' if ok else 'INCOMPLETE'} — {parts}"
+    if skipped:
+        verdict += " (skipped = profile gate; force overrides)"
+    if counts.get("unavailable"):
+        verdict += " (unavailable = hardware/disk floor on this box, named per item)"
+    return ok, verdict
+
+
+def provision_models(backends: Any = None, *,
+                     box: dict[str, Any] | None = None,
+                     force: bool = False, repair: bool = False,
+                     context: Any = None, progress: Any = None,
+                     cancel: Any = None) -> dict[str, Any]:
+    """Install the named items (default: EVERYTHING in the registry).
+
+    ``force`` overrides the profile gate and reinstalls present items;
+    ``repair`` reinstalls corrupt/partial items (detector-failing).
+    Locked against concurrent runs; ``progress(name, rep)`` and a
+    ``cancel`` callable/event are honoured between items.
+    """
+    wanted, unknown = resolve_names(backends)
+    box = dict(box) if box is not None else _measure_box()
+    if unknown:
+        return {"ok": False, "box": box, "backends": {},
+                "learners": learner_status(),
+                "error": "unknown backend(s): " + ", ".join(unknown)
+                         + " — names are: " + ", ".join(ALL_IDS),
+                "verdict": "verdict: INCOMPLETE — unknown name(s), nothing installed"}
+    plan = plan_models(wanted, box=box, force_profile=force)
+    plan_by_id = {r["id"]: r for r in plan["rows"]}
+    reports: dict[str, dict[str, Any]] = {}
+    with _ProvisionLock() as lock:
+        if not lock.acquired:
+            return {"ok": False, "box": box, "backends": {},
+                    "learners": learner_status(),
+                    "error": "another provisioning run holds the lock",
+                    "verdict": "verdict: INCOMPLETE — locked by a concurrent run"}
+        # Legacy character batch keeps its delegate shape.
+        legacy = [n for n in wanted if n in BACKENDS]
+        extra = [n for n in wanted if n not in BACKENDS]
+        # Plan-gated legacy items are reported by the legacy engine
+        # itself (profile/floor/gate); extra items use the plan.
+        if legacy:
+            legacy_result = _provision_legacy(legacy, box=box, force=force,
+                                              repair=repair)
+            reports.update(legacy_result.get("backends") or {})
+            for name in legacy:
+                if progress:
+                    progress(name, reports.get(name) or {})
+        for name in extra:
+            if cancel is not None and (cancel() if callable(cancel)
+                                       else cancel.is_set()):
+                reports[name] = _report(False, "cancelled",
+                                        "cancelled by operator")
+                continue
+            row = plan_by_id[name]
+            if row["action"] == "skip" and not force:
+                reports[name] = _report(True, "already-installed",
+                                        f"{name} already installed")
+            elif row["action"] == "status":
+                reports[name] = _report(True, "status", row["reason"])
+            elif row["action"] == "unavailable" and not force:
+                reports[name] = _report(False, "unavailable", row["reason"])
+            else:
+                reports[name] = _install_any(name, box, context=context,
+                                             force=force)
+                _invalidate_detect_cache(name)
+            if progress:
+                progress(name, reports[name])
+    ok, verdict = _verdict(reports)
+    return {"ok": ok, "box": box, "backends": reports,
+            "learners": learner_status(), "verdict": verdict,
+            "plan": plan}
+
+
+def verify_models(names: Any = None, *, depth: str | None = None,
+                  box: dict[str, Any] | None = None) -> dict[str, Any]:
+    wanted, unknown = resolve_names(names)
+    depth = depth or _config()["verify_depth"]
+    reports = {}
+    for name in wanted:
+        if name in BACKENDS:
+            installed = _cached_detect(name)
+            detail = "detector (module+weights)" if installed else "not installed"
+            if installed and depth in ("smoke", "full") and name in _ENGINE_INSTALL:
+                warm = _env_variant_warm(name, _ENGINE_INSTALL[name].get("warm") or "")
+                if warm:
+                    proc = _run([sys.executable, "-c", warm], timeout=900)
+                    ok = proc.returncode == 0
+                    reports[name] = _report(ok, "verified" if ok else "failed",
+                                            f"smoke {'passed' if ok else 'failed'}")
+                    continue
+            reports[name] = _report(installed,
+                                    "verified" if installed else "missing", detail)
+        else:
+            reports[name] = _verify_entry(_entry_by_id(name), run=_run, depth=depth)
+    ok, verdict = _verdict({k: {**v, "ok": v["ok"]} for k, v in reports.items()})
+    ok = all(r["ok"] for r in reports.values()) and not unknown
+    return {"ok": ok, "backends": reports, "unknown": unknown,
+            "verdict": verdict.replace("INCOMPLETE", "INCOMPLETE")}
+
+
+_LEGACY_PURGE_PATHS = {
+    "sd15": ("imggen",), "ace-step": ("ACE-Step-1.5", "models/acestep-1.5"),
+    "trellis": ("trellis",), "unirig": ("unirig",),
+    "madmom": ("dj/madmom-venv",),
+}
+
+
+def purge_models(names: Any = None, *, mode: str | None = None) -> dict[str, Any]:
+    """Uninstall/purge: bytes under NM_HOME (+ orphan .part sweep)."""
+    wanted, unknown = resolve_names(names)
+    mode = mode or _config()["purge_mode"]
+    reports = {}
+    with _ProvisionLock() as lock:
+        if not lock.acquired:
+            return {"ok": False, "backends": {},
+                    "error": "another provisioning run holds the lock"}
+        for name in wanted:
+            if mode == "rows":
+                reports[name] = _report(True, "purged",
+                                        "rows-only mode: bytes kept by config")
+                continue
+            if name in BACKENDS:
+                from .provisioning_registry import ProvisionEntry
+                fake = ProvisionEntry(
+                    id=name, family="", label=name,
+                    purge_paths=_LEGACY_PURGE_PATHS.get(name, ()))
+                reports[name] = _purge_entry(fake)
+                if name == "piper":
+                    voice = _piper_voice_path()
+                    if voice.is_file():
+                        voice.unlink()
+                        Path(str(voice) + ".json").unlink(missing_ok=True)
+                        reports[name]["detail"] += f"; removed voice {voice}"
+            else:
+                reports[name] = _purge_entry(_entry_by_id(name))
+            _invalidate_detect_cache(name)
+    return {"ok": not unknown, "backends": reports, "unknown": unknown}
+
+
+def update_report(names: Any = None) -> dict[str, Any]:
+    """Drift report: installed vs registry expectation, key health, disk."""
+    wanted, unknown = resolve_names(names)
+    rows = []
+    for name in wanted:
+        row = _row_for(name)
+        installed, detail = _detect_any(name)
+        drift = ""
+        if installed and row["size_mb"]:
+            drift = "present (size is nominal; verify for smoke proof)"
+        elif not installed and not row["status_only"]:
+            drift = "missing — /models install " + name
+        rows.append({**row, "installed": installed, "detail": detail,
+                     "drift": drift})
+    from ..core.paths import disk_free_gb, nm_home
+    return {"ok": not unknown, "rows": rows, "unknown": unknown,
+            "disk_free_gb": round(disk_free_gb(), 2),
+            "nm_home": str(nm_home()), "keys": key_health()}
+
+
+def key_health() -> list[dict[str, Any]]:
+    """Per-service key presence (never values) for the provision registry."""
+    try:
+        from ..accounts.provisioning import PROVISION_REGISTRY
+        return [{"service": svc.id, "display": svc.display,
+                 "env_keys": list(svc.env_keys),
+                 "present": any(os.environ.get(k) for k in svc.env_keys),
+                 "validator": svc.validator or ""}
+                for svc in PROVISION_REGISTRY.values()]
+    except Exception as exc:  # noqa: BLE001
+        return [{"service": "?", "display": f"registry unavailable: {exc}",
+                 "env_keys": [], "present": False, "validator": ""}]
+
+
+def status_rows(names: Any = None) -> list[dict[str, Any]]:
+    wanted, _unknown = resolve_names(names)
+    rows = []
+    for name in wanted:
+        row = _row_for(name)
+        installed, detail = _detect_any(name)
+        rows.append({**row, "installed": installed, "detail": detail})
+    return rows
+
+
+def full_status_text(names: Any = None) -> str:
+    rows = status_rows(names)
+    box = _measure_box()
+    lines = ["📦 models — status (unified registry)",
+             f"box: {box.get('total_ram_gb', '?')} GB RAM, "
+             f"{box.get('free_disk_gb', '?')} GB disk free, "
+             f"profile {box.get('profile') or '?'}"]
+    total = sum(r["size_mb"] for r in rows)
+    have = sum(r["size_mb"] for r in rows if r["installed"])
+    for row in rows:
+        state = "installed" if row["installed"] else "missing"
+        lines.append(f"• {row['id']}: {state} — {row['label']} "
+                     f"({row['size_mb'] / 1024:.2f} GB)"
+                     + (f" — {row['detail']}" if row["detail"] else ""))
+    lines.append(f"registry total: {total / 1024:.1f} GB nominal; "
+                 f"installed: {have / 1024:.1f} GB nominal")
+    lines.append("plan: `/models plan`")
+    lines.append("install all missing: `/models install`")
+    lines.append("verify: `/models verify`")
+    return "\n".join(lines)
+
+
+def ensure_provisioning_job(scheduler: Any) -> list[dict[str, Any]]:
+    """Housekeeping beat: key validation / drift / disk accounting."""
+    hours = _config()["health_interval_hours"]
+    name = "provisioning health"
+    have = {j.get("name") for j in scheduler.list_jobs()}
+    if hours <= 0:
+        return [{"name": name, "scheduled": False,
+                 "detail": "disabled (NM_PROVISION_HEALTH_INTERVAL_HOURS=0)"}]
+    if name in have:
+        return [{"name": name, "already_scheduled": True}]
+    spec = f"every {max(1, int(hours))}h" if hours >= 1 else "every 1h"
+    job = scheduler.add(name, spec, "tool",
+                        {"tool": "__provisioning_tick__", "args": {}},
+                        routine=True, overlap_policy="skip")
+    return [{"name": name, "scheduled": True, "job_id": job.get("id")}]
+
+
+def provisioning_tick() -> dict[str, Any]:
+    """The routine tick body: drift + key health + disk, no installs."""
+    report = update_report()
+    missing = [r["id"] for r in report["rows"]
+               if not r["installed"] and not r["status_only"]]
+    dead_keys = [k["service"] for k in report["keys"] if not k["present"]]
+    return {"ok": True, "missing": missing, "keys_missing": dead_keys,
+            "disk_free_gb": report["disk_free_gb"],
+            "detail": f"{len(missing)} missing, {len(dead_keys)} key(s) absent, "
+                      f"{report['disk_free_gb']} GB free at NM_HOME"}
+
+
+def register(registry: Any) -> None:
+    """Brain tools: Devon provisions herself (capability-gated)."""
+    from ..core.policy import Capability
+
+    @registry.register(
+        "provisioning_status",
+        description="Unified provisioning status: every model/backend/"
+                    "binary in the registry, installed or missing, sizes, "
+                    "disk. Use before installing anything.",
+        capability=Capability.SYS_CONFIG)
+    def provisioning_status(names: str = "") -> dict[str, Any]:
+        return {"ok": True, "report": full_status_text(names or None),
+                "rows": status_rows(names or None)}
+
+    @registry.register(
+        "provisioning_plan",
+        description="Dry-run provisioning plan: per-item source, gate/skip "
+                    "reasons, cumulative disk at NM_HOME, total GB.",
+        capability=Capability.SYS_CONFIG)
+    def provisioning_plan(names: str = "") -> dict[str, Any]:
+        plan = plan_models(names or None)
+        return {"ok": plan["ok"], "report": plan_text(plan), "plan": plan}
+
+    @registry.register(
+        "provisioning_install",
+        description="Install missing models/backends/binaries (default: "
+                    "everything in the unified registry; or named items). "
+                    "force=true overrides profile gate/reinstalls.",
+        capability=Capability.EXEC_INSTALL)
+    def provisioning_install(names: str = "", force: bool = False) -> dict[str, Any]:
+        result = provision_models(names or None, force=force)
+        return {"ok": result["ok"], "report": models_report_text(result),
+                "verdict": result.get("verdict", "")}
+
+    @registry.register(
+        "provisioning_verify",
+        description="Verify installed items with real smoke probes "
+                    "(depth quick|smoke|full).",
+        capability=Capability.SYS_CONFIG)
+    def provisioning_verify(names: str = "", depth: str = "") -> dict[str, Any]:
+        result = verify_models(names or None, depth=depth or None)
+        return {"ok": result["ok"], "backends": result["backends"],
+                "verdict": result["verdict"]}
+
+    @registry.register(
+        "provisioning_key_health",
+        description="Which provisionable services have keys present "
+                    "(presence only, never values).",
+        capability=Capability.SYS_CONFIG)
+    def provisioning_key_health() -> dict[str, Any]:
+        return {"ok": True, "keys": key_health()}
+
+    @registry.register(
+        "__provisioning_tick__",
+        description="Scheduler-internal provisioning health tick.",
+        capability=Capability.SYS_CONFIG)
+    def __provisioning_tick__() -> dict[str, Any]:
+        return provisioning_tick()
