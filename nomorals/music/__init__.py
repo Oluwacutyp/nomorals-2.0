@@ -6,6 +6,11 @@ where each piece could be its own project:
 * :mod:`nomorals.music.track` — the canonical track model.
 * :mod:`nomorals.music.search` — unified search across Spotify,
   SoundCloud, YouTube and the local library.
+* :mod:`nomorals.music.sources` — every other wired music source:
+  the media-chain adapters (MP3.pm, Audiomack, Bandcamp, Archive.org
+  …), the new keyless sources (ccMixter, IMSLP, Audius, Mixcloud,
+  TheAudioDB, Radio Browser), and the key-gated ones (Freesound,
+  Last.fm, Discogs).  See ``docs/MUSIC_SOURCES.md`` for the census.
 * :mod:`nomorals.music.match` — YouTube match scoring (the spotDL
   heart: is this upload *that* song?).
 * :mod:`nomorals.music.download` — downloading: tracks and whole
@@ -24,6 +29,14 @@ where each piece could be its own project:
   team: lyrics, timing, lighting, typography, performer, rendering,
   QA — departments in parallel, streaming render, fast path, QA gate.
 * :mod:`nomorals.music.settings` — settings, with no hard caps.
+* :mod:`nomorals.music.ambiguous` — bare-title modes (popular /
+  discover / list, per command and per chat), the discover
+  rotation across artists/genres/eras/sources, and the recent-play
+  memory that makes the rotation explore.
+* :mod:`nomorals.music.mylist` — the per-user personal list
+  (reply-to save, unlimited), the real shuffle deck, preview
+  clips, and the track-message registry reply commands resolve
+  through.
 
 The older machinery is reused, not duplicated: the Spotify /
 SoundCloud / YouTube connectors, the playback engine, the library,
@@ -41,13 +54,16 @@ from typing import Any
 
 __all__ = [
     "Track", "UnifiedSearch", "SearchResult", "unified_search",
-    "score_candidate", "best_match",
+    "score_candidate", "best_match", "rank_candidates",
     "DownloadStore", "DownloadRecord",
-    "list_variants", "render_variant",
+    "list_variants", "render_variant", "render_album",
     "write_lyrics", "lyrics_for",
     "LyricVideoPipeline", "build_lyric_video",
     "PerformerDept", "PerformerState", "ShaderDept", "HtmlCanvasDept",
     "MusicSettings", "music_settings",
+    "parse_ambiguous_mode", "choose_ambiguous", "find_similar",
+    "RecentPlays", "PersonalListStore", "ShuffleDeck", "preview_for",
+    "TrackMessageRegistry",
 ]
 
 _LAZY: dict[str, tuple[str, str]] = {
@@ -57,10 +73,23 @@ _LAZY: dict[str, tuple[str, str]] = {
     "unified_search": ("nomorals.music.search", "unified_search"),
     "score_candidate": ("nomorals.music.match", "score_candidate"),
     "best_match": ("nomorals.music.match", "best_match"),
+    "rank_candidates": ("nomorals.music.match", "rank_candidates"),
     "DownloadStore": ("nomorals.music.library", "DownloadStore"),
     "DownloadRecord": ("nomorals.music.library", "DownloadRecord"),
     "list_variants": ("nomorals.music.variants", "list_variants"),
     "render_variant": ("nomorals.music.variants", "render_variant"),
+    "render_album": ("nomorals.music.variants", "render_album"),
+    "parse_ambiguous_mode": ("nomorals.music.ambiguous",
+                             "parse_ambiguous_mode"),
+    "choose_ambiguous": ("nomorals.music.ambiguous",
+                         "choose_ambiguous"),
+    "find_similar": ("nomorals.music.ambiguous", "find_similar"),
+    "RecentPlays": ("nomorals.music.ambiguous", "RecentPlays"),
+    "PersonalListStore": ("nomorals.music.mylist", "PersonalListStore"),
+    "ShuffleDeck": ("nomorals.music.mylist", "ShuffleDeck"),
+    "preview_for": ("nomorals.music.mylist", "preview_for"),
+    "TrackMessageRegistry": ("nomorals.music.mylist",
+                             "TrackMessageRegistry"),
     "write_lyrics": ("nomorals.music.lyrics_write", "write_lyrics"),
     "lyrics_for": ("nomorals.music.lyrics_write", "lyrics_for"),
     "LyricVideoPipeline": ("nomorals.music.lyric_video",

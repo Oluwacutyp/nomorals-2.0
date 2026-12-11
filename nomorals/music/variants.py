@@ -39,6 +39,7 @@ from typing import Any, Callable
 __all__ = [
     "Variant", "VARIANTS", "register_variant", "get_variant",
     "list_variants", "parse_variant", "render_variant",
+    "render_album",
     "render_8d", "variant_names", "PLAY_AUTO_VERSIONS",
 ]
 
@@ -274,6 +275,34 @@ def render_variant(audio: str | os.PathLike[str], variant: str | Variant,
     _write_marker(dest, spec, p)
     return {"ok": True, "output": str(rendered["output"]),
             "variant": spec.key, "cached": False, "reason": ""}
+
+
+def render_album(paths: list[str] | list[os.PathLike[str]],
+                 variant: str | Variant, *,
+                 out_dir: str | os.PathLike[str] | None = None,
+                 use_cache: bool = True) -> list[dict[str, Any]]:
+    """Render ``variant`` of a whole album — one render per track.
+
+    The album variant is the per-track variant applied to the whole
+    album, through the same cached :func:`render_variant`: a track
+    already rendered in that variant is reused (``cached: True``),
+    never re-rendered.  The original files are never touched — each
+    render lands as a new ``{stem}-{slug}.wav`` file next to its
+    source.  Returns one result dict per input path, in album
+    order, each with ``source`` (the original path), ``ok``,
+    ``output``, ``variant``, ``cached`` and ``reason``.  Never
+    raises.
+    """
+    results: list[dict[str, Any]] = []
+    for path in (paths or []):
+        try:
+            res = render_variant(path, variant, out_dir=out_dir,
+                                 use_cache=use_cache)
+        except Exception as exc:  # noqa: BLE001 - one bad track
+            res = {"ok": False, "output": "", "variant": str(variant),
+                   "cached": False, "reason": str(exc)}
+        results.append({"source": str(path), **res})
+    return results
 
 
 def _write_marker(dest: Path, spec: Variant, src: Path) -> None:

@@ -45,6 +45,13 @@ class MusicSettings:
     suno_api_base: str = ""
     #: Suno-compatible API key (empty = unconfigured).
     suno_api_key: str = ""
+    #: Ambiguous-title mode when no command/button says otherwise:
+    #: ``popular`` (top match + alternatives shown), ``discover``
+    #: (rotated pick), or ``list`` (show all, pick first).  A
+    #: per-command mode word or a button always overrides this for
+    #: that request; a per-chat default overrides it for that chat.
+    #: Env ``NM_MUSIC_AMBIGUOUS_MODE``.
+    ambiguous_mode: str = "popular"
 
     @classmethod
     def from_env(cls, home: str | os.PathLike[str] | None = None) -> "MusicSettings":
@@ -54,6 +61,10 @@ class MusicSettings:
         max_tracks = get("MAX_TRACKS")
         max_lib = get("MAX_LIBRARY_ENTRIES")
         max_conc = get("MAX_CONCURRENT")
+        amb = (get("AMBIGUOUS_MODE", "popular") or "popular"
+               ).strip().lower()
+        if amb not in ("popular", "discover", "list"):
+            amb = "popular"
         return cls(
             download_dir=get("DOWNLOAD_DIR") or str(home_p / "data" / "music"),
             audio_format=get("AUDIO_FORMAT", "mp3") or "mp3",
@@ -67,6 +78,7 @@ class MusicSettings:
             or "standard",
             suno_api_base=get("SUNO_API_BASE"),
             suno_api_key=get("SUNO_API_KEY"),
+            ambiguous_mode=amb,
         )
 
     @classmethod
@@ -95,6 +107,7 @@ class MusicSettings:
             "lyric_video_quality": self.lyric_video_quality,
             "suno_api_base": self.suno_api_base,
             "suno_api_key": bool(self.suno_api_key),
+            "ambiguous_mode": self.ambiguous_mode,
         }
 
 

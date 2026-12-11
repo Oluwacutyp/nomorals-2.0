@@ -21015,18 +21015,15 @@ class RuntimeGroupMixin:
                 return (f"💎 {grant['name']} is yours — granted "
                         "for gems and ledgered.")
             # arg-gated items refuse BEFORE the charge: a DJ request
-            # with no party live, or a nickname with no name, must
-            # never take sparks for nothing.
+            # with no track, or a nickname with no name, must never
+            # take sparks for nothing.  A DJ Request with a track
+            # but no live party is NOT refused — the buy banks a
+            # priority token for the next party (the token is the
+            # value; _gshop_dj_request banks it, never loses it).
             if item_id == "dj_request":
                 if not arg:
                     return ("DJ Request needs a track: "
                             "`gshop buy dj_request <track title>`.")
-                from ...community.parties import live_party
-                _mgr, _party = live_party(self.context, key)
-                if _party is None:
-                    return ("no party is live right now — DJ requests "
-                            "queue into a live party. Your sparks were "
-                            "not spent; start a party first.")
             if item_id == "nickname_change" and not arg:
                 return ("Nickname Change needs a name: "
                         "`gshop buy nickname_change <name>`.")
@@ -21060,28 +21057,22 @@ class RuntimeGroupMixin:
                             "claimed for my bot-system posts, so I'm "
                             "not dropping it here. Your sparks were "
                             "not spent.")
-            # DJ Request (dead-things revival): refusal BEFORE
-            # charging — a DJ Request only means something while a
-            # party is live in this group. ``/gshop buy dj_request
-            # <track>`` also queues that track immediately, spending
-            # the token the purchase banks.
+            # DJ Request: parse the track title (``/gshop buy
+            # dj_request <track>`` — the title rides ``arg``, or
+            # embedded in the item id) and keep the party manager
+            # for the post-buy queue.  No live-party refusal here —
+            # the buy banks a priority token when no party is live
+            # (see _gshop_dj_request); the token is the value.
             dj_track = ""
             dj_manager = None
             if item_id == "dj_request" \
                     or item_id.startswith("dj_request "):
-                dj_track = item_id[len("dj_request"):].strip()
+                dj_track = (item_id[len("dj_request"):].strip()
+                            or (arg or "").strip())
                 item_id = "dj_request"
-                from ...community.parties import (
-                    _party_manager,
-                    dj_request_purchase_check,
-                )
+                from ...community.parties import _party_manager
                 dj_manager = _party_manager(self.context,
                                             chat=message.chat)
-                _ok, _reason = dj_request_purchase_check(
-                    key, store=dj_manager.store)
-                if not _ok:
-                    return ("🎧 " + _reason + " Hold your sparks "
-                            "and buy it when the party starts.")
             grant = surface.economy.buy_status(key, user_id, item_id)
             if grant is None:
                 item = STATUS_SHOP.get(item_id)
@@ -21205,7 +21196,6 @@ class RuntimeGroupMixin:
                     or message.sender or "a member"
                 return (f"😀 {result}\nBought with sparks for {who} "
                         "— it's yours in this group, in /customemoji.")
-
             return (f"✨ {grant['name']} is yours — granted and "
                     "ledgered.")
         from ...social.chat.typography import Card, sparks

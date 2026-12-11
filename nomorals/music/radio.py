@@ -33,6 +33,13 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from .themes import (
+    ThemeProfile,
+    resolve_theme,
+    theme_banner,
+    theme_queries,
+    theme_score,
+)
 from .track import Track, normalize_text
 
 __all__ = [
@@ -48,15 +55,19 @@ ListFn = Callable[[], list[Track]]
 
 
 def similarity_score(seed: Track, cand: Track, *,
-                     direction: str = "like") -> float:
+                     direction: str = "like",
+                     theme: ThemeProfile | None = None) -> float:
     """How well ``cand`` follows ``seed`` on this station.
 
     Same artist is the strongest signal, then same album, then
     same genre, then a similar length.  ``direction="different"``
     flips the artist signal: a *new* artist scores instead, so
     steering away from the seed actually discovers instead of
-    re-picking the same voice.  Scores are plain additive points,
-    not a probability — the caller ranks on them.
+    re-picking the same voice.  ``theme`` adds the party theme's
+    fit (artist/genre/mood match from :mod:`.themes`) on top —
+    a themed pick outranks an unthemed one at the same similarity.
+    Scores are plain additive points, not a probability — the
+    caller ranks on them.
     """
     score = 0.0
     seed_artist = normalize_text(seed.artist)
@@ -82,6 +93,8 @@ def similarity_score(seed: Track, cand: Track, *,
     # A known-good source outranks a bare upload of the same song.
     if cand.source in ("library", "spotify", "soundcloud"):
         score += 0.5
+    if theme is not None:
+        score += theme_score(cand, theme)
     return score
 
 
@@ -148,6 +161,17 @@ class RadioStation:
     current: Track | None = None
     direction: str = "like"
     playing: bool = False
+    # -- party theme -------------------------------------------------
+    # The theme steering this station ("" = unthemed, exactly the
+    # old behaviour).  ``theme_unmapped`` is True when the theme
+    # has no catalogue match — the picks then stay unthemed and
+    # the status line says so, instead of forcing a bad match.
+    # ``theme_no_match`` is True when the theme maps but the
+    # current pool holds no themed track — the station plays open
+    # for that pick rather than going silent.
+    theme: str = ""
+    theme_unmapped: bool = False
+    theme_no_match: bool = False
     history: list[str] = field(default_factory=list)
     pool_exhausted: bool = False
 
@@ -170,6 +194,12 @@ class RadioStation:
         """Stop the station; the history is kept for the report."""
         self.playing = False
         self.current = None
+        # A stopped station steers nothing: the next start (or
+        # the next party) sets its own theme, never inherits a
+        # stale one.
+        self.theme = ""
+        self.theme_unmapped = False
+        self.theme_no_match = False
 
     def steer(self, direction: str) -> str:
         """``like`` (more of the same) or ``different`` (discover)."""
@@ -178,16 +208,50 @@ class RadioStation:
         self.direction = direction
         return direction
 
+    def set_theme(self, theme: str) -> bool:
+        """Steer the station by a party theme.  Returns True when
+        the theme maps to the catalogue (or is cleared); False
+        when the theme has no good mapping — the name is still
+        recorded, so the status line can say so honestly, and the
+        picks stay exactly as unthemed.  A theme change steers
+        from the NEXT pick on: nothing already playing changes."""
+        name = (theme or "").strip()[:80]
+        self.theme = name
+        self.theme_unmapped = bool(name) and resolve_theme(name) is None
+        self.theme_no_match = False
+        return True if not name else not self.theme_unmapped
+
+    @property
+    def theme_profile(self) -> ThemeProfile | None:
+        """The mapped profile for the station's theme, if any."""
+        return resolve_theme(self.theme) if self.theme else None
+
     # -- the DJ ----------------------------------------------------
 
     def next_track(self) -> Track | None:
-        """Pick the next track.  None = nothing left to play."""
+        """Pick the next track.  None = nothing left to play.
+
+        A mapped theme restricts the pool to themed tracks — the
+        DJ must play the theme, not just prefer it: a same-artist
+        similarity bonus would otherwise outvote the theme every
+        time.  The theme score still ranks *within* the theme, so
+        the closest voice in the theme wins.  When the pool holds
+        no themed track at all, the station plays open for that
+        pick (``theme_no_match``) rather than going silent."""
         if not self.playing or self.seed is None:
             return None
+        profile = self.theme_profile
         pool = self._candidate_pool()
+        if profile is not None:
+            themed = [t for t in pool if theme_score(t, profile) > 0]
+            if themed:
+                pool = themed
+                self.theme_no_match = False
+            else:
+                self.theme_no_match = True
         ranked = sorted(
             ((similarity_score(self.current or self.seed, t,
-                               direction=self.direction), t)
+                               direction=self.direction, theme=profile), t)
              for t in pool if t.key not in self.history),
             key=lambda st: (-st[0], st[1].display))
         if not ranked:
@@ -195,7 +259,7 @@ class RadioStation:
             # than going silent, and say so.
             ranked = sorted(
                 ((similarity_score(self.current or self.seed, t,
-                                   direction=self.direction), t)
+                                   direction=self.direction, theme=profile), t)
                  for t in pool),
                 key=lambda st: (-st[0], st[1].display))
             self.pool_exhausted = True
@@ -205,6 +269,82 @@ class RadioStation:
         self.current = pick
         self.history.append(pick.key)
         return pick
+
+    def _suggest_ranked(self, pool: list[Track], base: Track,
+                        n: int) -> list[tuple[Track, bool]]:
+        """Rank a candidate pool as suggestions: theme first, then
+        one off-theme option — clearly marked, never hidden.  With
+        no (or an unmapped) theme everything is on-theme, because
+        there is no theme to be off."""
+        profile = self.theme_profile
+        ranked = sorted(
+            pool,
+            key=lambda t: (
+                -(theme_score(t, profile) if profile else 0.0),
+                -similarity_score(base, t, direction=self.direction,
+                                  theme=profile),
+                t.display))
+        if profile is None:
+            return [(t, True) for t in ranked[:n]]
+        on = [t for t in ranked if theme_score(t, profile) > 0]
+        off = [t for t in ranked if theme_score(t, profile) <= 0]
+        picks = [(t, True) for t in on[:max(n - 1, 0)]]
+        if off:
+            picks.append((off[0], False))
+        elif len(picks) < n:
+            picks.extend((t, True) for t in on[len(picks):n])
+        if not picks:
+            picks = [(t, False) for t in off[:n]]
+        return picks[:n]
+
+    def suggest_next(self, n: int = 5) -> list[tuple[Track, bool]]:
+        """What the DJ would play next, as suggestions: theme
+        first, then one off-theme option — clearly marked, never
+        hidden.  Each item is ``(track, on_theme)``; with no theme
+        (or an unmapped one) everything is on-theme, because there
+        is no theme to be off.  Suggestions never change playback
+        state and never consume the history.
+        """
+        if not self.playing or self.seed is None:
+            return []
+        pool = [t for t in self._candidate_pool()
+                if t.key not in self.history]
+        if not pool:
+            pool = self._candidate_pool()
+        return self._suggest_ranked(pool, self.current or self.seed, n)
+
+    def suggest_from(self, seed_query: str,
+                     n: int = 5) -> list[tuple[Track, bool]]:
+        """Suggestions from a seed query, without starting the
+        station or touching playback state: the pool is the seed's
+        neighbourhood plus the theme's, ranked the same way as
+        :meth:`suggest_next`.  [] when the seed finds nothing."""
+        if not (seed_query or "").strip():
+            return []
+        found = self._search(seed_query.strip(), _SEARCH_LIMIT)
+        if not found:
+            return []
+        seed = found[0]
+        profile = self.theme_profile
+        queries: list[str] = []
+        if profile is not None:
+            queries.extend(theme_queries(profile))
+        queries.append(seed_query.strip())
+        if seed.artist:
+            queries.append(seed.artist)
+        if seed.genre:
+            queries.append(seed.genre)
+        pool: dict[str, Track] = {}
+        for q in queries:
+            for t in self._search(q, _SEARCH_LIMIT):
+                pool.setdefault(t.key, t)
+        if self.personal_list is not None:
+            try:
+                for t in self.personal_list() or []:
+                    pool.setdefault(t.key, t)
+            except Exception:  # noqa: BLE001 - list is optional
+                pass
+        return self._suggest_ranked(list(pool.values()), seed, n)
 
     def skip(self) -> Track | None:
         """Skip the current track — same as picking the next one."""
@@ -218,6 +358,11 @@ class RadioStation:
         if cur is None:
             return []
         queries: list[str] = []
+        # The theme leads: its artists and genres shape the pool
+        # before the seed's own neighbourhood does.
+        profile = self.theme_profile
+        if profile is not None:
+            queries.extend(theme_queries(profile))
         if cur.artist:
             queries.append(cur.artist)
         if cur.genre:
@@ -260,9 +405,21 @@ class RadioStation:
         seed = f" (seed: {self.seed.display})" if self.seed else ""
         note = " — pool heard through, repeats from here" \
             if self.pool_exhausted else ""
+        theme_note = ""
+        if self.theme:
+            if self.theme_unmapped:
+                theme_note = (f"\ntheme: {self.theme} — no match in the "
+                              "catalogue, so the DJ plays open")
+            elif self.theme_no_match:
+                theme_note = (f"\ntheme: {theme_banner(self.theme)} — "
+                              "no themed tracks in the pool right now, "
+                              "playing open for this pick")
+            else:
+                theme_note = f"\ntheme: {theme_banner(self.theme)}"
         return (f"📻 now playing: {self.current.display}{seed}\n"
                 f"direction: {self.direction} · "
-                f"heard this session: {len(self.history)}{note}")
+                f"heard this session: {len(self.history)}{note}"
+                f"{theme_note}")
 
     def actions(self) -> list[tuple[str, str]]:
         """Button payloads for the current screen (label, command)."""
@@ -280,6 +437,8 @@ class RadioStation:
 #: class).  A group with a party radio and a ``/play radio`` must
 #: hear ONE station, so all three call :func:`shared_radio_manager`
 #: instead of building their own manager.
+#: (Ported from feat/listening-party, 2026-12-11 — the listening
+#: party's shared-station wiring, unchanged.)
 _SHARED_MANAGER: "RadioManager | None" = None
 _SHARED_LOCK = threading.Lock()
 
@@ -330,12 +489,15 @@ class RadioManager:
 
 
 # ---------------------------------------------------------------------------
-# Chat wiring — LANDED on feat/listening-party (was a pending hook):
+# Chat wiring — LANDED on feat/listening-party (was a pending hook),
+# ported here 2026-12-11:
 #
 # * tools.py ``register()`` — ``music_radio`` tool, dispatching
 #   ``parse_radio_command`` through :func:`shared_radio_manager`.
 # * runtime_media.py ``/play`` — ``/play radio <seed>`` routes to the
 #   same shared manager; the station's ``actions()`` are the buttons.
+#   (That half is still a follow-up hook: the ``/play`` dispatcher
+#   routes through the shared manager when it lands.)
 # * ``/identify`` (see identify.py) is the voice-note reply flow:
 #   reply to a voice note / audio message with ``/identify``.
 # ---------------------------------------------------------------------------

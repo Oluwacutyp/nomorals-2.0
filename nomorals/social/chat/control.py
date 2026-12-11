@@ -1076,6 +1076,8 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "music": (0, None),      # /music <topic> [style] | styles | song [slug] | bed | full | voices
     "distribute": (0, 1),   # /distribute [song.wav] | legal
     "play": (0, None),       # /play <paths…> | status | queue | pause | … | L <artist>
+    "mylist": (0, None),     # /mylist [add|remove|shuffle|play|preview|similar] — your personal list (per user, unlimited)
+    "save": (0, None),       # /save — reply to any song message to add it to your list (preview first, unless "now")
     "download": (1, None),   # /download <url> [audio] — any-URL media downloader
     "tiktok": (1, None),     # /tiktok <url> [audio] — TikTok downloader (watermark-honest routes)
     "ttdl": (1, None),       # alias of /tiktok
@@ -1394,6 +1396,9 @@ _HELP_TEXT = "\n".join(
         "  /play status | queue | pause | resume | stop | next | prev",
         "  /play seek <s> | volume <n> | remove <n> | clear",
         "  /play L <artist>                        a random album from the artist — every track sent",
+        "  /play discover <title> | list <title>     bare-title modes: rotate a different version, or list them all",
+        "  /mylist [shuffle|play|remove <n>]        your personal list (per user, unlimited) — reply /save to any song to add it",
+        "  /save                                    reply to a song message: hear a preview, then save it to your list",
         "  /video <query> [platform]               find videos across the web (ranked)",
         "  /video download <url> [audio]           download it (yt-dlp)",
         "  /video explain <preset> <content>       Manim-class explainer video (narrated)",

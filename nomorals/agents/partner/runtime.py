@@ -14496,6 +14496,19 @@ class PartnerRuntime(
         if kind == "distribute":
             return self._control_distribute(command.tail or arg,
                                            chat_key=chat_key)
+        if kind == "mylist":
+            # The personal list: per user, unlimited.  The message
+            # rides along so reply-to commands (/mylist add, remove,
+            # preview, similar) can resolve the song the user
+            # replied to.
+            return self._control_mylist(command.tail or arg,
+                                        chat_key=chat_key,
+                                        message=message)
+        if kind == "save":
+            # /save is /mylist add on the replied-to song message.
+            return self._control_mylist(
+                "add " + (command.tail or arg),
+                chat_key=chat_key, message=message)
         if kind == "play":
             # The owner key binds any pick-list this play opens to
             # the requesting user (Living Chat P1 targeting). It

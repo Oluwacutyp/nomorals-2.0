@@ -14,6 +14,11 @@ Default sources (in priority order):
 * ``soundcloud`` — the SoundCloud connector (keyless)
 * ``youtube`` — yt-dlp search through the playback engine
 * ``library`` — the local library (files the user already has)
+* plus everything in :mod:`nomorals.music.sources`: the media-chain
+  adapters (MP3.pm first — the owner's pinned order), the new
+  keyless sources (ccMixter, IMSLP, Audius, Mixcloud, TheAudioDB,
+  Radio Browser), and the key-gated ones when configured
+  (Freesound, Last.fm, Discogs)
 """
 
 from __future__ import annotations
@@ -27,8 +32,19 @@ __all__ = ["UnifiedSearch", "SearchResult", "SourceFn", "SOURCE_PRIORITY"]
 
 #: Source priority for ranking: an exact Spotify identity outranks a
 #: YouTube upload of the same song; local files outrank both (already
-#: owned, zero fetch).
-SOURCE_PRIORITY = ("library", "spotify", "soundcloud", "youtube")
+#: owned, zero fetch).  Direct-download sources (MP3.pm first — the
+#: owner's pinned order on main) outrank YouTube reposts; preview /
+#: metadata-only sources rank last, since they can identify a track
+#: but never deliver its audio.
+SOURCE_PRIORITY = (
+    "library", "spotify", "soundcloud",
+    "mp3pm", "mp3juice", "audius", "archiveorg", "jamendo",
+    "ccmixter", "imslp", "netnaija", "loadedhitz", "mdundo",
+    "audiomack", "bandcamp", "fma", "jiosaavn", "radio-browser",
+    "mixcloud", "youtube",
+    "theaudiodb", "musicbrainz", "openverse", "wikimedia",
+    "itunes", "deezer", "boomplay", "freesound", "lastfm", "discogs",
+)
 
 SourceFn = Callable[[str, int], list[Track]]
 
@@ -159,6 +175,15 @@ def default_sources(context: Any = None) -> dict[str, SourceFn]:
     sources["soundcloud"] = _soundcloud
     sources["youtube"] = _youtube
     sources["library"] = _library
+    # The external sources (media-chain adapters + new keyless
+    # sources + gated ones when configured).  A failure to import
+    # or build them leaves the core four standing — the search
+    # still runs and names the gap in the report.
+    try:
+        from .sources import external_sources
+        sources.update(external_sources())
+    except Exception:  # noqa: BLE001 - core sources still work
+        pass
     return sources
 
 

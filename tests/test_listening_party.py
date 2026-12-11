@@ -1,5 +1,9 @@
 """Tests for the listening-party audio layer.
 
+Ported from feat/listening-party (2026-12-11), unchanged — the
+party's audio layer (resolve → deliver, auto-advance, skip,
+radio as the auto-DJ inside the party, DJ Request fulfilment)
+now lives on this branch, and these tests pin it here.
 The party is extended, not replaced: ``Party``/``PartyManager``
 gain real audio (resolve → deliver), auto-advance, skip, radio as
 the auto-DJ inside the party, and DJ Request fulfilment.  All

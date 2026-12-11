@@ -999,9 +999,15 @@ class RuntimeMediaMixin:
                     return self._play_deliver_fetched(
                         _chat, _result, _payload)
             return _registry_play.registry_play_text(_result)
+        # Track-button verbs (the callbacks the buttons on a
+        # delivered song re-enter as) — "next" is already a transport
+        # action, so the next-version button says "nextver"; the
+        # rest are free.  The album verbs live here too.
         actions = {"add", "pause", "resume", "stop", "seek", "volume",
                    "next", "prev", "queue", "remove", "clear", "status",
                    "pick", "ver", "lyrics", "dl", "video",
+                   "nextver", "discover", "allver", "save",
+                   "saveconfirm", "saveskip", "similar", "preview",
                    "albumnext", "albumver", "albumlist"}
         parts = tail.split(None, 1)
         first = parts[0].lower() if parts else ""
@@ -1045,6 +1051,16 @@ class RuntimeMediaMixin:
         else:
             action, rest = "play", tail
         rest = (rest or "").strip()
+        # Ambiguous-title mode words (/play discover <title>, /play
+        # list <title>, /play <title> list): parsed only for a plain
+        # play query, never for a button verb — "play discover
+        # <token>" is a button tap, not a mode word.  The mode rides
+        # this request only; it never changes anyone's setting.
+        _amb_mode: str | None = None
+        if action == "play":
+            from ...music.ambiguous import parse_ambiguous_mode
+            _amb_mode, rest = parse_ambiguous_mode(rest)
+            rest = (rest or "").strip()
         # forced-source prefixes: "spotify:<query>" / "youtube:<query|url>"
         forced: str = ""
         low_rest = rest.lower()
@@ -1076,6 +1092,14 @@ class RuntimeMediaMixin:
                 # A Lyric-video-button tap — the token carries the song.
                 return self._play_lyric_video_button(
                     rest, chat_key, claim_key=claim_key,
+                    owner_key=owner_key)
+            if action in ("nextver", "discover", "allver", "save",
+                          "saveconfirm", "saveskip", "similar",
+                          "preview"):
+                # A track-button tap — the token carries the song
+                # (and, for next/discover/list, its candidates).
+                return self._play_track_button(
+                    rest, action, chat_key, claim_key=claim_key,
                     owner_key=owner_key)
             if action in ("albumnext", "albumver", "albumlist"):
                 # An album-summary button tap — the token carries
@@ -1159,8 +1183,63 @@ class RuntimeMediaMixin:
                 # keeps the user's words.
                 speed_hint, clean_rest = self._play_strip_speed_hint(
                     clean_rest)
+                title_q, artist_q = parse_title_artist(clean_rest)
                 if (chat is not None and not _is_urlish and not _is_pathish
                         and not is_specific(clean_rest)):
+                    if not (artist_q or "").strip():
+                        # Bare title: the ambiguous modes apply when
+                        # the sweep shows the same title from 2+
+                        # artists — that is the "many songs share
+                        # that title" case, not every vague query.
+                        try:
+                            _cands, _det = SourceResolver(
+                                self.context).search_candidates_detailed(
+                                    clean_rest)
+                        except Exception as e:
+                            record_failure("runtime_media.RuntimeMediaMixin._control_play:ambiguous", e)
+                            _cands, _det = [], []
+                        from ...music.ambiguous import normalize_candidate
+                        _artists = {
+                            str(normalize_candidate(c).get("artist")
+                                or "").strip().lower()
+                            for c in (_cands or [])
+                            if normalize_candidate(c).get("artist")}
+                        if len(_artists) >= 2:
+                            _mode = _amb_mode or self._play_chat_mode(
+                                chat_key)
+                            if _mode == "list":
+                                token = PickCache.store(
+                                    list(_cands), chat_key or "",
+                                    owner_key=owner_key)
+                                if token:
+                                    return format_picklist(
+                                        list(_cands), clean_rest,
+                                        token) + (
+                                        f"\n{len(_artists)} artists "
+                                        "share this title — reply with "
+                                        "the number to play it.")
+                            from ...core.ids import new_short_id
+                            from ...core.progress_events import (
+                                SEARCHING, ProgressTracker)
+                            _amb_tracker = ProgressTracker(
+                                op_id=new_short_id("dl"), title=rest)
+                            _amb_tracker.set_stage(
+                                SEARCHING,
+                                note="looking for the track")
+                            from ...media.music_card import (
+                                render_music_stage)
+                            return self._play_download_bg(
+                                chat, chat_key, render_music_stage(
+                                    title_q or rest, artist_q,
+                                    "⏳ looking for the track…"),
+                                lambda: self._play_ambiguous_send(
+                                    engine, clean_rest, rest, title_q,
+                                    artist_q, chat, _mode, chat_key,
+                                    owner_key),
+                                title=rest, artist=artist_q,
+                                tracker=_amb_tracker,
+                                claim_key=claim_key,
+                                requester_id=owner_key)
                     # Vague query in chat → old-school pick-list instead of
                     # auto-downloading the top guess.  Never raises.
                     try:
@@ -1180,7 +1259,6 @@ class RuntimeMediaMixin:
                     # No candidates (or cache hiccup) → fall through to
                     # the normal auto-resolve so the user still gets an
                     # honest tried-list instead of silence.
-                title_q, artist_q = parse_title_artist(clean_rest)
                 search_q = search_query_for(title_q, artist_q) or clean_rest
                 # Step 4 Ekiti lexicon: search-normalize Ekiti → standard
                 # Yoruba for source queries; the ORIGINAL stays in `rest`
@@ -1416,6 +1494,7 @@ class RuntimeMediaMixin:
             format_album_summary,
         )
         from ...media.playback import PlaybackEngine
+        from ...music.variants import parse_variant
 
         raw = (artist or "").strip()
         if not raw:
@@ -1437,7 +1516,17 @@ class RuntimeMediaMixin:
         # reverb") — strip them all from the artist name; the
         # album renders in the first one found (one variant per
         # album — the summary buttons re-render in another).
-        variant, variants, cleaned = self._play_album_parse_variants(raw)
+        # parse_variant strips the "+" joiner, so the combo
+        # "slowed + reverb" parses as one variant, not two.
+        from ...music.variants import parse_variant
+        variants: list[str] = []
+        cleaned = raw
+        while True:
+            _v, cleaned = parse_variant(cleaned)
+            if not _v:
+                break
+            variants.append(_v)
+        variant = variants[0] if variants else ""
         variant_note = ""
         if len(variants) > 1:
             variant_note = (
@@ -1571,6 +1660,7 @@ class RuntimeMediaMixin:
                 report_progress(progress)
             except Exception:  # noqa: BLE001
                 pass
+
             self._job_ack_progress(render_music_stage(
                 album.artist, "", f"⏳ {progress}"))
             text, sent = self._play_album_track(
@@ -1618,6 +1708,7 @@ class RuntimeMediaMixin:
         from ...media.picklist import PickCache
 
         try:
+            from ...media.play_album import Album
             marker = {
                 "marker": "album_record",
                 "artist": str(artist or ""),
@@ -1683,7 +1774,8 @@ class RuntimeMediaMixin:
             for a in albums]
         token = ""
         try:
-            token = PickCache.store(rows, chat_key="") or ""
+            token = PickCache.store(rows, chat_key="",
+                                    owner_key=owner_key) or ""
         except Exception:  # noqa: BLE001
             token = ""
         lines = [f"🎵 albums by {artist}:"]
@@ -4271,12 +4363,13 @@ class RuntimeMediaMixin:
                 f"{payload.get('verify_why') or 'not probed'})")
         send_path = self._delivery_path(path, title, artist)
         send_path = self._tag_delivery_copy(send_path, title, artist)
-        # Version buttons ride the delivered song, like every other
-        # /play delivery — the record is the fetched file itself.
-        token = self._play_store_version_record(
+        # Version + track buttons ride the delivered song, like
+        # every other /play delivery — the record is the fetched
+        # file itself.
+        keyboard = self._play_song_keyboard(
             title, artist, str(result.query or title), "file",
-            send_path, float(payload.get("duration_s") or 0.0))
-        keyboard = (self._play_version_keyboard(token) if token else None)
+            send_path, float(payload.get("duration_s") or 0.0),
+            chat_key=f"{chat.platform}:{chat.chat_id}")
         extra_bits.append(self._play_version_hint(title).strip("\n"))
         line = render_music_caption(title, artist,
                                     extra="\n".join(extra_bits))
@@ -4533,7 +4626,9 @@ class RuntimeMediaMixin:
     def _play_send_in_chat_result(self, engine: Any, item: dict[str, Any],
                                   chat: Any, *,
                                   note: str = "",
-                                  version_buttons: bool = True
+                                  version_buttons: bool = True,
+                                  track_candidates: list[dict[str, Any]] | None = None,
+                                  extra_note: str = ""
                                   ) -> tuple[str, bool]:
         """Same as :meth:`_play_send_in_chat`, plus whether the file
         was actually sent — callers that consume state on success
@@ -4631,20 +4726,23 @@ class RuntimeMediaMixin:
         extra_bits: list[str] = []
         if note:
             extra_bits.append(note)
-        # Version buttons ride the delivered song: store the record
-        # the tap resolves to, build the keyboard, name the typed
-        # grammar for surfaces without buttons. The buttons kwarg is
-        # passed ONLY when a keyboard exists — gateway fakes that
-        # predate it must not break (the real gateway accepts it).
+        if extra_note:
+            extra_bits.append(extra_note)
+        # Version + track buttons ride the delivered song: store the
+        # record the tap resolves to, build the keyboard, name the
+        # typed grammar for surfaces without buttons. The buttons
+        # kwarg is passed ONLY when a keyboard exists — gateway
+        # fakes that predate it must not break (the real gateway
+        # accepts it).
         keyboard: list[list[tuple[str, str]]] | None = None
         if version_buttons:
-            token = self._play_store_version_record(
+            keyboard = self._play_song_keyboard(
                 title, artist,
                 str(item.get("title") or title),
                 str(item.get("kind") or ""), send_path,
-                float(item.get("duration") or 0.0))
-            if token:
-                keyboard = self._play_version_keyboard(token)
+                float(item.get("duration") or 0.0),
+                candidates=track_candidates,
+                chat_key=f"{chat.platform}:{chat.chat_id}")
             extra_bits.append(self._play_version_hint(title).strip("\n"))
         line = render_music_caption(title, artist,
                                     extra="\n".join(extra_bits))
@@ -4669,6 +4767,10 @@ class RuntimeMediaMixin:
                 err = str(getattr(res, "error", "") or "send failed")
                 return (f"had the file but couldn't send it: {err} "
                         f"(it's saved on the server at {path})"), False
+            self._play_register_sent_track(
+                chat, res, title, artist,
+                str(item.get("kind") or ""), send_path,
+                float(item.get("duration") or 0.0))
             return line, True
         except Exception as exc:  # noqa: BLE001
             return (f"had the file but couldn't send it: {exc} "
@@ -4812,6 +4914,27 @@ class RuntimeMediaMixin:
             return None
         return record
 
+    def _play_register_sent_track(self, chat: Any, res: Any,
+                                  title: str, artist: str, kind: str,
+                                  path: str, duration: float) -> None:
+        """Register a bot-sent track message for reply-to commands
+        (``/save``, ``/mylist add`` …): the reply resolves to the
+        track the bot sent, with its full identity.  Never raises —
+        a registry miss only costs the reply, never the delivery."""
+        try:
+            from ...music.mylist import TrackMessageRegistry
+
+            message_id = str(getattr(res, "message_id", "") or "")
+            if not message_id:
+                return
+            chat_key = f"{chat.platform}:{chat.chat_id}"
+            TrackMessageRegistry.register(
+                chat_key, message_id,
+                {"title": title, "artist": artist, "source": kind,
+                 "path": path, "duration_s": duration})
+        except Exception:  # noqa: BLE001 - registry never breaks send
+            pass
+
     def _play_version_keyboard(self, token: str
                                ) -> list[list[tuple[str, str]]]:
         """The version buttons for a delivered song, in the house 2x2
@@ -4842,7 +4965,213 @@ class RuntimeMediaMixin:
             short = short[:39] + "…"
         return (f"\n🎛 Versions: Reverb · Nightcore · Slowed · Sped up"
                 f" — tap below, or type /play {short} reverb"
-                f"\n📜 Lyrics: tap below, or type /play lyrics {short}")
+                f"\n📜 Lyrics: tap below, or type /play lyrics {short}"
+                f"\n💾 Save · ▶️ Similar · ▶️ Preview: tap below, "
+                f"or reply /save to this song")
+
+    # ── ambiguous titles + track buttons ─────────────────────────
+    # A delivered song carries more than its version buttons: the
+    # track record (this section) is what the Next / Discover /
+    # Show-all / Save / Similar / Preview buttons resolve to.  It
+    # mirrors the version record above — same PickCache, same TTL —
+    # but it holds the FULL track identity plus the ranked
+    # candidates, so a tap never re-derives anything from chat
+    # history.
+
+    def _play_chat_mode(self, chat_key: str) -> str:
+        """This chat's default ambiguous-title mode (its own, else
+        the env default).  Never raises."""
+        try:
+            from ...music.ambiguous import RecentPlays
+            home = getattr(getattr(self.context, "settings", None),
+                           "home", None)
+            return RecentPlays.default(home).chat_mode(chat_key or "")
+        except Exception:  # noqa: BLE001 - the default is popular
+            return "popular"
+
+    def _play_store_track_record(
+            self, title: str, artist: str, query: str, kind: str,
+            path: str, duration: float, *,
+            candidates: list[dict[str, Any]] | None = None,
+            chat_key: str = "") -> str:
+        """Store what a track button needs — the song identity plus
+        the ranked candidates (resolver-shaped dicts, capped) — in
+        PickCache and return the token.  The record is never
+        consumed (several taps must all work), carries a
+        ``track_record`` marker, and is stored with an empty chat
+        key so it never clobbers a live pick-list's bare-number
+        slot.  Never raises."""
+        from ...media.picklist import PickCache
+
+        record = {"track_record": True, "title": title,
+                  "artist": artist, "query": query, "kind": kind,
+                  "path": path, "duration": float(duration or 0.0),
+                  "candidates": list(candidates or [])[:8],
+                  "chat_key": chat_key or ""}
+        try:
+            return PickCache.store(
+                [record], chat_key="",
+                ttl=self._PLAY_VERSION_RECORD_TTL)
+        except Exception:  # noqa: BLE001 - a failed store means the
+            # buttons carry a token that resolves to nothing; the
+            # tap then says so honestly instead of crashing the send
+            return ""
+
+    def _play_track_record(self, token: str) -> dict[str, Any] | None:
+        """The track record for a button token, or None when the
+        token is unknown, expired, or not a track record.  Never
+        raises."""
+        from ...media.picklist import PickCache
+
+        try:
+            entry = PickCache.get(token or "")
+        except Exception:  # noqa: BLE001
+            return None
+        if entry is None or not entry.candidates:
+            return None
+        record = entry.candidates[0]
+        if not isinstance(record, dict) or not record.get("track_record"):
+            return None
+        return record
+
+    def _play_track_keyboard(
+            self, token: str, *,
+            has_candidates: bool = False
+            ) -> list[list[tuple[str, str]]]:
+        """The track buttons for a delivered song.  Next / Discover
+        / Show-all need the ranked candidates, so they ride only
+        when the record has them; Save / Similar / Preview need
+        only the song identity, so they always ride.  Callback data
+        is the command the tap re-enters as — ``play nextver
+        <token>`` / ``play discover <token>`` / ``play allver
+        <token>`` / ``play save <token>`` / ``play similar
+        <token>`` / ``play preview <token>`` — so the song travels
+        with the button.  Payloads stay under the 47-byte Telegram
+        callback budget (token 8 + command ~20)."""
+        rows: list[list[tuple[str, str]]] = []
+        if has_candidates:
+            rows.append([("⏭ Next version", f"play nextver {token}"),
+                         ("✨ Discover another",
+                          f"play discover {token}")])
+            rows.append([("📋 Show all versions",
+                          f"play allver {token}")])
+        rows.append([("💾 Save", f"play save {token}"),
+                     ("▶️ Similar", f"play similar {token}")])
+        rows.append([("▶️ Preview", f"play preview {token}")])
+        return rows
+
+    def _play_song_keyboard(
+            self, title: str, artist: str, query: str, kind: str,
+            path: str, duration: float, *,
+            candidates: list[dict[str, Any]] | None = None,
+            chat_key: str = ""
+            ) -> list[list[tuple[str, str]]] | None:
+        """The full keyboard for a delivered song: the version rows
+        plus the track rows.  ``candidates`` is the ranked list the
+        Next / Discover / Show-all buttons rotate through (None
+        when the send never had one — the version + save rows still
+        ride).  None when nothing could be stored.  Never raises."""
+        keyboard: list[list[tuple[str, str]]] | None = None
+        token = self._play_store_version_record(
+            title, artist, query, kind, path, duration)
+        if token:
+            keyboard = self._play_version_keyboard(token)
+        track_token = self._play_store_track_record(
+            title, artist, query, kind, path, duration,
+            candidates=candidates, chat_key=chat_key)
+        if track_token:
+            track_rows = self._play_track_keyboard(
+                track_token, has_candidates=bool(candidates))
+            keyboard = (keyboard or []) + track_rows
+        return keyboard
+
+    def _play_ambiguous_send(
+            self, engine: Any, search_q: str, rest: str,
+            title_q: str, artist_q: str, chat: Any, mode: str,
+            chat_key: str, owner_key: str = ""
+            ) -> tuple[str, bool]:
+        """Background body for a bare-title /play: the sweep showed
+        the same title from 2+ artists, so the mode picks the
+        version — popular (top match) or discover (rotated across
+        artists/genres/eras/sources, skipping what this chat just
+        heard).  The pick goes out through the same fall-through a
+        single /play uses, and the other versions ride the
+        delivered song as "also found" + the track buttons, so the
+        pick is visible and switchable.  List mode never reaches
+        here (it returns the pick-list from the chat thread).
+        Returns (text, sent).  Never raises."""
+        from ...media.picklist import PickCache  # noqa: F401  (re-export guard)
+        from ...media.resolver import SourceResolver
+        from ...music.ambiguous import (
+            RecentPlays, choose_ambiguous, format_alternatives,
+            normalize_candidate,
+        )
+
+        try:
+            cands, detailed = SourceResolver(
+                self.context).search_candidates_detailed(search_q)
+        except Exception as e:  # noqa: BLE001 - a dead sweep is no pick
+            record_failure("runtime_media.RuntimeMediaMixin._play_ambiguous_send", e)
+            cands, detailed = [], []
+        if not cands:
+            return (f"couldn't find {rest[:80]!r} — no source "
+                    "answered.", False)
+        try:
+            home = getattr(getattr(self.context, "settings", None),
+                           "home", None)
+            memory = RecentPlays.default(home)
+        except Exception:  # noqa: BLE001 - rotation is a bonus
+            memory = None
+        choice = choose_ambiguous(
+            list(cands), mode=mode or "popular",
+            memory=memory, chat_key=chat_key or "")
+        if choice.picked is None:
+            return (f"couldn't pick a version of {rest[:80]!r}.",
+                    False)
+        picked = normalize_candidate(choice.picked)
+        raw = choice.picked
+        first_item = {
+            "kind": str(getattr(raw, "kind", "")
+                        or picked.get("source") or ""),
+            "path": str(getattr(raw, "path_or_url", "")
+                        or picked.get("url") or picked.get("path") or ""),
+            "title": str(getattr(raw, "title", "")
+                         or picked.get("title") or ""),
+            "artist": str(getattr(raw, "artist", "")
+                          or picked.get("artist") or ""),
+            "duration": float(getattr(raw, "duration", 0) or 0.0),
+            "downloadable": bool(
+                getattr(raw, "downloadable", True)),
+            "block_reason": str(
+                getattr(raw, "block_reason", "") or ""),
+            "preview_only": bool(
+                getattr(raw, "preview_only", False))}
+        fallbacks = [
+            {"kind": str(getattr(c, "kind", "") or ""),
+             "path": str(getattr(c, "path_or_url", "") or ""),
+             "title": str(getattr(c, "title", "") or ""),
+             "artist": str(getattr(c, "artist", "") or ""),
+             "duration": float(getattr(c, "duration", 0) or 0.0),
+             "downloadable": bool(getattr(c, "downloadable", True)),
+             "block_reason": str(getattr(c, "block_reason", "") or ""),
+             "preview_only": bool(getattr(c, "preview_only", False))}
+            for c in (cands or [])]
+        merged = self._merge_search_attempts([], detailed)
+        alt_line = format_alternatives(choice)
+        # The ranked candidates ride the delivered song as the
+        # track record, so the buttons can rotate through them.
+        cand_rows = [dict(normalize_candidate(c)) for c in cands]
+        text, sent = self._play_send_with_fallthrough(
+            engine, first_item, fallbacks, merged, chat,
+            match=None, query=search_q,
+            extra_note=alt_line,
+            track_candidates=cand_rows)
+        if sent and memory is not None:
+            try:
+                memory.record(chat_key or "", picked)
+            except Exception:
+                pass
+        return text, sent
 
     def _play_version_send(self, engine: Any, version: str,
                            search_q: str, rest: str, title_q: str,
@@ -5038,6 +5367,700 @@ class RuntimeMediaMixin:
                 resolution),
             title=f"{title} ({label} version)", artist=artist,
             claim_key=claim_key, requester_id=owner_key)
+
+    # ── track buttons + personal list ──────────────────────────────
+    # The buttons on a delivered song (Next / Discover / Show-all /
+    # Save / Similar / Preview) and the /mylist + /save commands.
+    # Lists are PER USER — the tapping/replying user, never the
+    # chat — so a save from a group chat lands in that person's
+    # list and nowhere else.
+
+    def _play_track_button(self, rest: str, verb: str,
+                           chat_key: str = "", *,
+                           claim_key: str = "",
+                           owner_key: str = "") -> str:
+        """A track-button tap — ``/play <verb> <token>``.  The token
+        resolves to the song the button rode on (never re-derived
+        from chat history).  ``nextver`` plays the next version
+        after the current one; ``discover`` rotates a different
+        version; ``allver`` shows every version; ``save`` offers a
+        preview first (or saves directly when there is none);
+        ``saveconfirm`` / ``saveskip`` answer that preview;
+        ``similar`` plays one track like it; ``preview`` sends the
+        30s preview.  An unknown or expired token says so plainly
+        and names the typed grammar.  Never raises."""
+        parts = (rest or "").strip().split(None, 1)
+        token = parts[0] if parts else ""
+        record = self._play_track_record(token)
+        if record is None:
+            return ("those buttons ran out — the song was sent more "
+                    "than a day ago or Devon restarted since. Type "
+                    "/play <song> to fetch it again.")
+        title = str(record.get("title") or "")
+        artist = str(record.get("artist") or "")
+        chat = self._ref_from_key(chat_key) if chat_key else None
+        if chat is None:
+            return (f"type /play {title or 'the song'} to fetch it "
+                    "again.")
+        user_key = owner_key or play_owner_var.get("")
+        if verb == "save":
+            return self._play_save_flow(record, token, chat, chat_key,
+                                        user_key)
+        if verb == "saveconfirm":
+            return self._play_save_now(record, user_key)
+        if verb == "saveskip":
+            return "skipped — not saved to your list."
+        if verb == "preview":
+            return self._play_preview_send(record, token, chat)
+        if verb == "similar":
+            return self._play_similar_send(record, chat, chat_key,
+                                           claim_key=claim_key,
+                                           owner_key=owner_key)
+        # nextver / discover / allver need the ranked candidates.
+        candidates = [c for c in (record.get("candidates") or [])
+                      if isinstance(c, dict)]
+        if not candidates:
+            return ("no other versions were found for this one — "
+                    "the buttons only know the song itself.")
+        if verb == "allver":
+            from types import SimpleNamespace
+
+            from ...media.picklist import PickCache, format_picklist
+            rows = [SimpleNamespace(
+                title=str(c.get("title") or "untitled"),
+                artist=str(c.get("artist") or ""),
+                duration=float(c.get("duration") or 0.0),
+                kind=str(c.get("source") or ""),
+                source_name=str(c.get("source") or ""),
+                downloadable=True)
+                for c in candidates]
+            token2 = PickCache.store(rows, chat_key or "",
+                                     owner_key=user_key)
+            if not token2:
+                return "couldn't open the list — try /play the song again."
+            return format_picklist(rows, title, token2)
+        pick: dict[str, Any] | None = None
+        if verb == "nextver":
+            from ...music.track import track_key as _tk
+            current = _tk(title, artist)
+            idx = next((i for i, c in enumerate(candidates)
+                        if str(c.get("key") or "") == current), -1)
+            pick = candidates[(idx + 1) % len(candidates)]
+        elif verb == "discover":
+            try:
+                from ...music.ambiguous import (
+                    RecentPlays, choose_ambiguous)
+                home = getattr(
+                    getattr(self.context, "settings", None),
+                    "home", None)
+                memory = RecentPlays.default(home)
+            except Exception:  # noqa: BLE001 - rotation is a bonus
+                memory = None
+            choice = choose_ambiguous(
+                candidates, mode="discover", memory=memory,
+                chat_key=chat_key or "")
+            if choice.picked is not None:
+                pick = choice.picked if isinstance(choice.picked, dict) \
+                    else None
+        if pick is None:
+            return "couldn't pick another version — try /play the song again."
+        return self._play_send_picked_candidate(
+            pick, candidates, chat, chat_key, title, artist,
+            claim_key=claim_key, owner_key=owner_key)
+
+    def _play_send_picked_candidate(
+            self, pick: dict[str, Any],
+            candidates: list[dict[str, Any]], chat: Any,
+            chat_key: str, title: str, artist: str, *,
+            claim_key: str = "", owner_key: str = "") -> str:
+        """Send one picked candidate (a Next / Discover tap) through
+        the fall-through, behind one ack.  Never raises."""
+        from ...media.music_card import render_music_stage
+        from ...media.playback import PlaybackEngine
+
+        try:
+            engine = PlaybackEngine(self.context)
+        except Exception as exc:  # noqa: BLE001
+            return f"play error: {exc}"
+        picked_title = str(pick.get("title") or title)
+        picked_artist = str(pick.get("artist") or artist)
+        return self._play_download_bg(
+            chat, chat_key, render_music_stage(
+                picked_title, picked_artist,
+                "⏳ fetching that version…"),
+            lambda: self._play_send_candidate_item(
+                engine, pick, candidates, chat, title, artist),
+            title=f"{picked_title} — {picked_artist}",
+            artist=picked_artist,
+            claim_key=claim_key, requester_id=owner_key)
+
+    def _play_send_candidate_item(
+            self, engine: Any, pick: dict[str, Any],
+            candidates: list[dict[str, Any]], chat: Any,
+            title: str, artist: str) -> tuple[str, bool]:
+        """The background body for a picked candidate: the pick
+        first, the other versions as fallbacks, through the same
+        fall-through a single /play uses.  Never raises."""
+        from ...media.resolver import SourceResolver  # noqa: F401
+
+        def _item(row: dict[str, Any]) -> dict[str, Any]:
+            return {
+                "kind": str(row.get("source") or row.get("kind") or ""),
+                "path": str(row.get("url") or row.get("path") or ""),
+                "title": str(row.get("title") or ""),
+                "artist": str(row.get("artist") or ""),
+                "duration": float(row.get("duration") or 0.0),
+                "downloadable": True,
+                "block_reason": "",
+                "preview_only": False}
+
+        first_item = _item(pick)
+        fallbacks = [_item(c) for c in candidates
+                     if c is not pick]
+        merged = self._merge_search_attempts([], [])
+        return self._play_send_with_fallthrough(
+            engine, first_item, fallbacks, merged, chat,
+            match=None, query=f"{artist} {title}".strip(),
+            track_candidates=candidates)
+
+    def _play_save_now(self, record: dict[str, Any],
+                       user_key: str) -> str:
+        """Save the record's track to ``user_key``'s list, now.
+        Never raises."""
+        if not user_key:
+            return ("I can't tell who you are on this surface, so "
+                    "I can't tell whose list this is — save from "
+                    "Telegram or WhatsApp, where I know your account.")
+        try:
+            from ...music.mylist import PersonalListStore
+
+            home = getattr(getattr(self.context, "settings", None),
+                           "home", None)
+            store = PersonalListStore.default(home)
+            track = {"title": str(record.get("title") or ""),
+                     "artist": str(record.get("artist") or ""),
+                     "source": str(record.get("kind") or ""),
+                     "path": str(record.get("path") or ""),
+                     "duration_s": float(record.get("duration") or 0.0),
+                     "url": str(record.get("query") or "")}
+            entry, added = store.add(
+                user_key, track,
+                evidence={"source": str(record.get("kind") or "")},
+                origin_chat=str(record.get("chat_key") or ""),
+                origin="button")
+            display = (f"{track['title']} — {track['artist']}"
+                       if track["artist"] else track["title"])
+            if added:
+                return (f"💾 saved to your list — {display} "
+                        f"({store.count(user_key)} track"
+                        f"{'s' if store.count(user_key) != 1 else ''})")
+            return f"already in your list — {display}."
+        except Exception as exc:  # noqa: BLE001 - save never breaks chat
+            return f"couldn't save it: {exc}"
+
+    def _play_preview_clip_path(self, track: dict[str, Any]
+                                ) -> tuple[str, str]:
+        """The preview audio for ``track`` as a local file path.
+
+        A source preview URL is fetched to a temp file (30s clips
+        are small); otherwise the first seconds of the matched
+        audio are clipped.  Returns ``(path, reason)`` — path ""
+        when there is no preview at all.  Never raises."""
+        try:
+            from ...music.mylist import preview_for
+
+            res = preview_for(track)
+            if not res.get("ok"):
+                return "", str(res.get("reason") or "")
+            if res.get("kind") == "preview_url":
+                import urllib.request
+
+                from ...core.ids import new_short_id
+
+                home = getattr(
+                    getattr(self.context, "settings", None),
+                    "home", None)
+                base = Path(home) if home else Path.home()
+                dest_dir = base / "data" / "music" / "previews"
+                dest_dir.mkdir(parents=True, exist_ok=True)
+                dest = dest_dir / f"{new_short_id('pv')}.mp3"
+                req = urllib.request.Request(
+                    str(res["url"]),
+                    headers={"User-Agent": "NoMorals-music/2.0"})
+                with urllib.request.urlopen(req, timeout=20) as resp:
+                    dest.write_bytes(resp.read())
+                return str(dest), ""
+            return str(res.get("path") or ""), ""
+        except Exception as exc:  # noqa: BLE001 - preview never breaks
+            return "", f"preview failed: {exc}"
+
+    def _play_preview_send(self, record: dict[str, Any], token: str,
+                           chat: Any) -> str:
+        """Send the track's preview clip with Save / Skip buttons.
+        Never raises."""
+        title = str(record.get("title") or "")
+        artist = str(record.get("artist") or "")
+        track = {"title": title, "artist": artist,
+                 "source": str(record.get("kind") or ""),
+                 "path": str(record.get("path") or ""),
+                 "duration_s": float(record.get("duration") or 0.0)}
+        clip, reason = self._play_preview_clip_path(track)
+        if not clip:
+            return (f"no preview for {title!r}"
+                    + (f" — {reason}" if reason else "")
+                    + " — tap 💾 Save on the song to add it unheard.")
+        display = f"{title} — {artist}" if artist else title
+        try:
+            res = self.gateway.send_file(
+                chat.platform, f"{chat.platform}:{chat.chat_id}",
+                clip, caption=f"🎧 Preview — {display}",
+                kind="audio",
+                buttons=[[("💾 Save", f"play saveconfirm {token}"),
+                          ("⏭ Skip", f"play saveskip {token}")]])
+            if res is not None and getattr(res, "ok", True) is False:
+                return (f"had the preview but couldn't send it: "
+                        f"{getattr(res, 'error', '') or 'send failed'}")
+        except Exception as exc:  # noqa: BLE001
+            return f"couldn't send the preview: {exc}"
+        return ("preview sent — tap 💾 Save to add it to your list, "
+                "or Skip.")
+
+    def _play_save_flow(self, record: dict[str, Any], token: str,
+                        chat: Any, chat_key: str,
+                        user_key: str) -> str:
+        """The 💾 Save tap: hear a preview first when one exists
+        (Save / Skip buttons ride it), otherwise save directly.
+        Never raises."""
+        title = str(record.get("title") or "")
+        artist = str(record.get("artist") or "")
+        track = {"title": title, "artist": artist,
+                 "source": str(record.get("kind") or ""),
+                 "path": str(record.get("path") or ""),
+                 "duration_s": float(record.get("duration") or 0.0)}
+        from ...music.mylist import preview_for
+
+        prev = preview_for(track)
+        if prev.get("ok"):
+            return self._play_preview_send(record, token, chat)
+        return self._play_save_now(record, user_key)
+
+    def _play_similar_send(self, record: dict[str, Any], chat: Any,
+                           chat_key: str, *, claim_key: str = "",
+                           owner_key: str = "") -> str:
+        """Play one track like the record's — same artist, or the
+        same title by other artists, or the same genre — through
+        the normal single-play path, behind one ack.  Never raises."""
+        from ...media.music_card import render_music_stage
+        from ...media.playback import PlaybackEngine
+        from ...music.ambiguous import RecentPlays, find_similar
+        from ...music.track import Track
+
+        title = str(record.get("title") or "")
+        artist = str(record.get("artist") or "")
+        track = Track(title=title, artist=artist)
+        candidates = [c for c in (record.get("candidates") or [])
+                      if isinstance(c, dict)]
+        try:
+            home = getattr(getattr(self.context, "settings", None),
+                           "home", None)
+            memory = RecentPlays.default(home)
+        except Exception:  # noqa: BLE001
+            memory = None
+        choice = find_similar(track, candidates, memory=memory,
+                              chat_key=chat_key or "") \
+            if candidates else None
+        picked = None
+        if choice is not None and choice.picked is not None:
+            from ...music.ambiguous import normalize_candidate
+            picked = normalize_candidate(choice.picked)
+        if picked is None:
+            try:
+                from ...music.search import (
+                    UnifiedSearch, default_sources)
+                found = UnifiedSearch(
+                    default_sources(self.context)).search(
+                        artist or title, limit=10).tracks
+                choice = find_similar(track, found, memory=memory,
+                                      chat_key=chat_key or "")
+                if choice.picked is not None:
+                    from ...music.ambiguous import normalize_candidate
+                    picked = normalize_candidate(choice.picked)
+            except Exception as e:  # noqa: BLE001
+                record_failure("runtime_media.RuntimeMediaMixin._play_similar_send", e)
+        if picked is None:
+            return ("nothing similar turned up for "
+                    f"{title!r} — try another song.")
+        picked_title = str(picked.get("title") or "")
+        picked_artist = str(picked.get("artist") or "")
+        display = (f"{picked_title} — {picked_artist}"
+                   if picked_artist else picked_title)
+        try:
+            engine = PlaybackEngine(self.context)
+        except Exception as exc:  # noqa: BLE001
+            return f"play error: {exc}"
+        return self._play_download_bg(
+            chat, chat_key, render_music_stage(
+                picked_title, picked_artist,
+                "⏳ finding something similar…"),
+            lambda: self._play_resolve_and_send(
+                engine, display, display, picked_title, picked_artist,
+                chat, sweep=True),
+            title=display, artist=picked_artist,
+            claim_key=claim_key, requester_id=owner_key)
+
+    def _mylist_reply_track(self, chat_key: str,
+                            message: Any) -> dict[str, Any] | None:
+        """The track a reply command replied to, or None when the
+        replied-to message is not a track the bot sent (too old, or
+        never registered).  Never raises."""
+        try:
+            from ...music.mylist import TrackMessageRegistry
+
+            reply_to = str(getattr(message, "reply_to", "") or "") \
+                if message is not None else ""
+            if not reply_to:
+                return None
+            return TrackMessageRegistry.lookup(chat_key or "",
+                                               reply_to)
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _mylist_user_key(self, message: Any) -> str:
+        """The list owner for a message: the sender, never the chat.
+        "" when the surface cannot name the sender.  Never raises."""
+        try:
+            if message is not None:
+                from ..partner.runtime import _pick_owner_key
+                key = _pick_owner_key(message) or ""
+                if key:
+                    return key
+        except Exception:  # noqa: BLE001
+            pass
+        return play_owner_var.get("") or ""
+
+    def _control_mylist(self, tail: str, chat_key: str = "", *,
+                        message: Any = None) -> str:
+        """``/mylist`` + ``/save`` — the personal list.
+
+        ``/mylist`` shows it; ``/save`` (or ``/mylist add``) saves
+        the replied-to song — preview first when one exists (Save /
+        Skip buttons ride the preview), directly when there is
+        none; ``/mylist add now`` saves without the preview.
+        ``/mylist remove`` works by reply, or by number
+        (``/mylist remove 2``).  ``/mylist shuffle`` plays the
+        list shuffled (no repeats until exhausted); ``/mylist
+        play`` plays it in order.  ``/mylist preview`` /
+        ``/mylist similar`` work by reply too.  Lists are per
+        user — the sender, never the chat — so a save from a group
+        lands in that person's list and nowhere else.  Never
+        raises.
+        """
+        from ...music.mylist import (
+            PersonalListStore, ShuffleDeck, format_mylist,
+            preview_for,
+        )
+
+        tail = (tail or "").strip()
+        parts = tail.split(None, 1)
+        verb = parts[0].lower() if parts else ""
+        rest = parts[1].strip() if len(parts) > 1 else ""
+        home = getattr(getattr(self.context, "settings", None),
+                       "home", None)
+        store = PersonalListStore.default(home)
+        user_key = self._mylist_user_key(message)
+        if verb in ("", "list", "show"):
+            if not user_key:
+                return ("I can't tell who you are on this surface, "
+                        "so I can't show your list — check it from "
+                        "Telegram or WhatsApp, where I know your "
+                        "account.")
+            return format_mylist(store.list(user_key))
+        if verb == "add":
+            if not user_key:
+                return ("I can't tell who you are on this surface, "
+                        "so I can't tell whose list this is — save "
+                        "from Telegram or WhatsApp, where I know "
+                        "your account.")
+            track = self._mylist_reply_track(chat_key, message)
+            if track is None:
+                return ("reply /save to a song message — I can't "
+                        "tell which track that is (the message may "
+                        "be older than a day, or wasn't sent by me "
+                        "here). Tap 💾 Save on the song instead.")
+            if rest.lower() in ("now", "force"):
+                entry, added = store.add(
+                    user_key, track, origin_chat=chat_key or "",
+                    origin="reply")
+                display = self._mylist_display(track)
+                if added:
+                    return (f"💾 saved to your list — {display} "
+                            f"({store.count(user_key)} track"
+                            f"{'s' if store.count(user_key) != 1 else ''})")
+                return f"already in your list — {display}."
+            prev = preview_for(track)
+            if prev.get("ok"):
+                token = self._play_store_track_record(
+                    str(track.get("title") or ""),
+                    str(track.get("artist") or ""),
+                    str(track.get("title") or ""),
+                    str(track.get("source") or ""),
+                    str(track.get("path") or ""),
+                    float(track.get("duration_s") or 0.0),
+                    chat_key=chat_key or "")
+                if not token:
+                    entry, added = store.add(
+                        user_key, track, origin_chat=chat_key or "",
+                        origin="reply")
+                    return (f"💾 saved to your list — "
+                            f"{self._mylist_display(track)}")
+                chat = self._ref_from_key(chat_key) \
+                    if chat_key else None
+                if chat is None:
+                    return "couldn't send the preview — no chat."
+                record = self._play_track_record(token) or {}
+                return self._play_preview_send(record, token, chat)
+            entry, added = store.add(
+                user_key, track, origin_chat=chat_key or "",
+                origin="reply")
+            display = self._mylist_display(track)
+            if added:
+                return (f"💾 saved to your list — {display} "
+                        f"({store.count(user_key)} track"
+                        f"{'s' if store.count(user_key) != 1 else ''})")
+            return f"already in your list — {display}."
+        if verb == "remove":
+            if not user_key:
+                return ("I can't tell who you are on this surface, "
+                        "so I can't tell whose list to remove from.")
+            if rest and rest.split()[0].isdigit():
+                ok = store.remove(user_key,
+                                  index=int(rest.split()[0]))
+            else:
+                track = self._mylist_reply_track(chat_key, message)
+                if track is None:
+                    return ("reply /mylist remove to a list entry, "
+                            "or /mylist remove <n> by number.")
+                ok = store.remove_by_track(user_key, track)
+            if ok:
+                return (f"removed — {store.count(user_key)} track"
+                        f"{'s' if store.count(user_key) != 1 else ''} "
+                        "left in your list.")
+            return "nothing removed — that wasn't in your list."
+        if verb == "shuffle":
+            if not user_key:
+                return ("I can't tell who you are on this surface, "
+                        "so I can't play your list.")
+            chat = self._ref_from_key(chat_key) if chat_key else None
+            if chat is None:
+                return "shuffle needs a chat to send to."
+            from ...core.ids import new_short_id
+            from ...core.progress_events import (
+                SEARCHING, ProgressTracker)
+            from ...media.music_card import render_music_stage
+            tracker = ProgressTracker(
+                op_id=new_short_id("dl"), title="your list")
+            tracker.set_stage(SEARCHING, note="shuffling your list")
+            return self._play_download_bg(
+                chat, chat_key, render_music_stage(
+                    "your list", "", "⏳ shuffling…"),
+                lambda: self._mylist_shuffle_send(
+                    user_key, chat, chat_key),
+                title="your list (shuffled)",
+                claim_key=play_claim_var.get(""),
+                requester_id=user_key)
+        if verb == "play":
+            if not user_key:
+                return ("I can't tell who you are on this surface, "
+                        "so I can't play your list.")
+            chat = self._ref_from_key(chat_key) if chat_key else None
+            if chat is None:
+                return "playing your list needs a chat to send to."
+            from ...core.ids import new_short_id
+            from ...core.progress_events import (
+                SEARCHING, ProgressTracker)
+            from ...media.music_card import render_music_stage
+            tracker = ProgressTracker(
+                op_id=new_short_id("dl"), title="your list")
+            tracker.set_stage(SEARCHING, note="playing your list")
+            return self._play_download_bg(
+                chat, chat_key, render_music_stage(
+                    "your list", "", "⏳ playing your list…"),
+                lambda: self._mylist_play_send(
+                    user_key, chat, chat_key),
+                title="your list",
+                claim_key=play_claim_var.get(""),
+                requester_id=user_key)
+        if verb == "preview":
+            track = self._mylist_reply_track(chat_key, message)
+            if track is None:
+                return ("reply /mylist preview to a song message — "
+                        "I can't tell which track that is.")
+            token = self._play_store_track_record(
+                str(track.get("title") or ""),
+                str(track.get("artist") or ""),
+                str(track.get("title") or ""),
+                str(track.get("source") or ""),
+                str(track.get("path") or ""),
+                float(track.get("duration_s") or 0.0),
+                chat_key=chat_key or "")
+            chat = self._ref_from_key(chat_key) if chat_key else None
+            if chat is None or not token:
+                return "couldn't send the preview — no chat."
+            record = self._play_track_record(token) or {}
+            return self._play_preview_send(record, token, chat)
+        if verb == "similar":
+            track = self._mylist_reply_track(chat_key, message)
+            if track is None:
+                return ("reply /mylist similar to a song message — "
+                        "I can't tell which track that is.")
+            chat = self._ref_from_key(chat_key) if chat_key else None
+            if chat is None:
+                return "similar needs a chat to send to."
+            record = {"title": str(track.get("title") or ""),
+                      "artist": str(track.get("artist") or ""),
+                      "kind": str(track.get("source") or ""),
+                      "path": str(track.get("path") or ""),
+                      "duration": float(track.get("duration_s") or 0.0),
+                      "candidates": []}
+            return self._play_similar_send(
+                record, chat, chat_key,
+                claim_key=play_claim_var.get(""),
+                owner_key=user_key)
+        return ("usage: /mylist — your list · /mylist shuffle — "
+                "play it shuffled · /mylist play — in order · "
+                "/mylist remove <n> — take one out · reply /save to "
+                "any song to add it (preview first, or /save now).")
+
+    @staticmethod
+    def _mylist_display(track: dict[str, Any]) -> str:
+        title = str(track.get("title") or "untitled")
+        artist = str(track.get("artist") or "")
+        return f"{title} — {artist}" if artist else title
+
+    def _mylist_send_track(self, entry: dict[str, Any], chat: Any,
+                           chat_key: str, user_key: str
+                           ) -> tuple[str, bool]:
+        """Send one list entry to the chat: the downloaded file
+        when it exists, else a fresh download through the normal
+        path.  Returns (text, sent).  Never raises."""
+        from ...core.progress_events import UPLOADING, emit_stage
+        from ...media.music_card import render_music_caption
+        from ...music.track import Track
+
+        track = dict(entry.get("track") or {})
+        title = str(track.get("title") or "untitled")
+        artist = str(track.get("artist") or "")
+        path = str(track.get("path") or "")
+        if not path or not os.path.isfile(path):
+            try:
+                from ...music.download import MusicDownloader
+                res = MusicDownloader(
+                    context=self.context).download_track(
+                        Track.from_dict(track))
+                if not res.ok:
+                    return (f"couldn't fetch "
+                            f"{self._mylist_display(track)}: "
+                            f"{res.reason}", False)
+                path = str(res.path or "")
+                track["path"] = path
+            except Exception as exc:  # noqa: BLE001
+                return (f"couldn't fetch "
+                        f"{self._mylist_display(track)}: {exc}", False)
+        token = self._play_store_track_record(
+            title, artist, title, str(track.get("source") or ""),
+            path, float(track.get("duration_s") or 0.0),
+            chat_key=chat_key or "")
+        keyboard = self._play_track_keyboard(
+            token, has_candidates=False) if token else None
+        line = render_music_caption(title, artist)
+        try:
+            emit_stage(UPLOADING, note="sending the file")
+            send_kw: dict[str, Any] = {}
+            if keyboard is not None:
+                send_kw["buttons"] = keyboard
+            res = self.gateway.send_file(
+                chat.platform, f"{chat.platform}:{chat.chat_id}",
+                path, caption=line[:1024],
+                kind=_send_kind_for(path), **send_kw)
+            if res is not None and getattr(res, "ok", True) is False:
+                return (f"had the file but couldn't send it: "
+                        f"{getattr(res, 'error', '') or 'send failed'}",
+                        False)
+            self._play_register_sent_track(
+                chat, res, title, artist,
+                str(track.get("source") or ""), path,
+                float(track.get("duration_s") or 0.0))
+        except Exception as exc:  # noqa: BLE001
+            return (f"had the file but couldn't send it: {exc}", False)
+        try:
+            from ...music.ambiguous import RecentPlays
+            home = getattr(getattr(self.context, "settings", None),
+                           "home", None)
+            RecentPlays.default(home).record_user(user_key, track)
+        except Exception:
+            pass
+        return line, True
+
+    def _mylist_shuffle_send(self, user_key: str, chat: Any,
+                             chat_key: str) -> tuple[str, bool]:
+        """Background body for /mylist shuffle: one next track
+        from the deck (no repeats until exhausted), sent.  Never
+        raises."""
+        from ...music.ambiguous import RecentPlays
+        from ...music.mylist import PersonalListStore, ShuffleDeck
+
+        try:
+            home = getattr(getattr(self.context, "settings", None),
+                           "home", None)
+            entries = PersonalListStore.default(home).list(user_key)
+            if not entries:
+                return ("your list is empty — reply /save to any "
+                        "song to add it here.", False)
+            memory = RecentPlays.default(home)
+            heard = memory.recent_keys_for_user(user_key)
+            nxt = ShuffleDeck.default(home).next_track(
+                user_key, entries, heard_keys=heard)
+            if nxt is None:
+                return ("your list is empty — reply /save to any "
+                        "song to add it here.", False)
+            return self._mylist_send_track(nxt, chat, chat_key,
+                                           user_key)
+        except Exception as exc:  # noqa: BLE001
+            return f"couldn't shuffle your list: {exc}", False
+
+    def _mylist_play_send(self, user_key: str, chat: Any,
+                          chat_key: str) -> tuple[str, bool]:
+        """Background body for /mylist play: the list in order,
+        one message per track, with progress.  Returns ("", True)
+        when anything went out (the tracks ARE the report) — the
+        ack is deleted, never edited into a duplicate.  Never
+        raises."""
+        from ...core.jobs import report_progress
+        from ...music.mylist import PersonalListStore
+
+        try:
+            home = getattr(getattr(self.context, "settings", None),
+                           "home", None)
+            entries = PersonalListStore.default(home).list(user_key)
+            if not entries:
+                return ("your list is empty — reply /save to any "
+                        "song to add it here.", False)
+            sent = 0
+            for i, entry in enumerate(entries, 1):
+                track = entry.get("track") or {}
+                report_progress(
+                    f"track {i}/{len(entries)} — "
+                    f"{self._mylist_display(track)}")
+                _text, ok = self._mylist_send_track(
+                    entry, chat, chat_key, user_key)
+                if ok:
+                    sent += 1
+            if not sent:
+                return ("couldn't play your list — no track could "
+                        "be sent.", False)
+            return "", True
+        except Exception as exc:  # noqa: BLE001
+            return f"couldn't play your list: {exc}", False
 
     def _play_lyrics_text(self, title: str, artist: str,
                           *, language: str = "") -> str:
@@ -6366,7 +7389,9 @@ class RuntimeMediaMixin:
             fallbacks: Any, search_attempts: Any,
             chat: Any, *, match: Any = None,
             query: str = "", version_buttons: bool = True,
-            speed_hint: str | None = None
+            speed_hint: str | None = None,
+            extra_note: str = "",
+            track_candidates: list[dict[str, Any]] | None = None
             ) -> tuple[str, bool]:
         """Chat path: try candidates in order until one DOWNLOADS.
 
@@ -6742,8 +7767,13 @@ class RuntimeMediaMixin:
                     extra_bits = []
                 if note:
                     extra_bits.append(f"({note})")
-                # Version buttons ride the delivered song, as in
-                # _play_send_in_chat_result: the record is the
+                if extra_note:
+                    # The ambiguous pick's "also found" line, or any
+                    # other caller note — it rides the delivered
+                    # song, never a receipt after it.
+                    extra_bits.append(extra_note)
+                # Version + track buttons ride the delivered song, as
+                # in _play_send_in_chat_result: the record is the
                 # DELIVERED identity (for an edit-marked winner, the
                 # requested track it is an edit of), so the tap
                 # fetches that song's version. The buttons kwarg is
@@ -6754,13 +7784,13 @@ class RuntimeMediaMixin:
                     rec_artist = (req_artist if marker
                                   else str(dl.get("artist")
                                            or item.get("artist", "") or ""))
-                    token = self._play_store_version_record(
+                    keyboard = self._play_song_keyboard(
                         rec_title, rec_artist,
                         str(query or rec_title),
                         str(item.get("kind") or ""), send_path,
-                        float(item.get("duration") or 0.0))
-                    if token:
-                        keyboard = self._play_version_keyboard(token)
+                        float(item.get("duration") or 0.0),
+                        candidates=track_candidates,
+                        chat_key=(f"{chat.platform}:{chat.chat_id}"))
                     extra_bits.append(
                         self._play_version_hint(rec_title).strip("\n"))
                 line = render_music_caption(
@@ -6772,10 +7802,15 @@ class RuntimeMediaMixin:
                     send_kw: dict[str, Any] = {}
                     if keyboard is not None:
                         send_kw["buttons"] = keyboard
-                    self.gateway.send_file(
+                    res = self.gateway.send_file(
                         chat.platform, f"{chat.platform}:{chat.chat_id}",
                         send_path, caption=line[:1024],
                         kind=_send_kind_for(send_path), **send_kw)
+                    self._play_register_sent_track(
+                        chat, res, card_title, card_artist,
+                        str(item.get("kind") or ""),
+                        send_path,
+                        float(item.get("duration") or 0.0))
                     # The queue must hold what was actually sent: if
                     # the winner differs from the first pick, swap
                     # the queued row so a later /play next doesn't

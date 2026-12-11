@@ -2,7 +2,10 @@
 
 Metadata layer: iTunes Search/Lookup (keyless, official Apple endpoint)
 for the album list + the album's track list, Deezer public API as the
-fallback. Both are identification-only here — they name the album and
+fallback, plus MusicBrainz and TheAudioDB merged in (both keyless —
+MusicBrainz is the one that covers the artists iTunes covers thinly,
+Afrobeats included) and Discogs when ``NM_DISCOGS_TOKEN`` is set.
+All of them are identification-only here — they name the album and
 its tracks and never supply audio (their only audio field is a 30s
 preview, which the resolver already refuses to deliver). The AUDIO for
 each track comes from the normal music chain (``SourceResolver.resolve``
@@ -12,6 +15,10 @@ track.
 
 Randomness: :func:`pick_random_album` draws from a runtime-seeded
 ``random.Random()`` — a fresh pick per invocation, never a fixed seed.
+
+Order: tracks go out IN ALBUM ORDER by default (that is what "in
+sequence" means); ``order="shuffled"`` keeps the old shuffled listen
+as an option (``/play L <artist> shuffle``).
 
 Never raises: every public function returns ``[]`` / ``None`` / an
 error string on failure. The fetcher is injectable (``url -> str``) so
@@ -173,8 +180,6 @@ def _record_pick(artist: str, album: "Album", chat_key: str = "",
                                              chat_key=chat_key)
     except Exception:
         pass
-
-
 @dataclass
 class AlbumTrack:
     """One track of an album, in album order."""
@@ -538,6 +543,8 @@ def _album_tracks_deezer(album: Album,
     return rows
 
 
+
+
 def album_tracks(album: Album, *,
                  fetcher: Callable[[str], str] | None = None
                  ) -> list[AlbumTrack]:
@@ -555,7 +562,7 @@ def album_tracks(album: Album, *,
     if album.source == "discogs":
         token = os.environ.get("NM_DISCOGS_TOKEN", "").strip()
         discogs_fetch = (lambda url: _discogs_fetch(url, token)
-                         if token and fetcher is None else fetch)
+                         if token and fetcher is None else fetch(url))
         return _album_tracks_discogs(album, discogs_fetch)
     return _album_tracks_itunes(album, fetch)
 
@@ -676,18 +683,22 @@ def _album_key(album: Album) -> tuple[str, str]:
 
 def pick_random_album(albums: list[Album], *,
                       rng: random.Random | None = None,
-                      exclude: tuple[str, str] | None = None
-                      ) -> Album | None:
+                      exclude: tuple[str, str] | None = None,
+                      prefer_full: bool = True) -> Album | None:
     """A random album from *albums* — full albums preferred, singles
-    only when the artist has no full album in the list. The draw uses
-    a runtime-seeded ``random.Random()`` unless the caller injects one
-    (tests inject a seeded rng for determinism). Never a fixed seed in
-    production: the same artist twice must be able to land on two
-    different albums. *exclude* is one album key the draw must not
-    return (the last-picked album for the artist) — when every album
-    in the pool is excluded the pool is used whole, so a one-album
+    only when the artist has no full album in the list (or when
+    ``prefer_full`` is False, in which case singles join the pool
+    on equal footing). The draw uses a runtime-seeded
+    ``random.Random()`` unless the caller injects one (tests inject
+    a seeded rng for determinism). Never a fixed seed in production:
+    the same artist twice must be able to land on two different
+    albums. *exclude* is one album key the draw must not return
+    (the last-picked album for the artist) — when every album in
+    the pool is excluded the pool is used whole, so a one-album
     artist still plays. None when the list is empty."""
-    pool = [a for a in (albums or []) if a.kind == "album"] or list(albums or [])
+    full = [a for a in (albums or []) if a.kind == "album"]
+    pool = (full or list(albums or [])) if prefer_full \
+        else list(albums or [])
     if not pool:
         return None
     if exclude is not None:
@@ -702,26 +713,23 @@ def find_album_for_artist(artist: str, *,
                           rng: random.Random | None = None,
                           order: str = "in-order",
                           chat_key: str = "",
-                          memory: AlbumMemory | None = None) -> AlbumResult:
-    """Search → random pick → track list. Never raises; ``error`` is
-    plain words naming what is missing. The pick excludes the album
-    last picked for this artist (durable memory — a restart forgets
-    nothing), so two /play L calls in a row never land on the same
-    album; a one-album artist still plays it. ``order`` is
-    ``"in-order"`` (album order, the default) or ``"shuffled"``;
-    the returned tracks are already in that order."""
+                          memory: AlbumMemory | None = None,
+                          prefer_full: bool = True,
+                          discogs_token: str = "") -> AlbumResult:
     artist = (artist or "").strip()
     if not artist:
         return AlbumResult(
             error="usage: /play L <artist> — pick a random album from "
                   "the artist and send every track in it.")
-    albums = search_albums(artist, fetcher=fetcher)
+    albums = search_albums(artist, fetcher=fetcher,
+                           discogs_token=discogs_token)
     if not albums:
         return AlbumResult(
             error=f"no albums found for {artist!r} — nothing to pick "
                   "from. Check the spelling, or try another artist.")
     last = _last_pick_for(artist, chat_key=chat_key, memory=memory)
-    album = pick_random_album(albums, rng=rng, exclude=last)
+    album = pick_random_album(albums, rng=rng, exclude=last,
+                              prefer_full=prefer_full)
     if album is None:
         return AlbumResult(
             error=f"no albums found for {artist!r} — nothing to pick "
@@ -765,10 +773,10 @@ def format_album_summary(album: Album, delivered: list[str],
     order_word = ("shuffled" if (order or "").strip().lower()
                   in ("shuffled", "shuffle", "random")
                   else "in album order")
-    variant_word = (f" · {variant} version" if variant else "")
-    lines = [f"🎵 {album.title} — {album.artist}{variant_word}",
+    lines = [f"🎵 {album.title} — {album.artist}",
              f"{len(delivered)} of {total} track"
-             f"{'s' if total != 1 else ''} sent, {order_word}."]
+             f"{'s' if total != 1 else ''} sent, {order_word}."
+             + (f" ({variant} version)" if variant else "")]
     if missing:
         lines.append(f"missing ({len(missing)}):")
         for title, why in missing:

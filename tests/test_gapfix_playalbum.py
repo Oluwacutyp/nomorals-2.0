@@ -399,7 +399,11 @@ def test_play_L_usage_without_artist():
     assert rt.gateway.sent == []
 
 
-def test_play_L_album_sends_tracks_in_order(monkeypatch):
+def test_play_L_album_sends_tracks_in_order_by_default(monkeypatch):
+    # The default is now album order (the user said "in sequence");
+    # shuffle is an opt-in word. The header names the album and
+    # artist, and the summary arrives as its own message — the ack
+    # is deleted, never edited into a duplicate.
     rt = _handler()
     rt._ref_from_key = lambda key: _chat()
     engine = _FakeEngine()
@@ -593,9 +597,13 @@ def test_play_L_cli_queues_and_plays(monkeypatch):
     assert "3 of 3 tracks sent" in out
     assert "in album order" in out
     assert "playing" in out
+    # The CLI queue now carries the tracks in album order by
+    # default (shuffle is an opt-in word).
     assert [q["title"] for q in engine.queued] == [
         "Test Artist First Song", "Test Artist Second Song",
         "Test Artist Third Song"]
+    out = rt._control_play("L Test Artist shuffle")
+    assert "shuffled" in out
 
 
 def test_play_L_cli_shuffle_option(monkeypatch):
