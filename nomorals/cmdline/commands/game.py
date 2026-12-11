@@ -116,6 +116,75 @@ def _cmd_game(args: argparse.Namespace, context: Any) -> int:
                   "\n".join(lines))
             return 0
 
+        if action == "leaderboard":
+            # The same board /game leaderboard renders (B4) —
+            # read-only, over the chat handlers' store.
+            gname = (getattr(args, "game_name", "") or "").strip().lower()
+            rows = eng.board.top(10, game=gname)
+            text = eng.board.render(10, game=gname)
+            _emit(args, {"game": gname, "entries": rows}, text)
+            return 0
+
+        if action == "tournament":
+            # The same bracket store the chat tournament action and
+            # the engine's auto-advance write to (B4). No id → the
+            # list of brackets; an id → that bracket's standings.
+            from ...games.tournaments import (
+                list_tournaments,
+                load_tournament,
+            )
+            tid = (getattr(args, "tournament_id", "") or "").strip()
+            if not tid:
+                found = list_tournaments()
+                text = ("\n".join(f"🏆 {t.name} ({t.id})" for t in found)
+                        if found else "no tournaments yet.")
+                _emit(args, {"tournaments": [t.to_dict() for t in found]},
+                      text)
+                return 0
+            t = load_tournament(tid)
+            if t is None:
+                print(f"no tournament {tid!r}", file=sys.stderr)
+                return 1
+            _emit(args, {"tournament": t.to_dict()}, t.standings_text())
+            return 0
+
+        if action == "season":
+            # The same season store /game season renders (B4). No
+            # group → every group with a season board.
+            from ...games.tournaments_seasons import (
+                SeasonStore,
+                current_season,
+                seasons_root,
+            )
+            group = (getattr(args, "season_group", "") or "").strip()
+            if not group:
+                store = SeasonStore(root=seasons_root(context))
+                groups = store.group_ids()
+                if not groups:
+                    print("no seasons yet — play a group game first.",
+                          file=sys.stderr)
+                    return 1
+                lines = []
+                for g in groups:
+                    _season, board = current_season(g, context=context)
+                    lines.append(board.render())
+                text = "\n\n".join(lines)
+                _emit(args, {"groups": groups}, text)
+                return 0
+            season, board = current_season(group, context=context)
+            _emit(args, {"group": group, "season": season,
+                         "standings": board.standings()},
+                  board.render())
+            return 0
+
+        if action == "ratings":
+            # The same ELO boards /game ratings renders (B4).
+            from ...games.matchmaking import render_ratings
+            gname = (getattr(args, "game_name", "") or "").strip().lower()
+            text = render_ratings(eng.db, gname)
+            _emit(args, {"game": gname}, text)
+            return 0
+
         print(f"game: unknown action {action}", file=sys.stderr)
         return 2
     finally:

@@ -17,7 +17,15 @@ from typing import Any
 from ..social.chat.design import number as styled_number
 from ..social.chat.design import story as styled_story
 
-__all__ = ["new_fighter", "strike", "tick_fighter", "skill_power_mult"]
+__all__ = ["new_fighter", "strike", "tick_fighter", "skill_power_mult",
+           # counters + tells (A2): the enemy-move codex and the
+           # one visual grammar for telegraphs, wired into combat
+           # here so the raid boss's attacks are readable AND
+           # answerable — the codex was data with no reader, the
+           # grammar a table with no renderer.
+           "BOSS_ATTACK_KINDS", "boss_attack_kind", "boss_attack_tell",
+           "counter_hint", "discover_counter_for",
+           "codex_problems", "grammar_problems"]
 
 
 def new_fighter(hp: int = 50, atk: int = 10, dfn: int = 5) -> dict[str, Any]:
@@ -138,3 +146,102 @@ def tick_fighter(fighter: dict[str, Any],
                 # story in italic serif, key numbers double-struck.
                 notes.append(styled_story(f"the {stat} drain wears off."))
     return notes
+
+
+# ── counters + tells: the boss's attacks, readable and answerable ────
+#
+# The raid boss has exactly two attack shapes — a single-target slam
+# and the every-third-round cleave — and the codex already names a
+# counter for each shape's move kind. This is the wiring that makes
+# the codex and the tell grammar live: the boss telegraphs its move
+# kind through the one grammar, a player who has DISCOVERED the
+# counter sees the hint, and a counter that visibly works (a defended
+# or dodged hit) is discovered — the codex's own discovery rule, not
+# a hand-out. ``knowledge`` is the player's mutable set of discovered
+# counter slugs, persisted per player in the room state
+# (``state["counters_known"][player_key]``).
+
+#: boss attack shape → enemy move kind in the codex.
+BOSS_ATTACK_KINDS: dict[str, str] = {
+    "slam": "heavy_strike",
+    "cleave": "frenzy",
+}
+
+
+def boss_attack_kind(attack: str) -> str:
+    """The codex move kind for a boss attack shape ("" when unknown)."""
+    return BOSS_ATTACK_KINDS.get((attack or "").strip().lower(), "")
+
+
+def boss_attack_tell(move_kind: str) -> str:
+    """The telegraph line for an incoming enemy move, through the
+    single tell grammar (``tells.tell_for_move``). "" when the kind
+    has no tell — a silent boss is a bug the caller should see as
+    silence, not a crash."""
+    from .tells import tell_for_move
+
+    kind = (move_kind or "").strip().lower()
+    if not kind:
+        return ""
+    try:
+        tell = tell_for_move(kind)
+        return str(tell.get("text", ""))
+    except Exception:  # noqa: BLE001 - an unmapped kind telegraphs nothing
+        return ""
+
+
+def counter_hint(knowledge: Any, move_kind: str) -> str:
+    """What a player who KNOWS the counter sees for an incoming move.
+
+    Only discovered counters are ever named (the codex's discovery
+    rule): an undiscovered counter stays hidden even though the
+    lookup exists. "" when nothing is known for this move.
+    """
+    from .counters import known_counters
+
+    known = set(knowledge or ())
+    found = known_counters(known, move_kind)
+    if not found:
+        return ""
+    c = found[0]
+    return (f"🛡️ you know the counter: {c.name} — {c.desc}")
+
+
+def discover_counter_for(knowledge: Any, move_kind: str) -> Any | None:
+    """Record that a counter visibly worked against this move kind.
+
+    ``knowledge`` is the player's discovered counter slugs — a set
+    (mutated in place) or a list (the discovery is appended, so a
+    JSON-persisted room-state list stays the store). Returns the
+    discovered Counter, or None when the move has no counter
+    (nothing to discover) — the discovery is the codex's own
+    ``discover_counter`` over the first counter for the kind.
+    """
+    from .counters import counter_for, discover_counter
+
+    if isinstance(knowledge, set):
+        known = knowledge
+    else:
+        known = set(knowledge or ())
+    counters = counter_for(move_kind)
+    if not counters:
+        return None
+    found = discover_counter(known, counters[0].slug)
+    if found is not None and isinstance(knowledge, list) \
+            and found.slug not in knowledge:
+        knowledge.append(found.slug)
+    return found
+
+
+def codex_problems() -> list[str]:
+    """The codex's own proof: every enemy move has a counter."""
+    from .counters import validate_codex
+
+    return validate_codex()
+
+
+def grammar_problems() -> list[str]:
+    """The tell grammar's own proof: complete and unambiguous."""
+    from .tells import validate_grammar
+
+    return validate_grammar()

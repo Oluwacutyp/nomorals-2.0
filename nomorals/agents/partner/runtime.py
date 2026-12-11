@@ -4727,6 +4727,25 @@ class PartnerRuntime(
                 except Exception as exc:  # noqa: BLE001 - optional
                     _log.warning("trigger engine not started: %s", exc)
                     self._trigger_engine = None
+                # Dead-things revival D1/D4: daily email triage +
+                # weekly red-team run on the TriggerEngine's async
+                # cron scheduler (the live firing surface for these
+                # registrars). Idempotent; best-effort.
+                try:
+                    import asyncio
+
+                    from ..email_triage import ensure_email_triage_job
+                    from ..redteam import ensure_redteam_weekly_job
+
+                    if getattr(self, "_trigger_engine", None) is not None:
+                        _cron = self._trigger_engine._ensure_scheduler()
+                        asyncio.run(
+                            ensure_email_triage_job(_cron, self.context))
+                        asyncio.run(ensure_redteam_weekly_job(_cron))
+                except Exception as exc:  # noqa: BLE001 - optional
+                    _log.warning(
+                        "email triage / redteam jobs not registered: %s",
+                        exc)
                 # Wave E: always-on research loop — one durable
                 # "research loop" job (every NM_RESEARCH_LOOP_HOURS,
                 # default 6h) ticking the Wave C organs (swarm -> digest
@@ -4766,19 +4785,19 @@ class PartnerRuntime(
                         self.context, scheduler_factory=Scheduler)
                 except Exception as exc:  # noqa: BLE001 - optional
                     _log.warning("consolidation job not registered: %s", exc)
-                # Memory maintenance cadence: health + auto-repair +
-                # rehearsal/tombstone upkeep (memory-maintenance, daily
-                # by default). This registration was missing — the job
-                # existed in cadence.py but nothing ever scheduled it,
-                # and its maintain action had no handler.
+                # Memory maintenance cadence (dead-things revival D5):
+                # one durable "memory-maintenance" job (every
+                # maintenance_interval_seconds, default 1d) running
+                # the memory tool's maintain action (health +
+                # auto-repair). Idempotent; best-effort.
                 try:
                     from ...memory.cadence import ensure_maintenance_job
-                    from ..scheduler import Scheduler
 
                     ensure_maintenance_job(
-                        self.context, scheduler_factory=Scheduler)
+                        self.context, scheduler=self._scheduler)
                 except Exception as exc:  # noqa: BLE001 - optional
-                    _log.warning("maintenance job not registered: %s", exc)
+                    _log.warning(
+                        "maintenance job not registered: %s", exc)
                 # Shadow-parity housekeeping (Mongo program P2): one
                 # durable "storage-shadow-parity" job (every
                 # storage.shadow_parity_interval_seconds, default 1h)
@@ -5061,6 +5080,20 @@ class PartnerRuntime(
                 except Exception as exc:  # noqa: BLE001 - optional
                     _log.warning(
                         "daily quiz job not registered: %s", exc)
+                # Games invented challenge (dead-things revival C2):
+                # one durable daily job — Devon opens a table for an
+                # invented game in every game-active group and posts
+                # it, so the brain challenges members to its own
+                # inventions without being asked. Idempotent;
+                # best-effort.
+                try:
+                    from ...games.jobs import ensure_invented_game_challenge_job
+
+                    ensure_invented_game_challenge_job(self._scheduler)
+                except Exception as exc:  # noqa: BLE001 - optional
+                    _log.warning(
+                        "invented game challenge job not registered: %s",
+                        exc)
                 # Group backups (§9.8): one durable "group backup
                 # tick" job (every 1h) backing up every group
                 # whose cadence is due — the builder is the
@@ -5146,6 +5179,38 @@ class PartnerRuntime(
                     _log.warning(
                         "group ritual tick job not registered: %s",
                         exc)
+                # Themed group digests (dead-things revival): one
+                # durable "themed group digest tick" job (every 6h)
+                # publishing digests into busy themed-group feeds as
+                # Devon. Idempotent; best-effort.
+                try:
+                    from ...community.groups import ensure_themed_group_digest_job
+
+                    ensure_themed_group_digest_job(self._scheduler)
+                except Exception as exc:  # noqa: BLE001 - optional
+                    _log.warning(
+                        "themed group digest tick job not registered: %s",
+                        exc)
+                # Party tick (dead-things revival C1): one durable
+                # "party tick" job (every 5m) starting due parties
+                # and posting last-night recaps. Idempotent;
+                # best-effort.
+                try:
+                    from ...community.party_jobs import ensure_party_job
+
+                    ensure_party_job(self._scheduler)
+                except Exception as exc:  # noqa: BLE001 - optional
+                    _log.warning("party tick job not registered: %s", exc)
+                # Devon FM (dead-things revival C2): one durable
+                # "devon fm tick" job (every 5m) playing a scheduled
+                # Radio.Garden sample into the configured group/chat.
+                # Idempotent; best-effort.
+                try:
+                    from ...community.devon_fm import ensure_devon_fm_job
+
+                    ensure_devon_fm_job(self._scheduler)
+                except Exception as exc:  # noqa: BLE001 - optional
+                    _log.warning("devon fm tick job not registered: %s", exc)
                 # Health drift (audit gap R2-28): one durable
                 # "health drift tick" job (daily 07:00) checking the
                 # owner's 3-day sleep/mood/HRV/activity trends against
@@ -12756,6 +12821,9 @@ class PartnerRuntime(
         if kind == "quests":
             return self._control_quests(command.tail, message)
 
+        if kind == "tokens":
+            return self._control_tokens(command.tail, message)
+
         if kind == "treasury":
             return self._control_treasury(message)
 
@@ -14100,6 +14168,8 @@ class PartnerRuntime(
                 chat=chat,
                 sender_id=getattr(message, "sender_id", "") if message else "",
                 sender=getattr(message, "sender", "") if message else "",
+                sender_is_admin=self._group_admin_ok(message)
+                if message is not None else None,
             )
         if kind == "room":
             # Live audio rooms (#107) — not owner-gated (shared surfaces,

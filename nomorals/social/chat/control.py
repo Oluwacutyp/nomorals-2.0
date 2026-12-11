@@ -186,14 +186,15 @@ GAME_START_COMMANDS: frozenset[str] = frozenset(
 #: may run on the public Telegram bot. Owner-only commands stay hidden
 #: from the menu AND denied by :func:`caller_may_run`.
 #:
-#: ⚠️  TENTATIVE — the 32 game commands below are a RECONSTRUCTION
-#: (easy 8 + G1 3 + medium 7 + ambitious 3 + wild 7 + arcade 4), NOT the
-#: confirmed BotFather list. Verify against the list already set in
-#: BotFather and trim this constant to match — it is one line to trim.
-#: Excluded on purpose: pvp/raid (need live opponents), casino 3
-#: (betting), inbox 3 (async), puzzles 3. Those still RUN for everyone
-#: via the any-chat game dispatch (games are social); they are just not
-#: on the public menu.
+#: ⚠️  TENTATIVE — the 44 game commands below are a RECONSTRUCTION
+#: (easy 8 + G1 3 + medium 7 + ambitious 3 + wild 7 + arcade 5 +
+#: casino 3 + inbox 3 + puzzles 3 + pvp 2), NOT the confirmed
+#: BotFather list. Verify against the list already set in BotFather
+#: and trim this constant to match — it is one line to trim.
+#: Every runnable game is on the public menu (dead-things revival:
+#: casino/inbox/puzzles/pvp/raid/laser used to run but were
+#: invisible here). "arena" stays off: /arena is the content arena,
+#: the combat arena is /game arena.
 PUBLIC_GAME_COMMANDS: tuple[str, ...] = (
     # easy (8)
     "wordchain", "hangman", "numberguess", "two_truths", "wyrr", "spy",
@@ -206,8 +207,16 @@ PUBLIC_GAME_COMMANDS: tuple[str, ...] = (
     "world", "escape", "political",
     # wild, wave 95 (7)
     "poker", "ttt", "bulls", "craps", "memory", "mines", "wordle",
-    # arcade, wave 97 (4)
-    "2048", "snake", "connect4", "battleship",
+    # arcade, wave 97 (5)
+    "2048", "snake", "connect4", "battleship", "laser",
+    # casino (3)
+    "blackjack", "roulette", "slots",
+    # inbox (3)
+    "gomoku", "reversi", "checkers",
+    # puzzles (3)
+    "sudoku", "anagram", "cryptogram",
+    # pvp (2)
+    "pvp", "raid",
 )
 
 #: Every kind a non-owner may run on the public bot: the named public
@@ -249,6 +258,7 @@ PUBLIC_COMMANDS: frozenset[str] = frozenset([
     "removebg", "qr", "shorturl", "unshorten", "bible",
     "couplepp", "pp",
     "balance", "mine", "work", "pay", "gshop", "quests", "treasury",
+    "tokens",
     "deposit", "withdraw", "rob", "bail", "coinflip",
     "top", "tax", "grant",
     "gear", "heist", "bunker", "shoot", "kill", "assassinate", "sabotage",
@@ -854,6 +864,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "repdismiss": (0, None),  # /repdismiss <record id> — dismiss a reputation record's warnings for this group (§32)
     "gsettings": (0, None),   # /gsettings [welcome|goodbye|clean on|off|rules add|clear|flood <n>|links ...] — group settings (admins; P1)
     "balance": (0, 0),        # /balance — your sparks + the group treasury (P2 economy)
+    "tokens": (0, None),      # /tokens [transfer @member <n>|treasury <n>|reverse <entry>|verify|flags [member]|clear <member>] — the TokenEconomy transfer/admin surface (dead-things revival D-4)
     "mine": (0, 0),           # /mine — claim mined sparks at the decaying rate (P2)
     "work": (0, 0),           # /work — a cooldown-bound shift; pay follows engagement + level (P2)
     "thanks": (0, None),      # /thanks @member — thank a helpful answer; it pays +15 sparks (games-economy)
@@ -1269,12 +1280,13 @@ _HELP_TEXT = "\n".join(
         "  /subscriptions [list | upcoming [days] | used <merchant> [YYYY-MM-DD] | cancel <merchant>]   detected subscriptions, renewals, unused flags, draft cancel notes",
         "  /backup status | verify | key [show]  backup health; key generates the vault backup key (shown once, keep the offline copy) or shows the stored one",
         "  — expansion —",
-        "  /game [list|<name>|quit]                43 games (DM + group): /game list",
+        "  /game [list|<name>|quit]                45 games (DM + group): /game list",
         "  /hangman /mafia /rpg /trivia /spy /wordchain /duel\n"
         "   /king /story /case /world /escape /political /auction\n"
-        "   /shop /wyrr /two_truths /numberguess   start any of the 41 (every chat)",
+        "   /shop /wyrr /two_truths /numberguess   start any of the 45 (every chat)",
         "  /predict <stake> <over|under> <1-99>    prediction pit — call the d100 roll, win 2x (unlock by beating challenges)",
         "  /game leaderboard|stats|shop|balance    the shared table: rankings, record, coins",
+        "  /game achievements [name]               unlocked achievements + progress bars",
         "  /inventory | /equip <gear> | /unequip [slot] | /repair <gear>",
         "   arena gear — persistent swords & armor with durability, grades, sets",
         "  /level                                   XP, level, arena stat growth",
@@ -4220,6 +4232,10 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
             "usage": "/gshop | /gshop buy <item>",
             "example": "/gshop buy shout_out",
             "related": "/balance"},
+    "tokens": {"what": "your group tokens: transfer, treasury, and (admins) reverse/verify/flags/clear.",
+            "usage": "/tokens | /tokens transfer @member <n> | /tokens treasury <n> | /tokens reverse <entry> | /tokens verify | /tokens flags [member] | /tokens clear <member>",
+            "example": "/tokens transfer @ada 50",
+            "related": "/balance /treasury"},
     "quests": {"what": "the group's quests: daily and weekly goals (helpful answers, streaks, events, invites) with spark rewards, claimable once per period.",
             "usage": "/quests | /quests claim <id>",
             "example": "/quests claim helpful_3",
@@ -5438,7 +5454,7 @@ _HELP_GROUPS: list[tuple[str, list[str]]] = [
                             "undonotice", "flag", "rep", "repclear",
                             "repdismiss",
                             "balance", "mine", "work", "pay", "gshop",
-                            "quests", "treasury", "drop", "claim",
+                            "quests", "treasury", "tokens", "drop", "claim",
                             "property", "buyproperty", "sellproperty",
                             "rent", "listproperty", "auctions",
                             "mortgage", "insure",
@@ -5774,7 +5790,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "undonotice",
       "flag", "rep", "repclear", "repdismiss",
       "balance", "mine", "work", "pay", "gshop", "quests",
-      "treasury", "deposit", "withdraw", "rob", "bail", "coinflip",
+      "treasury", "tokens", "deposit", "withdraw", "rob", "bail", "coinflip",
       "top", "tax", "grant", "drop", "claim",
       "property", "buyproperty", "sellproperty", "rent",
       "listproperty", "auctions", "mortgage", "insure",

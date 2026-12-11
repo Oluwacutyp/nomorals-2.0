@@ -20,18 +20,28 @@ _log = get_logger(__name__)
 __all__ = ["GameRecommender", "GAME_CLUSTERS"]
 
 #: mechanic clusters — games that scratch the same itch.
+#: Every entry is a real engine game name (``engine.games``):
+#: the old list carried phantoms — "chess" (no chess game exists),
+#: "twentyquestions", "quizduel", "tictactoe", "minesweeper",
+#: "bullscows", "concentration", "digitmemory", "storychain",
+#: "escaperoom", "kingofhill", "investigation" — which
+#: :meth:`GameRecommender.recommend` could never pick (it filters
+#: by ``available``), so whole clusters silently suggested
+#: nothing. "shop" is "market" now (the games-economy rename);
+#: recommend() filters by the live roster, so the entry stays
+#: inert until that rename lands on this branch.
 GAME_CLUSTERS: dict[str, list[str]] = {
     "word": ["wordchain", "hangman", "wordle", "anagram", "cryptogram",
-             "twentyquestions"],
-    "trivia": ["trivia", "duel", "quizduel", "two_truths", "wyrr"],
-    "social_deduction": ["mafia", "spy", "investigation", "case"],
-    "strategy": ["chess", "checkers", "gomoku", "reversi", "connect4",
-                 "battleship", "tictactoe"],
+             "20q"],
+    "trivia": ["trivia", "duel", "two_truths", "wyrr"],
+    "social_deduction": ["mafia", "spy", "case"],
+    "strategy": ["checkers", "gomoku", "reversi", "connect4",
+                 "battleship", "ttt"],
     "luck": ["slots", "roulette", "craps", "blackjack", "poker"],
-    "action": ["duel", "raid", "arena", "kingofhill"],
-    "puzzle": ["sudoku", "2048", "minesweeper", "bullscows",
-               "concentration", "digitmemory"],
-    "creative": ["storychain", "rpg", "escaperoom", "world", "political"],
+    "action": ["duel", "raid", "arena", "king"],
+    "puzzle": ["sudoku", "2048", "mines", "bulls",
+               "memory", "digits"],
+    "creative": ["story", "rpg", "escape", "world", "political"],
     "party": ["auction", "numberguess", "rps", "market"],
 }
 

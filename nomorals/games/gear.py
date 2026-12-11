@@ -36,8 +36,8 @@ __all__ = [
     "durability_display",
     # Diablo-style affix loot
     "Affix", "PREFIXES", "SUFFIXES", "LootItem",
-    "forge_loot", "describe_loot", "grant_loot",
-    "instance_stats", "instance_describe",
+    "forge_loot", "forge_loot_declarative", "describe_loot",
+    "grant_loot", "instance_stats", "instance_describe",
 ]
 
 _log = get_logger(__name__)
@@ -1023,6 +1023,58 @@ def forge_loot(base_slug: str, ilvl: int,
     return LootItem(slug=slug, name=name, base_slug=base_slug,
                     rarity=rarity, ilvl=ilvl,
                     affixes=tuple((a.name, mods) for a, mods in affixes))
+
+
+def forge_loot_declarative(base_slug: str, ilvl: int,
+                           rng: Any = None, *,
+                           history: list[str] | None = None
+                           ) -> LootItem | None:
+    """Roll a loot piece through the declarative solver (A2).
+
+    Same contract as :func:`forge_loot` (None for unknown/raid-only
+    bases, unique ``loot:`` slug, grantable via :func:`grant_loot`),
+    but the affixes are picked by :func:`declarative.solve` over
+    :data:`declarative.AFFIX_CATALOG` — weighted, no incompatible
+    pairs, anti-repeat against ``history`` — instead of the
+    shuffle-pick in :func:`_pick_affixes`. The rolled mods are the
+    catalog's own mods (data, not a second roll table), so a
+    declarative piece is exactly the affixes the solver composed.
+    The raid's victory loot forges the MVP's piece this way.
+    """
+    import random as _random
+    from .declarative import AFFIX_CATALOG, solve
+
+    rng = rng or _random.Random()
+    base = GEAR_CATALOG.get(base_slug)
+    if base is None or base.raid_only:
+        return None
+    roll = rng.random()
+    rarity = "magic" if roll < 0.60 else ("rare" if roll < 0.90 else "unique")
+    n_pre, n_suf = _roll_affix_count(rarity, rng)
+    total = n_pre + n_suf
+    picked = solve(list(AFFIX_CATALOG), total, rng=rng,
+                   history=list(history or []), level=int(ilvl),
+                   slot=base.slot)
+    affixes = [(d.name, dict(d.mods)) for d in picked]
+    pre_names = [d.name for d in picked if d.family != "mythic"]
+    suf_names = [d.name for d in picked if d.family == "mythic"]
+    base_label = base.name.split(" [")[0]
+    if rarity == "rare":
+        syllables = ("Dread", "Grim", "Storm", "Night", "Blood", "Iron",
+                     "Doom", "Fang", "Skull", "Rune")
+        name = (f"{rng.choice(syllables)} {rng.choice(syllables)}"
+                .replace("  ", " "))
+    else:
+        name = (((" ".join(pre_names) + " ") if pre_names else "")
+                + base_label
+                + ((" of " + ", ".join(
+                    s[3:] if s.startswith("of ") else s
+                    for s in suf_names)) if suf_names else ""))
+        name = " ".join(name.split())
+    slug = f"loot:{base_slug}:{rng.getrandbits(32):08x}"
+    return LootItem(slug=slug, name=name, base_slug=base_slug,
+                    rarity=rarity, ilvl=ilvl,
+                    affixes=tuple(affixes))
 
 
 def describe_loot(loot: LootItem) -> str:

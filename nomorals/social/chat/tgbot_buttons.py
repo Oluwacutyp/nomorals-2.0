@@ -408,6 +408,31 @@ def _buttons_for_text_inner(text: str) -> Keyboard | None:
         if pairs:
             return [pairs]
 
+    # ── party screens — now playing / queue / skip / request ──
+    # The party card opens "🎉 **<title>** — <state>" and carries a
+    # "🧱 Wall:" footer; the auto-advance line opens "🎵 Now
+    # playing: **".  The buttons re-enter /party verbs, so WhatsApp
+    # derives its keyboards from the same rows.  Radio rows only
+    # when the text says the radio is on.
+    if (t.startswith("🎉 **") and "🧱 Wall:" in t) \
+            or t.startswith("🎵 Now playing: **") \
+            or " is LIVE!" in t:
+        rows: list[list[tuple[str, str]]] = [
+            [("⏭️ Skip", "party skip"), ("📋 Queue", "party show"),
+             ("🧠 Trivia", "party trivia")]]
+        if "📻 Radio on" in t:
+            rows.append([("🎲 Different", "party radio different"),
+                         ("⏹️ Stop radio", "party radio stop")])
+        else:
+            rows.append([("📻 Radio", "party radio status")])
+        try:
+            for row in rows:
+                for _label, data in row:
+                    check_callback_data(data)
+        except ValueError:
+            return None
+        return rows
+
     return None
 
 

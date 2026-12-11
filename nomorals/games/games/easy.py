@@ -544,6 +544,17 @@ class WordChainGame(MultiGame):
         return (f"last word: {room.state['last']} · "
                 f"out: {', '.join(room.state['eliminated']) or 'nobody'}")
 
+    def describe_options(self, room) -> list[str]:
+        # real moves: fresh dictionary words starting with the
+        # required letter — the same index the house plays from.
+        # The letter itself is the move; the suggestions just save
+        # typing (the button IS the word).
+        from ..lexicon import words_starting_with
+        letter = (room.state.get("last") or "city")[-1]
+        used = set(room.state.get("used") or [])
+        return [w for w in words_starting_with(letter)
+                if w not in used][:6]
+
 
 # ── 2. hangman ───────────────────────────────────────────────────────────────
 
@@ -647,6 +658,15 @@ class HangmanGame(MultiGame):
             room.state["done"] = "table" if "cracked" in fin else "house"
             out.append(fin)
         return out
+
+    def describe_options(self, room) -> list[str]:
+        # real moves: the letters not yet tried (``revealed`` holds
+        # every tried letter, right or wrong — the board shows the
+        # hits, the wrongs are the ✗s). The whole-word guess is a
+        # free-text move, so it has no button.
+        tried = set(room.state.get("revealed") or [])
+        return [c for c in "abcdefghijklmnopqrstuvwxyz"
+                if c not in tried][:6]
 
     def ai_turn(self, room, mind):
         s = room.state
@@ -804,6 +824,20 @@ class NumberGuessGame(MultiGame):
 
     def ai_turn(self, room, mind):
         return []  # the house guesses inside the player's move
+
+    def describe_options(self, room) -> list[str]:
+        # real moves: the midpoint of your current window on the
+        # house number — the bisection the house itself plays — plus
+        # the quartiles, so the button IS a guess.
+        s = room.state
+        if s.get("phase") == "pick":
+            return ["50"]
+        lo, hi = int(s.get("a_lo", 1)), int(s.get("a_hi", 100))
+        if lo > hi:
+            return []
+        mid = (lo + hi) // 2
+        picks = sorted({mid, lo + (hi - lo) // 4, lo + 3 * (hi - lo) // 4})
+        return [str(p) for p in picks if lo <= p <= hi]
 
     def is_over(self, room):
         return "done" in room.state
@@ -1251,6 +1285,11 @@ class SpyGame(MultiGame):
             return 0
         return int(s.get("wins", 0)) * 50 + \
             (50 if s.get("done") == "player" else 0)
+    def describe_options(self, room) -> list[str]:
+        # no buttons — the whole move is one free word, and any
+        # button would have to NAME the hidden word to be a real
+        # move. The clue is the move; type the word.
+        return []
 
     def is_over(self, room):
         return "done" in room.state
@@ -1580,6 +1619,11 @@ class TriviaRoyaleGame(MultiGame):
                 " · ".join(f"{room.player(k).name if room.player(k) else k}: {v}"
                            for k, v in s["lives"].items()))
 
+    def describe_options(self, room) -> list[str]:
+        # no buttons — the move is the free-text ANSWER to the
+        # question on the table, and no button can carry it. Type it.
+        return []
+
 
 class TwentyQuestionsGame(MultiGame):
     """Ported from the legacy solo GamesAgent: the house thinks of
@@ -1614,6 +1658,13 @@ class TwentyQuestionsGame(MultiGame):
         return (f"20 questions — i'm thinking of something. the table gets "
                 f"{room.state['max']} yes/no questions. start anywhere "
                 f"(“guess: …” to guess).")
+
+    def describe_options(self, room) -> list[str]:
+        # real moves: the yes/no questions the table can open with.
+        # The guess is a free-text move (``guess: …``), so it has no
+        # button — and no button can name the target, which is secret.
+        return ["is it alive?", "is it a thing?", "is it bigger than a dog?",
+                "can you eat it?", "is it man-made?"]
 
     def on_move(self, room, player, text, mind):
         s = room.state
@@ -1766,6 +1817,12 @@ class DigitMemoryGame(MultiGame):
         s["done"] = "house"
         return [f"that's not it — it was {target}. "
                 f"best round: {s['best']}."]
+
+    def describe_options(self, room) -> list[str]:
+        # real moves: the number on the table — tap it to repeat it
+        # back (the whole game is the recall). Nothing else to pick.
+        number = str(room.state.get("number") or "")
+        return [number] if number else []
 
     def is_over(self, room):
         return room.status == "finished" or bool(room.state.get("done"))

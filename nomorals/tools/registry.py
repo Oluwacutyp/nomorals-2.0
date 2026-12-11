@@ -3462,6 +3462,7 @@ class ToolRegistry:
             "trading",
             "characters",
             "games",
+            "economy",  # game + group economy/shop/quests/gems (dead-things revival C-1)
             "gameplayer",
             "goalclass",  # user goal classes (careers/finance/...) — L4, over goals
             "autonomy", "registry_inspect",  # Devon inspects her own registry/policy

@@ -15,8 +15,11 @@ Rules under test:
 - (d) The send path is the single-/play fall-through per track
   (resolve → candidate sweep → `_play_send_with_fallthrough` with a
   (title, artist) match gate); preview-only tracks are never sent.
-- (e) Chat: one background job behind one ack; the ack is edited to
-  the album summary. CLI: queue the whole album, then play.
+- (e) Chat: one background job behind one ack; per-track progress
+  streams through the ack, the album header lands first, and the
+  summary arrives as its own message with Another / Albums /
+  variant buttons. In-order is the default; "shuffle" shuffles.
+  CLI: queue the whole album, then play.
 """
 
 import random
@@ -126,13 +129,20 @@ def _failing_fetcher(url: str) -> str:
 def test_itunes_album_search_parses_filters_and_dedupes():
     fetch = _canned_fetcher()
     albums = search_albums("Test Artist", fetcher=fetch)
-    assert [a.title for a in albums] == ["Alpha", "Gamma", "Beta - Single"]
-    assert [a.kind for a in albums] == ["album", "album", "single"]
-    assert [a.source for a in albums] == ["itunes"] * 3
+    # Merged keyless search: iTunes + Deezer (+ MusicBrainz /
+    # TheAudioDB, which find nothing in the canned payloads),
+    # full albums first, singles last.
+    assert [a.title for a in albums] == ["Alpha", "Gamma", "Delta",
+                                         "Beta - Single"]
+    assert [a.kind for a in albums] == ["album", "album", "album",
+                                        "single"]
+    assert [a.source for a in albums] == ["itunes", "itunes", "deezer",
+                                          "itunes"]
     assert albums[0].source_id == "11"
     assert albums[0].track_count == 10
-    # Deezer never called: iTunes answered.
-    assert not any("deezer.com" in u for u in fetch.calls)
+    # Every keyless source is consulted (merged search, not fallback).
+    assert any("itunes.apple.com" in u for u in fetch.calls)
+    assert any("deezer.com" in u for u in fetch.calls)
 
 
 def test_itunes_lookup_orders_tracks():
@@ -287,6 +297,7 @@ class _FakeGateway:
 
     def __init__(self):
         self.sent = []
+        self.sent_kw: list[dict] = []
         self.files = []
         self.edits = []
         self._n = 0
@@ -294,6 +305,7 @@ class _FakeGateway:
     def send(self, platform, chat, text, **kw):
         self._n += 1
         self.sent.append((platform, chat, text))
+        self.sent_kw.append(kw)
         return SimpleNamespace(ok=True, platform=platform,
                                message_id=f"m{self._n}")
 
@@ -387,7 +399,43 @@ def test_play_L_usage_without_artist():
     assert rt.gateway.sent == []
 
 
-def test_play_L_album_sends_tracks_shuffled(monkeypatch):
+def test_play_L_album_sends_tracks_in_order(monkeypatch):
+    rt = _handler()
+    rt._ref_from_key = lambda key: _chat()
+    engine = _FakeEngine()
+    monkeypatch.setattr("nomorals.media.playback.PlaybackEngine",
+                        lambda context: engine)
+    monkeypatch.setattr(
+        "nomorals.media.play_album.find_album_for_artist",
+        lambda artist, **kw: _album_result())
+    calls: list[str] = []
+
+    def _send_track(_engine, artist, title, chat, variant=""):
+        calls.append(title)
+        if title == "Third Song":
+            return "couldn't find 'Third Song'", False
+        return f"🎵 {title} — {artist}", True
+
+    rt._play_album_track = _send_track
+    out = rt._control_play("L Test Artist", chat_key="telegram:12345")
+    assert out == ""  # the ack already posted
+    _collect_album_job("telegram:12345", "album: Test Artist")
+    # In-order is the default — album order, never shuffled.
+    assert calls == ["First Song", "Second Song", "Third Song"]
+    texts = [s[2] for s in rt.gateway.sent]
+    header = next(t for t in texts if t.startswith("🎵 Alpha"))
+    assert "in album order" in header
+    assert "3 tracks" in header
+    summary = texts[-1]
+    assert "Alpha — Test Artist" in summary
+    assert "2 of 3 tracks sent" in summary
+    assert "in album order" in summary
+    assert "Third Song" in summary
+    # The summary rides the Another / Albums / variant buttons.
+    assert rt.gateway.sent_kw[-1].get("buttons")
+
+
+def test_play_L_album_shuffle_option(monkeypatch):
     rt = _handler()
     rt._ref_from_key = lambda key: _chat()
     engine = _FakeEngine()
@@ -397,28 +445,23 @@ def test_play_L_album_sends_tracks_shuffled(monkeypatch):
         "nomorals.media.play_album.find_album_for_artist",
         lambda artist, **kw: _album_result())
     # Pin the shuffle to a known permutation so the order is
-    # deterministic: the tracks go out shuffled, never album order.
+    # deterministic: "shuffle" shuffles, the default does not.
     monkeypatch.setattr(random, "shuffle", lambda xs: xs.reverse())
     calls: list[str] = []
 
-    def _send_track(_engine, artist, title, chat):
+    def _send_track(_engine, artist, title, chat, variant=""):
         calls.append(title)
-        if title == "Third Song":
-            return "couldn't find 'Third Song'", False
-        return f"🎵 {title} — {artist}", True
+        return f"🎵 {title}", True
 
     rt._play_album_track = _send_track
-    out = rt._control_play("L Test Artist", chat_key="telegram:12345")
-    assert out == ""  # the ack already posted
-    assert len(rt.gateway.sent) == 1
-    assert "Test Artist" in rt.gateway.sent[0][2]
+    out = rt._control_play("L Test Artist shuffle",
+                           chat_key="telegram:12345")
+    assert out == ""
     _collect_album_job("telegram:12345", "album: Test Artist")
     assert calls == ["Third Song", "Second Song", "First Song"]
-    assert rt.gateway.edits, "ack was never edited to the summary"
-    final = rt.gateway.edits[-1][1]
-    assert "Alpha — Test Artist" in final
-    assert "2 of 3 tracks sent" in final
-    assert "Third Song" in final
+    texts = [s[2] for s in rt.gateway.sent]
+    assert any("shuffled" in t for t in texts)
+    assert "3 of 3 tracks sent" in texts[-1]
 
 
 def test_play_L_no_album_is_honest_and_sends_nothing(monkeypatch):
@@ -449,11 +492,11 @@ def test_play_L_lowercase_verb_works(monkeypatch):
     monkeypatch.setattr(
         "nomorals.media.play_album.find_album_for_artist",
         lambda artist, **kw: _album_result())
-    rt._play_album_track = lambda e, a, t, c: (f"🎵 {t}", True)
+    rt._play_album_track = lambda e, a, t, c, variant="": (f"🎵 {t}", True)
     out = rt._control_play("l Test Artist", chat_key="telegram:12345")
     assert out == ""
     _collect_album_job("telegram:12345", "album: Test Artist")
-    assert "3 of 3 tracks sent" in rt.gateway.edits[-1][1]
+    assert "3 of 3 tracks sent" in rt.gateway.sent[-1][2]
 
 
 def test_play_album_track_sends_via_fallthrough(monkeypatch):
@@ -543,13 +586,41 @@ def test_play_L_cli_queues_and_plays(monkeypatch):
         lambda self, query: ResolvedAudio(
             ok=True, path_or_url="https://mp3.pm/track/1",
             title=query, artist="Test Artist", kind="url"))
-    # Pin the shuffle to a known permutation: the CLI queue carries
-    # the tracks shuffled, never in album order.
-    monkeypatch.setattr(random, "shuffle", lambda xs: xs.reverse())
+    # In-order is the default: the CLI queue carries the tracks in
+    # album order, never shuffled.
     out = rt._control_play("L Test Artist")
     assert "Alpha — Test Artist" in out
     assert "3 of 3 tracks sent" in out
+    assert "in album order" in out
     assert "playing" in out
+    assert [q["title"] for q in engine.queued] == [
+        "Test Artist First Song", "Test Artist Second Song",
+        "Test Artist Third Song"]
+
+
+def test_play_L_cli_shuffle_option(monkeypatch):
+    rt = _handler()
+    engine = _FakeEngine()
+    monkeypatch.setattr("nomorals.media.playback.PlaybackEngine",
+                        lambda context: engine)
+
+    def _shuffled_result(artist, **kw):
+        result = _album_result()
+        if kw.get("order") == "shuffled":
+            result.tracks = list(reversed(result.tracks))
+        return result
+
+    monkeypatch.setattr(
+        "nomorals.media.play_album.find_album_for_artist",
+        _shuffled_result)
+    monkeypatch.setattr(
+        "nomorals.media.resolver.SourceResolver.resolve",
+        lambda self, query: ResolvedAudio(
+            ok=True, path_or_url="https://mp3.pm/track/1",
+            title=query, artist="Test Artist", kind="url"))
+    out = rt._control_play("L Test Artist shuffle")
+    assert "3 of 3 tracks sent" in out
+    assert "shuffled" in out
     assert [q["title"] for q in engine.queued] == [
         "Test Artist Third Song", "Test Artist Second Song",
         "Test Artist First Song"]

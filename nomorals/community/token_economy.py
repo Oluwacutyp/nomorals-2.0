@@ -302,26 +302,60 @@ class TokenEconomy:
         self._flags.append({"member": member, "kind": kind, "detail": detail,
                             "at": time.time()})
 
-    def flags(self, member: str = "") -> list[dict[str, Any]]:
-        """This layer's session flags + the economy's persisted flags."""
+    def flags(self, member: str = "",
+              *, include_cleared: bool = False) -> list[dict[str, Any]]:
+        """This layer's session flags + the economy's persisted flags.
+
+        Cleared flags are audit history, not live state: by
+        default only ACTIVE flags are returned, so
+        :meth:`is_flagged` (and every gate that reads it) sees a
+        cleared account as clean. ``include_cleared=True`` returns
+        the full history for admin review.
+        """
         own = [f for f in self._flags if not member or f["member"] == member]
         persisted = [f for f in self._economy.flags(self.group_id)
                      if not member or f.get("member") == member]
+        if not include_cleared:
+            persisted = [f for f in persisted
+                         if not f.get("cleared_at")]
         return own + persisted
 
     def is_flagged(self, member: str) -> bool:
         return bool(self.flags(member))
 
-    def clear_flag(self, member: str) -> int:
-        """Clear THIS layer's session flags for ``member``.
+    def clear_flag(self, member: str, *, by: str = "") -> int:
+        """Clear ALL active flags for ``member`` — session AND persisted.
 
-        The group economy's persisted flags are the group's audit
-        trail and stay — they are review history, not a session
-        throttle. Returns how many session flags were removed.
+        The old version cleared only this layer's session flags
+        while :meth:`is_flagged` also read the economy's
+        persisted flags, so a persisted flag could never be
+        cleared and the account stayed throttled forever. Now a
+        clear marks the persisted flags cleared (``cleared_at`` /
+        ``cleared_by`` stamped on the record — the audit trail
+        survives, it just stops throttling) and drops the session
+        flags. Returns how many active flags were cleared.
         """
         before = len(self._flags)
         self._flags = [f for f in self._flags if f["member"] != member]
-        return before - len(self._flags)
+        cleared = before - len(self._flags)
+        try:
+            all_flags = self._economy._load_json(
+                self.group_id, "flags", []) or []
+            now = time.time()
+            changed = False
+            for flag in all_flags:
+                if flag.get("member") == member \
+                        and not flag.get("cleared_at"):
+                    flag["cleared_at"] = now
+                    flag["cleared_by"] = by or "admin"
+                    cleared += 1
+                    changed = True
+            if changed:
+                self._economy._save_json(
+                    self.group_id, "flags", all_flags)
+        except Exception:  # noqa: BLE001 - session clear already landed
+            pass
+        return cleared
 
     def _limit(self, key: str) -> Any:
         """One per-group token limit (None = unlimited, the default).

@@ -483,6 +483,7 @@ def ensure_maintenance_job(
     context: Any,
     *,
     scheduler_factory: Any = None,
+    scheduler: Any = None,
 ) -> dict[str, Any]:
     """Register the single durable ``memory-maintenance`` job (idempotent).
 
@@ -491,19 +492,24 @@ def ensure_maintenance_job(
     action — the same tick ``maintenance_now`` runs by hand. Safe to
     call on every boot; a changed interval replaces the job. Never raises.
 
-    The tick payload is the ``memory`` tool's ``maintain`` action
-    (persona.register -> maintenance_now); the partner runtime
-    registers this job beside memory-consolidation at boot.
-
-    ``scheduler_factory`` builds the scheduler (``Scheduler(context)``,
-    injected — memory is L3 and may not import agents L5). None means
-    the job is not scheduled, reported honestly.
+    The scheduler comes from exactly one of two places: a live
+    scheduler instance (``scheduler=``, the runtime's
+    ``self._scheduler`` — the same scheduler the other durable jobs
+    use) or a factory (``scheduler_factory=``, ``Scheduler(context)``
+    — the same injection the consolidation registrar takes, kept so
+    memory stays L3 and never imports agents L5).  An explicit
+    instance wins when both are given.  Neither means the job is not
+    scheduled, reported honestly.
     """
     try:
-        if scheduler_factory is None:
-            return {"name": MAINTENANCE_JOB_NAME,
-                    "scheduled": False,
-                    "reason": "no scheduler factory injected"}
+        if scheduler is None:
+            if scheduler_factory is None:
+                return {"name": MAINTENANCE_JOB_NAME,
+                        "scheduled": False,
+                        "reason": "no scheduler factory injected"}
+            sched = scheduler_factory(context)
+        else:
+            sched = scheduler
         manager = getattr(context, "memory", None)
         interval = (maintenance_interval_seconds(manager)
                     if manager is not None else 86400.0)
@@ -511,7 +517,6 @@ def ensure_maintenance_job(
             return {"name": MAINTENANCE_JOB_NAME,
                     "scheduled": False, "reason": "disabled"}
         spec = f"every {int(interval)}s"
-        sched = scheduler_factory(context)
         try:
             jobs = sched.list_jobs()
         except Exception:  # noqa: BLE001 — scheduler table may not exist yet

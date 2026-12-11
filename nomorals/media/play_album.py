@@ -22,11 +22,16 @@ urllib with the sources' browser UA and a 15s timeout.
 from __future__ import annotations
 
 import json
+import os
 import random
+import threading
+import time
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
 
 from ..core.logging_setup import get_logger
 from .sources import BROWSER_UA
@@ -37,13 +42,137 @@ _FETCH_TIMEOUT = 15.0
 _ALBUM_SEARCH_LIMIT = 50
 _TRACK_LOOKUP_LIMIT = 200
 
+#: TheAudioDB public key (the same one the music sources use; the
+#: free key ``2`` is dead, ``123`` works).
+_THEAUDIODB_KEY = "123"
+
 # Last album picked per artist (normalised artist -> (title, artist)
 # key). /play L never repeats the album it just played for the same
 # artist: the pick excludes the last one, so a small pool (3 albums
 # at the old 25-result cap) stops feeling stuck on one album. The
-# store is in-memory, like PickCache — a restart forgets it, which
-# is fine: the exclusion only guards back-to-back repeats.
+# store is in-memory, like PickCache — and :class:`AlbumMemory`
+# persists the same fact to disk, so a restart forgets nothing
+# either: the exclusion guards back-to-back repeats across restarts.
 _LAST_PICKED_BY_ARTIST: dict[str, tuple[str, str]] = {}
+
+
+class AlbumMemory:
+    """The last album picked per artist, persisted to disk.
+
+    ``data/music/play_album_last.json``: ``"<chat>|<artist>":
+    {"title", "artist", "at"}`` — keyed per chat when the caller
+    knows the chat (a group and a DM do not share a "last album"),
+    with an artist-only fallback key for callers that don't.  The
+    in-memory dict above is still the fast path; this store is the
+    durable one.  Thread-safe, never raises.
+    """
+
+    def __init__(self, store_path: str | os.PathLike[str]) -> None:
+        self.path = Path(store_path)
+        self._lock = threading.Lock()
+        self._data: dict[str, dict[str, Any]] = {}
+        self._load()
+
+    def _load(self) -> None:
+        try:
+            if not self.path.is_file():
+                return
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                self._data = {str(k): dict(v)
+                              for k, v in data.items()
+                              if isinstance(v, dict)}
+        except Exception:
+            self._data = {}
+
+    def _save(self) -> None:
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self._data, indent=2,
+                                      ensure_ascii=False),
+                           encoding="utf-8")
+            os.replace(tmp, self.path)
+        except Exception:
+            pass
+
+    @staticmethod
+    def _key(artist: str, chat_key: str = "") -> str:
+        norm = _norm(artist)
+        return f"{chat_key}|{norm}" if chat_key else norm
+
+    def last(self, artist: str,
+             chat_key: str = "") -> tuple[str, str] | None:
+        """The last-picked album key for the artist, or None."""
+        try:
+            with self._lock:
+                row = self._data.get(self._key(artist, chat_key))
+                if row is None and chat_key:
+                    row = self._data.get(self._key(artist))
+                if not row:
+                    return None
+                return (str(row.get("title", "")),
+                        str(row.get("artist", "")))
+        except Exception:
+            return None
+
+    def record(self, artist: str, album: "Album",
+               chat_key: str = "") -> None:
+        """Remember that ``album`` was just picked for ``artist``."""
+        if album is None:
+            return
+        with self._lock:
+            self._data[self._key(artist, chat_key)] = {
+                "title": _norm(album.title),
+                "artist": _norm(album.artist),
+                "at": time.time(),
+            }
+            self._save()
+
+    @classmethod
+    def default(cls, home: str | os.PathLike[str] | None = None
+                ) -> "AlbumMemory":
+        """The store for a home dir (``$NM_HOME`` or ``~``)."""
+        base = Path(home) if home else Path(
+            os.environ.get("NM_HOME", "") or Path.home())
+        return cls(base / "data" / "music" / "play_album_last.json")
+
+
+_MEMORY_SINGLETON: AlbumMemory | None = None
+
+
+def _default_memory() -> AlbumMemory:
+    """The process-wide durable memory (lazy, so imports stay cheap)."""
+    global _MEMORY_SINGLETON
+    if _MEMORY_SINGLETON is None:
+        _MEMORY_SINGLETON = AlbumMemory.default()
+    return _MEMORY_SINGLETON
+
+
+def _last_pick_for(artist: str, chat_key: str = "",
+                   memory: AlbumMemory | None = None
+                   ) -> tuple[str, str] | None:
+    """Last-picked album for the artist: durable memory first, the
+    in-memory dict as fallback. Never raises."""
+    try:
+        mem = memory or _default_memory()
+        hit = mem.last(artist, chat_key=chat_key)
+        if hit is not None:
+            return hit
+    except Exception:
+        pass
+    return _LAST_PICKED_BY_ARTIST.get(_norm(artist))
+
+
+def _record_pick(artist: str, album: "Album", chat_key: str = "",
+                 memory: AlbumMemory | None = None) -> None:
+    """Record a pick in both stores. Never raises."""
+    _LAST_PICKED_BY_ARTIST[_norm(artist)] = _album_key(album)
+    try:
+        (memory or _default_memory()).record(artist, album,
+                                             chat_key=chat_key)
+    except Exception:
+        pass
 
 
 @dataclass
@@ -60,10 +189,12 @@ class Album:
 
     title: str = ""
     artist: str = ""
-    source: str = ""          # "itunes" | "deezer"
+    source: str = ""          # "itunes" | "deezer" | "musicbrainz" |
+                              # "theaudiodb" | "discogs"
     source_id: str = ""
     kind: str = "album"       # "album" | "single" (singles + EPs)
     track_count: int = 0
+    year: int = 0             # release year when the source reports one
 
 
 @dataclass
@@ -111,6 +242,20 @@ def _kind_for_title(title: str) -> str:
     return "album"
 
 
+def _year_of(value: Any) -> int:
+    """The release year from a source's date/int field ("2020",
+    "2020-05-01", 2020) — 0 when the source reports none.  Never
+    raises."""
+    try:
+        text = str(value or "").strip()
+        if not text:
+            return 0
+        year = int(text[:4])
+        return year if 1900 <= year <= 2100 else 0
+    except (TypeError, ValueError):
+        return 0
+
+
 def _dedupe(albums: list[Album]) -> list[Album]:
     seen: set[tuple[str, str]] = set()
     out: list[Album] = []
@@ -149,7 +294,8 @@ def _search_albums_itunes(artist: str,
             count = 0
         out.append(Album(title=title, artist=name, source="itunes",
                          source_id=str(row.get("collectionId") or ""),
-                         kind=_kind_for_title(title), track_count=count))
+                         kind=_kind_for_title(title), track_count=count,
+                         year=_year_of(row.get("releaseDate"))))
     return _dedupe(out)
 
 
@@ -176,26 +322,166 @@ def _search_albums_deezer(artist: str,
             count = 0
         out.append(Album(title=title, artist=name, source="deezer",
                          source_id=str(row.get("id") or ""),
-                         kind=_kind_for_title(title), track_count=count))
+                         kind=_kind_for_title(title), track_count=count,
+                         year=_year_of(row.get("release_date"))))
+    return _dedupe(out)
+
+
+def _search_albums_musicbrainz(artist: str,
+                               fetcher: Callable[[str], str]
+                               ) -> list[Album]:
+    """Release groups for the artist — the source that covers the
+    artists iTunes covers thinly (Afrobeats included). Keyless."""
+    url = ("https://musicbrainz.org/ws/2/release-group/?query="
+           + urllib.parse.quote_plus(f'artist:"{artist}"')
+           + "&fmt=json&limit=" + str(_ALBUM_SEARCH_LIMIT))
+    try:
+        payload = json.loads(fetcher(url) or "{}")
+    except Exception:  # noqa: BLE001 - fetcher/network is hostile
+        return []
+    out: list[Album] = []
+    for row in (payload or {}).get("release-groups") or []:
+        if not isinstance(row, dict):
+            continue
+        title = str(row.get("title") or "")
+        credit = row.get("artist-credit") or []
+        name = ""
+        if isinstance(credit, list) and credit:
+            first = credit[0] or {}
+            name = str((first.get("artist") or {}).get("name") or "")
+        if not title or not _artist_matches(name, artist):
+            continue
+        primary = str(row.get("primary-type") or "")
+        kind = "album" if primary.lower() == "album" else "single"
+        try:
+            count = int(row.get("count") or 0)
+        except (TypeError, ValueError):
+            count = 0
+        out.append(Album(title=title, artist=name,
+                         source="musicbrainz",
+                         source_id=str(row.get("id") or ""),
+                         kind=kind, track_count=count,
+                         year=_year_of(row.get("first-release-date"))))
+    return _dedupe(out)
+
+
+def _search_albums_theaudiodb(artist: str,
+                              fetcher: Callable[[str], str]
+                              ) -> list[Album]:
+    """TheAudioDB album search — keyless on the public key."""
+    url = ("https://www.theaudiodb.com/api/v1/json/"
+           + _THEAUDIODB_KEY + "/searchalbum.php?s="
+           + urllib.parse.quote_plus(artist))
+    try:
+        payload = json.loads(fetcher(url) or "{}")
+    except Exception:  # noqa: BLE001 - fetcher/network is hostile
+        return []
+    out: list[Album] = []
+    for row in (payload or {}).get("album") or []:
+        if not isinstance(row, dict):
+            continue
+        title = str(row.get("strAlbum") or "")
+        name = str(row.get("strArtist") or "")
+        if not title or not _artist_matches(name, artist):
+            continue
+        try:
+            count = int(row.get("intTracks") or 0)
+        except (TypeError, ValueError):
+            count = 0
+        out.append(Album(title=title, artist=name,
+                         source="theaudiodb",
+                         source_id=str(row.get("idAlbum") or ""),
+                         kind=_kind_for_title(title), track_count=count,
+                         year=_year_of(row.get("intYearReleased"))))
+    return _dedupe(out)
+
+
+def _discogs_fetch(url: str, token: str) -> str:
+    """GET a Discogs URL with the token (the public API wants one)."""
+    try:
+        req = urllib.request.Request(
+            url, headers={"User-Agent": BROWSER_UA,
+                          "Accept": "application/json",
+                          "Authorization": f"Discogs token={token}"})
+        with urllib.request.urlopen(req, timeout=_FETCH_TIMEOUT) as resp:
+            return resp.read().decode("utf-8", errors="replace")
+    except Exception as exc:  # noqa: BLE001 - network is hostile
+        _log.info("play_album: Discogs GET failed for %s: %s",
+                  url[:80], exc)
+        return ""
+
+
+def _search_albums_discogs(artist: str,
+                           fetcher: Callable[[str], str]
+                           ) -> list[Album]:
+    """Discogs release search — only called when a token is set
+    (the public API wants one); the fetcher carries the auth."""
+    url = ("https://api.discogs.com/database/search?q="
+           + urllib.parse.quote_plus(artist)
+           + "&type=release&per_page=" + str(_ALBUM_SEARCH_LIMIT))
+    try:
+        payload = json.loads(fetcher(url) or "{}")
+    except Exception:  # noqa: BLE001 - fetcher/network is hostile
+        return []
+    out: list[Album] = []
+    for row in (payload or {}).get("results") or []:
+        if not isinstance(row, dict):
+            continue
+        title = str(row.get("title") or "")
+        if " - " in title:
+            name, _, title = title.partition(" - ")
+        else:
+            name = ""
+        if not title or not _artist_matches(name, artist):
+            continue
+        out.append(Album(title=title, artist=name.strip(),
+                         source="discogs",
+                         source_id=str(row.get("id") or ""),
+                         kind=_kind_for_title(title),
+                         track_count=0,
+                         year=_year_of(row.get("year"))))
     return _dedupe(out)
 
 
 def search_albums(artist: str, *,
                   fetcher: Callable[[str], str] | None = None,
-                  limit: int = _ALBUM_SEARCH_LIMIT) -> list[Album]:
+                  limit: int = _ALBUM_SEARCH_LIMIT,
+                  discogs_token: str | None = None) -> list[Album]:
     """The artist's albums, full albums first in the list order the
-    pick draws from — iTunes first, Deezer when iTunes finds nothing.
-    Never raises; [] when nothing is found or every fetch fails."""
+    pick draws from — iTunes, Deezer, MusicBrainz and TheAudioDB
+    merged and deduped (a source that finds nothing contributes
+    nothing), Discogs merged in too when a token is set.  Never
+    raises; [] when nothing is found or every fetch fails."""
     artist = (artist or "").strip()
     if not artist:
         return []
     fetch = fetcher or _default_fetch
-    albums = _search_albums_itunes(artist, fetch)
-    if not albums:
-        albums = _search_albums_deezer(artist, fetch)
+    albums: list[Album] = []
+    albums += _search_albums_itunes(artist, fetch)
+    albums += _search_albums_deezer(artist, fetch)
+    albums += _search_albums_musicbrainz(artist, fetch)
+    albums += _search_albums_theaudiodb(artist, fetch)
+    token = (discogs_token or os.environ.get("NM_DISCOGS_TOKEN", "")
+             or "").strip()
+    if token:
+        discogs_fetch: Callable[[str], str] = fetch
+        if fetcher is None:
+            discogs_fetch = lambda url: _discogs_fetch(url, token)  # noqa: E731
+        albums += _search_albums_discogs(artist, discogs_fetch)
+    albums = _dedupe(albums)
     full = [a for a in albums if a.kind == "album"]
     singles = [a for a in albums if a.kind != "album"]
     return (full + singles)[:max(1, int(limit or _ALBUM_SEARCH_LIMIT))]
+
+
+def list_albums(artist: str, *,
+                fetcher: Callable[[str], str] | None = None,
+                discogs_token: str | None = None) -> list[Album]:
+    """The artist's albums for a "list the albums" choice — the
+    same merged search as :func:`search_albums`, unpicked.  Never
+    raises."""
+    return search_albums(artist, fetcher=fetcher,
+                         discogs_token=discogs_token)
 
 
 def _album_tracks_itunes(album: Album,
@@ -262,7 +548,126 @@ def album_tracks(album: Album, *,
     fetch = fetcher or _default_fetch
     if album.source == "deezer":
         return _album_tracks_deezer(album, fetch)
+    if album.source == "musicbrainz":
+        return _album_tracks_musicbrainz(album, fetch)
+    if album.source == "theaudiodb":
+        return _album_tracks_theaudiodb(album, fetch)
+    if album.source == "discogs":
+        token = os.environ.get("NM_DISCOGS_TOKEN", "").strip()
+        discogs_fetch = (lambda url: _discogs_fetch(url, token)
+                         if token and fetcher is None else fetch)
+        return _album_tracks_discogs(album, discogs_fetch)
     return _album_tracks_itunes(album, fetch)
+
+
+def _album_tracks_musicbrainz(album: Album,
+                              fetcher: Callable[[str], str]
+                              ) -> list[AlbumTrack]:
+    """A MusicBrainz release-group's tracks: the group's first
+    release, with its recordings.  The group id names the album;
+    the release (with recordings) names the tracks."""
+    url = ("https://musicbrainz.org/ws/2/release-group/"
+           + urllib.parse.quote_plus(album.source_id)
+           + "?inc=releases&fmt=json")
+    try:
+        payload = json.loads(fetcher(url) or "{}")
+    except Exception:  # noqa: BLE001 - fetcher/network is hostile
+        return []
+    releases = (payload or {}).get("releases") or []
+    release_id = ""
+    if isinstance(releases, list) and releases:
+        first = releases[0] or {}
+        release_id = str(first.get("id") or "")
+    if not release_id:
+        return []
+    url = ("https://musicbrainz.org/ws/2/release/"
+           + urllib.parse.quote_plus(release_id)
+           + "?inc=recordings&fmt=json")
+    try:
+        payload = json.loads(fetcher(url) or "{}")
+    except Exception:  # noqa: BLE001 - fetcher/network is hostile
+        return []
+    rows: list[AlbumTrack] = []
+    for medium in (payload or {}).get("media") or []:
+        if not isinstance(medium, dict):
+            continue
+        for track in medium.get("tracks") or []:
+            if not isinstance(track, dict):
+                continue
+            title = str((track.get("recording") or {}).get("title")
+                        or track.get("title") or "")
+            if not title:
+                continue
+            try:
+                number = int(track.get("position") or 0)
+            except (TypeError, ValueError):
+                number = 0
+            rows.append(AlbumTrack(number=number, title=title))
+    rows.sort(key=lambda t: (t.number if t.number > 0 else 10 ** 6,
+                             t.title))
+    return rows
+
+
+def _album_tracks_theaudiodb(album: Album,
+                             fetcher: Callable[[str], str]
+                             ) -> list[AlbumTrack]:
+    url = ("https://www.theaudiodb.com/api/v1/json/"
+           + _THEAUDIODB_KEY + "/track.php?m="
+           + urllib.parse.quote_plus(album.source_id))
+    try:
+        payload = json.loads(fetcher(url) or "{}")
+    except Exception:  # noqa: BLE001 - fetcher/network is hostile
+        return []
+    rows: list[AlbumTrack] = []
+    for row in (payload or {}).get("track") or []:
+        if not isinstance(row, dict):
+            continue
+        title = str(row.get("strTrack") or "")
+        if not title:
+            continue
+        try:
+            number = int(row.get("intTrackNumber") or 0)
+        except (TypeError, ValueError):
+            number = 0
+        rows.append(AlbumTrack(number=number, title=title))
+    rows.sort(key=lambda t: (t.number if t.number > 0 else 10 ** 6,
+                             t.title))
+    return rows
+
+
+def _album_tracks_discogs(album: Album,
+                          fetcher: Callable[[str], str]
+                          ) -> list[AlbumTrack]:
+    url = ("https://api.discogs.com/releases/"
+           + urllib.parse.quote_plus(album.source_id))
+    try:
+        payload = json.loads(fetcher(url) or "{}")
+    except Exception:  # noqa: BLE001 - fetcher/network is hostile
+        return []
+    keyed: list[tuple[tuple[str, int], AlbumTrack]] = []
+    for row in (payload or {}).get("tracklist") or []:
+        if not isinstance(row, dict):
+            continue
+        if str(row.get("type_") or "").lower() == "heading":
+            continue
+        title = str(row.get("title") or "")
+        if not title:
+            continue
+        # Discogs positions are side + number ("A1", "B1"): the
+        # side letter orders first, or B1 sorts before A2.
+        pos = str(row.get("position") or "").strip().upper()
+        side = "".join(c for c in pos if c.isalpha()) or "A"
+        try:
+            num = int("".join(c for c in pos if c.isdigit()) or 0)
+        except ValueError:
+            num = 0
+        keyed.append(((side, num), AlbumTrack(number=num, title=title)))
+    keyed.sort(key=lambda kv: (kv[0][0], kv[0][1], kv[1].title))
+    rows = [t for _, t in keyed]
+    for i, track in enumerate(rows, 1):
+        if not track.number:
+            track.number = i
+    return rows
 
 
 def _album_key(album: Album) -> tuple[str, str]:
@@ -294,11 +699,17 @@ def pick_random_album(albums: list[Album], *,
 
 def find_album_for_artist(artist: str, *,
                           fetcher: Callable[[str], str] | None = None,
-                          rng: random.Random | None = None) -> AlbumResult:
+                          rng: random.Random | None = None,
+                          order: str = "in-order",
+                          chat_key: str = "",
+                          memory: AlbumMemory | None = None) -> AlbumResult:
     """Search → random pick → track list. Never raises; ``error`` is
     plain words naming what is missing. The pick excludes the album
-    last picked for this artist, so two /play L calls in a row never
-    land on the same album; a one-album artist still plays it."""
+    last picked for this artist (durable memory — a restart forgets
+    nothing), so two /play L calls in a row never land on the same
+    album; a one-album artist still plays it. ``order`` is
+    ``"in-order"`` (album order, the default) or ``"shuffled"``;
+    the returned tracks are already in that order."""
     artist = (artist or "").strip()
     if not artist:
         return AlbumResult(
@@ -309,13 +720,13 @@ def find_album_for_artist(artist: str, *,
         return AlbumResult(
             error=f"no albums found for {artist!r} — nothing to pick "
                   "from. Check the spelling, or try another artist.")
-    last = _LAST_PICKED_BY_ARTIST.get(_norm(artist))
+    last = _last_pick_for(artist, chat_key=chat_key, memory=memory)
     album = pick_random_album(albums, rng=rng, exclude=last)
     if album is None:
         return AlbumResult(
             error=f"no albums found for {artist!r} — nothing to pick "
                   "from. Check the spelling, or try another artist.")
-    _LAST_PICKED_BY_ARTIST[_norm(artist)] = _album_key(album)
+    _record_pick(artist, album, chat_key=chat_key, memory=memory)
     tracks = album_tracks(album, fetcher=fetcher)
     if not tracks:
         return AlbumResult(
@@ -323,17 +734,41 @@ def find_album_for_artist(artist: str, *,
             error=f"{album.title} by {album.artist} came back with no "
                   "track list — I won't guess the tracks. Try again "
                   "and I'll pick another album.")
+    if (order or "in-order").strip().lower() in ("shuffled", "shuffle",
+                                                 "random"):
+        shuffled = list(tracks)
+        (rng or random.Random()).shuffle(shuffled)
+        tracks = shuffled
     return AlbumResult(album=album, tracks=tracks)
 
 
+def order_tracks(tracks: list[AlbumTrack], *,
+                order: str = "in-order",
+                rng: random.Random | None = None) -> list[AlbumTrack]:
+    """Tracks in the requested order: album order by default,
+    shuffled when ``order`` is ``"shuffled"``. Never raises."""
+    if (order or "in-order").strip().lower() in ("shuffled", "shuffle",
+                                                 "random"):
+        out = list(tracks)
+        (rng or random.Random()).shuffle(out)
+        return out
+    return list(tracks)
+
+
 def format_album_summary(album: Album, delivered: list[str],
-                         missing: list[tuple[str, str]]) -> str:
+                         missing: list[tuple[str, str]], *,
+                         order: str = "in-order",
+                         variant: str = "") -> str:
     """The final line for the album: what it is, how many tracks
     landed, and — for every track that didn't — its name and why."""
     total = len(delivered) + len(missing)
-    lines = [f"🎵 {album.title} — {album.artist}",
+    order_word = ("shuffled" if (order or "").strip().lower()
+                  in ("shuffled", "shuffle", "random")
+                  else "in album order")
+    variant_word = (f" · {variant} version" if variant else "")
+    lines = [f"🎵 {album.title} — {album.artist}{variant_word}",
              f"{len(delivered)} of {total} track"
-             f"{'s' if total != 1 else ''} sent, shuffled."]
+             f"{'s' if total != 1 else ''} sent, {order_word}."]
     if missing:
         lines.append(f"missing ({len(missing)}):")
         for title, why in missing:

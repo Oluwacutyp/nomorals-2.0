@@ -75,6 +75,29 @@ def _fmt_play(v: dict[str, Any]) -> str:
     return text
 
 
+def _cmd_music_album(artist: str, args: argparse.Namespace,
+                     context: Any) -> int:
+    """``nm music play --album <artist>`` / ``nm music album <artist>`` —
+    the chat /play L path, synchronously: pick a random album from
+    the artist (in album order by default; "shuffle" or a variant
+    word in the tail), queue every track and play.  Returns the
+    command's exit code."""
+    from ...agents.partner.runtime_media import RuntimeMediaMixin
+
+    artist = (artist or "").strip()
+    if not artist:
+        print("music: nm music play --album <artist> — pick a random "
+              "album from the artist and play every track in it "
+              "(in album order; add 'shuffle' to shuffle, or a "
+              "variant like 'reverb').", file=sys.stderr)
+        return 2
+    rt = RuntimeMediaMixin.__new__(RuntimeMediaMixin)
+    rt.context = context
+    text = rt._control_play_album(artist)
+    _emit(args, {"action": "play", "album": artist}, text)
+    return 0
+
+
 def _cmd_music(args: argparse.Namespace, context: Any) -> int:
     """Compose songs through music_writer; play everything through player /
     music_library."""
@@ -93,6 +116,39 @@ def _cmd_music(args: argparse.Namespace, context: Any) -> int:
     def show(value: dict[str, Any], text: str) -> int:
         _emit(args, value, text)
         return 0
+
+    # ── radio (Radio.Garden store, same as chat /music radio) ────────────
+    if action == "radio":
+        from ...music_sources.chat import control_music_sources
+
+        sub = (topic or "").strip().lower()
+        tail_words = [t for t in [topic, *extra] if t]
+        if not tail_words:
+            tail = "radio status"
+        elif sub == "start":
+            tail = "radio play " + " ".join(extra)
+        elif sub == "stop":
+            # Radio.Garden plays a live sample, not a stream the CLI
+            # holds open — there is nothing to stop.  Say so
+            # honestly instead of pretending to stop something.
+            return show(
+                {"action": "radio", "verb": "stop"},
+                "📻 radio has nothing to stop — Radio.Garden plays a "
+                "live sample that already landed (nm music radio play "
+                "<place> to hear another).")
+        elif sub in ("status", "globe", "grow", "health", "play", "list"):
+            tail = "radio " + " ".join(tail_words)
+        else:
+            # A bare place name is a play request.
+            tail = "radio play " + " ".join(tail_words)
+        text = control_music_sources(tail, context=context)
+        return show({"action": "radio", "query": " ".join(tail_words)},
+                    text)
+
+    # ── album (same album store as chat /play L) ─────────────────────────
+    if action == "album":
+        artist = " ".join(t for t in [topic, *extra] if t).strip()
+        return _cmd_music_album(artist, args, context)
 
     # ── registry (legal music sources, wired surface) ───────────────────
     if action in ("sources", "enrich", "health", "play-registry"):
@@ -245,6 +301,16 @@ def _cmd_music(args: argparse.Namespace, context: Any) -> int:
     if action == "play":
         from ...media.playback import PlaybackEngine
         targets = [t for t in [topic, *extra] if t]
+        # Album branch: `nm music play --album <artist>` (once the
+        # parser carries the flag) or `nm music play L <artist>` —
+        # the same album store chat /play L uses.
+        album_flag = (getattr(args, "album", "") or "").strip()
+        if album_flag:
+            return _cmd_music_album(
+                album_flag + (" " + " ".join(targets) if targets else ""),
+                args, context)
+        if targets and targets[0].lower() in ("l", "album"):
+            return _cmd_music_album(" ".join(targets[1:]), args, context)
         force_spotify = bool(getattr(args, "spotify", False))
         force_soundcloud = bool(getattr(args, "soundcloud", False))
         force_youtube = bool(getattr(args, "youtube", False))

@@ -677,6 +677,19 @@ class BattleshipGame(MultiGame):
         out.append("\nenemy waters:\n" + self._render_enemy(s["ai_shots"]))
         return out
 
+    def describe_options(self, room) -> list[str]:
+        # real moves: unfired coordinates on the enemy board, in
+        # the checkerboard pattern the house itself hunts with —
+        # a button IS a shot (``B5`` style, the move the rules name).
+        s = room.state
+        shots = s.get("ai_shots") or [[0] * 10 for _ in range(10)]
+        opts = []
+        for r in range(10):
+            for c in range(10):
+                if (r + c) % 2 == 0 and not shots[r][c]:
+                    opts.append(f"{chr(ord('A') + c)}{r + 1}")
+        return opts[:6]
+
     def _ai_fire(self, room: Room) -> tuple[int, int]:
         """The house's shot, graded by difficulty: easy checkerboards
         and pokes randomly at hits; normal checkerboards but finishes

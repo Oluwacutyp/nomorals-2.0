@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import time
 from dataclasses import asdict, dataclass, field
@@ -69,7 +70,8 @@ __all__ = [
     "PARTY_STATES", "REHEARSAL_COUNT", "TRIVIA_POINTS", "STREAK_BONUS_CAP",
     "format_recap", "format_last_night_card",
     "control_party", "party_economy_hook", "party_buttons",
-    "default_party_audio_resolver",
+    "default_party_audio_resolver", "default_party_radio_pick",
+    "dj_request_purchase_check", "grant_dj_request_token",
 ]
 
 #: First N parties per group run as rehearsals (dry-run economy).
@@ -81,7 +83,16 @@ STREAK_BONUS_PER = 2
 STREAK_BONUS_CAP = 10
 
 PARTY_STATES = ("planned", "invited", "live", "paused", "ended")
-TRACK_REQUEST_LIMIT = 5  # per member per party — one person can't flood the queue
+#: Per-member queued-track limit per party. 0 = unlimited (the
+#: default — no hard caps); a group that wants flood protection
+#: sets NM_PARTY_TRACK_REQUEST_LIMIT to a positive number.
+TRACK_REQUEST_LIMIT = int(
+    os.environ.get("NM_PARTY_TRACK_REQUEST_LIMIT", "0") or 0)
+
+#: Grace after a track's duration before auto-advance fires, so a
+#: track that is a few seconds longer than its metadata says does
+#: not get cut off mid-outro.
+_AUTO_ADVANCE_GRACE_S = 5.0
 
 #: Grace after a track's duration before auto-advance fires, so a
 #: track that is a few seconds longer than its metadata says does
@@ -389,8 +400,10 @@ class PartyStore:
     # ── DJ Request tokens (group shop, ``dj_request``) ──────────
     # A bought DJ Request is banked here, per group — not on any
     # one party — so a token bought between parties survives to the
-    # next one.  One token is spent by its owner's next request,
-    # which jumps the queue (see PartyManager.request_track).
+    # next one, and a party ending mid-buy never loses the purchase
+    # (the token is the value; there is nothing to refund).  One
+    # token is spent by its owner's next request, which jumps the
+    # queue (see PartyManager.request_track).
     def _tokens_path(self, group_id: str) -> Path:
         safe = "".join(c if c.isalnum() or c in ("_", "-", ".") else "_"
                        for c in str(group_id)).strip("_") or "group"
@@ -657,7 +670,7 @@ class PartyManager:
         if party.state != "live" or not (title or "").strip():
             return None
         mine = [t for t in party.queue if t.get("by") == member]
-        if len(mine) >= TRACK_REQUEST_LIMIT:
+        if TRACK_REQUEST_LIMIT > 0 and len(mine) >= TRACK_REQUEST_LIMIT:
             self._say(party, f"@{member} — request cap reached ({TRACK_REQUEST_LIMIT}). "
                              "Vote on what's queued instead! 🗳️")
             return None
@@ -683,6 +696,7 @@ class PartyManager:
         request.  ``LiveDJ`` (``media/dj_long.py``) is dead — no
         caller ever drove it — so the party is the one live
         vote-next session; no third session class exists.
+        A DJ Request (priority) track always outranks votes.
         """
         if party.state != "live":
             return False
@@ -882,7 +896,6 @@ class PartyManager:
         if not station.playing and party.radio_seed:
             station.start(party.radio_seed)
         return station
-
     def radio_start(self, party: Party, seed: str) -> dict[str, Any] | None:
         """Turn the party radio on: seed it, and play now if the
         queue is empty.  Returns the playing track (if any)."""
@@ -1360,6 +1373,98 @@ def default_party_audio_resolver(context: Any = None):
     return resolve
 
 
+def _deezer_fetch(url: str) -> str:
+    """One keyless Deezer GET, returning text ("" on failure)."""
+    import urllib.request
+
+    try:
+        req = urllib.request.Request(
+            url, headers={"User-Agent": "Devon/party-radio"})
+        with urllib.request.urlopen(req, timeout=15.0) as resp:
+            return resp.read().decode("utf-8", errors="replace")
+    except Exception as exc:  # noqa: BLE001 - network is hostile
+        _log.debug("party radio fetch failed for %s: %s", url[:80], exc)
+        return ""
+
+
+def default_party_radio_pick(seed: str, played_titles: Any = None, *,
+                             fetcher: Any = None) -> dict[str, Any] | None:
+    """The party radio's next pick: Deezer artist radio, keyless.
+
+    ``seed`` is a song or an artist; the artist is found by search,
+    then ``/artist/<id>/radio`` returns the station's tracks and
+    the first one not already played wins.  Returns
+    ``{title, artist, duration}`` or None when nothing fetchable
+    turns up.  Never raises.
+    """
+    fetch = fetcher or _deezer_fetch
+    played = {str(t or "").strip().lower()
+              for t in (played_titles or set())}
+    try:
+        import urllib.parse
+
+        payload = json.loads(fetch(
+            "https://api.deezer.com/search/artist?q="
+            + urllib.parse.quote_plus(seed)) or "{}")
+        artists = (payload or {}).get("data") or []
+        if not artists or not isinstance(artists[0], dict):
+            return None
+        artist_id = str(artists[0].get("id") or "")
+        if not artist_id:
+            return None
+        name = str(artists[0].get("name") or seed)
+        payload = json.loads(fetch(
+            f"https://api.deezer.com/artist/{artist_id}/radio"
+            ) or "{}")
+        for row in (payload or {}).get("data") or []:
+            if not isinstance(row, dict):
+                continue
+            title = str(row.get("title") or "").strip()
+            if not title or title.lower() in played:
+                continue
+            try:
+                duration = float(row.get("duration") or 0)
+            except (TypeError, ValueError):
+                duration = 0.0
+            return {"title": title, "artist": name,
+                    "duration": duration}
+        return None
+    except Exception as exc:  # noqa: BLE001 - radio never raises
+        _log.debug("party radio pick failed for %r: %s", seed, exc)
+        return None
+
+
+def dj_request_purchase_check(group_id: str, *,
+                              store: PartyStore | None = None) -> tuple[bool, str]:
+    """Refusal-before-spending for a DJ Request purchase.
+
+    (True, "") when a party is live in the group — the token the
+    purchase banks will be spendable.  (False, reason) when no
+    party is live: the shop must refuse WITHOUT charging (the
+    caller checks this before ``buy_status``).  A token banked by
+    an earlier purchase survives a party ending, so a purchase
+    made while a party is live is never lost when that party ends
+    — there is nothing to refund; the token waits for the next one.
+    """
+    mgr_store = store or PartyStore()
+    live = mgr_store.live(group_id)
+    if live is None:
+        return False, ("no party is live in this group right now — "
+                       "a DJ Request only means something at a party. "
+                       "Start one with /party new, then buy it.")
+    return True, ""
+
+
+def grant_dj_request_token(group_id: str, member: str, *,
+                           store: PartyStore | None = None) -> int:
+    """Bank one DJ Request token for ``member`` in ``group_id``.
+
+    The shop calls this AFTER a successful ``buy_status`` for
+    ``dj_request``; the token is what the member's next
+    ``/party request`` spends to jump the queue.  Returns the
+    member's token balance.
+    """
+    return (store or PartyStore()).grant_dj_token(group_id, member)
 
 def _quiz_bank(context: Any, group_id: str) -> list[dict[str, Any]]:
     """The group's quiz mini-apps as a trivia bank (options + answer)."""
@@ -1396,14 +1501,20 @@ def _quiz_question(bank: list[dict[str, Any]], party_id: str,
 
 def _party_manager(context: Any,
                    deliver_audio: Callable[[str, str], bool] | None = None,
-                   ) -> PartyManager:
+                   chat: Any = None, store: Any = None) -> PartyManager:
     root = _party_root(context)
-    store = PartyStore(root / "parties") if root else PartyStore()
+    store = store or (PartyStore(root / "parties") if root else PartyStore())
     events = EventStore(root / "events") if root else EventStore()
 
     def trivia(party: Party) -> dict[str, Any] | None:
         bank = _quiz_bank(context, party.group_id)
         return _quiz_question(bank, party.id, party.trivia_rounds + 1)
+
+    if deliver_audio is None and chat is not None:
+        # Self-wire delivery from the live gateway the runtime
+        # binds into context.extras["gateway"] — no runtime edit
+        # needed for the group to actually hear the audio.
+        deliver_audio = _gateway_deliver_audio(context, chat)
 
     return PartyManager(store=store, event_store=events,
                         trivia_provider=trivia,
@@ -1413,15 +1524,52 @@ def _party_manager(context: Any,
                         deliver_audio=deliver_audio)
 
 
+def _gateway_deliver_audio(context: Any, chat: Any,
+                           ) -> Callable[[str, str], bool] | None:
+    """``(path, caption) -> bool`` sending an audio file to ``chat``
+    through the live gateway, or None when there is no gateway
+    (CLI contexts): the party then records the file path and says
+    so honestly instead of claiming a send.  Never raises."""
+    gateway = None
+    try:
+        extras = getattr(context, "extras", None)
+        if isinstance(extras, dict):
+            gateway = extras.get("gateway")
+    except Exception:  # noqa: BLE001 - best-effort resolution
+        gateway = None
+    if gateway is None:
+        gateway = getattr(context, "gateway", None)
+    if gateway is None or chat is None:
+        return None
+    platform = str(getattr(chat, "platform", "") or "")
+    chat_id = str(getattr(chat, "chat_id", "") or "")
+    if not platform or not chat_id:
+        return None
+    target = f"{platform}:{chat_id}"
+
+    def deliver(path: str, caption: str) -> bool:
+        try:
+            res = gateway.send_file(platform, target, path,
+                                    caption=caption[:1024], kind="audio")
+        except Exception as exc:  # noqa: BLE001 - a failed send is False
+            _log.debug("party audio send failed: %s", exc)
+            return False
+        if res is not None and getattr(res, "ok", True) is False:
+            return False
+        return True
+
+    return deliver
 def party_buttons(party: Party) -> list:
     """Inline buttons for a party now-playing message.
 
     Every button names the exact thing it does, on the thing
     displayed: Skip advances this party's current track, Queue
-    shows this party's queue, and the radio row only appears
-    when the radio state it controls is real.
+    shows this party's queue, Request opens a track request, and
+    the radio row only appears when the radio state it controls
+    is real.
     """
-    rows = [[("⏭ Skip", "party skip"), ("🎶 Queue", "party show")]]
+    rows = [[("⏭ Skip", "party skip"), ("🎶 Queue", "party show"),
+             ("🧠 Trivia", "party trivia")]]
     if party.radio_on:
         rows.append([("🔀 Different", "party radio different"),
                      ("⏹ Stop radio", "party radio off")])
@@ -1492,9 +1640,11 @@ def control_party(tail: str = "", context: Any = None, chat: Any = None,
     """`/party …` — the community party surface. Never raises.
 
     ``deliver_audio`` (``(path, caption) -> bool``) is wired by
-    the runtime: it sends a downloaded track file to this group
-    chat.  Without it the party still runs, but tracks are
-    title-only — the group is told so, never left guessing.
+    the caller when it has a sender; otherwise the manager
+    resolves the live gateway from the context itself, so the
+    group hears the audio either way.  Without any gateway the
+    party still runs, but tracks are title-only — the group is
+    told so, never left guessing.
     """
     if chat is None or getattr(chat, "kind", "dm") != "group":
         return "Parties live in group chats — run /party in a group. 🎉"
@@ -1508,7 +1658,8 @@ def control_party(tail: str = "", context: Any = None, chat: Any = None,
         try:
             from .miniapps import _group_key
 
-            manager = _party_manager(context, deliver_audio=deliver_audio)
+            manager = _party_manager(context, deliver_audio=deliver_audio,
+                                     chat=chat)
             party = _active_party(manager.store, _group_key(chat))
             if party is not None and manager.advance_if_due(party):
                 due_lines = _drain(manager.store, party)
@@ -1549,7 +1700,7 @@ def _control_party(tail: str, context: Any, chat: Any,
     if sub == "quick":
         return _control_party_quick(" ".join(rest), context, group_id, who)
 
-    manager = _party_manager(context, deliver_audio=deliver_audio)
+    manager = _party_manager(context, deliver_audio=deliver_audio, chat=chat)
     store = manager.store
 
     def _now_playing_reply(party: Party, lines: list[str]) -> Any:
@@ -1622,7 +1773,8 @@ def _control_party(tail: str, context: Any, chat: Any,
         return "No party running here — /party new <title> starts one."
 
     if sub == "show":
-        return _render_party(party, manager.theme_standings(group_id))
+        return _now_playing_reply(
+            party, [_render_party(party, manager.theme_standings(group_id))])
     if sub == "rsvp":
         choice = rest[0].lower() if rest else ""
         if choice not in ("yes", "no", "maybe"):
@@ -1814,7 +1966,7 @@ def _control_party_quick(tail: str, context: Any, group_id: str,
             return "No track at that queue position."
         store.put(party)
         return "🗳️ Vote counted."
-    if sub == "next":
+    if sub in ("next", "skip"):
         track = quick.next_track(party)
         if track is None:
             return "Queue's empty — /party quick request a track."

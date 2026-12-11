@@ -128,6 +128,92 @@ def _game_live_move_rows(engine: Any, chat_key: str,
     return rows
 
 
+def _all_game_names(engine: Any) -> list[str]:
+    """Every startable game name, in catalogue order (B3).
+
+    The group tuples in catalogue order, filtered to what this
+    engine actually registered — then any invented game (A1: they
+    live in ``engine.games`` with no group tuple) appended, so the
+    /game list buttons cover the whole catalogue, not just the 11
+    easy games. Module-level so the list verb and the tests share
+    the one enumeration.
+    """
+    from ...games.games.ambitious import AMBITIOUS_GAMES
+    from ...games.games.arcade import ARCADE_GAMES
+    from ...games.games.casino import CASINO_GAMES
+    from ...games.games.easy import EASY_GAMES
+    from ...games.games.inbox import INBOX_GAMES
+    from ...games.games.medium import MEDIUM_GAMES
+    from ...games.games.puzzles import PUZZLE_GAMES
+    from ...games.games.pvp import PVP_GAMES
+    from ...games.games.wild import WILD_GAMES
+
+    groups = (EASY_GAMES, MEDIUM_GAMES, AMBITIOUS_GAMES, WILD_GAMES,
+              ARCADE_GAMES, CASINO_GAMES, PUZZLE_GAMES, PVP_GAMES,
+              INBOX_GAMES)
+    names = [g.name for group in groups for g in group
+             if g.name in engine.games]
+    names += [name for name in sorted(engine.games)
+              if name not in names]
+    return names
+
+
+def _game_text_for_platform(text: str, chat_key: str) -> str:
+    """Game state text for this chat's platform (A2).
+
+    WhatsApp gets its markdown conversion (``**bold**`` → ``*bold*``,
+    HTML tags stripped); every other platform is untouched. Never
+    raises — a conversion failure returns the text as-is rather
+    than eating the reply.
+    """
+    from ...games.whatsapp_format import format_game_text
+
+    return format_game_text(text, chat_key)
+
+
+def _leaderboard_text(engine: Any, game: str,
+                      overrides: dict[str, str] | None,
+                      chat_key: str) -> str:
+    """The leaderboard for this chat's platform (A2).
+
+    WhatsApp gets the dedicated WA renderer over the board's ranked
+    entries (medals, ``*name* — score``); everywhere else the
+    board's own render. Same entries, same order — only the
+    rendering changes.
+    """
+    from ...games.whatsapp_format import (
+        is_whatsapp,
+        render_leaderboard_wa,
+    )
+
+    if is_whatsapp(chat_key):
+        rows = engine.board.top(10, game=game,
+                                name_overrides=overrides)
+        title = "leaderboard" + (f" — {game}" if game else "")
+        return render_leaderboard_wa(
+            title, [(r.get("name", "?"), r.get("points", 0))
+                    for r in rows])
+    return engine.board.render(10, game=game, name_overrides=overrides)
+
+
+def _balance_text(prof: Any, chat_key: str) -> str:
+    """The wallet snapshot for this chat's platform (A2).
+
+    WhatsApp gets the dedicated WA wallet renderer; everywhere
+    else the plain coins/points line.
+    """
+    from ...games.whatsapp_format import is_whatsapp, render_coins_wa
+    from ...social.chat.design import number as _design_number
+
+    if is_whatsapp(chat_key):
+        items = [f"{k}×{v}" for k, v in (prof.items or {}).items()]
+        text = render_coins_wa(prof.name or prof.key, prof.coins, items)
+        return text + f"\n✨ *{prof.points:,}* points"
+    items = ", ".join(f"{k}×{v}" for k, v in (prof.items or {}).items()) or "none"
+    return (f"🪙 {_design_number(f'{prof.coins:,}')} · "
+            f"{_design_number(f'{prof.points:,}')} points · items: {items}")
+
+
 def _live_combo_moves(engine: Any, chat_key: str,
                       learned: Any) -> list[str]:
     """Move texts (``combo <first> + <second>``) for the combos the
@@ -1332,6 +1418,15 @@ class RuntimeGamesMixin:
             if live is not None:
                 lines.append(
                     f"live game: {live.game} — send your move (or /game quit)")
+            # A waiting lobby (A5: mafia holding for humans) is live
+            # state too — the list says so, with the join line, so
+            # the table fills instead of looking empty.
+            _lobby_fn = getattr(engine, "lobby", None)
+            if _lobby_fn is not None:
+                _lobby = _lobby_fn(chat_key)
+                if _lobby is not None:
+                    lines.append(engine._lobby_line(
+                        engine.games[_lobby.game], len(_lobby.humans)))
             lines.append(engine.list_games())
             lines.append("  /game <name> — start · /game rematch [easy|normal|hard|expert] — run it back")
             lines.append("  /game <name> [easy|normal|hard|expert] — AI/puzzle difficulty")
@@ -1370,27 +1465,14 @@ class RuntimeGamesMixin:
             if live is not None:
                 spec.append([("rematch", "Rematch", "game rematch"),
                              ("quit", "Quit game", "game quit")])
-            # The list's OWN buttons: one per game in the catalog —
-            # tap a game, start it. Packed 2-per-row (the menu grid
-            # rule: categories sit side by side, never one stretched
-            # line each). Invented games ride along too: the engine
-            # registers saved designs as real tables.
-            from ...games.games.ambitious import AMBITIOUS_GAMES
-            from ...games.games.arcade import ARCADE_GAMES
-            from ...games.games.casino import CASINO_GAMES
-            from ...games.games.easy import EASY_GAMES
-            from ...games.games.inbox import INBOX_GAMES
-            from ...games.games.medium import MEDIUM_GAMES
-            from ...games.games.puzzles import PUZZLE_GAMES
-            from ...games.games.pvp import PVP_GAMES
-            from ...games.games.wild import WILD_GAMES
-
-            _all_games = (*EASY_GAMES, *MEDIUM_GAMES, *AMBITIOUS_GAMES,
-                          *WILD_GAMES, *ARCADE_GAMES, *CASINO_GAMES,
-                          *PUZZLE_GAMES, *PVP_GAMES, *INBOX_GAMES)
-            _starts = [(f"🎲 {g.name}", f"game {g.name}")
-                       for g in _all_games
-                       if g.name in engine.games]
+            # The list's OWN buttons (owner order 2026-12-07): one
+            # per game — tap a game, start it. The whole catalogue
+            # (B3: ``_all_game_names`` — every group tuple filtered
+            # to the live engine, invented games appended), packed
+            # 2-per-row (the menu grid rule: categories sit side by
+            # side, never one stretched line each).
+            _starts = [(f"🎲 {name}", f"game {name}")
+                       for name in _all_game_names(engine)]
             spec.extend(_starts[i:i + 2]
                         for i in range(0, len(_starts), 2))
             spec.append([("leaderboard", "Leaderboard",
@@ -1602,11 +1684,12 @@ class RuntimeGamesMixin:
             # and analysis: one message for the whole stats ↔ profile
             # ↔ analysis ↔ board cluster, edited in place per tap.
             # Back goes where the user came from: the profile hub.
+            # The text itself is platform-shaped (A2): WhatsApp gets
+            # the WA leaderboard renderer over the same entries.
             _board_session = (
                 _STATS_SESSION if _edits_in_place(player) else "")
             return _actionable_or_text(
-                engine.board.render(10, game=game,
-                                    name_overrides=overrides),
+                _leaderboard_text(engine, game, overrides, chat_key),
                 [[("🎮 Play", "game list"),
                   ("📊 My stats", "game stats")],
                  [("↩️ Back", "game profile")]],
@@ -1633,29 +1716,91 @@ class RuntimeGamesMixin:
                 _STATS_SESSION
                 if _stats_edits_in_place(player) else "")
             want = " ".join(parts[1:]).strip().lower()
+
+            def _with_prestige(text: str, key: str) -> str:
+                # D-1 (dead-things revival): ladder badge/title on
+                # the profile when the player has earned any.
+                try:
+                    from ...games.reward_ladder import prestige_line
+                    pline = prestige_line(engine.db, key)
+                except Exception:  # noqa: BLE001 - garnish only
+                    pline = ""
+                return f"{text}\n{pline}" if pline else text
+
             if want:
                 for prof in engine.store.all():
                     if want in prof.key.lower() or want in prof.name.lower():
                         return _actionable_or_text(
-                            render_full_profile(
-                                prof,
-                                title=TitleStore(engine.db).active(
-                                    prof.key)),
+                            _game_text_for_platform(
+                                _with_prestige(
+                                    render_full_profile(
+                                        prof,
+                                        title=TitleStore(engine.db).active(
+                                            prof.key)),
+                                    prof.key),
+                                chat_key),
                             _profile_rows,
                             session=_profile_session,
                             session_edit=bool(_profile_session))
                 return f"no player found matching {want!r}."
             if player is not None:
                 return _actionable_or_text(
-                    render_full_profile(
-                        engine.store.get_for(player),
-                        display_name=getattr(player, "name", ""),
-                        title=TitleStore(engine.db).active(player.key),
+                    _game_text_for_platform(
+                        _with_prestige(
+                            render_full_profile(
+                                engine.store.get_for(player),
+                                display_name=getattr(player, "name", ""),
+                                title=TitleStore(engine.db).active(player.key),
+                            ),
+                            player.key),
+                        chat_key,
                     ),
                     _profile_rows,
                     session=_profile_session,
                     session_edit=bool(_profile_session))
             return "usage: /game profile [name]"
+        if verb == "achievements":
+            # D-3 (dead-things revival): achievements unlocked and
+            # announced, but no surface ever listed them or showed
+            # the tracked goals' progress — the progress API had
+            # zero callers and its table stayed empty. This verb is
+            # that surface: unlocked list + the 16 progress bars.
+            from ...games.achievements import (
+                get_achievements,
+                render_progress,
+            )
+            want = " ".join(parts[1:]).strip().lower()
+            target = None
+            if want:
+                for prof in engine.store.all():
+                    if want in prof.key.lower() \
+                            or want in prof.name.lower():
+                        target = prof
+                        break
+                if target is None:
+                    return f"no player found matching {want!r}."
+            elif player is not None:
+                target = engine.store.get_for(player)
+            if target is None:
+                return "usage: /game achievements [name]"
+            unlocked = get_achievements(engine.db, target.key)
+            lines = [f"🏆 Achievements — {target.name} "
+                     f"({len(unlocked)} unlocked)"]
+            if unlocked:
+                for ach in unlocked:
+                    lines.append(
+                        f"  ✅ {ach.get('name', ach.get('id', '?'))}")
+            else:
+                lines.append("  none yet — win a game to start.")
+            lines.append("")
+            lines.append(render_progress(
+                engine.db, target.key, target.name))
+            return _actionable_or_text(
+                _game_text_for_platform("\n".join(lines), chat_key),
+                [[("👤 Profile", "game profile"),
+                  ("📊 My stats", "stats")],
+                 [("🏆 Leaderboard", "game leaderboard"),
+                  ("🎮 Play", "game list")]])
         if verb == "analysis":
             # the full gameplay record — career totals, per-game
             # record, arena fight patterns from the real finished
@@ -1737,15 +1882,19 @@ class RuntimeGamesMixin:
                 for prof in engine.store.all():
                     if want in prof.key.lower() or want in prof.name.lower():
                         return _actionable_or_text(
-                            self._profile_line(prof),
+                            _game_text_for_platform(
+                                self._profile_line(prof), chat_key),
                             [[("🎮 Play", "game list"),
                               ("🏆 Leaderboard", "game leaderboard")]])
                 return f"no player found matching {want!r}."
             if player is not None:
                 return _actionable_or_text(
-                    self._profile_line(
-                        engine.store.get_for(player),
-                        display_name=getattr(player, "name", ""),
+                    _game_text_for_platform(
+                        self._profile_line(
+                            engine.store.get_for(player),
+                            display_name=getattr(player, "name", ""),
+                        ),
+                        chat_key,
                     ),
                     [[("🎮 Play", "game list"),
                       ("🏆 Leaderboard", "game leaderboard")]])
@@ -1753,12 +1902,9 @@ class RuntimeGamesMixin:
         if verb == "balance":
             if player is None:
                 return "balance needs a chat sender — run it where you play."
-            from ...social.chat.design import number as _design_number
             prof = engine.store.get_for(player)
-            items = ", ".join(f"{k}×{v}" for k, v in (prof.items or {}).items()) or "none"
             return _actionable_or_text(
-                f"🪙 {_design_number(f'{prof.coins:,}')} · "
-                f"{_design_number(f'{prof.points:,}')} points · items: {items}",
+                _balance_text(prof, chat_key),
                 [[("🎮 Play", "game list")]])
         if verb == "shop":
             rest = " ".join(parts[1:]).strip()
@@ -4235,6 +4381,15 @@ class RuntimeGamesMixin:
             from ...games.math_persist import load_math_state
 
             handler = load_math_state() or MathCommandHandler()
+            # D-1 (dead-things revival): ladder prestige persists
+            # into the shared games db (context.db, the same db the
+            # engine and achievements use) so profile/leaderboard
+            # renders can read it back.
+            try:
+                handler.prestige_db = self.context.db
+                handler.economy.prestige_db = self.context.db
+            except Exception:  # noqa: BLE001 - prestige is garnish
+                pass
             self._math_handler_obj = handler
         return handler
 
@@ -4393,6 +4548,28 @@ class RuntimeGamesMixin:
                         message_id=""), "duel_win")
                 except Exception:  # noqa: BLE001 - garnish only
                     pass
+        # D-1 (dead-things revival): a ladder shout-out is a real
+        # pinned group message now, not just a line in the reward
+        # text. Send it as its own message and pin it (best-effort;
+        # a refused pin never breaks the reply).
+        if kind != "dm" and isinstance(result, dict):
+            _prestige = (result.get("reward") or {}).get("prestige") or {}
+            _shout = str(_prestige.get("shoutout_text") or "")
+            if _shout:
+                try:
+                    from ...social.chat.base import ChatKind, ChatRef
+
+                    _chat = ChatRef.parse(chat_key, kind=ChatKind.GROUP)
+                    _sent = self._send(_chat, _shout)
+                    _mid = str(getattr(_sent, "message_id", "") or "")
+                    _adapter = self._group_adapter(_chat.platform)
+                    _pin = getattr(_adapter, "admin_pin", None) \
+                        if _adapter else None
+                    if _pin is not None and _mid:
+                        _pin(_chat, _mid)
+                except Exception:  # noqa: BLE001 - garnish only
+                    _log.debug("math shout-out pin failed",
+                               exc_info=True)
         return self._render_math(result)
 
     @staticmethod
@@ -4758,6 +4935,45 @@ class RuntimeGamesMixin:
 
         return ("usage: /npc list · /npc talk <name> <message> · "
                 "/npc mood <name>")
+
+    def _game_send_media(self, chat_key: str, path: str,
+                         caption: str) -> bool:
+        """Send a game-rendered image into the chat; True when a real
+        bubble landed (A3: the laser frame).
+
+        Delivery goes through the gateway adapter's ``send_media`` —
+        the same path as :meth:`_deliver_face_image`. The engine only
+        claims the frame was sent on True; False means no transport
+        and the engine falls back to naming the file. Never raises.
+        """
+        try:
+            ref = self._ref_from_key(chat_key)
+            gateway = (getattr(self.context, "extras", None) or {}).get(
+                "gateway")
+            if gateway is not None and ref.platform in getattr(
+                    gateway, "adapters", {}):
+                from pathlib import Path
+
+                from ...social.chat.base import MediaRef
+
+                adapter = gateway._adapter_for(ref.platform)
+                if adapter is not None:
+                    mime = {".png": "image/png", ".jpg": "image/jpeg",
+                            ".jpeg": "image/jpeg",
+                            ".webp": "image/webp"}.get(
+                        Path(path).suffix.lower(), "image/png")
+                    result = adapter.send_media(
+                        ref, MediaRef(path=str(path), kind="image",
+                                      mime=mime),
+                        caption=caption[:1024])
+                    ok = (result.get("ok") if isinstance(result, dict)
+                          else getattr(result, "ok", False))
+                    if ok:
+                        return True
+        except Exception as e:  # noqa: BLE001 - delivery is best-effort
+            record_failure(
+                "runtime_games.RuntimeGamesMixin._game_send_media", e)
+        return False
 
     def _deliver_face_image(self, chat_key: str, path: str,
                             caption: str) -> str:
@@ -5146,6 +5362,10 @@ class RuntimeGamesMixin:
             engine = GameEngine(
                 self.context,
                 send=self._game_send,
+                # A3: the laser frame (and any game-rendered image)
+                # rides the gateway media path — the engine drains
+                # ``_pending_media`` through this callback.
+                send_media=self._game_send_media,
                 suggest=self._game_suggest("character_tactics"),
                 dm_suggest=self._game_suggest("arena_narration"),
                 # §33, unified (groupdup): the engine's autonomous
@@ -5519,7 +5739,11 @@ class RuntimeGamesMixin:
         Virtual relay rooms (``relay:<code>``) fan out to BOTH players'
         real chats — otherwise scheduler emissions (turn timeouts, idle
         expiry, finishes) would vanish into a chat key no platform
-        owns."""
+        owns. Game text is platform-shaped on the way out (A2):
+        WhatsApp gets its markdown conversion, every other platform
+        is untouched.
+        """
+        text = _game_text_for_platform(text, chat_key)
         if self._group_system_blocked(chat_key):
             # §33, unified (groupdup): the runtime's last mile
             # suppresses what the engine's own _emit gate missed

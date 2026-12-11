@@ -418,7 +418,8 @@ def roll_enemy(rng: random.Random, rank_idx: int,
                myth_foe: bool = False,
                difficulty: str = "normal",
                archetype: str = "hunter",
-               force_elite: bool = False) -> dict[str, Any]:
+               force_elite: bool = False,
+               role: str = "") -> dict[str, Any]:
     """Roll a complete enemy: name, gear, skills, potions.
 
     ``player_power`` feeds the anti-triviality backstop, measured with
@@ -444,6 +445,14 @@ def roll_enemy(rng: random.Random, rank_idx: int,
 
     ``force_elite`` (or the 15% roll) applies an elite affix — a
     named modifier with real stat bends and better rewards.
+
+    ``role`` (tank/dps/support/assassin/bruiser/controller/summoner/
+    duelist) is the declarative combat role from
+    :data:`declarative.ROLE_POOL`: when given, the role's stat
+    multipliers shape the foe INSTEAD of the archetype's (the
+    archetype still picks the name pool). The arena draws the role
+    with the declarative solver, so roles rotate by constraint
+    instead of a hardcoded lottery.
     """
     rank_idx = max(0, min(7, int(rank_idx)))
     mods = DIFFICULTY_MODS.get(difficulty, DIFFICULTY_MODS["normal"])
@@ -459,16 +468,35 @@ def roll_enemy(rng: random.Random, rank_idx: int,
     if elite:
         base_name = f"{elite.title()} {base_name}"
 
-    # archetype + elite stat shaping, applied to the foe base
-    hp_m = float(arch.get("hp", 1.0)) * float(affix.get("hp", 1.0))
-    atk_m = float(arch.get("atk", 1.0)) * float(affix.get("atk", 1.0))
-    dfn_m = float(arch.get("def", 1.0)) * float(affix.get("def", 1.0))
+    # declarative role shaping (A2): a named ROLE_POOL role replaces
+    # the archetype's stat multipliers; the archetype keeps the name
+    # pool. Unknown roles fall back to the archetype, never crash.
+    role_desc = None
+    if (role or "").strip():
+        try:
+            from .declarative import ROLE_POOL
+            wanted = (role or "").strip().lower()
+            role_desc = next(
+                (d for d in ROLE_POOL if d.slug == wanted), None)
+        except Exception:  # noqa: BLE001 - declarative is data, not load-bearing
+            role_desc = None
+    if role_desc is not None:
+        shape = dict(role_desc.stat_mult)
+        hp_m = float(shape.get("hp", 1.0)) * float(affix.get("hp", 1.0))
+        atk_m = float(shape.get("atk", 1.0)) * float(affix.get("atk", 1.0))
+        dfn_m = float(shape.get("def", 1.0)) * float(affix.get("def", 1.0))
+    else:
+        # archetype + elite stat shaping, applied to the foe base
+        hp_m = float(arch.get("hp", 1.0)) * float(affix.get("hp", 1.0))
+        atk_m = float(arch.get("atk", 1.0)) * float(affix.get("atk", 1.0))
+        dfn_m = float(arch.get("def", 1.0)) * float(affix.get("def", 1.0))
 
     enemy: dict[str, Any] = {
         "name": base_name,
         "rank_idx": rank_idx,
         "difficulty": difficulty,
         "archetype": archetype,
+        "role": role_desc.slug if role_desc is not None else "",
         "elite": elite,
         "elite_blurb": affix.get("blurb", ""),
         "lifesteal": bool(affix.get("lifesteal", False)),

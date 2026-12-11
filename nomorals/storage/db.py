@@ -1723,57 +1723,19 @@ class Database:
         return "\n".join(lines)
 
 
-def ensure_wal_checkpoint_job(scheduler: Any, *,
-                              spec: str = WAL_CHECKPOINT_SPEC) -> Any | None:
-    """Register the hourly WAL-checkpoint job; idempotent by name.
-
-    A job with the same name but a stale spec is replaced; a job that
-    already matches is returned untouched. Best-effort — a scheduler
-    that cannot store the job returns None rather than raising.
-    The job runs the ``__wal_checkpoint__`` tool (tools/autonomy.py),
-    which calls :meth:`Database.checkpoint_maintenance` on the
-    workspace DB: PASSIVE first (never blocks), TRUNCATE only when
-    nothing pins the log, so the -wal file drains instead of growing
-    to its 64MB cap while long reads hold snapshots.
-    """
-    if scheduler is None:
-        return None
-    try:
-        for job in scheduler.list_jobs() or []:
-            if isinstance(job, dict):
-                name, job_spec, job_id = (job.get("name"),
-                                          job.get("spec"),
-                                          job.get("id"))
-            else:
-                name = getattr(job, "name", None)
-                job_spec = getattr(job, "spec", None)
-                job_id = getattr(job, "id", None)
-            if name != WAL_CHECKPOINT_JOB:
-                continue
-            if job_spec == spec:
-                return job
-            # noqa: BLE001 - stale job removal is best-effort
-            with suppress(Exception):
-                scheduler.remove(job_id)
-            break
-        return scheduler.add(WAL_CHECKPOINT_JOB, spec, "tool",
-                             {"tool": WAL_CHECKPOINT_TOOL, "args": {}},
-                             routine=True)
-    except Exception:  # noqa: BLE001 - scheduling is best-effort
-        return None
-
-
 def remove_wal_checkpoint_job(scheduler: Any) -> bool:
     """Remove the durable WAL-checkpoint job by name; idempotent.
 
-    The migration companion to :func:`ensure_wal_checkpoint_job`:
-    when the checkpoint moves onto the unified scheduler as an organ
-    tick, the old durable job must go — otherwise the
-    ``__wal_checkpoint__`` tool keeps firing from the live scheduler
-    alongside the unified tick and the checkpoint runs twice an hour.
-    Returns True when a job was actually removed, False when there
-    was nothing to remove (or no scheduler). Best-effort, never
-    raises.
+    The migration companion to the RETIRED WAL-checkpoint registrar
+    (deleted: the checkpoint lives as the ``wal-checkpoint``
+    organ tick on the unified scheduler, see
+    :mod:`nomorals.autonomy.missions`): when the checkpoint moved onto
+    the unified scheduler as an organ tick, the old durable job had to
+    go — otherwise the ``__wal_checkpoint__`` tool kept firing from
+    the live scheduler alongside the unified tick and the checkpoint
+    ran twice an hour.  Returns True when a job was actually removed,
+    False when there was nothing to remove (or no scheduler).
+    Best-effort, never raises.
     """
     if scheduler is None:
         return False

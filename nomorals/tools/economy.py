@@ -1,0 +1,527 @@
+"""The ``economy`` tool: the brain's own hands on the economy.
+
+This is how Devon reaches the shop, the wallet, quests, gems and
+group sparks from plain language — "buy me a hint scroll",
+"claim my quest", "check my gems", "pay Ada 50 sparks" become
+real settlements on the existing organs, not a command menu.
+Actions: balance | shop | buy | use | quests | claim | pay |
+gems | convert | wallet.
+
+The tool is only a surface: every action is backed by the
+existing methods — :class:`GameEconomy` for coins/shop/gems,
+:class:`GroupEconomy` for sparks/quests/pay, :class:`GemExchange`
+for the gem leg, :class:`TokenEconomy` nowhere (tokens have their
+own /tokens surface). The refusal-before-spending discipline is
+the same as the chat handlers': a balance or validity check runs
+BEFORE anything moves, a refusal moves nothing, and a spend
+whose follow-through fails is refunded.
+
+Devon plays as herself (C-4): ``player`` names the actor. An
+empty ``player`` — or ``player="devon"`` — resolves to Devon's
+own identity (:func:`devon_player`, key ``devon:devon``), a real
+persisted profile in the player store with her own coins, gems
+and items, plus a ``devon`` member wallet in any group economy
+she belongs to. She earns from her own play and spends on her
+own purchases through exactly the same methods a user does.
+Passing a ``platform:sender`` key (or a bare sender id) plays as
+that member instead; the games tool's ``_player`` helper stays
+the authority for game seats — this module only resolves the
+economy actor.
+"""
+from __future__ import annotations
+
+from typing import Any
+
+from ..core.policy import Capability
+
+__all__ = [
+    "DEVON_PLAYER_KEY", "DEVON_MEMBER_ID",
+    "devon_player", "resolve_economy_player",
+    "devon_wallet", "devon_earn", "devon_spend",
+    "devon_group_wallet", "register",
+]
+
+#: Devon's own game identity: a persisted player profile, not a
+#: special case. Her coins/gems/items live in the player store
+#: under this key, exactly like any member's.
+DEVON_PLAYER_KEY = "devon:devon"
+#: Devon's member id inside a group economy ledger.
+DEVON_MEMBER_ID = "devon"
+
+
+def devon_player() -> Any:
+    """Devon as a game player: the brain's own seat."""
+    from ..games.players import Player
+    return Player(key=DEVON_PLAYER_KEY, platform="devon",
+                  name="Devon", is_ai=True)
+
+
+def resolve_economy_player(player: str, *, name: str = "") -> Any:
+    """Resolve the economy actor for a tool call.
+
+    ``""`` or ``"devon"`` → Devon herself (the brain's own
+    wallet — C-4). ``"platform:sender"`` → that member's game
+    profile. A bare id → the same sender on the ``spine``
+    platform (the games tool's convention).
+    """
+    raw = (player or "").strip()
+    if not raw or raw.lower() == "devon":
+        return devon_player()
+    from ..games.players import Player
+    if ":" in raw:
+        platform, sender = raw.split(":", 1)
+        return Player.from_sender(platform, sender,
+                                  name or sender)
+    return Player.from_sender("spine", raw, name or raw)
+
+
+def devon_wallet(store: Any, db: Any) -> dict[str, Any]:
+    """Devon's game wallet: coins, game gems, owned items.
+
+    ``store`` is a :class:`PlayerStore`, ``db`` the games
+    Database. The wallet persists because the profile does —
+    nothing here is session-scoped.
+    """
+    from ..games.economy import GameEconomy, gem_balance
+    player = devon_player()
+    prof = store.get_for(player)
+    return {"player": DEVON_PLAYER_KEY,
+            "coins": GameEconomy(store).balance(player),
+            "gems": gem_balance(db, DEVON_PLAYER_KEY),
+            "items": dict(prof.items or {}),
+            "wins": prof.wins, "games_played": prof.games_played}
+
+
+def devon_earn(store: Any, db: Any, amount: int,
+               reason: str = "") -> int:
+    """Credit Devon's wallet (her own play paying her). Returns
+    the new coin balance. Non-positive amounts are a no-op."""
+    from ..games.economy import record_ledger
+    amount = max(0, int(amount))
+    if not amount:
+        return devon_wallet(store, db)["coins"]
+    new_balance = store.add_coins(
+        devon_player(), amount, reason or "devon:earn")
+    record_ledger(db, DEVON_PLAYER_KEY, "source", amount,
+                  f"devon:{reason or 'earn'}")
+    return new_balance
+
+
+def devon_spend(store: Any, amount: int, reason: str = ""
+                ) -> int | None:
+    """Spend from Devon's wallet. Returns the new balance, or
+    None when she cannot afford it — refusal-before-spending:
+    nothing moves on a refusal."""
+    amount = int(amount)
+    if amount <= 0:
+        return devon_wallet(store, getattr(store, "db", None))["coins"] \
+            if getattr(store, "db", None) is not None else None
+    return store.spend_coins(devon_player(), amount,
+                             reason or "devon:spend")
+
+
+def devon_group_wallet(surface: Any, group_id: str) -> dict[str, Any]:
+    """Devon's wallet inside one group economy: sparks, bank,
+    estate gems. Zeroes when she is not a member there."""
+    econ = surface.economy
+    estate = surface.estate_summary(group_id, DEVON_MEMBER_ID)
+    return {"group": group_id,
+            "sparks": econ.balance(group_id, DEVON_MEMBER_ID),
+            "bank": econ.bank_balance(group_id, DEVON_MEMBER_ID),
+            "estate_gems": int(estate.get("gems") or 0)}
+
+
+def _surface(context: Any) -> Any:
+    from ..social.chat.group_surface import default_surface
+    settings = getattr(context, "settings", None)
+    ws_dir = getattr(settings, "workspace_dir", ".") or "."
+    return default_surface(ws_dir)
+
+
+def _game(context: Any, registry: Any) -> tuple[Any, Any, Any] | None:
+    """(GameEconomy, PlayerStore, db) or None when no game db."""
+    db = getattr(context, "db", None)
+    if db is None:
+        return None
+    try:
+        from .games import _engine as _games_engine
+        eng = _games_engine(registry)
+        return eng.economy, eng.store, db
+    except Exception:  # noqa: BLE001 - no engine, no game actions
+        return None
+
+
+def _find_group(surface: Any, group: str) -> str | None:
+    """Resolve a group name/key to its key, or None. Mirrors the
+    group_heist tool: substring match on title/key, ambiguous
+    matches refuse rather than guess."""
+    from ..social.chat.group_surface import GroupSurface  # noqa: F401
+    want = (group or "").strip().lower()
+    if not want:
+        return None
+    keys = [k for k in surface.store.data.keys()
+            if not surface.is_channel(k)]
+    exact = [k for k in keys if k.lower() == want]
+    if len(exact) == 1:
+        return exact[0]
+    matches = []
+    for k in keys:
+        title = str(surface.store.group(k).get("title") or "")
+        if want in k.lower() or (title and want in title.lower()):
+            matches.append(k)
+    if len(matches) == 1:
+        return matches[0]
+    return None
+
+
+def _find_member(surface: Any, group_key: str, target: str) -> str | None:
+    """Resolve a pay target (member id, @username, or display
+    name) to a member id inside ``group_key``, or None."""
+    want = (target or "").strip().lstrip("@").lower()
+    if not want:
+        return None
+    members = surface.members(group_key)
+    if want in members:
+        return want
+    for uid, rec in members.items():
+        if str(rec.get("username") or "").lower() == want:
+            return uid
+        if str(rec.get("name") or "").lower() == want:
+            return uid
+    return None
+
+
+def register(registry: Any) -> None:
+    """Attach the ``economy`` tool."""
+    context = registry.context
+
+    @registry.register(
+        "economy",
+        description=(
+            "The game + group economy, shop, quests and gems. "
+            "Actions: balance (coins, gems, sparks, quests), shop "
+            "(what the game shop sells), buy (buy a shop item — "
+            "refuses before spending when unaffordable), use "
+            "(spend an owned item), quests (group quests, or "
+            "achievement progress when no group is given), claim "
+            "(claim a finished group quest), pay (send group "
+            "sparks to a member — refuses before spending when "
+            "unaffordable), gems (both gem purses, distinctly "
+            "labelled), convert (game gems ⇄ estate gems), wallet "
+            "(Devon's own wallet). player= names the actor: empty "
+            "or 'devon' acts as Devon herself; 'platform:sender' "
+            "acts as that member. group= names the group for "
+            "group actions."
+        ),
+        capability="social.play",
+    )
+    def economy(
+        action: str,
+        *,
+        player: str = "",
+        name: str = "",
+        group: str = "",
+        item: str = "",
+        amount: int = 0,
+        target: str = "",
+        quest: str = "",
+        direction: str = "",
+    ) -> dict[str, Any]:
+        """Run an economy action and return the result."""
+        action = (action or "").strip().lower()
+        actor = resolve_economy_player(player, name=name)
+        surface = _surface(context)
+        game = _game(context, registry)
+
+        if action == "wallet":
+            if game is None:
+                return {"ok": False,
+                        "error": "no game database on this registry."}
+            _econ, store, db = game
+            out = devon_wallet(store, db)
+            groups = []
+            for grp in surface.groups_for_member(DEVON_MEMBER_ID):
+                if grp.get("kind") == "channel":
+                    continue
+                groups.append(devon_group_wallet(
+                    surface, str(grp.get("key"))))
+            out["groups"] = groups
+            out["note"] = (f"Devon's wallet: 🪙 {out['coins']} · "
+                           f"{out['gems']} game 💎 · "
+                           f"{len(out['items'])} item kinds")
+            return {"ok": True, **out}
+
+        if action == "balance":
+            out: dict[str, Any] = {"player": actor.key}
+            if game is None:
+                return {"ok": False,
+                        "error": "no game database on this registry."}
+            gecon, store, db = game
+            from ..games.economy import gem_balance
+            out["coins"] = gecon.balance(actor)
+            out["gems"] = gem_balance(db, actor.key)
+            out["items"] = dict(store.get_for(actor).items or {})
+            if group:
+                key = _find_group(surface, group)
+                if key is None:
+                    return {"ok": False,
+                            "error": f"no group matching {group!r}."}
+                member = actor.key.split(":", 1)[-1] \
+                    if actor.key != DEVON_PLAYER_KEY else DEVON_MEMBER_ID
+                econ = surface.economy
+                prog = econ.quest_progress(key, member)
+                out["group"] = key
+                out["sparks"] = econ.balance(key, member)
+                out["bank"] = econ.bank_balance(key, member)
+                out["estate_gems"] = surface.estate_summary(
+                    key, member).get("gems", 0)
+                out["quests_ready"] = sum(
+                    1 for q in prog.values()
+                    if q.get("complete") and not q.get("claimed"))
+                out["quests_total"] = len(prog)
+            out["note"] = (f"{actor.key}: 🪙 {out['coins']} · "
+                           f"{out['gems']} game 💎"
+                           + (f" · {out.get('sparks', 0)} sparks "
+                              f"in {out.get('group', '')}"
+                              if group and "sparks" in out else ""))
+            return {"ok": True, **out}
+
+        if action == "shop":
+            if game is None:
+                return {"ok": False,
+                        "error": "no game database on this registry."}
+            gecon, _store, _db = game
+            return {"ok": True,
+                    "note": gecon.catalog_text("any", actor),
+                    "items": [i.to_dict() for i in gecon.catalog("any")]}
+
+        if action == "buy":
+            if game is None:
+                return {"ok": False,
+                        "error": "no game database on this registry."}
+            gecon, store, _db = game
+            slug = (item or "").strip().lower()
+            if not slug:
+                return {"ok": False, "error": "buy needs item=<slug>."}
+            # Refusal BEFORE spending: the price is checked
+            # against the balance first, so an unaffordable buy
+            # never touches the wallet (purchase() re-checks
+            # atomically and refunds a failed gear grant). The
+            # price map covers the whole shop, not just the
+            # "any"-game slice — a game-specific item (keycard,
+            # blueprint, ...) is just as buyable.
+            from ..games.economy import DEFAULT_SHOP
+            prices = {i.slug: i.cost for i in DEFAULT_SHOP}
+            from ..games.gear import GEAR_CATALOG
+            prices.update({slug: d.cost
+                           for slug, d in GEAR_CATALOG.items()})
+            price = prices.get(slug)
+            if price is not None and gecon.balance(actor) < price:
+                return {"ok": False,
+                        "error": (f"{slug} costs 🪙 {price} — "
+                                  f"{actor.key} has "
+                                  f"🪙 {gecon.balance(actor)}. "
+                                  f"Nothing was spent."),
+                        "balance": gecon.balance(actor)}
+            ok, msg = gecon.purchase(actor, slug)
+            return {"ok": ok,
+                    "note": msg,
+                    "balance": gecon.balance(actor),
+                    **({} if ok else {"error": msg})}
+
+        if action == "use":
+            if game is None:
+                return {"ok": False,
+                        "error": "no game database on this registry."}
+            gecon, _store, _db = game
+            slug = (item or "").strip().lower()
+            if not slug:
+                return {"ok": False, "error": "use needs item=<slug>."}
+            if not gecon.consume(actor, slug):
+                return {"ok": False,
+                        "error": f"{actor.key} owns no {slug} to use."}
+            return {"ok": True,
+                    "note": f"used one {slug}.",
+                    "remaining": gecon.count(actor, slug)}
+
+        if action == "quests":
+            if group:
+                key = _find_group(surface, group)
+                if key is None:
+                    return {"ok": False,
+                            "error": f"no group matching {group!r}."}
+                member = DEVON_MEMBER_ID \
+                    if actor.key == DEVON_PLAYER_KEY \
+                    else actor.key.split(":", 1)[-1]
+                prog = surface.economy.quest_progress(key, member)
+                lines = []
+                for qid, q in prog.items():
+                    mark = ("✅ claimed" if q.get("claimed") else
+                            "🎁 ready to claim" if q.get("complete") else
+                            f"{q.get('have')}/{q.get('need')}")
+                    lines.append(f"`{qid}` — {q.get('name')}: {mark} "
+                                 f"(+{q.get('reward')} sparks)")
+                return {"ok": True, "group": key,
+                        "quests": prog,
+                        "note": "\n".join(lines) or "no quests here."}
+            if game is None:
+                return {"ok": False,
+                        "error": "no game database on this registry."}
+            _gecon, _store, db = game
+            from ..games.achievements import render_progress
+            return {"ok": True,
+                    "note": render_progress(db, actor.key,
+                                            actor.name)}
+
+        if action == "claim":
+            if not group or not quest:
+                return {"ok": False,
+                        "error": "claim needs group=<group> quest=<id>."}
+            key = _find_group(surface, group)
+            if key is None:
+                return {"ok": False,
+                        "error": f"no group matching {group!r}."}
+            member = DEVON_MEMBER_ID \
+                if actor.key == DEVON_PLAYER_KEY \
+                else actor.key.split(":", 1)[-1]
+            entry = surface.economy.claim_quest(
+                key, member, quest.strip().lower())
+            if entry is None:
+                return {"ok": False,
+                        "error": ("that quest isn't claimable — either "
+                                  "not finished yet, or already claimed "
+                                  "this period.")}
+            return {"ok": True,
+                    "note": (f"claimed {quest}: +{entry.amount} sparks "
+                             f"(balance "
+                             f"{surface.economy.balance(key, member)})."),
+                    "amount": entry.amount,
+                    "balance": surface.economy.balance(key, member)}
+
+        if action == "pay":
+            if not group or not target:
+                return {"ok": False,
+                        "error": "pay needs group=<group> target=<member>."}
+            key = _find_group(surface, group)
+            if key is None:
+                return {"ok": False,
+                        "error": f"no group matching {group!r}."}
+            member = DEVON_MEMBER_ID \
+                if actor.key == DEVON_PLAYER_KEY \
+                else actor.key.split(":", 1)[-1]
+            recipient = _find_member(surface, key, target)
+            if recipient is None:
+                return {"ok": False,
+                        "error": f"no member matching {target!r} here."}
+            try:
+                amt = int(amount)
+            except (TypeError, ValueError):
+                return {"ok": False,
+                        "error": "amount has to be a whole number."}
+            if amt <= 0:
+                return {"ok": False,
+                        "error": "amount has to be positive."}
+            if recipient == member:
+                return {"ok": False,
+                        "error": "you can't pay yourself."}
+            # Refusal BEFORE spending: surface.pay re-checks,
+            # but the tool states the balance first so a refusal
+            # is specific and nothing moves on it.
+            if surface.economy.balance(key, member) < amt:
+                return {"ok": False,
+                        "error": (f"{member} has "
+                                  f"{surface.economy.balance(key, member)} "
+                                  f"sparks — not {amt}. Nothing moved."),
+                        "balance": surface.economy.balance(key, member)}
+            out = surface.pay(key, member, recipient, amt)
+            if not out.get("ok"):
+                return {"ok": False,
+                        "error": (f"payment refused ({out.get('reason')}) "
+                                  f"— nothing moved."),
+                        "balance": surface.economy.balance(key, member)}
+            return {"ok": True,
+                    "note": (f"paid {amt} sparks to {recipient} "
+                             f"(fee {out.get('fee', 0)}, net "
+                             f"{out.get('net', amt)})."),
+                    "fee": out.get("fee", 0), "net": out.get("net", amt),
+                    "balance": out.get("balance")}
+
+        if action == "gems":
+            if game is None:
+                return {"ok": False,
+                        "error": "no game database on this registry."}
+            _gecon, _store, db = game
+            if not group:
+                from ..games.economy import gem_balance
+                return {"ok": True,
+                        "game_gems": gem_balance(db, actor.key),
+                        "note": (f"{actor.key} holds "
+                                 f"{gem_balance(db, actor.key)} game 💎. "
+                                 f"Pass group=<group> for the estate 💎 "
+                                 f"purse and the conversion quote.")}
+            key = _find_group(surface, group)
+            if key is None:
+                return {"ok": False,
+                        "error": f"no group matching {group!r}."}
+            member = DEVON_MEMBER_ID \
+                if actor.key == DEVON_PLAYER_KEY \
+                else actor.key.split(":", 1)[-1]
+            from ..community.group_exchange import (
+                GemExchange, render_gem_purses)
+            gx = GemExchange(db, surface.estate)
+            cfg = surface.exchange_cfg(key)
+            return {"ok": True, "group": key,
+                    "quote": gx.quote(key, member, actor.key, cfg),
+                    "note": render_gem_purses(
+                        db, surface.estate, key, member, actor.key)}
+
+        if action == "convert":
+            if game is None:
+                return {"ok": False,
+                        "error": "no game database on this registry."}
+            if not group:
+                return {"ok": False,
+                        "error": "convert needs group=<group>."}
+            key = _find_group(surface, group)
+            if key is None:
+                return {"ok": False,
+                        "error": f"no group matching {group!r}."}
+            member = DEVON_MEMBER_ID \
+                if actor.key == DEVON_PLAYER_KEY \
+                else actor.key.split(":", 1)[-1]
+            _gecon, _store, db = game
+            from ..community.group_exchange import GemExchange
+            gx = GemExchange(db, surface.estate)
+            cfg = surface.exchange_cfg(key)
+            try:
+                amt = int(amount)
+            except (TypeError, ValueError):
+                return {"ok": False,
+                        "error": "amount has to be a whole number."}
+            want = (direction or "").strip().lower()
+            if want in ("game_to_estate", "game", "forward"):
+                out = gx.convert_game_to_estate(
+                    key, member, actor.key, amt, cfg)
+            elif want in ("estate_to_game", "estate", "reverse"):
+                out = gx.convert_estate_to_game(
+                    key, member, actor.key, amt, cfg)
+            else:
+                return {"ok": False,
+                        "error": ("direction has to be game_to_estate "
+                                  "or estate_to_game.")}
+            if not out.get("ok"):
+                return {"ok": False, "error": out.get("error", "refused."),
+                        **{k: v for k, v in out.items()
+                           if k in ("game_gems", "estate_gems")}}
+            return {"ok": True, **out,
+                    "note": (f"converted: {out.get('game_spent', '')} "
+                             f"game 💎 → {out.get('estate_credited', '')} "
+                             f"estate 💎" if out.get("direction")
+                             == "game_to_estate" else
+                             f"converted: {out.get('estate_spent', '')} "
+                             f"estate 💎 → {out.get('game_credited', '')} "
+                             f"game 💎")}
+
+        return {"ok": False,
+                "error": (f"unknown action {action!r} — balance/shop/buy/"
+                          "use/quests/claim/pay/gems/convert/wallet")}

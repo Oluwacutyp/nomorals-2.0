@@ -48,6 +48,7 @@ __all__ = [
     "classify_item",
     "triage",
     "draft_reply",
+    "run_daily_triage",
     "followup_watch",
     "is_explicit_send",
     "check_explicit_send",
@@ -730,8 +731,56 @@ def _get_gmail(context: Any) -> Any | None:
         return None
 
 
+def run_daily_triage(context: Any, *, gmail: Any = None) -> dict[str, Any]:
+    """Run one daily triage pass and queue reply drafts. Never raises.
+
+    The single implementation behind both the scheduled job (below)
+    and the ``/email triage`` chat path's queueing: triage is
+    read-only (mail stays unread), needs-reply threads get one draft
+    each (per-thread dedupe against pending drafts), and drafts are
+    queued for review — never sent here.  Returns ``{"ok",
+    "gmail_connected", "unread", "drafts_queued", "drafts_made"}``;
+    ``gmail_connected`` is False (with zero drafts) when no Gmail
+    connector is available instead of raising.
+    """
+    if gmail is None:
+        gmail = _get_gmail(context)
+    if gmail is None:
+        return {"ok": False, "gmail_connected": False, "unread": 0,
+                "drafts_queued": 0, "drafts_made": 0}
+    queue = DraftQueue(context=context)
+    report = triage(gmail)
+    made = 0
+    for item in report.drafts_wanted:
+        # Same per-thread dedupe as the chat /email triage path:
+        # triage is read-only (mail stays unread), so without this
+        # the same thread would gain one duplicate draft per day.
+        if any(d.thread_id == item.thread_id and d.status == "pending"
+               for d in queue.pending()):
+            continue
+        try:
+            persona = getattr(context, "persona", None)
+            body = draft_reply(item, persona)
+            queue.add(thread_id=item.thread_id, to=item.sender,
+                      subject=_reply_subject(item.subject), body=body)
+            made += 1
+        except Exception as exc:  # noqa: BLE001
+            _log.debug("triage draft failed for %s: %s", item.id, exc)
+    _log.info("email triage daily: %d unread, %d drafts queued",
+              len(report.items), len(queue.pending()))
+    return {"ok": True, "gmail_connected": True,
+            "unread": len(report.items),
+            "drafts_queued": len(queue.pending()), "drafts_made": made}
+
+
 async def ensure_email_triage_job(scheduler: Any, context: Any) -> bool:
-    """Register the daily triage run. Idempotent. Profile-agnostic."""
+    """Register the daily triage run. Idempotent. Profile-agnostic.
+
+    Registers on the async cron scheduler — in the partner runtime
+    that is the TriggerEngine's scheduler (started at boot, stored
+    as ``self._trigger_engine``), which fires the registered action
+    daily at 08:00.  The run itself is :func:`run_daily_triage`.
+    """
     try:
         existing = await scheduler.list_cron_jobs()
     except Exception as exc:  # noqa: BLE001
@@ -742,28 +791,9 @@ async def ensure_email_triage_job(scheduler: Any, context: Any) -> bool:
         return True
 
     async def _daily_run(**params: Any) -> None:
-        gmail = _get_gmail(context)
-        if gmail is None:
-            return
-        queue = DraftQueue(context=context)
-        report = triage(gmail)
-        for item in report.drafts_wanted:
-            # Same per-thread dedupe as the chat /email triage path:
-            # triage is read-only (mail stays unread), so without this
-            # the same thread would gain one duplicate draft per day.
-            if any(d.thread_id == item.thread_id and d.status == "pending"
-                   for d in queue.pending()):
-                continue
-            try:
-                persona = getattr(context, "persona", None)
-                body = draft_reply(item, persona)
-                queue.add(thread_id=item.thread_id, to=item.sender,
-                          subject=_reply_subject(item.subject), body=body)
-            except Exception as exc:  # noqa: BLE001
-                _log.debug("triage draft failed for %s: %s", item.id, exc)
-        # Drafts are queued for review — never sent here.
-        _log.info("email triage daily: %d unread, %d drafts queued",
-                  len(report.items), len(queue.pending()))
+        run_daily_triage(context)
+
+    scheduler.register_action(EMAIL_DAILY_ACTION, _daily_run)
 
     scheduler.register_action(EMAIL_DAILY_ACTION, _daily_run)
     await scheduler.schedule_cron(

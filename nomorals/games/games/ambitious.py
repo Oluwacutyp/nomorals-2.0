@@ -1324,12 +1324,29 @@ class BattleArenaGame(MultiGame):
             archetype = rng.choices(
                 ("hunter", "beast", "machine", "shade"),
                 weights=(60, 15, 15, 10))[0]
+            # declarative role (A2): the solver picks the foe's
+            # combat role from ROLE_POOL — weighted, level-gated,
+            # anti-repeat against the roles this table has already
+            # faced — instead of a second hardcoded lottery. The
+            # role shapes the foe's stats (see roll_enemy); the
+            # archetype still picks the name pool.
+            role = ""
+            try:
+                from ..declarative import ROLE_POOL, solve
+                picked = solve(list(ROLE_POOL), 1, rng=rng,
+                               history=list(s.get("roles_seen") or []),
+                               level=rank_idx + 1)
+                if picked:
+                    role = picked[0].slug
+                    s.setdefault("roles_seen", []).append(role)
+            except Exception as exc:  # noqa: BLE001
+                record_failure("ambitious.spawn_enemy:role", exc)
             enemy = roll_enemy(
                 rng, rank_idx, player_power,
                 foe_base={"max_hp": h["max_hp"], "atk": h["atk"],
                           "def": h["def"]},
                 myth_foe=myth_foe, difficulty=difficulty,
-                archetype=archetype)
+                archetype=archetype, role=role)
         # house_skills must land before _apply_house_gear: the 20%
         # power cap counts skill power when it measures.
         s["house_skills"] = enemy["skills"]

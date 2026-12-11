@@ -629,6 +629,11 @@ class MafiaGame(MultiGame):
     min_players = 3
     max_players = 10
     ai_seats = 2
+    #: the town IS the humans — a 1-human table starts a game the
+    #: town cannot win (the house is the mafia and there is nobody
+    #: to outvote it). Three humans must be seated before the table
+    #: opens; below that, start() holds a lobby instead.
+    min_humans = 3
     needs_group = True
     move_timeout = 120
     #: hidden information: roles are per-player (a viewer sees at
@@ -1076,6 +1081,11 @@ class KingOfHillGame(MultiGame):
                 f"{king.name if king else 'unclaimed'} · "
                 f"scores: {s['points'] or '—'}")
 
+    def describe_options(self, room) -> list[str]:
+        # no buttons — the move is the free-text ANSWER to the
+        # challenge on the hill. A button can't answer for you.
+        return []
+
 
 # ── 11. story chain ──────────────────────────────────────────────────────────
 
@@ -1158,6 +1168,11 @@ class StoryChainGame(MultiGame):
 
     def score(self, room, player):
         return int(room.state.get("lengths", {}).get(player.key, 0))
+
+    def describe_options(self, room) -> list[str]:
+        # no buttons — the move is the next SENTENCE of the story,
+        # and it has to be yours. A button can't write it.
+        return []
 
 
 # ── 12. rpg adventure (the AI as game master) ────────────────────────────────
@@ -1284,6 +1299,19 @@ class RpgAdventureGame(MultiGame):
         out = self._apply(room, player, roll >= 10, idx)
         out.extend(self._advance(room))
         return out
+
+    def describe_options(self, room) -> list[str]:
+        # real moves: the three ways in, plus the reckless route —
+        # and the potion, but only when the current player is hurt
+        # and still has one (a dead potion button is a lie).
+        opts = ["1", "2", "3", "d"]
+        cur = room.current
+        sheet = (room.state.get("sheets") or {}).get(
+            cur.key) if cur is not None else None
+        if sheet and int(sheet.get("potions", 0)) > 0 \
+                and int(sheet.get("hp", 0)) < int(sheet.get("max_hp", 0)):
+            opts.append("potion")
+        return opts
 
     def ai_turn(self, room, mind):
         return []  # the house is the GM, not a player
@@ -1616,6 +1644,11 @@ class QuizDuelGame(MultiGame):
             out.append(line)
         return out
 
+    def describe_options(self, room) -> list[str]:
+        # no buttons — the move is the free-text ANSWER to the
+        # duel question. A button can't answer a quiz for you.
+        return []
+
     def is_over(self, room):
         return room.state.get("done", False)
 
@@ -1759,6 +1792,22 @@ class InvestigationGame(MultiGame):
                          "laying false trails.")
         lines.append("the house is looking too — and one of them is lying.")
         return "\n".join(lines)
+
+    def describe_options(self, room) -> list[str]:
+        # real moves: the next clue, a bought hint, and an interview
+        # with each suspect not yet asked. The accusation is typed
+        # once the player is sure (``accuse <name>``) — no button
+        # should name a culprit for them.
+        s = room.state
+        case = s.get("case") or {}
+        suspects = list(case.get("suspects") or [])
+        asked = set(s.get("asked") or [])
+        opts = ["clue"]
+        if int(s.get("hints_used", 0)) < 3:
+            opts.append("hint")
+        opts += [f"ask {name}" for name in suspects
+                 if name not in asked][:4]
+        return opts[:6]
 
     def _reveal_clue(self, room):
         s = room.state

@@ -1896,6 +1896,15 @@ class Leaderboard:
                     f"{styled_number(row['losses'])}L · "
                     f"{rate}{streak}"
                 )
+            # D-1 (dead-things revival): ladder prestige (badge /
+            # title) rides the board line when the player has any.
+            try:
+                from .reward_ladder import prestige_line
+                pline = prestige_line(self.store.db, row.get("key", ""))
+            except Exception:  # noqa: BLE001 - garnish never breaks the board
+                pline = ""
+            if pline:
+                lines[-1] += f" — {pline}"
         return "\n".join(lines)
 
 

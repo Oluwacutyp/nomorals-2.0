@@ -5050,6 +5050,29 @@ class GroupSurface:
             self.store.save()
         return paid
 
+    def group_quest_notices(self, group_key: str, *,
+                            now: float | None = None
+                            ) -> list[tuple[str, str]]:
+        """The scheduled-tick form of :meth:`group_quest_cycle`:
+        pay newly-completed group quests and return the
+        announcements as ``(text, user_id)`` notice pairs — the
+        same shape ``estate_cycle`` returns, so
+        ``run_group_rhythm_tick_once`` can run it next to the
+        estate cycle and a quiet group gets its 150–250-spark
+        treasury bonus on the tick, not on the next message.
+        The message path keeps calling ``group_quest_cycle``
+        directly; this wrapper only adds the notice rendering
+        (identical text to the handle_message rendering)."""
+        paid = self.group_quest_cycle(group_key, now=now)
+        return [(notice_line(
+            "🎉",
+            f"group quest complete: "
+            f"<b>{quest['name']}</b> — "
+            f"+{sparks(quest['bonus'])} to the "
+            f"treasury!"),
+            str(quest.get("top_contributor") or ""))
+            for quest in paid]
+
     def season_cycle(self, group_key: str, *,
                      now: float | None = None
                      ) -> tuple[str, str] | None:

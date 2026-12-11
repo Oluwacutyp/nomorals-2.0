@@ -465,6 +465,15 @@ class RouletteGame(MultiGame):
         return (f"bet moved: {s['amount']} on {label} "
                 "(stake already taken)")
 
+    def describe_options(self, room) -> list[str]:
+        # real moves: the bets the rules name — and, once a bet is
+        # placed, the spin itself. A button IS the bet.
+        s = room.state
+        if s.get("bet_type"):
+            return ["spin"]
+        return ["bet red", "bet black", "bet dozen 1", "bet dozen 2",
+                "bet dozen 3", "bet number 7"]
+
     def on_move(self, room, player, text, mind):
         s = room.state
         t = text.strip().lower()

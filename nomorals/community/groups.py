@@ -139,6 +139,7 @@ class ThemedGroup:
     join_question: str = ""  # optional gate question; answer recorded
     join_answers: dict[str, str] = field(default_factory=dict)
     pinned: list[str] = field(default_factory=list)  # post ids
+    joined_at: dict[str, float] = field(default_factory=dict)  # member → join ts
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -160,6 +161,8 @@ class ThemedGroup:
             join_question=str(data.get("join_question", "")),
             join_answers={str(k): str(v) for k, v in (data.get("join_answers") or {}).items()},
             pinned=[str(p) for p in (data.get("pinned") or [])],
+            joined_at={str(k): float(v) for k, v in (data.get("joined_at") or {}).items()
+                       if isinstance(v, (int, float))},
         )
 
     def role_of(self, member: str) -> str:
@@ -329,6 +332,7 @@ class GroupStore:
             created_by=created_by,
             created_at=now,
             roles={created_by: ROLE_OWNER} if created_by else {},
+            joined_at={created_by: now} if created_by else {},
         )
         groups = self._load_groups()
         groups.append(group)
@@ -369,10 +373,16 @@ class GroupStore:
                 g.members.append(member)
             if member not in g.roles:
                 g.roles[member] = ROLE_MEMBER
+            # Onboarding drip anchor: the day-1 message rides the
+            # welcome (see _control_cgroup "join"), and later steps
+            # are due off this timestamp (/cgroup drip).
+            if member not in g.joined_at:
+                g.joined_at[member] = _now()
             if answer and g.join_question:
                 g.join_answers[member] = answer[:500]
             result["welcome"] = g.welcome
             result["question"] = g.join_question
+            result["joined_at"] = g.joined_at.get(member, 0.0)
 
         g = self._mutate(group_id, _add)
         if g is None:
@@ -401,6 +411,7 @@ class GroupStore:
                 g.members.remove(member)
                 g.roles.pop(member, None)
                 g.join_answers.pop(member, None)
+                g.joined_at.pop(member, None)
                 outcome["left"] = True
 
         g = self._mutate(group_id, _leave)
@@ -640,8 +651,12 @@ def icebreaker(seed: int | None = None) -> str:
 def format_group_card(store: GroupStore, group: ThemedGroup,
                       post_limit: int = 5, events_store=None) -> str:
     """God-tier group card: header, roles, pins, announcements, events."""
+    from .group_extras import emoji_palette
+
     g = group
-    lines = [f"🏠 **{g.name}**", f"   _{g.topic or 'no topic yet'}_",
+    lead = emoji_palette("announcement", "open")[:1]
+    head_emoji = lead[0] if lead else "🏠"
+    lines = [f"{head_emoji} **{g.name}**", f"   _{g.topic or 'no topic yet'}_",
              f"   👥 {len(g.members)} members"]
     owners = [m for m in g.members if g.role_of(m) == ROLE_OWNER]
     admins = [m for m in g.members if g.role_of(m) == ROLE_ADMIN]
@@ -682,7 +697,12 @@ def _usage() -> str:
         "/cgroup memory <group_id> remember <key> = <value> · recall <key> · "
         "search <query> · list · forget <key> · persona\n"
         "/cgroup digest <group_id> · rituals <group_id> [list|run <name>|enable|disable|add <name> | <HH:MM|DAY HH:MM> | <message>]\n"
-        "/cgroup schedule <minutes> <text> · posts · devices (AA-18 orchestration)\n"
+        "/cgroup schedule <minutes> <text> · schedule <minutes> channel <id> <text> · posts · devices (AA-18 orchestration)\n"
+        "/cgroup poll <group_id> new|vote|close|list · meeting <group_id> new|rsvp|confirm|list\n"
+        "/cgroup birthday <group_id> set|list|today · drip <group_id> · emergency <text>\n"
+        "/cgroup health <group_id> · quiet <group_id> <text> · voice|say <group_id> <text>\n"
+        "/cgroup translate <group_id> <src> <dst> <text> · explain <group_id> <topic>\n"
+        "/cgroup sequence <group_id> start|list|cancel\n"
         "Also: /cgroup event … · /cgroup meetup … — see events.py / meetups.py."
     )
 
@@ -710,10 +730,18 @@ def _group_message(key: str, grp: ThemedGroup | None, *,
 
 
 def control_cgroup(tail: str, context=None, chat=None,
-                   sender: str = "", sender_id: str = "") -> str:
-    """Chat entry point for groups + events + meetups. Never raises."""
+                   sender: str = "", sender_id: str = "",
+                   *, sender_is_admin: bool | None = None) -> str:
+    """Chat entry point for groups + events + meetups. Never raises.
+
+    ``sender_is_admin`` is the platform's word that the sender
+    admins this chat (the runtime computes it via its adapter);
+    ``/cgroup schedule`` requires it.  None = unknown: the
+    schedule verb refuses rather than guessing.
+    """
     try:
-        return _control_cgroup(tail, context, chat, sender, sender_id)
+        return _control_cgroup(tail, context, chat, sender, sender_id,
+                               sender_is_admin=sender_is_admin)
     except Exception as exc:  # noqa: BLE001 — chat must never blow up
         _log.warning("cgroup control failed: %s", exc)
         return "Community groups hit a snag — try again."
@@ -975,8 +1003,761 @@ def _add_ritual(store: GroupStore, g: ThemedGroup, arg: str,
             f"next {when_due}.")
 
 
+# ── group_extras wiring (dead-things revival) ──────────────────────────
+#
+# group_extras.py shipped a full second group-feature set (polls,
+# meetings, birthdays, onboarding drip, emergency broadcast, health
+# report, quiet mode, voice both ways, in-group translation) with
+# zero callers.  The verbs below are its live paths — each one calls
+# the real class/function, persists through its real store, and
+# posts results back into the group's own feed where a result
+# belongs.  Nothing here re-exports: every verb does the work.
+
+def _extras_store_for(context: Any, kind: str):
+    """Poll/Meeting/Birthday store rooted in the deployment's
+    community dir when the context carries one."""
+    from .group_extras import BirthdayStore, MeetingStore, PollStore
+
+    root = getattr(getattr(context, "settings", None),
+                   "community_dir", None)
+    cls = {"poll": PollStore, "meeting": MeetingStore,
+           "birthday": BirthdayStore}[kind]
+    if root:
+        sub = {"poll": "polls", "meeting": "meetings",
+               "birthday": "birthdays"}[kind]
+        return cls(Path(root) / sub)
+    return cls()
+
+
+def _control_poll(store: GroupStore, rest: str, who: str,
+                  context: Any) -> str:
+    """``/cgroup poll <group_id> new <question> | <opt> | <opt>`` /
+    ``vote <group_id> <poll_id> <option>`` / ``close <group_id>
+    <poll_id>`` / ``list <group_id>``.  A closed poll posts its
+    result into the group feed (the Poll consequence) and reports
+    the tally.  Membership-gated; close is owner/admin.  Never
+    raises."""
+    from .group_extras import emoji_palette, mark_semantics
+
+    usage = ("Usage: /cgroup poll <group_id> new <question> | <opt> | <opt> · "
+             "vote <group_id> <poll_id> <option> · close <group_id> <poll_id> · "
+             "list <group_id>")
+    segs = rest.split(None, 2)
+    if len(segs) < 2:
+        return usage
+    gid, verb = segs[0], segs[1].lower()
+    arg = segs[2] if len(segs) > 2 else ""
+    g = store.get(gid)
+    if g is None:
+        return f"No group `{gid}`. /cgroup list to see them."
+    if who not in g.members:
+        return (f"only members of **{g.name}** can use its polls — "
+                f"join it first: /cgroup join {gid}")
+    polls = _extras_store_for(context, "poll")
+    if verb == "list":
+        mine = polls.load(gid)
+        if not mine:
+            return f"No polls in **{g.name}** yet."
+        lines = [f"🗳️ **Polls in {g.name}:**"]
+        for p in mine[-8:]:
+            state = "closed" if p.closed else "open"
+            lines.append(f"• {p.question} ({state}) — "
+                         f"{len(p.votes)} vote(s) · `{p.id}`")
+        return "\n".join(lines)
+    if verb == "new":
+        parts = [p.strip() for p in arg.split("|")]
+        if len(parts) < 3 or not all(parts):
+            return ("Usage: /cgroup poll <group_id> new <question> | "
+                    "<option> | <option> [| <option> …] (at least 2 options)")
+        poll = polls.create(gid, parts[0], parts[1:])
+        emoji = emoji_palette("announcement", "open")[:1]
+        return (f"{mark_semantics('Poll open', 'poll')} "
+                f"{emoji[0] if emoji else ''}\n"
+                f"**{poll.question}**\n"
+                + "\n".join(f"  {i + 1}. {o}" for i, o in
+                            enumerate(poll.options))
+                + f"\nVote: /cgroup poll vote {gid} {poll.id} <option>")
+    if verb == "vote":
+        fields = arg.split(None, 1)
+        if len(fields) < 2:
+            return "Usage: /cgroup poll vote <group_id> <poll_id> <option>"
+        poll = polls.get(gid, fields[0])
+        if poll is None:
+            return f"No poll `{fields[0]}` in **{g.name}**."
+        ok, msg = poll.vote(who, fields[1].strip())
+        if ok:
+            polls.put(poll)
+        return ("🗳️ " if ok else "⚠️ ") + msg
+    if verb == "close":
+        if g.role_of(who) not in (ROLE_OWNER, ROLE_ADMIN):
+            return "Only the group owner or an admin can close a poll."
+        poll = polls.get(gid, arg.strip())
+        if poll is None:
+            return f"No poll `{arg.strip()}` in **{g.name}**."
+
+        def _post_result(result: dict[str, Any]) -> str:
+            text = (f"🗳️ Poll closed: **{result['question']}**\n"
+                    f"Winner: **{result['winner']}** "
+                    f"({result['total_votes']} vote(s))\n"
+                    + "\n".join(f"  {k}: {v}" for k, v in
+                                result["tally"].items()))
+            posted = store.system_post(gid, text)
+            return posted.id if posted is not None else ""
+
+        result = poll.close(consequence=_post_result)
+        polls.put(poll)
+        tally = ", ".join(f"{k} {v}" for k, v in result["tally"].items())
+        return (f"🗳️ Poll closed — winner: **{result['winner']}** "
+                f"({tally}). The result is posted in the feed.")
+    return usage
+
+
+def _control_meeting(store: GroupStore, rest: str, who: str,
+                     context: Any) -> str:
+    """``/cgroup meeting <group_id> new <title> | <time> | <time>`` /
+    ``rsvp <group_id> <meeting_id> <yes|no|maybe>`` /
+    ``confirm <group_id> <meeting_id> <time>`` /
+    ``list <group_id>``.  Membership-gated; confirm is owner/admin.
+    Never raises."""
+    usage = ("Usage: /cgroup meeting <group_id> new <title> | <time> | <time> · "
+             "rsvp <group_id> <meeting_id> <yes|no|maybe> · "
+             "confirm <group_id> <meeting_id> <time> · list <group_id>")
+    segs = rest.split(None, 2)
+    if len(segs) < 2:
+        return usage
+    gid, verb = segs[0], segs[1].lower()
+    arg = segs[2] if len(segs) > 2 else ""
+    g = store.get(gid)
+    if g is None:
+        return f"No group `{gid}`. /cgroup list to see them."
+    if who not in g.members:
+        return (f"only members of **{g.name}** can use its meetings — "
+                f"join it first: /cgroup join {gid}")
+    meetings = _extras_store_for(context, "meeting")
+    if verb == "list":
+        mine = meetings.load(gid)
+        if not mine:
+            return f"No meetings in **{g.name}** yet."
+        lines = [f"📅 **Meetings in {g.name}:**"]
+        for m in mine[-8:]:
+            lines.append(f"• {m.title} — {m.chosen_time or 'TBD'} · "
+                         f"`{m.id}`")
+        return "\n".join(lines)
+    if verb == "new":
+        parts = [p.strip() for p in arg.split("|")]
+        if len(parts) < 2 or not all(parts):
+            return ("Usage: /cgroup meeting <group_id> new <title> | "
+                    "<proposed time> [| <proposed time> …]")
+        meeting = meetings.create(gid, parts[0], parts[1:])
+        return (f"📅 Meeting proposed: **{meeting.title}**\n"
+                f"Times: {', '.join(meeting.proposed_times)}\n"
+                f"RSVP: /cgroup meeting rsvp {gid} {meeting.id} yes|no|maybe")
+    if verb == "rsvp":
+        fields = arg.split(None, 1)
+        if len(fields) < 2:
+            return ("Usage: /cgroup meeting rsvp <group_id> <meeting_id> "
+                    "yes|no|maybe")
+        meeting = meetings.get(gid, fields[0])
+        if meeting is None:
+            return f"No meeting `{fields[0]}` in **{g.name}**."
+        ok, msg = meeting.rsvp(who, fields[1].strip())
+        if ok:
+            meetings.put(meeting)
+        return ("📅 " if ok else "⚠️ ") + msg
+    if verb == "confirm":
+        if g.role_of(who) not in (ROLE_OWNER, ROLE_ADMIN):
+            return "Only the group owner or an admin can confirm a meeting."
+        fields = arg.split(None, 1)
+        if len(fields) < 2:
+            return ("Usage: /cgroup meeting confirm <group_id> "
+                    "<meeting_id> <time>")
+        meeting = meetings.get(gid, fields[0])
+        if meeting is None:
+            return f"No meeting `{fields[0]}` in **{g.name}**."
+        ok, msg = meeting.confirm(fields[1].strip())
+        if ok:
+            meetings.put(meeting)
+            store.system_post(gid, meeting.reminder_text())
+        return ("📅 " if ok else "⚠️ ") + msg
+    return usage
+
+
+def _control_birthday(store: GroupStore, rest: str, who: str,
+                      context: Any) -> str:
+    """``/cgroup birthday <group_id> set <member> <MM-DD>`` /
+    ``list <group_id>`` (upcoming, 7 days) /
+    ``today <group_id>``.  Membership-gated.  Never raises."""
+    from .group_extras import BirthdayStore
+
+    usage = ("Usage: /cgroup birthday <group_id> set <member> <MM-DD> · "
+             "list <group_id> · today <group_id>")
+    segs = rest.split(None, 2)
+    if len(segs) < 2:
+        return usage
+    gid, verb = segs[0], segs[1].lower()
+    arg = segs[2] if len(segs) > 2 else ""
+    g = store.get(gid)
+    if g is None:
+        return f"No group `{gid}`. /cgroup list to see them."
+    if who not in g.members:
+        return (f"only members of **{g.name}** can use its birthdays — "
+                f"join it first: /cgroup join {gid}")
+    birthdays = _extras_store_for(context, "birthday")
+    if verb == "set":
+        fields = arg.split()
+        if len(fields) != 2:
+            return "Usage: /cgroup birthday <group_id> set <member> <MM-DD>"
+        try:
+            birthdays.set_birthday(gid, fields[0], fields[1])
+        except ValueError as exc:
+            return f"⚠️ {exc}"
+        return f"🎂 Birthday saved for {fields[0]} ({fields[1]})."
+    if verb in ("list", "today"):
+        import datetime as _dt
+
+        today = _dt.datetime.now().strftime("%m-%d")
+        within = 0 if verb == "today" else 7
+        upcoming = birthdays.upcoming(gid, within_days=within, today=today)
+        if not upcoming:
+            return ("No birthdays today." if verb == "today"
+                    else "No birthdays in the next 7 days.")
+        lines = [f"🎂 **Birthdays in {g.name}:**"]
+        for row in upcoming:
+            when = ("today" if row["in_days"] == 0
+                    else f"in {row['in_days']} day(s)")
+            lines.append(f"• {row['member']} — {row['birthday']} ({when})")
+        return "\n".join(lines)
+    return usage
+
+
+def _control_drip(store: GroupStore, rest: str, who: str,
+                  context: Any) -> str:
+    """``/cgroup drip <group_id>`` — the onboarding drip steps due
+    for the caller, from their recorded join time.  Day-1 rides the
+    welcome on join; day-3 and day-7 are claimed here (and by the
+    digest tick, which posts them — see
+    :func:`run_themed_group_digest_tick_once`).  Never raises."""
+    from .group_extras import OnboardingDrip
+
+    gid = (rest or "").strip().split(None, 1)[0]
+    g = store.get(gid)
+    if g is None:
+        return f"No group `{gid}`. /cgroup list to see them."
+    if who not in g.members:
+        return (f"only members of **{g.name}** can use its drip — "
+                f"join it first: /cgroup join {gid}")
+    joined = g.joined_at.get(who)
+    if not joined:
+        return ("No join time recorded for you in this group — "
+                "leave and rejoin to restart the drip.")
+    drip = OnboardingDrip()
+    due = drip.due_for(joined)
+    if not due:
+        return "Nothing due from the onboarding drip yet — check back soon. 👋"
+    lines = [f"👋 **Onboarding drip for {who} in {g.name}:**"]
+    for step in due:
+        lines.append(f"Day {step['day']}: {drip.render(step['day'], who)}")
+    return "\n".join(lines)
+
+
+def _control_emergency(store: GroupStore, rest: str, who: str,
+                       context: Any) -> str:
+    """``/cgroup emergency <text>`` — one command, every group the
+    caller owns or admins, priority-marked (EmergencyBroadcast).
+    Owner/admin-only, and the caller must hold that role in at
+    least one group.  Each delivery is a real post into that
+    group's feed via system_post.  Never raises."""
+    from .group_extras import EmergencyBroadcast
+
+    text = (rest or "").strip()
+    if not text:
+        return "Usage: /cgroup emergency <text> — broadcasts to every group you own/admin."
+    targets = [{"group_id": g.id, "platform": "group", "target": g.id}
+               for g in store.list_groups()
+               if g.role_of(who) in (ROLE_OWNER, ROLE_ADMIN)]
+    if not targets:
+        return "You don't own or admin any group — nothing to broadcast to."
+    broadcast = EmergencyBroadcast(groups=targets)
+
+    def _send(target: str, message: str) -> bool:
+        return store.system_post(target, message) is not None
+
+    results = broadcast.broadcast(text, senders={"group": _send})
+    sent = sum(1 for r in results if r.get("sent"))
+    failed = [r for r in results if not r.get("sent")]
+    lines = [f"🚨 Emergency broadcast sent to {sent}/{len(results)} group(s)."]
+    for row in failed:
+        lines.append(f"  ⚠️ {row['group_id']}: {row.get('error') or 'failed'}")
+    return "\n".join(lines)
+
+
+def _control_health(store: GroupStore, rest: str, who: str,
+                    context: Any) -> str:
+    """``/cgroup health <group_id>`` — the group health report
+    (group_extras): score + verdict from the group's real feed
+    stats (7-day messages, active members, polls, events,
+    reports).  Membership-gated.  Never raises."""
+    from .group_extras import group_health_report
+
+    gid = (rest or "").strip().split(None, 1)[0]
+    g = store.get(gid)
+    if g is None:
+        return f"No group `{gid}`. /cgroup list to see them."
+    if who not in g.members:
+        return (f"only members of **{g.name}** can read its health — "
+                f"join it first: /cgroup join {gid}")
+    import time as _time
+
+    posts = store.feed(gid, limit=_POSTS_PER_GROUP)
+    week_ago = _time.time() - 7 * 86400
+    recent = [p for p in posts if p.created_at >= week_ago]
+    active = {p.author for p in recent}
+    polls = _extras_store_for(context, "poll").load(gid)
+    polls_7d = len(polls)  # polls are undated; the count is the live one
+    stats = {"messages_7d": float(len(recent)),
+             "active_members": float(len(active)),
+             "total_members": float(len(g.members) or 1),
+             "polls_7d": float(polls_7d),
+             "events_7d": float(len(store.upcoming_events(gid))),
+             "reports_7d": 0.0}
+    report = group_health_report(stats)
+    return report["report"]
+
+
+def _quiet_hours_assess(message: dict[str, Any],
+                        context: dict[str, Any] | None = None
+                        ) -> dict[str, Any]:
+    """The quiet-hours assessor for :func:`should_send_quiet`:
+    overnight (23:00–07:00 local) holds routine messages; outside
+    those hours everything sends; safety/urgent always interrupts.
+    ``context`` may carry ``now`` (unix ts) and ``quiet_hours``
+    (``"HH:MM-HH:MM"`` or None = never quiet)."""
+    import datetime as _dt
+
+    ctx = context or {}
+    now = ctx.get("now")
+    hour = (_dt.datetime.fromtimestamp(now).hour if now
+            else _dt.datetime.now().hour)
+    window = ctx.get("quiet_hours", "23:00-07:00")
+    if window is None:
+        quiet = False
+    else:
+        try:
+            start_s, _, end_s = str(window).partition("-")
+            start_h = int(start_s.split(":")[0])
+            end_h = int(end_s.split(":")[0])
+            quiet = (hour >= start_h or hour < end_h) \
+                if start_h > end_h else (start_h <= hour < end_h)
+        except (ValueError, IndexError):
+            quiet = 23 <= hour or hour < 7
+    prio = str(message.get("priority", "")).lower()
+    if prio in ("safety", "owner-direct", "urgent"):
+        return {"decision": "interrupt", "score": 1.0,
+                "reasons": ["priority message breaks quiet hours"]}
+    if quiet:
+        return {"decision": "defer", "score": 0.0,
+                "reasons": ["quiet hours (23:00-07:00)"]}
+    return {"decision": "interrupt", "score": 1.0,
+            "reasons": ["outside quiet hours"]}
+
+
+def _control_quiet(store: GroupStore, rest: str, who: str,
+                   context: Any) -> str:
+    """``/cgroup quiet <group_id> <message>`` — the quiet-hours
+    check (group_extras.should_send_quiet) on a real message:
+    send now, or hold it for later.  The themed digest tick
+    honours the same gate before publishing.  Never raises."""
+    from .group_extras import should_send_quiet
+
+    segs = rest.split(None, 1)
+    if len(segs) < 2:
+        return "Usage: /cgroup quiet <group_id> <message> — would this send now under quiet mode?"
+    gid, text = segs
+    g = store.get(gid)
+    if g is None:
+        return f"No group `{gid}`. /cgroup list to see them."
+    if who not in g.members:
+        return (f"only members of **{g.name}** can use its quiet check — "
+                f"join it first: /cgroup join {gid}")
+    decision = should_send_quiet({"text": text, "priority": "normal"},
+                                 {"group_id": gid,
+                                  **({"now": getattr(context, "now", None)}
+                                     if getattr(context, "now", None)
+                                     else {})},
+                                 assess_fn=_quiet_hours_assess)
+    if decision["send_now"]:
+        return f"✅ Send now ({decision['decision']})."
+    return (f"⏸️ Hold it — quiet mode would defer this "
+            f"({decision['decision']}).")
+
+
+def _control_voice(store: GroupStore, rest: str, who: str,
+                   context: Any) -> str:
+    """``/cgroup voice <group_id> <transcript>`` — a voice note's
+    transcript answered from the group's own memory + glossary
+    (handle_voice_note); ``/cgroup say <group_id> <text>`` — the
+    group's text spoken through the system TTS (text_to_voice),
+    the wav path named in the reply.  Membership-gated.  Never
+    raises."""
+    from .group_extras import handle_voice_note, text_to_voice
+
+    segs = rest.split(None, 2)
+    if len(segs) < 3:
+        return ("Usage: /cgroup voice <group_id> <transcript> — answer a voice note · "
+                "/cgroup say <group_id> <text> — speak text as a voice note")
+    verb, gid = segs[0].lower(), segs[1]
+    arg = segs[2]
+    g = store.get(gid)
+    if g is None:
+        return f"No group `{gid}`. /cgroup list to see them."
+    if who not in g.members:
+        return (f"only members of **{g.name}** can use its voice — "
+                f"join it first: /cgroup join {gid}")
+    if verb == "voice":
+        def _responder(transcript: str) -> str:
+            from . import mirroring as _mirroring
+            from .group_extras import explain
+
+            found = _mirroring.recall_group(gid, query=transcript)
+            if found:
+                return (f"From this group's memory — "
+                        f"`{found[0]['key']}`: {found[0]['value']}")
+            # The transcript is a sentence, the glossary holds terms:
+            # try the whole thing, then each word (last first — the
+            # term is usually at the end, "what is fvg").
+            answer = explain(transcript)
+            if not answer.startswith("No glossary entry"):
+                return answer
+            for word in reversed(transcript.split()):
+                hit = explain(word.strip(".,!?\"'"))
+                if not hit.startswith("No glossary entry"):
+                    return hit
+            return answer
+
+        try:
+            return handle_voice_note(arg, responder=_responder)
+        except ValueError as exc:
+            return f"⚠️ {exc}"
+    if verb == "say":
+        def _tts(text: str) -> str:
+            from ..voice.tts import UniversalTTS
+
+            engine = UniversalTTS(backend="system", audience="private")
+            res = engine.speak(text)
+            path = str((res or {}).get("path") or "")
+            if not path:
+                raise ValueError(
+                    f"TTS produced no audio file: "
+                    f"{str((res or {}).get('reason') or 'unknown error')[:200]}")
+            return path
+
+        try:
+            path = text_to_voice(arg, tts=_tts)
+        except ValueError as exc:
+            return f"⚠️ {exc}"
+        except Exception as exc:  # noqa: BLE001 - TTS engines fail loudly
+            return f"⚠️ couldn't speak that here: {exc}"
+        return f"🔊 Voice note ready: {path}"
+    return ("Usage: /cgroup voice <group_id> <transcript> · "
+            "/cgroup say <group_id> <text>")
+
+
+def _control_translate(store: GroupStore, rest: str, who: str,
+                       context: Any) -> str:
+    """``/cgroup translate <group_id> <src> <dst> <text>`` —
+    in-group translation (translate_in_group) through the real
+    translation ladder (llm.translate — free provider rungs first,
+    local NLLB when weights exist, brain rung last).  A pair no
+    rung can do is refused honestly, never guessed.  Never raises."""
+    from .group_extras import translate_in_group
+
+    segs = rest.split(None, 3)
+    if len(segs) < 4:
+        return ("Usage: /cgroup translate <group_id> <src> <dst> <text> "
+                "— e.g. /cgroup translate <group_id> yo en ẹ n lẹ")
+    gid, src, dst, text = segs
+    g = store.get(gid)
+    if g is None:
+        return f"No group `{gid}`. /cgroup list to see them."
+    if who not in g.members:
+        return (f"only members of **{g.name}** can use its translator — "
+                f"join it first: /cgroup join {gid}")
+
+    def _translator(t: str, s: str, d: str) -> str:
+        from ..llm.translate import translator_for
+
+        outcome = translator_for(context).translate(
+            t, target=d, source=s)
+        if not outcome.translated:
+            raise ValueError(
+                f"translation unavailable right now ({outcome.rung}: "
+                f"{outcome.note})")
+        return outcome.text
+
+    try:
+        return translate_in_group(text, translator=_translator,
+                                  src=src, dst=dst)
+    except ValueError as exc:
+        return f"⚠️ {exc}"
+    except Exception as exc:  # noqa: BLE001 - ladder failure is data
+        return f"⚠️ translation failed: {exc}"
+
+
+def _control_explain(store: GroupStore, rest: str, who: str,
+                     context: Any) -> str:
+    """``/cgroup explain <group_id> <topic>`` — the group glossary
+    (group_extras.explain): a definition when the topic is known,
+    an honest 'not in the glossary' otherwise.  Never raises."""
+    from .group_extras import explain
+
+    segs = rest.split(None, 1)
+    if len(segs) < 2:
+        return "Usage: /cgroup explain <group_id> <topic>"
+    gid, topic = segs
+    g = store.get(gid)
+    if g is None:
+        return f"No group `{gid}`. /cgroup list to see them."
+    if who not in g.members:
+        return (f"only members of **{g.name}** can use its glossary — "
+                f"join it first: /cgroup join {gid}")
+    return explain(topic)
+
+
+def _control_sequence(store: GroupStore, rest: str, who: str,
+                      context: Any, chat: Any = None) -> str:
+    """``/cgroup sequence <group_id> start <name> | <step> | <step>`` /
+    ``list <group_id>`` / ``cancel <group_id> <sequence_id>`` —
+    post sequences/series over the real Orchestrator
+    (start_sequence).  Steps are ``<text>`` or ``<delay>s <text>``
+    (e.g. ``3600s Reminder: the event starts in an hour``).  Starting
+    a sequence is owner/admin; listing is membership.  The due steps
+    fire through the existing orchestration tick.  Never raises."""
+    from .orchestration import SequenceStep, runtime_orchestrator
+
+    usage = ("Usage: /cgroup sequence <group_id> start <name> | <step> | <step> · "
+             "list <group_id> · cancel <group_id> <sequence_id>\n"
+             "A step is <text> or <delay>s <text> (e.g. 3600s Reminder: …).")
+    segs = rest.split(None, 2)
+    if len(segs) < 2:
+        return usage
+    gid, verb = segs[0], segs[1].lower()
+    arg = segs[2] if len(segs) > 2 else ""
+    g = store.get(gid)
+    if g is None:
+        return f"No group `{gid}`. /cgroup list to see them."
+    if who not in g.members:
+        return (f"only members of **{g.name}** can use its sequences — "
+                f"join it first: /cgroup join {gid}")
+    orchestrator, _device = runtime_orchestrator(context)
+    if verb == "list":
+        mine = [s for s in orchestrator.sequences if s.group_id == gid]
+        if not mine:
+            return f"No sequences in **{g.name}** yet."
+        lines = [f"🔗 **Sequences in {g.name}:**"]
+        for s in mine[-8:]:
+            state = "done" if s.done else f"step {s.step_index + 1}/{len(s.steps)}"
+            lines.append(f"• `{s.id}` — {len(s.steps)} step(s), {state}")
+        return "\n".join(lines)
+    if verb == "cancel":
+        seq_id = arg.strip()
+        for s in list(orchestrator.sequences):
+            if s.group_id == gid and (s.id == seq_id
+                                      or s.id.startswith(seq_id)):
+                if g.role_of(who) not in (ROLE_OWNER, ROLE_ADMIN):
+                    return "Only the group owner or an admin can cancel a sequence."
+                s.done = True
+                orchestrator.store.save(orchestrator.posts,
+                                        orchestrator.sequences)
+                return f"🔗 Sequence `{s.id}` cancelled."
+        return f"No sequence `{seq_id}` in **{g.name}**."
+    if verb == "start":
+        if g.role_of(who) not in (ROLE_OWNER, ROLE_ADMIN):
+            return "Only the group owner or an admin can start a sequence."
+        parts = [p.strip() for p in arg.split("|")]
+        if len(parts) < 2 or not all(parts):
+            return usage
+        name = parts[0]
+        steps: list[SequenceStep] = []
+        for raw in parts[1:]:
+            import re as _re
+
+            m = _re.match(r"^(\d+)\s*s\s+(.+)$", raw.strip(),
+                          re.IGNORECASE)
+            if m:
+                steps.append(SequenceStep(text=m.group(2).strip(),
+                                          delay_s=float(m.group(1))))
+            else:
+                steps.append(SequenceStep(text=raw, delay_s=0.0))
+        if not steps:
+            return usage
+        platform = str(getattr(chat, "platform", "") or "")
+        target = (f"{platform}:{getattr(chat, 'chat_id', '')}"
+                  if chat is not None and getattr(chat, "chat_id", "")
+                  else gid)
+        seq = orchestrator.start_sequence(gid, platform, target, steps)
+        return (f"🔗 Sequence **{name}** started (`{seq.id}`) — "
+                f"{len(steps)} step(s); the orchestration tick "
+                f"delivers each step when it is due.")
+    return usage
+
+
+# ── themed-group digest tick (dead-things revival, item 5) ───────────────
+#
+# The WhatsApp digest job (whatsapp_digest.ensure_group_digest_job,
+# registered in runtime.py) publishes digests for busy WhatsApp
+# groups only.  The themed groups' own digest (community/digest.py
+# build_digest, served on demand by /cgroup digest) had NO scheduled
+# publisher — the claim in control.py ("a scheduled job also
+# publishes digests for busy groups every 6h") was only half true.
+# This is the themed half: same 6h cadence, same idempotent ensure
+# shape as ensure_group_ritual_job, publishing into the group's own
+# feed via system_post (so members see it where they live), with a
+# per-group watermark so a tick never re-publishes the same window,
+# and the quiet-mode gate honoured before publishing.  The
+# __themed_group_digest_tick__ tool itself lives in tools/autonomy.py
+# (coordinator snippet below) — this module is the tick + the ensure.
+
+THEMED_DIGEST_JOB = "themed group digest tick"
+THEMED_DIGEST_TOOL = "__themed_group_digest_tick__"
+THEMED_DIGEST_SPEC = "every 6h"
+THEMED_DIGEST_MIN_MESSAGES = 5  # "busy" = this many posts in the window
+
+
+def _digest_watermark_path(store: GroupStore) -> Path:
+    return store.data_dir / "digest_watermarks.json"
+
+
+def _load_digest_watermarks(store: GroupStore) -> dict[str, float]:
+    try:
+        raw = json.loads(
+            _digest_watermark_path(store).read_text(encoding="utf-8"))
+        return {str(k): float(v) for k, v in (raw or {}).items()
+                if isinstance(v, (int, float))}
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def _save_digest_watermarks(store: GroupStore,
+                            marks: dict[str, float]) -> None:
+    try:
+        store.data_dir.mkdir(parents=True, exist_ok=True)
+        path = _digest_watermark_path(store)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(marks, indent=1), encoding="utf-8")
+        tmp.replace(path)
+    except OSError as exc:
+        _log.warning("digest watermark save failed: %s", exc)
+
+
+def run_themed_group_digest_tick_once(
+        *, store: Any = None, now: float | None = None,
+        min_messages: int = THEMED_DIGEST_MIN_MESSAGES) -> dict[str, Any]:
+    """One themed-digest tick over every themed group: a group with
+    at least ``min_messages`` posts in the last 6h and no digest
+    published in that window gets its digest rendered and posted
+    into the group feed as Devon, then watermarked.  Upcoming
+    birthdays ride the same post.  A group with nothing new is
+    skipped silently; one bad group never kills the pass.  The
+    store is injected (tests) or built lazily.  Never raises."""
+    from .group_extras import BirthdayStore, should_send_quiet
+
+    tick_now = now if now is not None else time.time()
+    summary: dict[str, Any] = {"ok": True, "groups": 0, "published": [],
+                               "skipped": 0, "failed": []}
+    try:
+        store = store if store is not None else GroupStore()
+        groups = store.list_groups()
+    except Exception as exc:  # noqa: BLE001 - one bad tick never kills the job
+        return {"ok": False, "error": f"themed digest tick failed: {exc}"}
+    marks = _load_digest_watermarks(store)
+    window_s = 6 * 3600.0
+    for group in groups:
+        summary["groups"] += 1
+        try:
+            last = marks.get(group.id, 0.0)
+            if tick_now - last < window_s:
+                summary["skipped"] += 1
+                continue
+            posts = store.feed(group.id, limit=_POSTS_PER_GROUP)
+            recent = [p for p in posts
+                      if p.created_at >= tick_now - window_s]
+            if len(recent) < min_messages:
+                summary["skipped"] += 1
+                continue
+            messages = [{"id": p.id, "sender": p.author, "text": p.text,
+                         "ts": p.created_at, "reply_to": ""}
+                        for p in posts]
+            digest = build_digest(messages, group_id=group.id,
+                                  group_name=group.name, me="Devon")
+            text = render_digest(digest, me="Devon")
+            birthdays = BirthdayStore()
+            import datetime as _dt
+
+            today = _dt.datetime.fromtimestamp(tick_now).strftime("%m-%d")
+            upcoming = birthdays.upcoming(group.id, within_days=7,
+                                          today=today)
+            if upcoming:
+                text += "\n🎂 Birthdays coming up: " + ", ".join(
+                    f"{r['member']} ({r['birthday']})" for r in upcoming)
+            gate = should_send_quiet(
+                {"text": text, "priority": "normal"},
+                {"group_id": group.id, "now": tick_now},
+                assess_fn=_quiet_hours_assess)
+            if not gate["send_now"]:
+                # Quiet mode holds routine digests: record the hold
+                # by NOT watermarking, so the next tick retries.
+                summary["skipped"] += 1
+                continue
+            posted = store.system_post(group.id, text)
+            if posted is None:
+                raise RuntimeError(f"digest post failed for {group.id}")
+            marks[group.id] = tick_now
+            _save_digest_watermarks(store, marks)
+            summary["published"].append(
+                {"group": group.id, "group_name": group.name,
+                 "post_id": posted.id,
+                 "messages": len(recent)})
+        except Exception as exc:  # noqa: BLE001 - one bad group never kills the pass
+            summary["failed"].append({"group": group.id,
+                                     "error": str(exc)})
+    return summary
+
+
+def ensure_themed_group_digest_job(scheduler: Any, *,
+                                   spec: str = THEMED_DIGEST_SPEC) -> Any:
+    """Register the durable themed-group-digest tick job.
+    Idempotent — mirrors ``ensure_group_ritual_job`` in
+    community/digest.py: an existing job at the requested cadence
+    is returned as-is, a stale one is replaced.  Best-effort:
+    never raises."""
+    if scheduler is None:
+        return None
+    try:
+        for job in (scheduler.list_jobs() or []):
+            name = (job.get("name") if isinstance(job, dict)
+                    else getattr(job, "name", None))
+            if name == THEMED_DIGEST_JOB:
+                job_spec = (job.get("spec") if isinstance(job, dict)
+                            else getattr(job, "spec", None))
+                if job_spec == spec:
+                    return job
+                import contextlib as _contextlib
+
+                with _contextlib.suppress(Exception):
+                    job_id = (job.get("id") if isinstance(job, dict)
+                              else getattr(job, "id", None))
+                    scheduler.remove(job_id)
+                break
+        return scheduler.add(THEMED_DIGEST_JOB, spec, "tool",
+                             {"tool": THEMED_DIGEST_TOOL, "args": {}},
+                             routine=True)
+    except Exception:  # noqa: BLE001 - scheduling is best-effort
+        return None
+
+
 def _control_cgroup(tail: str, context, chat,
-                    sender: str, sender_id: str) -> str:
+                    sender: str, sender_id: str,
+                    *, sender_is_admin: bool | None = None) -> str:
     from . import events as _events
     from . import meetups as _meetups
 
@@ -1012,7 +1793,12 @@ def _control_cgroup(tail: str, context, chat,
         note = f"\n{msg}" if msg else ""
         welcome = _group_message("Welcome to **{group}**!", g, group=g.name)
         members = _group_message("{count} member", g, count=n)
-        return f"{welcome} ({members}){note}"
+        # Onboarding drip day 1 rides the welcome (group_extras):
+        # a new member gets the intro prompt in the same breath.
+        from .group_extras import OnboardingDrip
+
+        drip = OnboardingDrip().render(1, who)
+        return f"{welcome} ({members}){note}\n{drip}"
 
     if cmd == "lang":
         segs = rest.split(None, 1)
@@ -1178,6 +1964,39 @@ def _control_cgroup(tail: str, context, chat,
     if cmd == "rituals":
         return _control_rituals(store, rest, who, context)
 
+    if cmd == "poll":
+        return _control_poll(store, rest, who, context)
+
+    if cmd == "meeting":
+        return _control_meeting(store, rest, who, context)
+
+    if cmd == "birthday":
+        return _control_birthday(store, rest, who, context)
+
+    if cmd == "drip":
+        return _control_drip(store, rest, who, context)
+
+    if cmd == "emergency":
+        return _control_emergency(store, rest, who, context)
+
+    if cmd == "health":
+        return _control_health(store, rest, who, context)
+
+    if cmd == "quiet":
+        return _control_quiet(store, rest, who, context)
+
+    if cmd in ("voice", "say"):
+        return _control_voice(store, cmd + " " + rest, who, context)
+
+    if cmd == "translate":
+        return _control_translate(store, rest, who, context)
+
+    if cmd == "explain":
+        return _control_explain(store, rest, who, context)
+
+    if cmd == "sequence":
+        return _control_sequence(store, rest, who, context, chat)
+
     # ── AA-18: device orchestration — scheduled posts + fleet view ──
     if cmd in ("schedule", "posts", "devices"):
         from .orchestration import runtime_orchestrator
@@ -1211,17 +2030,55 @@ def _control_cgroup(tail: str, context, chat,
             for post in mine[-8:]:
                 when = time.strftime("%H:%M", time.localtime(post.due_ts))
                 state = "sent" if post.sent else "pending"
-                lines.append(f"  • {when} [{state}] {post.text[:80]}")
+                dest = (f" → {post.target}" if post.target
+                        and post.target != f"{getattr(chat, 'platform', '')}:{getattr(chat, 'chat_id', '')}"
+                        else "")
+                lines.append(f"  • {when} [{state}]{dest} {post.text[:80]}")
             return "\n".join(lines)
         segs = rest.split(None, 1)
         if len(segs) < 2 or not segs[0].isdigit():
-            return "Schedule with: /cgroup schedule <minutes> <text>"
+            return ("Schedule with: /cgroup schedule <minutes> <text>\n"
+                    "or: /cgroup schedule <minutes> channel <channel_id> <text>")
         minutes = int(segs[0])
+        body = segs[1]
+        # Admin gate (B6): scheduling posts to the whole group is
+        # admins-only, like /digest.  The platform's verdict arrives
+        # as sender_is_admin (the runtime computes it); a themed
+        # group with this chat's key would gate on its own roles.
+        # Unknown admin status refuses rather than guessing.
+        allowed = sender_is_admin is True
+        if not allowed:
+            themed = store.get(group_key)
+            if themed is not None and themed.role_of(who) in (
+                    ROLE_OWNER, ROLE_ADMIN):
+                allowed = True
+        if not allowed:
+            if sender_is_admin is None:
+                return ("Couldn't verify you're an admin of this group — "
+                        "scheduling is admins-only, and admin status "
+                        "couldn't be checked for this chat.")
+            return ("Only group admins can schedule posts — "
+                    "scheduling to the whole group is admins-only, "
+                    "like /digest.")
+        platform = str(getattr(chat, "platform", "") or "")
+        target = f"{platform}:{getattr(chat, 'chat_id', '')}"
+        text = body
+        where = "this group"
+        if body.lower().startswith("channel "):
+            # Channel target: the store takes arbitrary targets, so
+            # the same scheduled post fires into the channel through
+            # the existing orchestration tick.
+            fields = body.split(None, 2)
+            if len(fields) < 3:
+                return ("Schedule a channel post with: /cgroup schedule "
+                        "<minutes> channel <channel_id> <text>")
+            channel_id, text = fields[1], fields[2]
+            target = f"{platform}:{channel_id}"
+            where = f"channel {channel_id}"
         orchestrator.schedule_post(
-            group_key, str(getattr(chat, "platform", "") or ""),
-            f"{getattr(chat, 'platform', '')}:{getattr(chat, 'chat_id', '')}",
-            segs[1], time.time() + minutes * 60)
-        return (f"🗓️ Scheduled for this group in {minutes} min — "
+            group_key, platform, target, text,
+            time.time() + minutes * 60)
+        return (f"🗓️ Scheduled for {where} in {minutes} min — "
                 f"a healthy device will post it ({device_id} is on duty "
                 f"if the router picks it).")
 

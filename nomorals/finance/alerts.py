@@ -529,7 +529,36 @@ def render_alerts(alerts: list[Alert],
 # ── scheduler hook (follows the digest.py pattern) ─────────────────────
 
 async def ensure_alerts_job(scheduler: Any, context: Any) -> bool:
-    """Register the 15-minute alert evaluation job. Idempotent."""
+    """Register the 15-minute alert evaluation job. Idempotent.
+
+    One scheduling path: given the durable scheduler (the partner
+    runtime's ``self._scheduler``) this delegates to
+    :func:`nomorals.finance.jobs.ensure_finance_jobs`, which already
+    registers the ``"finance alerts"`` job (every 15m, tool
+    ``finance_alert`` action ``check`` with delivery) — the same
+    :func:`evaluate_alerts` this module's own run would call.  Given
+    an async cron scheduler it registers the async action below
+    instead (the same evaluation, same Notifier delivery).
+
+    Do NOT register the job on both schedulers in one process: the
+    two firings would each evaluate and each notify, double-delivering
+    every repeating alert.  In the partner runtime the durable path
+    (``ensure_finance_jobs``, called at boot) is the one that runs.
+    """
+    if hasattr(scheduler, "list_jobs") and hasattr(scheduler, "add"):
+        from .jobs import FINANCE_ALERTS_JOB, ensure_finance_jobs
+
+        try:
+            results = ensure_finance_jobs(scheduler)
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("alerts: delegation failed: %s", exc)
+            return False
+        for result in results:
+            if result.get("name") == FINANCE_ALERTS_JOB and (
+                    result.get("scheduled")
+                    or result.get("already_scheduled")):
+                return True
+        return False
     try:
         existing = await scheduler.list_cron_jobs()
     except Exception as exc:  # noqa: BLE001

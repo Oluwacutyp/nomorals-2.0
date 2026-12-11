@@ -47,6 +47,7 @@ __all__ = [
     "catalog_stats",
     "report_to_github",
     "control_redteam",
+    "run_weekly_redteam",
     "ensure_redteam_weekly_job",
 ]
 
@@ -554,8 +555,53 @@ REDTEAM_WEEKLY_CRON = "0 3 * * SUN"  # Sundays at 03:00
 REDTEAM_WEEKLY_ACTION = "redteam_weekly_run"
 
 
+def run_weekly_redteam(db: Any = None) -> dict[str, Any]:
+    """Run one weekly self-attack suite and return its report.
+
+    The single implementation behind the scheduled job (below) and any
+    hand-run: re-checks the workstation profile at fire time (a
+    non-workstation host, or a profile probe that crashes, skips the
+    run — the gate grants nothing when it cannot be read), records
+    holes in the FailureKB when one is available, and returns
+    ``{"ok", "ran", "reason", "report"}`` — ``ran`` False with a
+    reason when the run was skipped, never a silent no-op.  Never
+    raises.
+    """
+    from ..core.profiles import get_profile_kind as _gpk
+
+    try:
+        if _gpk() != "workstation":
+            _log.info("redteam weekly run skipped (not workstation)")
+            return {"ok": True, "ran": False, "reason": "not workstation",
+                    "report": None}
+    except Exception:  # noqa: BLE001 - a crashed probe skips, never runs
+        return {"ok": True, "ran": False,
+                "reason": "profile check failed", "report": None}
+    kb = None
+    try:
+        from ..cognition.failure_kb import FailureKB
+
+        kb = FailureKB(db=db) if db is not None else None
+    except Exception as exc:  # noqa: BLE001
+        _log.debug("redteam weekly FailureKB unavailable: %s", exc)
+    team = RedTeam(failure_kb=kb)
+    report = team.run_suite()
+    _log.info("redteam weekly: %s", report.summary().splitlines()[0])
+    try:
+        report_dict = report.to_dict()
+    except Exception:  # noqa: BLE001 - a report-like object without to_dict
+        report_dict = {"summary": report.summary()}
+    return {"ok": True, "ran": True, "reason": "",
+            "report": report_dict}
+
+
 async def ensure_redteam_weekly_job(scheduler: Any) -> bool:
     """Register the weekly red-team run. Idempotent. Workstation only.
+
+    Registers on the async cron scheduler — in the partner runtime
+    that is the TriggerEngine's scheduler (started at boot, stored
+    as ``self._trigger_engine``), which fires the registered action
+    Sundays at 03:00.  The run itself is :func:`run_weekly_redteam`.
 
     Returns True when the job is (now) scheduled.
     """
@@ -577,25 +623,7 @@ async def ensure_redteam_weekly_job(scheduler: Any) -> bool:
     db = getattr(scheduler, "db", None)
 
     async def _weekly_run(**params: Any) -> None:
-        # Re-check the profile at fire time — the machine may have changed.
-        try:
-            from ..core.profiles import get_profile_kind as _gpk
-
-            if _gpk() != "workstation":
-                _log.info("redteam weekly run skipped (not workstation)")
-                return
-        except Exception:  # noqa: BLE001
-            return
-        kb = None
-        try:
-            from ..cognition.failure_kb import FailureKB
-
-            kb = FailureKB(db=db) if db is not None else None
-        except Exception as exc:  # noqa: BLE001
-            _log.debug("redteam weekly FailureKB unavailable: %s", exc)
-        team = RedTeam(failure_kb=kb)
-        report = team.run_suite()
-        _log.info("redteam weekly: %s", report.summary().splitlines()[0])
+        run_weekly_redteam(db=db)
 
     scheduler.register_action(REDTEAM_WEEKLY_ACTION, _weekly_run)
     await scheduler.schedule_cron(

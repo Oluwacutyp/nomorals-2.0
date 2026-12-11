@@ -163,6 +163,30 @@ class InventedGame(MultiGame):
         ]
         return "\n".join(lines)
 
+    def is_over(self, room: Room) -> bool:
+        return room.status == "finished" or bool(
+            room.state.get("winner"))
+
+    def winner(self, room: Room) -> Any:
+        """The referee-named winner, as a seated Player.
+
+        The referee writes the winner's NAME into state; the settle
+        needs the seat. An unseated name (or none) is no winner —
+        the settle reads it as a draw rather than inventing one.
+        """
+        name = (room.state or {}).get("winner")
+        if not name:
+            return None
+        for p in room.players:
+            if p.name == name:
+                return p
+        return None
+
+    def score(self, room: Room, player: Any) -> int:
+        """The referee's scoreboard for this player."""
+        scores = (room.state or {}).get("scores") or {}
+        return int(scores.get(player.name, 0) or 0)
+
     def describe_options(self, room: Room) -> list[str]:
         return [f"any move fitting: {self.design['turn']}"]
 

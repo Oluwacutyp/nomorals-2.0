@@ -1001,7 +1001,8 @@ class RuntimeMediaMixin:
             return _registry_play.registry_play_text(_result)
         actions = {"add", "pause", "resume", "stop", "seek", "volume",
                    "next", "prev", "queue", "remove", "clear", "status",
-                   "pick", "ver", "lyrics", "dl", "video"}
+                   "pick", "ver", "lyrics", "dl", "video",
+                   "albumnext", "albumver", "albumlist"}
         parts = tail.split(None, 1)
         first = parts[0].lower() if parts else ""
         if first in ("l", "album"):
@@ -1075,6 +1076,12 @@ class RuntimeMediaMixin:
                 # A Lyric-video-button tap — the token carries the song.
                 return self._play_lyric_video_button(
                     rest, chat_key, claim_key=claim_key,
+                    owner_key=owner_key)
+            if action in ("albumnext", "albumver", "albumlist"):
+                # An album-summary button tap — the token carries
+                # the album.
+                return self._play_album_button(
+                    rest, action, chat_key, claim_key=claim_key,
                     owner_key=owner_key)
             if action in ("play", "add"):
                 if not rest:
@@ -1354,19 +1361,54 @@ class RuntimeMediaMixin:
         except Exception as exc:  # noqa: BLE001
             return f"play error: {exc}"
 
+    @classmethod
+    def _play_album_parse_variants(cls, text: str
+                                   ) -> tuple[str, list[str], str]:
+        """Strip variant words off an album request: returns
+        ``(first_variant, all_variants, cleaned_text)``.  The
+        variant words come from this class's own
+        :attr:`_PLAY_VERSION_PHRASES` (longest first, so \"slowed
+        reverb\" never reads as plain \"slowed\").  Never raises."""
+        words = (text or "").split()
+        found: list[str] = []
+        i = 0
+        kept: list[str] = []
+        while i < len(words):
+            matched = False
+            for phrase, key in cls._PLAY_VERSION_PHRASES:
+                n = len(phrase)
+                if (i + n <= len(words)
+                        and [w.lower() for w in words[i:i + n]]
+                        == list(phrase)):
+                    found.append(key)
+                    i += n
+                    matched = True
+                    break
+            if not matched:
+                kept.append(words[i])
+                i += 1
+        variant = found[0] if found else ""
+        return variant, found, " ".join(kept).strip()
+
     def _control_play_album(self, artist: str, chat_key: str = "", *,
                             owner_key: str = "", claim_key: str = "") -> str:
         """``/play L <artist>`` — pick a RANDOM album from the artist,
-        download every track in it, send them SHUFFLED.
+        download every track in it, send them in ALBUM ORDER by
+        default (``/play L <artist> shuffle`` shuffles instead),
+        optionally in a variant (``/play L <artist> reverb``).
 
-        Chat: one background job behind one ack (the same
-        :meth:`_play_download_bg` seam a single /play uses) — the
-        album search + pick + per-track send all run on the worker
-        thread, and the ack is edited to the final summary (album,
-        how many tracks landed, which are missing and why). CLI (no
-        chat_key): synchronous — resolve each track, queue it, play.
-        Never raises.
+        ``/play L list <artist>`` lists the artist's albums and
+        ``/play L pick <token> <n>`` plays one of them; the album
+        summary rides "Another album" / "Albums" / "Reverb this
+        album" / "Slowed this album" buttons.  Chat: one background
+        job behind one ack (the same :meth:`_play_download_bg` seam
+        a single /play uses) — per-track progress streams through
+        the ack, and the summary arrives as its own message with
+        buttons.  CLI (no chat_key): synchronous — resolve each
+        track, queue it, play.  Never raises.
         """
+        import re
+
         from ...core.ids import new_short_id
         from ...core.progress_events import SEARCHING, ProgressTracker
         from ...media.play_album import (
@@ -1375,8 +1417,40 @@ class RuntimeMediaMixin:
         )
         from ...media.playback import PlaybackEngine
 
-        artist = (artist or "").strip()
-        if not artist:
+        raw = (artist or "").strip()
+        if not raw:
+            return ("usage: /play L <artist> — pick a random album "
+                    "from the artist and send every track in it "
+                    "(in album order; add 'shuffle' to shuffle, "
+                    "or a variant like 'reverb' to hear the whole "
+                    "album in that variant).")
+        words = raw.split(None, 1)
+        if words[0].lower() == "pick":
+            return self._play_album_pick(
+                words[1] if len(words) > 1 else "", chat_key,
+                owner_key=owner_key, claim_key=claim_key)
+        if words[0].lower() == "list":
+            return self._play_album_list(
+                words[1] if len(words) > 1 else "", chat_key,
+                owner_key=owner_key)
+        # Variant words may be named more than once ("slowed +
+        # reverb") — strip them all from the artist name; the
+        # album renders in the first one found (one variant per
+        # album — the summary buttons re-render in another).
+        variant, variants, cleaned = self._play_album_parse_variants(raw)
+        variant_note = ""
+        if len(variants) > 1:
+            variant_note = (
+                f" — only {variant} applied (one variant per album; "
+                "tap a summary button to re-render in another: "
+                + ", ".join(variants[1:]) + ")")
+        order = "in-order"
+        if re.search(r"\b(shuffle|shuffled)\b", cleaned, re.I):
+            order = "shuffled"
+            cleaned = re.sub(r"\b(shuffle|shuffled)\b", "",
+                             cleaned, flags=re.I).strip()
+        artist_name = cleaned.strip()
+        if not artist_name:
             return ("usage: /play L <artist> — pick a random album "
                     "from the artist and send every track in it.")
         chat = self._ref_from_key(chat_key) if chat_key else None
@@ -1386,16 +1460,14 @@ class RuntimeMediaMixin:
             return f"play error: {exc}"
         if chat is None:
             # CLI: queue the whole album, then play it.
-            result = find_album_for_artist(artist)
+            result = find_album_for_artist(
+                artist_name, order=order, chat_key=chat_key)
             if result.error or result.album is None:
-                return result.error or f"no albums found for {artist!r}."
+                return result.error or \
+                    f"no albums found for {artist_name!r}."
             delivered: list[str] = []
             missing: list[tuple[str, str]] = []
-            # The tracks go out SHUFFLED, never in fixed album order
-            # — a shuffled album is a listen, not a track listing.
-            tracks = list(result.tracks)
-            random.shuffle(tracks)
-            for track in tracks:
+            for track in result.tracks:
                 _t, sent = self._play_album_track_cli(
                     engine, result.album.artist, track.title)
                 if sent:
@@ -1403,7 +1475,11 @@ class RuntimeMediaMixin:
                 else:
                     missing.append((track.title, _t))
             summary = format_album_summary(
-                result.album, delivered, missing)
+                result.album, delivered, missing,
+                order=order, variant=variant)
+            if variant:
+                summary += ("\n(variants render in chat — this is the "
+                            "CLI, so the original album was queued.)")
             if delivered:
                 try:
                     st = engine.play()
@@ -1417,59 +1493,356 @@ class RuntimeMediaMixin:
                 except Exception as exc:  # noqa: BLE001
                     summary += f"\nplay error: {exc}"
             return summary
-        tracker = ProgressTracker(op_id=new_short_id("dl"), title=artist)
+        tracker = ProgressTracker(op_id=new_short_id("dl"),
+                                  title=artist_name)
         tracker.set_stage(SEARCHING, note="finding a random album")
         from ...media.music_card import render_music_stage
 
         return self._play_download_bg(
             chat, chat_key, render_music_stage(
-                artist, "", "⏳ finding a random album…"),
-            lambda: self._play_album_send(engine, artist, chat),
-            title=f"album: {artist}", artist=artist, tracker=tracker,
-            claim_key=claim_key, requester_id=owner_key)
+                artist_name, "", "⏳ finding a random album…"),
+            lambda: self._play_album_send(
+                engine, artist_name, chat, order=order,
+                variant=variant, variant_note=variant_note,
+                chat_key=chat_key, owner_key=owner_key),
+            title=f"album: {artist_name}", artist=artist_name,
+            tracker=tracker, claim_key=claim_key,
+            requester_id=owner_key)
 
     def _play_album_send(self, engine: Any, artist: str,
-                         chat: Any) -> tuple[str, bool]:
-        """Background body for /play L: find the album, send every
-        track SHUFFLED through the same fall-through a single
-        /play uses per track. Returns (summary, any_sent) — the ack
-        is edited to the summary. Never raises."""
-        from ...media.play_album import (
-            find_album_for_artist,
-            format_album_summary,
-        )
+                         chat: Any, *,
+                         order: str = "in-order", variant: str = "",
+                         variant_note: str = "",
+                         chat_key: str = "",
+                         owner_key: str = "") -> tuple[str, bool]:
+        """Background body for /play L: pick the album (persisted
+        memory — never the same one twice in a row for this chat)
+        and delegate to :meth:`_play_album_send_album`.  Returns
+        ("", True) when anything went out — the summary arrives as
+        its own message with buttons, the ack is deleted, never
+        edited into a duplicate.  Never raises."""
+        from ...media.play_album import find_album_for_artist
 
         try:
-            result = find_album_for_artist(artist)
+            result = find_album_for_artist(
+                artist, chat_key=chat_key, order=order)
         except Exception as exc:  # noqa: BLE001 - find never raises,
             # belt and braces: the ack must land as an honest line
             return f"couldn't pick an album for {artist!r}: {exc}", False
         if result.error or result.album is None:
             return (result.error or f"no albums found for {artist!r}.",
                     False)
-        album = result.album
+        return self._play_album_send_album(
+            engine, result.album, result.tracks, chat, order=order,
+            variant=variant, variant_note=variant_note,
+            chat_key=chat_key, owner_key=owner_key)
+
+    def _play_album_send_album(
+            self, engine: Any, album: Any, tracks: Any, chat: Any, *,
+            order: str = "in-order", variant: str = "",
+            variant_note: str = "",
+            chat_key: str = "", owner_key: str = "") -> tuple[str, bool]:
+        """Send a KNOWN album's tracks in sequence: an album header
+        first, per-track progress through the ack, then the summary
+        as its own message with the Another/Albums/variant buttons.
+        Returns ("", True) when anything went out.  Never raises."""
+        from ...core.jobs import report_progress
+        from ...media.play_album import format_album_summary
+        from ...media.music_card import render_music_stage
+
+        ordered = list(tracks)
+        if order in ("shuffled", "shuffle"):
+            random.shuffle(ordered)
+        header = (f"🎵 {album.title} — {album.artist} · "
+                  f"{len(ordered)} tracks · "
+                  f"{'in album order' if order == 'in-order' else 'shuffled'}"
+                  + (f" · {variant} version" if variant else "")
+                  + variant_note)
+        try:
+            self.gateway.send(chat.platform,
+                              f"{chat.platform}:{chat.chat_id}", header)
+        except Exception:  # noqa: BLE001 - header is a nicety
+            pass
         delivered: list[str] = []
         missing: list[tuple[str, str]] = []
-        # Shuffled, never album order — the same fix as the CLI path.
-        tracks = list(result.tracks)
-        random.shuffle(tracks)
-        for track in tracks:
+        for i, track in enumerate(ordered, 1):
+            progress = (f"track {i}/{len(ordered)} — {track.title}")
+            try:
+                report_progress(progress)
+            except Exception:  # noqa: BLE001
+                pass
+            self._job_ack_progress(render_music_stage(
+                album.artist, "", f"⏳ {progress}"))
             text, sent = self._play_album_track(
-                engine, album.artist, track.title, chat)
+                engine, album.artist, track.title, chat,
+                variant=variant)
             if sent:
                 delivered.append(track.title)
             else:
                 missing.append((track.title, text))
-        return format_album_summary(album, delivered, missing), \
-            bool(delivered)
+        summary = format_album_summary(
+            album, delivered, missing, order=order, variant=variant)
+        token = self._play_store_album_record(
+            album.artist, album, order, variant,
+            chat_key=chat_key or "")
+        keyboard = None
+        if token:
+            keyboard = [
+                [("🔀 Another album", f"play albumnext {token}"),
+                 ("📋 Albums", f"play albumlist {token}")],
+                [("Reverb this album", f"play albumver {token} reverb"),
+                 ("Slowed this album", f"play albumver {token} slowed")],
+            ]
+        try:
+            send_kw: dict[str, Any] = {}
+            if keyboard is not None:
+                send_kw["buttons"] = keyboard
+            self.gateway.send(chat.platform,
+                              f"{chat.platform}:{chat.chat_id}",
+                              summary, **send_kw)
+        except Exception:  # noqa: BLE001 - summary loss is honest
+            pass
+        if not delivered:
+            return (f"couldn't get any track of {album.title!r} — "
+                    + "; ".join(f"{t}: {r}" for t, r in missing),
+                    False)
+        return "", True
+
+    def _play_store_album_record(
+            self, artist: str, album: Any, order: str, variant: str,
+            chat_key: str) -> str:
+        """Store the album behind a button token: the buttons on
+        the summary (Another / Albums / re-render in a variant)
+        resolve it without re-deriving anything from chat history.
+        Never raises; "" when the record could not be stored."""
+        from ...media.picklist import PickCache
+
+        try:
+            marker = {
+                "marker": "album_record",
+                "artist": str(artist or ""),
+                "album_title": str(album.title or ""),
+                "source": str(album.source or ""),
+                "source_id": str(album.source_id or ""),
+                "kind": str(getattr(album, "kind", "") or ""),
+                "year": int(getattr(album, "year", 0) or 0),
+                "order": str(order or "in-order"),
+                "variant": str(variant or ""),
+                "chat_key": str(chat_key or "")}
+            return PickCache.store([marker], chat_key="") or ""
+        except Exception:  # noqa: BLE001
+            return ""
+
+    def _play_album_record(self, token: str) -> dict[str, Any] | None:
+        """Resolve an album token back to its record.  None when
+        expired or unknown.  Never raises."""
+        from ...media.picklist import PickCache
+
+        if not token:
+            return None
+        try:
+            entry = PickCache.get(token)
+            if entry is None:
+                return None
+            cands = entry.candidates
+            if isinstance(cands, list) and len(cands) == 1 \
+                    and isinstance(cands[0], dict) \
+                    and cands[0].get("marker") == "album_record":
+                return cands[0]
+            return None
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _play_album_list(self, artist: str, chat_key: str = "",
+                         *, owner_key: str = "") -> str:
+        """``/play L list <artist>`` — the artist's albums as a
+        numbered list with an explicit pick command.  The token is
+        stored with NO chat key, so a bare-number reply can never
+        mistake the album list for a song pick-list.  Never raises."""
+        from types import SimpleNamespace
+
+        from ...media.picklist import PickCache
+        from ...media.play_album import list_albums
+
+        artist = (artist or "").strip()
+        if not artist:
+            return "usage: /play L list <artist> — list their albums."
+        try:
+            albums = list_albums(artist)
+        except Exception as exc:  # noqa: BLE001
+            return f"couldn't list albums for {artist!r}: {exc}"
+        if not albums:
+            return (f"no albums found for {artist!r} — try another "
+                    "spelling.")
+        rows = [SimpleNamespace(
+            title=a.title, artist=a.artist,
+            source=a.source, source_id=a.source_id,
+            kind=getattr(a, "kind", ""),
+            year=getattr(a, "year", 0),
+            track_count=getattr(a, "track_count", 0))
+            for a in albums]
+        token = ""
+        try:
+            token = PickCache.store(rows, chat_key="") or ""
+        except Exception:  # noqa: BLE001
+            token = ""
+        lines = [f"🎵 albums by {artist}:"]
+        for i, a in enumerate(albums, 1):
+            year = f" ({a.year})" if getattr(a, "year", 0) else ""
+            lines.append(f"{i}. {a.title}{year} — {a.source}")
+        if token:
+            lines.append(
+                f"\nreply: /play L pick {token} <n> to play one.")
+        return "\n".join(lines)
+
+    def _play_album_pick(self, rest: str, chat_key: str = "", *,
+                         owner_key: str = "",
+                         claim_key: str = "") -> str:
+        """``/play L pick <token> <n>`` — play the n-th album from
+        an album list.  Never raises."""
+        from ...media.play_album import Album, album_tracks
+        from ...media.playback import PlaybackEngine
+
+        parts = (rest or "").strip().split(None, 1)
+        if len(parts) < 2 or not parts[1].split()[0].isdigit():
+            return "usage: /play L pick <token> <n>."
+        token, n = parts[0], int(parts[1].split()[0])
+        try:
+            from ...media.picklist import PickCache
+            entry = PickCache.get(token)
+            rows = entry.candidates if entry is not None else None
+        except Exception:  # noqa: BLE001
+            rows = None
+        if not rows or not 1 <= n <= len(rows):
+            return ("that album list ran out — it was sent more "
+                    "than a day ago or Devon restarted since. "
+                    "Type /play L list <artist> to see it again.")
+        row = rows[n - 1]
+        album = Album(title=str(getattr(row, "title", "")),
+                      artist=str(getattr(row, "artist", "")),
+                      source=str(getattr(row, "source", "")),
+                      source_id=str(getattr(row, "source_id", "")),
+                      kind=str(getattr(row, "kind", "")),
+                      year=int(getattr(row, "year", 0) or 0),
+                      track_count=int(getattr(row, "track_count", 0)
+                                      or 0))
+        try:
+            tracks = album_tracks(album)
+        except Exception as exc:  # noqa: BLE001
+            return f"couldn't get the tracklist of {album.title!r}: {exc}"
+        if not tracks:
+            return (f"couldn't get the tracklist of {album.title!r} — "
+                    "try another album.")
+        chat = self._ref_from_key(chat_key) if chat_key else None
+        if chat is None:
+            return "picking an album needs a chat to send to."
+        try:
+            engine = PlaybackEngine(self.context)
+        except Exception as exc:  # noqa: BLE001
+            return f"play error: {exc}"
+        from ...media.music_card import render_music_stage
+
+        return self._play_download_bg(
+            chat, chat_key, render_music_stage(
+                album.artist, "",
+                f"⏳ sending {album.title}…"),
+            lambda: self._play_album_send_album(
+                engine, album, tracks, chat, order="in-order",
+                variant="", chat_key=chat_key, owner_key=owner_key),
+            title=f"album: {album.title}", artist=album.artist,
+            claim_key=claim_key, requester_id=owner_key)
+
+    def _play_album_button(self, rest: str, verb: str,
+                           chat_key: str = "", *,
+                           claim_key: str = "",
+                           owner_key: str = "") -> str:
+        """An album-summary button tap — ``/play <verb> <token>``.
+        ``albumnext`` picks another random album from the same
+        artist; ``albumlist`` lists their albums; ``albumver``
+        re-renders the SAME album in another variant (the track
+        cache reuses anything already rendered in that variant).
+        Never raises."""
+        from ...media.play_album import Album, album_tracks
+        from ...media.playback import PlaybackEngine
+
+        parts = (rest or "").strip().split(None, 1)
+        token = parts[0] if parts else ""
+        record = self._play_album_record(token)
+        if record is None:
+            return ("those buttons ran out — the album was sent "
+                    "more than a day ago or Devon restarted since. "
+                    "Type /play L <artist> to pick a new one.")
+        artist = str(record.get("artist") or "")
+        chat = self._ref_from_key(chat_key) if chat_key else None
+        if chat is None:
+            return f"type /play L {artist} to pick a new album."
+        try:
+            engine = PlaybackEngine(self.context)
+        except Exception as exc:  # noqa: BLE001
+            return f"play error: {exc}"
+        from ...media.music_card import render_music_stage
+
+        if verb == "albumnext":
+            return self._play_download_bg(
+                chat, chat_key, render_music_stage(
+                    artist, "", "⏳ finding another album…"),
+                lambda: self._play_album_send(
+                    engine, artist, chat,
+                    order=str(record.get("order") or "in-order"),
+                    variant=str(record.get("variant") or ""),
+                    chat_key=chat_key, owner_key=owner_key),
+                title=f"album: {artist}", artist=artist,
+                claim_key=claim_key, requester_id=owner_key)
+        if verb == "albumlist":
+            return self._play_album_list(
+                artist, chat_key, owner_key=owner_key)
+        if verb == "albumver":
+            # The button carries the bare variant word — validate
+            # it directly against this class's version registry.
+            variant = (parts[1].strip().lower()
+                       if len(parts) > 1 else "")
+            if variant not in self._PLAY_VERSIONS:
+                return ("name a variant to re-render in — e.g. "
+                        "'Reverb this album' or 'Slowed this album'.")
+            album = Album(
+                title=str(record.get("album_title") or ""),
+                artist=artist,
+                source=str(record.get("source") or ""),
+                source_id=str(record.get("source_id") or ""),
+                kind=str(record.get("kind") or ""),
+                year=int(record.get("year") or 0))
+            try:
+                tracks = album_tracks(album)
+            except Exception as exc:  # noqa: BLE001
+                return (f"couldn't get the tracklist of "
+                        f"{album.title!r}: {exc}")
+            if not tracks:
+                return (f"couldn't get the tracklist of "
+                        f"{album.title!r} — try another album.")
+            return self._play_download_bg(
+                chat, chat_key, render_music_stage(
+                    artist, "",
+                    f"⏳ re-rendering {album.title} in {variant}…"),
+                lambda: self._play_album_send_album(
+                    engine, album, tracks, chat,
+                    order=str(record.get("order") or "in-order"),
+                    variant=variant, chat_key=chat_key,
+                    owner_key=owner_key),
+                title=f"album: {album.title}", artist=artist,
+                claim_key=claim_key, requester_id=owner_key)
+        return "unknown album button — try /play L <artist> again."
 
     def _play_album_track(self, engine: Any, artist: str, title: str,
-                          chat: Any) -> tuple[str, bool]:
+                          chat: Any, *, variant: str = ""
+                          ) -> tuple[str, bool]:
         """Send ONE album track through the single-/play fall-through:
         resolve → candidate sweep → fall-through send with a
-        (title, artist) match gate. Returns (text, sent); the text is
-        the delivered line on success, a short failure reason on
-        failure. Never raises."""
+        (title, artist) match gate. With ``variant`` set, the track
+        goes through :meth:`_play_version_send` instead — a version
+        upload from the source first, else the DSP render onto the
+        fetched track (per-track cache, originals untouched).
+        Returns (text, sent); the text is the delivered line on
+        success, a short failure reason on failure. Never raises."""
         from ...media.picklist import search_query_for
         from ...media.resolver import SourceResolver
 
@@ -1482,6 +1855,14 @@ class RuntimeMediaMixin:
         except Exception as e:  # noqa: BLE001
             record_failure("runtime_media.RuntimeMediaMixin"
                            "._play_album_track:lexicon", e)
+        if variant:
+            try:
+                return self._play_version_send(
+                    engine, variant, search_q, title, title, artist,
+                    chat, None)
+            except Exception as exc:  # noqa: BLE001
+                return (f"couldn't render {title!r} in "
+                        f"{variant}: {exc}", False)
         try:
             resolution = SourceResolver(self.context).resolve(search_q)
         except Exception as exc:  # noqa: BLE001 - resolve never
@@ -4822,45 +5203,139 @@ class RuntimeMediaMixin:
                     f"(it's saved on the server at {path})")
         return line
 
+    @staticmethod
+    def _play_lyric_video_parse_look(rest: str
+                                     ) -> tuple[str, str, str]:
+        """Split ``preset <name>`` / ``grade <name>`` off a lyric-video
+        request: returns ``(preset, grade, cleaned_rest)``.  Never
+        raises."""
+        import re as _re
+
+        text = (rest or "").strip()
+        preset, grade = "", ""
+        m = _re.search(r"\bpreset\s+([A-Za-z0-9_-]+)", text, _re.I)
+        if m:
+            preset = m.group(1).strip()
+            text = text[:m.start()] + text[m.end():]
+        m = _re.search(r"\bgrade\s+([A-Za-z0-9_-]+)", text, _re.I)
+        if m:
+            grade = m.group(1).strip()
+            text = text[:m.start()] + text[m.end():]
+        return preset, grade, " ".join(text.split())
+
+    def _play_lyric_video_resolve_audio(self, title: str, artist: str
+                                        ) -> tuple[str, str, str]:
+        """Resolve a typed song title to a downloaded audio file for
+        a lyric video: returns ``(path, title, artist)`` or
+        ``(\"\", reason, \"\")``.  Never raises."""
+        from ...media.picklist import search_query_for
+        from ...media.playback import PlaybackEngine
+        from ...media.resolver import SourceResolver
+
+        search_q = (search_query_for(title, artist)
+                    or f"{artist} {title}".strip())
+        try:
+            resolution = SourceResolver(self.context).resolve(search_q)
+        except Exception as exc:  # noqa: BLE001
+            return "", f"couldn't find {title!r}: {exc}", ""
+        if not resolution.ok:
+            return "", f"couldn't find {title!r} — no source has it.", ""
+        try:
+            engine = PlaybackEngine(self.context)
+            item = dict(engine._enqueue(
+                resolution.path_or_url, resolution.kind,
+                resolution.title or resolution.path_or_url,
+                artist=resolution.artist,
+                duration=resolution.duration))
+        except Exception as exc:  # noqa: BLE001
+            return "", f"couldn't fetch {title!r}: {exc}", ""
+        path, why = self._play_download_only(engine, item)
+        if not path:
+            return "", why, ""
+        return (path, str(item.get("title") or title),
+                str(item.get("artist") or artist))
+
     def _play_lyric_video_button(self, rest: str, chat_key: str = "",
                                  *, claim_key: str = "",
                                  owner_key: str = "") -> str:
-        """A Lyric-video-button tap — ``/play video <token>``.
+        """A Lyric-video-button tap — ``/play video <token>`` — or the
+        typed path — ``/play video <song> preset <name> grade <name>``.
 
-        The token resolves to the song the button rode on; the
-        lyric-video edit renders in a background job behind one ack
-        (a full song takes minutes to render) and lands as an MP4
-        in the chat. Synced lyrics come from lrclib; a track with
-        plain lyrics only renders with estimated timings and says
-        so; a track with no lyrics at all is refused honestly —
-        never a video passed off as synced. Never raises.
+        The token resolves to the song the button rode on; the typed
+        path resolves the song title first (a title that no source
+        has is refused honestly).  The look rides the request:
+        ``preset <name>`` picks one of the typography presets,
+        ``grade <name>`` one of the colour grades — unknown names
+        are refused with the valid list, never silently replaced.
+        The render runs in a background job behind one ack and
+        lands as an MP4 in the chat. Synced lyrics come from
+        lrclib; a track with plain lyrics only renders with
+        estimated timings and says so; a track with no lyrics at
+        all is refused honestly — never a video passed off as
+        synced. Never raises.
         """
-        parts = (rest or "").strip().split(None, 1)
-        if not parts:
-            return ("usage: tap the 🎬 Lyric video button on a "
-                    "delivered song.")
-        record = self._play_version_record(parts[0])
-        chat = self._ref_from_key(chat_key) if chat_key else None
-        if record is None:
-            return ("those buttons ran out — the song was sent more "
-                    "than a day ago or Devon restarted since. Type "
-                    "/play <song> to fetch it again.")
-        title = str(record.get("title") or "")
-        artist = str(record.get("artist") or "")
-        path = str(record.get("path") or "")
-        if not title or not path:
-            return "that download has nothing to build the video from."
-        if chat is None:
-            return (f"type /play {title} to fetch it again, then tap "
-                    "🎬 Lyric video.")
-        from ...media.lyrics import lyric_job_bound_s
+        from ...media.lyrics import (
+            list_lyric_video_grades,
+            list_lyric_video_presets,
+            lyric_job_bound_s,
+            lyric_video_look,
+        )
         from ...media.music_card import render_music_stage
 
+        preset, grade, cleaned = self._play_lyric_video_parse_look(rest)
+        parts = cleaned.split(None, 1)
+        if not parts:
+            return ("usage: tap the 🎬 Lyric video button on a "
+                    "delivered song, or type /play video <song> "
+                    "[preset <name>] [grade <name>].")
+        record = self._play_version_record(parts[0])
+        chat = self._ref_from_key(chat_key) if chat_key else None
+        title, artist, path = "", "", ""
+        if record is not None:
+            title = str(record.get("title") or "")
+            artist = str(record.get("artist") or "")
+            path = str(record.get("path") or "")
+        elif re.fullmatch(r"[0-9a-f]{8}", parts[0]):
+            return ("those buttons ran out — the song was sent more "
+                    "than a day ago or Devon restarted since. Type "
+                    "/play video <song> to fetch it again.")
+        else:
+            # Typed path: the whole request (minus look words) is
+            # the song title.
+            title, artist = cleaned, ""
+        # Validate the look BEFORE any work: unknown names refuse
+        # with the valid options named.
+        known_presets = {p["name"] for p in list_lyric_video_presets()}
+        known_grades = {p["name"] for p in list_lyric_video_grades()}
+        if preset and preset not in known_presets:
+            return (f"no lyric-video preset named “{preset}” — "
+                    f"pick one of: {', '.join(sorted(known_presets))}")
+        if grade and grade not in known_grades:
+            return (f"no lyric-video grade named “{grade}” — "
+                    f"pick one of: {', '.join(sorted(known_grades))}")
+        preset, grade = lyric_video_look(preset, grade)
+        if not title:
+            return ("usage: tap the 🎬 Lyric video button on a "
+                    "delivered song, or type /play video <song> "
+                    "[preset <name>] [grade <name>].")
+        if chat is None:
+            return (f"type /play video {title} in a chat to render "
+                    "the lyric video there.")
+        if not path:
+            # Typed path: resolve + download the audio first.
+            path, title, artist = self._play_lyric_video_resolve_audio(
+                title, artist)
+            if not path:
+                return title  # the reason rides in `title` here
+        look_note = (f" · {preset}"
+                     + (f" / {grade}" if grade else ""))
         return self._play_download_bg(
             chat, chat_key, render_music_stage(
-                title, artist, "⏳ making your lyric video…"),
+                title, artist,
+                f"⏳ making your lyric video…{look_note}"),
             lambda: self._play_lyric_video_send(
-                title, artist, path, chat),
+                title, artist, path, chat,
+                preset=preset, grade_preset=grade),
             title=f"{title} (lyric video)", artist=artist,
             claim_key=claim_key, requester_id=owner_key,
             # Job bound = render deadline + send margin, scaled to
@@ -4874,13 +5349,19 @@ class RuntimeMediaMixin:
             max_elapsed_s=lyric_job_bound_s(path))
 
     def _play_lyric_video_send(self, title: str, artist: str,
-                               audio_path: str, chat: Any) -> tuple[str, bool]:
+                               audio_path: str, chat: Any, *,
+                               preset: str = "neon_pop",
+                               grade_preset: str = ""
+                               ) -> tuple[str, bool]:
         """Render a lyric-video edit and send the MP4 to the chat.
 
         Runs inside the background job the tap started. The MP4
         rides ``gateway.send_file`` kind ``"video"`` with a short
         lyric caption; a failed send or a missing-lyrics refusal is
-        named honestly, never reported as delivered. Never raises.
+        named honestly, never reported as delivered. The delivered
+        video carries preset/grade buttons, so the look can be
+        changed from the result itself (each tap re-renders with
+        that look).  Never raises.
 
         Returns ``(text, sent)`` like every other
         :meth:`_play_download_bg` body — the wrapper unpacks the
@@ -4898,9 +5379,13 @@ class RuntimeMediaMixin:
 
         from ...core.jobs import current_job, report_progress
         from ...core.progress_events import emit_stage
-        from ...media.lyrics import LYRIC_RENDER_STALL_S
-        from ...music.lyric_video import build_lyric_video
-        from ...music.settings import music_settings
+        from ...media.lyrics import (
+            LYRIC_RENDER_STALL_S,
+            build_lyric_video,
+            list_lyric_video_grades,
+            list_lyric_video_presets,
+            lyric_video_look,
+        )
 
         _progress_state: dict[str, float] = {"last_emit": 0.0,
                                              "last_pct": -1.0}
@@ -4928,18 +5413,16 @@ class RuntimeMediaMixin:
             except Exception:  # noqa: BLE001 - fail open, the deadline still bounds
                 return False
 
+        preset, grade_preset = lyric_video_look(preset, grade_preset)
         try:
-            # The production-team pipeline (lyrics → timing →
-            # lighting → typography → render → QA gate).  No explicit
-            # deadline: the render is bounded inside the pipeline;
-            # quality comes from music settings (standard = 720p/24fps,
-            # a full song in minutes, under the Telegram send limit).
-            # Lyrics are fetched first and written by the model when
-            # no source has the song.
+            # No explicit deadline: build_lyric_video scales it to
+            # the song (lyric_render_deadline_s) — a flat 1800s
+            # would kill a full song mid-render.  The look (preset /
+            # grade) rides the render so a tap re-renders in that
+            # look.
             video_path, record = build_lyric_video(
                 audio_path, title, artist,
-                quality=music_settings(self.context).lyric_video_quality,
-                context=self.context,
+                preset=preset, grade_preset=grade_preset,
                 stall_s=LYRIC_RENDER_STALL_S,
                 progress_cb=_render_progress,
                 cancel_cb=_render_cancelled)
@@ -4950,22 +5433,46 @@ class RuntimeMediaMixin:
         timing = record.get("timing") or "estimated"
         from ...media.music_card import render_music_caption
 
+        look_label = preset + (f" / {grade_preset}" if grade_preset else "")
         caption = render_music_caption(
             title, artist,
             extra=(f"🎬 lyric video — {title}"
                    + (f" — {artist}" if artist else "")
-                   + ((" (Devon wrote the lyrics — original lines, not "
-                       "the artist's own)")
-                      if record.get("written") else
-                      (" (synced lyrics, lrclib)"
-                       if timing == "lrclib-synced"
-                       else " (lyrics on screen, timings estimated)"))
-                   + f" · {record.get('quality', 'standard')} "
-                     f"({record.get('backend', 'auto')} render)"))
+                   + (f" · look: {look_label}")
+                   + (((" (Devon wrote the lyrics — original lines, not "
+                        "the artist's own)")
+                       if record.get("written") else
+                       (" (synced lyrics, lrclib)"
+                        if timing == "lrclib-synced"
+                        else " (lyrics on screen, timings estimated)")))))
+        # The look buttons: every preset and every grade as a tap
+        # that re-renders this same song in that look.  The token
+        # rides the button so the song is never re-derived.
+        token = self._play_store_version_record(
+            title, artist, title, "audio", audio_path, 0.0)
+        buttons: list[list[tuple[str, str]]] = []
+        if token:
+            presets = list_lyric_video_presets()
+            grades = list_lyric_video_grades()
+            preset_rows = [
+                [(f"🎨 {p['label']}",
+                  f"play video {token} preset {p['name']}")
+                 for p in presets[i:i + 3]]
+                for i in range(0, len(presets), 3)]
+            grade_rows = [
+                [(f"🌈 {g['label']}",
+                  f"play video {token} grade {g['name']}")
+                 for g in grades[i:i + 3]]
+                for i in range(0, len(grades), 3)]
+            buttons = preset_rows + grade_rows
+        send_kw: dict[str, Any] = {}
+        if buttons:
+            send_kw["buttons"] = buttons
         try:
             res = self.gateway.send_file(
                 chat.platform, f"{chat.platform}:{chat.chat_id}",
-                video_path, caption=caption[:1024], kind="video")
+                video_path, caption=caption[:1024], kind="video",
+                **send_kw)
         except Exception as exc:  # noqa: BLE001
             return (f"had the video but couldn't send it: {exc} "
                     f"(it's saved on the server at {video_path})"), False
@@ -7311,12 +7818,25 @@ class RuntimeMediaMixin:
             url = " ".join(w for w in rest if w.lower() != "audio").strip()
             if not url:
                 return "usage: /video download <url> [audio]"
-            try:
-                out = VideoFinder(self.context).download(url,
-                                                         audio_only=audio)
-                return f"⬇ downloaded: {out.get('path', out)}"
-            except Exception as exc:  # noqa: BLE001
-                return f"download failed: {exc}"
+            chat = self._ref_from_key(chat_key) if chat_key else None
+            if chat is not None:
+                # The file goes to the chat through the same
+                # background-job seam /download uses — the old path
+                # only returned the server path as text and the
+                # user never got the file.
+                from ...media.music_card import render_music_stage
+
+                return self._play_download_bg(
+                    chat, chat_key, render_music_stage(
+                        url[:60], "",
+                        "⏳ downloading that video…"),
+                    lambda: self._download_produce(
+                        url, audio, chat,
+                        want="audio" if audio else "video"),
+                    title=url[:80])
+            text, _sent = self._download_produce(
+                url, audio, None, want="audio" if audio else "video")
+            return text
         query = tail
         platform = ""
         if words[-1].lower() in _PLATFORM_SITES and len(words) > 1:

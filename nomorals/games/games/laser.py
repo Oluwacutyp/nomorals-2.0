@@ -79,10 +79,18 @@ class LaserAsteroidsGame(MultiGame):
         if verb == "render":
             return [game.render_text()]
         if verb == "png":
-            # removed 2026-12-11: the frame went to a temp path on
-            # the host that chat can never see. Text rendering only.
-            return ["the field renders as text in chat — no picture "
-                    "here. 'render' shows it again."]
+            path = Path(tempfile.gettempdir()) / f"laser-{room.id}.png"
+            game.render_png(str(path))
+            # the frame rides the gateway media path (the engine
+            # drains ``_pending_media`` right after this move and
+            # sends the picture) — never a bare temp path no chat
+            # user can open. No-transport rigs fall back to naming
+            # the file (see engine._drain_pending_media).
+            room.state["_pending_media"] = {
+                "path": str(path),
+                "caption": f"🔫 laser — score {game.score}",
+            }
+            return [game.render_text()]
         if verb == "tick":
             parts = t.split()
             count = 1
