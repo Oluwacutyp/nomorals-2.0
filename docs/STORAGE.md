@@ -91,3 +91,27 @@ already designed to expire.
   generation.
 - Drill monthly (default 1st 03:00) proves the latest generation
   decrypts and verifies; `/backup drill` runs one now.
+
+## Design notes (mined, tested before judging)
+
+- **restic** (forget -> prune -> check, dry-run first): adopted the
+  order and the dry-run discipline — `/storage prune` defaults to
+  dry-run, retention is policy-shaped (keep-last/daily/monthly on the
+  coordinator, configurable, negative = unlimited), and the
+  housekeeping beat runs a **scrub leg** verifying the newest local
+  backup every beat, stamping `storage:last_backup_verified` in kv.
+  Rejected: content-defined chunking/dedup packs — blobs are already
+  content-addressed and the DB snapshot is one file; chunking would
+  duplicate the blob store for no measured gain.
+- **Litestream** (WAL-frame shipping, sentinel restore verification,
+  last-verified alerting): adopted sentinel-style verification
+  (scrub leg + monthly restore drill + last-verified stamp separate
+  from backup age). Rejected for now: continuous WAL shipping as a
+  second replication engine — `storage/replication.py` snapshots via
+  the backup API (committed-frames-only, same correctness property);
+  WAL shipping is the recorded next step if RPO needs to go below
+  the backup cadence, and it must replace, not duplicate, replication.
+- **Health history**: every housekeeping beat records a compact
+  health snapshot (`storage:health_history` in kv, keep configurable,
+  0 = all) so Devon can reason over storage trends herself —
+  observability seam for self-improvement loops.

@@ -653,6 +653,60 @@ def run_housekeeping(db: Any, settings: Any = None, *,
             return {"created": info.name if info else None,
                     "interval_seconds": interval}
         leg("local_backup_if_due", _backup)
+
+    # Mined from restic/Litestream practice (see docs/STORAGE.md):
+    # check before prune, and a backup is only real once verified.
+    # Scrub leg: verify the newest local backup on this beat and
+    # stamp last-verified in kv, so "backup age" and "verified age"
+    # are separate, alertable facts (Devon can read both).
+    if _setting(settings, "housekeeping_backup_scrub", True) and settings is not None:
+        def _scrub() -> dict[str, Any]:
+            if dry_run:
+                return {"would_verify": "newest local backup"}
+            mgr = local_backup_manager(db, settings)
+            backups = mgr.list()
+            if not backups:
+                return {"skipped": "no local backups yet"}
+            newest = backups[-1]
+            problems = mgr.verify(newest)
+            from .kv import KVStore
+            kv = KVStore(db)
+            stamp = {"backup": newest.name, "ok": not problems,
+                     "problems": problems, "at": time.time()}
+            kv.set("storage:last_backup_verified", stamp)
+            if problems:
+                raise RuntimeError(
+                    f"newest local backup {newest.name} failed "
+                    f"verification: {problems}")
+            return {"verified": newest.name}
+        leg("backup_scrub", _scrub)
+
+    # Health history: one compact snapshot per beat in kv, so Devon
+    # (and /storage) can see trends — growth, WAL, freelist, backup
+    # age — and self-improvement loops have storage telemetry to
+    # reason over. Bounded by housekeeping_history_keep (0 = keep
+    # all, the unlimited default is opt-in via a positive value;
+    # shipped default keeps the last 365 beats).
+    if _setting(settings, "housekeeping_health_history", True) and not dry_run:
+        def _history() -> dict[str, Any]:
+            from .kv import KVStore
+            kv = KVStore(db)
+            health = storage_health(db, settings)
+            entry = {"at": time.time(), "ok": health.get("ok"),
+                     "db_bytes": (health.get("database") or {}).get("size_bytes"),
+                     "wal_bytes": (health.get("database") or {}).get("wal_size_bytes"),
+                     "freelist": (health.get("database") or {}).get("freelist_count"),
+                     "tables": (health.get("database") or {}).get("table_count")}
+            history = kv.get("storage:health_history") or []
+            if not isinstance(history, list):
+                history = []
+            history.append(entry)
+            keep = int(_setting(settings, "housekeeping_history_keep", 365))
+            if keep > 0:
+                history = history[-keep:]
+            kv.set("storage:health_history", history)
+            return {"recorded": entry, "kept": len(history)}
+        leg("health_history", _history)
     return report
 
 
