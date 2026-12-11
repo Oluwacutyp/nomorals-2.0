@@ -3713,7 +3713,9 @@ class ToolRegistry:
         """Tool list for a model prompt, filtered to what the caller may use."""
         out = []
         for spec in self._tools.values():
-            if capabilities is not None and spec.capability and not capabilities.grants(spec.capability):
+            if capabilities is not None and spec.capability \
+                    and spec.capability != "none" \
+                    and not capabilities.grants(spec.capability):
                 continue
             out.append(spec.schema())
         return out

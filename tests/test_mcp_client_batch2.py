@@ -321,8 +321,13 @@ class Batch2ToolSurfaceTests(unittest.TestCase):
         context = SimpleNamespace(settings=Settings())
         registry = ToolRegistry(context=context)
         registry.register_builtins()
-        self.assertEqual(len(registry._tools), 814)  # trendclip adds 5 tools
-        for name in ("mcp_call", "mcp_list_tools", "mcp_status"):
+        # 833 on main 71bdbb6d8 (the pin was stale at 814, then at 820;
+        # five merged branches added 13 tools) + 4 MCP brain tools
+        # (mcp_resources, mcp_prompts, mcp_manage, mcp_server_info).
+        self.assertEqual(len(registry._tools), 837)
+        for name in ("mcp_call", "mcp_list_tools", "mcp_status",
+                     "mcp_resources", "mcp_prompts", "mcp_manage",
+                     "mcp_server_info"):
             self.assertIsNotNone(registry.get(name), name)
 
     def test_mcp_call_description_names_new_servers(self):

@@ -2249,6 +2249,25 @@ def _make_handler(server: APIServer) -> type[BaseHTTPRequestHandler]:
                 self.end_headers()
                 self.wfile.write(raw)
                 return
+            if parsed.path == "/mcp" and method in ("POST", "GET", "DELETE"):
+                # MCP Streamable HTTP: session headers, SSE streams,
+                # and DELETE termination cannot ride the JSON dispatch
+                # (same precedent as /stream and ACP SSE above).
+                from .mcp_server import serve_mcp_http
+                mcp_server = getattr(server, "_mcp_server", None)
+                if mcp_server is None:
+                    self._send_error(503, "MCP is not mounted on this API "
+                                          "server (mcp.server_enabled)")
+                    return
+                data = b""
+                if method == "POST":
+                    data, error, status = self._read_body()
+                    if error is not None:
+                        self._send_error(status, error)
+                        return
+                serve_mcp_http(self, server, mcp_server, method,
+                               data or b"", principal=principal)
+                return
             if method == "POST" and parsed.path == "/acp" and \
                     "text/event-stream" in \
                     self.headers.get("Accept", "").lower():
@@ -2342,6 +2361,9 @@ def _make_handler(server: APIServer) -> type[BaseHTTPRequestHandler]:
 
         def do_POST(self) -> None:  # noqa: N802
             self._handle("POST")
+
+        def do_DELETE(self) -> None:  # noqa: N802
+            self._handle("DELETE")
 
         def do_OPTIONS(self) -> None:  # noqa: N802
             # CORS preflight. Only meaningful when cors_origins is
@@ -2482,12 +2504,16 @@ def serve(
             register_acp(api, ACPServer(context))
         except Exception:  # noqa: BLE001 - protocol endpoints are additive
             _log.warning("acp routes not mounted", exc_info=True)
-        try:
-            from .mcp_server import MCPServer, register_mcp
+        _mcp_settings = getattr(
+            getattr(context, "settings", None), "mcp", None)
+        if getattr(_mcp_settings, "server_enabled", True):
+            try:
+                from .mcp_server import MCPServer, register_mcp
 
-            register_mcp(api, MCPServer(context))
-        except Exception:  # noqa: BLE001 - protocol endpoints are additive
-            _log.warning("mcp route not mounted", exc_info=True)
+                register_mcp(api, MCPServer(context))
+                context._mcp_mounted = True
+            except Exception:  # noqa: BLE001 - protocol endpoints are additive
+                _log.warning("mcp route not mounted", exc_info=True)
     try:
         from concurrent.futures import ThreadPoolExecutor as _TPE
         httpd = ThreadingHTTPServer((host, port), _make_handler(api))

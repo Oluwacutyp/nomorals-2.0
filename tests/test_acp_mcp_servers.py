@@ -115,7 +115,8 @@ def _registry_with_ping() -> ToolRegistry:
     @registry.register(
         "ping",
         description="Native ping tool.",
-        capability="",
+        capability="none",
+        annotations={"read_only": True},
         parameters={},
     )
     def _ping() -> dict:
@@ -284,7 +285,12 @@ def test_turn_without_servers_uses_shared_registry(tmp_path, monkeypatch):
               "prompt": [{"type": "text", "text": "hi"}]}),
         lambda n: None)
     assert resp["result"]["stopReason"] == "end_turn"
-    assert seen["registry"] is registry
+    # No declared servers: the shared registry itself (possibly
+    # traced-wrapped), never a per-session MCP view.
+    seen_registry = seen["registry"]
+    assert seen_registry is registry or \
+        getattr(seen_registry, "_shared", None) is registry or \
+        getattr(seen_registry, "registry", None) is registry
 
 
 # ── capability gating ───────────────────────────────────────────────────

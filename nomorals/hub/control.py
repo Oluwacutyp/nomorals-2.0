@@ -53,6 +53,11 @@ from ..core.policy import Capability, CapabilitySet
 # /agents/run); anything that calls out over the network needs NET_OUT
 # (like the mcp tool).
 NET_OUT = Capability.NET_OUT
+
+#: Imported OpenAPI documents as callable MCP-shaped servers, keyed
+#: by server name. Import registers; gateway_call routes to them, so
+#: a converted API is usable without resupplying the document.
+_OPENAPI_SERVERS: dict[str, dict[str, Any]] = {}
 AGENT_SPAWN = Capability.AGENT_SPAWN
 DB_READ = Capability.DB_READ
 
@@ -308,6 +313,23 @@ def openapi_to_mcp(doc: Any) -> tuple[list[dict[str, Any]], dict[str, dict[str, 
     return defs, operations
 
 
+def _openapi_server_name(doc: Any,
+                         operations: dict[str, Any]) -> str:
+    title = ""
+    if isinstance(doc, dict):
+        title = str((doc.get("info") or {}).get("title") or "")
+    slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
+    if slug:
+        return f"openapi-{slug}"
+    for op in operations.values():
+        host = urllib.parse.urlparse(
+            str(op.get("server_url") or "")).hostname
+        if host:
+            return "openapi-" + re.sub(r"[^a-z0-9]+", "-",
+                                       host.lower()).strip("-")
+    return "openapi-imported"
+
+
 class ControlPlane:
     """One discovery/routing surface over Devon's existing organs.
 
@@ -363,7 +385,7 @@ class ControlPlane:
                 return manager
         from ..tools.mcp_client import MCPClientManager
 
-        manager = MCPClientManager.from_settings(self.settings)
+        manager = MCPClientManager.shared(self.settings)
         self._mcp_manager = manager
         if self.registry is not None:
             with contextlib.suppress(AttributeError):
@@ -562,11 +584,13 @@ class ControlPlane:
                 live = status.get("servers") or {}
             except Exception:  # noqa: BLE001
                 live = {}
+            manager = self._mcp()
             entries = []
             for cfg in servers:
                 entry = {
                     "name": cfg.name,
-                    "enabled": bool(cfg.enabled),
+                    "master_enabled": bool(getattr(manager, 'master_enabled', True)),
+                    "enabled": bool(getattr(manager, 'is_enabled', lambda n: cfg.enabled)(cfg.name)),
                     "transport": cfg.transport,
                     "url": cfg.url or None,
                     "env": list(cfg.env or []),
@@ -582,7 +606,9 @@ class ControlPlane:
                         entry["error"] = state["error"]
                 entries.append(entry)
             sections["mcp_servers"] = {
-                "available": True, "count": len(entries), "servers": entries}
+                "available": True, "count": len(entries),
+                "master_enabled": bool(getattr(manager, 'master_enabled', True)),
+                "servers": entries}
         except Exception as exc:  # noqa: BLE001
             sections["mcp_servers"] = {"available": False, "reason": str(exc),
                                        "count": 0, "servers": []}
@@ -884,13 +910,17 @@ class ControlPlane:
         try:
             from ..tools.mcp_client import effective_mcp_servers
 
+            manager = self._mcp()
             for cfg in effective_mcp_servers(self.settings).values():
+                enabled = bool(manager.master_enabled
+                               and getattr(manager, 'is_enabled', lambda n: cfg.enabled)(cfg.name))
                 candidates.append({
                     "kind": "mcp",
                     "name": cfg.name,
                     "description": cfg.notes or "",
                     "capability": NET_OUT,
-                    "granted": _granted(grant, NET_OUT),
+                    "enabled": enabled,
+                    "granted": bool(enabled and _granted(grant, NET_OUT)),
                     "score": _score(qtokens, cfg.name, cfg.notes or ""),
                     "server": cfg.name,
                 })
@@ -1047,12 +1077,15 @@ class ControlPlane:
             live = (self._mcp().status().get("servers") or {})
         except Exception:  # noqa: BLE001
             live = {}
+        manager = self._mcp()
         out = []
         for cfg in servers:
             state = live.get(cfg.name) or {}
             out.append({
                 "name": cfg.name,
-                "enabled": bool(cfg.enabled),
+                "kind": "mcp",
+                "master_enabled": bool(getattr(manager, 'master_enabled', True)),
+                "enabled": bool(getattr(manager, 'is_enabled', lambda n: cfg.enabled)(cfg.name)),
                 "transport": cfg.transport,
                 "url": cfg.url or None,
                 "env": list(cfg.env or []),
@@ -1060,6 +1093,15 @@ class ControlPlane:
                 "connected": bool(state.get("connected")),
                 "tools": state.get("tools"),
                 "error": state.get("error") or "",
+            })
+        for name, entry in sorted(_OPENAPI_SERVERS.items()):
+            out.append({
+                "name": name, "kind": "openapi",
+                "master_enabled": True, "enabled": True,
+                "transport": "http", "url": None, "env": [],
+                "notes": "imported OpenAPI document",
+                "connected": True,
+                "tools": len(entry["defs"]), "error": "",
             })
         return out
 
@@ -1072,15 +1114,22 @@ class ControlPlane:
         server = str(server or "")
         tool = str(tool or "")
         who = actor or self.actor
+        if server in _OPENAPI_SERVERS:
+            return self.call_openapi_tool(
+                _OPENAPI_SERVERS[server]["doc"], tool, dict(args or {}),
+                grant=grant, actor=who)
         manager = self._mcp()
         try:
             cfg = manager.server(server)
         except Exception as exc:  # noqa: BLE001
             raise ControlError(f"unknown MCP server {server!r}: {exc}") from exc
-        if not cfg.enabled:
+        if not getattr(manager, "master_enabled", True):
+            raise ControlError(
+                "MCP client is off (mcp.enabled is false in config)")
+        if not getattr(manager, "is_enabled", lambda n: bool(getattr(cfg, "enabled", True)))(server):
             raise ControlError(
                 f"MCP server {server!r} is disabled; enable it in config "
-                "first (mcp servers are all disabled by default)")
+                "or at runtime (/mcp enable) first")
         if not _granted(grant, NET_OUT):
             raise ControlError(
                 "MCP calls need capability net.out, which this caller "
@@ -1112,10 +1161,17 @@ class ControlPlane:
 
     # ── OpenAPI → MCP ──────────────────────────────────────────────
 
-    def openapi_import(self, doc: Any) -> dict[str, Any]:
-        """Convert an OpenAPI document into MCP tool definitions."""
+    def openapi_import(self, doc: Any,
+                       name: str = "") -> dict[str, Any]:
+        """Convert an OpenAPI document into MCP tool definitions AND
+        register it as a callable gateway server (name derived from
+        the document title/host unless given)."""
         defs, operations = openapi_to_mcp(doc)
+        server_name = name.strip() or _openapi_server_name(doc, operations)
+        _OPENAPI_SERVERS[server_name] = {
+            "doc": doc, "defs": defs, "operations": operations}
         return {"ok": True, "count": len(defs), "tools": defs,
+                "server": server_name,
                 "servers": sorted({op["server_url"] for op in operations.values()
                                    if op.get("server_url")})}
 

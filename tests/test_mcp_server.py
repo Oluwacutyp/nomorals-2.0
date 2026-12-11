@@ -113,7 +113,7 @@ def test_tool_call_routes_through_registry(server):
     from nomorals.core.result import Ok
     reg = ToolRegistry()
     reg.register("echo_caps", lambda text="": text.upper(),
-                 description="echo", capability="")
+                 description="echo", capability="net.out")
     server.registry = reg
     r = _call(server, 9, "tools/call",
               {"name": "tool_call",
@@ -128,7 +128,7 @@ def test_resources_list(mem_server):
     r = _call(srv, 10, "resources/list")
     uris = {res["uri"] for res in r["result"]["resources"]}
     assert uris == {"devon://memory/facts", "devon://memory/entities",
-                    "devon://memory/timeline"}
+                    "devon://memory/timeline", "devon://system/status"}
 
 
 def test_resources_read_timeline(mem_server):

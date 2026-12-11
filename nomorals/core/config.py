@@ -501,26 +501,113 @@ class MCPServerEntry:
     url: str = ""
     enabled: bool = False
     timeout_s: float = 0.0  # 0 = the mcp.default_timeout_s
+    #: Human note shown by /mcp status (overrides the shipped note).
+    notes: str = ""
+    #: HTTP headers whose VALUES come from named environment variables
+    #: at connect time: {"X-Agent-Key": "CEKI_AGENT_KEY"}. The config
+    #: names the variable, never the secret — same rule as ``env``.
+    headers_env: dict[str, str] = field(default_factory=dict)
+    #: stdio environment inheritance: "" = inherit the mcp.env_inherit
+    #: setting / shipped default; "all" = full process environment;
+    #: "minimal" = PATH/HOME/system basics + the named ``env`` vars.
+    env_inherit: str = ""
+    #: OAuth for HTTP servers: "" = inherit mcp.oauth, "auto" = run
+    #: the MCP authorization flow on 401, "off" = never.
+    oauth: str = ""
 
 
 @dataclass
 class MCPSettings:
-    """The MCP CLIENT (Devon calling external MCP servers).
+    """MCP both ways: the CLIENT (Devon calling external MCP servers)
+    and the SERVER (Devon exposed to external MCP clients).
 
-    Master switch ``enabled`` is False by default and every known
-    server is disabled by default: the client connects to nothing
-    until the operator opts in, per server, in config. ``servers``
-    is a TOML table keyed by server name; an entry with a known name
-    overrides that server's shipped default, and a new name adds a
-    server. See ``nomorals/tools/mcp_client.py`` (DEFAULT_MCP_SERVERS)
-    for the shipped defaults.
+    Client master switch ``enabled`` is False by default and every
+    known server is disabled by default: the client connects to
+    nothing until the operator opts in, per server, in config.
+    ``servers`` is a TOML table keyed by server name; an entry with a
+    known name overrides that server's shipped default, and a new
+    name adds a server. See ``nomorals/tools/mcp_client.py``
+    (DEFAULT_MCP_SERVERS) for the shipped defaults.
+
+    No hard caps: every limit below is user-configurable with
+    unlimited (0) as the default. Timeouts are not caps on work —
+    they bound how long one call waits, and 0 waits forever.
     """
 
     enabled: bool = False
     default_timeout_s: float = 30.0
-    max_payload_bytes: int = 1_000_000
-    max_servers: int = 8
+    #: 0 = unlimited (default). A positive value refuses frames past it.
+    max_payload_bytes: int = 0
+    #: 0 = unlimited concurrent server connections (default).
+    max_servers: int = 0
     servers: dict[str, MCPServerEntry] = field(default_factory=dict)
+    # ── client behaviour ──────────────────────────────────────────
+    #: Reconnect a dead/broken connection on next use (default on).
+    auto_reconnect: bool = True
+    #: stdio child environment: "all" (default, full process env) or
+    #: "minimal" (system basics + each server's named env vars).
+    env_inherit: str = "all"
+    #: Roots offered to servers that ask (roots/list). Empty = the
+    #: NM_HOME directory. Paths are offered as file:// URIs.
+    roots: list[str] = field(default_factory=list)
+    #: sampling/createMessage from a server: "off" (default, honest
+    #: -32601) or "devon" (answer with Devon's own model router).
+    sampling: str = "off"
+    #: elicitation/create from a server: "off" (default) or "decline"
+    #: (answer action=decline so the server never hangs on us).
+    elicitation: str = "off"
+    #: Open the Streamable-HTTP GET stream for server notifications.
+    http_get_stream: bool = True
+    #: OAuth default for HTTP servers: "off" (default) or "auto".
+    oauth: str = "off"
+    #: Seconds to wait for the browser sign-in callback.
+    oauth_timeout_s: float = 300.0
+    #: /mcp call chat reply truncation; 0 = unlimited (default).
+    chat_text_cap: int = 0
+    # ── server behaviour (Devon as an MCP server) ─────────────────
+    #: Mount POST/GET/DELETE /mcp on the API server (default on, as
+    #: before). The stdio server is spawned by the MCP client.
+    server_enabled: bool = True
+    #: How registry tools are exposed: "both" (default: native MCP
+    #: tools + the tool_call proxy), "native", or "proxy" (only the
+    #: four built-in tools, the pre-2026-12 behaviour).
+    server_tools: str = "both"
+    #: Which registry tools appear in tools/list: "granted" (default:
+    #: only what the caller's principal may call) or "all".
+    server_expose: str = "granted"
+    #: Prefix for native registry tool names ("" = bare names;
+    #: built-in names always win collisions).
+    server_tool_prefix: str = ""
+    #: tools/list page size; 0 = one page with everything (default).
+    server_page_size: int = 0
+    #: stdio dispatch: "concurrent" (default, thread per request) or
+    #: "sequential" (one at a time, in arrival order).
+    server_concurrency: str = "concurrent"
+    #: Concurrent stdio workers; 0 = unlimited (default).
+    server_max_workers: int = 0
+    #: stdio server boot depth: "standard" (default: memory + full
+    #: tool registry), "full" (+ model router/executor), "memory"
+    #: (memory only — tool_call/research_run refuse honestly).
+    server_stdio_mode: str = "standard"
+    #: stdio principal: "local" (default bounded grant), "owner"
+    #: (full grant — the spawning client is the operator), or "token"
+    #: (owner only when NM_MCP_TOKEN matches api.token).
+    server_stdio_principal: str = "local"
+    #: HTTP session idle TTL seconds; 0 = never expire (default).
+    server_session_ttl_s: float = 0.0
+    #: Extra Origin values allowed on /mcp beyond localhost. Empty =
+    #: localhost origins only (DNS-rebinding guard); ["*"] = any.
+    server_allowed_origins: list[str] = field(default_factory=list)
+    #: memory_query result limit ceiling; 0 = unlimited (default).
+    server_memory_limit_max: int = 0
+    #: research_run max_results ceiling; 0 = unlimited (default).
+    server_research_max_results: int = 0
+    #: Confirm-required tools over MCP: "confirm" (default: ask the
+    #: client via elicitation/create when it declares the capability,
+    #: then mint the registry confirmation token) or "off" (refuse).
+    server_elicitation: str = "confirm"
+    #: Expose internal __tick__ scheduler tools natively (default off).
+    server_expose_internal: bool = False
 
     def __post_init__(self) -> None:
         # _build passes the TOML table through as plain dicts; coerce
@@ -539,12 +626,19 @@ class MCPSettings:
                     f"{type(entry).__name__}")
             unknown = set(entry) - {
                 "command", "args", "env", "transport", "url",
-                "enabled", "timeout_s"}
+                "enabled", "timeout_s", "notes", "headers_env",
+                "env_inherit", "oauth"}
             if unknown:
                 from nomorals.core.errors import ConfigError
                 raise ConfigError(
                     f"mcp.servers.{name}: unknown key(s) "
                     f"{sorted(unknown)}")
+            headers_env_raw = entry.get("headers_env") or {}
+            if not isinstance(headers_env_raw, dict):
+                from nomorals.core.errors import ConfigError
+                raise ConfigError(
+                    f"mcp.servers.{name}.headers_env must be a table "
+                    f"of header = \"ENV_VAR_NAME\"")
             coerced[name] = MCPServerEntry(
                 command=str(entry.get("command") or ""),
                 args=[str(a) for a in (entry.get("args") or [])],
@@ -553,6 +647,11 @@ class MCPSettings:
                 url=str(entry.get("url") or ""),
                 enabled=bool(entry.get("enabled", False)),
                 timeout_s=float(entry.get("timeout_s") or 0.0),
+                notes=str(entry.get("notes") or ""),
+                headers_env={str(k): str(v) for k, v in
+                             headers_env_raw.items()},
+                env_inherit=str(entry.get("env_inherit") or ""),
+                oauth=str(entry.get("oauth") or ""),
             )
         self.servers = coerced
 

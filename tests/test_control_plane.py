@@ -32,6 +32,7 @@ def _small_registry() -> ToolRegistry:
     @registry.register(
         "memory_recall",
         description="Recall a memory from the journal by topic",
+        capability="none", annotations={"read_only": True},
         parameters={"query": "str — what to recall"},
     )
     def _recall(query: str = "") -> dict[str, Any]:
@@ -40,6 +41,7 @@ def _small_registry() -> ToolRegistry:
     @registry.register(
         "echo_tool",
         description="Echo text back for testing",
+        capability="none", annotations={"read_only": True},
         parameters={"text": "str — text to echo"},
     )
     def _echo(text: str = "") -> dict[str, Any]:
@@ -294,7 +296,8 @@ class ControlGatewayTests(unittest.TestCase):
                                grant=CapabilitySet.none())
         self.assertIn("net.out", str(ctx.exception))
         with self.assertRaises(ControlError) as ctx:
-            plane.gateway_call("fake", "not_listed", {})
+            plane.gateway_call("fake", "not_listed", {},
+                               grant=CapabilitySet.all())
         self.assertIn("does not list", str(ctx.exception))
 
     def test_gateway_call_goes_through_and_receipts(self) -> None:
@@ -555,8 +558,8 @@ class RegistryCountTests(unittest.TestCase):
     def test_registry_count_is_808_after_f3(self) -> None:
         registry = ToolRegistry(SimpleNamespace()).register_builtins()
         tools = registry.schemas()
-        self.assertEqual(len(tools), 814,  # 814: human-character-video lane added character_video
-                         "808 after this lane (F3) added control; 809 after this lane (moneyprinter) added make_short; 810 after this lane (VoiceStudio) added voicestudio; 811 after this lane (Animato) added animato_spark; 812 after this lane (Animato autopost) added animato_autopost; 813 after braindispatch F3 added run_command; 814 after this lane (human-character-video) added character_video")
+        self.assertEqual(len(tools), 837,  # 837: 833 on main 71bdbb6d8 + 4 MCP brain tools
+                         "808 after this lane (F3) added control; 809 after this lane (moneyprinter) added make_short; 810 after this lane (VoiceStudio) added voicestudio; 811 after this lane (Animato) added animato_spark; 812 after this lane (Animato autopost) added animato_autopost; 813 after braindispatch F3 added run_command; 814 after this lane (human-character-video) added character_video; 833 on main 71bdbb6d8 (five merged branches added 13 tools over the stale 820); 837 after this lane (MCP universal) added mcp_resources, mcp_prompts, mcp_manage, mcp_server_info")
 
 
 if __name__ == "__main__":

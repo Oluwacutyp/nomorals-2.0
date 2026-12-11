@@ -232,7 +232,7 @@ _REGISTRY_CANDIDATES: list[Entry] = [
        ("Principal",)),
     _e("api MCP server", "nomorals.api.mcp_server",
        "Model Context Protocol (MCP) server — Devon as infrastructure: memory + tool registry to external agents.",
-       "from nomorals.api.mcp_server import MCPServer  # MCPServer().serve()",
+       "from nomorals.api.mcp_server import MCPServer  # MCPServer().serve()  (stdio; or python -m nomorals.api.mcp_server --stdio)",
        ("MCPServer",)),
     _e("api ACP", "nomorals.api.acp",
        "ACP (Agent Communication Protocol) surface for Devon.",

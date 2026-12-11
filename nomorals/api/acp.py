@@ -772,7 +772,10 @@ class ACPServer:
                 configs[cfg.name] = cfg
             if not configs:
                 return None
-            manager = MCPClientManager(servers=configs)
+            manager = MCPClientManager(
+                getattr(getattr(self, "context", None), "settings", None),
+                servers=configs,
+                context=getattr(self, "context", None))
             session.mcp_manager = manager
             return manager
 

@@ -87,16 +87,21 @@ def register(registry: Any) -> None:
             if action == "route":
                 if not goal:
                     return {"ok": False, "error": "route needs a goal"}
-                return plane.route(goal, execute=bool(execute),
-                                   args=dict(args or {}),
-                                   limit=int(limit))
+                return plane.route(
+                    goal, execute=bool(execute), args=dict(args or {}),
+                    limit=int(limit),
+                    grant=getattr(getattr(registry, "context", None),
+                                  "capabilities", None))
             if action == "mcp":
                 return {"ok": True, "servers": plane.gateway_servers()}
             if action == "mcp_call":
                 if not server or not tool:
                     return {"ok": False,
                             "error": "mcp_call needs server and tool"}
-                result = plane.gateway_call(server, tool, dict(args or {}))
+                result = plane.gateway_call(
+                    server, tool, dict(args or {}),
+                    grant=getattr(getattr(registry, "context", None),
+                                  "capabilities", None))
                 return {"ok": True, "result": result}
             if action == "openapi_import":
                 if document is None:
@@ -108,7 +113,9 @@ def register(registry: Any) -> None:
                     return {"ok": False,
                             "error": "openapi_call needs a document and a tool"}
                 return plane.call_openapi_tool(
-                    document, tool, dict(args or {}), auth_env=auth_env)
+                    document, tool, dict(args or {}), auth_env=auth_env,
+                    grant=getattr(getattr(registry, "context", None),
+                                  "capabilities", None))
             if action == "skill":
                 if not name:
                     found = plane.discover()
@@ -294,7 +301,9 @@ def control_chat(tail: str, context: Any) -> str:
         execute = parts[-1].lower() == "execute"
         goal = " ".join(parts[1:-1] if execute else parts[1:])
         try:
-            result = plane.route(goal, execute=execute, actor="owner")
+            from ..core.policy import CapabilitySet
+            result = plane.route(goal, execute=execute, actor="owner",
+                                 grant=CapabilitySet.all())
         except ControlError as exc:
             return "Control plane: " + str(exc)
         if not result.get("ok"):
@@ -323,10 +332,13 @@ def control_chat(tail: str, context: Any) -> str:
                 if not isinstance(raw_args, dict):
                     return "Control plane: args must be a JSON object"
             try:
-                result = plane.gateway_call(parts[2], parts[3], raw_args)
+                from ..core.policy import CapabilitySet
+                result = plane.gateway_call(
+                    parts[2], parts[3], raw_args,
+                    grant=CapabilitySet.all(), actor="owner")
             except ControlError as exc:
                 return "Control plane: " + str(exc)
-            return "MCP " + parts[2] + ":" + parts[3] + " → " + json.dumps(result)[:2000]
+            return "MCP " + parts[2] + ":" + parts[3] + " → " + json.dumps(result)
         try:
             servers = plane.gateway_servers()
         except ControlError as exc:

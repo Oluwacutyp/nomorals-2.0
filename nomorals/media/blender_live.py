@@ -164,7 +164,10 @@ class BlenderLiveSession:
     def __init__(self, manager: MCPClientManager | None = None, *,
                  settings: Any = None,
                  max_iterations: int = DEFAULT_MAX_ITERATIONS) -> None:
-        self._manager = manager or MCPClientManager.from_settings(settings)
+        # Shared manager: the same connections chat/brain/hub ride.
+        # (from_settings(None) here made the tool dead — master switch
+        # always off regardless of config.)
+        self._manager = manager or MCPClientManager.shared(settings)
         self.max_iterations = max(1, int(max_iterations))
         self.connected = False
         self.server_info: dict[str, Any] = {}
@@ -427,7 +430,9 @@ def register(registry: Any) -> None:
     def blender_live(action: str = "status", code: str = "",
                      path: str = "", query: str = "",
                      mode: str = "angles") -> dict[str, Any]:
-        session = BlenderLiveSession()
+        context = getattr(registry, "context", None)
+        session = BlenderLiveSession(
+            settings=getattr(context, "settings", None))
         try:
             connected = session.connect()
             if not connected.get("ok"):

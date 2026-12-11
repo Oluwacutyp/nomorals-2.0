@@ -175,7 +175,7 @@ def test_771_prompt_completion_failure_returns_empty():
 
     srv._list_active_facts = bad_facts
     assert srv._complete_prompt_argument("devon-brief", "topic", "") == []
-    assert calls == [50]  # the listing itself was attempted, as coded
+    assert calls == [0]  # unlimited listing attempted, as coded
     resp = srv.dispatch(
         {"jsonrpc": "2.0", "id": 9, "method": "completion/complete",
          "params": {"ref": {"type": "ref/prompt", "name": "devon-brief"},
@@ -203,7 +203,7 @@ def test_783_resource_completion_failure_returns_empty():
     out = srv._complete_resource_argument(
         "devon://memory/facts/{id}", "id", "")
     assert out == []
-    assert calls == [100]  # the listing itself was attempted, as coded
+    assert calls == [0]  # unlimited listing attempted, as coded
     srv._list_active_facts = lambda limit=100: [
         {"id": "f1"}, {"id": "f2"}, {"id": ""}]
     out2 = srv._complete_resource_argument(

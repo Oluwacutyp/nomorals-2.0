@@ -98,9 +98,10 @@ def _cmd_control(args: argparse.Namespace, context: Any) -> int:
             if not goal:
                 print("control route needs --goal <goal>", file=sys.stderr)
                 return 1
+            from ...core.policy import CapabilitySet
             result = plane.route(goal, execute=bool(getattr(args, "execute", False)),
                                  args=_read_args(getattr(args, "args", "")),
-                                 actor="cli")
+                                 actor="cli", grant=CapabilitySet.all())
             lines = [f"Route for {goal!r}:"]
             for cand in result.get("candidates") or []:
                 verdict = "allowed" if cand.get("granted") else (
@@ -134,10 +135,12 @@ def _cmd_control(args: argparse.Namespace, context: Any) -> int:
                 print("control mcp-call needs --server <server> --tool <tool>",
                       file=sys.stderr)
                 return 1
-            result = plane.gateway_call(server, tool,
-                                        _read_args(getattr(args, "args", "")))
+            from ...core.policy import CapabilitySet
+            result = plane.gateway_call(
+                server, tool, _read_args(getattr(args, "args", "")),
+                grant=CapabilitySet.all(), actor="cli")
             _emit(args, {"ok": True, "result": result},
-                  json.dumps(result, indent=2)[:4000])
+                  json.dumps(result, indent=2))
             return 0
         if action == "openapi-import":
             imported = plane.openapi_import(

@@ -1,53 +1,59 @@
 """Model Context Protocol (MCP) server — Devon as infrastructure.
 
-Exposes Devon's memory (query/write) and tool registry to external agents
-(Claude, Cursor, Cline, ...) over the Model Context Protocol
-(spec: https://modelcontextprotocol.io, protocol version 2025-11-25).
-Transport: JSON-RPC 2.0 over stdio (newline-delimited; ``Content-Length``
-framing also accepted) or HTTP ``POST /mcp`` (buffered).
+Exposes Devon's memory (query/write), her full tool registry, and
+research to external agents (Claude Desktop, Cursor, Cline, ...) over
+the Model Context Protocol (spec: https://modelcontextprotocol.io,
+protocol version 2025-11-25).
 
-Run over stdio (how MCP clients spawn the server)::
-
-    python -m nomorals.api.mcp_server --stdio
-
-Or mount on the existing API server::
-
-    from nomorals.api.mcp_server import MCPServer, register_mcp
-    mcp = MCPServer(context)
-    register_mcp(api_server, mcp)   # adds POST /mcp
+Transports:
+  * stdio — ``python -m nomorals.api.mcp_server --stdio`` (how MCP
+    clients spawn the server). Newline-delimited JSON-RPC
+    (Content-Length framing also accepted), concurrent dispatch,
+    blank lines tolerated. Boots the real context + registry
+    (``mcp.server_stdio_mode``: standard | full | memory) lazily on
+    first use so initialize answers instantly.
+  * Streamable HTTP — ``POST /mcp`` (JSON or SSE response by Accept),
+    ``GET /mcp`` (server-notification SSE stream), ``DELETE /mcp``
+    (session termination), mounted on the API server. Sessions via
+    ``Mcp-Session-Id``; Origin validated (localhost + configured
+    origins) as a DNS-rebinding guard.
 
 COVERAGE — honest accounting of the spec surface:
 
-  Implemented (client → server direction):
-    initialize (+ notifications/initialized, ping),
-    tools/list, tools/call (memory_query, memory_write, tool_call,
-    research_run; every tool carries spec ToolAnnotations, a title, and an
-    outputSchema — results return both text content and structuredContent),
-    resources/list, resources/templates/list, resources/read
-    (devon://memory/* incl. devon://memory/facts/{id}),
-    prompts/list, prompts/get,
-    completion/complete (prompt-argument and resource-URI autocompletion),
+  Implemented: initialize (version negotiation, instructions),
+    notifications/initialized, ping, tools/list (built-ins + native
+    registry tools, grant-filtered, paginated), tools/call,
+    resources/list, resources/templates/list, resources/read,
+    resources/subscribe + notifications/resources/updated,
+    prompts/list, prompts/get, completion/complete,
     logging/setLevel (+ notifications/message),
-    notifications/progress (honors _meta.progressToken on tools/call).
+    notifications/progress (honors _meta.progressToken),
+    notifications/cancelled (in-flight response suppressed),
+    list-changed notifications, elicitation/create for
+    confirm-required tools when the client declares it.
 
-  NOT implemented → JSON-RPC -32601 (method_not_found), never fake success:
-    sampling/* (server→client LLM requests), elicitation/*,
-    roots/*, notifications/cancelled — this server never asks the client
-    for anything; every action is gated by the caller's capability grant.
+  NOT implemented → JSON-RPC -32601 (method_not_found), never fake
+    success: sampling/* and roots/* in the server→client direction
+    (this server never asks the client for a model or files; the
+    client direction implements both — see tools/mcp_client.py).
 
-Auth: the SAME Principal/capability model as ``nomorals.api.server`` —
-nothing weaker. Read-only methods (memory_query, resources) run under
-the request principal (DEFAULT_PRINCIPAL = bounded local grant when no
-token is configured). Write/tool methods require the principal to hold
-the relevant capability: memory_write needs mem.write; tool_call is
-gated per-tool by the registry against the principal's grant; the
-registry denies what the grant lacks and audits the rest.
+Auth: the SAME Principal/capability model as ``nomorals.api.server``
+— nothing weaker. Every method checks the principal's grant:
+memory reads need mem.read, memory_write needs mem.write, tool
+calls are gated per-tool by the registry against the grant, and
+tools/list only shows what the grant may call (configurable:
+``mcp.server_expose``). No hard caps anywhere; limits are
+user-configurable with unlimited as the default.
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
 import json
+import os
+import queue
+import re
 import sys
 import threading
 import time
@@ -58,9 +64,6 @@ from ..core.logging_setup import get_logger
 
 _log = get_logger(__name__)
 
-#: Resolver identities whose failure has already been warned about —
-#: the tail-66 visibility sketch: a broken resolver warns ONCE per
-#: identity, so the failure is findable without spamming every call.
 _RESOLVER_FAILURE_WARNED: set[int] = set()
 
 
@@ -73,27 +76,25 @@ def _warn_resolver_failure(resolver: Any, exc: BaseException) -> None:
         "mcp: principal resolver failed (%s: %s); falling back to the "
         "configured principal", type(exc).__name__, exc)
 
-MCP_PROTOCOL_VERSION = "2025-11-25"
 
-#: Protocol versions we can speak, newest first. initialize negotiates the
-#: highest version both sides support (never above our own).
+MCP_PROTOCOL_VERSION = "2025-11-25"
 _MCP_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 
 SERVER_NAME = "devon"
 SERVER_VERSION = "2.0"
+SERVER_TITLE = "Devon (NoMorals 2.0)"
 
-# JSON-RPC error codes
 PARSE_ERROR = -32700
 INVALID_REQUEST = -32600
 METHOD_NOT_FOUND = -32601
 INVALID_PARAMS = -32602
 INTERNAL_ERROR = -32603
-#: Resource not found (spec §server/resources error codes).
 RESOURCE_NOT_FOUND = -32002
 
-#: MCP log levels (syslog severity names, per the spec).
 _LOG_LEVELS = ("debug", "info", "notice", "warning", "error", "critical",
                "alert", "emergency")
+
+_TOOL_NAME_OK = re.compile(r"^[A-Za-z0-9_.\-]{1,128}$")
 
 EmitFn = Callable[[dict[str, Any]], None]
 
@@ -104,10 +105,18 @@ class MCPError(Exception):
         self.code = code
 
 
-# ── tool definitions ──────────────────────────────────────────────────────
-# Annotations follow the spec's ToolAnnotations (readOnlyHint,
-# destructiveHint, idempotentHint, openWorldHint): hints, not enforcement —
-# the capability grant in _tools_call is what actually gates.
+def _setting(settings: Any, name: str, default: Any) -> Any:
+    mcp = getattr(settings, "mcp", None) if settings is not None else None
+    if mcp is None:
+        return default
+    try:
+        value = vars(mcp).get(name, default)
+    except TypeError:
+        value = getattr(mcp, name, default)
+    return default if value is None else value
+
+
+# ── built-in tool definitions ─────────────────────────────────────────────
 
 _MCP_TOOLS: list[dict[str, Any]] = [
     {
@@ -116,21 +125,16 @@ _MCP_TOOLS: list[dict[str, Any]] = [
         "description": (
             "Query Devon's two-tier memory (facts + events). Facts rank "
             "first for direct questions; events for temporal context. "
-            "Read-only."
+            "Read-only. Requires mem.read."
         ),
-        "annotations": {
-            "readOnlyHint": True,
-            "destructiveHint": False,
-            "idempotentHint": True,
-            "openWorldHint": False,
-        },
+        "annotations": {"readOnlyHint": True, "destructiveHint": False,
+                        "idempotentHint": True, "openWorldHint": False},
         "inputSchema": {
             "type": "object",
             "properties": {
                 "query": {"type": "string",
                           "description": "natural-language memory query"},
-                "limit": {"type": "integer", "default": 8, "minimum": 1,
-                          "maximum": 50},
+                "limit": {"type": "integer", "default": 8, "minimum": 1},
                 "hybrid": {"type": "boolean", "default": False,
                            "description": "fuse a BM25 keyword lane via RRF"},
             },
@@ -150,15 +154,11 @@ _MCP_TOOLS: list[dict[str, Any]] = [
         "title": "Write memory fact",
         "description": (
             "Write a durable first-person fact to Devon's memory "
-            "(ADD-only: never deletes, only supersedes). Requires the "
-            "owner token (mem.write)."
+            "(ADD-only: never deletes, only supersedes). Requires "
+            "mem.write."
         ),
-        "annotations": {
-            "readOnlyHint": False,
-            "destructiveHint": True,
-            "idempotentHint": False,
-            "openWorldHint": False,
-        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False,
+                        "idempotentHint": False, "openWorldHint": False},
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -184,16 +184,14 @@ _MCP_TOOLS: list[dict[str, Any]] = [
         "name": "tool_call",
         "title": "Call a Devon tool",
         "description": (
-            "Call one of Devon's registry tools by name. Capability-gated: "
-            "the call runs with the caller's principal grant and the "
-            "registry denies what the grant lacks."
+            "Call one of Devon's registry tools by name. Capability-"
+            "gated: the call runs with the caller's principal grant "
+            "and the registry denies what the grant lacks. Registry "
+            "tools are also exposed natively in tools/list (mode "
+            "dependent); this proxy reaches every one by name."
         ),
-        "annotations": {
-            "readOnlyHint": False,
-            "destructiveHint": True,
-            "idempotentHint": False,
-            "openWorldHint": True,
-        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": True,
+                        "idempotentHint": False, "openWorldHint": True},
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -209,6 +207,7 @@ _MCP_TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "tool": {"type": "string"},
                 "ok": {"type": "boolean"},
+                "result": {},
             },
             "required": ["tool", "ok"],
         },
@@ -218,14 +217,11 @@ _MCP_TOOLS: list[dict[str, Any]] = [
         "title": "Run web research",
         "description": (
             "Run an ad-hoc web research job on a topic. Returns "
-            "deduplicated findings (title, url, snippet). Budget-capped."
+            "deduplicated findings (title, url, snippet, detail). "
+            "Requires model.call."
         ),
-        "annotations": {
-            "readOnlyHint": True,
-            "destructiveHint": False,
-            "idempotentHint": True,
-            "openWorldHint": True,
-        },
+        "annotations": {"readOnlyHint": True, "destructiveHint": False,
+                        "idempotentHint": True, "openWorldHint": True},
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -233,7 +229,7 @@ _MCP_TOOLS: list[dict[str, Any]] = [
                 "queries": {"type": "array", "items": {"type": "string"},
                             "description": "search queries (default: [topic])"},
                 "max_results": {"type": "integer", "default": 6,
-                                "minimum": 1, "maximum": 20},
+                                "minimum": 1},
             },
             "required": ["topic"],
         },
@@ -259,31 +255,83 @@ _MCP_TOOLS: list[dict[str, Any]] = [
     },
 ]
 
+_BUILTIN_NAMES = {t["name"] for t in _MCP_TOOLS}
+
 _RESOURCES: list[dict[str, Any]] = [
     {"uri": "devon://memory/facts", "name": "memory-facts",
+     "title": "Memory facts",
      "description": "Active first-person facts in Devon's two-tier memory",
      "mimeType": "application/json"},
     {"uri": "devon://memory/entities", "name": "memory-entities",
+     "title": "Memory entities",
      "description": "Typed memory entities (people, projects, commitments)",
      "mimeType": "application/json"},
     {"uri": "devon://memory/timeline", "name": "memory-timeline",
+     "title": "Memory timeline",
      "description": "How beliefs evolved (supersede chains, newest first)",
+     "mimeType": "application/json"},
+    {"uri": "devon://system/status", "name": "system-status",
+     "title": "System status",
+     "description": "Devon MCP server status: sessions, tools exposed, mode",
      "mimeType": "application/json"},
 ]
 
 _RESOURCE_TEMPLATES: list[dict[str, Any]] = [
     {"uriTemplate": "devon://memory/facts/{id}", "name": "memory-fact",
+     "title": "Memory fact",
      "description": "A single active memory fact, addressed by its id",
      "mimeType": "application/json"},
 ]
 
 _PROMPTS: list[dict[str, Any]] = [
-    {"name": "devon-brief",
+    {"name": "devon-brief", "title": "Devon briefing",
      "description": "Ask Devon for a concise briefing on a topic, "
                     "grounded in her memory",
      "arguments": [{"name": "topic", "description": "what to brief on",
                     "required": True}]},
+    {"name": "devon-recall", "title": "Devon recall",
+     "description": "Ask Devon what she remembers about a person, "
+                    "project, or thing",
+     "arguments": [{"name": "subject",
+                    "description": "who or what to recall",
+                    "required": True}]},
 ]
+
+_INSTRUCTIONS = (
+    "Devon is a personal agent with durable memory and a large tool "
+    "registry. Start with memory_query for anything about the owner. "
+    "Registry tools appear natively in tools/list when your grant "
+    "allows them; tool_call reaches any tool by name. Confirm-required "
+    "tools ask via elicitation when you declare that capability."
+)
+
+
+class _Session:
+    """One MCP client session (stdio connection or HTTP session)."""
+
+    def __init__(self, session_id: str) -> None:
+        self.id = session_id
+        self.created = time.time()
+        self.last_seen = self.created
+        self.initialized = False
+        self.client_info: dict[str, Any] = {}
+        self.client_capabilities: dict[str, Any] = {}
+        self.protocol_version = ""
+        self.principal: Any = None
+        self.log_level: str | None = None
+        self.subscriptions: set[str] = set()
+        self.emit: EmitFn | None = None
+        self.cancelled: set[Any] = set()
+        self.inflight: set[Any] = set()
+        # Server→client requests (elicitation): id -> reply queue.
+        self.pending_replies: dict[Any, queue.Queue] = {}
+        self._next_server_id = 0
+        self.lock = threading.Lock()
+
+    def next_server_id(self) -> str:
+        with self.lock:
+            self._next_server_id += 1
+            return f"devon-{self._next_server_id}"
 
 
 class MCPServer:
@@ -297,6 +345,8 @@ class MCPServer:
         principal: Any = None,
         principal_resolver: Callable[[], Any] | None = None,
         memory: Any = None,
+        settings: Any = None,
+        options: dict[str, Any] | None = None,
     ) -> None:
         self.context = context
         self.registry = registry if registry is not None else \
@@ -304,70 +354,177 @@ class MCPServer:
         self._principal = principal
         self._principal_resolver = principal_resolver
         self._memory = memory
+        self.settings = settings if settings is not None else \
+            getattr(context, "settings", None)
+        self._options = dict(options or {})
         self._lock = threading.RLock()
-        # Explicit per-call principal (dispatch's ``principal=``), used
-        # when the transport cannot share the caller's thread — e.g. a
-        # worker thread — and as the mounted-resolver's fallback base.
         self._principal_tls = threading.local()
-        # logging/setLevel state; None = client never asked for log
-        # notifications, so _notify() stays silent.
-        self._log_level: str | None = None
-        # The emit fn for the in-flight request (dispatch installs it per
-        # call); used by _notify() and progress reporting.
         self._emit_tls = threading.local()
-        # Session identity for idempotency keys: JSON-RPC request ids
-        # are only unique within a session, so tool_call keys are
-        # scoped to (principal, this server instance's session, request
-        # id) — a client retry of one request replays, while a later
-        # session reusing id 1 for a different call can never collide
-        # with the durable record of an earlier one.
+        self._session_tls = threading.local()
         self._session_id = uuid.uuid4().hex[:16]
+        self._sessions: dict[str, _Session] = {}
+        self._tools_fingerprint = ""
+        self._log_level: str | None = None  # no-session fallback
+        self._context_factory: Callable[[], Any] | None = None
+        self._context_lock = threading.Lock()
         if self._principal is None and self._principal_resolver is None:
             from .server import DEFAULT_PRINCIPAL
             self._principal = DEFAULT_PRINCIPAL
 
-    # ── principal / memory ─────────────────────────────────────────────
+    # ── options ────────────────────────────────────────────────────────
+    def _opt(self, name: str, default: Any) -> Any:
+        if name in self._options:
+            return self._options[name]
+        return _setting(self.settings, name, default)
+
+    @property
+    def tools_mode(self) -> str:
+        mode = str(self._opt("server_tools", "both") or "both").lower()
+        return mode if mode in ("both", "native", "proxy") else "both"
+
+    # ── principal / memory / lazy context ──────────────────────────────
     @property
     def principal(self) -> Any:
         override = getattr(self._principal_tls, "principal", None)
         if override is not None:
             return override
+        session = self._current_session()
+        if session is not None and session.principal is not None:
+            return session.principal
         if self._principal_resolver is not None:
             try:
                 resolved = self._principal_resolver()
-            except Exception as exc:  # noqa: BLE001 - resolver must never break us
+            except Exception as exc:  # noqa: BLE001
                 _warn_resolver_failure(self._principal_resolver, exc)
                 resolved = None
             if resolved is not None:
                 return resolved
         return self._principal
 
+    def _current_session(self) -> _Session | None:
+        return getattr(self._session_tls, "session", None)
+
+    def set_context_factory(self, factory: Callable[[], Any]) -> None:
+        """Lazy full-context boot (stdio): built on first tool use so
+        initialize/tools/list answer instantly."""
+        self._context_factory = factory
+
+    def _ensure_context(self) -> None:
+        if self.context is not None or self._context_factory is None:
+            return
+        with self._context_lock:
+            if self.context is not None:
+                return
+            context = self._context_factory()
+            self.context = context
+            if self.registry is None:
+                self.registry = getattr(context, "tools", None)
+            if self.settings is None:
+                self.settings = getattr(context, "settings", None)
+
     @property
     def two_tier(self) -> Any:
         if self._memory is None:
-            from ..memory.tiers import TwoTierMemory
-            from ..documents.index import DocumentIndex
-            from ..documents.model import Document, Section
-            from ..memory.hybrid import HybridMemoryIndex
-            self._memory = TwoTierMemory(
-                hybrid_index_factory=lambda: HybridMemoryIndex(
-                    index_factory=DocumentIndex,
-                    document_factory=Document,
-                    section_factory=Section))
+            self._ensure_context()
+            # Prefer the context's own memory when it has a two-tier
+            # store; otherwise build one honoring settings (NM_HOME),
+            # never a bare ~/.nomorals guess.
+            candidate = getattr(self.context, "two_tier", None)
+            if candidate is not None and hasattr(candidate, "recall"):
+                self._memory = candidate
+            else:
+                from ..memory.tiers import TwoTierMemory
+                from ..documents.index import DocumentIndex
+                from ..documents.model import Document, Section
+                from ..memory.hybrid import HybridMemoryIndex
+                self._memory = TwoTierMemory(
+                    settings=self.settings,
+                    hybrid_index_factory=lambda: HybridMemoryIndex(
+                        index_factory=DocumentIndex,
+                        document_factory=Document,
+                        section_factory=Section))
         return self._memory
 
-    # ── JSON-RPC plumbing ──────────────────────────────────────────────
+    # ── sessions ───────────────────────────────────────────────────────
+    def _get_session(self, session_id: str | None,
+                     create: bool = False) -> _Session | None:
+        ttl = float(self._opt("server_session_ttl_s", 0.0) or 0.0)
+        now = time.time()
+        with self._lock:
+            if ttl > 0:
+                expired = [sid for sid, s in self._sessions.items()
+                           if now - s.last_seen > ttl]
+                for sid in expired:
+                    del self._sessions[sid]
+            if session_id:
+                session = self._sessions.get(session_id)
+                if session is not None:
+                    session.last_seen = now
+                    return session
+                if not create:
+                    return None
+            elif not create:
+                return None
+            session = _Session(session_id or uuid.uuid4().hex)
+            self._sessions[session.id] = session
+            return session
+
+    def terminate_session(self, session_id: str) -> bool:
+        with self._lock:
+            return self._sessions.pop(session_id, None) is not None
+
+    def session_count(self) -> int:
+        with self._lock:
+            return len(self._sessions)
+
+    def handle_client_response(self, session: _Session,
+                               msg: dict[str, Any]) -> bool:
+        """Route a client's reply to a server→client request."""
+        slot = session.pending_replies.pop(msg.get("id"), None)
+        if slot is None:
+            return False
+        slot.put(msg)
+        return True
+
+    def _server_request(self, method: str,
+                        params: dict[str, Any]) -> dict[str, Any]:
+        """Ask the connected client something (elicitation)."""
+        session = self._current_session()
+        emit = self._current_emit()
+        if session is None or emit is None:
+            raise MCPError("no client channel for server request",
+                           METHOD_NOT_FOUND)
+        req_id = session.next_server_id()
+        slot: queue.Queue = queue.Queue(maxsize=1)
+        session.pending_replies[req_id] = slot
+        try:
+            emit({"jsonrpc": "2.0", "id": req_id, "method": method,
+                  "params": params})
+            reply = slot.get(timeout=300)
+        except queue.Empty as exc:
+            session.pending_replies.pop(req_id, None)
+            raise MCPError(f"client did not answer {method}",
+                           INTERNAL_ERROR) from exc
+        if "error" in reply:
+            err = reply.get("error") or {}
+            raise MCPError(str(err.get("message", "client error")),
+                           int(err.get("code", INTERNAL_ERROR)))
+        result = reply.get("result")
+        return result if isinstance(result, dict) else {}
+
+    # ── notifications ──────────────────────────────────────────────────
     def _current_emit(self) -> EmitFn | None:
         return getattr(self._emit_tls, "emit", None)
 
     def _notify(self, level: str, message: str,
                 *, logger: str = "devon") -> None:
-        """Push a ``notifications/message`` to the client when it asked for
-        log notifications (``logging/setLevel``) and ``level`` passes the
-        threshold. Silent otherwise — stdio stays pure JSON-RPC lines."""
-        if self._log_level is None:
+        session = self._current_session()
+        log_level = (session.log_level if session is not None
+                     and session.log_level is not None
+                     else self._log_level)
+        if log_level is None:
             return
-        if _LOG_LEVELS.index(level) < _LOG_LEVELS.index(self._log_level):
+        if _LOG_LEVELS.index(level) < _LOG_LEVELS.index(log_level):
             return
         emit = self._current_emit()
         if emit is None:
@@ -376,15 +533,12 @@ class MCPServer:
             emit({"jsonrpc": "2.0", "method": "notifications/message",
                   "params": {"level": level, "logger": logger,
                              "data": message}})
-        except Exception:  # noqa: BLE001 - notifications never break us
+        except Exception:  # noqa: BLE001
             pass
 
     def _report_progress(self, token: str | int | None, progress: float,
                          *, total: float | None = None,
                          message: str = "") -> None:
-        """Push a ``notifications/progress`` for a client-supplied
-        ``_meta.progressToken``. No token → no-op (spec: the receiver MAY
-        choose not to send any)."""
         if token is None:
             return
         emit = self._current_emit()
@@ -399,8 +553,25 @@ class MCPServer:
         try:
             emit({"jsonrpc": "2.0", "method": "notifications/progress",
                   "params": params})
-        except Exception:  # noqa: BLE001 - notifications never break us
+        except Exception:  # noqa: BLE001
             pass
+
+    def _broadcast(self, method: str, params: dict[str, Any]) -> None:
+        """Push a notification to every session with a live channel."""
+        with self._lock:
+            sessions = list(self._sessions.values())
+        for session in sessions:
+            if session.emit is None:
+                continue
+            if method == "notifications/resources/updated" and \
+                    params.get("uri") not in session.subscriptions:
+                continue
+            try:
+                session.emit({"jsonrpc": "2.0", "method": method,
+                              "params": params})
+            except Exception:  # noqa: BLE001
+                pass
+
     @staticmethod
     def _ok(msg_id: Any, result: Any) -> dict[str, Any]:
         return {"jsonrpc": "2.0", "id": msg_id, "result": result}
@@ -411,75 +582,89 @@ class MCPServer:
                 "error": {"code": code, "message": message}}
 
     def _require_cap(self, capability: str) -> None:
-        from ..core.policy import Capability
         from .server import _require_capability
-        _ = Capability  # namespace import check
-        _require_capability(self.principal, capability)
+        try:
+            _require_capability(self.principal, capability)
+        except Exception as exc:
+            raise MCPError(str(exc), INVALID_PARAMS) from exc
 
+    # ── dispatch ───────────────────────────────────────────────────────
     def dispatch(self, msg: Any, emit: EmitFn, *,
-                 principal: Any = None) -> dict[str, Any] | None:
-        """Handle one JSON-RPC message. Never raises.
-
-        ``emit`` carries server→client notifications for the duration of
-        this call (progress, log messages); it is installed on a
-        thread-local so tool handlers can reach it. ``principal`` pins
-        this call to an explicit principal (transports whose worker
-        thread cannot see the caller's own thread-local); without it the
-        principal resolves per the server configuration.
-        """
+                 principal: Any = None,
+                 session: _Session | None = None) -> dict[str, Any] | None:
+        """Handle one JSON-RPC message. Never raises."""
         previous = getattr(self._emit_tls, "emit", None)
         self._emit_tls.emit = emit
         previous_principal = getattr(self._principal_tls, "principal", None)
         if principal is not None:
             self._principal_tls.principal = principal
+        previous_session = getattr(self._session_tls, "session", None)
+        if session is not None:
+            self._session_tls.session = session
+            if session.emit is None:
+                session.emit = emit
         try:
             return self._dispatch_inner(msg, emit)
         finally:
+            if session is not None:
+                if previous_session is None:
+                    with _suppress_attr():
+                        del self._session_tls.session
+                else:
+                    self._session_tls.session = previous_session
             if principal is not None:
                 if previous_principal is None:
-                    try:
+                    with _suppress_attr():
                         del self._principal_tls.principal
-                    except AttributeError as exc:
-                        _log.debug("mcp_server.dispatch#2 failed", exc_info=True)
                 else:
                     self._principal_tls.principal = previous_principal
             if previous is None:
-                try:
+                with _suppress_attr():
                     del self._emit_tls.emit
-                except AttributeError as exc:
-                    _log.debug("mcp_server.dispatch failed", exc_info=True)
             else:
                 self._emit_tls.emit = previous
 
     def _dispatch_inner(self, msg: Any, emit: EmitFn) -> dict[str, Any] | None:
-        _ = emit  # notifications flow through the thread-local emit
+        _ = emit
         try:
             if not isinstance(msg, dict):
                 return self._err(None, INVALID_REQUEST,
                                  "message must be a JSON object")
+            # A reply to a server→client request (elicitation).
+            if "method" not in msg and ("result" in msg or "error" in msg):
+                session = self._current_session()
+                if session is not None and \
+                        self.handle_client_response(session, msg):
+                    return None
+                return self._err(msg.get("id"), INVALID_REQUEST,
+                                 "unexpected response message")
             if msg.get("jsonrpc") != "2.0" or "method" not in msg:
                 return self._err(msg.get("id"), INVALID_REQUEST,
                                  "not a JSON-RPC 2.0 request")
             method = msg["method"]
-            msg_id = msg.get("id")  # absent → notification
+            msg_id = msg.get("id")
             params = msg.get("params") or {}
             if not isinstance(params, dict):
                 if msg_id is None:
                     return None
                 return self._err(msg_id, INVALID_PARAMS,
                                  "params must be an object")
-            # The in-flight request id rides the same thread-local as
-            # the emit fn: tool handlers (tool_call) derive their
-            # idempotency key from it.
+            session = self._current_session()
+            if method == "notifications/cancelled":
+                if session is not None:
+                    session.cancelled.add(params.get("requestId"))
+                return None
             previous_msg_id = getattr(self._emit_tls, "msg_id", None)
             self._emit_tls.msg_id = msg_id
+            if session is not None and msg_id is not None:
+                session.inflight.add(msg_id)
             try:
                 result = self._handle(method, params, emit)
             except MCPError as exc:
                 if msg_id is None:
                     return None
                 return self._err(msg_id, exc.code, str(exc))
-            except Exception as exc:  # noqa: BLE001 - never leak a traceback
+            except Exception as exc:  # noqa: BLE001
                 _log.exception("mcp: error in %s", method)
                 if msg_id is None:
                     return None
@@ -487,21 +672,31 @@ class MCPServer:
                                  f"{type(exc).__name__}: {exc}")
             finally:
                 self._emit_tls.msg_id = previous_msg_id
+                if session is not None and msg_id is not None:
+                    session.inflight.discard(msg_id)
             if msg_id is None:
                 return None
+            if session is not None and msg_id in session.cancelled:
+                session.cancelled.discard(msg_id)
+                _log.info("mcp: response to cancelled request %r "
+                          "suppressed", msg_id)
+                return None
             return self._ok(msg_id, result)
-        except Exception as exc:  # noqa: BLE001 - dispatch never raises
+        except Exception as exc:  # noqa: BLE001
             _log.exception("mcp: dispatch crashed")
             return self._err(None, INTERNAL_ERROR, f"{type(exc).__name__}")
 
     def handle_batch(self, msgs: Any, emit: EmitFn, *,
-                     principal: Any = None) -> Any:
+                     principal: Any = None,
+                     session: _Session | None = None) -> Any:
         if isinstance(msgs, list):
             if not msgs:
                 return self._err(None, INVALID_REQUEST, "empty batch")
-            out = [self.dispatch(m, emit, principal=principal) for m in msgs]
+            out = [self.dispatch(m, emit, principal=principal,
+                                 session=session) for m in msgs]
             return [r for r in out if r is not None]
-        return self.dispatch(msgs, emit, principal=principal)
+        return self.dispatch(msgs, emit, principal=principal,
+                             session=session)
 
     # ── method handlers ────────────────────────────────────────────────
     def _handle(self, method: str, params: dict[str, Any],
@@ -509,35 +704,40 @@ class MCPServer:
         if method == "initialize":
             return self._initialize(params)
         if method == "notifications/initialized":
+            session = self._current_session()
+            if session is not None:
+                session.initialized = True
             return None
         if method == "ping":
             return {}
         if method == "tools/list":
-            return {"tools": _MCP_TOOLS}
+            return self._tools_list(params)
         if method == "tools/call":
             return self._tools_call(params, emit)
         if method == "resources/list":
-            return {"resources": _RESOURCES}
+            return self._paginate(_RESOURCES, "resources", params)
         if method == "resources/templates/list":
-            return {"resourceTemplates": _RESOURCE_TEMPLATES}
+            return self._paginate(_RESOURCE_TEMPLATES,
+                                  "resourceTemplates", params)
         if method == "resources/read":
             return self._resources_read(params)
+        if method == "resources/subscribe":
+            return self._resources_subscribe(params, subscribe=True)
+        if method == "resources/unsubscribe":
+            return self._resources_subscribe(params, subscribe=False)
         if method == "prompts/list":
-            return {"prompts": _PROMPTS}
+            return self._paginate(_PROMPTS, "prompts", params)
         if method == "prompts/get":
             return self._prompts_get(params)
         if method == "completion/complete":
             return self._completion_complete(params)
         if method == "logging/setLevel":
             return self._logging_set_level(params)
-        # Honest non-coverage: sampling/*, elicitation/*, roots/* and
-        # every other unimplemented method.
         raise MCPError(f"method not implemented: {method}",
                        METHOD_NOT_FOUND)
 
     @staticmethod
     def _negotiate_version(requested: Any) -> str:
-        """Highest protocol version both sides support (never above ours)."""
         if isinstance(requested, str) and requested in _MCP_VERSIONS:
             return requested
         return MCP_PROTOCOL_VERSION
@@ -545,20 +745,30 @@ class MCPServer:
     def _initialize(self, params: dict[str, Any]) -> dict[str, Any]:
         client_version = (params or {}).get("protocolVersion", "")
         version = self._negotiate_version(client_version)
+        session = self._current_session()
+        if session is not None:
+            session.protocol_version = version
+            info = params.get("clientInfo")
+            if isinstance(info, dict):
+                session.client_info = info
+            caps = params.get("capabilities")
+            if isinstance(caps, dict):
+                session.client_capabilities = caps
         _log.info("mcp: initialize from client protocolVersion=%r "
                   "→ negotiated %r", client_version, version)
-        self._notify("info",
-                     f"client initialized (protocol {version})")
+        self._notify("info", f"client initialized (protocol {version})")
         return {
             "protocolVersion": version,
             "capabilities": {
-                "tools": {"listChanged": False},
-                "resources": {"subscribe": False, "listChanged": False},
-                "prompts": {"listChanged": False},
+                "tools": {"listChanged": True},
+                "resources": {"subscribe": True, "listChanged": True},
+                "prompts": {"listChanged": True},
                 "logging": {},
                 "completions": {},
             },
-            "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
+            "serverInfo": {"name": SERVER_NAME, "title": SERVER_TITLE,
+                           "version": SERVER_VERSION},
+            "instructions": _INSTRUCTIONS,
         }
 
     def _logging_set_level(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -567,11 +777,99 @@ class MCPServer:
             raise MCPError(
                 f"unknown log level {params.get('level')!r}; "
                 f"expected one of {', '.join(_LOG_LEVELS)}", INVALID_PARAMS)
+        session = self._current_session()
+        if session is not None:
+            session.log_level = level
         self._log_level = level
         _log.info("mcp: client set log level %s", level)
         return {}
 
+    def _paginate(self, items: list[dict[str, Any]], key: str,
+                  params: dict[str, Any]) -> dict[str, Any]:
+        page_size = int(self._opt("server_page_size", 0) or 0)
+        cursor = params.get("cursor")
+        start = 0
+        if cursor:
+            try:
+                start = int(base64.urlsafe_b64decode(
+                    str(cursor).encode()).decode())
+            except Exception as exc:
+                raise MCPError("invalid cursor", INVALID_PARAMS) from exc
+            if start < 0 or start > len(items):
+                raise MCPError("invalid cursor", INVALID_PARAMS)
+        if page_size <= 0:
+            return {key: items[start:]}
+        page = items[start:start + page_size]
+        out: dict[str, Any] = {key: page}
+        if start + page_size < len(items):
+            out["nextCursor"] = base64.urlsafe_b64encode(
+                str(start + page_size).encode()).decode()
+        return out
+
     # ── tools ──────────────────────────────────────────────────────────
+    def _native_tools(self) -> list[dict[str, Any]]:
+        """Registry tools as native MCP tools (grant-filtered)."""
+        if self.tools_mode == "proxy":
+            return []
+        self._ensure_context()
+        registry = self.registry
+        if registry is None:
+            return []
+        expose = str(self._opt("server_expose", "granted")).lower()
+        prefix = str(self._opt("server_tool_prefix", "") or "")
+        grant = getattr(self.principal, "grant", None)
+        out: list[dict[str, Any]] = []
+        try:
+            names = registry.names()
+        except Exception:  # noqa: BLE001
+            return []
+        expose_internal = bool(self._opt("server_expose_internal", False))
+        for name in names:
+            if name.startswith("__") and not expose_internal:
+                continue
+            exposed = f"{prefix}{name}"
+            if exposed in _BUILTIN_NAMES or not _TOOL_NAME_OK.match(exposed):
+                continue
+            spec = registry.get(name)
+            if spec is None:
+                continue
+            if expose != "all" and grant is not None \
+                    and spec.capability and spec.capability != "none" \
+                    and not grant.grants(spec.capability):
+                continue
+            schema = spec.schema()
+            annotations = schema.get("annotations") or {}
+            tool: dict[str, Any] = {
+                "name": exposed,
+                "title": schema.get("title") or name,
+                "description": schema.get("description") or name,
+                "inputSchema": schema.get("parameters") or
+                {"type": "object", "properties": {}},
+                "annotations": {
+                    "readOnlyHint": bool(annotations.get("read_only")),
+                    "destructiveHint": bool(
+                        annotations.get("destructive")),
+                    "idempotentHint": bool(annotations.get("idempotent")),
+                    "openWorldHint": bool(annotations.get("open_world")),
+                },
+            }
+            if schema.get("output_schema"):
+                tool["outputSchema"] = schema["output_schema"]
+            out.append(tool)
+        fingerprint = f"{len(out)}:{','.join(t['name'] for t in out)}"
+        if self._tools_fingerprint and \
+                fingerprint != self._tools_fingerprint:
+            self._broadcast("notifications/tools/list_changed", {})
+        self._tools_fingerprint = fingerprint
+        return out
+
+    def _tools_list(self, params: dict[str, Any]) -> dict[str, Any]:
+        tools = list(_MCP_TOOLS)
+        if self.tools_mode == "native":
+            tools = [t for t in tools if t["name"] != "tool_call"]
+        tools = tools + self._native_tools()
+        return self._paginate(tools, "tools", params)
+
     def _tools_call(self, params: dict[str, Any],
                     emit: EmitFn) -> dict[str, Any]:
         name = params.get("name")
@@ -593,14 +891,15 @@ class MCPServer:
             "tool_call": self._tool_tool_call,
             "research_run": self._tool_research_run,
         }.get(name)
-        if handler is None:
-            self._notify("error", f"unknown tool {name!r}")
-            return self._tool_error(f"unknown tool {name!r}")
-        # Progress: the spec lets the receiver MAY send notifications; the
-        # progress value MUST increase and MUST stop after completion.
         self._report_progress(progress_token, 1, message=f"running {name}")
         try:
-            return handler(arguments)
+            if handler is not None:
+                return handler(arguments)
+            # Native registry tool (strip the configured prefix).
+            prefix = str(self._opt("server_tool_prefix", "") or "")
+            tool_name = name[len(prefix):] if prefix and \
+                name.startswith(prefix) else name
+            return self._call_registry_tool(tool_name, arguments)
         except MCPError as exc:
             self._notify("error", f"tool {name} failed: {exc}")
             return self._tool_error(str(exc))
@@ -615,8 +914,6 @@ class MCPServer:
     @staticmethod
     def _tool_ok(text: str,
                  structured: dict[str, Any] | None = None) -> dict[str, Any]:
-        # Both shapes, like the official SDK: structuredContent for modern
-        # clients, plain text content for backward compatibility.
         result: dict[str, Any] = {
             "content": [{"type": "text", "text": text}],
             "isError": False,
@@ -629,11 +926,31 @@ class MCPServer:
     def _tool_error(text: str) -> dict[str, Any]:
         return {"content": [{"type": "text", "text": text}], "isError": True}
 
+    @staticmethod
+    def _require_str(args: dict[str, Any], key: str) -> str:
+        value = args.get(key)
+        if not isinstance(value, str) or not value.strip():
+            raise MCPError(f"'{key}' must be a non-empty string",
+                           INVALID_PARAMS)
+        return value.strip()
+
+    @staticmethod
+    def _int_arg(args: dict[str, Any], key: str, default: int,
+                 ceiling: int) -> int:
+        raw = args.get(key, default)
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            raise MCPError(f"'{key}' must be an integer", INVALID_PARAMS)
+        value = max(1, int(raw))
+        if ceiling > 0:
+            value = min(ceiling, value)
+        return value
+
     def _tool_memory_query(self, args: dict[str, Any]) -> dict[str, Any]:
-        query = (args.get("query") or "").strip()
-        if not query:
-            raise MCPError("'query' must not be empty", INVALID_PARAMS)
-        limit = max(1, min(50, int(args.get("limit", 8))))
+        self._require_cap("mem.read")
+        query = self._require_str(args, "query")
+        limit = self._int_arg(
+            args, "limit", 8,
+            int(self._opt("server_memory_limit_max", 0) or 0))
         hybrid = bool(args.get("hybrid", False))
         recall = self.two_tier.recall(query, limit=limit, hybrid=hybrid)
         facts = list(recall.texts or [])[:limit]
@@ -643,29 +960,38 @@ class MCPServer:
 
     def _tool_memory_write(self, args: dict[str, Any]) -> dict[str, Any]:
         self._require_cap("mem.write")
-        text = (args.get("text") or "").strip()
-        if not text:
-            raise MCPError("'text' must not be empty", INVALID_PARAMS)
-        confidence = max(0.0, min(1.0, float(args.get("confidence", 0.7))))
+        text = self._require_str(args, "text")
+        raw_conf = args.get("confidence", 0.7)
+        if isinstance(raw_conf, bool) or \
+                not isinstance(raw_conf, (int, float)):
+            raise MCPError("'confidence' must be a number", INVALID_PARAMS)
+        confidence = max(0.0, min(1.0, float(raw_conf)))
         fact = self.two_tier.facts.add_fact(text, confidence=confidence)
         structured = {"id": fact.id, "text": fact.text,
                       "confidence": fact.confidence}
         self._notify("info", f"memory fact written: {fact.id}")
+        self._broadcast("notifications/resources/updated",
+                        {"uri": "devon://memory/facts"})
+        self._broadcast("notifications/resources/list_changed", {})
         return self._tool_ok(json.dumps(structured, ensure_ascii=False),
                              structured)
 
     def _tool_tool_call(self, args: dict[str, Any]) -> dict[str, Any]:
         tool = args.get("tool")
+        if not isinstance(tool, str) or not tool:
+            return self._tool_error("tool_call requires a 'tool' name")
         tool_args = args.get("arguments") or {}
-        if self.registry is None:
-            return self._tool_error("no tool registry configured")
         if not isinstance(tool_args, dict):
             return self._tool_error("tool 'arguments' must be an object")
-        # These names belong to the registry call frame: splatting them
-        # into registry.call would collide with the frame's own keywords
-        # and surface as an opaque TypeError. ('idempotency_key' is the
-        # one exception — the server derives it below, overwriting any
-        # client value by design.)
+        return self._call_registry_tool(tool, tool_args)
+
+    def _call_registry_tool(self, tool: str,
+                            tool_args: dict[str, Any]) -> dict[str, Any]:
+        self._ensure_context()
+        if self.registry is None:
+            return self._tool_error(
+                "no tool registry configured (server_stdio_mode=memory "
+                "serves memory only)")
         reserved = sorted({"actor", "capabilities", "confirmation"}
                           .intersection(tool_args))
         if reserved:
@@ -674,58 +1000,112 @@ class MCPServer:
                 f"{', '.join(reserved)} — actor and capabilities come "
                 "from the caller's principal")
         from ..core.result import Ok
-        # Idempotency: a client that times out retries the SAME
-        # JSON-RPC request (same id). Key the registry call on
-        # (principal, session, request id) so the retry replays the
-        # recorded result instead of re-applying the effect. A
-        # notification carries no id → no key → unkeyed, as before.
-        call_args = dict(tool_args) if isinstance(tool_args, dict) \
-            else tool_args
+        call_args = dict(tool_args)
         msg_id = getattr(self._emit_tls, "msg_id", None)
-        if msg_id is not None and isinstance(tool, str) and tool \
-                and isinstance(call_args, dict):
+        if msg_id is not None:
             from ..core.idempotency_keys import derive_idempotency_key
-
             principal_name = str(
                 getattr(self.principal, "name", "") or "anon")
+            session = self._current_session()
+            scope = session.id if session is not None else self._session_id
             key = derive_idempotency_key(
-                f"mcp:{principal_name}:{self._session_id}:{msg_id}",
-                tool, call_args)
+                f"mcp:{principal_name}:{scope}:{msg_id}", tool, call_args)
             if key:
                 call_args["idempotency_key"] = key
+        confirmation = self._maybe_elicit_confirmation(tool, call_args)
         outcome = self.registry.call(
             tool, actor=f"mcp:{self.principal.name}",
-            capabilities=self.principal.grant, **call_args)
+            capabilities=self.principal.grant,
+            confirmation=confirmation, **call_args)
         if isinstance(outcome, Ok):
             value = outcome.unwrap()
-            structured = {"tool": tool, "ok": True}
+            structured: dict[str, Any] = {"tool": tool, "ok": True}
+            try:
+                json.dumps(value)
+                structured["result"] = value
+            except (TypeError, ValueError):
+                structured["result"] = str(value)
             text = (value if isinstance(value, str)
                     else json.dumps(value, ensure_ascii=False, default=str))
             return self._tool_ok(text, structured)
         err = outcome.error if hasattr(outcome, "error") else outcome
         return self._tool_error(str(getattr(err, "message", err)))
 
+    def _maybe_elicit_confirmation(self, tool: str,
+                                   call_args: dict[str, Any]) -> str | None:
+        """Confirm-required tool + elicitation-capable client → ask the
+        human in the client, then mint the registry token. Anything
+        else returns None and the registry refuses honestly."""
+        if str(self._opt("server_elicitation", "confirm")).lower() != "confirm":
+            return None
+        session = self._current_session()
+        if session is None or \
+                "elicitation" not in session.client_capabilities:
+            return None
+        registry = self.registry
+        spec = registry.get(tool) if registry is not None else None
+        if spec is None:
+            return None
+        from ..core.policy import Capability
+        needs_confirm = bool(spec.confirm) or \
+            spec.capability in Capability.CONFIRMABLE
+        if not needs_confirm or spec.confirm == "biometric":
+            return None
+        policy = getattr(self.context, "policy", None)
+        if policy is None:
+            return None
+        try:
+            result = self._server_request("elicitation/create", {
+                "mode": "form",
+                "message": f"Devon tool {tool!r} "
+                           f"({spec.capability}) wants to run with "
+                           f"arguments {json.dumps(call_args, default=str)[:500]}. "
+                           f"Allow it?",
+                "requestedSchema": {
+                    "type": "object",
+                    "properties": {
+                        "confirm": {"type": "boolean",
+                                    "title": "Allow this tool call"},
+                    },
+                    "required": ["confirm"],
+                },
+            })
+        except MCPError as exc:
+            _log.info("mcp: elicitation for %s failed: %s", tool, exc)
+            return None
+        content = result.get("content") or {}
+        if result.get("action") != "accept" or \
+                not (isinstance(content, dict) and content.get("confirm")):
+            return None
+        from ..core.oversight import args_digest
+        digest_args = {k: v for k, v in call_args.items()
+                       if k != "idempotency_key"}
+        return policy.issue_confirmation(
+            spec.capability, args_digest=args_digest(digest_args))
+
     def _tool_research_run(self, args: dict[str, Any]) -> dict[str, Any]:
         self._require_cap("model.call")
-        topic = (args.get("topic") or "").strip()
-        if not topic:
-            raise MCPError("'topic' must not be empty", INVALID_PARAMS)
+        topic = self._require_str(args, "topic")
         queries = args.get("queries") or [topic]
-        max_results = max(1, min(20, int(args.get("max_results", 6))))
+        if isinstance(queries, str):
+            queries = [queries]
+        if not isinstance(queries, list) or \
+                not all(isinstance(q, str) for q in queries):
+            raise MCPError("'queries' must be an array of strings",
+                           INVALID_PARAMS)
+        max_results = self._int_arg(
+            args, "max_results", 6,
+            int(self._opt("server_research_max_results", 0) or 0))
+        self._ensure_context()
         if self.registry is None:
             return self._tool_error("no tool registry configured "
                                     "(research needs web_search)")
         from ..research.pipeline import ResearchContext, ResearchJob, run_job
-        # ResearchJob requires an id (every other caller passes one);
-        # omitting it made this tool fail with a TypeError on every call.
         job = ResearchJob(id=f"mcp-{uuid.uuid4().hex[:12]}", topic=topic,
                           queries=list(queries), max_results=max_results)
         rctx = ResearchContext(db=getattr(self.context, "db", None),
                                registry=self.registry)
         findings = run_job(job, rctx)
-        # Includes 'detail' — the field the tool's own outputSchema
-        # advertises (a second, unreachable copy of this block used to
-        # be the only place it appeared).
         structured = {
             "topic": topic,
             "findings": [
@@ -739,13 +1119,6 @@ class MCPServer:
 
     # ── completion ─────────────────────────────────────────────────────
     def _completion_complete(self, params: dict[str, Any]) -> dict[str, Any]:
-        """Argument autocompletion (spec: server/utilities/completion).
-
-        ``ref`` is ``{"type": "ref/prompt", "name": ...}`` or
-        ``{"type": "ref/resource", "uri": ...}``; ``argument`` is
-        ``{"name": ..., "value": ...}``. The referenced prompt/resource
-        must exist. At most 100 values are returned (spec cap).
-        """
         ref = params.get("ref") or {}
         argument = params.get("argument") or {}
         arg_name = argument.get("name")
@@ -764,27 +1137,26 @@ class MCPServer:
         else:
             raise MCPError(f"unknown completion ref type {ref_type!r}",
                            INVALID_PARAMS)
-        values = [v for v in values if v.startswith(value)][:100]
-        return {"completion": {"values": values, "total": len(values),
-                               "hasMore": False}}
+        matched = [v for v in values if v.startswith(value)]
+        page = matched[:100]  # spec cap on returned values
+        return {"completion": {"values": page, "total": len(matched),
+                               "hasMore": len(matched) > len(page)}}
 
     def _complete_prompt_argument(self, prompt_name: str, arg_name: str,
                                   value: str) -> list[str]:
-        _ = value  # prefix filtering happens in _completion_complete
-        if prompt_name == "devon-brief" and arg_name == "topic":
-            # Real suggestions: recent active memory facts make good
-            # briefing topics.
+        _ = value
+        if arg_name in ("topic", "subject"):
             try:
-                facts = self._list_active_facts(limit=50)
+                facts = self._list_active_facts(limit=0)
                 seen: set[str] = set()
                 out: list[str] = []
                 for f in facts:
                     topic = str(f.get("text") or "").strip()
                     if topic and topic not in seen:
                         seen.add(topic)
-                        out.append(topic[:120])
+                        out.append(topic)
                 return out
-            except Exception:  # noqa: BLE001 - completion never breaks
+            except Exception:  # noqa: BLE001
                 return []
         return []
 
@@ -794,9 +1166,9 @@ class MCPServer:
         if uri == "devon://memory/facts/{id}" and arg_name == "id":
             try:
                 return [str(f.get("id"))
-                        for f in self._list_active_facts(limit=100)
+                        for f in self._list_active_facts(limit=0)
                         if f.get("id")]
-            except Exception:  # noqa: BLE001 - completion never breaks
+            except Exception:  # noqa: BLE001
                 return []
         if not uri or uri == "devon://memory/facts":
             return [r["uri"] for r in _RESOURCES] + [
@@ -804,16 +1176,36 @@ class MCPServer:
         return []
 
     # ── resources ──────────────────────────────────────────────────────
+    def _resources_subscribe(self, params: dict[str, Any],
+                             *, subscribe: bool) -> dict[str, Any]:
+        uri = params.get("uri")
+        if not isinstance(uri, str) or not uri:
+            raise MCPError("resources/subscribe requires 'uri'",
+                           INVALID_PARAMS)
+        session = self._current_session()
+        if session is not None:
+            if subscribe:
+                session.subscriptions.add(uri)
+            else:
+                session.subscriptions.discard(uri)
+        return {}
+
     def _resources_read(self, params: dict[str, Any]) -> dict[str, Any]:
         uri = params.get("uri")
-        if uri == "devon://memory/facts":
-            payload = self._list_active_facts()
+        if uri == "devon://system/status":
+            payload: Any = self.status()
+        elif uri == "devon://memory/facts":
+            self._require_cap("mem.read")
+            payload = self._list_active_facts(limit=0)
         elif uri == "devon://memory/entities":
+            self._require_cap("mem.read")
             payload = self._read_entities()
         elif uri == "devon://memory/timeline":
-            payload = self._read_timeline()
+            self._require_cap("mem.read")
+            payload = self._read_timeline(limit=0)
         elif isinstance(uri, str) and uri.startswith(
                 "devon://memory/facts/"):
+            self._require_cap("mem.read")
             fact_id = uri[len("devon://memory/facts/"):]
             fact = self._read_fact(fact_id)
             if fact is None:
@@ -821,25 +1213,18 @@ class MCPServer:
                                RESOURCE_NOT_FOUND)
             payload = fact
         else:
-            # A URI this server does not know is a missing RESOURCE
-            # (-32002), the same code the known-prefix/missing-fact case
-            # above already uses — not invalid params.
             raise MCPError(f"unknown resource {uri!r}", RESOURCE_NOT_FOUND)
         return {"contents": [{
             "uri": uri, "mimeType": "application/json",
             "text": json.dumps(payload, ensure_ascii=False)}]}
 
     def _read_fact(self, fact_id: str) -> dict[str, Any] | None:
-        """One active fact by id (backs the resource template)."""
         try:
             rows = self.two_tier.db.query(
                 "SELECT id, text, confidence, valid_from, valid_to "
                 "FROM tier_facts WHERE id = ? AND active = 1", (fact_id,))
         except Exception as exc:  # noqa: BLE001
             _log.debug("mcp: fact read failed", exc_info=True)
-            # a sick DB is a server error, not "no such fact" — the
-            # caller turns None into RESOURCE_NOT_FOUND, so an existing
-            # fact must not be reported missing on a read failure
             raise MCPError(f"fact read failed for {fact_id!r}",
                            INTERNAL_ERROR) from exc
         if not rows:
@@ -851,27 +1236,31 @@ class MCPServer:
                 "valid_to": (float(r["valid_to"])
                              if r["valid_to"] is not None else None)}
 
-    def _list_active_facts(self, limit: int = 100) -> list[dict[str, Any]]:
+    def _list_active_facts(self, limit: int = 0) -> list[dict[str, Any]]:
+        """Active facts, newest first. limit=0 = all (no hard cap).
+        A sick DB is an error, never a lying empty list."""
+        sql = ("SELECT id, text, confidence, valid_from, valid_to "
+               "FROM tier_facts WHERE active = 1 "
+               "ORDER BY created_at DESC")
         try:
-            rows = self.two_tier.db.query(
-                "SELECT id, text, confidence, valid_from, valid_to "
-                "FROM tier_facts WHERE active = 1 "
-                "ORDER BY created_at DESC LIMIT ?", (limit,))
-            return [{"id": str(r["id"]), "text": str(r["text"]),
-                     "confidence": float(r["confidence"]),
-                     "valid_from": float(r["valid_from"]),
-                     "valid_to": (float(r["valid_to"])
-                                  if r["valid_to"] is not None else None)}
-                    for r in rows]
-        except Exception:  # noqa: BLE001
+            if limit > 0:
+                rows = self.two_tier.db.query(sql + " LIMIT ?", (limit,))
+            else:
+                rows = self.two_tier.db.query(sql)
+        except Exception as exc:  # noqa: BLE001
             _log.debug("mcp: fact listing failed", exc_info=True)
-            return []
+            raise MCPError("fact listing failed", INTERNAL_ERROR) from exc
+        return [{"id": str(r["id"]), "text": str(r["text"]),
+                 "confidence": float(r["confidence"]),
+                 "valid_from": float(r["valid_from"]),
+                 "valid_to": (float(r["valid_to"])
+                              if r["valid_to"] is not None else None)}
+                for r in rows]
 
-    def _read_timeline(self, limit: int = 100) -> list[dict[str, Any]]:
+    def _read_timeline(self, limit: int = 0) -> list[dict[str, Any]]:
         try:
             rows = self.two_tier.db.query(
-                "SELECT id FROM tier_facts ORDER BY created_at DESC LIMIT ?",
-                (limit,))
+                "SELECT id FROM tier_facts ORDER BY created_at DESC")
             payload: list[dict[str, Any]] = []
             seen: set[str] = set()
             for r in rows:
@@ -884,57 +1273,105 @@ class MCPServer:
                             "valid_to": f.valid_to,
                             "supersedes": f.supersedes})
             payload.sort(key=lambda f: f["valid_from"], reverse=True)
-            return payload[:limit]
-        except Exception:  # noqa: BLE001
+            return payload[:limit] if limit > 0 else payload
+        except MCPError:
+            raise
+        except Exception as exc:  # noqa: BLE001
             _log.debug("mcp: timeline read failed", exc_info=True)
-            return []
+            raise MCPError("timeline read failed",
+                           INTERNAL_ERROR) from exc
 
     def _read_entities(self) -> list[dict[str, Any]]:
         try:
-            from ..memory.types import ENTITY_TYPES
             from pathlib import Path
-            import os as _os
-            base = Path(_os.path.expanduser("~/.nomorals/memory/entities"))
+            from ..memory.types import ENTITY_TYPES
+            home = getattr(self.settings, "home_path", None)
+            base = (Path(home) / "memory" / "entities") if home else \
+                Path(os.path.expanduser("~/.nomorals/memory/entities"))
             out: list[dict[str, Any]] = []
             if base.is_dir():
                 for etype in ENTITY_TYPES:
                     d = base / etype
                     if not d.is_dir():
                         continue
-                    for fp in sorted(d.glob("*.json"))[:200]:
+                    for fp in sorted(d.glob("*.json")):
                         try:
                             out.append(json.loads(fp.read_text()))
-                        except Exception:  # noqa: BLE001 - skip bad files
+                        except Exception:  # noqa: BLE001
                             continue
             return out
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
             _log.debug("mcp: entity read failed", exc_info=True)
-            return []
+            raise MCPError("entity read failed", INTERNAL_ERROR) from exc
 
     def _prompts_get(self, params: dict[str, Any]) -> dict[str, Any]:
         name = params.get("name")
-        if name != "devon-brief":
-            raise MCPError(f"unknown prompt {name!r}", INVALID_PARAMS)
         args = params.get("arguments") or {}
-        topic = (args.get("topic") or "today").strip()
+        if not isinstance(args, dict):
+            raise MCPError("'arguments' must be an object", INVALID_PARAMS)
+        if name == "devon-brief":
+            topic = args.get("topic")
+            if not isinstance(topic, str) or not topic.strip():
+                raise MCPError("prompt 'devon-brief' requires 'topic'",
+                               INVALID_PARAMS)
+            text = (f"Give me a concise briefing on {topic.strip()}, "
+                    "grounded in what you remember about me.")
+            description = "Ask Devon for a concise briefing"
+        elif name == "devon-recall":
+            subject = args.get("subject")
+            if not isinstance(subject, str) or not subject.strip():
+                raise MCPError("prompt 'devon-recall' requires 'subject'",
+                               INVALID_PARAMS)
+            text = (f"What do you remember about {subject.strip()}? "
+                    "Use memory_query first and cite what you find.")
+            description = "Ask Devon what she remembers"
+        else:
+            raise MCPError(f"unknown prompt {name!r}", INVALID_PARAMS)
         return {
-            "description": "Ask Devon for a concise briefing",
+            "description": description,
             "messages": [{
                 "role": "user",
-                "content": {"type": "text",
-                            "text": f"Give me a concise briefing on {topic}, "
-                                    "grounded in what you remember about me."},
+                "content": {"type": "text", "text": text},
             }],
         }
+
+    # ── status / serve ─────────────────────────────────────────────────
+    def status(self) -> dict[str, Any]:
+        with self._lock:
+            sessions = [{
+                "id": s.id[:8],
+                "client": s.client_info.get("name", ""),
+                "protocol": s.protocol_version,
+                "subscriptions": sorted(s.subscriptions),
+                "age_s": round(time.time() - s.created, 1),
+            } for s in self._sessions.values()]
+        return {
+            "name": SERVER_NAME,
+            "version": SERVER_VERSION,
+            "protocol_versions": list(_MCP_VERSIONS),
+            "tools_mode": self.tools_mode,
+            "expose": str(self._opt("server_expose", "granted")),
+            "registry_wired": self.registry is not None,
+            "sessions": sessions,
+        }
+
+    def serve(self, stdin: Any = None, stdout: Any = None) -> int:
+        """Serve MCP over stdio (the expose_dormant entry point)."""
+        return self.run_stdio(stdin=stdin, stdout=stdout)
 
     # ── stdio transport ────────────────────────────────────────────────
     @staticmethod
     def _read_stdio_message(stream: Any) -> dict[str, Any] | None:
-        first = stream.readline()
-        if not first:
-            return None
+        while True:
+            first = stream.readline()
+            if not first:
+                return None
+            if first.strip():
+                break  # blank lines never kill the server
         if first.strip().lower().startswith(b"content-length:"):
             length = int(first.split(b":", 1)[1].strip())
+            if length < 0:
+                raise ValueError(f"negative Content-Length {length}")
             while True:
                 line = stream.readline()
                 if not line or line.strip() in (b"", b"\r"):
@@ -943,78 +1380,180 @@ class MCPServer:
             if not raw:
                 return None
             return json.loads(raw.decode("utf-8"))
-        line = first.strip()
-        if not line:
-            return None
-        return json.loads(line.decode("utf-8"))
+        return json.loads(first.strip().decode("utf-8"))
 
     def run_stdio(self, stdin: Any = None, stdout: Any = None) -> int:
         """Serve MCP over stdio. Logs go to stderr; stdout is pure
-        JSON-RPC. Returns 0 on clean EOF."""
+        JSON-RPC. Concurrent dispatch by default (a slow tool call
+        never blocks ping); notifications/cancelled suppresses the
+        cancelled response. Returns 0 on clean EOF/disconnect."""
         stdin = stdin if stdin is not None else sys.stdin.buffer
         stdout = stdout if stdout is not None else sys.stdout.buffer
+        write_lock = threading.Lock()
+        session = self._get_session(self._session_id, create=True)
+        assert session is not None
 
         def emit(notification: dict[str, Any]) -> None:
-            # Real server→client notifications (notifications/progress,
-            # notifications/message) ride the same stdout channel as
-            # responses — plain newline-delimited JSON-RPC frames.
-            stdout.write((json.dumps(notification, ensure_ascii=False) + "\n"
-                          ).encode("utf-8"))
-            stdout.flush()
-
-        _log.info("mcp: serving over stdio")
-        while True:
-            try:
-                msg = self._read_stdio_message(stdin)
-            except (json.JSONDecodeError, ValueError, UnicodeDecodeError) as exc:
-                stdout.write((json.dumps(
-                    self._err(None, PARSE_ERROR, f"parse error: {exc}")
-                ) + "\n").encode("utf-8"))
+            raw = (json.dumps(notification, ensure_ascii=False) + "\n"
+                   ).encode("utf-8")
+            with write_lock:
+                stdout.write(raw)
                 stdout.flush()
-                continue
-            except OSError as exc:
-                _log.info("mcp: stdio read failed: %s", exc)
-                break
-            if msg is None:
-                break
-            response = self.handle_batch(msg, emit)
+
+        session.emit = emit
+        concurrency = str(self._opt("server_concurrency",
+                                    "concurrent")).lower()
+        max_workers = int(self._opt("server_max_workers", 0) or 0)
+        semaphore = (threading.Semaphore(max_workers)
+                     if max_workers > 0 else None)
+        workers: list[threading.Thread] = []
+
+        def handle(msg: Any) -> None:
+            try:
+                response = self.handle_batch(msg, emit, session=session)
+            except (BrokenPipeError, ConnectionResetError):
+                return
             if response is None:
-                continue
+                return
             if isinstance(response, list) and not response:
-                continue
-            stdout.write((json.dumps(response, ensure_ascii=False) + "\n"
-                          ).encode("utf-8"))
-            stdout.flush()
+                return
+            try:
+                emit(response)  # type: ignore[arg-type]
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+        _log.info("mcp: serving over stdio (%s)", concurrency)
+        try:
+            while True:
+                try:
+                    msg = self._read_stdio_message(stdin)
+                except (json.JSONDecodeError, ValueError,
+                        UnicodeDecodeError) as exc:
+                    try:
+                        emit(self._err(None, PARSE_ERROR,
+                                       f"parse error: {exc}"))
+                    except (BrokenPipeError, ConnectionResetError):
+                        break
+                    continue
+                except OSError as exc:
+                    _log.info("mcp: stdio read failed: %s", exc)
+                    break
+                if msg is None:
+                    break
+                # Replies to server→client requests route inline so a
+                # blocked elicitation unblocks even in sequential mode.
+                if isinstance(msg, dict) and "method" not in msg and \
+                        ("result" in msg or "error" in msg):
+                    self.handle_client_response(session, msg)
+                    continue
+                if concurrency == "sequential":
+                    handle(msg)
+                else:
+                    def _run(m: Any = msg) -> None:
+                        if semaphore is not None:
+                            with semaphore:
+                                handle(m)
+                        else:
+                            handle(m)
+                    worker = threading.Thread(
+                        target=_run, name="mcp-stdio-worker", daemon=True)
+                    workers.append(worker)
+                    worker.start()
+        except (BrokenPipeError, ConnectionResetError):
+            _log.info("mcp: stdio client disconnected")
+        # EOF: drain in-flight work — a client that half-closed stdin
+        # is still reading responses. No timeout: the client owns
+        # the process lifetime and can kill a hung tool.
+        for worker in workers:
+            worker.join()
         _log.info("mcp: stdio EOF, shutting down")
         return 0
 
     # ── HTTP transport ─────────────────────────────────────────────────
     def handle_http(self, body: Any, *, principal: Any = None) -> Any:
-        """Buffered HTTP: one JSON-RPC message/batch → response payload.
-
-        Server→client notifications (progress, log messages) are only
-        delivered over stdio; buffered HTTP returns just the final
-        response (same documented trade-off as ACP's handle_http)."""
-
+        """Buffered HTTP compat: one JSON-RPC message/batch → payload."""
         def emit(notification: dict[str, Any]) -> None:
             _ = notification
-
         return self.handle_batch(body, emit, principal=principal)
+
+    def handle_http_request(
+            self, body: Any, *, principal: Any = None,
+            session_id: str | None = None,
+            emit: EmitFn | None = None,
+            ) -> tuple[int, dict[str, str], Any]:
+        """Streamable-HTTP semantics: session issuance on initialize,
+        unknown session → 404, notifications/responses → 202.
+        Returns (status, extra_headers, payload-or-None)."""
+        messages = body if isinstance(body, list) else [body]
+        is_initialize = any(
+            isinstance(m, dict) and m.get("method") == "initialize"
+            for m in messages)
+        session: _Session | None = None
+        headers: dict[str, str] = {}
+        if session_id:
+            session = self._get_session(session_id)
+            if session is None and not is_initialize:
+                return 404, headers, {
+                    "jsonrpc": "2.0", "id": None,
+                    "error": {"code": INVALID_REQUEST,
+                              "message": "unknown or expired session; "
+                                         "re-initialize"}}
+        if is_initialize:
+            session = self._get_session(None, create=True)
+            assert session is not None
+            headers["Mcp-Session-Id"] = session.id
+        if session is not None:
+            if principal is not None:
+                session.principal = principal
+            if emit is not None:
+                session.emit = emit
+        collected: list[dict[str, Any]] = []
+
+        def _emit(notification: dict[str, Any]) -> None:
+            collected.append(notification)
+            if emit is not None:
+                emit(notification)
+
+        response = self.handle_batch(body, _emit, principal=principal,
+                                     session=session)
+        if response is None or (isinstance(response, list)
+                                and not response):
+            return 202, headers, None
+        if emit is not None:
+            # SSE mode: notifications already streamed; the caller
+            # streams the response frame too.
+            return 200, headers, response
+        return 200, headers, response
+
+
+class _suppress_attr:
+    def __enter__(self) -> None:
+        return None
+
+    def __exit__(self, exc_type: Any, *exc: Any) -> bool:
+        return exc_type is AttributeError
 
 
 # ── mounting on the existing API server ────────────────────────────────
 
+def _origin_allowed(origin: str | None, mcp: MCPServer) -> bool:
+    """DNS-rebinding guard: no Origin (non-browser client) or a
+    localhost/configured Origin passes; anything else is refused."""
+    if not origin:
+        return True
+    allowed = [str(o) for o in
+               (mcp._opt("server_allowed_origins", []) or [])]  # noqa: SLF001
+    if "*" in allowed or origin in allowed:
+        return True
+    from urllib.parse import urlparse
+    host = (urlparse(origin).hostname or "").lower()
+    return host in ("localhost", "127.0.0.1", "::1")
+
+
 def register_mcp(api_server: Any, mcp: MCPServer) -> None:
-    """Add ``POST /mcp`` (buffered JSON-RPC) to an APIServer, following the
-    register_acp pattern."""
-    api_server._mcp_server = mcp  # noqa: SLF001 - available for introspection
-    if mcp._principal_resolver is None:  # noqa: SLF001 - mount wiring
-        # The mounted server must act as the principal each HTTP request
-        # resolved to — never as one fixed server-wide principal (that
-        # both escalated narrow named principals to the bounded local
-        # grant and downgraded the owner to it). Outside an in-flight
-        # request (direct handler calls, tests) the server's own
-        # configured principal applies.
+    """Mount Streamable HTTP MCP on an APIServer: POST/GET/DELETE /mcp."""
+    api_server._mcp_server = mcp  # noqa: SLF001
+    if mcp._principal_resolver is None:  # noqa: SLF001
         own = mcp._principal  # noqa: SLF001
 
         def _resolve_inflight() -> Any:
@@ -1023,34 +1562,260 @@ def register_mcp(api_server: Any, mcp: MCPServer) -> None:
             return resolved if resolved is not None else own
 
         mcp._principal_resolver = _resolve_inflight  # noqa: SLF001
-    # JSON-RPC batches are valid bodies for this route.
     batch_routes = getattr(api_server, "_batch_routes", None)
     if batch_routes is not None:
         batch_routes.add(("POST", "/mcp"))
 
     @api_server.route("POST", "/mcp",
-                      description="Model Context Protocol: JSON-RPC 2.0 "
-                                  "endpoint (initialize, tools/list, "
-                                  "tools/call, resources/*). Buffered.")
-    def mcp_endpoint(body: dict[str, Any],
-                     query: dict[str, str]) -> dict[str, Any]:
+                      description="Model Context Protocol: Streamable "
+                                  "HTTP JSON-RPC endpoint (initialize, "
+                                  "tools/list, tools/call, resources/*, "
+                                  "prompts/*).")
+    def mcp_endpoint(body: dict[str, Any], query: dict[str, str],
+                     headers: dict[str, str] | None = None) -> Any:
         _ = query
-        return mcp.handle_http(body)
+        headers = {str(k).lower(): v for k, v in (headers or {}).items()}
+        if not _origin_allowed(headers.get("origin"), mcp):
+            return {"jsonrpc": "2.0", "id": None,
+                    "error": {"code": INVALID_REQUEST,
+                              "message": "origin not allowed"}}
+        status, extra, payload = mcp.handle_http_request(
+            body, session_id=headers.get("mcp-session-id"))
+        if payload is None:
+            return {"jsonrpc": "2.0", "id": None, "result": {}}
+        if extra:
+            # Session id also rides in the payload meta for buffered
+            # clients that cannot read headers through this router;
+            # SSE/real-header path sets the actual header.
+            if isinstance(payload, dict) and "result" in payload and \
+                    isinstance(payload["result"], dict):
+                payload = dict(payload)
+                result = dict(payload["result"])
+                result["_meta"] = {"mcpSessionId":
+                                   extra.get("Mcp-Session-Id")}
+                payload["result"] = result
+        _ = status
+        return payload
+
+
+def serve_mcp_http(handler: Any, api_server: Any, mcp: MCPServer,
+                   method: str, raw_body: bytes, *,
+                   principal: Any = None) -> None:
+    """Serve /mcp with real Streamable-HTTP semantics from the HTTP
+    handler's special case (mirrors the ACP SSE precedent):
+    POST JSON or SSE by Accept, GET notification stream, DELETE
+    session termination. Session + Origin + protocol-version
+    headers are honored here, where headers are visible."""
+    headers = {str(k).lower(): v for k, v in handler.headers.items()}
+
+    def _send_json(status: int, payload: Any,
+                   extra: dict[str, str] | None = None) -> None:
+        raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        handler.send_response(status)
+        handler.send_header("Content-Type", "application/json")
+        handler.send_header("Content-Length", str(len(raw)))
+        handler.send_header("Cache-Control", "no-store")
+        for key, value in (extra or {}).items():
+            handler.send_header(key, value)
+        handler.end_headers()
+        handler.wfile.write(raw)
+
+    if not _origin_allowed(headers.get("origin"), mcp):
+        _send_json(403, {"jsonrpc": "2.0", "id": None,
+                         "error": {"code": INVALID_REQUEST,
+                                   "message": "origin not allowed"}})
+        return
+    protocol = headers.get("mcp-protocol-version")
+    if protocol and protocol not in _MCP_VERSIONS:
+        _send_json(400, {"jsonrpc": "2.0", "id": None,
+                         "error": {"code": INVALID_REQUEST,
+                                   "message": f"unsupported MCP-Protocol-"
+                                              f"Version {protocol!r}"}})
+        return
+    session_id = headers.get("mcp-session-id")
+
+    if method == "DELETE":
+        if session_id and mcp.terminate_session(session_id):
+            handler.send_response(204)
+            handler.end_headers()
+        else:
+            _send_json(404, {"jsonrpc": "2.0", "id": None,
+                             "error": {"code": INVALID_REQUEST,
+                                       "message": "unknown session"}})
+        return
+
+    if method == "GET":
+        session = mcp._get_session(session_id) if session_id else None  # noqa: SLF001
+        if session is None:
+            _send_json(404, {"jsonrpc": "2.0", "id": None,
+                             "error": {"code": INVALID_REQUEST,
+                                       "message": "GET /mcp needs a "
+                                                  "live Mcp-Session-Id "
+                                                  "(initialize first)"}})
+            return
+        handler.send_response(200)
+        handler.send_header("Content-Type", "text/event-stream")
+        handler.send_header("Cache-Control", "no-store")
+        handler.send_header("X-Accel-Buffering", "no")
+        handler.end_headers()
+        frames: queue.Queue = queue.Queue()
+
+        def _emit(notification: dict[str, Any]) -> None:
+            frames.put(notification)
+
+        session.emit = _emit
+        try:
+            while True:
+                try:
+                    frame = frames.get(timeout=15)
+                except queue.Empty:
+                    handler.wfile.write(b": keepalive\n\n")
+                    handler.wfile.flush()
+                    continue
+                raw = ("data: " + json.dumps(frame, ensure_ascii=False)
+                       + "\n\n").encode("utf-8")
+                handler.wfile.write(raw)
+                handler.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            if session.emit is _emit:
+                session.emit = None
+        return
+
+    # POST
+    try:
+        body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        _send_json(400, {"jsonrpc": "2.0", "id": None,
+                         "error": {"code": PARSE_ERROR,
+                                   "message": "body is not valid JSON"}})
+        return
+    wants_sse = "text/event-stream" in headers.get("accept", "").lower()
+    if not wants_sse:
+        status, extra, payload = mcp.handle_http_request(
+            body, principal=principal, session_id=session_id)
+        if payload is None:
+            handler.send_response(202)
+            for key, value in extra.items():
+                handler.send_header(key, value)
+            handler.end_headers()
+            return
+        _send_json(status, payload, extra)
+        return
+    # SSE: notifications first, then the response. Handling runs
+    # before headers so initialize can put Mcp-Session-Id on the
+    # wire (spec: session id rides the initialize response header).
+    buffered: list[dict[str, Any]] = []
+    status, extra, payload = mcp.handle_http_request(
+        body, principal=principal, session_id=session_id,
+        emit=buffered.append)
+    handler.send_response(status if payload is not None else 202)
+    handler.send_header("Content-Type", "text/event-stream")
+    handler.send_header("Cache-Control", "no-store")
+    handler.send_header("X-Accel-Buffering", "no")
+    for key, value in extra.items():
+        handler.send_header(key, value)
+    handler.end_headers()
+    try:
+        frames = list(buffered)
+        if payload is not None:
+            frames += payload if isinstance(payload, list) else [payload]
+        for frame in frames:
+            raw = ("data: " + json.dumps(frame, ensure_ascii=False)
+                   + "\n\n").encode("utf-8")
+            handler.wfile.write(raw)
+            handler.wfile.flush()
+    except (BrokenPipeError, ConnectionResetError, OSError):
+        pass
+
+
+def server_info(context: Any = None, *,
+                settings: Any = None) -> dict[str, Any]:
+    """How external clients connect to Devon's MCP server."""
+    settings = settings if settings is not None else \
+        getattr(context, "settings", None)
+    api = getattr(settings, "api", None)
+    host = str(getattr(api, "host", "") or "127.0.0.1")
+    port = int(getattr(api, "port", 0) or 8731)
+    python = sys.executable or "python"
+    stdio_command = f"{python} -m nomorals.api.mcp_server --stdio"
+    return {
+        "name": SERVER_NAME,
+        "version": SERVER_VERSION,
+        "protocol_versions": list(_MCP_VERSIONS),
+        "stdio_command": stdio_command,
+        "http_endpoint": f"http://{host}:{port}/mcp",
+        "http_mounted": bool(getattr(context, "_mcp_mounted", False)),
+        "tools_mode": str(_setting(settings, "server_tools", "both")),
+        "expose": str(_setting(settings, "server_expose", "granted")),
+        "sessions": 0,
+        "client_config": {
+            "mcpServers": {
+                "devon": {
+                    "command": python,
+                    "args": ["-m", "nomorals.api.mcp_server", "--stdio"],
+                }
+            }
+        },
+    }
 
 
 # ── stdio entry point ─────────────────────────────────────────────────
+
+def _build_stdio_context(mode: str, settings: Any) -> Any:
+    from ..agents.context import build_context
+    if mode == "full":
+        return build_context(settings, actor="mcp-stdio")
+    # standard: memory + full registry, no router probe/executor pool.
+    return build_context(settings, actor="mcp-stdio",
+                         with_router=False, with_executor=False)
+
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Devon MCP server (Model Context Protocol) over stdio")
     parser.add_argument("--stdio", action="store_true",
                         help="serve JSON-RPC 2.0 over stdin/stdout")
+    parser.add_argument("--mode", choices=["standard", "full", "memory"],
+                        default="",
+                        help="boot depth (default: mcp.server_stdio_mode)")
+    parser.add_argument("--principal",
+                        choices=["local", "owner", "token"], default="",
+                        help="principal grant (default: "
+                             "mcp.server_stdio_principal)")
     args = parser.parse_args(argv)
     if not args.stdio:
         parser.error("--stdio is required (MCP clients spawn this over stdio)")
-    # Lazy: stdio mode must not require a full app boot.
-    mcp = MCPServer()
-    return mcp.run_stdio()
+    # stdout is the protocol channel from here on (see below).
+    protocol_stdout = os.fdopen(os.dup(sys.stdout.fileno()), "wb")
+    sys.stdout = sys.stderr
+    from ..core.config import get_settings
+    settings = get_settings()
+    mode = args.mode or str(
+        _setting(settings, "server_stdio_mode", "standard")).lower()
+    principal_mode = args.principal or str(
+        _setting(settings, "server_stdio_principal", "local")).lower()
+    principal = None
+    if principal_mode == "owner":
+        from .server import OWNER_PRINCIPAL
+        principal = OWNER_PRINCIPAL
+    elif principal_mode == "token":
+        from .server import DEFAULT_PRINCIPAL, OWNER_PRINCIPAL
+        expected = str(getattr(getattr(settings, "api", None),
+                               "token", "") or "")
+        presented = os.environ.get("NM_MCP_TOKEN", "")
+        principal = OWNER_PRINCIPAL if expected and \
+            presented == expected else DEFAULT_PRINCIPAL
+        if principal is DEFAULT_PRINCIPAL:
+            _log.warning("mcp: NM_MCP_TOKEN missing/mismatched; serving "
+                         "with the bounded local grant")
+    mcp = MCPServer(settings=settings, principal=principal)
+    if mode != "memory":
+        mcp.set_context_factory(
+            lambda: _build_stdio_context(mode, settings))
+    _log.info("mcp: stdio mode=%s principal=%s", mode, principal_mode)
+    return mcp.run_stdio(stdout=protocol_stdout)
 
 
 if __name__ == "__main__":

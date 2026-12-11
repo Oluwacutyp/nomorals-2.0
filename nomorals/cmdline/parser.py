@@ -11,6 +11,7 @@ from ..version import __version__
 # renders this table. Aliases never collide with a canonical command name.
 CLI_ALIASES: dict[str, list[str]] = {
     "status": ["st"],
+    "mcp": [],
     "session": ["sess"],
     "chat": ["ch"],
     "mind": ["m"],
@@ -965,6 +966,27 @@ def _parser() -> argparse.ArgumentParser:
     control.add_argument("--limit", type=int, default=5,
                          help="receipts: how many to show")
     control.add_argument("--json", action="store_true", help="Output as JSON")
+
+    mcp = sub.add_parser("mcp", aliases=CLI_ALIASES["mcp"],
+                         help="MCP both ways: external servers (client) and Devon's own server")
+    mcp.add_argument("action", nargs="?", default="status",
+                     choices=["status", "list", "tools", "call",
+                              "resources", "read", "prompts", "prompt",
+                              "enable", "disable", "connect", "ping",
+                              "close", "server", "serve"],
+                     help="Action to perform")
+    mcp.add_argument("server", nargs="?", default="",
+                     help="MCP server name (or uri/tool by action)")
+    mcp.add_argument("tool", nargs="?", default="",
+                     help="tool/prompt name or resource uri")
+    mcp.add_argument("--args", default="", help="JSON object of arguments")
+    mcp.add_argument("--mode", default="",
+                     choices=["", "standard", "full", "memory"],
+                     help="serve: boot depth")
+    mcp.add_argument("--principal", default="",
+                     choices=["", "local", "owner", "token"],
+                     help="serve: principal grant")
+    mcp.add_argument("--json", action="store_true", help="Output as JSON")
 
     project = sub.add_parser("project", aliases=CLI_ALIASES["project"],
                              help="Manage projects")

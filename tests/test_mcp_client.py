@@ -520,9 +520,9 @@ class MCPRegistryTests(unittest.TestCase):
         outcome = registry.call(
             "mcp_call", actor="test", capabilities=CapabilitySet.all(),
             server="fake", tool="failer", arguments={})
-        value = outcome.unwrap()
-        self.assertFalse(value["ok"])
-        self.assertEqual(value["error"], "boom")
+        # CR-10: {ok: False} dicts translate to Err at the registry.
+        self.assertFalse(outcome.ok)
+        self.assertIn("boom", str(outcome.error))
 
     def test_mcp_call_refuses_disabled_server(self):
         settings = _settings_with_fake(self.script)
@@ -530,9 +530,8 @@ class MCPRegistryTests(unittest.TestCase):
         outcome = registry.call(
             "mcp_call", actor="test", capabilities=CapabilitySet.all(),
             server="context7", tool="echo", arguments={})
-        value = outcome.unwrap()
-        self.assertFalse(value["ok"])
-        self.assertIn("disabled", value["error"])
+        self.assertFalse(outcome.ok)
+        self.assertIn("disabled", str(outcome.error))
 
     def test_mcp_status_tool_makes_no_connections(self):
         settings = _settings_with_fake(self.script)
