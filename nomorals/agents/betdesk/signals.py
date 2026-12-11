@@ -219,7 +219,9 @@ class SignalEngine:
                 f"Analysis only — the desk never places bets.")
         try:
             res = self.notifier.publish(
-                "betdesk", f"📈 Bet desk signal: {call.game} window", body)
+                "betdesk", f"📈 Bet desk signal: {call.game} window", body,
+                output_kind="trading",
+                output_meta={"game": call.game})
             out["delivered"] = bool(res.get("sent") or res.get("delivered")
                                      or res.get("ok"))
             out["detail"] = f"notifier: {res}"

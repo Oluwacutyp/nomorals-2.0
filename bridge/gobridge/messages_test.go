@@ -314,7 +314,7 @@ func TestSplitNativeCapsAtThreeAndLinesTheOverflow(t *testing.T) {
 	if len(native) != 3 {
 		t.Fatalf("native = %d, want 3", len(native))
 	}
-	if body != "pick\n• 4 — /d" {
+	if body != "pick\n• 4 — ```/d```" {
 		t.Fatalf("body = %q, want the overflow as a text line", body)
 	}
 	native, body = splitNative(flat[:2], "pick")
@@ -399,6 +399,35 @@ func TestButtonsFormName(t *testing.T) {
 		buttonsFormName("list", flat) != "list" ||
 		buttonsFormName("list", nil) != "" {
 		t.Fatal("form names wrong")
+	}
+}
+
+// The list form on media (2026-12-10): a ListMessage cannot head
+// media, so a buttons_style == "list" media send must take the
+// follow-up ListMessage path — the interactive header is never
+// built for it. cmdSendMedia branches on mediaTakesListForm, so
+// this pins the live decision; the follow-up shape itself is a
+// ListMessage whose rows carry the commands (never an
+// InteractiveMessage).
+func TestMediaTakesListForm(t *testing.T) {
+	flat := []waButton{{"A", "a"}, {"B", "b"}}
+	if !mediaTakesListForm("list", flat) {
+		t.Fatal("buttons_style list + buttons must take the list path")
+	}
+	if mediaTakesListForm("", flat) {
+		t.Fatal("no buttons_style must keep the interactive header path")
+	}
+	if mediaTakesListForm("list", nil) {
+		t.Fatal("buttons_style list with no buttons takes no list path")
+	}
+	msg := buildListMessage("cap", flat, nil)
+	if msg.GetListMessage() == nil || msg.GetInteractiveMessage() != nil {
+		t.Fatalf("list follow-up wrong: %+v", msg)
+	}
+	lm := msg.GetListMessage()
+	if lm.GetDescription() != "cap" ||
+		lm.GetSections()[0].GetRows()[0].GetRowID() != "a" {
+		t.Fatalf("list follow-up must carry the caption + commands: %+v", lm)
 	}
 }
 

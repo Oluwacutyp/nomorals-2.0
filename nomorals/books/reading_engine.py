@@ -320,7 +320,14 @@ class StoryReadingEngine:
 
         title = str(report.get("title") or report.get("slug") or "story")
         Notifier(self.context).publish(
-            "novel", f"📚 {title}", text)
+            "novel", f"📚 {title}", text,
+            # The kind map resolves "novel" to the media family — the
+            # explicit output_kind must say so too, or the push
+            # bypasses the map and ships buttonless (no "novel"
+            # adaptive handler exists, by design: a novel IS media).
+            output_kind="media",
+            output_meta={"slug": str(report.get("slug") or ""),
+                         "title": title})
 
     @staticmethod
     def _announce_text(report: dict[str, Any], *, reason: str) -> str:

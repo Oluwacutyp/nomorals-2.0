@@ -3224,7 +3224,7 @@ class TelegramAdapter(ChatAdapter):
                         output_kind: str | None = None,
                         output_meta: dict[str, Any] | None = None,
                         ) -> Any | None:
-        """The inline keyboard for a reply with no authored buttons:
+        """The action strip for a reply with no authored buttons:
         the personal strip for its origin command, else the adaptive
         content patterns — the Bot API adapter's owner_only branch,
         because this account IS the owner's. A passed ``origin_command``
@@ -3232,8 +3232,11 @@ class TelegramAdapter(ChatAdapter):
         even when the intake never recorded it (or a later inbound
         overwrote it). ``output_kind`` / ``output_meta`` drive the
         adaptive kind keyboards, exactly like the Bot API adapter's
-        send. None when nothing is relevant; a reply with no sensible
-        next action ships plain rather than filler."""
+        send. The strip is a keyboard SHAPE; this adapter renders
+        it as tappable command lines in the text (no inline
+        keyboard renders for a user account). None when nothing is
+        relevant; a reply with no sensible next action ships plain
+        rather than filler."""
         from .adaptive_buttons import adaptive_buttons_for
         from .tgbot_buttons import personal_buttons_for
 
@@ -3263,10 +3266,26 @@ class TelegramAdapter(ChatAdapter):
         # (the funnel's own command for this reply) wins over the
         # tracked origin, so a reply whose turn the intake never
         # recorded still earns its keyboard.
+        #
+        # USER ACCOUNTS CANNOT RENDER KEYBOARDS (2026-12-10,
+        # verified against Telethon 1.46): inline keyboards are
+        # bot-only — Telegram accepts the markup from a user
+        # account and official clients silently show nothing, no
+        # error anywhere, and the same holds for reply keyboards.
+        # So the derived/authored buttons ride the message body
+        # as tappable command lines instead (``label — /command``,
+        # the WhatsApp text-fallback shape); _send_async never
+        # attaches inline markup for this adapter. The Bot API
+        # adapter (TelegramBotAdapter) is a different class and
+        # keeps its real inline keyboards.
         if buttons is None and not reply_keyboard:
             buttons = self._derive_buttons(
                 chat, text, origin_command=origin_command or "",
                 output_kind=output_kind, output_meta=output_meta)
+        from .tgbot_buttons import append_action_lines
+
+        text = append_action_lines(text, buttons,
+                                   parse_mode=parse_mode)
         client = self._client
         if client is None:
             return SendResult(ok=False, platform=self.name, error="not connected")
@@ -3274,7 +3293,7 @@ class TelegramAdapter(ChatAdapter):
         try:
             result = self._run_on_loop(self._send_async(
                 client, chat, text, reply_to, parse_mode,
-                reply_keyboard=reply_keyboard, buttons=buttons))
+                reply_keyboard=reply_keyboard, buttons=None))
             try:
                 from ...core.error_system import heartbeat
                 heartbeat("telegram", True)
@@ -3388,6 +3407,17 @@ class TelegramAdapter(ChatAdapter):
                        buttons: list[list[tuple[str, str]]] | None,
                        ) -> Any | None:
         """Telethon inline-button matrix for authored chat buttons.
+
+        RETAINED BUT NO LONGER ATTACHED (2026-12-10): a user
+        account cannot render inline keyboards — Telegram accepts
+        the matrix and official clients silently show nothing —
+        so the send/edit verbs degrade buttons to text action
+        lines instead of attaching this. Kept because the button
+        style tests pin its construction (per-label color styles)
+        and because the matrix itself is valid; do NOT reattach
+        it to a user-account send — that was the silent bug.
+        The Bot API adapter builds its own keyboards and is
+        unaffected.
 
         Each authored ``(label, data)`` becomes a native inline
         button whose callback data is the command string itself — a
@@ -3515,13 +3545,23 @@ class TelegramAdapter(ChatAdapter):
             except Exception:  # noqa: BLE001 - keyboard is cosmetic
                 _log.debug("telegram: could not build keyboard hide",
                            exc_info=True)
-        # Inline action buttons (AA-77): a real Telethon inline
-        # matrix, attached to the last chunk like the reply keyboard.
-        # A message carries ONE reply_markup: the authored inline
-        # buttons win over the persistent reply keyboard when both
-        # were requested — the keyboard is chrome, the buttons are
-        # the message's own actions.
-        inline = self._inline_markup(buttons)
+        # Inline action buttons are NEVER attached here (2026-12-10):
+        # this account is a regular user, and Telegram renders no
+        # inline keyboard for one — the markup would be accepted
+        # and silently invisible. Any buttons that reach this
+        # funnel ride the text as tappable command lines instead
+        # (send()/send_media() already degraded them; this is the
+        # backstop, idempotent, so a direct caller cannot silently
+        # reintroduce dead markup). The persistent reply keyboard
+        # below is the only markup this path still attaches — it
+        # is the chat's own chrome, and it is equally invisible
+        # to clients, but removing it is a separate decision (the
+        # game action menu owns it); it never carries a message's
+        # own actions.
+        from .tgbot_buttons import append_action_lines
+
+        text = append_action_lines(text, buttons,
+                                   parse_mode=parse_mode)
         chunks = _chunk_text(text, for_platform("telegram").max_text)
         result = None
         plain_fallback = False
@@ -3530,9 +3570,7 @@ class TelegramAdapter(ChatAdapter):
             # chat's current keyboard, so an earlier chunk carrying it
             # would be immediately superseded anyway.
             if i == len(chunks) - 1:
-                if inline is not None:
-                    kwargs["buttons"] = inline
-                elif markup is not None:
+                if markup is not None:
                     kwargs["buttons"] = markup
             if plain_fallback:
                 from .platforms import strip_html
@@ -3583,13 +3621,16 @@ class TelegramAdapter(ChatAdapter):
                    ) -> SendResult:
         """Send a photo/video/audio/document via Telethon's send_file.
 
-        ``buttons`` rides the file as its inline keyboard; omitted,
-        the keyboard derives from the origin command (passed, else
-        tracked) exactly like :meth:`send` — a media-headed reply
-        used to go out bare because this verb took no buttons at
-        all, and the funnel refused to call it. ``output_kind`` /
-        ``output_meta`` drive the adaptive kind keyboards, like
-        :meth:`send`.
+        ``buttons`` rides as tappable command lines in the caption
+        (the user-account rule: no inline keyboard renders for a
+        regular user — see :meth:`send`); omitted, the lines derive
+        from the origin command (passed, else tracked) exactly like
+        :meth:`send`. ``output_kind`` / ``output_meta`` drive the
+        adaptive kind keyboards, like :meth:`send`. A caption the
+        lines would push past the 1024-char caption cap keeps its
+        caption and the lines follow as their own text message —
+        the house caption-chunking rule — never a dropped action
+        and never a caption Telegram rejects.
         """
         client = self._client
         if client is None:
@@ -3607,7 +3648,24 @@ class TelegramAdapter(ChatAdapter):
             buttons = self._derive_buttons(
                 chat, caption, origin_command=origin_command or "",
                 output_kind=output_kind, output_meta=output_meta)
-        markup = self._inline_markup(buttons)
+        from .chunking import utf16_len
+        from .tgbot_buttons import (
+            append_action_lines,
+            buttons_to_action_lines,
+        )
+
+        # The lines ride the caption when they fit it (the cap
+        # counts UTF-16 units on Telegram); otherwise they follow
+        # as a plain text message once the media has landed.
+        _merged_caption = append_action_lines(
+            caption, buttons, parse_mode=parse_mode)
+        _followup_lines = ""
+        if utf16_len(_merged_caption) <= for_platform(
+                "telegram").max_caption:
+            caption = _merged_caption
+        else:
+            _followup_lines = buttons_to_action_lines(
+                buttons, parse_mode=parse_mode).strip()
         started = time.perf_counter()
 
         async def _do() -> Any:
@@ -3616,8 +3674,6 @@ class TelegramAdapter(ChatAdapter):
             if entity is None:
                 entity = await self._resolve(chat)
             kwargs = self._thread_kwargs(chat)
-            if markup is not None:
-                kwargs["buttons"] = markup
             if getattr(media, "voice_note", False):
                 kwargs["voice_note"] = True
             if (media.kind or "") == "video_note":
@@ -3677,6 +3733,18 @@ class TelegramAdapter(ChatAdapter):
 
         try:
             result = self._run_on_loop(_do())
+            if _followup_lines:
+                # The caption could not hold the lines: they follow
+                # as their own message (buttons=[] so send() derives
+                # nothing more — these lines ARE the actions).
+                # Best-effort: the media landed, a failed follow-up
+                # is logged, never a failed media result.
+                try:
+                    self.send(chat, _followup_lines, buttons=[])
+                except Exception as exc:  # noqa: BLE001 - best effort
+                    _log.warning(
+                        "telegram: action-lines follow-up failed "
+                        "after media send (%s)", exc)
             _views = getattr(result, "views", None)
             return SendResult(ok=True, platform=self.name,
                               message_id=str(getattr(result, "id", "")),
@@ -4579,10 +4647,15 @@ class TelegramAdapter(ChatAdapter):
                          parse_mode: str = "") -> None:
         entity = await self._resolve(chat)
         kwargs: dict[str, Any] = {}
-        if buttons:
-            markup = self._inline_markup(buttons)
-            if markup is not None:
-                kwargs["buttons"] = markup
+        # No inline markup is attached (user-account rule, see
+        # send()): buttons that reach an edit ride the edited text
+        # as tappable command lines, so an edit never silently
+        # drops the actions the send carried. edit_message already
+        # degraded them; this is the backstop, idempotent.
+        from .tgbot_buttons import append_action_lines
+
+        text = append_action_lines(text, buttons,
+                                   parse_mode=parse_mode)
         if parse_mode in ("html", "HTML", "md", "markdown"):
             kwargs["parse_mode"] = parse_mode
         await self._client.edit_message(entity, int(message_id),
@@ -4598,15 +4671,17 @@ class TelegramAdapter(ChatAdapter):
         messages; Telethon raises on anyone else's and that
         refusal surfaces verbatim.  Telegram sets no age window
         on editing own messages.  ``buttons`` (when given) swaps
-        the message's inline keyboard for the authored one;
-        omitted derives the keyboard from the origin command,
-        exactly like send() — a working-message edit used to
-        leave the final render keyboardless. An explicitly empty
-        list still leaves any existing keyboard untouched (the
-        ack-edit path edits text-only messages, which never
-        carried one).  ``parse_mode`` renders the edit exactly
-        like the send it replaces (the live-session path passes
-        the same mode its send would have used)."""
+        the message's action lines for the authored ones — the
+        text form of the keyboard, since no inline keyboard
+        renders for a user account (see :meth:`send`); omitted
+        derives the lines from the origin command, exactly like
+        send() — a working-message edit used to leave the final
+        render keyboardless. An explicitly empty list still leaves
+        any existing text untouched (the ack-edit path edits
+        text-only messages, which never carried lines).
+        ``parse_mode`` renders the edit exactly like the send it
+        replaces (the live-session path passes the same mode its
+        send would have used)."""
         if not str(message_id).strip().lstrip("-").isdigit():
             return {"ok": False,
                     "error": "message_id must be the numeric "
@@ -4615,8 +4690,12 @@ class TelegramAdapter(ChatAdapter):
         if resolved is None:
             resolved = self._derive_buttons(
                 chat, text, origin_command=origin_command)
+        from .tgbot_buttons import append_action_lines
+
+        text = append_action_lines(text, resolved,
+                                   parse_mode=parse_mode)
         return self._admin(
-            self._edit_coro(chat, message_id, text, resolved,
+            self._edit_coro(chat, message_id, text, None,
                             parse_mode=parse_mode),
             "edit_message")
 
@@ -9389,7 +9468,37 @@ class TelegramBotAdapter(ChatAdapter):
                    parse_mode: str = "",
                    buttons: list[list[tuple[str, str]]] | None = None,
                    reply_to: str = "",
+                   origin_command: str | None = None,
+                   output_kind: str | None = None,
+                   output_meta: dict[str, Any] | None = None,
                    ) -> SendResult:
+        # A media-headed reply used to go out bare on the bot: this
+        # verb took no origin/kind and never derived. Mirror
+        # send(): when the caller passes no explicit buttons, derive
+        # from the output (kind + content) and the origin command.
+        if buttons is None:
+            from .adaptive_buttons import adaptive_buttons_for
+            from .tgbot_buttons import personal_buttons_for
+
+            fresh_origin = (origin_command
+                            if origin_command is not None
+                            else self._fresh_origin(chat))
+            if self.owner_only:
+                buttons = (
+                    personal_buttons_for(caption, fresh_origin)
+                    or adaptive_buttons_for(
+                        output_kind=output_kind,
+                        payload=output_meta,
+                        origin_command=fresh_origin, text=caption)
+                )
+            else:
+                buttons = (
+                    self._public_rich_buttons(caption, fresh_origin)
+                    or adaptive_buttons_for(
+                        output_kind=output_kind,
+                        payload=output_meta,
+                        origin_command=fresh_origin, text=caption)
+                )
         started = time.perf_counter()
         path = Path(media.path)
         if getattr(media, "view_once", False):

@@ -204,7 +204,9 @@ class CallEngine:
         try:
             res = self.notifier.publish(
                 "pumpdesk", f"🚀 Pump call: {call.symbol or call.mint[:8]}",
-                render_call(call))
+                render_call(call), output_kind="trading",
+                output_meta=({"symbol": call.symbol}
+                             if call.symbol else None))
             call.delivered = bool(res.get("sent") or res.get("delivered")
                                   or res.get("ok"))
             out["delivered"] = call.delivered

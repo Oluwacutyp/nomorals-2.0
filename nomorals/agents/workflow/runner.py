@@ -226,7 +226,10 @@ def run_workflow_tick_once(context: Any, *,
                             "workflow",
                             title=(f"Workflow "
                                    f"{record.get('name', '')} {state}"),
-                            body=text)
+                            body=text,
+                            output_meta={
+                                "workflow_id": record["id"],
+                                "workflow_name": record.get("name", "")})
                     except Exception as exc:  # noqa: BLE001 - delivery is best-effort
                         record_failure(
                             f"workflow:{record['id']}:deliver", exc)

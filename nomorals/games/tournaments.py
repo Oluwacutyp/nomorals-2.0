@@ -258,7 +258,12 @@ class Tournament:
         board = sorted(self.points.items(), key=lambda kv: -kv[1])
         lines = [f"🏟️ **{self.name}** — round {self.current_round}/{self.rounds}"
                  + (f" · {self.format}" if self.format != "points" else "")]
-        lines += [f"{i+1}. {n} — {p} pts" for i, (n, p) in enumerate(board)]
+        if board:
+            from ..social.chat.output_style import render_table
+            lines.append(render_table(
+                ["#", "Player", "Pts"],
+                [[str(i + 1), n, str(p)] for i, (n, p) in enumerate(board)],
+                aligns=["right", "left", "right"]))
         if self.stake:
             lines.append(f"stake: 🪙 {self.stake} each (pot 🪙 {self.pot})")
         return "\n".join(lines)

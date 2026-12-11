@@ -17,6 +17,17 @@ The trace (see ../devon-status-userbot-buttons-verify/WORKLOG.md):
   _inline_markup, taps route via _handle_callback_query), but
   TelegramAdapter.send never derives: buttons=None -> plain. It has no
   origin tracking at all, and its edit leaves the keyboard untouched.
+* Part 2b (2026-12-10) — the "transport CAN carry" premise was false
+  at rendering: inline keyboards are BOT-ONLY. Telegram accepts the
+  markup from a user account and official clients silently show
+  nothing (verified against Telethon 1.46), so the userbot's strip
+  now rides the message as tappable command lines (``label —
+  /command``), never a ``buttons`` kwarg. The Part 2 tests below pin
+  THAT: no markup on the wire, the actions as text lines. The
+  Telethon verification note in the old paragraph (CallbackQuery.build
+  matches UpdateBotCallbackQuery with no account-type check) is still
+  true of the library — the server simply never delivers taps to a
+  user account, which is why the handler is dead code live.
 * Telethon verification (wheel 1.46.0, read from source): CallbackQuery.build
   matches UpdateBotCallbackQuery with no account-type check; answer() uses
   SetBotCallbackAnswerRequest. The library path is account-agnostic; server
@@ -24,6 +35,9 @@ The trace (see ../devon-status-userbot-buttons-verify/WORKLOG.md):
 
 Failing-first: on base aed47075 the edit-path tests fail (buttons=[] / no
 origin threaded) and the userbot tests fail (buttons=None, no derivation).
+On base c6ad5fb the userbot Part 2 tests below fail the other way: the
+send carries a real inline matrix (``buttons`` non-None) and no action
+lines — the matrix clients never render.
 """
 from __future__ import annotations
 
@@ -382,7 +396,9 @@ class TestUserbotSend(unittest.TestCase):
     def test_userbot_send_derives_status_strip(self) -> None:
         """The userbot's send never derives on base (buttons=None ->
         plain). After the fix it attaches the same strip the bot
-        would for the same origin."""
+        would for the same origin — as tappable command lines in
+        the text, never an inline matrix (a user account cannot
+        render one)."""
         adapter = TelegramAdapter(api_id=123, api_hash="x",
                                   session_path=":memory:")
         recorded = _stub_userbot(adapter)
@@ -394,17 +410,20 @@ class TestUserbotSend(unittest.TestCase):
         out = adapter.send(chat, STATUS_CARD)
         assert out.ok
         assert recorded, "expected a send"
-        buttons = recorded[0]["buttons"]
-        assert buttons is not None, "expected derived buttons"
-        assert "power status" in _flat(buttons)
-        assert "providers" in _flat(buttons)
-        assert "status errors" in _flat(buttons)
+        assert recorded[0]["buttons"] is None, (
+            "userbot send carried an inline matrix clients never render")
+        text = recorded[0]["text"]
+        assert "/power status" in text
+        assert "/providers" in text
+        assert "/status errors" in text
+        assert "── actions ──" in text
 
     def test_userbot_edit_derives_status_strip(self) -> None:
         """The userbot's edit leaves the keyboard untouched on base
         (buttons falsy -> no markup kwarg). After the fix a None
         edit derives the strip from the tracked origin — the same
-        origin its send uses."""
+        origin its send uses — as action lines on the edited text,
+        so the edit never silently drops the actions."""
         adapter = TelegramAdapter(api_id=123, api_hash="x",
                                   session_path=":memory:")
         adapter._last_command = {DM_CHAT_ID: "/status"}  # type: ignore[attr-defined]
@@ -414,7 +433,7 @@ class TestUserbotSend(unittest.TestCase):
         async def fake_edit_coro(chat: Any, message_id: str, text: str,
                                  buttons: Any = None,
                                  parse_mode: str = "") -> None:
-            recorded.append({"buttons": buttons})
+            recorded.append({"text": text, "buttons": buttons})
 
         adapter._edit_coro = fake_edit_coro  # type: ignore[method-assign]
         adapter._admin = (  # type: ignore[method-assign]
@@ -424,9 +443,11 @@ class TestUserbotSend(unittest.TestCase):
         out = adapter.edit_message(chat, "777", STATUS_CARD, buttons=None)
         assert out.get("ok")
         assert recorded, "expected the edit"
-        buttons = recorded[0]["buttons"]
-        assert buttons is not None, "expected derived buttons"
-        assert "power status" in _flat(buttons)
+        assert recorded[0]["buttons"] is None, (
+            "userbot edit carried an inline matrix clients never render")
+        text = recorded[0]["text"]
+        assert "/power status" in text
+        assert "/providers" in text
 
 
 class TestUserbotTap(unittest.TestCase):
@@ -464,7 +485,10 @@ class TestUserbotTap(unittest.TestCase):
         assert getattr(self.adapter, "_last_command", {}).get(
             DM_CHAT_ID) == "/status"
         assert self.recorded, "expected the tap's answer send"
-        buttons = self.recorded[0]["buttons"]
-        assert buttons is not None, "expected derived buttons"
-        assert "power status" in _flat(buttons)
-        assert "providers" in _flat(buttons)
+        # The tap's answer carries the strip as action lines, never
+        # an inline matrix (a user account cannot render one).
+        assert self.recorded[0]["buttons"] is None, (
+            "userbot send carried an inline matrix clients never render")
+        text = self.recorded[0]["text"]
+        assert "/power status" in text
+        assert "/providers" in text

@@ -172,6 +172,16 @@ OUTBOX_TTL_S = 300.0
 #: the runtime observes them and never answers or executes them, so
 #: a /help typed during a restart cannot detonate as a boot flood.
 STALE_INBOUND_S = 180.0
+#: Consecutive button-carrying sends the bridge reports as
+#: "interactive" with NO button tap coming back before the
+#: account's form preference flips to "list" on its own. The
+#: bridge's "interactive" only means WhatsApp accepted the send —
+#: a client that silently renders it as bare text produces no
+#: error and no tap, so without this count the journal would say
+#: "interactive" forever while the owner sees no buttons. A tap
+#: (any button, on any send) resets the count and proves the
+#: form; a "text" reply still flips immediately, as before.
+BUTTONS_UNVERIFIED_THRESHOLD = 3
 
 
 def _jittered_backoff(base: float, attempt: int, *, cap: float = 60.0,
@@ -759,8 +769,11 @@ class WhatsAppAdapter(ChatAdapter):
         #: ListMessage. The value is EVIDENCE, never a guess: it
         #: flips to "list" when a send comes back
         #: buttons_form=text (the bridge had to degrade the
-        #: quick_reply form) or when the owner pins it through
-        #: /pair buttons; the render probe reads it back.
+        #: quick_reply form), when enough consecutive sends come
+        #: back buttons_form=interactive with no tap proving the
+        #: form renders (see BUTTONS_UNVERIFIED_THRESHOLD), or
+        #: when the owner pins it through /pair buttons; the
+        #: render probe reads it back.
         self._buttons_form_pref: str = ""
         #: The buttons_form the bridge reported for the most recent
         #: button-carrying send ("" = none yet / not reported).
@@ -770,6 +783,30 @@ class WhatsAppAdapter(ChatAdapter):
         #: stashed per send so the buttons journal names the
         #: form THIS send rode ("" when the bridge reported none).
         self._last_send_buttons_form: str = ""
+        #: Consecutive button-carrying sends reported
+        #: "interactive" with no tap observed since (see
+        #: ``BUTTONS_UNVERIFIED_THRESHOLD``): the render-evidence
+        #: count. A tap resets it; the threshold flips the
+        #: account to the list form. Persisted with the form
+        #: evidence so a restart does not unlearn it.
+        self._buttons_unacked_interactive: int = 0
+        #: True once a button tap has come back for the form in
+        #: force — the only honest proof the form renders. A tap
+        #: sets it; pinning a form through /pair buttons clears
+        #: it (the proof belonged to the old form).
+        self._buttons_form_proven: bool = False
+        #: Loud-logged once per boot when a button-carrying send
+        #: comes back with no buttons_form at all (a stale
+        #: pre-buttons bridge binary).
+        self._buttons_unknown_logged: bool = False
+        #: Callback datas this adapter recently sent as button
+        #: payloads (data → send time): a tap re-enters as the
+        #: command the button carried, so an inbound turn whose
+        #: text matches one of these is a tap, not a typed
+        #: command. Bounded; a typed command that happens to
+        #: match a recent data false-positives, which only
+        #: resets the unverified count — never a send.
+        self._sent_button_data: dict[str, float] = {}
         #: Re-entrancy guard for the table/diff → PNG render (see
         #: :meth:`_send_rendered_image`): the media send's keyboard
         #: follow-up re-enters :meth:`send` with the caption as its
@@ -815,6 +852,18 @@ class WhatsAppAdapter(ChatAdapter):
                 self._last_command[chat_id] = text[1:].strip()
             else:
                 self._last_inbound_was_command[chat_id] = False
+            # A tap re-enters as the command the button carried
+            # (the bridges map a button/list tap back to
+            # "/<id>"): an inbound turn whose text is a callback
+            # data this adapter recently sent is a tap, and a tap
+            # is the only proof a form renders — reset the
+            # unverified count and mark the form proven (see
+            # :meth:`note_button_tap`). A typed command that
+            # happens to match a recent data false-positives
+            # here; that only resets the count, never a send.
+            tap_text = text[1:] if text.startswith("/") else text
+            if tap_text and tap_text in self._sent_button_data:
+                self.note_button_tap()
             if len(self._last_command) > 256:
                 self._last_command.pop(
                     next(iter(self._last_command)), None)
@@ -863,35 +912,162 @@ class WhatsAppAdapter(ChatAdapter):
             record_failure('whatsapp.WhatsAppAdapter._derive_buttons', exc)
             return None
 
+    def note_button_tap(self, form: str = "") -> None:
+        """A button tap came back — the only honest proof a form
+        renders. Resets the unverified count and marks the form
+        proven, so the evidence loop stops counting sends that
+        already proved themselves. Called from the inbound tap
+        path (:meth:`_track_inbound`, which recognises a tap by
+        its callback data) and from the /pair buttons probe tap
+        branch. Never raises."""
+        try:
+            self._buttons_unacked_interactive = 0
+            self._buttons_form_proven = True
+            form = str(form or "").strip().lower()
+            if form in ("interactive", "list", "text"):
+                self._last_buttons_form = form
+            self._save_buttons_form()
+            _log.info("whatsapp: button tap came back%s — the form "
+                      "is proven to render; the unverified count "
+                      "resets",
+                      f" (form: {form})" if form else "")
+        except Exception as exc:  # noqa: BLE001 - tap proof never breaks intake
+            record_failure("whatsapp.WhatsAppAdapter.note_button_tap",
+                           exc)
+
+    def _record_sent_button_data(self, buttons: Any) -> None:
+        """Remember the callback datas of a button-carrying send
+        just dispatched, so an inbound turn carrying one is
+        recognisable as a tap (see :meth:`_track_inbound`).
+        Bounded (256 datas, 7 days): a tap only ever follows a
+        recent send. Never raises."""
+        try:
+            now = time.time()
+            for row in buttons or []:
+                for pair in row or []:
+                    try:
+                        data = str(pair[1])
+                    except (IndexError, TypeError):
+                        continue
+                    if data:
+                        self._sent_button_data[data] = now
+            if len(self._sent_button_data) > 256:
+                stale = sorted(self._sent_button_data.items(),
+                               key=lambda kv: kv[1])
+                for key, _ts in stale[:len(self._sent_button_data)
+                                      - 256]:
+                    self._sent_button_data.pop(key, None)
+            cutoff = now - 7 * 24 * 3600.0
+            for key, ts in list(self._sent_button_data.items()):
+                if ts < cutoff:
+                    self._sent_button_data.pop(key, None)
+        except Exception as exc:  # noqa: BLE001 - bookkeeping only
+            record_failure(
+                "whatsapp.WhatsAppAdapter._record_sent_button_data",
+                exc)
+
     def _note_buttons_form(self, form: str, jid: str) -> None:
         """Record what form a button-carrying send actually went
-        out in. A "text" report means the bridge had to degrade
-        the declared buttons to text action lines: the actions
-        still landed — as text — but a degraded form is a fact
-        the ledger must carry (the failure kind /pair journal
+        out in — and, for the interactive form, whether anything
+        ever proved it rendered.
+
+        A "text" report means the bridge had to degrade the
+        declared buttons to text action lines: the actions still
+        landed — as text — but a degraded form is a fact the
+        ledger must carry (the failure kind /pair journal
         counts), and it is the EVIDENCE that flips this account's
-        form preference to the list form for later sends."""
+        form preference to the list form for later sends.
+
+        An "interactive" report is weaker evidence than it looks:
+        it only means WhatsApp accepted the send. A client that
+        silently shows it as bare text produces no error and no
+        tap, so every such send with no tap since increments the
+        unverified count — and at
+        ``BUTTONS_UNVERIFIED_THRESHOLD`` the account flips to the
+        list form on its own, loudly. A tap (see
+        :meth:`note_button_tap`) resets the count and proves the
+        form.
+
+        NO form at all ("" — a bridge that predates the buttons
+        contract) is journaled explicitly as "unknown" instead of
+        silently doing nothing: the journal row names it, the
+        ledger carries it, and the loud log fires once per boot."""
         form = str(form or "")
-        if form:
-            self._last_buttons_form = form
+        if not form:
+            # Stale pre-buttons bridge binary: ok, but no form
+            # evidence at all. Say so — the ledger carries it,
+            # the journal names it "unknown", and the loud log
+            # fires once per boot — never silently pretend the
+            # send rode a known form.
+            self._last_buttons_form = "unknown"
             self._save_buttons_form()
-        if form != "text":
+            record_failure(
+                "whatsapp.WhatsAppAdapter.send.buttons.unknown_form",
+                RuntimeError(
+                    "button-carrying send to "
+                    f"{jid} came back ok with no buttons_form — "
+                    "unknown form; the bridge may predate the "
+                    "buttons contract"))
+            if not self._buttons_unknown_logged:
+                self._buttons_unknown_logged = True
+                _log.warning(
+                    "whatsapp: button-carrying send to %s came "
+                    "back ok with NO buttons_form — unknown form; "
+                    "the bridge may predate the buttons contract "
+                    "(logged once per boot)", jid)
             return
+        self._last_buttons_form = form
+        self._save_buttons_form()
+        if form == "text":
+            self._buttons_unacked_interactive = 0
+            record_failure(
+                "whatsapp.WhatsAppAdapter.send.buttons",
+                RuntimeError(
+                    "buttons degraded to text action lines "
+                    f"for {jid} — the bridge reported "
+                    "buttons_form=text; the actions ride "
+                    "the message body as “label — /command” "
+                    "lines"))
+            if self._buttons_form_pref != "list":
+                self._buttons_form_pref = "list"
+                self._save_buttons_form()
+                _log.info("whatsapp: buttons_form=text for %s — this "
+                          "account's sends now use the list form "
+                          "(evidence, /pair buttons can pin it back)",
+                          jid)
+            return
+        if form != "interactive":
+            return
+        # An interactive report with no tap since is unverified
+        # rendering, not proof — count it, and flip at the
+        # threshold. (A list-pinned account never sends native,
+        # so an interactive report there counts for nothing.)
+        if self._buttons_form_pref == "list":
+            return
+        self._buttons_unacked_interactive += 1
+        self._save_buttons_form()
+        if self._buttons_unacked_interactive < \
+                BUTTONS_UNVERIFIED_THRESHOLD:
+            return
+        self._buttons_unacked_interactive = 0
+        self._buttons_form_pref = "list"
+        self._save_buttons_form()
         record_failure(
-            "whatsapp.WhatsAppAdapter.send.buttons",
+            "whatsapp.WhatsAppAdapter.send.buttons.unverified",
             RuntimeError(
-                "buttons degraded to text action lines "
-                f"for {jid} — the bridge reported "
-                "buttons_form=text; the actions ride "
-                "the message body as “label — /command” "
-                "lines"))
-        if self._buttons_form_pref != "list":
-            self._buttons_form_pref = "list"
-            self._save_buttons_form()
-            _log.info("whatsapp: buttons_form=text for %s — this "
-                      "account's sends now use the list form "
-                      "(evidence, /pair buttons can pin it back)",
-                      jid)
+                f"{BUTTONS_UNVERIFIED_THRESHOLD} consecutive "
+                "button-carrying sends reported interactive with "
+                f"no button tap coming back for {jid} — "
+                "interactive is unverified on this account; "
+                "sends now use the list form"))
+        _log.warning(
+            "whatsapp: %d consecutive button-carrying sends "
+            "reported interactive with no button tap for %s — "
+            "interactive is UNVERIFIED on this account (the "
+            "bridge's 'interactive' only means WhatsApp "
+            "accepted the send); sends now use the list form "
+            "(a tap proves a form — /pair buttons can pin it "
+            "back)", BUTTONS_UNVERIFIED_THRESHOLD, jid)
 
     def _buttons_journal_path(self) -> str:
         """Where the button-delivery journal lives: beside the
@@ -930,6 +1106,15 @@ class WhatsAppAdapter(ChatAdapter):
                 "derived": bool(derived),
                 "buttons": rows,
                 "form": str(form or ""),
+                # The form this send ASKED for (the adapter's one
+                # policy: list-pinned or over-wide → "list", else
+                # native "quick") — beside the form the bridge
+                # REPORTED, so a flip to the list form is visible
+                # in the journal even when the bridge misreports
+                # or reports nothing at all ("unknown").
+                "requested_form": ("list" if
+                                   self._buttons_list_form(buttons)
+                                   else "quick"),
                 "bridge_program": str(self.bridge_program or ""),
                 "bridge_build": dict(self.bridge_build or {}),
             }
@@ -1014,6 +1199,14 @@ class WhatsAppAdapter(ChatAdapter):
         last = str((data or {}).get("last_form") or "")
         if last:
             self._last_buttons_form = last
+        proven = (data or {}).get("proven")
+        if isinstance(proven, bool):
+            self._buttons_form_proven = proven
+        try:
+            unacked = int((data or {}).get("unacked_interactive") or 0)
+        except (TypeError, ValueError):
+            unacked = 0
+        self._buttons_unacked_interactive = max(0, unacked)
         if self._buttons_form_pref == "list":
             _log.info("whatsapp: restored the persisted button-form "
                       "preference — this account's button sends use "
@@ -1206,7 +1399,10 @@ class WhatsAppAdapter(ChatAdapter):
             tmp = path + ".tmp"
             with open(tmp, "w", encoding="utf-8") as fh:
                 json.dump({"preference": self._buttons_form_pref,
-                           "last_form": self._last_buttons_form}, fh)
+                           "last_form": self._last_buttons_form,
+                           "proven": self._buttons_form_proven,
+                           "unacked_interactive":
+                               self._buttons_unacked_interactive}, fh)
             os.replace(tmp, path)
         except Exception as exc:  # noqa: BLE001 - persistence is best-effort
             record_failure(
@@ -1214,16 +1410,27 @@ class WhatsAppAdapter(ChatAdapter):
 
     def buttons_form_state(self) -> dict[str, Any]:
         """The account's button-form evidence, for /pair buttons:
-        the remembered preference and the last reported form."""
+        the remembered preference, the last reported form, whether
+        a tap has ever proven the form in force, and the
+        unverified count against its threshold."""
         return {"preference": self._buttons_form_pref or "quick",
-                "last_form": self._last_buttons_form}
+                "last_form": self._last_buttons_form,
+                "proven": self._buttons_form_proven,
+                "unacked_interactive":
+                    self._buttons_unacked_interactive,
+                "unverified_threshold": BUTTONS_UNVERIFIED_THRESHOLD}
 
     def set_buttons_form_preference(self, style: str) -> str:
         """Pin the account's button form ("list" or "quick") —
         the owner's explicit override of the evidence default,
-        via /pair buttons. Returns the preference now in force."""
+        via /pair buttons. Returns the preference now in force.
+
+        A pin restarts the evidence: the unverified count and
+        any tap proof belonged to the old form."""
         style = str(style or "").strip().lower()
         self._buttons_form_pref = "list" if style == "list" else ""
+        self._buttons_unacked_interactive = 0
+        self._buttons_form_proven = False
         self._save_buttons_form()
         return self._buttons_form_pref or "quick"
 
@@ -2533,11 +2740,17 @@ class WhatsAppAdapter(ChatAdapter):
                     # form (see _note_buttons_form). The reported
                     # form is also stashed for this send, so the
                     # buttons journal names the form THIS send
-                    # rode ("" when the bridge reported none).
+                    # rode ("unknown" when the bridge reported
+                    # none — a stale pre-buttons binary, never a
+                    # silent gap).
                     self._note_buttons_form(
                         str(response.get("buttons_form") or ""), jid)
                     self._last_send_buttons_form = str(
-                        response.get("buttons_form") or "")
+                        response.get("buttons_form") or "unknown")
+                    # The dispatched datas are what a tap comes
+                    # back as — remember them so the inbound tap
+                    # path can recognise one.
+                    self._record_sent_button_data(buttons)
                 # The bridge's reply id is OUR request id — the real
                 # WhatsApp message id rides in ``message_id`` (it is
                 # the key space delivery receipts use; the request id
@@ -3065,6 +3278,7 @@ class WhatsAppAdapter(ChatAdapter):
                 self._note_buttons_form(
                     str(response.get("buttons_form") or ""),
                     self._jid(chat))
+                self._record_sent_button_data(buttons)
             self._note_sent_id(str(response.get("message_id") or ""))
             if ride_along:
                 # The media is confirmed out; only now does the
@@ -3449,7 +3663,9 @@ class WhatsAppAdapter(ChatAdapter):
             # The edit verdict carries no form report — the row
             # names the declared keyboard and the edit, and the
             # form stays honestly empty (the send journal holds
-            # the form evidence for sends).
+            # the form evidence for sends). The edited keyboard
+            # is tappable too, so its datas join the tap watch.
+            self._record_sent_button_data(buttons)
             self._journal_buttons(
                 direction="edit", chat=chat, buttons=buttons,
                 declared=not derived, derived=derived,

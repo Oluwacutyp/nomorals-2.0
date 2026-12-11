@@ -1030,6 +1030,9 @@ class RuntimeProvisionMixin:
           <n>" through the ordinary command path: journaled as
           phase "tap" — send form + returning tap is the closed
           loop, the only honest proof of rendering there is.
+          Until that tap arrives the verdict says UNVERIFIED,
+          never "the bridge reports interactive" — the bridge's
+          form only means WhatsApp accepted the send.
         * "prefer list|quick" pins the form the send path uses;
           "status" reports the remembered preference, the last
           reported form, and the degradation count.
@@ -1055,6 +1058,15 @@ class RuntimeProvisionMixin:
                 account_id=account,
                 note=f"probe button {n} tapped — the tap came "
                      f"back as a command; the loop is closed")
+            # The tap is the render proof the adapter's evidence
+            # loop counts on: hand it over so the unverified
+            # count resets and the form is marked proven (the
+            # adapter also recognises taps by their callback
+            # data on the inbound path — this is the certain
+            # one, straight from the probe's own tap branch).
+            note_tap = getattr(adapter, "note_button_tap", None)
+            if callable(note_tap):
+                note_tap(form)
             return (f"🔘 probe loop closed — button {n} came back "
                     f"as a tap (form: {form or 'unknown'}). "
                     f"Buttons render AND return on this account; "
@@ -1081,6 +1093,13 @@ class RuntimeProvisionMixin:
                     f"{state.get('preference') or 'quick'} · last "
                     f"reported form: "
                     f"{state.get('last_form') or 'none yet'} · "
+                    f"proven by a tap: "
+                    f"{'yes' if state.get('proven') else 'no'} · "
+                    f"unacknowledged interactive sends: "
+                    f"{state.get('unacked_interactive', 0)} of "
+                    f"{state.get('unverified_threshold', 3)} "
+                    f"before the account flips to the list form "
+                    f"on its own · "
                     f"sends degraded to text in the ledger: "
                     f"{degraded}. /pair buttons sends a fresh "
                     f"probe; a probe (or any send) that degrades "
@@ -1150,7 +1169,8 @@ class RuntimeProvisionMixin:
             phase="sent", form=form or "unknown",
             requested=form_word, account_id=account,
             note="probe sent to the self-chat through the real "
-                 "send path")
+                 "send path — UNVERIFIED: no tap yet, and only a "
+                 "tap proves the form renders")
         if form == "text":
             return ("🔘 probe sent — and the bridge reports it "
                     "degraded to TEXT lines: the "
@@ -1159,12 +1179,25 @@ class RuntimeProvisionMixin:
                     "on that evidence — probe the buttons again "
                     "to test the list form, then tap a button "
                     "there to close the loop.")
-        return (f"🔘 probe sent to your WhatsApp self-chat — the "
+        # "interactive" / "list" / "unknown" here is NOT proof:
+        # the bridge's form only means WhatsApp accepted the
+        # send. Nothing is proven to render until a tap comes
+        # back — say so, never "probe sent — the bridge reports
+        # form: interactive".
+        threshold = adapter.buttons_form_state().get(
+            "unverified_threshold", 3)
+        return (f"🔘 probe sent to your WhatsApp self-chat — "
+                f"form UNVERIFIED, not proven to render: the "
                 f"bridge reports form: {form or 'unknown'} "
-                f"(requested {form_word}). Look at the message: "
-                f"if three buttons show, tap one — the tap "
-                f"closes the loop here and in /pair journal "
-                f"button_probe.")
+                f"(requested {form_word}), but that only means "
+                f"WhatsApp accepted the send, NOT that buttons "
+                f"rendered. Look at the message: if three buttons "
+                f"show, tap one — the tap closes the loop here "
+                f"and in /pair journal button_probe, and is the "
+                f"only proof the form renders. If no buttons "
+                f"show, the send stays unverified; after "
+                f"{threshold} unacknowledged interactive sends "
+                f"this account flips to the list form on its own.")
 
     def _pair_guard(self, args: list) -> str:
         """Report (and, on `clear`, lift) the Baileys safety guard.

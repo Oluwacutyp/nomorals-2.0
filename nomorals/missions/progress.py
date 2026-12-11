@@ -923,6 +923,17 @@ class MissionMilestones:
     MILESTONE_LOG_KEY = "milestones"
     LOG_LIMIT = 30
 
+    @staticmethod
+    def _meta(mission: Any, status: str) -> dict[str, str]:
+        """The button payload for a mission push: the mission that
+        fired, by id, so its buttons act on THAT mission (Status /
+        Results / Pause / Resume / Retry by id) instead of the
+        family's list. The id is a 26-char ULID — it fits the
+        47-byte callback budget."""
+        return {"mission_id": str(getattr(mission, "id", "") or ""),
+                "mission_name": str(getattr(mission, "name", "") or ""),
+                "status": str(status or "")}
+
     #: What gets pushed. ``"all"`` (historical: started/step/stalled/
     #: terminal), ``"milestones"`` (started/stalled/terminal — no per-step
     #: progress notes), ``"terminal"`` (only the final verdict). Long
@@ -1041,7 +1052,9 @@ class MissionMilestones:
                 f"goal: {mission.goal[:200]}\n"
                 + self._budget_line(mission)
             )
-            res = self._notifier.publish(self.KIND, title, body)
+            res = self._notifier.publish(
+                self.KIND, title, body,
+                output_meta=self._meta(mission, "running"))
             self._fanout(mission, title, body)
             self._mark(mission, "started", title)
             # a fresh start push counts against the step cooldown, so the
@@ -1090,7 +1103,9 @@ class MissionMilestones:
             )
             res["held"] = "quiet-hours"
         else:
-            res = self._notifier.publish(self.KIND, title, body)
+            res = self._notifier.publish(
+                self.KIND, title, body,
+                output_meta=self._meta(mission, "running"))
         self._fanout(mission, title, body)
         mission.state["last_progress_push"] = now
         self.store.save(mission)
@@ -1114,6 +1129,7 @@ class MissionMilestones:
             body = render_status_text(self.store.detail(mission.id))
             res = self._notifier.publish(
                 self.KIND, title, body,
+                output_meta=self._meta(mission, "stalled"),
                 alert_hints={"actionable": True,
                              "subject": f"mission {mission.name}"})
             self._fanout(mission, title, body)
@@ -1150,6 +1166,7 @@ class MissionMilestones:
                 body += f"\nfull results: /mission results {mission.id}"
             res = self._notifier.publish(
                 self.KIND, title, body,
+                output_meta=self._meta(mission, status),
                 alert_hints=({"failed": True,
                               "subject": f"mission {mission.name}"}
                              if status == "failed" else None))

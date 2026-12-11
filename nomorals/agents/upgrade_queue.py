@@ -258,6 +258,8 @@ class UpgradeQueue:
             conflicts=conflicts)
         notify(self.context, "upgrade_proposal",
                f"new upgrade proposal: {title}", body_text(doc), doc=doc,
+               output_kind="proposal",
+               output_meta={"proposal_id": pid, "decided": False},
                alert_hints={"actionable": True, "subject": title})
         return pid
 
@@ -322,6 +324,11 @@ class UpgradeQueue:
         notify(self.context, "upgrade_proposal",
                f"upgrade proposal merged: {new['title']}",
                body_text(doc), doc=doc,
+               # The merged pid is gone — the buttons act on the
+               # surviving target, which is still proposed.
+               output_kind="proposal",
+               output_meta={"proposal_id": target["id"],
+                            "decided": False},
                alert_hints={"notice": True, "subject": new["title"]})
 
     def _make_conflict_note(self, existing: dict[str, Any], *,
@@ -397,6 +404,8 @@ class UpgradeQueue:
         notify(self.context, "upgrade_proposal",
                f"upgrade approved: {row['title']}",
                body_text(doc), doc=doc,
+               output_kind="proposal",
+               output_meta={"proposal_id": proposal_id, "decided": True},
                alert_hints={"notice": True, "subject": row["title"]})
         return self.get(proposal_id) or {}
 
@@ -419,6 +428,8 @@ class UpgradeQueue:
         notify(self.context, "upgrade_proposal",
                f"upgrade denied: {row['title']}",
                body_text(doc), doc=doc,
+               output_kind="proposal",
+               output_meta={"proposal_id": proposal_id, "decided": True},
                alert_hints={"notice": True, "subject": row["title"]})
         return self.get(proposal_id) or {}
 
@@ -441,6 +452,8 @@ class UpgradeQueue:
         notify(self.context, "upgrade_proposal",
                f"upgrade {status}: {proposal_id}",
                body_text(doc), doc=doc,
+               output_kind="proposal",
+               output_meta={"proposal_id": proposal_id, "decided": True},
                alert_hints=({"notice": True, "subject": proposal_id}
                             if ok else
                             {"failed": True, "subject": proposal_id}))

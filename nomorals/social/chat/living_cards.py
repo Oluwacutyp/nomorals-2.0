@@ -751,11 +751,16 @@ class CardHost:
                  send: Callable[..., tuple[bool, str]],
                  edit: Callable[..., bool],
                  register_picks: Callable[..., Any] | None = None,
+                 queue_edit: Callable[..., bool] | None = None,
                  ) -> None:
         self.store = store
         self._send = send
         self._edit = edit
         self._register_picks = register_picks
+        # The async live-edit verb (the adapter's queue_live_edit):
+        # a tick's revision rides it instead of the synchronous
+        # edit, so the clock never waits on the network.
+        self._queue_edit = queue_edit
 
     def _register_numbered(self, card: Card,
                            rendered: RenderedCard) -> None:
@@ -807,11 +812,11 @@ class CardHost:
         self.store.save(card)
         return card
 
-    def revise(self, card: Card, chat: Any, **changes: Any) -> Card:
-        """Apply content changes as a new revision and deliver
-        the update: an in-place edit on edit surfaces (falling
-        back to a fresh send when the edit is refused), a
-        superseding send on send-only surfaces."""
+    def _apply_revision(self, card: Card, changes: dict[str, Any]) -> Card:
+        """Apply content changes as a new revision (with the
+        lost-race re-read) and persist it. Delivery is the caller's
+        job — :meth:`revise` delivers now, :meth:`revise_queued`
+        delivers through the queue."""
         fresh = self.store.get(card.card_id) or card
         old_revision = fresh.revision
         for key, value in changes.items():
@@ -832,6 +837,46 @@ class CardHost:
                 self.store.save(winner,
                                 expect_revision=winner.revision - 1)
                 fresh = winner
+        return fresh
+
+    def revise(self, card: Card, chat: Any, **changes: Any) -> Card:
+        """Apply content changes as a new revision and deliver
+        the update: an in-place edit on edit surfaces (falling
+        back to a fresh send when the edit is refused), a
+        superseding send on send-only surfaces."""
+        fresh = self._apply_revision(card, changes)
+        self._deliver_now(fresh, chat)
+        return fresh
+
+    def revise_queued(self, card: Card, chat: Any, **changes: Any) -> Card:
+        """The 1s clock tick's revision: the same bookkeeping as
+        :meth:`revise`, but the delivery rides the queued
+        live-edit verb instead of the synchronous edit.  The
+        ticker never waits on the network, so a 1s edit
+        round-trip cannot stretch the tick period to ~2s (the old
+        shape's 119 → 113 jump); the queue owns the 1/s/message
+        spacing (latest-only) and the 429 backoff.  No queue, a
+        refused submit, or a send-only surface falls back to the
+        synchronous delivery — a tick never loses its render."""
+        fresh = self._apply_revision(card, changes)
+        if update_form(fresh.platform) == "edit" and fresh.message_id \
+                and self._queue_edit is not None:
+            try:
+                rendered = render_card(fresh, fresh.platform)
+                text, parse_mode = present_outbound(
+                    fresh.platform, rendered.text)
+                accepted = bool(self._queue_edit(
+                    chat, fresh.message_id, text,
+                    rendered.rich_keyboard or rendered.keyboard or None,
+                    **_mode_kwargs(self._queue_edit, parse_mode)))
+            except Exception as exc:  # noqa: BLE001 - fall back below
+                _log.debug("queued card edit failed for %s: %s",
+                           fresh.card_id, exc)
+                accepted = False
+            if accepted:
+                self._register_numbered(fresh, rendered)
+                self.store.save(fresh)
+                return fresh
         self._deliver_now(fresh, chat)
         return fresh
 

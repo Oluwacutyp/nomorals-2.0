@@ -7,6 +7,14 @@ the userbot, the bridge request JSON on WhatsApp — never on a helper in
 isolation. The old code fails the *_without_tracked_origin, edit, media
 and empty-list tests; the fix makes them pass. The guards pin behaviour
 that already worked (tracked-origin sends, the userbot edit, the tap).
+
+Userbot note (2026-12-10): a user account cannot render inline
+keyboards — Telegram accepts the markup and clients silently show
+nothing — so the userbot's derived strip rides the message body as
+tappable command lines (``label — /command``), never a ``buttons``
+kwarg. The assertions below pin THAT: no buttons kwarg on the wire,
+the actions as text lines. The WhatsApp half still pins real bridge
+keyboards.
 """
 
 from __future__ import annotations
@@ -142,6 +150,23 @@ def _payload_buttons(kwargs):
     return out
 
 
+def _assert_userbot_action_lines(testcase, body, kwargs):
+    """The userbot degrade: no inline markup on the wire, the
+    derived strip as tappable command lines in the text."""
+    testcase.assertNotIn("buttons", kwargs,
+                         "userbot sent an inline matrix clients never render")
+    testcase.assertIn("── actions ──", body)
+    # Commands ride copyable spans (2026-12-11): <code> on an
+    # HTML wire, house code span otherwise — either way the
+    # exact command is its own tap-to-copy unit.
+    testcase.assertTrue(
+        "⚡ Power status — <code>/power status</code>" in body
+        or "⚡ Power status — `/power status`" in body, body)
+    testcase.assertTrue(
+        "📊 Providers — <code>/providers</code>" in body
+        or "📊 Providers — `/providers`" in body, body)
+
+
 class UserbotWhatsappButtonsTest(unittest.TestCase):
     def setUp(self):
         self._saved_telethon = sys.modules.get("telethon")
@@ -236,13 +261,15 @@ class UserbotWhatsappButtonsTest(unittest.TestCase):
     def test_userbot_fresh_reply_carries_derived_buttons_untracked(self):
         """No tracked origin: the reply's own command must still earn
         its strip — the origin travels with the message, not with
-        mutable per-chat state (old code: no buttons key at all)."""
+        mutable per-chat state (old code: no buttons key at all).
+        The strip rides as text action lines: a user account cannot
+        render an inline keyboard."""
         self.rt._send_control_reply(_msg(self.ub_chat, "/status"),
                                     STATUS_TEXT, command_kind="status")
         self.assertEqual(len(self.client.sends), 1)
-        self.assertEqual(
-            _payload_buttons(self.client.sends[0]["kwargs"]),
-            STATUS_STRIP)
+        _assert_userbot_action_lines(
+            self, self.client.sends[0]["body"],
+            self.client.sends[0]["kwargs"])
 
     def test_userbot_fresh_reply_carries_derived_buttons_tracked(self):
         """Guard: the tracked-origin path that already worked."""
@@ -250,9 +277,9 @@ class UserbotWhatsappButtonsTest(unittest.TestCase):
         self.rt._send_control_reply(_msg(self.ub_chat, "/status"),
                                     STATUS_TEXT, command_kind="status")
         self.assertEqual(len(self.client.sends), 1)
-        self.assertEqual(
-            _payload_buttons(self.client.sends[0]["kwargs"]),
-            STATUS_STRIP)
+        _assert_userbot_action_lines(
+            self, self.client.sends[0]["body"],
+            self.client.sends[0]["kwargs"])
 
     def test_userbot_empty_list_buttons_do_not_kill_derivation(self):
         """Guard: a handler returning actionable(text, []) must not
@@ -264,14 +291,16 @@ class UserbotWhatsappButtonsTest(unittest.TestCase):
         self.rt._send_control_reply(_msg(self.ub_chat, "/status"),
                                     reply, command_kind="status")
         self.assertEqual(len(self.client.sends), 1)
-        self.assertEqual(
-            _payload_buttons(self.client.sends[0]["kwargs"]),
-            STATUS_STRIP)
+        _assert_userbot_action_lines(
+            self, self.client.sends[0]["body"],
+            self.client.sends[0]["kwargs"])
 
     # ── userbot edit + media ─────────────────────────────────────────
 
     def test_userbot_working_message_edit_carries_derived_buttons(self):
-        """Guard: the working-message edit that already derived."""
+        """Guard: the working-message edit that already derived —
+        the strip rides the edited text as action lines (an edit
+        must not silently drop the actions the send carried)."""
         self._track_ub()
         msg = _msg(self.ub_chat, "/status")
         state = self._arm_progress(msg)
@@ -280,15 +309,15 @@ class UserbotWhatsappButtonsTest(unittest.TestCase):
                                     command_kind="status")
         self.assertEqual(len(self.client.sends), 0)
         self.assertEqual(len(self.client.edits), 1)
-        self.assertEqual(
-            _payload_buttons(self.client.edits[0]["kwargs"]),
-            STATUS_STRIP)
+        _assert_userbot_action_lines(
+            self, self.client.edits[0]["text"],
+            self.client.edits[0]["kwargs"])
 
     def test_userbot_media_reply_carries_derived_buttons(self):
-        """A media-headed control reply carries its derived strip on
-        the photo (old code: send_media takes no buttons at all, so
-        the funnel refuses the media head and the photo never goes
-        out with buttons)."""
+        """A media-headed control reply carries its derived strip in
+        the photo's caption as action lines (old code: send_media
+        takes no buttons at all, so the funnel refuses the media
+        head and the photo never goes out with buttons)."""
         self._track_ub()
         reply = actionable(STATUS_TEXT, [],
                            media={"path": self._tiny_png(),
@@ -297,9 +326,9 @@ class UserbotWhatsappButtonsTest(unittest.TestCase):
                                     reply, command_kind="status")
         self.assertEqual(len(self.client.files), 1,
                          "media head never went out")
-        self.assertEqual(
-            _payload_buttons(self.client.files[0]["kwargs"]),
-            STATUS_STRIP)
+        _assert_userbot_action_lines(
+            self, self.client.files[0]["caption"],
+            self.client.files[0]["kwargs"])
 
     def test_userbot_tap_on_derived_button_routes_as_command(self):
         """Guard: a tap on a derived button re-enters as /<data> and

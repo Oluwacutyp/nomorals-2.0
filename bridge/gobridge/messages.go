@@ -1235,7 +1235,10 @@ func parseButtons(req request) []waButton {
 func buttonLines(items []waButton) string {
 	parts := make([]string, 0, len(items))
 	for _, it := range items {
-		parts = append(parts, "• "+it.label+" — /"+it.cmd)
+		// The command rides WhatsApp monospace (```/cmd```) so
+		// it is individually long-press-copyable (2026-12-11).
+		parts = append(parts, "• "+it.label+" — ```/"+
+			strings.TrimPrefix(it.cmd, "/")+"```")
 	}
 	return strings.Join(parts, "\n")
 }
@@ -1337,6 +1340,17 @@ func buttonsFormName(style string, flat []waButton) string {
 		return "list"
 	}
 	return "interactive"
+}
+
+// mediaTakesListForm reports whether a media send's keyboard must
+// ride the follow-up ListMessage instead of the media's own
+// interactive header: the list form cannot head media (a
+// ListMessage has no media header), so a buttons_style == "list"
+// request takes the follow-up path. This is the predicate
+// cmdSendMedia branches on, so the test below pins the live
+// decision, not a copy of it.
+func mediaTakesListForm(style string, flat []waButton) bool {
+	return style == "list" && len(flat) > 0
 }
 
 func (b *bridge) cmdSend(ctx context.Context, cc *clientConn, id string, req request) {
@@ -1918,8 +1932,14 @@ func (b *bridge) cmdSendMedia(ctx context.Context, cc *clientConn, id string, re
 	// its actions ride as a follow-up text message and the form
 	// reports "text" — degraded, never dropped. A refused
 	// interactive send likewise falls back to the plain media with
-	// every action as a caption line, buttons_form "text".
+	// every action as a caption line, buttons_form "text". When
+	// the caller asks for the LIST form (buttons_style == "list")
+	// the media likewise goes out bare and the keyboard follows
+	// as a ListMessage, buttons_form "list" — a ListMessage
+	// cannot head media, so the interactive header is never
+	// built for that send.
 	flat := parseButtons(req)
+	listForm := mediaTakesListForm(req.str("buttons_style"), flat)
 	rememberMedia := func(sent *waE2E.Message, mid types.MessageID) {
 		// Cache the payload like cmdSend does — the owner's own
 		// media sends are forwardable material (cmdForward).
@@ -1931,9 +1951,11 @@ func (b *bridge) cmdSendMedia(ctx context.Context, cc *clientConn, id string, re
 	// A view-once or video-note send never takes the interactive
 	// header path (bundle #10): the wrap would replace the very
 	// form the caller asked for. Its buttons degrade to the
-	// follow-up text lines below, like audio's.
+	// follow-up text lines below, like audio's. A list-form
+	// request never takes it either: the keyboard rides the
+	// follow-up ListMessage instead (see below).
 	if len(flat) > 0 && mediaType != whatsmeow.MediaAudio &&
-		!viewOnce && !ptv {
+		!viewOnce && !ptv && !listForm {
 		var header *waE2E.InteractiveMessage_Header
 		switch m := msg; {
 		case m.ImageMessage != nil:
@@ -1998,6 +2020,21 @@ func (b *bridge) cmdSendMedia(ctx context.Context, cc *clientConn, id string, re
 		return
 	}
 	rememberMedia(out, resp.ID)
+	if listForm {
+		// The media is out bare; the keyboard follows as a
+		// ListMessage (the caption as its description), and the
+		// reply names the list form — the interactive header
+		// was never built for this send.
+		if _, err := b.cli.SendMessage(ctx, chat,
+			buildListMessage(caption, flat, nil)); err != nil {
+			b.fail(cc, id, err)
+			return
+		}
+		b.reply(cc, id, map[string]any{
+			"ok": true, "message_id": string(resp.ID),
+			"buttons_form": "list"})
+		return
+	}
 	follow := ""
 	if ptv && caption != "" {
 		follow = caption

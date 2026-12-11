@@ -236,16 +236,24 @@ def table(headers: list[str], rows: list[list[str]]) -> str:
         data = [[str(c) for c in r] for r in (rows or [])]
         if not heads:
             return ""
-        widths = [len(h) for h in heads]
+        # Cell widths, not code points: emoji/wide glyphs are two
+        # cells, combining marks zero (output_style.display_width
+        # is the one counter; len() here was the classic breakage).
+        from .output_style import display_width as _dw
+        widths = [_dw(h) for h in heads]
         for row in data:
             for i, cell in enumerate(row[: len(widths)]):
-                widths[i] = max(widths[i], len(cell))
+                widths[i] = max(widths[i], _dw(cell))
+
+        def _pad(cell: str, w: int) -> str:
+            return cell + " " * max(0, w - _dw(cell))
+
         lines = ["<code>"]
-        lines.append("  ".join(h.ljust(w) for h, w in zip(heads, widths)))
+        lines.append("  ".join(_pad(h, w) for h, w in zip(heads, widths)))
         lines.append("  ".join("─" * w for w in widths))
         for row in data:
             cells = list(row) + [""] * (len(widths) - len(row))
-            lines.append("  ".join(c.ljust(w) for c, w in zip(cells, widths)))
+            lines.append("  ".join(_pad(c, w) for c, w in zip(cells, widths)))
         lines.append("</code>")
         if not _theme_cfg().get("markup"):
             return "\n".join(

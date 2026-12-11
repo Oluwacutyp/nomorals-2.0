@@ -214,7 +214,8 @@ class SignalEngine:
         try:
             res = self.notifier.publish(
                 "marketdesk", f"📈 Markets desk signal: {call.symbol} window",
-                body)
+                body, output_kind="trading",
+                output_meta={"symbol": call.symbol})
             out["delivered"] = bool(res.get("sent") or res.get("delivered")
                                      or res.get("ok"))
             out["detail"] = f"notifier: {res}"

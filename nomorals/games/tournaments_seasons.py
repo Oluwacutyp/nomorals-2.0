@@ -130,10 +130,16 @@ class SeasonLeaderboard:
     def render(self) -> str:
         lines = [f"🏆 season {self.season_id} leaderboard "
                  f"({self.total_points()} pts total)"]
-        for row in self.standings():
-            lines.append(f"  {row['rank']}. {row['player']} — "
-                         f"{row['points']} pts · {row['wins']}W / {row['games']}G")
-        return "\n".join(lines) if len(lines) > 1 else lines[0] + "\n  (no results yet)"
+        rows = self.standings()
+        if not rows:
+            return lines[0] + "\n  (no results yet)"
+        from ..social.chat.output_style import render_table
+        lines.append(render_table(
+            ["#", "Player", "Pts", "W", "G"],
+            [[str(r['rank']), r['player'], str(r['points']),
+              str(r['wins']), str(r['games'])] for r in rows],
+            aligns=["right", "left", "right", "right", "right"]))
+        return "\n".join(lines)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

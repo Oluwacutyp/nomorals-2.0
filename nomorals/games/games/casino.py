@@ -612,6 +612,24 @@ class SlotsGame(MultiGame):
     SYMBOLS = ("🍒", "🍋", "🍊", "🔔", "⭐", "7️⃣", "💎")
     WEIGHTS = (30, 20, 20, 15, 10, 4, 1)  # diamonds rare, cherries common
 
+    @classmethod
+    def spin_frames(cls, reels: list[str]) -> list[str]:
+        """The live-edit spin animation: frame 0 is the sent
+        message (all reels still spinning); each later frame lands
+        one more reel, and the settled result (built by
+        :meth:`on_move`, not here) is the final frame.  At Telegram's
+        ~1 edit/s per message the honest animation is 2–3 frames
+        over ~2–3s, not a smooth reel — the frames are the spin the
+        player actually sees, in place, on the same message."""
+        spin = "🎰"
+        return [
+            f"[ {spin} ] [ {spin} ] [ {spin} ]\n🎰 spinning…",
+            (f"[ {reels[0]} ] [ {spin} ] [ {spin} ]\n"
+             "🎰 spinning…"),
+            (f"[ {reels[0]} ] [ {reels[1]} ] [ {spin} ]\n"
+             "🎰 almost…"),
+        ]
+
     def new_state(self, rng: random.Random) -> dict[str, Any]:
         return {"bet": 10, "reels": [], "done": False, "payout": 0,
                 # wager state: the stake escrowed from the purse,
@@ -707,6 +725,11 @@ class SlotsGame(MultiGame):
                 return [stake]
             reels = [self._fair_reel(room, i) for i in range(3)]
             s["reels"] = reels
+            # The runtime's spin animator reads these: the sent
+            # message is frame 0, then one reel lands per second
+            # until the settled result (``out``) lands as the
+            # final frame — same message, edited in place.
+            s["_spin_frames"] = self.spin_frames(reels)
             s["done"] = True
             out = [f"[ {reels[0]} ] [ {reels[1]} ] [ {reels[2]} ]"]
             if reels[0] == reels[1] == reels[2]:

@@ -636,7 +636,8 @@ def run_paper_feed_tick_once(
                 for row in rows[:5]:
                     lines.append(f"  {row['title']} ({row.get('year') or '?'})")
                 notifier.publish("paper_feed", f"new papers: {topic}",
-                                 "\n".join(lines))
+                                 "\n".join(lines),
+                                 output_meta={"topic": topic})
         return {"ok": True,
                 "new": sum(len(rows) for _, rows in found),
                 "topics": [t for t, _ in found]}

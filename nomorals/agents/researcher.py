@@ -493,6 +493,7 @@ class ResearchAgent:
                 "research",
                 f"research ({dom}/{researcher.name}) score {scores['total']:.2f}: {topic[:60]}",
                 f"suggestion: {suggestion}\ndigest: {digest[:900]}",
+                output_meta={"topic": topic, "domain": dom},
                 alert_hints={"notice": True,
                              "subject": f"research {dom}/{topic[:60]}"},
             )

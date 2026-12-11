@@ -2210,10 +2210,130 @@ def latest_briefing(ctx: Any, date: str = "") -> dict[str, Any] | None:
         return None
     if not row:
         return None
+    return _briefing_row_to_dict(row)
+
+
+def _briefing_row_to_dict(row: Any) -> dict[str, Any]:
+    """One ``briefings`` row as the stored-briefing dict."""
     return {"id": row["id"], "date": row["date"],
             "sections": json.loads(row["sections_json"] or "[]"),
             "generated_at": row["generated_at"],
             "late": bool(row["late"])}
+
+
+def get_briefing(ctx: Any, ref: str) -> dict[str, Any] | None:
+    """One stored briefing by date (``YYYY-MM-DD``) or id.
+
+    A date resolves to that day's newest briefing — one briefing
+    is composed per day, so the date IS the briefing's address.
+    Anything else is tried as the stored id verbatim.
+    """
+    ref = (ref or "").strip()
+    if not ref:
+        return None
+    import re as _re
+
+    if _re.fullmatch(r"\d{4}-\d{2}-\d{2}", ref):
+        return latest_briefing(ctx, ref)
+    db = getattr(ctx, "db", None)
+    if db is None:
+        return None
+    try:
+        row = db.query_one("SELECT * FROM briefings WHERE id=?", (ref,))
+    except Exception as exc:  # noqa: BLE001
+        record_failure("morning_briefing.get_briefing.query", exc)
+        return None
+    if not row:
+        return None
+    return _briefing_row_to_dict(row)
+
+
+def _ensure_briefing_reads_table(db: Any) -> None:
+    """Runtime-created read ledger (migrations are frozen): one row
+    per briefing the owner marked read, so /briefing list can show
+    read vs unread. A missing table reads as 'nothing read yet'."""
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS briefing_reads ("
+        "briefing_id TEXT PRIMARY KEY, date TEXT NOT NULL, "
+        "read_at REAL NOT NULL)")
+
+
+def is_briefing_read(ctx: Any, briefing_id: str) -> bool:
+    """True when this briefing id sits in the read ledger."""
+    db = getattr(ctx, "db", None)
+    if db is None or not briefing_id:
+        return False
+    try:
+        row = db.query_one(
+            "SELECT 1 FROM briefing_reads WHERE briefing_id=?",
+            (briefing_id,))
+    except Exception:  # noqa: BLE001 - no table yet is unread
+        return False
+    return row is not None
+
+
+def mark_briefing_read(ctx: Any, ref: str) -> dict[str, Any] | None:
+    """Mark one stored briefing read (by date or id).
+
+    Returns the briefing, or None when no stored briefing matches
+    the ref — marking nothing is an honest miss, never a silent
+    success. Never raises: storage trouble reads as a miss.
+    """
+    briefing = get_briefing(ctx, ref)
+    if briefing is None:
+        return None
+    db = getattr(ctx, "db", None)
+    if db is None:
+        return briefing
+    try:
+        _ensure_briefing_reads_table(db)
+        db.execute(
+            "INSERT OR REPLACE INTO briefing_reads "
+            "(briefing_id, date, read_at) VALUES (?,?,?)",
+            (briefing["id"], briefing["date"], time.time()))
+    except Exception as exc:  # noqa: BLE001 - a missed mark is reported
+        record_failure("morning_briefing.mark_briefing_read.execute", exc)
+    return briefing
+
+
+def list_briefings(ctx: Any, limit: int = 7) -> list[dict[str, Any]]:
+    """Recent stored briefings, newest first, each with ``read``."""
+    db = getattr(ctx, "db", None)
+    if db is None:
+        return []
+    try:
+        rows = db.query_rows(
+            "SELECT * FROM briefings ORDER BY generated_at DESC LIMIT ?",
+            (max(1, int(limit)),))
+    except Exception as exc:  # noqa: BLE001
+        record_failure("morning_briefing.list_briefings.query", exc)
+        return []
+    out = []
+    for row in rows or []:
+        b = _briefing_row_to_dict(row)
+        b["read"] = is_briefing_read(ctx, b["id"])
+        out.append(b)
+    return out
+
+
+def render_stored_briefing(briefing: dict[str, Any]) -> str:
+    """A stored briefing dict as chat text — the same shape ``nm
+    briefing today`` prints (sections with their lines)."""
+    date = str(briefing.get("date") or "")
+    lines = [f"☀️ Morning briefing — {date}"
+             + (" (late)" if briefing.get("late") else "")]
+    sections = briefing.get("sections") or []
+    if not sections:
+        lines.append("(quiet night — nothing was reported.)")
+    for s in sections:
+        lines.append(f"\n— {s.get('title') or s.get('name') or 'section'} —")
+        body = list(s.get("lines") or [])
+        if not body:
+            body = [str(i.get("title", ""))
+                    for i in (s.get("items") or [])
+                    if str(i.get("title", "")).strip()]
+        lines.extend(body)
+    return "\n".join(lines)
 
 
 def _last_briefing_at(ctx: Any) -> float:
@@ -2360,7 +2480,9 @@ def _deliver(context: Any, briefing: Briefing,
         # pushed to the owner's DMs, never just stored.
         notifier = Notifier(context)
         res = notifier.publish("briefing", title, text,
-                               force=briefing.late)
+                               force=briefing.late,
+                               output_meta={"briefing_id": briefing.id,
+                                            "date": briefing.date})
         delivered = bool(res.get("delivered"))
         delivery_state = res.get("delivery_state") or (
             "sent" if delivered else "pending")

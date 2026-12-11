@@ -2799,6 +2799,9 @@ class MissionRunner:
             try:
                 _notifier.publish(
                     "mission", _title, body,
+                    output_meta={"mission_id": mission.id,
+                                 "mission_name": mission.name,
+                                 "status": "failed"},
                     alert_hints={"failed": True,
                                  "subject": f"mission {mission.name}"})
             except TypeError:

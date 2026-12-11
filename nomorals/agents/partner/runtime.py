@@ -5585,6 +5585,25 @@ class PartnerRuntime(
                     adapter, chat, message_id, text, buttons=buttons,
                     parse_mode=parse_mode)
 
+            def _queue_edit(chat: Any, message_id: str, text: str,
+                            buttons: Any = None, parse_mode: str = ""
+                            ) -> bool:
+                # The 1s clock tick's verb: the adapter's async
+                # live-edit queue (1/s per message, latest-only),
+                # so the ticker never waits on the network.  An
+                # adapter without the queue refuses, and the host
+                # falls back to the synchronous edit.
+                adapter = self._chat_adapter(chat.platform)
+                if adapter is None:
+                    return False
+                queue_live_edit = getattr(adapter, "queue_live_edit",
+                                          None)
+                if not callable(queue_live_edit):
+                    return False
+                return bool(queue_live_edit(
+                    chat, message_id, text, buttons=buttons,
+                    parse_mode=parse_mode))
+
             def _register_picks(chat_key: str, commands: list,
                                 owner_key: str,
                                 operation_id: str) -> str:
@@ -5599,6 +5618,7 @@ class PartnerRuntime(
 
             host = CardHost(self._living_card_store(),
                             send=_send, edit=_edit,
+                            queue_edit=_queue_edit,
                             register_picks=_register_picks)
             self._living_card_host_obj = host
         return host
@@ -14371,6 +14391,9 @@ class PartnerRuntime(
             return self._control_investigate(command.tail or arg)
         if kind == "monitor":
             return self._control_monitor(command.tail or arg)
+        if kind == "watcher":
+            return self._control_watcher(command.tail or arg,
+                                         chat_key=chat_key)
         if kind == "cipher":
             return self._control_cipher(command.tail or arg)
         if kind == "music":
@@ -14720,6 +14743,9 @@ class PartnerRuntime(
                 player=self._game_player_for_command(message, chat_key))
         if kind == "news":
             return self._control_news(command.tail or arg)
+        if kind == "briefing":
+            return self._control_briefing(command.tail or arg,
+                                          chat_key=chat_key)
         if kind in {"translate", "tl"}:
             return self._control_translate(command.tail or "", message)
         # ── media expression (§21 + §22) ─────────────────────────

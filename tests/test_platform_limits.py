@@ -16,7 +16,11 @@ class TestPlatformLimits(unittest.TestCase):
         self.assertEqual(tg.max_text, 4096)
         self.assertEqual(tg.max_caption, 1024)
         self.assertEqual(tg.max_file_mb, 50)
-        self.assertTrue(tg.supports_buttons)
+        # A user account cannot render inline or reply keyboards
+        # (2026-12-10): Telegram accepts the markup and clients
+        # silently show nothing, so the gateway strips keyboards
+        # for "telegram" and the adapter renders text action lines.
+        self.assertFalse(tg.supports_buttons)
         self.assertTrue(tg.supports_html)
         self.assertEqual(tg.cost_model, "free")
 

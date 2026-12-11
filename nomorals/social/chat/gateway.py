@@ -81,7 +81,8 @@ _HOUSE_DIALECT = re.compile(
 
 
 def _present_outbound(platform: str, text: str,
-                      parse_mode: str) -> tuple[str, str]:
+                      parse_mode: str,
+                      mark_commands: bool = False) -> tuple[str, str]:
     """Present ``text`` for ``platform`` at the send boundary (F1).
 
     The bug this closes: producers write one markdown-ish dialect
@@ -110,7 +111,21 @@ def _present_outbound(platform: str, text: str,
     markdown dialect natively; local/SMS are plain) and texts with
     no dialect signal pass through byte-identical, so unformatted
     callers are unaffected. Never raises.
+
+    ``mark_commands`` (system sends only — command replies,
+    output pushes, buttoned screens; never plain Devon chat)
+    marks every command the text mentions as its own copyable
+    span BEFORE dialect conversion, so Telegram receives a
+    ``<code>`` entity per command and WhatsApp the monospace
+    form (owner order 2026-12-11). Already-marked spans are
+    protected, so a text marked upstream passes unchanged.
     """
+    if mark_commands and text:
+        try:
+            from .output_style import mark_copyable_commands
+            text = mark_copyable_commands(text, platform, parse_mode)
+        except Exception as exc:  # noqa: BLE001 - never break a send
+            record_failure('gateway._present_outbound#copyable', exc)
     if parse_mode:
         if text and str(parse_mode).strip().upper() == "HTML":
             try:
@@ -177,8 +192,11 @@ def present_outbound(platform: str, text: str,
     deliver without going through :meth:`Gateway.send` (the living
     card host's edit path): the edit must carry the same converted
     text and parse mode the send would have used, so a card's first
-    edit formats exactly like its first send."""
-    return _present_outbound(platform, text, parse_mode)
+    edit formats exactly like its first send. Both callers are
+    system surfaces (control replies, living cards), so commands
+    are marked copyable here too."""
+    return _present_outbound(platform, text, parse_mode,
+                             mark_commands=True)
 
 
 class _HourWindow:
@@ -1085,12 +1103,17 @@ class ChatGateway:
         caption_parse_mode: str = "",
         buttons: list[list[tuple[str, str]]] | None = None,
         origin_command: str | None = None,
+        output_kind: str | None = None,
+        output_meta: dict[str, Any] | None = None,
     ) -> tuple[SendResult, int]:
         """Send one media item with classified retry.
 
         ``origin_command`` reaches the adapter only when its
         ``send_media`` declares it — the adapter prefers it over its
         own tracked origin when deriving the media's keyboard.
+        ``output_kind`` / ``output_meta`` reach it the same way, so
+        a media-headed output earns its adaptive kind keyboard
+        instead of going out bare.
         """
         def _call() -> SendResult:
             extra: dict[str, Any] = {}
@@ -1107,6 +1130,18 @@ class ChatGateway:
                         extra["origin_command"] = origin_command
                 except (TypeError, ValueError):
                     pass
+            if output_kind is not None:
+                try:
+                    import inspect
+
+                    _params = inspect.signature(
+                        adapter.send_media).parameters
+                    if ("output_kind" in _params
+                            and "output_meta" in _params):
+                        extra["output_kind"] = output_kind
+                        extra["output_meta"] = output_meta
+                except (TypeError, ValueError):
+                    pass
             try:
                 result = adapter.send_media(
                     chat, media, caption=caption, **extra)
@@ -1117,6 +1152,8 @@ class ChatGateway:
                 # degrade, delivery doesn't.
                 extra.pop("buttons", None)
                 extra.pop("origin_command", None)
+                extra.pop("output_kind", None)
+                extra.pop("output_meta", None)
                 try:
                     result = adapter.send_media(
                         chat, media, caption=caption, **extra)
@@ -1493,6 +1530,7 @@ class ChatGateway:
         output_meta: dict[str, Any] | None = None,
         origin_command: str | None = None,
         mentions: list[str] | None = None,
+        system: bool = False,
     ) -> SendResult:
         """Send one message on one platform. Ordered per chat by default.
 
@@ -1574,8 +1612,17 @@ class ChatGateway:
         # _present_outbound) so EVERY producer — the Notifier above
         # all — renders formatted with zero producer changes. Explicit
         # parse modes and non-HTML platforms pass through untouched.
-        text, parse_mode = _present_outbound(chat.platform, text,
-                                             parse_mode)
+        # System sends (a command reply, an output-kind push, a
+        # buttoned screen, a non-chat durable kind, or an explicit
+        # system=True) get copyable-command markup; plain Devon
+        # chat — no origin, no kind, no buttons — stays plain.
+        _system_send = bool(
+            system or origin_command or output_kind is not None
+            or buttons or reply_keyboard
+            or (durable_kind or "chat") not in ("chat", ""))
+        text, parse_mode = _present_outbound(
+            chat.platform, text, parse_mode,
+            mark_commands=_system_send)
 
         # Rich Action items become JSON-safe dicts here, before
         # either branch: the durable outbox round-trips buttons
@@ -1625,6 +1672,8 @@ class ChatGateway:
         name: str = "",
         buttons: list[list[tuple[str, str]]] | None = None,
         origin_command: str | None = None,
+        output_kind: str | None = None,
+        output_meta: dict[str, Any] | None = None,
         view_once: bool = False,
         audience: str = "",
     ) -> SendResult:
@@ -1644,7 +1693,9 @@ class ChatGateway:
         ``origin_command`` is the command this file answers; it reaches
         the adapter's ``send_media`` when declared, so the media's
         keyboard derives from the turn's command exactly like a text
-        reply's.
+        reply's. ``output_kind`` / ``output_meta`` reach it the same
+        way, so a media-headed output earns its adaptive kind
+        keyboard instead of going out bare.
 
         ``kind`` is the caller's declaration of what the file IS
         (``image`` / ``animation`` / ``video`` / ``audio`` / ``voice``
@@ -1750,7 +1801,10 @@ class ChatGateway:
         caption_parse_mode = ""
         if caption_first and not caption_rest:
             presented, mode = _present_outbound(
-                chat.platform, caption_first, "")
+                chat.platform, caption_first, "",
+                mark_commands=bool(origin_command
+                                   or output_kind is not None
+                                   or buttons))
             if mode and (limits.max_caption <= 0
                          or caption_width(presented) <= limits.max_caption):
                 caption_first, caption_parse_mode = presented, mode
@@ -1783,7 +1837,8 @@ class ChatGateway:
             result, _attempts = self._send_one_media(
                 adapter, chat, media, caption=caption_first,
                 caption_parse_mode=caption_parse_mode,
-                buttons=buttons, origin_command=origin_command)
+                buttons=buttons, origin_command=origin_command,
+                output_kind=output_kind, output_meta=output_meta)
             if not result.ok:
                 return result
             for piece in caption_rest:
@@ -1831,7 +1886,7 @@ class ChatGateway:
                 break
             try:
                 result = self.send(platform, chat, text, buttons=buttons,
-                                   parse_mode=parse_mode)
+                                   parse_mode=parse_mode, system=True)
             except Exception as exc:  # noqa: BLE001 - one chat, not all
                 result = SendResult(ok=False, platform=platform,
                                     error=f"{type(exc).__name__}: {exc}")

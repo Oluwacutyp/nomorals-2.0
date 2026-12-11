@@ -850,8 +850,17 @@ def run_health_drift_tick_once(*, context=None, timeline=None, monitor=None,
         def _send(message: str) -> None:
             sent["message"] = message
             if notifier is not None:
+                # The first signal is the drift's headline metric —
+                # its kind rides the push so the button opens THAT
+                # metric (sleep / hrv / activity / mood), never a
+                # generic health strip.
+                kinds = ([s.kind for s in report.signals]
+                         if report is not None else [])
                 notifier.publish("health-drift", title="Health drift",
-                                 body=message)
+                                 body=message, output_kind="health",
+                                 output_meta={
+                                     "metric": kinds[0] if kinds else "",
+                                     "kinds": kinds})
 
         notified = False
         plan = recovery_plan(report) if report is not None else []

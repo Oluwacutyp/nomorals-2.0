@@ -70,17 +70,30 @@ class PlatformLimits:
 
 #: One row per platform. This is the whole table — see the descriptor rule.
 _LIMITS: dict[str, PlatformLimits] = {
-    # Telegram userbot (MTProto). Buttons are real end-to-end since
-    # AA-77: native inline keyboards (Telethon Button.inline) on
-    # send/edit plus a CallbackQuery handler routing taps as
-    # commands.  Text edit is real via the edit_message verb; what
-    # the surface lacks is the throttled edit_progress seam
-    # (progressive display binds the Bot API adapters) and
-    # edit_media — those absences are named, not hidden.
+    # Telegram userbot (MTProto). supports_buttons is False ON
+    # PURPOSE (2026-12-10, verified against Telethon 1.46): a
+    # regular user account cannot render inline OR reply
+    # keyboards — Telegram accepts the markup from a user
+    # account and official clients silently show nothing, with
+    # no error anywhere, so the old True was true only at the
+    # Telethon-call level and false at rendering. The gateway
+    # therefore strips keyboards for this platform instead of
+    # forwarding bytes the client ignores, and the adapter
+    # derives the same buttons and renders them as tappable
+    # command lines in the message text (see
+    # TelegramAdapter.send). Text edit is real via the
+    # edit_message verb; what the surface lacks is the throttled
+    # edit_progress seam (progressive display binds the Bot API
+    # adapters) and edit_media — those absences are named, not
+    # hidden. (Consequences checked: the /menu session render
+    # falls back to the text catalog, the reading pager falls
+    # back to the session-held full-text reader, and the
+    # funnel's button-honesty path rewrites "tap a button"
+    # copy — all honest degradations, no lost content.)
     "telegram": PlatformLimits(
         platform="telegram",
         max_text=4096, max_caption=1024, max_file_mb=50,
-        supports_buttons=True, supports_html=True, supports_media_edit=False,
+        supports_buttons=False, supports_html=True, supports_media_edit=False,
         rate_per_hour=0, cost_model="free",
         utf16_lengths=True,
         supports_text_edit=True,

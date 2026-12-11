@@ -264,7 +264,172 @@ QUIET_HOURS_EXEMPT = ("briefing", "watcher")
 #: A push kind that IS an adaptive kind earns its strip even when
 #: the publisher passed no explicit output_kind (see _deliver).
 #: Motivation and the pulse both publish by kind alone.
-_KIND_OUTPUT_KINDS = {"motivation": "motivation", "pulse": "pulse"}
+#: Wide rollout (feat/inline-buttons-wide): EVERY producer kind
+#: maps to an adaptive kind, so no push is buttonless by default.
+#: Kinds not listed here (e.g. "internal", and the scheduler's
+#: "message" kind — a raw chat message, not an alert screen) keep
+#: the old behaviour — explicit no buttons — so internal
+#: forwarding never gains a strip it did not ask for. "job" is
+#: the scheduler's push kind and rides the scheduled strip (job
+#: derived from the title, same as "schedule" below). The map
+#: below is the full producer-kind census (Dec 2026 audit): every
+#: other kind that reaches ``Notifier.publish`` is listed, mapped
+#: to the adaptive family its buttons belong to.
+_KIND_OUTPUT_KINDS = {
+    "motivation": "motivation",
+    "pulse": "pulse",
+    "briefing": "briefing",
+    "watcher": "watcher",
+    "mission": "mission",
+    "missions": "mission",
+    "finance": "finance",
+    "price_alert": "finance",
+    "finance_digest": "finance",
+    "health": "health",
+    "health-drift": "health",
+    "research": "research",
+    "paper_feed": "research",
+    "trading": "trading",
+    "marketdesk": "trading",
+    "betdesk": "trading",
+    "pumpdesk": "trading",
+    "system": "system",
+    "partner": "partner",
+    "media": "media",
+    "novel": "media",
+    "wisdom-practice": "media",
+    "offer_change": "media",
+    "job": "scheduled",
+    "schedule": "scheduled",
+    "monitor": "monitor",
+    "task": "task",
+    "workflow": "workflow",
+    "trial": "system",
+    "update": "update",
+    "game": "game",
+    "arena_researcher": "game",
+    "browser-takeover": "system",
+    "digest": "briefing",
+    "news": "briefing",
+    "weekly_review": "partner",
+    "breach_watch": "system",
+    "swarm-board": "system",
+    "training": "system",
+    "immune": "system",
+    "av_sweep": "system",
+    "offline-sync": "system",
+    "visual_idle": "system",
+    "render": "system",
+    "watchtower": "system",
+    "flight_track": "travel",
+    "airports_refresh": "travel",
+    # Long tail, mapped by family (no per-item command exists for
+    # these — the family strip is the honest next step, never a
+    # fabricated per-item button):
+    #   price_history — a retail price-watch tick fired; no chat
+    #     command opens a product (the only /shop is the game).
+    #   backup / inbox / delegation / geofence / ops / triage /
+    #     trigger / captcha — system/automation events; Status +
+    #     Jobs is the family's next step.
+    #   presence_watch — a contact fired a presence episode; no
+    #     per-contact status verb exists (/presence status is bare).
+    #   commitment — a due-commitment nudge; the family strip lives
+    #     on its own kind below (commitments due + status).
+    #   upgrade_proposal — a filed/decided upgrade ticket; the
+    #     per-proposal strip lives on its own kind below.
+    "price_history": "system",
+    "backup": "system",
+    "inbox": "system",
+    "delegation": "system",
+    "geofence": "system",
+    "ops": "system",
+    "presence_watch": "system",
+    "triage": "system",
+    "trigger": "system",
+    "captcha": "system",
+    "commitment": "commitment",
+    "upgrade_proposal": "proposal",
+}
+
+
+def _derive_push_meta(kind: str, output_kind: str, title: str,
+                      body: str = "") -> dict[str, Any] | None:
+    """Derive a button payload from the displayed push when the
+    publisher passed no ``output_meta`` — the title/body IS the
+    content, so the buttons come from it, never from a guess.
+
+    Only kinds whose displayed text names the item are derived
+    here; everything else threads its meta at the publish site
+    (watcher id, mission id, briefing id, workflow id, novel
+    slug, desk symbols), where the object is in hand. A derivation
+    that cannot name the item returns None — the family strip
+    answers instead of a fabricated button. Never raises.
+    """
+    try:
+        import re as _re
+
+        title = str(title or "")
+        if kind == "price_alert" and output_kind == "finance":
+            # Title is "🔔 {alert.describe()}": "BTC above 90,000",
+            # "BTC→NGN crosses 1,500", "food budget hits 80%".
+            # The first token names the target; only an uppercase
+            # asset code earns asset buttons — a lowercase budget
+            # category ("food") is not a symbol.
+            stripped = _re.sub(r"^[^\w]+", "", title.strip())
+            first = stripped.split(None, 1)[0] if stripped else ""
+            # The token as displayed: only an already-uppercase asset
+            # code earns asset buttons. Uppercasing here would turn
+            # a lowercase budget category ("food") into a fake
+            # symbol ("FOOD") — the case IS the signal.
+            symbol = first.split("→", 1)[0].strip()
+            lowered = title.lower()
+            if "budget" in lowered:
+                alert_kind = "budget_pct"
+            elif "due within" in lowered or " due " in lowered:
+                alert_kind = "bill_due"
+            elif "moves" in lowered:
+                alert_kind = "pct_change"
+            elif "crosses" in lowered:
+                alert_kind = "fx_rate"
+            elif "above" in lowered:
+                alert_kind = "price_above"
+            elif "below" in lowered:
+                alert_kind = "price_below"
+            else:
+                alert_kind = ""
+            if symbol and _re.fullmatch(r"[A-Z0-9]{2,12}", symbol):
+                return {"symbol": symbol, "alert_kind": alert_kind}
+            return {"alert_kind": alert_kind} if alert_kind else None
+        if kind == "research" and output_kind == "research":
+            # "research (tech/devon) score 0.82: <topic>".
+            m = _re.search(r"score\s+[\d.]+:\s*(.+?)\s*$", title)
+            if m and m.group(1).strip():
+                return {"topic": m.group(1).strip()[:60]}
+            return None
+        if kind == "arena_researcher":
+            return {"game": "arena"}
+        if kind == "health-drift" and output_kind == "health":
+            # "• your last 3 nights averaged 5.8h sleep …" /
+            # "• mood has averaged 2.1/5 …" / "• your recovery
+            # signal (HRV) is running …" / "• movement is way down
+            # …" — the first signal line names the headline metric,
+            # so a redelivered row (stored before the publisher
+            # threaded its meta) still opens that metric. The detail
+            # words are the drift organ's own, stable across runs.
+            for line in str(body or "").splitlines():
+                low = line.lower()
+                if "sleep" in low:
+                    return {"metric": "sleep_debt"}
+                if "mood" in low:
+                    return {"metric": "mood_drop"}
+                if "hrv" in low:
+                    return {"metric": "hrv_decline"}
+                if "movement" in low:
+                    return {"metric": "activity_drop"}
+            return None
+        return None
+    except Exception:  # noqa: BLE001 - derivation never breaks delivery
+        return None
 
 
 def _partner(context: Any) -> Any | None:
@@ -1173,7 +1338,7 @@ class Notifier:
                 # publish by kind alone, and a bare kind used to mean
                 # explicitly buttonless (owner report 2026-12-07).
                 _okind = _KIND_OUTPUT_KINDS.get(kind)
-            if _okind is None and kind == "schedule":
+            if _okind is None and kind in ("schedule", "job"):
                 # Redelivery path: the stored row carries no
                 # output_meta, but the title names the job
                 # ("✅ scheduled: <job>") and its outcome prefix.
@@ -1183,6 +1348,21 @@ class Notifier:
                 _ometa = {"job": title.split("scheduled:", 1)[-1].strip()
                           .lstrip("✅❌ ").strip(),
                           "ok": not title.lstrip().startswith("❌")}
+            elif _okind == "scheduled" and _ometa is None:
+                # A "job"/"schedule" push that arrived via the kind
+                # map with no meta still needs its job + outcome
+                # for the failure strip (Jobs/Status/Re-run).
+                _ometa = {"job": title.split("scheduled:", 1)[-1].strip()
+                          .lstrip("✅❌ ").strip(),
+                          "ok": not title.lstrip().startswith("❌")}
+            if _ometa is None and _okind is not None:
+                # No publisher meta: derive the payload from the
+                # displayed title (the price-alert symbol, the
+                # research topic) so the buttons still name the
+                # item on screen. A derivation that names nothing
+                # leaves _ometa None — the family strip answers.
+                _ometa = _derive_push_meta(kind, _okind, title,
+                                           body or "")
             if _okind is not None:
                 _kb = adaptive_buttons_for(output_kind=_okind,
                                            payload=_ometa,
@@ -1387,32 +1567,92 @@ class Notifier:
                     # explicit, its actions as the buttons.
                     result = self._deliver_doc_send(
                         target, doc, buttons, _doc_renders,
-                        overflow=_overflow)
+                        overflow=_overflow,
+                        output_kind=_okind, output_meta=_ometa)
                 else:
                     # Explicit buttons (adaptive, or [] for none) — the
                     # adapter must NOT derive buttons from the last inbound
                     # command for a push.
+                    # The style layer (output_style): a pushed
+                    # system output wears its family's frame on the
+                    # target's own platform — Telegram and WhatsApp
+                    # look like the same product. The framed text is
+                    # computed per target; any failure falls back to
+                    # the banner text built above, never a lost push.
+                    send_text = text
+                    if _okind is not None:
+                        try:
+                            from ..social.chat.output_style import (
+                                format_system_output)
+                            from ..social.chat.typography import (
+                                apply_stamp as _apply_stamp)
+                            send_text = _apply_stamp(
+                                format_system_output(
+                                    _okind, title, body or "",
+                                    platform=target.platform))
+                        except Exception as exc:  # noqa: BLE001 - style never breaks delivery
+                            record_failure(
+                                "notifier._deliver.style", exc)
+                            send_text = text
                     try:
+                        # The producer's output classification
+                        # rides along: a push that loses its
+                        # explicit buttons still derives a
+                        # fallback keyboard (on the bot) / action
+                        # lines (on the userbot) from it instead
+                        # of shipping plain. A gateway whose
+                        # send() predates the kwargs loses them,
+                        # not the alert (TypeError fallback below).
+                        _send_kw: dict[str, Any] = {"buttons": buttons}
+                        if _okind is not None:
+                            _send_kw["output_kind"] = _okind
+                            _send_kw["output_meta"] = _ometa
                         result = self.gateway.send(
                             target.platform,
                             ChatRef(platform=target.platform,
                                     chat_id=target.chat_id),
-                            text, buttons=buttons)
+                            send_text, **_send_kw)
                     except TypeError as exc:
-                        # A gateway whose send() predates the buttons kwarg
-                        # (minimal doubles, older adapters): buttons are an
-                        # enhancement, never a delivery requirement — retry
-                        # plain rather than failing the push. Any other
-                        # TypeError re-raises into the failure path below.
-                        if "buttons" not in str(exc):
+                        # A gateway whose send() predates a kwarg
+                        # (minimal doubles, older adapters): the
+                        # kwarg is an enhancement, never a delivery
+                        # requirement — retry without it rather
+                        # than failing the push. Any other
+                        # TypeError re-raises into the failure path
+                        # below.
+                        _msg = str(exc)
+                        if "output_kind" in _msg or "output_meta" in _msg:
+                            _log.debug("notifier: gateway.send rejects "
+                                       "output_kind/output_meta — "
+                                       "retrying with buttons only")
+                            _send_kw.pop("output_kind", None)
+                            _send_kw.pop("output_meta", None)
+                            try:
+                                result = self.gateway.send(
+                                    target.platform,
+                                    ChatRef(platform=target.platform,
+                                            chat_id=target.chat_id),
+                                    send_text, **_send_kw)
+                            except TypeError as exc2:
+                                if "buttons" not in str(exc2):
+                                    raise
+                                _log.debug("notifier: gateway.send rejects "
+                                           "buttons — retrying plain")
+                                result = self.gateway.send(
+                                    target.platform,
+                                    ChatRef(platform=target.platform,
+                                            chat_id=target.chat_id),
+                                    send_text)
+                        elif "buttons" in _msg:
+                            _log.debug("notifier: gateway.send rejects buttons — "
+                                       "retrying plain")
+                            result = self.gateway.send(
+                                target.platform,
+                                ChatRef(platform=target.platform,
+                                        chat_id=target.chat_id),
+                                send_text)
+                        else:
                             raise
-                        _log.debug("notifier: gateway.send rejects buttons — "
-                                   "retrying plain")
-                        result = self.gateway.send(
-                            target.platform,
-                            ChatRef(platform=target.platform,
-                                    chat_id=target.chat_id),
-                            text)
             except Exception as exc:  # noqa: BLE001 - one dead channel skips
                 attempt["state"] = ATTEMPT_FAILED
                 attempt["error"] = f"send raised: {exc}"[:300]
@@ -1444,7 +1684,10 @@ class Notifier:
     def _deliver_doc_send(self, target: Any, doc: Any,
                           buttons: list[list[tuple[str, str]]],
                           renders: dict[str, Any],
-                          overflow: dict[str, Any] | None = None) -> Any:
+                          overflow: dict[str, Any] | None = None,
+                          output_kind: str | None = None,
+                          output_meta: dict[str, Any] | None = None,
+                          ) -> Any:
         """One Doc → one gateway send for one target (Formatting F2).
 
         The Doc is rendered for the target's platform through the
@@ -1518,10 +1761,17 @@ class Notifier:
         except Exception as exc:  # noqa: BLE001 - delivery never dies on it
             record_failure("notifier._deliver_doc_send.stamp", exc)
         use_buttons = True
+        use_kind = True
         for _attempt in range(3):
             kw: dict[str, Any] = {}
             if use_buttons:
                 kw["buttons"] = buttons
+            if use_kind and output_kind is not None:
+                # The producer's classification rides along so a
+                # Doc push that loses its explicit buttons still
+                # derives a fallback keyboard / action lines.
+                kw["output_kind"] = output_kind
+                kw["output_meta"] = output_meta
             if parse_mode:
                 kw["parse_mode"] = parse_mode
             try:
@@ -1532,6 +1782,13 @@ class Notifier:
                     use_buttons = False
                     _log.debug("notifier: gateway.send rejects buttons "
                                "— retrying without (doc path)")
+                    continue
+                if use_kind and ("output_kind" in msg
+                                 or "output_meta" in msg):
+                    use_kind = False
+                    _log.debug("notifier: gateway.send rejects "
+                               "output_kind/output_meta — retrying "
+                               "without (doc path)")
                     continue
                 if parse_mode and "parse_mode" in msg:
                     plain = renders.get("__plain__" + variant)

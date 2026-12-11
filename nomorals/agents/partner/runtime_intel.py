@@ -519,6 +519,128 @@ class RuntimeIntelMixin:
                     f"I'll alert you on change")
         return "usage: /monitor add <target> [every Ns] | list | tick | rm <ref>"
 
+    def _control_watcher(self, tail: str, chat_key: str = "") -> str:
+        """Proactive watchers (the ``nm watch`` system) in chat.
+
+        /watcher | /watcher list — what is watched, with state
+        /watcher pause <id|name> — stop checks until resumed
+        /watcher resume <id|name> — checks resume (fresh start after
+            a flap pause: the flip history is cleared)
+        /watcher history <id|name> — recent checks for one watcher
+
+        Adding and removing watchers stays on the CLI (``nm watch
+        add`` / ``nm watch rm``) and in conversation — chat here is
+        the operator's pause/resume/history surface, and a watcher
+        alert push carries its own Pause/Resume button for that
+        watcher. Owner-only: the kind is absent from PUBLIC_COMMANDS,
+        so caller_may_run denies non-owners before this runs.
+        """
+        from ...agents.watchers import WatcherAgent
+
+        usage = ("usage: /watcher | /watcher list | "
+                 "/watcher pause <id|name> | /watcher resume <id|name> | "
+                 "/watcher history <id|name>")
+        parts = (tail or "").strip().split(None, 1)
+        verb = (parts[0] if parts else "list").lower()
+        ref = parts[1].strip() if len(parts) > 1 else ""
+        if verb not in ("list", "pause", "resume", "history"):
+            return usage
+        try:
+            agent = WatcherAgent(self.context)
+        except Exception as exc:  # noqa: BLE001 - no db, no watchers
+            return f"watchers unavailable: {exc}"
+        if verb == "list":
+            rows = agent.list()
+            if not rows:
+                return ("no watchers — add one with "
+                        "`nm watch add \"...\"`")
+            lines = [f" {r['id']}  {r['name'][:45]:45}  {r['kind']:9}  "
+                     f"{r['state']:7}  {r['severity']:9}  "
+                     f"every {int(r['interval_s'])}s" for r in rows]
+            return f"{len(rows)} watcher(s):\n" + "\n".join(lines)
+        if not ref:
+            return f"usage: /watcher {verb} <id|name>"
+        if verb in ("pause", "resume"):
+            row = (agent.pause(ref) if verb == "pause"
+                   else agent.resume(ref))
+            if row is None:
+                return (f"no watcher matching {ref!r} — "
+                        f"/watcher list shows what exists.")
+            return (f"{'⏸' if verb == 'pause' else '▶'} "
+                    f"{row['id']} {verb}d — {row['name']} "
+                    f"({row['state']})")
+        row = agent.history(ref)
+        if row is None:
+            return (f"no watcher matching {ref!r} — "
+                    f"/watcher list shows what exists.")
+        checks = row["checks"]
+        lines = [f" {c['checked_at']:.0f}  "
+                 f"{'CHANGED' if c['changed'] else 'same':7}  "
+                 f"{c['summary'][:70]}" for c in checks]
+        return (f"history for {row['watcher']['name']} "
+                f"({len(checks)} checks):\n" + "\n".join(lines)
+                if lines else "no checks recorded yet")
+
+    def _control_briefing(self, tail: str, chat_key: str = "") -> str:
+        """Stored morning briefings, re-opened on demand.
+
+        /briefing | /briefing today — today's briefing again
+        /briefing open <date|id> — that briefing, in full
+        /briefing read <date|id> — mark one read without opening it
+        /briefing list — recent briefings with read/unread marks
+
+        Opening a briefing marks it read — opening IS reading it.
+        A date (YYYY-MM-DD) is the briefing's address: one briefing
+        is composed per day. Owner-only: the kind is absent from
+        PUBLIC_COMMANDS, so caller_may_run denies non-owners before
+        this runs.
+        """
+        from ...agents import morning_briefing as mb
+
+        usage = ("usage: /briefing | /briefing today | "
+                 "/briefing open <date YYYY-MM-DD|id> | "
+                 "/briefing read <date YYYY-MM-DD|id> | "
+                 "/briefing list")
+        parts = (tail or "").strip().split(None, 1)
+        verb = (parts[0] if parts else "today").lower()
+        ref = parts[1].strip() if len(parts) > 1 else ""
+        if verb in ("today", ""):
+            briefing = mb.latest_briefing(self.context)
+            if briefing is None:
+                return ("no briefing stored yet — the next one lands "
+                        "at the briefing time, or run `nm briefing now`.")
+            mb.mark_briefing_read(self.context, briefing["id"])
+            return mb.render_stored_briefing(briefing)
+        if verb == "list":
+            rows = mb.list_briefings(self.context)
+            if not rows:
+                return ("no briefings stored yet — the next one lands "
+                        "at the briefing time, or run `nm briefing now`.")
+            lines = ["recent briefings:"]
+            for b in rows:
+                mark = "✓ read" if b.get("read") else "unread"
+                lines.append(
+                    f"• {b['date']} — {len(b.get('sections') or [])} "
+                    f"section(s) · {mark}")
+            lines.append("open one: /briefing open <date>")
+            return "\n".join(lines)
+        if verb in ("open", "read"):
+            if not ref:
+                return f"usage: /briefing {verb} <date YYYY-MM-DD|id>"
+            briefing = mb.mark_briefing_read(self.context, ref)
+            if briefing is None:
+                return (f"no stored briefing matching {ref!r} — "
+                        f"/briefing list shows what exists.")
+            if verb == "read":
+                return f"✓ marked read — briefing {briefing['date']}."
+            return mb.render_stored_briefing(briefing)
+        # A bare date/id opens that briefing: /briefing 2026-12-10.
+        briefing = mb.mark_briefing_read(self.context,
+                                         f"{verb} {ref}".strip())
+        if briefing is not None:
+            return mb.render_stored_briefing(briefing)
+        return usage
+
     def _control_cipher(self, tail: str) -> str:
         """/cipher enc <data> with <passphrase> | /cipher dec <blob> with <passphrase>
         | /cipher vault put <name> <secret> with <passphrase>

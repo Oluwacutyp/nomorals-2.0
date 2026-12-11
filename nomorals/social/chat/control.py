@@ -481,6 +481,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     # one-pass investigation: decode → crack → OSINT → knowledge graph
     "investigate": (1, None),  # /investigate <hash|jwt|cookie|url|blob|file> [file]
     "monitor": (0, None),    # /monitor [add <target> [every Ns] | list | tick | rm <ref>]
+    "watcher": (0, None),    # /watcher [list | pause <id|name> | resume <id|name> | history <id|name>] — the proactive watchers (nm watch): pause/resume one by id, from its own alert buttons
     # real crypto: AES-256 sealed blobs + classic ciphers
     "cipher": (0, None),     # /cipher enc|dec … with <pass> · /cipher vault put|get|list|rm
     # feature flags + arena + trial accounts
@@ -569,6 +570,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     # wave 87: the Core Mind — manual override over natural-language routing
     "mind": (0, None),       # /mind [status|clear|<goal>] — the core mind
     "news": (0, 2),          # /news [run|briefing|status|target]
+    "briefing": (0, None),   # /briefing [today | open <date|id> | read <date|id> | list] — re-open a stored morning briefing, mark one read
     "translate": (0, None),   # /translate [to <lang>] <text> | <url> | (as a reply) | lang <code> | status
     "tl": (0, None),          # alias of /translate
     "steal": (0, None),       # /steal [tags] — claim replied media into her library (§21)
@@ -2827,6 +2829,10 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
               "usage": "/monitor add <target> [every 300s] [--webhook URL] [--min-gap 60]   |   /monitor alert <ref> [--webhook …] [--min-gap N]   |   /monitor list   |   /monitor tick   |   /monitor rm <ref>",
               "example": "/monitor add https://example.com/status every 300s --webhook https://hooks.example.com/nm --min-gap 300",
               "related": "/schedule, nm monitor"},
+    "watcher": {"what": "The proactive watchers (the ``nm watch`` system) in chat: list what is watched, pause one that is noisy, resume one that was paused, read its check history. A watcher alert push carries its own Pause/Resume button for that watcher — the tap runs this command, never a guessed id.",
+              "usage": "/watcher | /watcher list | /watcher pause <id|name> | /watcher resume <id|name> | /watcher history <id|name>",
+              "example": "/watcher list   ·   /watcher pause w3f9a1c2d4e5   ·   /watcher resume w3f9a1c2d4e5",
+              "related": "/monitor /schedule, nm watch"},
     "cipher": {"what": "Real cryptography: AES-256 (PBKDF2) sealed blobs with an "
                        "integrity tag — wrong passphrases and tampered blobs are "
                        "rejected, not returned as garbage.",
@@ -3061,6 +3067,10 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
     "news": {"what": "fetch and summarize the news feeds.",
              "usage": "/news [run [n]|briefing|status|target]", "example": "/news run",
              "related": "/research · /pulse"},
+    "briefing": {"what": "The stored morning briefing, re-opened on demand: today's briefing again, any past date's, or the list of recent ones — each marked read or unread. A briefing push carries its own Open / Mark-read buttons for that briefing's date. Opening a briefing marks it read; marking read without opening dismisses it from the unread list. (Not the news digest — that is /news run.)",
+             "usage": "/briefing | /briefing today | /briefing open <date YYYY-MM-DD|id> | /briefing read <date YYYY-MM-DD|id> | /briefing list",
+             "example": "/briefing   ·   /briefing open 2026-12-10   ·   /briefing read 2026-12-10   ·   /briefing list",
+             "related": "/news · /pulse · /notify"},
     "translate": {"what": "translate anything: text you type, a message you reply to, or a link (you get the article translated, as a gist when it's long). News and briefings already arrive in your language automatically — this is the on-demand form. The ladder: a local model when this machine carries one, then the brain, then free provider endpoints, each health-tracked; if every rung is down you get the original text, plainly marked as untranslated.",
              "usage": "/translate [to <lang>] <text> · /translate <url> · /translate (as a reply) · /translate lang <code> · /translate status", "example": "/translate Bonjour le monde",
              "related": "/news · /pulse · /tts"},
@@ -5362,7 +5372,7 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
 _HELP_GROUPS: list[tuple[str, list[str]]] = [
     ("her day", ["status", "ping", "platforms", "proposals", "approve", "deny",
                  "mood", "stage", "model", "providers", "say", "power", "quit",
-                 "mode", "agent", "mind", "pulse"]),
+                 "mode", "agent", "mind", "pulse", "briefing"]),
     ("search & research", ["search", "searchdeep", "searchleads",
                            "money",
                            "searchhist", "research", "news", "osint",
@@ -5393,7 +5403,7 @@ _HELP_GROUPS: list[tuple[str, list[str]]] = [
                         "vision", "voices", "clonevoice", "sing",
                         "translate", "tl", "sentence"]),
     ("decoding & crypto", ["decode", "cookies", "cookielab", "structure", "cipher",
-                           "monitor", "investigate", "breach"]),
+                           "monitor", "watcher", "investigate", "breach"]),
     ("media system", ["music", "distribute", "play", "video", "videocall", "map-route", "headline", "teardown", "movie", "explore", "director", "hub", "podcast", "dj", "mix", "produce", "like", "dislike", "cookies",
                       "download", "tiktok", "ttdl", "instagram", "spotify", "aio", "shorts", "animato", "clip", "trend", "trendops", "caption", "imggen", "outfit", "poster", "trellis", "unirig", "blender", "mocap", "cloudcam", "live", "project", "facemcap", "facemesh", "g2p", "vtuber", "sham", "songrecon", "musicnote", "smarthome", "camwall", "robot",
                       "steal", "sticker", "convert", "gif", "emoji", "customemoji", "emojiart", "react"]),
@@ -5656,7 +5666,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "proposals", "approve", "deny", "start", "stop", "quit",
       "mode", "agent", "chatmode", "style", "stylepin", "doctor", "registry", "museum", "library", "analytics", "airports", "flight", "burn", "share", "arena-research", "profile", "mind",
       "spend", "budget", "spending", "mandate", "balances", "goal",
-      "goals", "careers", "recruit", "ticket", "triage", "ideas", "insights", "subscriptions", "recurring", "trade", "import", "alert", "cost", "heal", "tour", "pulse", "motivation"]),
+      "goals", "careers", "recruit", "ticket", "triage", "ideas", "insights", "subscriptions", "recurring", "trade", "import", "alert", "cost", "heal", "tour", "pulse", "motivation", "briefing"]),
     ("search & research",
      ["search", "searchdeep", "searchleads", "money", "searchhist", "research",
       "news", "osint", "dns", "scan", "audit", "whois", "ports",
@@ -5740,7 +5750,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
     ("tools & automation",
      ["schedule", "db", "artifact", "api", "proxy", "tor", "onion", "combo", "enum", "recon", "subbrute", "chain", "disclose", "seed", "bin", "toolhub", "workspace", "record", "macro", "file", "files",
       "publish", "notify", "proactive", "mission", "features", "decode", "cookies", "cookielab", "cipher",
-      "monitor", "investigate", "breach", "bet", "desk", "markets", "pattern", "apk", "re", "pump", "finance", "weather", "tz", "map", "email", "gmail", "mail", "inbox", "routine", "home", "store", "track", "untrack", "trip", "travelclient", "contract", "legal", "contracts", "regwatch", "uprofile", "vnote", "match", "cgroup", "challenge", "room", "scamcheck", "passport", "truecost", "value", "valuepick", "watch", "send", "leads", "panel",
+      "monitor", "watcher", "investigate", "breach", "bet", "desk", "markets", "pattern", "apk", "re", "pump", "finance", "weather", "tz", "map", "email", "gmail", "mail", "inbox", "routine", "home", "store", "track", "untrack", "trip", "travelclient", "contract", "legal", "contracts", "regwatch", "uprofile", "vnote", "match", "cgroup", "challenge", "room", "scamcheck", "passport", "truecost", "value", "valuepick", "watch", "send", "leads", "panel",
       "connectors", "connect", "keys", "provision", "models", "mcp", "control", "a2a", "llmguard", "prompt", "pair", "owner", "sudo", "massreact", "pollvote", "chfollow", "obroadcast", "relay", "notion", "gcal", "trello", "exness", "stripe", "sec",
       "guardrails", "content", "drafts", "day", "calendar", "repurpose", "engage", "cases", "runs", "craft", "worldmodel", "glossary", "read",
       "tempmail", "checkmail", "vnumber", "checksms", "browser", "takeover", "paper", "backup", "env"]),
@@ -5884,6 +5894,7 @@ LIST_ONELINERS: dict[str, str] = {
     "cookielab": "CookieLab: analyze & handle cookie headers",
     "cipher": "real crypto: AES-256 sealed blobs + classic ciphers + vault",
     "monitor": "watch a target on a cadence, alert on change",
+    "watcher": "proactive watchers: list, pause/resume one by id, read its history",
     "workspace": "the VCPU farm: status/scale/up/down/pause/resume",
     "searchdeep": "deep multi-query research (power mode)",
     "searchleads": "legit paid-task platforms report",
@@ -5891,6 +5902,7 @@ LIST_ONELINERS: dict[str, str] = {
     "searchhist": "your recent research runs",
     "research": "web research on any topic + the always-on research loop (status/ideas/approve)",
     "news": "fetch + summarize the feeds",
+    "briefing": "stored morning briefings: re-open one, mark one read, list recent",
     "translate": "translate text, a replied-to message, or a link — /translate [to <lang>] <text>",
     "tl": "alias of /translate",
     "steal": "claim replied media into her GIF/sticker library — /steal [tags] as a reply",

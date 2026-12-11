@@ -41,6 +41,16 @@ def check_callback_data(data: str) -> None:
 Button = tuple[str, str]
 Keyboard = list[list[Button]]
 
+#: The Home button: every pushed screen's way back to its parent,
+#: so no tap ever strands the user. ``menu`` is the product's home
+#: base (the command menu — a live session with category
+#: navigation), NOT ``home`` (the home digital twin: smart-home
+#: state, a different screen entirely — a Home button that lands
+#: there would be the exact random-page bug this layer exists to
+#: kill). The adaptive layer appends this same button to every
+#: push strip (see :mod:`.adaptive_buttons`).
+HOME_BUTTON: Button = ("🏠 Home", "menu")
+
 
 class ActionableMessage:
     """A text reply bundled with tappable action buttons.
@@ -520,6 +530,23 @@ PERSONAL_KIND_BUTTONS: dict[str, tuple[tuple[str, str], ...]] = {
     "workflow": (("📋 List", "workflow list"),),
     "workspace": (("⬆️ Scale up", "workspace up"),
                   ("⬇️ Scale down", "workspace down")),
+    # Wide rollout (feat/inline-buttons-wide): the long tail of
+    # command kinds that had neither a table entry nor a bespoke
+    # branch — every one of these strips is the kind's real next
+    # actions, all routable commands.
+    "schedule": (("🗓 Jobs", "schedule list"),
+                 ("📊 Status", "schedule status")),
+    "digest": (("🗞 News", "news"),
+               ("📋 Briefing", "pulse")),
+    "news": (("🗞 News", "news"),
+             ("📋 Digest", "digest")),
+    "arena": (("⚔️ Fight", "arena"),
+              ("📊 Stats", "stats"),
+              ("🏆 Leaderboard", "game leaderboard")),
+    "health": (("❤️ Health", "health"),
+               ("📊 Status", "status")),
+    "finance": (("💰 Finance", "finance"),
+                ("📊 Status", "status")),
 }
 
 
@@ -634,6 +661,37 @@ def personal_buttons_for(text: str, last_command: str = "") -> Keyboard | None:
         row = _personal_row(("📋 Task list", "task list"), ("📋 Commands", "list"))
         return [row] if row else None
     if kind == "mission":
+        # An origin that names a mission ("mission status <id>")
+        # earns THAT mission's own strip: Status / Results on the
+        # id, plus the state-aware control (Resume for a paused or
+        # stalled one, Retry for a failed one, Pause for a live
+        # one) and Home. A bare /mission keeps the pinned
+        # status/list strip (STATIC_KINDS).
+        parts = rest.split()
+        if len(parts) >= 2 and parts[0].lower() in (
+                "status", "results", "pause", "resume", "cancel",
+                "retry", "watch", "unwatch", "stall", "clear",
+                "replan"):
+            mid = parts[1].strip()
+            if mid:
+                body_lower = (text or "").lower()
+                if "paused" in body_lower:
+                    action = ("▶ Resume", f"mission resume {mid}")
+                elif "failed" in body_lower:
+                    action = ("🔁 Retry", f"mission retry {mid}")
+                elif "stalled" in body_lower:
+                    action = ("🧹 Clear stall", f"mission clear {mid}")
+                else:
+                    action = ("⏸ Pause", f"mission pause {mid}")
+                rows = [
+                    _personal_row(
+                        ("📊 Status", f"mission status {mid}"),
+                        ("📄 Results", f"mission results {mid}")),
+                    _personal_row(action, HOME_BUTTON),
+                ]
+                rows = [r for r in rows if r]
+                if rows:
+                    return rows
         row = _personal_row(
             ("📊 Mission status", "mission status"),
             ("📋 Mission list", "mission list"),
@@ -961,6 +1019,31 @@ def personal_buttons_for(text: str, last_command: str = "") -> Keyboard | None:
     if kind == "wisdom" and rest.startswith("ask"):
         return None
 
+    # ── /finance <verb> <symbol> — Quote / Signal on THAT symbol ──
+    # The origin carries the symbol the reply is about ("finance
+    # quote BTC"); the strip opens that symbol again instead of the
+    # bare finance usage. A bare /finance falls through to the
+    # table (the Finance / Status strip).
+    if kind == "finance":
+        import re as _re
+
+        parts = rest.split()
+        if len(parts) >= 2 and parts[0].lower() in (
+                "quote", "analyze", "signal", "idea", "backtest",
+                "compare", "watch"):
+            symbol = parts[1].strip().upper()
+            if symbol and _re.fullmatch(r"[A-Z0-9]{2,12}", symbol):
+                rows = [
+                    _personal_row(
+                        (f"📈 Quote {symbol}", f"finance quote {symbol}"),
+                        (f"📊 Signal {symbol}", f"finance signal {symbol}")),
+                    _personal_row(("🔔 Alerts", "alert"), HOME_BUTTON),
+                ]
+                rows = [r for r in rows if r]
+                if rows:
+                    return rows
+        # Bare /finance or a verb with no symbol: the table strip.
+
     # ── per-kind strips (the table above) ──
     strip = PERSONAL_KIND_BUTTONS.get(kind)
     if strip:
@@ -1103,3 +1186,80 @@ def inline_results_for(query: str) -> list[dict]:
     # Fallback: offer to drop the raw query as a game command.
     return [_article("iq_fallback", f"🎮 /game {q}",
                      "Try it as a game command", f"/game {q}")]
+
+
+# ── text form of a keyboard (buttonless surfaces) ────────────────────────
+
+#: Divider heading the text form of a keyboard on a surface that
+#: cannot render buttons.
+ACTION_LINES_DIVIDER = "── actions ──"
+
+
+def buttons_to_action_lines(buttons: Any, platform: str | None = None,
+                            parse_mode: str = "") -> str:
+    """The text form of a keyboard: one tappable command line per
+    button, ``label — /command`` — the WhatsApp bridge's text
+    fallback shape, and the form the Telegram user account uses
+    since 2026-12-10 (a user account cannot render inline or reply
+    keyboards: Telegram accepts the markup and official clients
+    silently show nothing, so the actions ride the message body
+    instead — a leading ``/`` command IS tappable in clients).
+    URL payloads ride as ``label — <url>`` lines: a URL is
+    tappable as text too, and it is not a command. Dict items
+    (the gateway's normalized rich-Action form, ``label``/``data``,
+    or the Bot API form, ``text``/``callback_data``) read the same
+    as ``(label, data)`` pairs. "" when nothing renders. Never
+    raises."""
+    try:
+        lines: list[str] = []
+        for row in buttons or []:
+            for item in row or []:
+                try:
+                    if isinstance(item, dict):
+                        label = str(item.get("label")
+                                    or item.get("text") or "")
+                        data = str(item.get("data")
+                                   or item.get("callback_data") or "")
+                    else:
+                        label, data = item
+                        label, data = str(label or ""), str(data or "")
+                except (TypeError, ValueError):
+                    continue
+                if not data:
+                    continue
+                if data.startswith(("http://", "https://")):
+                    lines.append(f"{label} — {data}" if label
+                                 else data)
+                else:
+                    cmd = data if data.startswith("/") else f"/{data}"
+                    from .output_style import copyable_command
+                    shown = copyable_command(
+                        cmd, platform or "telegram", parse_mode) \
+                        if str(parse_mode or "").upper() == "HTML" \
+                        else f"`{cmd}`"
+                    lines.append(
+                        f"{label} — {shown}" if label else shown)
+        if not lines:
+            return ""
+        return "\n\n" + ACTION_LINES_DIVIDER + "\n" + "\n".join(lines)
+    except Exception:  # noqa: BLE001 - a fallback never breaks a send
+        return ""
+
+
+def append_action_lines(text: str, buttons: Any,
+                        platform: str | None = None,
+                        parse_mode: str = "") -> str:
+    """``text`` with the keyboard's text form appended — the whole
+    degrade step for a buttonless surface. Idempotent: a text that
+    already ends with this block passes through unchanged, so a
+    send verb and its transport funnel cannot double the lines.
+    "" when there is nothing to append."""
+    block = buttons_to_action_lines(buttons, platform, parse_mode)
+    if not block:
+        return text
+    body = str(text or "")
+    if body.rstrip().endswith(block.strip()):
+        return body
+    if not body.strip():
+        return block.lstrip("\n")
+    return body.rstrip() + block

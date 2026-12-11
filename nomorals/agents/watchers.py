@@ -1341,6 +1341,11 @@ class AlertEngine:
                                     body=body_text(doc),
                                     critical=critical,
                                     channels=watcher.channels or None,
+                                    output_kind="watcher",
+                                    output_meta={
+                                        "watcher_id": watcher.id,
+                                        "watcher_name": watcher.name,
+                                        "severity": watcher.severity},
                                     doc=doc)
         channel = ",".join(watcher.channels) if watcher.channels else "notifier"
         # audit log stays honest: only "sent" when a channel was reached
@@ -1394,6 +1399,10 @@ class AlertEngine:
                     title=_notice_title,
                     body=body_text(_notice_doc),
                     critical=False, doc=_notice_doc,
+                    output_kind="watcher",
+                    output_meta={"watcher_id": watcher.id,
+                                 "watcher_name": watcher.name,
+                                 "notice": "error"},
                     alert_hints={"failed": True,
                                  "subject": watcher.name})
                 self.store.record_alert(
@@ -1415,7 +1424,7 @@ class AlertEngine:
                 self.store.save(watcher)
                 notice = (f"⏸ {watcher.name}: flapping "
                           f"({len(flips)} flips in the last hour) — paused. "
-                          f"Say `nm watch resume {watcher.id}` to re-enable.")
+                          f"Say `/watcher resume {watcher.id}` to re-enable.")
                 from .alert_templates import watcher_notice_doc
                 from ..social.chat.present import body_text
 
@@ -1426,6 +1435,10 @@ class AlertEngine:
                     title=f"watcher paused: {watcher.name}",
                     body=body_text(_notice_doc), critical=False,
                     doc=_notice_doc,
+                    output_kind="watcher",
+                    output_meta={"watcher_id": watcher.id,
+                                 "watcher_name": watcher.name,
+                                 "notice": "paused"},
                     alert_hints={"notice": True,
                                  "subject": watcher.name})
                 self.store.record_alert(

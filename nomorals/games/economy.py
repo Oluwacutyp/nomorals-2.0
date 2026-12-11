@@ -611,10 +611,13 @@ GEM_SHOP: tuple[tuple[str, str, int], ...] = (
 
 
 def gem_shop_text(db: Any, player_key: str) -> str:
-    lines = [f"💎 gem shop — you have {gem_balance(db, player_key)} gems "
-             f"(/game gems buy <slug>)"]
-    for slug, desc, cost in GEM_SHOP:
-        lines.append(f"  {slug:<14} {desc} — {cost}💎")
+    lines = [f"💎 gem shop — you have {gem_balance(db, player_key)} gems",
+             "buy with /game gems buy <slug>"]
+    from ..social.chat.output_style import render_table
+    lines.append(render_table(
+        ["Item", "What", "Cost"],
+        [[slug, desc, f"{cost}💎"] for slug, desc, cost in GEM_SHOP],
+        aligns=["left", "left", "right"]))
     lines.append("gems are earned from achievement unlocks (+5), raid "
                  "wins (+5) and tournament championships (+25) — "
                  "never sold.")

@@ -1,0 +1,133 @@
+# System-message census — designed presentation + copyable commands
+
+Owner orders 2026-12-11: (1) every command a system message tells
+you to type is individually tap-to-copy, never copy-the-whole-
+message; (2) system messages — not normal Devon chat — get dynamic
+designed formatting (fonts, buttons, tables, line art, emoji);
+(3) completeness is provable: this census names every system
+surface and its status. Anything out of scope is named with the
+reason, not silently skipped.
+
+## How completeness is achieved (the funnels, not per-screen edits)
+
+System text reaches a chat through a small number of funnels.
+The treatment lives in the funnels, so a surface cannot bypass it
+by forgetting to opt in:
+
+| Funnel | What rides it | Treatment |
+|---|---|---|
+| `ChatGateway.send` with a system signal (`origin_command`, `output_kind`, buttons/reply-keyboard, non-chat `durable_kind`, or explicit `system=True`) | every command reply, error/refusal, help screen, shop/game/party/music screen, notifier push, scheduler/autonomy report, broadcast | commands marked copyable before dialect conversion (`gateway._present_outbound(mark_commands=…)`) |
+| `gateway.present_outbound` | control replies (pre-conversion), living-card sends and edits | same marking |
+| `ChatGateway.send_file` caption (origin/output/buttons) | media-headed system outputs | same marking on the caption |
+| `tgbot_buttons.append_action_lines` | userbot action lines (send, media caption, edit) | each action command is a copyable span (`<code>` on HTML wire, house code span otherwise) |
+| WhatsApp bridges' `buttonLines` (Node + Go) | overflow/degraded button lines on WhatsApp | command in ```mono```, individually long-press-copyable |
+| `Notifier._deliver` → `output_style.format_system_output` | all pushed outputs | family header (emoji + Unicode-font name) + divider + body; intensity-aware |
+| `typography.Card` / `present.Doc` renders | card-composed screens (menus, boards, stat screens) | already designed (sections, stat grids, boards, stamp); commands inside marked at the gateway |
+| Direct adapter system cards (map-mark confirmation) | location system notices | marked at the call site, platform-aware |
+
+Plain Devon conversational chat carries none of the system
+signals, so it is byte-identical to before — that boundary is the
+owner's own distinction.
+
+## Per-platform rendering (honest degradation)
+
+| Platform | Copyable command | Tables | Frames/dividers |
+|---|---|---|---|
+| Telegram bot | `<code>` entity — tap copies exactly the command | monospace fence → `<pre>` | full line art |
+| Telegram userbot | `<code>` entity (entities are not bot-only) / house span under Telethon markdown | same | full; buttons degrade to copyable action lines |
+| WhatsApp | ```mono``` — long-press copy | ```mono``` fence; markdown tables may render as PNG via the existing table-image path | light/rounded art (heavy rules render unevenly) |
+| Discord / web | markdown code span | markdown fence | full |
+| Local console / SMS | **plain, unmarked** — nothing to tap; backticks would be noise | labelled rows (`Header: value`) | plain/light |
+
+## Command surfaces — the whole registry
+
+714 registered commands (305 public), every one answering through
+the control-reply funnel above; help/catalogue/detail screens for
+each (`/help`, `/help <command>`, `/list`, `/menu`) ride the same
+funnel, so usage lines, examples, related-command lines, errors
+("`/x` needs N argument(s) — `/help x`…") and refusals all carry
+copyable spans. Grouped by the registry's own `LIST_GROUPS`
+(the same table `/list` renders; counts sum to 714, unlisted: 0):
+
+| Group | Count | Commands |
+|---|---:|---|
+| her day — state & control | 55 | /status, /ping, /platforms, /mood, /stage, /model, /providers, /say, /power, /proposals, /approve, /deny, /start, /stop, /quit, /mode, /agent, /chatmode, /style, /stylepin, /doctor, /museum, /library, /analytics, /airports, /flight, /burn, /share, /arena-research, /profile, /mind, /spend, /budget, /spending, /mandate, /balances, /goal, /goals, /careers, /recruit, /ticket, /triage, /ideas, /insights, /subscriptions, /recurring, /trade, /import, /alert, /cost, /heal, /tour, /pulse, /motivation, /briefing |
+| search & research | 29 | /search, /searchdeep, /searchleads, /money, /searchhist, /research, /news, /osint, /dns, /scan, /audit, /whois, /ports, /brief, /competitor, /aeo, /alternatives, /compute, /soundtrack, /soundscape, /evidence, /consensus, /papergraph, /scholar, /readpaper, /devask, /explain, /regex, /fmt |
+| wisdom keeper — corpus · history · practice | 2 | /wisdom, /wis |
+| building for real — code & missions | 29 | /code, /py, /devon, /swarm, /task, /gen, /data, /evolve, /upgrade, /arena, /trial, /identity, /book, /exec, /apps, /fix, /structure, /deliver, /checkpoint, /checkpoints, /rewind, /novel, /books, /skills, /delegate, /workflow, /plan, /grill-me, /computer |
+| media system — music · playback · video · podcast | 101 | /music, /play, /video, /videocall, /map-route, /headline, /teardown, /movie, /explore, /director, /hub, /podcast, /zip, /audio, /overview, /character, /audiobook, /distribute, /dj, /mix, /download, /tiktok, /ttdl, /instagram, /spotify, /aio, /produce, /like, /dislike, /shorts, /animato, /clip, /trend, /trendops, /caption, /imggen, /outfit, /poster, /trellis, /unirig, /blender, /mocap, /cloudcam, /live, /project, /facemcap, /facemesh, /g2p, /vtuber, /sham, /songrecon, /musicnote, /smarthome, /camwall, /robot, /steal, /sticker, /convert, /gif, /emoji, /customemoji, /emojiart, /react, /create, /awoo, /baka, /bite, /blush, /bonk, /bored, /bully, /cringe, /cry, /cuddle, /dance, /facepalm, /feed, /glomp, /handhold, /handshake, /happy, /highfive, /hug, /kiss, /laugh, /lick, /nom, /pat, /poke, /pout, /shrug, /slap, /sleep, /smile, /smug, /stare, /thumbsup, /tickle, /wave, /wink, /yeet |
+| anime — lookup · schedules · pictures | 34 | /anime, /manga, /anichar, /charpic, /staff, /studio, /episodes, /animechars, /trailer, /streaming, /animereview, /genres, /genre, /topanime, /topmanga, /popular, /trending, /airing, /upcoming, /season, /topchars, /anischedule, /nextep, /recommend, /randomanime, /randommanga, /randomchar, /animequote, /favorite, /whatanime, /waifu, /neko, /kitsune, /husbando |
+| fun one-shots — jokes · facts · pictures · space | 22 | /joke, /dadjoke, /progjoke, /chuck, /fact, /fact2, /catfact, /numfact, /advice, /quote, /dog, /cat, /fox, /meme, /riddle, /8ball, /choose, /activity, /pokemon, /history, /nasa, /calc |
+| makers & tools — cards · qr · links · bible | 18 | /qcard, /canvasquote, /iqc, /wndwqute, /meme2, /fakemsg, /fakettc, /nokiamsg, /fakeff, /fakeffduo, /ffgirl, /removebg, /qr, /shorturl, /unshorten, /bible, /couplepp, /pp |
+| mock screens — authored chat screens | 1 | /mock |
+| font library — her stocked typefaces | 1 | /fonts |
+| chat & privacy — your chats · your accounts | 61 | /archive, /unarchive, /mutechat, /unmutechat, /readchat, /unreadchat, /star, /unstar, /forward, /unsend, /edit, /editmsg, /antiedit, /block, /unblock, /anticall, /disappear, /statusreact, /poststatus, /gstatus, /statusaud, /statusviewers, /sendonce, /sendnote, /chanstory, /channeltexts, /convtexts, /banchecker, /gcstatus, /statusinfo, /pollres, /tagall, /hidetag, /antitag, /viewonce, /vv, /joinlink, /newgroup, /newchannel, /leave, /myprofile, /privacy, /makepoll, /vcf, /addcontact, /sendloc, /sendcontact, /find, /findall, /searchall, /sendlater, /deletechat, /clearhistory, /radar, /contact, /botprofile, /invoice, /labels, /catalog, /broadcast, /wpay |
+| memory & thinking | 44 | /remember, /recall, /forget, /memories, /think, /benchmark, /redteam, /review, /representations, /tutor, /learn, /ekiti, /course, /health, /train, /form, /film, /graph, /route, /eta, /congestion, /immune, /impossible, /scene, /board, /photo, /extensions, /wiki, /filmcraft, /effect, /artist, /people, /commitments, /decisions, /iddocs, /focus, /assets, /legacy, /family, /show, /life, /prefs, /presence, /publicface |
+| games — 45, DM + group, start them directly | 63 | /game, /inventory, /equip, /unequip, /repair, /level, /skill, /title, /stats, /daily, /mastery, /gift, /wordchain, /hangman, /numberguess, /two_truths, /wyrr, /spy, /auction, /trivia, /mafia, /king, /story, /rpg, /shop, /duel, /case, /world, /escape, /political, /poker, /ttt, /bulls, /craps, /memory, /mines, /wordle, /2048, /snake, /connect4, /battleship, /blackjack, /roulette, /slots, /miniapp, /gtrip, /predict, /gomoku, /reversi, /checkers, /20q, /rps, /digits, /sudoku, /anagram, /cryptogram, /math, /npc, /dm, /charagent, /pvp, /raid, /laser |
+| voice & vision | 14 | /tts, /speak, /stt, /voice, /look, /image, /lens, /vision, /voices, /clonevoice, /sing, /translate, /tl, /sentence |
+| tools & automation | 121 | /schedule, /db, /artifact, /api, /proxy, /tor, /onion, /combo, /enum, /recon, /subbrute, /chain, /disclose, /seed, /bin, /toolhub, /workspace, /record, /macro, /file, /files, /publish, /notify, /proactive, /mission, /features, /decode, /cookies, /cookielab, /cipher, /monitor, /watcher, /investigate, /breach, /bet, /desk, /markets, /pattern, /apk, /re, /pump, /finance, /weather, /tz, /map, /email, /gmail, /mail, /inbox, /routine, /home, /store, /track, /untrack, /trip, /travelclient, /contract, /legal, /contracts, /regwatch, /uprofile, /vnote, /match, /cgroup, /challenge, /room, /scamcheck, /passport, /truecost, /value, /valuepick, /watch, /send, /leads, /panel, /connectors, /connect, /keys, /provision, /models, /mcp, /control, /a2a, /llmguard, /prompt, /pair, /owner, /sudo, /massreact, /pollvote, /chfollow, /obroadcast, /relay, /notion, /gcal, /trello, /exness, /stripe, /sec, /guardrails, /content, /drafts, /day, /calendar, /repurpose, /engage, /cases, /runs, /craft, /worldmodel, /glossary, /read, /tempmail, /checkmail, /vnumber, /checksms, /browser, /takeover, /paper, /backup, /env |
+| platform control — updates & restarts | 4 | /update, /pull, /deploy, /restart |
+| groups & communities | 110 | /rules, /member, /lookup, /glog, /gsettings, /strikes, /setlog, /unsetlog, /log, /nolog, /lock, /unlock, /locks, /recheck, /joinq, /captcha, /raidtime, /raidactiontime, /autoantiraid, /console, /groups, /ghealth, /digest, /community, /gbackup, /undonotice, /flag, /rep, /repclear, /repdismiss, /balance, /mine, /work, /pay, /gshop, /quests, /treasury, /deposit, /withdraw, /rob, /bail, /coinflip, /top, /tax, /grant, /drop, /claim, /property, /buyproperty, /sellproperty, /rent, /listproperty, /auctions, /mortgage, /insure, /gear, /heist, /bunker, /shoot, /kill, /assassinate, /sabotage, /gang, /war, /police, /bounty, /claimdrop, /poll, /vote, /milestones, /contributions, /boards, /webshot, /webrec, /mute, /unmute, /ban, /unban, /kick, /warn, /unwarn, /perms, /pin, /unpin, /purge, /slowmode, /report, /appeal, /massreport, /tban, /resetwarns, /newfed, /delfed, /fban, /funban, /myfeds, /fedinfo, /fedjoin, /fedleave, /fedadmin, /cleanup, /rmdeleted, /rminactive, /tag, /bansender, /unbansender, /reactwipe, /boosters, /party, /ajo |
+| discovery | 5 | /list, /commands, /menu, /help, /pack |
+## Pushed / autonomous surfaces (Notifier kinds)
+
+Every producer kind maps to a styled family (`_KIND_OUTPUT_KINDS`
+→ `output_style.FAMILY_META`) and delivers through the gateway
+with `output_kind` set: briefing/digest/news/pulse, watcher,
+monitor, mission(s), finance/price_alert/finance_digest, trading/
+marketdesk/betdesk, health/health-drift, research/paper_feed,
+system and its many job kinds (backup, triage, immune, ops,
+trigger, watchtower, av_sweep, captcha, geofence, inbox,
+offline-sync, presence_watch, price_history, render, swarm-board,
+training, trial, visual_idle, browser-takeover, delegation),
+workflow, partner/weekly_review, media/novel/offer_change/
+wisdom-practice, proposal/upgrade_proposal, commitment, game/
+arena_researcher, motivation, scheduled (schedule/job), travel
+(flight_track/airports_refresh), update, task. Status for all:
+**designed (family frame) + copyable commands + contextual
+buttons** (buttons from the inline-buttons rounds).
+
+## Tabular / designed data surfaces
+
+| Surface | Status |
+|---|---|
+| Tournament standings (`standings_text`) | **new: aligned table** (#/Player/Pts) |
+| Season leaderboard (`SeasonLeaderboard.render`) | **new: aligned table** (#/Player/Pts/W/G) |
+| Math leaderboard | **new: aligned table** (#/Player/W/L/Best streak) |
+| Gem shop (`gem_shop_text`) | **new: aligned table** (Item/What/Cost); buy command outside the fence, copyable |
+| Game leaderboard (`Leaderboard.render`) | already designed (styled header/names/numbers, medals, divider) — kept |
+| Help/menu (`help_menu`, WhatsApp XMD frame) | already designed (framed sections, row markers); commands now copyable via funnel |
+| Card stat screens (`Card.stats` grids, boards) | already designed; commands copyable via funnel |
+| `style.table` (HTML table helper) | extended: display-width-aware padding (emoji/wide glyphs) |
+| Long tables generally | `render_table_pages`: header repeated per page, "… N more rows · page x/y" marker + see-rest hint; nothing silently cut |
+| Shop shelves / queues / balances / inventories / search results / party standings | command-reply screens: designed headers where the producer composes a Card, copyable commands everywhere via the funnel; producers with row data can adopt `render_table` — the primitive is shared, adoption is per-producer and listed here as it lands |
+
+## Suggestion / hint / error lines
+
+"try /x", "type /x", usage lines, refusal next-steps, onboarding
+hints, shop/game/party/music suggestion lines: all are command
+replies or pushes, so the funnel marks each suggested command as
+its own span, arguments and `<placeholders>` included
+(paste-then-edit). Authored `typography.cmd()` spans already in
+producers are protected — never double-marked.
+
+## Named out-of-scope (with reasons)
+
+| Surface | Reason |
+|---|---|
+| Normal Devon conversational chat | owner's own boundary: system messages only |
+| Community crosspost / mirror relays | user content being relayed verbatim, not a system message; rewriting it would alter the user's post |
+| Browser live-view captions | progress narration, carries no commands; the summary is brain text |
+| Cart-recovery / commerce sender seam | customer-facing commerce copy, not a Devon system surface; no commands to copy |
+| Email / SMS bodies, CLI output | no tap-to-copy surface; plain text is the honest form (SMS/local in the platform table) |
+| Builder templates (`builders/templates/telegram_bot`) | scaffold code for other bots, not this system's messages |
+| Voice notes | audio; nothing to tap |
+
+## Toggles
+
+- `NM_COPYABLE_COMMANDS=off` — disable copyable markup (default on).
+- `NM_SYSTEM_STYLE=full|light|plain` — design intensity
+  (default full). Plain drops frames/dividers/table fences;
+  copyable commands stay unless separately disabled. No per-chat
+  settings surface exists for presentation intensity (`/style`
+  tunes Devon's reply profile), so env is the honest home today.

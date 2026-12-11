@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import math
 import threading
 import time
 from dataclasses import replace
@@ -178,10 +179,14 @@ def build_table_card(engine: Any, room: Room, *,
     if cur is not None and room.status == "active":
         rows.append(("turn", cur.name if not cur.is_ai else "the house"))
     if view["deadline_at"]:
-        left = max(0, int(view["deadline_at"] - time.time()))
+        # Ceil, not floor: at 0.7s into a 120s turn the player
+        # sees "120s left", not "119s left" — the floor stole up
+        # to a whole second at first paint, and the enforcement
+        # clock (turn_started + timeout, exact) is untouched.
+        left = max(0, math.ceil(view["deadline_at"] - time.time()))
         if view.get("frozen_until"):
             frozen_left = max(
-                0, int(view["frozen_until"] - time.time()))
+                0, math.ceil(view["frozen_until"] - time.time()))
             rows.append(("deadline",
                          f"{left}s left (⏸ frozen {frozen_left}s)"))
         else:
@@ -247,6 +252,32 @@ def sync_table_card(host: Any, engine: Any, room: Room,
         state=card.state, terminal=card.terminal)
 
 
+def sync_table_card_queued(host: Any, engine: Any, room: Room,
+                           chat: Any) -> Card:
+    """The 1s clock tick's sync: same publish/revise as
+    :func:`sync_table_card`, but the revision rides the host's
+    queued live-edit verb (``CardHost.revise_queued``) instead of
+    the synchronous edit — the ticker never waits on the network,
+    so the tick period stays 1s even with a 1s edit round-trip.
+    A host without the queued verb falls back to the synchronous
+    sync; move/finish events keep using :func:`sync_table_card`
+    (a final render must land, not queue)."""
+    card = build_table_card(engine, room)
+    existing = host.store.get(card.card_id)
+    if existing is None:
+        return host.publish(card, chat)
+    revise_queued = getattr(host, "revise_queued", None)
+    if not callable(revise_queued):
+        return host.revise(
+            existing, chat, title=card.title, body=card.body,
+            rows=card.rows, status=card.status, actions=card.actions,
+            state=card.state, terminal=card.terminal)
+    return revise_queued(
+        existing, chat, title=card.title, body=card.body,
+        rows=card.rows, status=card.status, actions=card.actions,
+        state=card.state, terminal=card.terminal)
+
+
 def _render_game_table(card: Card) -> str:
     """The game-family renderer: the typography theme system
     renders the card; the family's banner/icon give the table its
@@ -273,10 +304,13 @@ RENDERERS[FAMILY_GAME] = _render_game_table
 #: How often a live table's card re-renders on the clock (seconds).
 #: The countdown ("59s left") otherwise only moves on game events,
 #: so the card's clock is frozen between moves.  Five seconds is
-#: the sane cadence: a 1s ticker would hammer the adapter's edit
-#: rate limit and flood the edit log for a display that only
-#: resolves to whole seconds.
+#: the sane cadence for a card with no live countdown; a table
+#: whose game runs a move clock (arena's 120s, any duel) ticks at
+#: FAST_TICK_SECONDS instead — 1 edit/s/message is inside
+#: Telegram's guidance, and the countdown must visibly change
+#: every second.
 TABLE_TICK_SECONDS = 5.0
+FAST_TICK_SECONDS = 1.0
 
 
 def _card_fingerprint(card: Card) -> tuple:
@@ -354,10 +388,46 @@ class TableCardTicker:
         return self._thread
 
     def _run(self) -> None:
-        while not self._stop.wait(self._interval):
+        # One immediate tick at thread start: the ticker only
+        # starts after the publish lands (~1s after the turn
+        # started), so the first grid point has already passed —
+        # without this the first visible change is 120 → 118.
+        # tick() is a no-op when the card is already current, so
+        # a fast start costs nothing.
+        alive = True
+        try:
+            alive = self.tick()
+        except Exception as exc:  # noqa: BLE001 - the clock never dies on a tick
+            _log.debug("table ticker failed for %s: %s",
+                       self._chat_key, exc)
+        # Absolute grid, anchored at the turn's start — never
+        # "wait interval, then tick": the old shape's period was
+        # interval + edit round-trip, so a 5s ticker with a ~1s
+        # edit landed every ~6s and the countdown jumped 119 → 113.
+        # The next tick is due at turn_started + k·interval; a slow
+        # edit fires the next tick immediately instead of shifting
+        # the whole grid, so the period can never drift past one
+        # round-trip and the countdown decrements by 1 per tick.
+        while alive:
+            room = None
             try:
-                if not self.tick():
-                    break
+                room = self._engine.live(self._chat_key)
+            except Exception:  # noqa: BLE001 - a dead engine stops below
+                room = None
+            started = float(getattr(room, "turn_started", 0) or 0) \
+                if room is not None else 0.0
+            now = time.time()
+            if started > 0:
+                step = int((now - started) // self._interval) + 1
+                due = started + step * self._interval
+                if due <= now:
+                    due = now + self._interval
+            else:
+                due = now + self._interval
+            if self._stop.wait(max(0.0, due - time.time())):
+                break
+            try:
+                alive = self.tick()
             except Exception as exc:  # noqa: BLE001 - the clock never dies on a tick
                 _log.debug("table ticker failed for %s: %s",
                            self._chat_key, exc)

@@ -1722,9 +1722,13 @@ class RuntimeLiveMixin:
             try:
                 adapter = self._adapter_for(platform)
                 if adapter is not None:
+                    from ...social.chat.output_style import (
+                        mark_copyable_commands)
                     adapter.send(
                         self._ref_from_key(key),
-                        self._map_mark_confirmation(mark, moved))
+                        mark_copyable_commands(
+                            self._map_mark_confirmation(mark, moved),
+                            platform))
             except Exception as exc:  # noqa: BLE001 - best-effort
                 record_failure("runtime_live.pending_mark_confirm",
                                exc)

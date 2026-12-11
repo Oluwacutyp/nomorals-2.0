@@ -2305,10 +2305,137 @@ class RuntimeGamesMixin:
                     ("🏆 Leaderboard", "game leaderboard")]]
         if "slots" in FAIR_GAMES:
             buttons[0].append(("🔒 Fairness", "game fair"))
+        frames = list(room.state.get("_spin_frames") or [])
+        if frames:
+            # Live-edit spin — only when the surface can actually
+            # edit the message back: no adapter for this platform
+            # (a test double, a send-only surface) means the final
+            # text goes out as before, unanimated, so no caller
+            # that reads the reply as the result ever sees a
+            # "spinning…" frame in place of the settle.
+            platform = (chat_key or "").partition(":")[0].strip()
+            adapter = (getattr(getattr(self, "gateway", None),
+                               "adapters", {}) or {}).get(platform)
+            if adapter is not None:
+                # The sent message is frame 0 (all reels spinning);
+                # the animator edits it in place — one reel landing
+                # per second — and lands the settled result with its
+                # buttons.  The lead lines (bet + fairness note)
+                # ride every frame so the message never loses
+                # context mid-spin.
+                spin_text = "\n".join(spin_out)
+                lead = text[:-len(spin_text)].rstrip("\n") \
+                    if spin_text and text.endswith(spin_text) else ""
+                join = (lambda f: f"{lead}\n{f}") if lead else (lambda f: f)
+                self._animate_slots_spin(
+                    chat_key, [join(f) for f in frames[1:]], text, buttons)
+                return actionable(
+                    join(frames[0]), [], session="slots",
+                    session_edit=bool(self._live_session_registry().lookup(
+                        chat_key, "slots")))
         return actionable(
             text, buttons, session="slots",
             session_edit=bool(self._live_session_registry().lookup(
                 chat_key, "slots")))
+
+    def _animate_slots_spin(self, chat_key: str, frames: list[str],
+                            final_text: str, buttons: Any) -> None:
+        """Drive one slots spin's live-edit animation in a daemon
+        thread.  The funnel posts frame 0 (all reels spinning);
+        this waits for that message to be recorded under the
+        ``slots`` live session, then edits it in place — one reel
+        per second — and lands the settled result with its buttons.
+
+        Edits ride the adapter's queued live-edit verb (1/s per
+        message, latest-only) so a slow round-trip never stalls
+        the animation; without it the synchronous session edit is
+        used.  If a new table opens mid-spin (rematch) the
+        animation aborts rather than painting over it, and if
+        every edit fails the settled result is sent fresh — the
+        player must never be left staring at spinning reels with
+        no result.  WhatsApp rides the same verb where the bridge
+        supports edits; where it does not, the fresh-send fallback
+        is the degradation."""
+        import threading
+        import time as _time
+
+        from ...social.chat.base import ChatRef
+
+        def _run() -> None:
+            try:
+                registry = self._live_session_registry()
+            except Exception:  # noqa: BLE001 - no session, no animation
+                return
+            message_id = ""
+            for _ in range(100):
+                message_id = registry.lookup(chat_key, "slots") or ""
+                if message_id:
+                    break
+                _time.sleep(0.05)
+            if not message_id:
+                # The sent message was never recorded under the
+                # session (funnel quirk, restart): the result still
+                # has to reach the player — send it fresh rather
+                # than leaving a "spinning…" message with no outcome.
+                try:
+                    platform = (chat_key or "").partition(":")[0].strip() \
+                        or "telegram"
+                    self.gateway.send(platform, chat_key, final_text,
+                                      buttons=buttons)
+                except Exception:  # noqa: BLE001 - nothing left to try
+                    pass
+                return
+            platform = (chat_key or "").partition(":")[0].strip() \
+                or "telegram"
+            chat_id = (chat_key or "").partition(":")[2].strip()
+            chat = ChatRef(platform=platform, chat_id=chat_id)
+            adapter = (getattr(self.gateway, "adapters", {}) or {}) \
+                .get(platform)
+
+            def _still_settled() -> bool:
+                # A new live table means the player rematched:
+                # stop painting the old spin over the new table.
+                try:
+                    return self._game_engine().live(chat_key) is None
+                except Exception:  # noqa: BLE001 - engine gone: stop
+                    return False
+
+            def _edit(text: str, *, final: bool = False) -> bool:
+                try:
+                    queue_edit = getattr(adapter, "queue_live_edit",
+                                         None) if adapter else None
+                    if callable(queue_edit):
+                        return bool(queue_edit(
+                            chat, message_id, text,
+                            **({"buttons": buttons} if final else {})))
+                    from ...social.chat.live_session import (
+                        edit_session_message)
+                    return bool(edit_session_message(
+                        adapter, chat, message_id, text,
+                        buttons=buttons if final else None))
+                except Exception:  # noqa: BLE001 - degrade to fallback
+                    return False
+
+            try:
+                for frame in frames:
+                    _time.sleep(1.0)
+                    if not _still_settled():
+                        return
+                    _edit(frame)
+                _time.sleep(1.0)
+                if not _still_settled():
+                    return
+                if not _edit(final_text, final=True):
+                    raise RuntimeError("final spin edit refused")
+            except Exception:  # noqa: BLE001 - the result must land
+                try:
+                    self.gateway.send(platform, chat_key, final_text,
+                                      buttons=buttons)
+                except Exception:  # noqa: BLE001 - nothing left to try
+                    pass
+
+        threading.Thread(target=_run, name="slots-spin",
+                         daemon=True).start()
 
     def _challenge_player(self, game_name: str, to_label: str,
                           chat_key: str, player: Any) -> str:
@@ -4444,10 +4571,16 @@ class RuntimeGamesMixin:
             return "\n".join(lines)
         if kind == "leaderboard":
             lines = ["🏆 Math leaderboard"]
-            for i, row in enumerate(result.get("leaders") or []):
-                lines.append(f"{i + 1}. {row.get('player')} — "
-                             f"{row.get('wins', 0)}W / {row.get('losses', 0)}L, "
-                             f"best streak {row.get('best_streak', 0)}")
+            leaders = result.get("leaders") or []
+            if leaders:
+                from ...social.chat.output_style import render_table
+                lines.append(render_table(
+                    ["#", "Player", "W", "L", "Best streak"],
+                    [[str(i + 1), str(row.get('player')),
+                      str(row.get('wins', 0)), str(row.get('losses', 0)),
+                      str(row.get('best_streak', 0))]
+                     for i, row in enumerate(leaders)],
+                    aligns=["right", "left", "right", "right", "right"]))
             you = result.get("you") or {}
             if you:
                 lines.append(f"you: {you.get('wins', 0)}W / "
@@ -5110,7 +5243,7 @@ class RuntimeGamesMixin:
                 return
             if self._living_card_host().store.get(card.card_id) is None:
                 return
-        from ...games.table import sync_table_card
+        from ...games.table import sync_table_card, sync_table_card_queued
         from ...social.chat.base import ChatRef
 
         chat_key = str(room.chat_key)
@@ -5118,8 +5251,16 @@ class RuntimeGamesMixin:
             platform=room.platform,
             chat_id=chat_key.split(":", 1)[1] if ":" in chat_key
             else chat_key)
-        sync_table_card(self._living_card_host(), self._game_engine(),
-                        room, chat)
+        # The clock tick rides the queued verb (the ticker never
+        # waits on the network); every other event — move, finish,
+        # start — keeps the synchronous sync, because a final
+        # render must land, not queue.
+        if event == "tick":
+            sync_table_card_queued(self._living_card_host(),
+                                   self._game_engine(), room, chat)
+        else:
+            sync_table_card(self._living_card_host(),
+                            self._game_engine(), room, chat)
         if event == "started":
             self._start_table_ticker(chat_key)
 
@@ -5134,14 +5275,27 @@ class RuntimeGamesMixin:
         current = tickers.get(chat_key)
         if current is not None and current.is_alive():
             return
-        from ...games.table import TableCardTicker
+        from ...games.table import FAST_TICK_SECONDS, TABLE_TICK_SECONDS, TableCardTicker
 
         def _forget(ticker):
             tickers.pop(chat_key, None)
 
+        # A game with a live move clock (arena's 120s, any duel)
+        # ticks every second so the countdown visibly decrements
+        # 120, 119, 118 … — the 5s cadence is what made it jump
+        # 119 → 113.  Tables with no clock keep the slow cadence.
+        engine = self._game_engine()
+        room = engine.live(chat_key) if engine is not None else None
+        game = (engine.games.get(room.game)
+                if room is not None and engine is not None else None)
+        interval = (FAST_TICK_SECONDS
+                    if game is not None
+                    and float(getattr(game, "move_timeout", 0) or 0) > 0
+                    else TABLE_TICK_SECONDS)
         ticker = TableCardTicker(
-            self._game_engine(), self._game_table_sink,
-            self._living_card_host(), chat_key, on_stop=_forget)
+            engine, self._game_table_sink,
+            self._living_card_host(), chat_key,
+            interval=interval, on_stop=_forget)
         tickers[chat_key] = ticker
         ticker.start()
 

@@ -1583,8 +1583,13 @@ function flattenButtons(buttons) {
   return flat;
 }
 
+// The command rides WhatsApp monospace (```/cmd```) so it is
+// individually long-press-copyable, not buried in the line
+// (owner order 2026-12-11).
 const buttonLines = (items) => items
-  .map(([label, id]) => `• ${label} — /${id}`).join('\n');
+  .map(([label, id]) =>
+    `• ${label} — \`\`\`/${String(id).replace(/^\//, '')}\`\`\``)
+  .join('\n');
 
 // The NativeFlow quick_reply message for (body, flat). An
 // optional headerMedia ({imageMessage|videoMessage|
@@ -1695,7 +1700,7 @@ async function cmdSend({ chat, text, reply_to, buttons, buttons_style, mentions 
   return wa.sendMessage(chat, payload, opts);
 }
 
-async function cmdSendMedia({ chat, path: p, caption, ptt, buttons, view_once, ptv, media_kind, audio_path, audio_seconds }) {
+async function cmdSendMedia({ chat, path: p, caption, ptt, buttons, buttons_style, view_once, ptv, media_kind, audio_path, audio_seconds }) {
   if (!p || !fs.existsSync(p)) throw new Error(`media file not found: ${p}`);
   const ext = extOf(p);
   const mime = EXT_MIME[ext];
@@ -1718,7 +1723,12 @@ async function cmdSendMedia({ chat, path: p, caption, ptt, buttons, view_once, p
   // reports 'text'. A refused interactive send falls back to the
   // plain media with every action as a caption line. Either way
   // the sent message's buttonsForm names the form that went out.
+  // The LIST form (buttons_style === 'list') cannot head media
+  // — a ListMessage has no media header — so the media goes out
+  // bare and the keyboard follows as a ListMessage, buttonsForm
+  // 'list'; the interactive header is never built for that send.
   const flat = flattenButtons(buttons);
+  const listForm = buttons_style === 'list' && flat.length > 0;
   const isImage = ['.jpg', '.jpeg', '.png', '.webp'].includes(ext);
   const isVideo = ['.mp4', '.mov', '.gif'].includes(ext);
   const isAudio = ['.mp3', '.ogg', '.oga', '.wav', '.m4a'].includes(ext);
@@ -1766,8 +1776,13 @@ async function cmdSendMedia({ chat, path: p, caption, ptt, buttons, view_once, p
       messageId: waMsg.key.id,
     });
     if (flat.length) {
-      await wa.sendMessage(chat, { text: buttonLines(flat) });
-      waMsg.buttonsForm = 'text';
+      if (listForm) {
+        await wa.sendMessage(chat, { listMessage: buildListMessage('', flat) });
+        waMsg.buttonsForm = 'list';
+      } else {
+        await wa.sendMessage(chat, { text: buttonLines(flat) });
+        waMsg.buttonsForm = 'text';
+      }
     }
     return waMsg;
   }
@@ -1776,6 +1791,16 @@ async function cmdSendMedia({ chat, path: p, caption, ptt, buttons, view_once, p
   // caller asked for. Its buttons degrade to follow-up text
   // lines below, like audio's.
   if (flat.length && (isImage || isVideo) && !viewOnce && !asNote) {
+    if (listForm) {
+      // The media goes out bare; the keyboard follows as a
+      // ListMessage (the caption as its description).
+      const sent = isImage
+        ? await wa.sendMessage(chat, { image: { url: p }, caption: cap, mimetype: mime })
+        : await wa.sendMessage(chat, { video: { url: p }, caption: cap, mimetype: mime });
+      await wa.sendMessage(chat, { listMessage: buildListMessage(cap, flat) });
+      if (sent) sent.buttonsForm = 'list';
+      return sent;
+    }
     try {
       const mediaKey = isImage ? 'image' : 'video';
       const prepared = await prepareWAMessageMedia(
@@ -1804,6 +1829,12 @@ async function cmdSendMedia({ chat, path: p, caption, ptt, buttons, view_once, p
   }
   if (flat.length && !isAudio) {
     // Documents: the same header form, fileName riding along.
+    if (listForm) {
+      const sent = await wa.sendMessage(chat, { document: { url: p }, mimetype: mime || 'application/octet-stream', fileName: name, caption: cap });
+      await wa.sendMessage(chat, { listMessage: buildListMessage(cap, flat) });
+      if (sent) sent.buttonsForm = 'list';
+      return sent;
+    }
     try {
       const prepared = await prepareWAMessageMedia(
         { document: { url: p }, mimetype: mime || 'application/octet-stream', fileName: name },
@@ -1850,7 +1881,13 @@ async function cmdSendMedia({ chat, path: p, caption, ptt, buttons, view_once, p
     const follow = [];
     if (asNote && cap) follow.push(cap);
     if (flat.length) follow.push(buttonLines(flat));
-    if (follow.length && sent) {
+    if (listForm && flat.length && sent) {
+      // View-once / video-note media goes out bare; its keyboard
+      // follows as a ListMessage (the caption as its
+      // description) rather than text lines.
+      await wa.sendMessage(chat, { listMessage: buildListMessage(cap, flat) });
+      sent.buttonsForm = 'list';
+    } else if (follow.length && sent) {
       await wa.sendMessage(chat, { text: follow.join('\n') });
       if (flat.length) sent.buttonsForm = 'text';
     }
@@ -1859,8 +1896,13 @@ async function cmdSendMedia({ chat, path: p, caption, ptt, buttons, view_once, p
   if (isAudio) {
     const sent = await wa.sendMessage(chat, { audio: { url: p }, mimetype: mime || 'audio/ogg', ptt: !!ptt });
     if (flat.length && sent) {
-      await wa.sendMessage(chat, { text: buttonLines(flat) });
-      sent.buttonsForm = 'text';
+      if (listForm) {
+        await wa.sendMessage(chat, { listMessage: buildListMessage(cap, flat) });
+        sent.buttonsForm = 'list';
+      } else {
+        await wa.sendMessage(chat, { text: buttonLines(flat) });
+        sent.buttonsForm = 'text';
+      }
     }
     return sent;
   }
