@@ -266,7 +266,25 @@ class ArtifactStore:
     """Create, persist, and resolve artifacts on top of a BlobStore."""
 
     def __init__(self, db: Any, blob_store: Any, *,
-                 text_extractor: Any = None) -> None:
+                 text_extractor: Any = None,
+                 max_index_body_bytes: int = _MAX_INDEX_BODY_BYTES,
+                 max_index_text_chars: int = _MAX_INDEX_TEXT_CHARS,
+                 settings: Any = None) -> None:
+        # Index caps configurable (params win, then settings.storage,
+        # then historical defaults); 0 = unlimited.
+        _storage = getattr(settings, "storage", None) if settings else None
+        def _cap(param: int, name: str, default: int) -> int:
+            if param != default:
+                return int(param)
+            value = getattr(_storage, name, None)
+            return int(value) if value is not None else int(param)
+        self.max_index_body_bytes = _cap(
+            max_index_body_bytes, "artifact_max_index_body_bytes",
+            _MAX_INDEX_BODY_BYTES)
+        self.max_index_text_chars = _cap(
+            max_index_text_chars, "artifact_max_index_text_chars",
+            _MAX_INDEX_TEXT_CHARS)
+        self._last_extract_truncated = False
         self.db = db
         self.blobs = blob_store
         # Body-text extraction for the content index: a callable
@@ -276,6 +294,7 @@ class ArtifactStore:
         # formats too (the documents engine is L4, this store is L2 —
         # extraction is injected, never imported).
         self.text_extractor = text_extractor or _plain_text_extractor
+        self._truncated_index_ids: set[str] = set()
         self._content_fts_cache: FTSIndex | None = None
         self._content_fts_failed = False
 
@@ -660,7 +679,9 @@ class ArtifactStore:
         extractor; None when the body is not text-bearing (binary,
         oversized, unparseable) — the accounting names those by kind.
         """
-        if art.size > _MAX_INDEX_BODY_BYTES:
+        self._last_extract_truncated = False
+        if self.max_index_body_bytes and art.size > self.max_index_body_bytes:
+            self._last_extract_truncated = True
             return None
         if data is None:
             try:
@@ -685,7 +706,12 @@ class ArtifactStore:
         if not text:
             return None
         text = text.strip()
-        return text[:_MAX_INDEX_TEXT_CHARS] if text else None
+        if not text:
+            return None
+        if self.max_index_text_chars and len(text) > self.max_index_text_chars:
+            self._last_extract_truncated = True
+            return text[:self.max_index_text_chars]
+        return text
 
     def _index_content(self, art: Artifact,
                        data: bytes | None = None) -> bool:
@@ -701,6 +727,10 @@ class ArtifactStore:
             return False
         try:
             text = self._extract_content_text(art, data)
+            if self._last_extract_truncated:
+                self._truncated_index_ids.add(art.id)
+            else:
+                self._truncated_index_ids.discard(art.id)
             if text:
                 fts.put(rid, [self._content_title(art), text])
                 return True
@@ -757,6 +787,9 @@ class ArtifactStore:
             "superseded": len([r for r in rows
                                if r["id"] in superseded]),
             "skipped": 0, "skipped_kinds": {},
+            "truncated": 0, "truncated_ids": [],
+            "max_index_body_bytes": self.max_index_body_bytes,
+            "max_index_text_chars": self.max_index_text_chars,
         }
         fts = self._content_fts()
         if fts is None:
@@ -767,6 +800,8 @@ class ArtifactStore:
                     kinds = stats["skipped_kinds"]
                     kinds[kind] = kinds.get(kind, 0) + 1
             stats["skipped"] = sum(stats["skipped_kinds"].values())
+            stats["truncated"] = len(self._truncated_index_ids)
+            stats["truncated_ids"] = sorted(self._truncated_index_ids)[:50]
             return stats
         stats["available"] = True
         try:
@@ -801,6 +836,8 @@ class ArtifactStore:
             kinds = stats["skipped_kinds"]
             kinds[kind] = kinds.get(kind, 0) + 1
         stats["skipped"] = sum(stats["skipped_kinds"].values())
+        stats["truncated"] = len(self._truncated_index_ids)
+        stats["truncated_ids"] = sorted(self._truncated_index_ids)[:50]
         return stats
 
     def search_content(self, query: str, *,
@@ -880,24 +917,85 @@ class ArtifactStore:
     def delete(self, artifact_id: str, *, drop_blob: bool = True) -> bool:
         """Delete an artifact row; decrements the blob refcount (DVC ``gc``).
 
-        With ``drop_blob=True`` the blob itself is purged when its refcount
-        reaches zero; aliases pointing at the artifact are removed too.
+        Row + aliases + content-index entry delete in ONE transaction
+        (a failure leaves the artifact whole, never half-deleted).
+        Blob release runs after commit — file deletion cannot roll
+        back — and a release failure is recorded in the failure
+        ledger (reconcile_refcounts can repair the drift), never
+        swallowed at debug level.
         """
         art = self.get(artifact_id)
         if art is None:
             return False
-        self._deindex_content(artifact_id)  # rowid dies with the row
-        self.db.execute("DELETE FROM artifacts WHERE id = ?", (artifact_id,))
-        self._ensure_alias_table()
-        self.db.execute(
-            "DELETE FROM artifact_aliases WHERE artifact_id = ?", (artifact_id,)
-        )
+        txn = (self.db.transaction() if hasattr(self.db, "transaction")
+               else contextlib.nullcontext())
+        with txn:
+            self._deindex_content(artifact_id)  # rowid dies with the row
+            self.db.execute("DELETE FROM artifacts WHERE id = ?",
+                            (artifact_id,))
+            self._ensure_alias_table()
+            self.db.execute(
+                "DELETE FROM artifact_aliases WHERE artifact_id = ?",
+                (artifact_id,))
+        self._truncated_index_ids.discard(artifact_id)
         if drop_blob and hasattr(self.blobs, "release"):
             try:
                 self.blobs.release(art.content_hash, delete_at_zero=True)
             except Exception as exc:  # noqa: BLE001 - row is already gone
-                _log.debug("blob release after artifact delete failed: %s", exc)
+                record_failure(
+                    "artifacts.ArtifactStore.delete.release", exc)
+                _log.warning(
+                    "blob release after artifact delete failed: %s", exc)
         return True
+
+    def reconcile_refcounts(self, *, repair: bool = False) -> dict[str, Any]:
+        """Compare blob refcounts against artifact counts, per hash.
+
+        Callable by housekeeping. Report-only by default: shares and
+        other holders legitimately hold refs beyond artifacts, so a
+        positive delta is not automatically drift. ``repair=True``
+        sets refcount to the artifact count — only safe when the
+        caller knows no other holder exists. Negative delta (fewer
+        refs than artifacts) is always drift.
+        """
+        artifact_counts = {
+            str(r["content_hash"]): int(r["n"]) for r in self.db.query(
+                "SELECT content_hash, COUNT(*) AS n FROM artifacts "
+                "GROUP BY content_hash")}
+        rows = []
+        try:
+            blob_rows = self.db.query(
+                "SELECT sha256, refcount FROM blobs")
+        except Exception as exc:  # noqa: BLE001 - report, don't crash
+            record_failure("artifacts.reconcile_refcounts", exc)
+            return {"ok": False, "error": str(exc), "mismatches": [],
+                    "repaired": 0}
+        repaired = 0
+        for row in blob_rows:
+            sha = str(row["sha256"])
+            refcount = int(row["refcount"] or 0)
+            expected = artifact_counts.get(sha, 0)
+            if refcount == expected:
+                continue
+            rows.append({"sha256": sha, "refcount": refcount,
+                         "artifact_count": expected,
+                         "delta": refcount - expected})
+            if repair:
+                self.db.execute(
+                    "UPDATE blobs SET refcount = ? WHERE sha256 = ?",
+                    (expected, sha))
+                repaired += 1
+        # Artifacts whose blob row is missing entirely.
+        blob_hashes = {str(r["sha256"]) for r in blob_rows}
+        for sha, expected in sorted(artifact_counts.items()):
+            if sha not in blob_hashes:
+                rows.append({"sha256": sha, "refcount": None,
+                             "artifact_count": expected,
+                             "delta": -expected})
+        return {"ok": not rows, "mismatches": rows,
+                "repaired": repaired,
+                "artifacts": sum(artifact_counts.values()),
+                "blobs": len(blob_rows)}
 
     # ── aliases ────────────────────────────────────────────────────────────
     #

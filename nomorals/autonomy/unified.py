@@ -110,35 +110,17 @@ def _to_ts(now: Any) -> float:
 def atomic_write_json(path: str | Path, payload: dict[str, Any]) -> None:
     """Write ``payload`` as JSON atomically (write-ahead + rename).
 
-    Temp file in the same directory → flush + fsync → ``os.replace``
-    (atomic on POSIX) → fsync the directory. A crash at any point
-    leaves either the old file or the complete new file.
+    Delegates to the shared storage helper (unique tmp + fsync +
+    replace + directory fsync); this name stays for existing callers.
+    Sorted keys + ``default=str`` preserve this module's queue format.
     """
-    target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_name(f".{target.name}.tmp.{os.getpid()}")
-    try:
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(payload, fh, ensure_ascii=False, sort_keys=True,
-                      default=str)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp, target)
-    finally:
-        try:
-            if tmp.exists():
-                tmp.unlink()
-        except OSError as exc:
-            record_failure("unified.atomic_write_json#2", exc)
-    try:
-        dir_fd = os.open(str(target.parent), os.O_RDONLY)
-        try:
-            os.fsync(dir_fd)
-        finally:
-            os.close(dir_fd)
-    except OSError as exc:
-        record_failure("unified.atomic_write_json", exc)
+    from ..storage.atomic_write import atomic_write_json as _shared
 
+    try:
+        _shared(path, payload, sort_keys=True, default=str)
+    except Exception as exc:
+        record_failure("unified.atomic_write_json", exc)
+        raise
 
 def normalize_mission(mission: Any, *, now: float | None = None) -> dict[str, Any]:
     """Normalize a mission (dict / Mission / duck-typed object) to a

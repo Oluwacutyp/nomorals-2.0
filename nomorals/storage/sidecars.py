@@ -66,6 +66,7 @@ generalized from the central handle to organs that never see it.
 from __future__ import annotations
 
 import re
+import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -199,6 +200,24 @@ def mapping_from_ddl(ddl: str, table: str, collection: str):
                         columns=list(base.columns))
 
 
+#: Per-(store, meta-collection) import locks: concurrent constructors
+#: in one process serialize the import instead of double-importing /
+#: racing the marker. Keyed by id(store) + meta collection; the store
+#: object itself is kept in the value so its id cannot be reused.
+_IMPORT_LOCKS: dict[tuple[int, str], tuple[Any, threading.RLock]] = {}
+_IMPORT_LOCKS_GUARD = threading.Lock()
+
+
+def _import_lock(store: Any, meta_collection: str) -> threading.RLock:
+    key = (id(store), meta_collection)
+    with _IMPORT_LOCKS_GUARD:
+        entry = _IMPORT_LOCKS.get(key)
+        if entry is None or entry[0] is not store:
+            entry = (store, threading.RLock())
+            _IMPORT_LOCKS[key] = entry
+        return entry[1]
+
+
 class SidecarPort:
     """One sidecar store's seam path: namespaced tables over a store.
 
@@ -291,39 +310,81 @@ class SidecarPort:
         ``writers`` maps table name → a callable that takes the file's
         rows (plain dicts, in rowid order) and writes them to the seam,
         returning how many it wrote; ports supply them because
-        PK-less tables need caller-shaped ids. Idempotent by
-        construction: completion is recorded in the meta collection,
-        a store that is already live (documents present, e.g. written
-        before an import marker existed) is adopted, not overwritten,
-        and every write is an upsert by document id. Returns the
-        per-table imported counts ({} when there was nothing to do).
+        PK-less tables need caller-shaped ids. Returns the per-table
+        imported counts ({} when there was nothing to do).
+
+        Atomicity discipline:
+        * Concurrent constructors serialize on a per-store lock and
+          re-check the marker inside it.
+        * The done marker is written only AFTER writer counts match
+          source row counts — a partial/failed import leaves no marker,
+          so the next construction resumes (upserts converge).
+        * An absent source file is NOT done forever: no done marker,
+          the next construction rechecks (the file may appear later).
+        * Live documents with no marker (partial import, or a store
+          live before markers existed) are never adopted silently:
+          with a source file present the import resumes/repairs over
+          them; without one, adoption is loud (failure ledger +
+          ``adopted_unverified`` marker naming the counts).
         """
+        with _import_lock(self.store, self._meta_collection):
+            return self._ensure_imported_locked(writers, after_import)
+
+    def _ensure_imported_locked(self, writers, after_import):
         meta = self.store.get(self._meta_collection, "import")
         if meta and meta.get("done"):
             return {}
-        live = any(
-            self.store.count(_collection(self.store_name, t))
-            for t in writers)
-        counts: dict[str, int] = {}
-        if not live and self._sqlite_path is not None \
-                and self._sqlite_path.exists():
-            from .db import Database
+        live_counts = {
+            t: int(self.store.count(_collection(self.store_name, t)))
+            for t in writers}
+        live = any(live_counts.values())
+        source_present = (self._sqlite_path is not None
+                          and self._sqlite_path.exists())
+        if not source_present:
+            if live:
+                record_failure(
+                    "storage.sidecars.import",
+                    f"{self.store_name}: live documents {live_counts} "
+                    "with no import marker and no source file to verify "
+                    "against — adopted unverified")
+                self.store.put(self._meta_collection, "import", {
+                    "done": True, "state": "adopted_unverified",
+                    "tables": live_counts, "at": time.time()})
+            # Absent source, nothing live: NOT done — recheck next time.
+            return {}
+        from .db import Database
 
-            source = Database(str(self._sqlite_path))
-            try:
-                for table, writer in writers.items():
-                    if not source.table_exists(table):
-                        counts[table] = 0
-                        continue
-                    rows = source.query(
-                        f'SELECT * FROM "{table}" ORDER BY rowid')
-                    counts[table] = writer([dict(r) for r in rows])
-            finally:
-                source.close()
-            if after_import is not None and any(counts.values()):
-                after_import(counts)
+        counts: dict[str, int] = {}
+        source = Database(str(self._sqlite_path))
+        try:
+            for table, writer in writers.items():
+                if not source.table_exists(table):
+                    counts[table] = 0
+                    continue
+                rows = [dict(r) for r in source.query(
+                    f'SELECT * FROM "{table}" ORDER BY rowid')]
+                written = int(writer(rows))
+                if written != len(rows):
+                    raise RuntimeError(
+                        f"{self.store_name}.{table}: writer wrote "
+                        f"{written} of {len(rows)} source rows; import "
+                        "not marked done, will resume")
+                # NOTE: no target-count check here — some writers
+                # legitimately group rows into fewer documents
+                # (fingerprint hashes -> inverted index), so the
+                # verified count is writer-vs-source, not documents.
+                counts[table] = written
+        except Exception as exc:
+            record_failure("storage.sidecars.import",
+                           f"{self.store_name}: {exc}")
+            raise
+        finally:
+            source.close()
+        if after_import is not None and any(counts.values()):
+            after_import(counts)
         self.store.put(self._meta_collection, "import", {
-            "done": True, "tables": counts, "at": time.time()})
+            "done": True, "state": "imported" if not live else "resumed",
+            "tables": counts, "at": time.time()})
         return counts
 
 

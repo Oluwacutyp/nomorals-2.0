@@ -38,11 +38,12 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
+import threading
 import mimetypes
 import os
 import re
 import secrets
-import tempfile
 import time
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
@@ -51,6 +52,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.logging_setup import get_logger
+from .atomic_write import atomic_write_json, file_lock
 from .blob import BlobStore
 from .db import Database
 
@@ -116,17 +118,8 @@ def _read_json(path: Path) -> dict[str, Any]:
 
 
 def _atomic_json_write(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=path.name + ".", dir=str(path.parent))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(payload, fh, indent=2, sort_keys=True)
-            fh.write("\n")
-        os.replace(tmp, path)
-    except Exception:
-        with contextlib.suppress(Exception):
-            os.unlink(tmp)
-        raise
+    """Shared atomic writer (unique tmp + fsync + replace + dir fsync)."""
+    atomic_write_json(path, payload, indent=2, sort_keys=True)
 
 
 def parse_share_expiry(value: str | None, *, now: float | None = None) -> float | None:
@@ -193,10 +186,19 @@ class ShareRecord:
             raise ValueError("filename is required")
         if not _TOKEN_RE.match(self.token or ""):
             raise ValueError("token must be 48 lowercase hex chars")
-        if self.downloads_left < 0:
-            raise ValueError("downloads_left cannot be negative")
-        if self.size < 0:
-            raise ValueError("size cannot be negative")
+        if isinstance(self.downloads_left, bool) \
+                or not isinstance(self.downloads_left, int) \
+                or self.downloads_left < 0:
+            raise ValueError("downloads_left must be a whole number >= 0")
+        if isinstance(self.size, bool) or not isinstance(self.size, int) \
+                or self.size < 0:
+            raise ValueError("size must be a whole number >= 0")
+        if self.expires_at is not None and (
+                isinstance(self.expires_at, bool)
+                or not math.isfinite(float(self.expires_at))):
+            raise ValueError("expires_at must be finite or None")
+        if not math.isfinite(float(self.created_at)):
+            raise ValueError("created_at must be finite")
 
     @property
     def sha256(self) -> str:
@@ -279,15 +281,51 @@ class ShareStore:
     """
 
     def __init__(self, home: str | None = None, *,
-                 blob_store: BlobStore | None = None) -> None:
+                 blob_store: BlobStore | None = None,
+                 db_path: str | Path | None = None,
+                 blob_dir: str | Path | None = None) -> None:
         self.home = str(home) if home else ""
         self.path = (str(Path(self.home).expanduser() / "data" / "shares.json")
                      if self.home else "")
+        # Configured DB location wins over the home-derived default.
+        self.db_path = str(db_path) if db_path else ""
+        self.blob_dir = str(blob_dir) if blob_dir else ""
         self._blob_store = blob_store
+        self._owned_db: Database | None = None
+        self._lock = threading.RLock()
         self.shares: dict[str, ShareRecord] = {}
         self.journal: list[dict[str, Any]] = []
         if self.path:
-            self._load()
+            with self._locked(reload=False):
+                self._load()
+
+    @contextlib.contextmanager
+    def _locked(self, *, reload: bool = True):
+        """Thread lock + cross-process file lock + fresh reload.
+
+        Every load-mutate-save runs inside this, so two processes
+        (bot + API server) cannot lose each other's shares or spend
+        the same download budget twice: the mutation always starts
+        from what is on disk now, under the lock.
+        """
+        with self._lock:
+            if not self.path:
+                yield
+                return
+            with file_lock(self.path + ".lock"):
+                if reload:
+                    self.shares = {}
+                    self.journal = []
+                    self._load()
+                yield
+
+    def close(self) -> None:
+        """Close the Database this store opened (injected stores stay)."""
+        if self._owned_db is not None:
+            with contextlib.suppress(Exception):
+                self._owned_db.close()
+            self._owned_db = None
+            self._blob_store = None
 
     # ── persistence ──────────────────────────────────────────────
     def _load(self) -> None:
@@ -297,12 +335,13 @@ class ShareStore:
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
         except Exception:  # noqa: BLE001 - corrupt store quarantined, not lost silently
-            stamp = int(time.time())
-            with contextlib.suppress(Exception):
-                path.replace(path.with_name(f"shares.json.corrupt-{stamp}"))
-            _log.warning("share store corrupt — quarantined, starting empty")
+            self._quarantine(path)
             return
-        if not isinstance(raw, dict):
+        if not isinstance(raw, dict) or not isinstance(
+                raw.get("shares", {}), dict):
+            # Valid JSON, wrong shape: just as corrupt — quarantine,
+            # never silently start empty over it.
+            self._quarantine(path)
             return
         for row in (raw.get("shares") or {}).values():
             try:
@@ -314,6 +353,14 @@ class ShareStore:
         if isinstance(journal, list):
             self.journal = [j for j in journal if isinstance(j, dict)]
 
+    @staticmethod
+    def _quarantine(path: Path) -> None:
+        import uuid
+        stamp = f"{int(time.time())}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+        with contextlib.suppress(Exception):
+            path.replace(path.with_name(f"shares.json.corrupt-{stamp}"))
+        _log.warning("share store corrupt — quarantined, starting empty")
+
     def _save(self) -> None:
         if not self.path:
             return
@@ -324,26 +371,35 @@ class ShareStore:
 
     # ── blob store ───────────────────────────────────────────────
     def blob_store(self) -> BlobStore:
-        """The house blob store. The runtime migrates the home DB at
-        boot, so the ``blobs`` table exists by the time a share is
-        minted or served; a home whose DB was never migrated fails
-        honestly here instead of inventing a second store."""
+        """The house blob store at the configured ``db_path`` (or the
+        home-derived default). A missing ``blobs`` table is created
+        alone — opening shares must not run the whole migration
+        suite as a side effect; boot owns migrations."""
         if self._blob_store is None:
-            if not self.home:
+            if not self.home and not self.db_path:
                 raise ValueError("share store needs a home to open the blob store")
-            root = Path(self.home).expanduser()
-            db_path = root / "data" / "nomorals.db"
+            root = Path(self.home).expanduser() if self.home else None
+            db_path = (Path(self.db_path).expanduser() if self.db_path
+                       else root / "data" / "nomorals.db")  # type: ignore[union-attr]
             db_path.parent.mkdir(parents=True, exist_ok=True)
             db = Database(db_path)
+            self._owned_db = db
             if db.execute(
                 "SELECT name FROM sqlite_master "
                 "WHERE type='table' AND name='blobs'"
             ).fetchone() is None:
-                # A fresh home (or a home whose boot migration has not
-                # run yet) still mints and serves: bring the blob
-                # tables up here instead of assuming boot did it.
-                db.migrate()
-            self._blob_store = BlobStore(db, root / "data" / "blobs")
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS blobs ("
+                    "sha256 TEXT PRIMARY KEY, size INTEGER NOT NULL, "
+                    "mime TEXT NOT NULL DEFAULT '', "
+                    "compressed INTEGER NOT NULL DEFAULT 0, "
+                    "stored INTEGER NOT NULL DEFAULT 0, "
+                    "refcount INTEGER NOT NULL DEFAULT 0, "
+                    "created_at REAL NOT NULL)")
+            blob_dir = (Path(self.blob_dir).expanduser() if self.blob_dir
+                        else (root / "data" / "blobs" if root
+                              else db_path.parent / "blobs"))
+            self._blob_store = BlobStore(db, blob_dir)
         return self._blob_store
 
     # ── journal ──────────────────────────────────────────────────
@@ -403,12 +459,19 @@ def mint_share(store: ShareStore, source: str, *,
     the reason named.
     """
     moment = float(now if now is not None else time.time())
-    if not isinstance(downloads, int) or downloads < 1:
+    if not math.isfinite(moment):
+        return {"ok": False, "action": "mint", "error": "bad clock"}
+    if isinstance(downloads, bool) or not isinstance(downloads, int) \
+            or downloads < 1:
         return {"ok": False, "action": "mint",
                 "error": "downloads must be a whole number >= 1"}
-    if expires_in_s is not None and expires_in_s <= 0:
+    if expires_in_s is not None and (
+            isinstance(expires_in_s, bool)
+            or not isinstance(expires_in_s, (int, float))
+            or not math.isfinite(float(expires_in_s))
+            or expires_in_s <= 0):
         return {"ok": False, "action": "mint",
-                "error": "expiry must be in the future"}
+                "error": "expiry must be a finite duration in the future"}
     blobs = store.blob_store()
     ref = (source or "").strip()
     if ref.startswith("blob:"):
@@ -456,9 +519,12 @@ def mint_share(store: ShareStore, source: str, *,
         created_at=moment,
         expires_at=expires_at,
     )
-    store.shares[rec.share_id] = rec
-    store._log(rec.share_id, "minted")
-    store._save()
+    # Blob bytes were stored outside the lock; the registry mutation
+    # is load-mutate-save under thread + file lock with fresh reload.
+    with store._locked():
+        store.shares[rec.share_id] = rec
+        store._log(rec.share_id, "minted")
+        store._save()
     return {"ok": True, "action": "mint", **rec.metadata()}
 
 
@@ -476,43 +542,47 @@ def serve_share(store: ShareStore, token: str, *,
     """
     moment = float(now if now is not None else time.time())
     token = (token or "").strip()
-    rec = store.by_token(token) if _TOKEN_RE.match(token) else None
-    if rec is None:
-        return "gone", {"error": "no such share"}
-    if rec.expired(now=moment):
-        store._kill(rec, "expired")
-        return "gone", {"error": "no such share"}
-    if rec.exhausted():
-        store._kill(rec, "exhausted")
-        return "gone", {"error": "no such share"}
-    try:
-        data = store.blob_store().get_bytes(rec.sha256)
-    except Exception:  # noqa: BLE001 - bytes gone means the share is dead, not an error page
-        store._kill(rec, "lost")
-        return "gone", {"error": "no such share"}
-    rec.downloads_left -= 1
-    rec.downloads_used += 1
-    store._log(rec.share_id, "downloaded")
-    if rec.exhausted():
-        # These bytes are served; the share dies behind them.
-        store._kill(rec, "exhausted")
+    # Budget decrement is atomic: check + decrement + save under the
+    # thread + cross-process lock, starting from a fresh reload — two
+    # processes/threads can never spend the same last download.
+    with store._locked():
+        rec = store.by_token(token) if _TOKEN_RE.match(token) else None
+        if rec is None:
+            return "gone", {"error": "no such share"}
+        if rec.expired(now=moment):
+            store._kill(rec, "expired")
+            return "gone", {"error": "no such share"}
+        if rec.exhausted():
+            store._kill(rec, "exhausted")
+            return "gone", {"error": "no such share"}
+        try:
+            data = store.blob_store().get_bytes(rec.sha256)
+        except Exception:  # noqa: BLE001 - bytes gone means the share is dead, not an error page
+            store._kill(rec, "lost")
+            return "gone", {"error": "no such share"}
+        rec.downloads_left -= 1
+        rec.downloads_used += 1
+        store._log(rec.share_id, "downloaded")
+        if rec.exhausted():
+            # These bytes are served; the share dies behind them.
+            store._kill(rec, "exhausted")
+            return "ok", {"bytes": data, "filename": rec.filename,
+                          "mime": rec.mime, "size": len(data),
+                          "downloads_left": 0}
+        store._save()
         return "ok", {"bytes": data, "filename": rec.filename,
                       "mime": rec.mime, "size": len(data),
-                      "downloads_left": 0}
-    store._save()
-    return "ok", {"bytes": data, "filename": rec.filename,
-                  "mime": rec.mime, "size": len(data),
-                  "downloads_left": rec.downloads_left}
-
+                      "downloads_left": rec.downloads_left}
 
 def revoke_share(store: ShareStore, share_id: str) -> bool:
     """Revoke a share early (record + blob ref die now). False when
     the id is not a live share."""
-    rec = store.get((share_id or "").strip())
-    if rec is None:
-        return False
-    store._kill(rec, "revoked")
-    return True
+    with store._locked():
+        rec = store.get((share_id or "").strip())
+        if rec is None:
+            return False
+        store._kill(rec, "revoked")
+        return True
 
 
 def list_shares(store: ShareStore, *, now: float | None = None,
@@ -522,11 +592,12 @@ def list_shares(store: ShareStore, *, now: float | None = None,
     a list never advertises a dead link."""
     moment = float(now if now is not None else time.time())
     out: list[dict[str, Any]] = []
-    for rec in sorted(store.shares.values(), key=lambda r: r.created_at):
-        if not rec.live(now=moment):
-            store._kill(rec, "expired" if rec.expired(now=moment) else "exhausted")
-            continue
-        out.append(rec.metadata(base_url=base_url))
+    with store._locked():
+        for rec in sorted(store.shares.values(), key=lambda r: r.created_at):
+            if not rec.live(now=moment):
+                store._kill(rec, "expired" if rec.expired(now=moment) else "exhausted")
+                continue
+            out.append(rec.metadata(base_url=base_url))
     return out
 
 
@@ -535,10 +606,11 @@ def sweep_shares(store: ShareStore, *, now: float | None = None) -> int:
     journalled. Returns how many died. A live share is never
     touched."""
     moment = float(now if now is not None else time.time())
-    dead = [rec for rec in list(store.shares.values())
-            if not rec.live(now=moment)]
-    for rec in dead:
-        store._kill(rec, "expired" if rec.expired(now=moment) else "exhausted")
+    with store._locked():
+        dead = [rec for rec in list(store.shares.values())
+                if not rec.live(now=moment)]
+        for rec in dead:
+            store._kill(rec, "expired" if rec.expired(now=moment) else "exhausted")
     return len(dead)
 
 

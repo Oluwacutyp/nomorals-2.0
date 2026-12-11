@@ -34,10 +34,22 @@ Design notes:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import threading
+import time
+from collections.abc import Iterator
 from pathlib import Path
+
+try:  # POSIX
+    import fcntl
+except ImportError:  # pragma: no cover - Windows
+    fcntl = None  # type: ignore[assignment]
+try:  # Windows
+    import msvcrt
+except ImportError:  # pragma: no cover - POSIX
+    msvcrt = None  # type: ignore[assignment]
 
 __all__ = ["Store", "MAX_ENTRIES", "home_dir", "store_path", "write_failures",
            "last_error"]
@@ -114,6 +126,79 @@ def _coerce_entry(row: object) -> dict | None:
     return {"ts": ts, "site": site, "exc_type": exc_type, "message": message}
 
 
+@contextlib.contextmanager
+def _cross_process_lock(path: Path, timeout_s: float = 10.0) -> Iterator[bool]:
+    """Best-effort cross-process mutex beside ``path``; yields held-or-not.
+
+    flock on POSIX, msvcrt on Windows, O_EXCL lockfile (stale-broken
+    after 60s) elsewhere. Never raises and never hangs the ledger:
+    on timeout it yields False and the caller proceeds unlocked —
+    a degraded write beats a wedged failure path.
+    """
+    lock_path = path.with_name(path.name + ".lock")
+    deadline = time.monotonic() + timeout_s
+    handle = None
+    excl = False
+    try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        if fcntl is not None or msvcrt is not None:
+            handle = open(lock_path, "a+b")
+            while True:
+                try:
+                    if fcntl is not None:
+                        fcntl.flock(handle.fileno(),
+                                    fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    else:
+                        handle.seek(0)
+                        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        handle.close()
+                        handle = None
+                        break
+                    time.sleep(0.02)
+        else:  # pragma: no cover - neither flock nor msvcrt
+            while True:
+                try:
+                    fd = os.open(str(lock_path),
+                                 os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                    os.close(fd)
+                    excl = True
+                    break
+                except FileExistsError:
+                    try:
+                        if time.time() - lock_path.stat().st_mtime > 60:
+                            lock_path.unlink()
+                            continue
+                    except OSError:
+                        pass
+                    if time.monotonic() >= deadline:
+                        break
+                    time.sleep(0.02)
+    except Exception as _err:  # noqa: BLE001 - lock is best-effort
+        _note_error(_err)
+        if handle is not None:
+            with contextlib.suppress(Exception):
+                handle.close()
+            handle = None
+    try:
+        yield handle is not None or excl
+    finally:
+        if handle is not None:
+            with contextlib.suppress(Exception):
+                if fcntl is not None:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                else:
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            with contextlib.suppress(Exception):
+                handle.close()
+        if excl:
+            with contextlib.suppress(OSError):
+                lock_path.unlink()
+
+
 class Store:
     """Durable sink for one subsystem ledger. Construction does no I/O."""
 
@@ -168,7 +253,6 @@ class Store:
             total_int = int(total)
         except (TypeError, ValueError):
             total_int = len(kept)
-        doc = {"version": _VERSION, "total": total_int, "entries": kept}
         tmp = None
         try:
             # Path resolution lives INSIDE the try: home_dir() calls
@@ -177,15 +261,42 @@ class Store:
             # failure is a write failure like any other.
             path = self.path()
             path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_name(f".{path.name}.tmp-{_next_tmp_suffix()}")
-            with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump(doc, fh)
-                fh.flush()
-                try:
-                    os.fsync(fh.fileno())
+            # Multi-process lost-update guard: hold the cross-process
+            # lock across reload-merge-write, and merge any entries a
+            # sibling process wrote since this process loaded — the
+            # caller's ring alone would silently erase them.
+            with _cross_process_lock(path):
+                disk_entries, disk_total = (
+                    self.load() if path.exists() else ([], 0))
+                seen = {(e["ts"], e["site"], e["exc_type"], e["message"])
+                        for e in kept}
+                merged = kept + [
+                    e for e in disk_entries
+                    if (e["ts"], e["site"], e["exc_type"], e["message"])
+                    not in seen]
+                merged.sort(key=lambda e: e["ts"])
+                merged = merged[-self.max_entries:]
+                doc = {"version": _VERSION,
+                       "total": max(total_int, disk_total, len(merged)),
+                       "entries": merged}
+                tmp = path.with_name(f".{path.name}.tmp-{_next_tmp_suffix()}")
+                with open(tmp, "w", encoding="utf-8") as fh:
+                    json.dump(doc, fh)
+                    fh.flush()
+                    try:
+                        os.fsync(fh.fileno())
+                    except OSError as _err:
+                        _note_error(_err)
+                os.replace(tmp, path)
+                tmp = None
+                try:  # directory fsync: the rename itself durable
+                    dir_fd = os.open(str(path.parent), os.O_RDONLY)
+                    try:
+                        os.fsync(dir_fd)
+                    finally:
+                        os.close(dir_fd)
                 except OSError as _err:
                     _note_error(_err)
-            os.replace(tmp, path)
             return True
         except Exception as _err:
             _note_error(_err)
@@ -202,6 +313,8 @@ class Store:
     def clear(self) -> None:
         """Best-effort delete of the store file. Never raises."""
         try:
-            self.path().unlink(missing_ok=True)
+            path = self.path()
+            with _cross_process_lock(path):
+                path.unlink(missing_ok=True)
         except Exception as _err:
             _note_error(_err)

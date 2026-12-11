@@ -60,11 +60,6 @@ from ..core.errors import MigrationError, StorageError
 from ..core.logging_setup import get_logger
 from ..core.style import active_theme, header, kv_lines, styled_table
 
-try:  # POSIX-only; the lock degrades to a no-op elsewhere
-    import fcntl
-except ImportError:  # pragma: no cover - non-POSIX platforms
-    fcntl = None  # type: ignore[assignment]
-
 __all__ = ["Migration", "MigrationRunner", "SchemaError", "generate_down"]
 
 _log = get_logger(__name__)
@@ -335,7 +330,9 @@ class MigrationRunner:
     #: Valid rollback postures.
     ROLLBACK_MODES = ("unsupported", "explicit-down")
 
-    def __init__(self, db: Any, *, rollback_mode: str = "unsupported") -> None:
+    def __init__(self, db: Any, *, rollback_mode: str = "unsupported",
+                 lock_timeout_s: float = 60.0,
+                 lock_stale_s: float = 300.0) -> None:
         if rollback_mode not in self.ROLLBACK_MODES:
             raise MigrationError(
                 f"unknown rollback_mode {rollback_mode!r}; "
@@ -343,7 +340,13 @@ class MigrationRunner:
             )
         self.db = db
         self.rollback_mode = rollback_mode
-        self._ensure_table()
+        self.lock_timeout_s = lock_timeout_s
+        self.lock_stale_s = lock_stale_s
+        # _ensure_table inside the cross-process lock: two starters
+        # racing CREATE/ALTER on the ledger tables is exactly the
+        # interleaving the lock exists to prevent.
+        with self._migration_lock(timeout_s=lock_timeout_s):
+            self._ensure_table()
 
     def _ensure_table(self) -> None:
         self.db.execute(
@@ -432,12 +435,16 @@ class MigrationRunner:
         except Exception as exc:  # noqa: BLE001 — audit never breaks the op
             _log.warning("migration audit event could not be recorded: %s", exc)
 
-    def audit_history(self) -> list[dict[str, Any]]:
-        """Operator-override events, newest first. Never raises."""
+    def audit_history(self, limit: int = 100) -> list[dict[str, Any]]:
+        """Operator-override events, newest first. Never raises.
+
+        ``limit=0`` means unlimited.
+        """
         try:
-            return self.db.query(
-                f"SELECT * FROM {self.AUDIT_TABLE} ORDER BY id DESC LIMIT 100"
-            )
+            sql = f"SELECT * FROM {self.AUDIT_TABLE} ORDER BY id DESC"
+            if limit:
+                sql += f" LIMIT {int(limit)}"
+            return self.db.query(sql)
         except Exception:  # noqa: BLE001
             return []
 
@@ -496,9 +503,14 @@ class MigrationRunner:
         done = self.applied()
         problems: list[str] = []
         seen: set[int] = set()
+        seen_repeatable: set[str] = set()
         defined_versions = {m.version for m in migrations if not m.repeatable}
         for migration in migrations:
             if migration.repeatable:
+                if migration.name in seen_repeatable:
+                    problems.append(
+                        f"duplicate repeatable migration {migration.name!r}")
+                seen_repeatable.add(migration.name)
                 continue
             if migration.version in seen:
                 problems.append(f"duplicate migration version {migration.version}")
@@ -506,6 +518,11 @@ class MigrationRunner:
             record = done.get(migration.version)
             if not record:
                 continue
+            if record.get("name") != migration.name:
+                problems.append(
+                    f"migration {migration.label} recorded name mismatch: "
+                    f"applied as {record.get('name')!r}, now defined as "
+                    f"{migration.name!r}")
             stored_source = record.get("source_checksum")
             if stored_source:
                 if not _checksum_matches(stored_source, migration.source_checksum):
@@ -727,47 +744,36 @@ class MigrationRunner:
     def _migration_lock(self, timeout_s: float = 60.0) -> Iterator[None]:
         """Cross-process mutex so two ``migrate()`` callers can't interleave.
 
-        ``flock`` releases automatically if the holder crashes, so there is no
-        stale-lock state to clean up. Skipped for ``:memory:`` databases (no
-        file to contend on) and on platforms without ``fcntl``.
+        Shared :func:`nomorals.storage.atomic_write.file_lock`:
+        ``flock`` on POSIX, ``msvcrt.locking`` on Windows (the old
+        flock-only lock silently did not exist there — the owner's
+        box), O_EXCL lockfile with stale-breaking elsewhere. OS locks
+        release on holder crash; the stale break covers the fallback.
+        Skipped for ``:memory:`` databases. ``timeout_s=0`` waits
+        forever (no cap unless asked).
         """
         path = getattr(self.db, "path", None)
-        if path is None or fcntl is None:
-            yield
-            return
-        # Defense in depth: an in-memory database must never acquire a
-        # lock *file*. A db object whose .path is the string ":memory:" or
-        # Path(":memory:") (see Database.__init__ for how that used to leak
-        # through) would otherwise create ":memory:.migrate.lock" — a name
-        # Windows cannot check out, which once broke every Windows clone.
-        # Likewise, never create a lock file whose name contains any
-        # Windows-illegal character.
-        if str(path) == ":memory:" or Path(path).name == ":memory:":
+        if path is None or str(path) == ":memory:" \
+                or Path(path).name == ":memory:":
             yield
             return
         lock_path = Path(str(path) + ".migrate.lock")
-        if any(ch in lock_path.name for ch in '<>:"/\\|?*') or lock_path.name.rstrip(" .") != lock_path.name:
-            _log.warning("skipping migration lock: unsafe lock filename %s", lock_path.name)
+        if any(ch in lock_path.name for ch in '<>:"/\\|?*') \
+                or lock_path.name.rstrip(" .") != lock_path.name:
+            _log.warning("skipping migration lock: unsafe lock filename %s",
+                         lock_path.name)
             yield
             return
-        lock_path.parent.mkdir(parents=True, exist_ok=True)
-        deadline = time.monotonic() + timeout_s
-        with open(lock_path, "a+b") as handle:
-            while True:
-                try:
-                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    break
-                except OSError:
-                    if time.monotonic() >= deadline:
-                        raise MigrationError(
-                            f"could not acquire migration lock on {lock_path} "
-                            f"within {timeout_s}s; another migrate is probably running"
-                        )
-                    time.sleep(0.2)
-            try:
+        from .atomic_write import file_lock
+        try:
+            with file_lock(lock_path, timeout_s=timeout_s,
+                           stale_s=getattr(self, "lock_stale_s", 300.0)):
                 yield
-            finally:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        except TimeoutError as exc:
+            raise MigrationError(
+                f"could not acquire migration lock on {lock_path} "
+                f"within {timeout_s}s; another migrate is probably running"
+            ) from exc
 
     def apply_all(
         self,
@@ -811,6 +817,7 @@ class MigrationRunner:
         edited migration still refuses.
         """
         with self._migration_lock(timeout_s=lock_timeout_s):
+            self._ensure_table()
             problems = self.validate(migrations)
             if problems:
                 # Known-edit auto-repair (CR-12): the in-place v11 rewrite
@@ -1042,7 +1049,7 @@ class MigrationRunner:
                     if stored_source
                     else not _checksum_matches(record["checksum"], migration.checksum)
                 )
-                if not mismatch:
+                if not mismatch and record.get("name") == migration.name:
                     continue
                 _log.warning(
                     "repair: migration %s checksum accepted (stored %s -> "
@@ -1063,9 +1070,10 @@ class MigrationRunner:
                     operator=operator,
                 )
                 self.db.execute(
-                    f"UPDATE {self.TABLE} SET checksum = ?, source_checksum = ? "
-                    f"WHERE version = ?",
-                    (migration.checksum, migration.source_checksum, version),
+                    f"UPDATE {self.TABLE} SET name = ?, checksum = ?, "
+                    f"source_checksum = ? WHERE version = ?",
+                    (migration.name, migration.checksum,
+                     migration.source_checksum, version),
                 )
                 repaired.append(migration.label)
         return repaired
@@ -1089,9 +1097,26 @@ class MigrationRunner:
                 f"database already at version {current}; pass force=True to re-stamp"
             )
         done = set(self.applied())
+        done_repeatable = set(self.applied_repeatable())
         stamped: list[str] = []
         with self.db.transaction():
             for migration in sorted(migrations, key=lambda m: m.version):
+                if migration.repeatable:
+                    # Repeatables are version 0 keyed by name: stamping
+                    # them into the versioned table wrote a bogus v0 row
+                    # (first one only, INSERT OR IGNORE) and claimed
+                    # every repeatable stamped. They belong in the
+                    # repeatable ledger.
+                    if migration.name in done_repeatable:
+                        continue
+                    self.db.execute(
+                        "INSERT OR IGNORE INTO schema_migrations_repeatable "
+                        "(name, checksum, source_checksum, applied_at, "
+                        "duration_ms) VALUES (?, ?, ?, ?, 0)",
+                        (migration.name, migration.checksum,
+                         migration.source_checksum, time.time()))
+                    stamped.append(migration.label)
+                    continue
                 if migration.version > version or migration.version in done:
                     continue
                 self.db.execute(

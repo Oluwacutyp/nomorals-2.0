@@ -203,12 +203,15 @@ class FTSIndex:
             return
         if len(values) != len(self.columns):
             raise ValueError(f"expected {len(self.columns)} values, got {len(values)}")
-        self.delete(rowid)
         quoted = ", ".join('"' + c + '"' for c in self.columns)
-        self.db.execute(
-            f'INSERT INTO "{self.table}" (rowid, {quoted}) VALUES (?, {", ".join("?" * len(self.columns))})',
-            [rowid, *values],
-        )
+        # Delete+insert as one transaction: a crash/failure between
+        # them must not leave the document unindexed (or half-indexed).
+        with self.db.transaction():
+            self.delete(rowid)
+            self.db.execute(
+                f'INSERT INTO "{self.table}" (rowid, {quoted}) VALUES (?, {", ".join("?" * len(self.columns))})',
+                [rowid, *values],
+            )
 
     def put_many(self, pairs: Iterable[tuple[int, Sequence[str]]]) -> int:
         count = 0
@@ -239,16 +242,27 @@ class FTSIndex:
         """
         if not self.available:
             return 0
-        self.db.execute(f'DELETE FROM "{self.table}"')
         if source is None:
             _log.warning(
                 "fts rebuild(%s): no source given — index left empty; "
                 "pass source=(rowid, values) pairs to repopulate",
                 self.table,
             )
+            with self.db.transaction():
+                self.db.execute(f'DELETE FROM "{self.table}"')
             return 0
         pairs = source() if callable(source) else source
-        return self.put_many(pairs)
+        # Single transaction: delete + repopulate commit or roll back
+        # together, so a crash/failure mid-rebuild (including the
+        # source raising halfway) keeps the OLD index searchable
+        # instead of leaving an empty/partial one.
+        count = 0
+        with self.db.transaction():
+            self.db.execute(f'DELETE FROM "{self.table}"')
+            for rowid, values in pairs:
+                self.put(rowid, values)
+                count += 1
+        return count
 
     def optimize(self) -> None:
         if not self.available:
@@ -375,20 +389,48 @@ class FTSIndex:
             return False
         return True
 
-    def check_drift(self, source_count: int) -> dict[str, Any]:
+    def check_drift(self, source_count: int | None = None, *,
+                    source_rowids: Any = None) -> dict[str, Any]:
         """Detect index/source drift: one index row per source row.
 
         A source row changed without re-indexing silently stops being
-        findable — this is the self-check that catches it (procure).
+        findable — this is the self-check that catches it. Pass
+        ``source_rowids`` (iterable of ints) for the exact missing /
+        extra rowid sets (count-only comparison cannot see a swap);
+        ``source_count`` alone keeps the cheap count verdict. With
+        neither, reports the indexed count as unverified, not healthy.
         """
         indexed = self.count()
-        return {
+        out: dict[str, Any] = {
             "table": self.table,
             "indexed": indexed,
+            "available": self.available,
+        }
+        if source_rowids is not None:
+            want = {int(r) for r in source_rowids}
+            have = set()
+            if self.available:
+                have = {int(r["rowid"]) for r in self.db.query(
+                    f'SELECT rowid FROM "{self.table}"')}
+            out.update({
+                "source": len(want),
+                "drift": indexed - len(want),
+                "missing": sorted(want - have),
+                "extra": sorted(have - want),
+                "healthy": want == have,
+            })
+            return out
+        if source_count is None:
+            out.update({"source": None, "drift": None,
+                        "healthy": False, "verified": False})
+            return out
+        out.update({
             "source": source_count,
             "drift": indexed - source_count,
             "healthy": indexed == source_count,
-        }
+            "verified": True,
+        })
+        return out
 
     def count(self) -> int:
         if not self.available:

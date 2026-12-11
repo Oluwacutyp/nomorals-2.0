@@ -66,6 +66,7 @@ from ..core.profile import (
 )
 from ..storage.db import Database, open_database
 from ..storage.hashchain import CHAINED_TABLES, chain_lock, link_arranged
+from ..storage.hashchain import note_write_outcome as _chain_note_outcome
 from ..storage.hashchain import reset_head as _chain_reset_head
 from .base import Agent
 from .failures import record_failure
@@ -922,9 +923,20 @@ class DbAgent(Agent):
                 linked = link_arranged(target, arranged)
                 if linked is not None:
                     effective, prev_head = linked
+                # Ack, not submit, confirms the chain head: a dropped
+                # write or INSERT OR IGNORE inserting nothing rolls the
+                # provisional head back (or records a gap).
+                _on_done = None
+                if prev_head is not None:
+                    _hash = str(effective["params"][-1])
+                    _table = arranged["table"]
+                    def _on_done(rowcount, error, _h=_hash, _t=_table):
+                        _chain_note_outcome(target, _t, _h,
+                                            rowcount=rowcount, error=error)
                 try:
                     target.submit(effective["sql"], effective["params"],
-                                  chain_table=arranged["table"])
+                                  chain_table=arranged["table"],
+                                  on_done=_on_done)
                 except Exception as exc:  # noqa: BLE001 - an unenqueueable write is dead, honestly
                     if prev_head is not None:
                         _chain_reset_head(target, arranged["table"], prev_head)

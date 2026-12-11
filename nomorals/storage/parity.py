@@ -82,8 +82,38 @@ class ParityReport:
         }
 
 
+def _tagged(value: Any) -> Any:
+    """Type-tagged encoding: 1, 1.0, True, "1", None and b"1" must
+    never canonicalize alike (the old ``default=str`` form collided
+    e.g. a datetime with its str(), a tuple with a list, 1 with True
+    in some paths). Every value carries its type explicitly."""
+    if value is None:
+        return ["null"]
+    if isinstance(value, bool):
+        return ["bool", value]
+    if isinstance(value, int):
+        return ["int", value]
+    if isinstance(value, float):
+        # repr keeps inf/nan/-0.0 distinct and round-trippable.
+        return ["float", repr(value)]
+    if isinstance(value, str):
+        return ["str", value]
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return ["bytes", bytes(value).hex()]
+    if isinstance(value, dict):
+        return ["dict", [[str(k), _tagged(v)] for k, v in
+                          sorted(value.items(), key=lambda kv: str(kv[0]))]]
+    if isinstance(value, (list, tuple)):
+        return ["seq", type(value).__name__, [_tagged(v) for v in value]]
+    if isinstance(value, (set, frozenset)):
+        return ["set", sorted((_tagged(v) for v in value), key=repr)]
+    return ["other", f"{type(value).__module__}.{type(value).__qualname__}",
+            str(value)]
+
+
 def _canonical(doc: dict[str, Any]) -> str:
-    return json.dumps(doc, sort_keys=True, separators=(",", ":"), default=str)
+    return json.dumps(_tagged(doc), sort_keys=True,
+                      separators=(",", ":"), ensure_ascii=False)
 
 
 def _digest(docs: list[dict[str, Any]]) -> str:
@@ -95,13 +125,19 @@ def _digest(docs: list[dict[str, Any]]) -> str:
 
 
 def check_document_parity(store_a: Any, store_b: Any, collection: str = "kv_store",
-                          *, limit: int = 100_000) -> ParityReport:
+                          *, limit: int = 100_000,
+                          max_reported: int = _MAX_REPORTED) -> ParityReport:
     """Compare ``collection`` across two stores; never raises on divergence.
 
     Divergence is data for the report, not an exception. ``limit`` bounds
     the comparison; hitting it marks the report ``truncated`` (and therefore
-    not ok) instead of silently passing on a partial read.
+    not ok) instead of silently passing on a partial read. ``limit=0``
+    means unlimited (the streaming comparator — bounded memory, no cap).
+    ``max_reported=0`` reports every divergent id.
     """
+    if limit == 0:
+        return check_document_parity_streaming(
+            store_a, store_b, collection, max_reported=max_reported)
     docs_a = store_a.find(collection, include_expired=True, limit=limit + 1)
     docs_b = store_b.find(collection, include_expired=True, limit=limit + 1)
     truncated = len(docs_a) > limit or len(docs_b) > limit
@@ -120,9 +156,9 @@ def check_document_parity(store_a: Any, store_b: Any, collection: str = "kv_stor
         count_b=len(docs_b),
         checksum_a=_digest(docs_a),
         checksum_b=_digest(docs_b),
-        only_in_a=only_in_a[:_MAX_REPORTED],
-        only_in_b=only_in_b[:_MAX_REPORTED],
-        differing=differing[:_MAX_REPORTED],
+        only_in_a=only_in_a[:max_reported] if max_reported else only_in_a,
+        only_in_b=only_in_b[:max_reported] if max_reported else only_in_b,
+        differing=differing[:max_reported] if max_reported else differing,
         truncated=truncated,
     )
 
@@ -175,7 +211,9 @@ class _MergeSide:
 
 def check_document_parity_streaming(store_a: Any, store_b: Any,
                                     collection: str, *,
-                                    page: int = 1000) -> ParityReport:
+                                    page: int = 1000,
+                                    max_reported: int = _MAX_REPORTED,
+                                    ) -> ParityReport:
     """Compare ``collection`` across two stores with bounded memory.
 
     The streaming twin of :func:`check_document_parity`: a two-pointer
@@ -198,16 +236,16 @@ def check_document_parity_streaming(store_a: Any, store_b: Any,
     while side_a.current is not None or side_b.current is not None:
         a, b = side_a.current, side_b.current
         if b is None or (a is not None and a["_id"] < b["_id"]):
-            if len(only_in_a) < _MAX_REPORTED:
+            if not max_reported or len(only_in_a) < max_reported:
                 only_in_a.append(a["_id"])
             side_a.advance()
         elif a is None or b["_id"] < a["_id"]:
-            if len(only_in_b) < _MAX_REPORTED:
+            if not max_reported or len(only_in_b) < max_reported:
                 only_in_b.append(b["_id"])
             side_b.advance()
         else:
             if _canonical(a) != _canonical(b) \
-                    and len(differing) < _MAX_REPORTED:
+                    and (not max_reported or len(differing) < max_reported):
                 differing.append(a["_id"])
             side_a.advance()
             side_b.advance()
@@ -335,7 +373,10 @@ def run_kv_parity_housekeeping(db: Any, settings: Any) -> ParityReport | None:
     if resolution is None or not isinstance(store, ShadowDocumentStore):
         return None
     store.sweep_expired("kv_store")
-    report = check_document_parity(store.primary, store.secondary, "kv_store")
+    # Streaming comparator: housekeeping must not materialize the whole
+    # collection (or silently truncate at the in-memory limit).
+    report = check_document_parity_streaming(
+        store.primary, store.secondary, "kv_store")
     if report.ok:
         _log.debug("kv parity ok: %d documents, checksum %s",
                    report.count_a, report.checksum_a[:12])
