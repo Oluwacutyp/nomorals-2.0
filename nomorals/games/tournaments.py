@@ -6,6 +6,19 @@ the bracket advances automatically as rooms finish. Tournaments persist to
 JSON so they survive restarts, and they work across chats — a tournament
 can span a group and DMs.
 
+Group flow (the command path): ``/game tournament create`` opens
+signups (status ``signup``) in that group; members join with
+``/game tournament join``; the creator starts it with ``/game
+tournament start`` once at least two are in — ``begin()`` refuses
+fewer — and each round's pairings come from :meth:`Tournament.pair_round`
+under the chosen format (points / swiss / elimination /
+round_robin). Pairs play the round's game as a normal engine game in
+the group and report the winner with ``/game tournament result``,
+which finds the winner's current-round pairing and records the
+match; the bracket advances and the champion is crowned by
+:meth:`Tournament.finish`. Tournaments are group-scoped
+(``group_id``) — a group's bracket never mixes with another group's.
+
 Stakes: a tournament (or single match) can carry a coin pot. Each player
 antes the same amount from their PlayerStore coins; the winner takes the
 pot. All coin movement goes through the store — no shadow balances.
@@ -58,31 +71,131 @@ class Tournament:
     id: str
     name: str
     games: list[str]                       # rotation of games per round
-    players: list[str]                     # player keys
+    players: list[str]                     # player display names
     rounds: int
     current_round: int = 1
     points: dict[str, int] = field(default_factory=dict)
     matches: list[dict] = field(default_factory=list)
     stake: int = 0                         # coin ante per player (0 = free)
     pot: int = 0
-    status: str = "open"                   # open | running | finished
+    status: str = "signup"                 # signup | open | running | finished
     winner: str | None = None
     format: str = "points"                 # points | swiss | elimination | round_robin
     created_at: float = 0.0
+    group_id: str = ""                     # owning group ("" = unscoped/legacy)
+    members: dict[str, str] = field(default_factory=dict)  # name -> member key
 
     def to_dict(self) -> dict:
         return asdict(self)
 
     @classmethod
     def from_dict(cls, d: dict) -> "Tournament":
-        return cls(**{k: d.get(k, getattr(cls, k, None)) for k in (
+        # Explicit defaults per key: ``getattr(cls, k)`` would hand
+        # back the ``field(default_factory=...)`` marker for
+        # dict-valued fields on legacy files that lack the key.
+        defaults: dict[str, Any] = {
+            "current_round": 1, "points": {}, "matches": [],
+            "stake": 0, "pot": 0, "status": "signup", "winner": None,
+            "format": "points", "created_at": 0.0, "group_id": "",
+            "members": {},
+        }
+        return cls(**{k: d.get(k, defaults.get(k)) for k in (
             "id", "name", "games", "players", "rounds", "current_round",
             "points", "matches", "stake", "pot", "status", "winner",
-            "format", "created_at")})
+            "format", "created_at", "group_id", "members")})
+
+    def join(self, name: str, member_id: str = "") -> tuple[bool, str]:
+        """Signup: one seat per name, signup phase only."""
+        if self.status not in ("signup", "open"):
+            return False, f"signups are closed — this tournament is {self.status}"
+        if name in self.players:
+            return False, f"{name} is already in"
+        self.players.append(name)
+        self.points.setdefault(name, 0)
+        if member_id:
+            self.members[name] = member_id
+        self.pot = self.stake * len(self.players)
+        self.save()
+        return True, f"🏟️ {name} joined **{self.name}** ({len(self.players)} in)"
+
+    def leave(self, name: str) -> tuple[bool, str]:
+        if self.status not in ("signup", "open"):
+            return False, f"can't leave — this tournament is {self.status}"
+        if name not in self.players:
+            return False, f"{name} isn't in this tournament"
+        self.players.remove(name)
+        self.points.pop(name, None)
+        self.members.pop(name, None)
+        self.pot = self.stake * len(self.players)
+        self.save()
+        return True, f"🚪 {name} left **{self.name}**"
+
+    def begin(self) -> tuple[bool, str]:
+        """Close signups and open round 1. Refuses fewer than 2."""
+        if self.status not in ("signup", "open"):
+            return False, f"already {self.status}"
+        if len(self.players) < 2:
+            return False, "need at least 2 players — more to join first"
+        self.status = "running"
+        self.save()
+        return True, self.bracket_text()
+
+    def bracket_text(self) -> str:
+        """Current bracket: round, game, pairings, standings."""
+        lines = [f"🏟️ **{self.name}** — {self.format} · "
+                 f"round {self.current_round}/{self.rounds}"]
+        if self.status in ("signup", "open"):
+            lines.append(f"signups open ({len(self.players)} in) — "
+                         f"/game tournament join to enter")
+            if self.players:
+                lines.append("  in: " + ", ".join(self.players))
+            return "\n".join(lines)
+        lines.append(f"this round's game: {self.game_for_round()}")
+        for a, b in self.pair_round():
+            if b is None:
+                lines.append(f"  • {a} — bye")
+            else:
+                lines.append(f"  • {a} vs {b}")
+        if self.points:
+            board = sorted(self.points.items(), key=lambda kv: -kv[1])
+            lines.append("standings: " +
+                         " · ".join(f"{n} {p}" for n, p in board))
+        if self.stake:
+            lines.append(f"stake: 🪙 {self.stake} each (pot 🪙 {self.pot})")
+        if self.status == "finished" and self.winner:
+            lines.append(f"🏆 champion: {self.winner}")
+        return "\n".join(lines)
+
+    def record_result_for(self, winner: str) -> tuple[bool, list[str]]:
+        """Record the current round's match for ``winner``: finds
+        their pairing, records the match, advances the bracket.
+        A draw is reported as ``winner=""`` by the caller via
+        :meth:`record_match` directly. Returns (ok, messages)."""
+        if self.status != "running":
+            return False, [f"this tournament is {self.status} — "
+                           f"nothing to record"]
+        if winner not in self.players:
+            return False, [f"{winner} isn't in this tournament"]
+        for a, b in self.pair_round():
+            if winner not in (a, b):
+                continue
+            if b is None:
+                # a bye is a free win — no match to play
+                return True, self.record_match(MatchResult(
+                    game=self.game_for_round(), players=[winner],
+                    winner=winner, room_id="bye"))
+            return True, self.record_match(MatchResult(
+                game=self.game_for_round(), players=[a, b],
+                winner=winner))
+        return False, [f"{winner} has no pairing this round"]
 
     def save(self) -> Path:
         p = tournament_dir() / f"{self.id}.json"
-        p.write_text(json.dumps(self.to_dict(), indent=1), encoding="utf-8")
+        # Atomic write, like the quiz/season stores: a crash
+        # mid-write must never leave a torn bracket behind.
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.to_dict(), indent=1), encoding="utf-8")
+        tmp.replace(p)
         return p
 
     def game_for_round(self) -> str:
@@ -115,6 +228,15 @@ class Tournament:
         self.save()
         return msgs
 
+    def pot_amount(self) -> int:
+        """The pot: the recorded pot, or stake × players when an
+        older file never recorded one (staked tournaments used to
+        be created with an empty roster, so the pot started at 0
+        and the collected antes never reached the winner)."""
+        if self.pot:
+            return self.pot
+        return self.stake * len(self.players) if self.stake else 0
+
     def finish(self) -> list[str]:
         self.status = "finished"
         top = max(self.points.items(), key=lambda kv: kv[1], default=(None, 0))
@@ -122,8 +244,8 @@ class Tournament:
         msgs = [f"🏆 **{self.name}** complete — champion: **{self.winner}**"]
         board = sorted(self.points.items(), key=lambda kv: -kv[1])
         msgs.append("📊 " + " · ".join(f"{n} {p}" for n, p in board))
-        if self.pot and self.winner:
-            msgs.append(f"{self.winner} takes the 🪙 {self.pot} pot")
+        if self.pot_amount() and self.winner:
+            msgs.append(f"{self.winner} takes the 🪙 {self.pot_amount()} pot")
         self.save()
         return msgs
 
@@ -185,7 +307,13 @@ class Tournament:
         return sched[(self.current_round - 1) % len(sched)]
 
     def collect_antes(self, store: Any, platform: str = "spine") -> list[str]:
-        """Deduct the stake from every player. Returns problems (empty = ok)."""
+        """Deduct the stake from every player. Returns problems (empty = ok).
+
+        The pot is set here from the roster at collect time (and
+        kept in step by join/leave): a tournament is created with
+        an empty roster, so a pot computed at creation is always 0
+        — the old code collected everyone's ante into a 0 pot and
+        the winner was paid nothing."""
         problems: list[str] = []
         if not self.stake:
             return problems
@@ -196,19 +324,23 @@ class Tournament:
                 problems.append(f"{key} has 🪙 {prof.coins}, needs 🪙 {self.stake}")
         if problems:
             return problems
+        self.pot = self.stake * len(self.players)
         for key in self.players:
             p = _player_for_key(key, platform)
             store.record_outcome(p, won=None, game="tournament",
                                  coins=-self.stake)
+        self.save()
         return []
 
     def pay_pot(self, store: Any, platform: str = "spine") -> str:
         """Award the pot to the tournament winner."""
-        if not (self.pot and self.winner):
+        from .players import Player
+        pot = self.pot_amount()
+        if not (pot and self.winner):
             return ""
-        p = _player_for_key(self.winner, platform)
-        store.record_outcome(p, won=True, game="tournament", coins=self.pot)
-        return f"{self.winner} banks 🪙 {self.pot}"
+        p = Player.from_sender(platform, self.winner, self.winner)
+        store.record_outcome(p, won=True, game="tournament", coins=pot)
+        return f"{self.winner} banks 🪙 {pot}"
 
 
 def _player_for_key(key: str, platform: str = "spine") -> Any:
@@ -229,7 +361,8 @@ def _player_for_key(key: str, platform: str = "spine") -> Any:
 
 def new_tournament(name: str, games: list[str], players: list[str],
                    rounds: int = 3, stake: int = 0,
-                   format: str = "points") -> Tournament:
+                   format: str = "points",
+                   group_id: str = "") -> Tournament:
     tid = f"t{int(time.time())}{random.randint(100, 999)}"
     fmt = format if format in TOURNAMENT_FORMATS else "points"
     t = Tournament(
@@ -238,6 +371,8 @@ def new_tournament(name: str, games: list[str], players: list[str],
         pot=max(0, stake) * len(players),
         points={p: 0 for p in players},
         format=fmt,
+        status="signup" if not players else "open",
+        group_id=group_id,
         created_at=time.time(),
     )
     t.save()
@@ -260,14 +395,33 @@ def load_tournament(tid: str) -> Tournament | None:
         return None
 
 
-def list_tournaments(*, active_only: bool = True) -> list[Tournament]:
+def delete_tournament(tid: str) -> bool:
+    """Remove a tournament file (cancel). True when a file was
+    removed; the caller gates it to signup-phase tournaments."""
+    t = load_tournament(tid)
+    if t is None:
+        return False
+    try:
+        (tournament_dir() / f"{t.id}.json").unlink()
+    except OSError:
+        return False
+    return True
+
+
+def list_tournaments(*, active_only: bool = True,
+                     group_id: str | None = None) -> list[Tournament]:
     out = []
     for p in sorted(tournament_dir().glob("*.json")):
         try:
             t = Tournament.from_dict(json.loads(p.read_text(encoding="utf-8")))
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            # Loud, not silent: a corrupt bracket used to vanish
+            # from every listing with no trace.
+            _log.warning("tournament: bad file %s: %s", p.name, exc)
             continue
         if active_only and t.status == "finished":
+            continue
+        if group_id is not None and t.group_id != group_id:
             continue
         out.append(t)
     return out

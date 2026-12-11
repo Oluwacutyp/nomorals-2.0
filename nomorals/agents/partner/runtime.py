@@ -2729,11 +2729,21 @@ class PartnerRuntime(
                             if command.kind == "game" \
                             else command.kind + ((" " + command.tail)
                                                  if command.tail else "")
+                        # Quiz config is admin-gated in groups: prove
+                        # it here, from the live message, only when
+                        # the verb is a quiz command — a platform
+                        # membership probe on every game command
+                        # would tax every move.
+                        quiz_admin = None
+                        if str(message.chat.kind).lower() == "group" \
+                                and (verb or "").split()[:1] == ["quiz"]:
+                            quiz_admin = self._quiz_group_admin_ok(message)
                         reply = self._control_game(
                             verb, chat_key=message.chat.key,
                             player=self._game_player(message),
                             kind=message.chat.kind,
-                            is_owner=self._is_operator(message))
+                            is_owner=self._is_operator(message),
+                            is_group_admin=quiz_admin)
                     _log.debug("game command reply: %r",
                                str(getattr(reply, "text", reply))[:100]
                                if reply else "")
@@ -5039,6 +5049,18 @@ class PartnerRuntime(
                 except Exception as exc:  # noqa: BLE001 - optional
                     _log.warning(
                         "season tick job not registered: %s", exc)
+                # Daily group quiz: one durable "daily quiz" job
+                # (every 1h) posting today's question to each
+                # opted-in group at its configured hour. The tick
+                # itself checks the hour, so one job serves every
+                # hour choice. Idempotent; best-effort.
+                try:
+                    from ...games.daily_quiz import ensure_daily_quiz_job
+
+                    ensure_daily_quiz_job(self._scheduler)
+                except Exception as exc:  # noqa: BLE001 - optional
+                    _log.warning(
+                        "daily quiz job not registered: %s", exc)
                 # Group backups (§9.8): one durable "group backup
                 # tick" job (every 1h) backing up every group
                 # whose cadence is due — the builder is the
@@ -14617,13 +14639,22 @@ class PartnerRuntime(
             # console path: no inbound message, so the player is derived from
             # the chat key (stable per chat) and the kind defaults to dm.
             # A failover re-entry carries the inbound message, so the
-            # kind is the chat's real kind (see above).
+            # kind is the chat's real kind (see above). A group
+            # re-entry proves quiz admin status from that message —
+            # the console path has no message and stays owner-gated.
+            quiz_admin = None
+            if message is not None \
+                    and str(getattr(getattr(message, "chat", None),
+                                    "kind", "")).lower() == "group" \
+                    and (command.tail or arg or "").split()[:1] == ["quiz"]:
+                quiz_admin = self._quiz_group_admin_ok(message)
             return self._control_game(
                 command.tail or arg, chat_key=chat_key,
                 player=self._game_player_for_command(message, chat_key),
                 kind=getattr(getattr(message, "chat", None),
                              "kind", "dm"),
-                is_owner=is_owner)
+                is_owner=is_owner,
+                is_group_admin=quiz_admin)
         if kind == "math":
             # Math Class via its standalone handler (same as the
             # any-chat game dispatch). A None return means the

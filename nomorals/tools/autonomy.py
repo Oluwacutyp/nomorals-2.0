@@ -59,6 +59,11 @@ nervous system through plain language:
   quarter and pay closed seasons' prizes through the group economy.
   Same closure pattern. Routine job (silent at the scheduler);
   the summary lands in the scheduler journal only.
+* ``__daily_quiz_tick__`` — scheduler-internal daily group quiz
+  tick: post today's question to every opted-in group whose quiz
+  hour has come, closing yesterday's round first. Same closure
+  pattern; the tool resolves the live gateway and hands the organ
+  the adapters. Routine job (silent at the scheduler).
 * ``__group_backup_tick__`` — scheduler-internal group backup tick
   (§9.8): back up every group whose backup cadence is due.
   Same closure pattern. Routine job (silent at the scheduler);
@@ -673,6 +678,32 @@ def register(registry: Any) -> None:
         except Exception as exc:  # noqa: BLE001 - one bad tick never kills the job
             return {"ok": False,
                     "error": f"season tick failed: {exc}"}
+
+    @registry.register(
+        "__daily_quiz_tick__",
+        description="Run one daily-quiz tick (group games): post "
+        "today's question to every opted-in group whose quiz hour "
+        "has come, closing yesterday's open round first and folding "
+        "its points into the group's season board. Scheduler-"
+        "internal; runs every ~1h. Routine and silent — a group "
+        "with no due question posts nothing.",
+        capability=Capability.SOCIAL_POST,
+        result_protocol="dict_ok",
+    )
+    def _daily_quiz_tick_tool() -> dict[str, Any]:
+        from ..agents.notifier import resolve_gateway
+        from ..games.daily_quiz import run_daily_quiz_tick_once
+
+        try:
+            gateway = resolve_gateway(_context)
+            adapters = list(
+                (getattr(gateway, "adapters", None) or {}).items()
+            ) if gateway is not None else []
+            return run_daily_quiz_tick_once(
+                context=_context, adapters=adapters)
+        except Exception as exc:  # noqa: BLE001 - one bad tick never kills the job
+            return {"ok": False,
+                    "error": f"daily quiz tick failed: {exc}"}
 
     @registry.register(
         "__group_backup_tick__",

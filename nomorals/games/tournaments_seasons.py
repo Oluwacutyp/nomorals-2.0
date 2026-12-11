@@ -52,8 +52,13 @@ __all__ = [
     "ScavengerHuntGame", "ElectionGame", "TriviaQuestion",
     "build_trivia", "ASYNC_GAMES",
     "SeasonStore", "seasons_root", "record_season_results",
-    "current_season", "run_season_tick_once", "ensure_season_tick_job",
+    "current_season", "current_all_time", "run_season_tick_once",
+    "ensure_season_tick_job",
     "SEASON_JOB", "SEASON_SPEC", "SEASON_TOOL",
+    # async-game command wiring (group games): rehydration + settle
+    "async_store", "active_async_game", "rehydrate_async_game",
+    "save_async_game", "async_settle_results",
+    "ASYNC_WIN_POINTS", "ELECTION_WIN_POINTS", "ASYNC_TERMINAL",
 ]
 
 ASYNC_GAMES = ("murder_mystery", "scavenger_hunt", "election")
@@ -317,22 +322,33 @@ def record_season_results(group_id: str, game: str,
     the engine's settle produces them per human at the table. Points
     only: no money moves here. Prizes are the tick's job, paid
     through the group economy when the season closes.
+
+    Every result also folds into the group's **all-time** board (same
+    shape, ``season_id="all-time"``), so a group always has a
+    standing table that survives the quarterly rollover — the
+    per-group leaderboard ``/game leaderboard`` renders in groups.
     """
     now = now if now is not None else time.time()
     store = SeasonStore(root if root is not None else seasons_root(context))
     data = store.load(group_id)
     _rollover(data, group_id, now)
     board = SeasonLeaderboard.from_dict(data["board"])
+    all_time = SeasonLeaderboard.from_dict(
+        data.get("all_time") or {"season_id": "all-time",
+                                 "group_id": group_id})
     members = dict(data.get("members") or {})
     recorded = 0
     for name, member_id, points, won in results:
         if not name:
             continue
         board.add_result(str(name), int(points), game=game, won=bool(won))
+        all_time.add_result(str(name), int(points), game=game,
+                            won=bool(won))
         if member_id and str(name) not in members:
             members[str(name)] = str(member_id)
         recorded += 1
     data["board"] = board.to_dict()
+    data["all_time"] = all_time.to_dict()
     data["members"] = members
     store.save(group_id, data)
     return {"season": board.season_id, "recorded": recorded,
@@ -353,6 +369,22 @@ def current_season(group_id: str, *, context: Any = None,
     if (data.get("season") or {}).get("id") != before:
         store.save(group_id, data)
     return data["season"], SeasonLeaderboard.from_dict(data["board"])
+
+
+def current_all_time(group_id: str, *, context: Any = None,
+                     root: Path | str | None = None) -> SeasonLeaderboard:
+    """The group's all-time board — every finished group game ever
+    folded in, across quarters. This is the per-group leaderboard:
+    unlike the engine's global ``Leaderboard`` over the player
+    ledger (which carries no room attribution and cannot be scoped
+    honestly), the season store records results per group, so the
+    all-time board is group-scoped by construction."""
+    store = SeasonStore(root if root is not None else seasons_root(context))
+    data = store.load(group_id)
+    board = data.get("all_time")
+    if not board:
+        return SeasonLeaderboard(season_id="all-time", group_id=group_id)
+    return SeasonLeaderboard.from_dict(board)
 
 
 def _prize_economy(context: Any = None) -> Any:
@@ -446,6 +478,15 @@ def run_season_tick_once(context: Any = None, *,
                 continue
             board = SeasonLeaderboard.from_dict(entry["board"])
             members = dict(entry.get("members") or {})
+            # A member id learned AFTER the season closed (the
+            # winner played any game in the new season) still
+            # routes the prize: the archived snapshot never
+            # updates on its own, so overlay the live map. Without
+            # this the retry could never succeed — the payout
+            # stayed unpaid forever while the id sat one file over.
+            for _name, _mid in (data.get("members") or {}).items():
+                members.setdefault(_name, _mid)
+            entry["members"] = members
             if ledger_for is not None:
                 ledger = ledger_for(group_id, members)
             else:
@@ -460,7 +501,23 @@ def run_season_tick_once(context: Any = None, *,
                 row = {"group": group_id, "season": entry["season"]["id"],
                        "player": p["player"], "rank": p["rank"],
                        "amount": p["amount"]}
-                summary["paid" if p.get("paid") else "unpaid"].append(row)
+                if p.get("paid"):
+                    summary["paid"].append(row)
+                else:
+                    # Never a bare unpaid line: the reason decides
+                    # the next action (find the member id vs fix
+                    # the ledger), and the warning lands in the log
+                    # every tick it stays unpaid.
+                    row["reason"] = (
+                        "no member id on file"
+                        if p["player"] not in members
+                        else "ledger refused payout")
+                    _log.warning(
+                        "season prize unpaid for %s in %s (%s, rank %s, "
+                        "amount %s): %s",
+                        p["player"], group_id, entry["season"]["id"],
+                        p["rank"], p["amount"], row["reason"])
+                    summary["unpaid"].append(row)
         store.save(group_id, data)
         summary["groups"] += 1
     return summary
@@ -510,7 +567,14 @@ def _async_root() -> Path:
 
 @dataclass
 class AsyncGameState:
-    """Serialized state for one async game. ``phase`` is the state machine."""
+    """Serialized state for one async game. ``phase`` is the state machine.
+
+    ``members`` maps player display name → member id (the
+    platform-scoped id the season prize payout routes through).
+    It is filled from the game's own records — whoever joins or
+    acts in the game — never from engine-game history, so a
+    pure async-game winner still has a payable identity at
+    settle time. Legacy files without it load as empty."""
 
     id: str
     game: str
@@ -518,6 +582,7 @@ class AsyncGameState:
     players: list[str]
     phase: str
     state: dict[str, Any] = field(default_factory=dict)
+    members: dict[str, str] = field(default_factory=dict)
     created_ts: float = 0.0
     updated_ts: float = 0.0
     deadline_ts: float | None = None
@@ -530,9 +595,18 @@ class AsyncGameState:
         return cls(id=str(d["id"]), game=str(d["game"]),
                    group_id=str(d["group_id"]), players=list(d.get("players", [])),
                    phase=str(d["phase"]), state=dict(d.get("state", {})),
+                   members={str(k): str(v)
+                            for k, v in (d.get("members") or {}).items()},
                    created_ts=float(d.get("created_ts", 0)),
                    updated_ts=float(d.get("updated_ts", 0)),
                    deadline_ts=d.get("deadline_ts"))
+
+    def note_member(self, name: str, member_id: str) -> None:
+        """Record a player's member id from the game's own
+        records. Only players of this game are recorded, and a
+        later sighting wins (a re-pair can change the id)."""
+        if name and member_id and name in self.players:
+            self.members[str(name)] = str(member_id)
 
 
 class AsyncGameStore:
@@ -550,8 +624,13 @@ class AsyncGameStore:
         path = self._path(game.group_id)
         items = self.load_all(game.group_id)
         items = [g for g in items if g.id != game.id] + [game]
-        path.write_text(json.dumps([g.to_dict() for g in items], indent=1),
-                        encoding="utf-8")
+        # Atomic write, like the quiz/season stores: a crash
+        # mid-write must never leave a torn file that loads as
+        # "no game running".
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps([g.to_dict() for g in items], indent=1),
+                       encoding="utf-8")
+        tmp.replace(path)
 
     def load_all(self, group_id: str) -> list[AsyncGameState]:
         path = self._path(group_id)
@@ -559,7 +638,11 @@ class AsyncGameStore:
             return []
         try:
             return [AsyncGameState.from_dict(d) for d in json.loads(path.read_text(encoding="utf-8"))]
-        except (json.JSONDecodeError, OSError, KeyError, TypeError, ValueError):
+        except (json.JSONDecodeError, OSError, KeyError, TypeError, ValueError) as exc:
+            # Loud, not silent: a corrupt file used to read as an
+            # empty list, and every live game in the group simply
+            # vanished from view with no trace.
+            _log.warning("async games: bad file %s: %s", path.name, exc)
             return []
 
     def load(self, group_id: str, game_id: str) -> AsyncGameState | None:
@@ -570,22 +653,64 @@ class AsyncGameStore:
 
 
 class MurderMysteryGame:
-    """Multi-day murder mystery. Phases: setup → investigating → accusation → solved."""
+    """Multi-day murder mystery. Phases: setup → investigating → accusation → solved.
+
+    Constructed with players it starts investigating at once (the
+    original shape — the culprit is picked at construction). Built
+    with no players it opens in ``setup``: members join with
+    :meth:`add_player`, then :meth:`begin` picks the culprit and
+    opens the investigation. That is the shape the group command
+    path uses — a mystery needs a signup, not a pre-made roster.
+    """
 
     PHASES = ("setup", "investigating", "accusation", "solved")
 
     def __init__(self, group_id: str, players: list[str], seed: int = 0,
-                 clues: list[str] | None = None) -> None:
+                 clues: list[str] | None = None,
+                 members: dict[str, str] | None = None) -> None:
         rng = random.Random(seed or hash(group_id) & 0xFFFFFFFF)
+        players = list(players)
         culprit = rng.choice(players) if players else ""
         self.state = AsyncGameState(
             id=new_short_id(), game="murder_mystery", group_id=group_id,
-            players=list(players), phase="investigating",
+            players=players,
+            phase="investigating" if players else "setup",
             state={"culprit": culprit,
                    "clues": list(clues or ["a muddy footprint", "a torn invitation",
                                            "a missing key", "a whispered name"]),
                    "revealed": [], "accusations": {}, "solved_by": None},
+            members=dict(members or {}),
             created_ts=time.time(), updated_ts=time.time())
+
+    @classmethod
+    def from_state(cls, state: AsyncGameState) -> "MurderMysteryGame":
+        """Rehydrate a stored game without re-picking the culprit."""
+        obj = cls.__new__(cls)
+        obj.state = state
+        return obj
+
+    def add_player(self, name: str, member_id: str = "") -> tuple[bool, str]:
+        if self.state.phase != "setup":
+            return False, "signups are closed — the mystery is already running"
+        if name in self.state.players:
+            return False, f"{name} is already in"
+        self.state.players.append(name)
+        self.state.note_member(name, member_id)
+        self.state.updated_ts = time.time()
+        return True, f"🕵️ {name} joined the mystery ({len(self.state.players)} in)"
+
+    def begin(self, seed: int = 0) -> tuple[bool, str]:
+        if self.state.phase != "setup":
+            return False, f"the mystery is already {self.state.phase}"
+        if len(self.state.players) < 2:
+            return False, "need at least 2 players — more to join first"
+        rng = random.Random(seed or hash(self.state.group_id) & 0xFFFFFFFF)
+        self.state.state["culprit"] = rng.choice(self.state.players)
+        self.state.phase = "investigating"
+        self.state.updated_ts = time.time()
+        return True, ("🕵️ the mystery begins! Someone in this group is "
+                      "the culprit. Reveal clues with /game mystery clue, "
+                      "then accuse with /game mystery accuse <name>.")
 
     def reveal_clue(self) -> tuple[bool, str]:
         st = self.state.state
@@ -602,11 +727,13 @@ class MurderMysteryGame:
         self.state.updated_ts = time.time()
         return True, f"🔍 clue: {clue}"
 
-    def accuse(self, player: str, suspect: str) -> tuple[bool, str]:
+    def accuse(self, player: str, suspect: str,
+               member_id: str = "") -> tuple[bool, str]:
         if self.state.phase not in ("investigating", "accusation"):
             return False, f"cannot accuse in phase {self.state.phase}"
         if player not in self.state.players:
             return False, f"{player} is not playing"
+        self.state.note_member(player, member_id)
         self.state.state["accusations"][player] = suspect
         if suspect == self.state.state["culprit"]:
             self.state.phase = "solved"
@@ -626,7 +753,8 @@ class ScavengerHuntGame:
     """Multi-day scavenger hunt. Phases: hunting → finished."""
 
     def __init__(self, group_id: str, players: list[str],
-                 items: list[str] | None = None) -> None:
+                 items: list[str] | None = None,
+                 members: dict[str, str] | None = None) -> None:
         self.state = AsyncGameState(
             id=new_short_id(), game="scavenger_hunt", group_id=group_id,
             players=list(players), phase="hunting",
@@ -634,13 +762,33 @@ class ScavengerHuntGame:
                                            "a screenshot of today's weather",
                                            "a voice note saying hello"]),
                    "found": {}, "first_finish": None},
+            members=dict(members or {}),
             created_ts=time.time(), updated_ts=time.time())
 
-    def submit(self, player: str, item: str, proof: str = "") -> tuple[bool, str]:
+    @classmethod
+    def from_state(cls, state: AsyncGameState) -> "ScavengerHuntGame":
+        """Rehydrate a stored hunt without resetting finds."""
+        obj = cls.__new__(cls)
+        obj.state = state
+        return obj
+
+    def add_player(self, name: str, member_id: str = "") -> tuple[bool, str]:
+        if self.state.phase != "hunting":
+            return False, f"the hunt is {self.state.phase}"
+        if name in self.state.players:
+            return False, f"{name} is already hunting"
+        self.state.players.append(name)
+        self.state.note_member(name, member_id)
+        self.state.updated_ts = time.time()
+        return True, f"🧭 {name} joined the hunt ({len(self.state.players)} in)"
+
+    def submit(self, player: str, item: str, proof: str = "",
+               member_id: str = "") -> tuple[bool, str]:
         if self.state.phase != "hunting":
             return False, f"hunt is {self.state.phase}"
         if player not in self.state.players:
             return False, f"{player} is not playing"
+        self.state.note_member(player, member_id)
         if item not in self.state.state["items"]:
             return False, f"{item!r} is not on the hunt list"
         found = self.state.state["found"].setdefault(player, [])
@@ -668,17 +816,42 @@ class ScavengerHuntGame:
 class ElectionGame:
     """Group election over days. Phases: nominations → voting → closed."""
 
-    def __init__(self, group_id: str, players: list[str], office: str = "mayor") -> None:
+    def __init__(self, group_id: str, players: list[str], office: str = "mayor",
+                 members: dict[str, str] | None = None) -> None:
         self.state = AsyncGameState(
             id=new_short_id(), game="election", group_id=group_id,
             players=list(players), phase="nominations",
             state={"office": office, "candidates": [], "votes": {},
                    "winner": None},
+            members=dict(members or {}),
             created_ts=time.time(), updated_ts=time.time())
 
-    def nominate(self, nominator: str, candidate: str) -> tuple[bool, str]:
+    @classmethod
+    def from_state(cls, state: AsyncGameState) -> "ElectionGame":
+        """Rehydrate a stored election without resetting votes."""
+        obj = cls.__new__(cls)
+        obj.state = state
+        return obj
+
+    def add_player(self, name: str, member_id: str = "") -> tuple[bool, str]:
+        """Join the election (any phase before it closes). The
+        command path used to append to ``players`` directly and
+        never recorded the member id — the winner's prize then
+        had nowhere to go."""
+        if self.state.phase == "closed":
+            return False, "this election is closed"
+        if name in self.state.players:
+            return False, f"{name} is already in this election."
+        self.state.players.append(name)
+        self.state.note_member(name, member_id)
+        self.state.updated_ts = time.time()
+        return True, f"🗳️ {name} joined the election."
+
+    def nominate(self, nominator: str, candidate: str,
+                 member_id: str = "") -> tuple[bool, str]:
         if self.state.phase != "nominations":
             return False, "nominations are closed"
+        self.state.note_member(nominator, member_id)
         if candidate not in self.state.state["candidates"]:
             self.state.state["candidates"].append(candidate)
         return True, f"🗳️ {nominator} nominated {candidate} for {self.state.state['office']}"
@@ -692,13 +865,15 @@ class ElectionGame:
         return True, f"🗳️ voting open for {self.state.state['office']}: " + \
             ", ".join(self.state.state["candidates"])
 
-    def vote(self, voter: str, candidate: str) -> tuple[bool, str]:
+    def vote(self, voter: str, candidate: str,
+             member_id: str = "") -> tuple[bool, str]:
         if self.state.phase != "voting":
             return False, f"voting is not open (phase: {self.state.phase})"
         if candidate not in self.state.state["candidates"]:
             return False, f"{candidate} is not a candidate"
         if voter in self.state.state["votes"]:
             return False, f"{voter} already voted"
+        self.state.note_member(voter, member_id)
         self.state.state["votes"][voter] = candidate
         return True, f"✅ {voter} voted for {candidate}"
 
@@ -715,6 +890,96 @@ class ElectionGame:
         self.state.state["winner"] = winner
         self.state.phase = "closed"
         return True, f"🏆 {winner} wins {self.state.state['office']} with {tally[winner]} vote(s)"
+
+
+# ── async-game command wiring ───────────────────────────────────────────────
+# The three games above had no production caller at all — only tests
+# constructed them. These helpers are the command path: one active
+# game per kind per group, rehydrated from the store on every
+# command, saved back after every move, settled into the season
+# board when it ends.
+
+#: Terminal phases per async game (a game in one of these is done —
+#: a new start opens a fresh one instead of resuming it).
+ASYNC_TERMINAL = {"murder_mystery": ("solved",),
+                  "scavenger_hunt": ("finished",),
+                  "election": ("closed",)}
+
+#: Season points for winning an async group game.
+ASYNC_WIN_POINTS = 25
+ELECTION_WIN_POINTS = 15
+
+_ASYNC_CLASSES = {"murder_mystery": MurderMysteryGame,
+                  "scavenger_hunt": ScavengerHuntGame,
+                  "election": ElectionGame}
+
+
+def async_store(context: Any = None,
+                root: Path | str | None = None) -> AsyncGameStore:
+    """The async-game store at the community root (same resolution
+    as the season store), or an explicit root for tests."""
+    if root is not None:
+        return AsyncGameStore(root)
+    settings = getattr(context, "settings", None)
+    base = getattr(settings, "community_dir", None)
+    if base:
+        return AsyncGameStore(Path(base) / "async_games")
+    return AsyncGameStore()
+
+
+def active_async_game(store: AsyncGameStore, group_id: str,
+                      game: str) -> AsyncGameState | None:
+    """The group's latest non-terminal game of this kind, or None.
+    Terminal games stay in the file as history — a new start never
+    resumes one."""
+    terminal = ASYNC_TERMINAL.get(game, ())
+    live = [g for g in store.load_all(group_id)
+            if g.game == game and g.phase not in terminal]
+    if not live:
+        return None
+    return max(live, key=lambda g: g.updated_ts)
+
+
+def rehydrate_async_game(state: AsyncGameState) -> Any:
+    """The game object wrapping a stored state (no re-roll of the
+    culprit, no reset of finds or votes)."""
+    cls = _ASYNC_CLASSES[state.game]
+    return cls.from_state(state)
+
+
+def save_async_game(store: AsyncGameStore, game: Any) -> None:
+    """Persist a game object's state after a move."""
+    store.save(game.state)
+
+
+def async_settle_results(game: Any) -> list[tuple[str, str, int, bool]]:
+    """Season-board results for a finished async game — the winner
+    only, in ``(name, member_id, points, won)`` shape. An unfinished
+    game settles nothing. The member id comes from the game's own
+    ``members`` map (whoever joined or acted in the game), so a
+    pure async-game winner — no engine-game history at all — still
+    settles with a payable identity. A winner the game never saw
+    act settles with an empty id: the caller must say so loudly
+    (see the command path's settle), never silently record it as
+    an unpaid prize."""
+    state = game.state
+    members = dict(getattr(state, "members", None) or {})
+    if state.game == "murder_mystery" and state.phase == "solved":
+        solved_by = str(state.state.get("solved_by") or "")
+        if solved_by:
+            return [(solved_by, members.get(solved_by, ""),
+                     ASYNC_WIN_POINTS, True)]
+    if state.game == "scavenger_hunt" and state.phase == "finished":
+        first = str(state.state.get("first_finish") or "")
+        if first:
+            return [(first, members.get(first, ""),
+                     ASYNC_WIN_POINTS, True)]
+    if state.game == "election" and state.phase == "closed":
+        winner = str(state.state.get("winner") or "")
+        if winner:
+            return [(winner, members.get(winner, ""),
+                     ELECTION_WIN_POINTS, True)]
+    return []
 
 
 # ───────────────────────── trivia from group material ───────────────────────

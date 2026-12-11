@@ -354,6 +354,9 @@ class SeasonSurfaceTests(unittest.TestCase):
         finally:
             engine.shutdown()
             td.cleanup()
+        # The season verb returns an actionable (text + a Play
+        # button), like every other /game verb — read its text.
+        out = getattr(out, "text", out)
         self.assertIn("Season", out)
         self.assertIn("Ada", out)
         self.assertIn("120", out)

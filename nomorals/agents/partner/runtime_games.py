@@ -578,9 +578,702 @@ class RuntimeGamesMixin:
         except Exception:  # noqa: BLE001 - never break games
             return False
 
+    # ── group games: daily quiz, tournaments, async games ───────────────
+    # The /game quiz | tournament | mystery | hunt | election verbs.
+    # Each is a thin command shell over the game organs
+    # (daily_quiz, tournaments, tournaments_seasons) — the rules live
+    # there, this layer only resolves the sender, loads the group's
+    # state, and renders the reply with its own buttons + a Home row.
+
+    def _group_games_home_rows(self) -> list:
+        return [[("🏠 Home", "game list")]]
+
+    def _quiz_group_admin_ok(self, message: Any) -> bool:
+        """Group-admin proof for the quiz config gate (operator,
+        or the platform's own word that this sender admins the
+        group) — the existing ``_group_admin_ok`` check, guarded
+        the same way the contacts export guards it: no adapter,
+        no proof, no crash — False, never an exception. Telegram
+        and WhatsApp both answer it through their adapter's
+        ``admin_member`` (WhatsApp from the group roster,
+        Telegram from getChatMember)."""
+        fn = getattr(self, "_group_admin_ok", None)
+        if not callable(fn):
+            return False
+        try:
+            return bool(fn(message))
+        except Exception:  # noqa: BLE001 - no proof, no admin
+            return False
+
+    def _group_games_name(self, player: Any) -> str:
+        name = (getattr(player, "name", "") or "").strip()
+        return name or getattr(player, "key", "")
+
+    def _control_quiz(self, parts: list, chat_key: str, *,
+                      player: Any = None, kind: str = "dm",
+                      is_owner: bool = True,
+                      is_group_admin: bool | None = None) -> Any:
+        from ...core.ids import new_short_id
+        from ...games.daily_quiz import (
+            QUIZ_DEFAULT_HOUR_UTC, QuizRound, DailyQuizStore,
+            answer_round, close_round, deal_quiz_question,
+            quiz_answer_buttons, quiz_root, quiz_status,
+            render_quiz_post,
+        )
+
+        # Config gate: in a group only a group admin (or the
+        # owner) may change the quiz — on / off / hour / now /
+        # close. Answering and reading the status stay open to
+        # every member. ``is_group_admin`` arrives from the
+        # message path (``_quiz_group_admin_ok``); None means the
+        # caller could not prove it either way, which refuses
+        # exactly like a proved non-admin — a clear refusal, never
+        # a silent no-op. DMs and the console are not groups: the
+        # owner is the only party there.
+        def _config_denied() -> str | None:
+            if str(kind).lower() != "group":
+                return None
+            if is_owner or is_group_admin is True:
+                return None
+            return ("⛔ only a group admin can change the daily quiz — "
+                    "ask a group admin to run this. (If you are an "
+                    "admin and this keeps failing, I couldn't reach "
+                    "the platform to confirm it.)")
+
+        store = DailyQuizStore(quiz_root(self.context))
+        sub = parts[1].lower() if len(parts) > 1 else "status"
+        if sub == "status":
+            rows: list = []
+            if _config_denied() is None:
+                rows = [[("▶️ Quiz on", "game quiz on"),
+                         ("⏹️ Quiz off", "game quiz off")],
+                        [("❓ Quiz now", "game quiz now")]]
+            return _actionable_or_text(
+                quiz_status(store, chat_key),
+                rows + self._group_games_home_rows())
+        if sub == "on":
+            if player is None:
+                return "quiz needs a chat sender — run it where the group plays."
+            denied = _config_denied()
+            if denied is not None:
+                return denied
+            hour = QUIZ_DEFAULT_HOUR_UTC
+            if len(parts) > 2:
+                try:
+                    hour = int(parts[2])
+                except ValueError:
+                    return "hour must be 0–23 (UTC) — e.g. /game quiz on 18."
+                if not 0 <= hour <= 23:
+                    return "hour must be 0–23 (UTC)."
+            data = store.load(chat_key)
+            data["enabled"] = True
+            data["hour_utc"] = hour
+            store.save(chat_key, data)
+            return _actionable_or_text(
+                f"🧠 daily quiz is on — a question lands here every day "
+                f"at {hour:02d}:00 UTC.\n"
+                f"`/game quiz now` posts one right away, "
+                f"`/game quiz hour <0–23>` moves it.",
+                [[("❓ Quiz now", "game quiz now"),
+                  ("⏹️ Quiz off", "game quiz off")]]
+                + self._group_games_home_rows())
+        if sub == "off":
+            denied = _config_denied()
+            if denied is not None:
+                return denied
+            data = store.load(chat_key)
+            data["enabled"] = False
+            store.save(chat_key, data)
+            note = "🧠 daily quiz is off in this group."
+            res = close_round(store, chat_key, context=self.context)
+            if res.get("closed"):
+                note += (f"\n📯 the open round closed — the answer was "
+                         f"{res['answer_letter']}. {res['answer']} "
+                         f"({res['correct']}/{res['answered']} correct).")
+            elif res.get("reason") not in ("no open round", "already closed"):
+                # The round stays open (its points are not folded
+                # yet) — say so, instead of reporting "off" as if
+                # everything settled.
+                note += (f"\n⚠️ the open round couldn't close "
+                         f"({res['reason']}) — it stays open and "
+                         f"will retry.")
+            return _actionable_or_text(
+                note,
+                [[("▶️ Quiz on", "game quiz on")]]
+                + self._group_games_home_rows())
+        if sub == "hour":
+            if len(parts) < 3:
+                data = store.load(chat_key)
+                return (f"quiz hour is "
+                        f"{int(data.get('hour_utc', QUIZ_DEFAULT_HOUR_UTC)):02d}:00 UTC. "
+                        f"set it with /game quiz hour <0–23>.")
+            denied = _config_denied()
+            if denied is not None:
+                return denied
+            try:
+                hour = int(parts[2])
+            except ValueError:
+                return "hour must be 0–23 (UTC) — e.g. /game quiz hour 18."
+            if not 0 <= hour <= 23:
+                return "hour must be 0–23 (UTC)."
+            data = store.load(chat_key)
+            data["hour_utc"] = hour
+            store.save(chat_key, data)
+            return (f"🧠 daily quiz moves to {hour:02d}:00 UTC"
+                    + (" — and it's on." if data.get("enabled")
+                       else " — turn it on with /game quiz on."))
+        if sub == "now":
+            if player is None:
+                return "quiz needs a chat sender — run it where the group plays."
+            denied = _config_denied()
+            if denied is not None:
+                return denied
+            data = store.load(chat_key)
+            rnd = data.get("round")
+            if rnd and not QuizRound.from_dict(rnd).closed:
+                round_ = QuizRound.from_dict(rnd)
+                return _actionable_or_text(
+                    render_quiz_post(round_),
+                    quiz_answer_buttons(round_))
+            try:
+                dealt = deal_quiz_question(
+                    db=getattr(self.context, "db", None))
+            except Exception as exc:  # noqa: BLE001 - a dead forge never eats the command
+                return f"couldn't deal a question right now ({exc})"
+            from datetime import datetime, timezone
+
+            today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            round_ = QuizRound(
+                id=new_short_id(), group_id=chat_key, date=today,
+                question=dealt["question"], options=dealt["options"],
+                answer=dealt["answer"],
+                answer_letter=dealt["answer_letter"],
+                posted_at=time.time())
+            data["round"] = round_.to_dict()
+            data["last_posted_date"] = today
+            store.save(chat_key, data)
+            return _actionable_or_text(
+                render_quiz_post(round_),
+                quiz_answer_buttons(round_))
+        if sub == "answer":
+            if player is None:
+                return "answer needs a chat sender — say it where the quiz is."
+            if len(parts) < 3:
+                return "usage: /game quiz answer <letter> — e.g. /game quiz answer B."
+            ok, msg = answer_round(
+                store, chat_key, self._group_games_name(player),
+                parts[2], member_id=getattr(player, "key", ""))
+            rows = [[("📊 Season board", "game season")]] \
+                if ok else []
+            return _actionable_or_text(msg, rows
+                                       + self._group_games_home_rows())
+        if sub == "close":
+            denied = _config_denied()
+            if denied is not None:
+                return denied
+            res = close_round(store, chat_key, context=self.context)
+            if not res.get("closed"):
+                return f"nothing to close ({res.get('reason', 'no open round')})."
+            return _actionable_or_text(
+                f"📯 quiz closed — the answer was "
+                f"{res['answer_letter']}. {res['answer']}\n"
+                f"{res['correct']}/{res['answered']} correct"
+                + (f" · top scorer: {res['winner']}"
+                   if res.get("winner") else "")
+                + f" · {res['folded']} result(s) folded into the season board.",
+                [[("📊 Season board", "game season")]]
+                + self._group_games_home_rows())
+        return ("usage: /game quiz [on [hour] · off · hour <0–23> · now · "
+                "answer <A–D> · close · status]")
+
+    def _control_tournament(self, parts: list, chat_key: str, *,
+                            player: Any = None, kind: str = "dm") -> Any:
+        from ...games.tournaments import (
+            TOURNAMENT_FORMATS, delete_tournament, list_tournaments,
+            load_tournament, new_tournament,
+        )
+        from ...games.tournaments_seasons import record_season_results
+
+        sub = parts[1].lower() if len(parts) > 1 else "list"
+        name = self._group_games_name(player) if player else ""
+        # "new" is the alias the games-economy tournament command
+        # used — same create path, group-scoped.
+        if sub in ("create", "new"):
+            if player is None:
+                return "tournaments need a chat sender — run it where the group plays."
+            if len(parts) < 4:
+                return ("usage: /game tournament create <name> <game> [game…] "
+                        "[swiss|elimination|round_robin|points] [rounds N] [stake N]\n"
+                        "e.g. /game tournament create friday trivia wordchain swiss rounds 3")
+            engine = self._game_engine()
+            tname = parts[2]
+            games: list[str] = []
+            fmt = "points"
+            rounds = 3
+            stake = 0
+            i = 3
+            while i < len(parts):
+                tok = parts[i].lower()
+                if tok in TOURNAMENT_FORMATS or tok == "roundrobin":
+                    fmt = ("round_robin" if tok == "roundrobin" else tok)
+                elif tok == "rounds" and i + 1 < len(parts):
+                    try:
+                        rounds = max(1, int(parts[i + 1]))
+                    except ValueError:
+                        return "rounds must be a number — e.g. rounds 3."
+                    i += 1
+                elif tok == "stake" and i + 1 < len(parts):
+                    try:
+                        stake = max(0, int(parts[i + 1]))
+                    except ValueError:
+                        return "stake must be a number of coins — e.g. stake 100."
+                    i += 1
+                else:
+                    games.append(tok)
+                i += 1
+            if not games:
+                return "a tournament needs at least one game — e.g. trivia."
+            unknown = [g for g in games if g not in engine.games]
+            if unknown:
+                return (f"no such game(s): {', '.join(unknown)}. "
+                        f"/game list shows the games that exist.")
+            t = new_tournament(tname, games, [], rounds=rounds,
+                               stake=stake, format=fmt, group_id=chat_key)
+            ok, msg = t.join(name, getattr(player, "key", ""))
+            return _actionable_or_text(
+                f"🏟️ **{t.name}** is open for signups — {fmt}, "
+                f"{rounds} round(s), games: {', '.join(games)}"
+                + (f", stake 🪙 {stake} each" if stake else "")
+                + f"\n{t.id}\n{msg}\n"
+                f"sign up with /game tournament join {t.id}, "
+                f"start it with /game tournament start {t.id}.",
+                [[("➕ Join", f"game tournament join {t.id}")]]
+                + self._group_games_home_rows())
+        if sub == "list":
+            ts = list_tournaments(active_only=False, group_id=chat_key)
+            if not ts:
+                return _actionable_or_text(
+                    "no tournaments in this group yet.\n"
+                    "/game tournament create <name> <game>… — open one.",
+                    [[("🏟️ Create", "game tournament create")]]
+                    + self._group_games_home_rows())
+            lines = ["🏟️ **tournaments in this group**"]
+            for t in ts:
+                lines.append(f"  • {t.name} ({t.id}) — {t.status} · "
+                             f"{len(t.players)} in · round "
+                             f"{t.current_round}/{t.rounds}"
+                             + (f" · 🏆 {t.winner}"
+                                if t.status == "finished" and t.winner
+                                else ""))
+            return _actionable_or_text(
+                "\n".join(lines),
+                [[("📊 Standings", "game tournament standings")]]
+                + self._group_games_home_rows())
+        if sub in ("join", "leave"):
+            if player is None:
+                return "join needs a chat sender — say it where the tournament is."
+            tid = parts[2] if len(parts) > 2 else ""
+            t = load_tournament(tid) if tid else None
+            if t is None and not tid:
+                open_ = [x for x in list_tournaments(group_id=chat_key)
+                         if x.status in ("signup", "open")]
+                if len(open_) == 1:
+                    t = open_[0]
+                elif not open_:
+                    return ("no tournament is taking signups here — "
+                            "open one with /game tournament create.")
+                else:
+                    return ("several tournaments are open — join one by id:\n"
+                            + "\n".join(f"  • {x.name} ({x.id})"
+                                        for x in open_))
+            if t is None:
+                return f"no tournament {tid!r} — check the id with /game tournament list."
+            if t.group_id not in ("", chat_key):
+                return "that tournament belongs to another group."
+            ok, msg = (t.join(name, getattr(player, "key", ""))
+                       if sub == "join" else t.leave(name))
+            rows = []
+            if ok and sub == "join":
+                rows = [[("▶️ Start", f"game tournament start {t.id}"),
+                         ("📊 Bracket", f"game tournament standings {t.id}")]]
+            return _actionable_or_text(msg, rows
+                                       + self._group_games_home_rows())
+        if sub in ("start", "standings", "bracket", "result", "cancel"):
+            tid = parts[2] if len(parts) > 2 else ""
+            t = load_tournament(tid) if tid else None
+            if t is None and not tid:
+                live = [x for x in list_tournaments(group_id=chat_key)
+                        if x.status in ("running", "signup", "open")]
+                if len(live) == 1:
+                    t = live[0]
+                elif not live:
+                    return ("no live tournament in this group — "
+                            "open one with /game tournament create.")
+                else:
+                    return ("several are live — pick one by id:\n"
+                            + "\n".join(f"  • {x.name} ({x.id}) — {x.status}"
+                                        for x in live))
+            if t is None:
+                return f"no tournament {tid!r} — check the id with /game tournament list."
+            if t.group_id not in ("", chat_key):
+                return "that tournament belongs to another group."
+            if sub == "standings" or sub == "bracket":
+                if t.status in ("signup", "open"):
+                    rows = [[("➕ Join", f"game tournament join {t.id}")]]
+                else:
+                    rows = [[("📊 Result", f"game tournament result {t.id} ")]]
+                return _actionable_or_text(
+                    t.bracket_text(), rows + self._group_games_home_rows())
+            if sub == "start":
+                if t.status not in ("signup", "open"):
+                    return f"already {t.status}."
+                if len(t.players) < 2:
+                    return ("need at least 2 players — more to join first "
+                            f"({len(t.players)} in).")
+                engine = self._game_engine()
+                if t.stake:
+                    problems = t.collect_antes(
+                        engine.store,
+                        chat_key.split(":", 1)[0])
+                    if problems:
+                        return ("can't start — the stake doesn't clear:\n"
+                                + "\n".join(f"  • {p}" for p in problems))
+                ok, msg = t.begin()
+                if not ok:
+                    return msg
+                return _actionable_or_text(
+                    msg,
+                    [[("🎮 Play", f"game {t.game_for_round()}")]]
+                    + self._group_games_home_rows())
+            if sub == "result":
+                if player is None:
+                    return "results need a chat sender — report it where the match was played."
+                if len(parts) < 4:
+                    return ("usage: /game tournament result <id> <winner>\n"
+                            "or /game tournament result <id> draw")
+                winner_raw = " ".join(parts[3:]).strip()
+                if winner_raw.lower() == "draw":
+                    return self._tournament_draw(t)
+                winner = next((p for p in t.players
+                               if p.lower() == winner_raw.lower()), None)
+                if winner is None:
+                    return (f"{winner_raw!r} isn't in this tournament — "
+                            f"players: {', '.join(t.players)}")
+                ok, msgs = t.record_result_for(winner)
+                if not ok:
+                    return "\n".join(msgs)
+                return self._tournament_after_result(t, msgs)
+            if sub == "cancel":
+                if t.status not in ("signup", "open"):
+                    return (f"can't cancel — this tournament is {t.status} "
+                            f"(only signups cancel).")
+                if delete_tournament(t.id):
+                    return f"🏟️ **{t.name}** cancelled — signups closed."
+                return "couldn't cancel that tournament."
+        return ("usage: /game tournament [create <name> <game>… · join [id] · "
+                "leave [id] · list · start <id> · standings [id] · "
+                "result <id> <winner|draw> · cancel <id>]")
+
+    def _tournament_draw(self, t: Any) -> Any:
+        """Record a draw for the first unplayed pairing this round."""
+        from ...games.tournaments import MatchResult
+
+        played: set[tuple[str, str]] = set()
+        for m in t.matches:
+            if m.get("round") == t.current_round:
+                ps = tuple(sorted(m.get("players") or []))
+                if len(ps) == 2:
+                    played.add(ps)
+        for a, b in t.pair_round():
+            if b is None or tuple(sorted((a, b))) in played:
+                continue
+            msgs = t.record_match(MatchResult(
+                game=t.game_for_round(), players=[a, b], winner=None))
+            return self._tournament_after_result(t, msgs)
+        return "every pairing this round already has a result."
+
+    def _tournament_after_result(self, t: Any, msgs: list) -> Any:
+        """Post-result rendering: standings, and on finish the
+        season fold + pot payout."""
+        from ...games.tournaments_seasons import record_season_results
+
+        lines = list(msgs)
+        if t.status == "finished" and t.winner:
+            try:
+                record_season_results(
+                    t.group_id, "tournament",
+                    [(t.winner, t.members.get(t.winner, ""),
+                      int(t.points.get(t.winner, 0)), True)],
+                    context=self.context)
+            except Exception:  # noqa: BLE001 - a board write never sinks a finish
+                pass
+            engine = self._game_engine()
+            try:
+                paid = t.pay_pot(engine.store,
+                                 t.group_id.split(":", 1)[0] or "spine")
+            except Exception:  # noqa: BLE001 - pot payout is best-effort
+                paid = ""
+            if paid:
+                lines.append(paid)
+            lines.append("🏆 folded into the season board — "
+                         "/game season to see it.")
+            return _actionable_or_text(
+                "\n".join(lines),
+                [[("🏆 Season board", "game season")]]
+                + self._group_games_home_rows())
+        return _actionable_or_text(
+            "\n".join(lines) + f"\n{t.bracket_text()}",
+            [[("📊 Bracket", f"game tournament standings {t.id}")]]
+            + self._group_games_home_rows())
+
+    def _control_async_game(self, game: str, parts: list, chat_key: str,
+                            *, player: Any = None,
+                            kind: str = "dm") -> Any:
+        """The multi-day async games: mystery | hunt | election."""
+        from ...games.tournaments_seasons import (
+            ElectionGame, MurderMysteryGame,
+            ScavengerHuntGame, active_async_game, async_settle_results,
+            async_store, rehydrate_async_game, record_season_results,
+            save_async_game,
+        )
+
+        _KEYS = {"mystery": "murder_mystery", "hunt": "scavenger_hunt",
+                 "election": "election"}
+        _TITLES = {"mystery": "🕵️ murder mystery",
+                   "hunt": "🧭 scavenger hunt", "election": "🗳️ election"}
+        key = _KEYS[game]
+        title = _TITLES[game]
+        sub = parts[1].lower() if len(parts) > 1 else "status"
+        store = async_store(self.context)
+        name = self._group_games_name(player) if player else ""
+
+        def _settle(obj: Any) -> str:
+            results = async_settle_results(obj)
+            if not results:
+                return ""
+            name0, mid0, pts0, won0 = results[0]
+            if not mid0 and player is not None and name0 == name:
+                # The settler IS the winner: their own id is on
+                # file right here, even if the game never recorded
+                # it (a winner who never joined — an election
+                # winner nominated by someone else, say).
+                mid0 = str(getattr(player, "key", "") or "")
+                results = [(name0, mid0, pts0, won0)]
+            try:
+                record_season_results(chat_key, key, results,
+                                      context=self.context)
+            except Exception:  # noqa: BLE001 - never sink the finish
+                return ""
+            line = (f"\n🏆 {results[0][0]} takes "
+                    f"+{results[0][2]} season pts.")
+            if not results[0][1]:
+                # Loud, at settle time, in the group: the points
+                # are on the board, but the season prize has no
+                # payable identity to go to. Never a silent
+                # unpaid prize at the quarter close — and the
+                # prize still lands later: once the winner plays
+                # any /game command, the tick's payout overlay
+                # picks the id up and pays on the next run.
+                line += (f"\n⚠️ {results[0][0]} has no member id on "
+                         f"file, so the season prize can't be paid to "
+                         f"them when the season closes — once they've "
+                         f"played any /game command, the prize lands "
+                         f"on the next season payout.")
+                _log.warning("async game %s in %s settled with no member "
+                             "id for winner %s", key, chat_key,
+                             results[0][0])
+            return line
+
+        def _status_text(obj: Any) -> str:
+            if obj is None:
+                return (f"no {title} is running in this group.\n"
+                        f"/game {game} start — open one.")
+            return obj.status()
+
+        if sub == "status":
+            state = active_async_game(store, chat_key, key)
+            obj = rehydrate_async_game(state) if state is not None else None
+            rows = self._async_rows(game, obj is not None)
+            return _actionable_or_text(_status_text(obj), rows)
+        if sub == "start":
+            if player is None:
+                return "starting needs a chat sender — run it where the group plays."
+            state = active_async_game(store, chat_key, key)
+            if state is not None:
+                obj = rehydrate_async_game(state)
+                return _actionable_or_text(
+                    f"a {title} is already running here:\n{obj.status()}",
+                    self._async_rows(game, True))
+            if game == "mystery":
+                obj = MurderMysteryGame(chat_key, [])
+            elif game == "hunt":
+                tail = " ".join(parts[2:]).strip()
+                items = [i.strip() for i in tail.split(",")
+                         if i.strip()] or None
+                obj = ScavengerHuntGame(chat_key, [name], items=items,
+                                        members={name: getattr(player, "key", "")})
+            else:
+                office = " ".join(parts[2:]).strip() or "mayor"
+                obj = ElectionGame(chat_key, [name], office=office,
+                                   members={name: getattr(player, "key", "")})
+            save_async_game(store, obj)
+            if game == "mystery":
+                text = (f"🕵️ a murder mystery is open for signups — "
+                        f"join with /game mystery join, then the group "
+                        f"begins it with /game mystery begin.")
+            elif game == "hunt":
+                items = ", ".join(obj.state.state["items"])
+                text = (f"🧭 scavenger hunt is on! Find: {items}.\n"
+                        f"join with /game hunt join, report finds with "
+                        f"/game hunt found <item>.")
+            else:
+                text = (f"🗳️ election for "
+                        f"{obj.state.state['office']} is open — nominate "
+                        f"with /game election nominate <name>.")
+            return _actionable_or_text(
+                text, self._async_rows(game, True))
+        if sub == "join":
+            if player is None:
+                return "join needs a chat sender — say it where the game is."
+            state = active_async_game(store, chat_key, key)
+            if state is None:
+                return f"no {title} is open — start one with /game {game} start."
+            obj = rehydrate_async_game(state)
+            if game == "mystery":
+                ok, msg = obj.add_player(name, getattr(player, "key", ""))
+            elif game == "hunt":
+                ok, msg = obj.add_player(name, getattr(player, "key", ""))
+            else:
+                ok, msg = obj.add_player(name, getattr(player, "key", ""))
+            if ok:
+                save_async_game(store, obj)
+            return _actionable_or_text(msg, self._async_rows(game, True))
+        # The rest need a live game.
+        state = active_async_game(store, chat_key, key)
+        if state is None:
+            return f"no {title} is running — start one with /game {game} start."
+        obj = rehydrate_async_game(state)
+        if game == "mystery":
+            if sub == "begin":
+                ok, msg = obj.begin()
+                if ok:
+                    save_async_game(store, obj)
+                return _actionable_or_text(msg, self._async_rows(game, True))
+            if sub == "clue":
+                ok, msg = obj.reveal_clue()
+                if ok:
+                    save_async_game(store, obj)
+                return _actionable_or_text(
+                    msg + f"\n{obj.status()}",
+                    [[("🔍 Another clue", "game mystery clue")]]
+                    + self._group_games_home_rows())
+            if sub == "accuse":
+                if player is None:
+                    return "accusations need a chat sender."
+                if len(parts) < 3:
+                    return "usage: /game mystery accuse <name>"
+                suspect_raw = " ".join(parts[2:]).strip()
+                suspect = next((p for p in obj.state.players
+                                if p.lower() == suspect_raw.lower()), None)
+                if suspect is None:
+                    return (f"{suspect_raw!r} isn't playing — players: "
+                            f"{', '.join(obj.state.players)}")
+                ok, msg = obj.accuse(name, suspect,
+                                     member_id=getattr(player, "key", ""))
+                save_async_game(store, obj)
+                if obj.state.phase == "solved":
+                    msg += _settle(obj)
+                return _actionable_or_text(
+                    msg, self._async_rows(game, True))
+            return ("usage: /game mystery [start · join · begin · clue · "
+                    "accuse <name> · status]")
+        if game == "hunt":
+            if sub == "found":
+                if player is None:
+                    return "finds need a chat sender."
+                if len(parts) < 3:
+                    return "usage: /game hunt found <item>"
+                item_raw = " ".join(parts[2:]).strip()
+                item = next((i for i in obj.state.state["items"]
+                             if i.lower() == item_raw.lower()), None)
+                if item is None:
+                    return (f"{item_raw!r} isn't on the hunt list — "
+                            f"items: {', '.join(obj.state.state['items'])}")
+                ok, msg = obj.submit(name, item,
+                                     member_id=getattr(player, "key", ""))
+                save_async_game(store, obj)
+                if obj.state.phase == "finished":
+                    msg += _settle(obj)
+                return _actionable_or_text(
+                    msg + f"\n{obj.status()}",
+                    self._async_rows(game, True))
+            return "usage: /game hunt [start [item, …] · join · found <item> · status]"
+        # election
+        if sub == "nominate":
+            if player is None:
+                return "nominations need a chat sender."
+            if len(parts) < 3:
+                return "usage: /game election nominate <name>"
+            ok, msg = obj.nominate(name, " ".join(parts[2:]).strip(),
+                                   member_id=getattr(player, "key", ""))
+            if ok:
+                save_async_game(store, obj)
+            return _actionable_or_text(msg, self._async_rows(game, True))
+        if sub == "open":
+            ok, msg = obj.open_voting()
+            if ok:
+                save_async_game(store, obj)
+            return _actionable_or_text(msg, self._async_rows(game, True))
+        if sub == "vote":
+            if player is None:
+                return "votes need a chat sender."
+            if len(parts) < 3:
+                return "usage: /game election vote <name>"
+            cand_raw = " ".join(parts[2:]).strip()
+            cand = next((c for c in obj.state.state["candidates"]
+                         if c.lower() == cand_raw.lower()), None)
+            if cand is None:
+                return (f"{cand_raw!r} isn't a candidate — candidates: "
+                        f"{', '.join(obj.state.state['candidates'])}")
+            ok, msg = obj.vote(name, cand,
+                               member_id=getattr(player, "key", ""))
+            if ok:
+                save_async_game(store, obj)
+            return _actionable_or_text(msg, self._async_rows(game, True))
+        if sub == "close":
+            ok, msg = obj.close()
+            if ok:
+                save_async_game(store, obj)
+            if obj.state.phase == "closed":
+                msg += _settle(obj)
+            return _actionable_or_text(msg, self._async_rows(game, True))
+        return ("usage: /game election [start [office] · nominate <name> · "
+                "open · vote <name> · close · status]")
+
+    def _async_rows(self, game: str, live: bool) -> list:
+        """The action buttons for an async game's screens — one per
+        thing on the screen, plus the Home row back to the menu."""
+        if game == "mystery":
+            rows = [[("➕ Join", "game mystery join"),
+                     ("▶️ Begin", "game mystery begin")],
+                    [("🔍 Clue", "game mystery clue"),
+                     ("📋 Status", "game mystery status")]]
+        elif game == "hunt":
+            rows = [[("➕ Join", "game hunt join"),
+                     ("📋 Status", "game hunt status")]]
+        else:
+            rows = [[("🗳️ Nominate", "game election nominate "),
+                     ("🗳️ Vote", "game election vote ")],
+                    [("▶️ Open voting", "game election open"),
+                     ("🏁 Close", "game election close")]]
+        if not live:
+            rows = [[("▶️ Start", f"game {game} start")]]
+        return rows + self._group_games_home_rows()
+
     def _control_game(self, tail: str, chat_key: str, *,
                        player: Any = None, kind: str = "dm",
-                       is_owner: bool = True) -> str:
+                       is_owner: bool = True,
+                       is_group_admin: bool | None = None) -> str:
         from ..features import feature_enabled
 
         _log.debug("_control_game: tail=%r, chat_key=%s, player=%s, kind=%s",
@@ -661,6 +1354,9 @@ class RuntimeGamesMixin:
                          "/game seed <word> — your entropy for fair tables")
             lines.append("  /game events — this week's season & bonuses")
             lines.append("  /game season — this quarter's group season board & prizes")
+            lines.append("  /game quiz — the daily group quiz (on/off/hour/now/answer)")
+            lines.append("  /game tournament — brackets: create · join · start · result")
+            lines.append("  /game mystery · /game hunt · /game election — multi-day group games")
             lines.append("  /game queue <game> — matchmaking: get paired for a duel")
             lines.append("  /game ratings [game] — the ELO boards")
             lines.append("  /game delete — delete your profile (48h to undo)")
@@ -702,6 +1398,8 @@ class RuntimeGamesMixin:
                          ("status", "My stats", "game stats")])
             spec.append([("pvp", "PvP lobby", "pvp"),
                          ("events", "Events", "game events")])
+            spec.append([("quiz", "Daily quiz", "game quiz"),
+                         ("tournament", "Tournament", "game tournament")])
             rows = buttons_from_spec(spec)
             return actionable("\n".join(lines), rows)
         if verb == "quit":
@@ -850,6 +1548,48 @@ class RuntimeGamesMixin:
             return _actionable_or_text(
                 text, _game_start_rows(text))
         if verb in {"leaderboard", "board", "ranks"}:
+            if str(kind).lower() == "group":
+                # Per-group board: the season board (this quarter)
+                # plus the all-time board — both are group-scoped by
+                # construction (the season store records results per
+                # group). The global ledger board below has no room
+                # attribution and stays the DM view.
+                from ...games.tournaments_seasons import (
+                    current_all_time, current_season,
+                )
+
+                season, board = current_season(
+                    chat_key, context=self.context)
+                all_time = current_all_time(
+                    chat_key, context=self.context)
+                lines = ["🏆 **this group's leaderboard**"]
+                lines.append(f"season {season['id']} — quarterly "
+                             f"(ranks 1–3 win coins when it closes):")
+                srows = board.standings()
+                if srows:
+                    for row in srows[:10]:
+                        lines.append(
+                            f"  {row['rank']}. {row['player']} — "
+                            f"{row['points']} pts · {row['wins']}W / "
+                            f"{row['games']}G")
+                else:
+                    lines.append("  no results yet this season.")
+                lines.append("all-time in this group:")
+                arows = all_time.standings()
+                if arows:
+                    for row in arows[:10]:
+                        lines.append(
+                            f"  {row['rank']}. {row['player']} — "
+                            f"{row['points']} pts · {row['wins']}W / "
+                            f"{row['games']}G")
+                else:
+                    lines.append("  no results yet — finish any group "
+                                 "game to open the board.")
+                return _actionable_or_text(
+                    "\n".join(lines),
+                    [[("🎮 Play", "game list"),
+                      ("🏆 Season", "game season")]]
+                    + self._group_games_home_rows())
             game = parts[1].lower() if len(parts) > 1 else ""
             # Prefer the live sender name over the stale stored DB name for
             # the requester's own row (same pattern as _profile_line).
@@ -1183,131 +1923,17 @@ class RuntimeGamesMixin:
                              "to open the board.")
             return _actionable_or_text(
                 "\n".join(lines), [[("🎮 Play", "game list")]])
+        if verb == "quiz":
+            return self._control_quiz(parts, chat_key, player=player,
+                                      kind=kind, is_owner=is_owner,
+                                      is_group_admin=is_group_admin)
         if verb == "tournament":
-            # chat tournaments: create, join, start, standings. A
-            # finished group game auto-advances any running
-            # tournament whose round is that game — play the games,
-            # the bracket moves itself. The pot pays and the champion
-            # banks +25 gems when the last round closes.
-            if player is None:
-                return "tournaments need a chat sender — run it where you play."
-            from ...games.tournaments import (
-                TOURNAMENT_FORMATS, _player_for_key, list_tournaments,
-                load_tournament, new_tournament)
-            sub = (parts[1].lower() if len(parts) > 1 else "list")
-            rest = parts[2:]
-            if sub == "new":
-                if not rest:
-                    return ("usage: /game tournament new <name> <game> "
-                            "[<game> ...] [stake <n>] [rounds <n>] "
-                            "[format points|swiss|elimination|round_robin]")
-                name = rest[0]
-                games: list[str] = []
-                stake = 0
-                rounds = 3
-                fmt = "points"
-                i = 1
-                while i < len(rest):
-                    w = rest[i].lower()
-                    if w == "stake" and i + 1 < len(rest) \
-                            and rest[i + 1].isdigit():
-                        stake = int(rest[i + 1])
-                        i += 2
-                    elif w == "rounds" and i + 1 < len(rest) \
-                            and rest[i + 1].isdigit():
-                        rounds = int(rest[i + 1])
-                        i += 2
-                    elif w == "format" and i + 1 < len(rest):
-                        fmt = rest[i + 1].lower()
-                        i += 2
-                    else:
-                        games.append(w)
-                        i += 1
-                games = [g for g in games if g in engine.games]
-                if not games:
-                    return ("a tournament needs at least one real game — "
-                            f"known games: {', '.join(sorted(engine.games))}")
-                if fmt not in TOURNAMENT_FORMATS:
-                    return (f"unknown format {fmt!r} — "
-                            f"{', '.join(TOURNAMENT_FORMATS)}")
-                t = new_tournament(name, games, [player.key],
-                                   rounds=rounds, stake=stake, format=fmt)
-                return _actionable_or_text(
-                    f"🏟️ **{t.name}** open ({t.id}) — {fmt}, "
-                    f"{t.rounds} rounds: {', '.join(t.games)}"
-                    + (f" · stake 🪙 {stake} each (pot 🪙 {t.pot})"
-                       if stake else " · free entry")
-                    + f"\n{player.name} is in. Others join with "
-                      f"/game tournament join {t.id}.",
-                    [[("🏟️ Standings", f"game tournament standings {t.id}"),
-                      ("🎮 Play", "game list")]])
-            if sub == "list":
-                ts = list_tournaments(active_only=True)
-                if not ts:
-                    return _actionable_or_text(
-                        "no tournaments running — start one with "
-                        "/game tournament new <name> <game> [...].",
-                        [[("🎮 Play", "game list")]])
-                lines = ["🏟️ tournaments running:"]
-                for t in ts:
-                    lines.append(f"  {t.id} — **{t.name}** "
-                                 f"({t.status}, round {t.current_round}/"
-                                 f"{t.rounds}, {t.format}, "
-                                 f"{len(t.players)} players)")
-                return _actionable_or_text("\n".join(lines), [])
-            tid = rest[0] if rest else ""
-            t = load_tournament(tid) if tid else None
-            if t is None:
-                return (f"no tournament {tid!r} — /game tournament list "
-                        "to see the running ones.")
-            if sub == "join":
-                if t.status != "open":
-                    return f"{t.name} is already {t.status} — no more joins."
-                if player.key in t.players:
-                    return f"you're already in {t.name}."
-                t.players.append(player.key)
-                t.points[player.key] = 0
-                t.pot = t.stake * len(t.players)
-                t.save()
-                return _actionable_or_text(
-                    f"🏟️ {player.name} joins **{t.name}** "
-                    f"({len(t.players)} players).",
-                    [[("🏟️ Standings",
-                       f"game tournament standings {t.id}")]])
-            if sub == "start":
-                if t.status != "open":
-                    return f"{t.name} is already {t.status}."
-                if len(t.players) < 2:
-                    return (f"{t.name} needs at least 2 players to "
-                            "start — /game tournament join first.")
-                problems = t.collect_antes(engine.store)
-                if problems:
-                    return ("the stake can't be collected:\n" +
-                            "\n".join(f"  • {p}" for p in problems))
-                t.status = "running"
-                t.save()
-                pairs = t.pair_round()
-                pair_lines = []
-                for a, b in pairs:
-                    an = engine.store.get_for(
-                        _player_for_key(a)).name if a else "?"
-                    bn = engine.store.get_for(
-                        _player_for_key(b)).name if b else "bye"
-                    pair_lines.append(f"  {an} vs {bn}")
-                return _actionable_or_text(
-                    f"🏟️ **{t.name}** starts! round 1/{t.rounds} — "
-                    f"game: {t.game_for_round()}\n"
-                    + "\n".join(pair_lines)
-                    + "\nfinish a game of it and the bracket advances.",
-                    [[("🏟️ Standings",
-                       f"game tournament standings {t.id}")]])
-            if sub in {"standings", "board", "show"}:
-                return _actionable_or_text(
-                    t.standings_text(),
-                    [[("🏟️ Tournaments", "game tournament list"),
-                      ("🎮 Play", "game list")]])
-            return ("usage: /game tournament "
-                    "new|list|join <id>|start <id>|standings <id>")
+            return self._control_tournament(parts, chat_key, player=player,
+                                            kind=kind)
+        if verb in ("mystery", "hunt", "election"):
+            return self._control_async_game(verb, parts, chat_key,
+                                            player=player, kind=kind)
+
         if verb == "queue":
             if player is None:
                 return "queue needs a chat sender — run it where you play."
