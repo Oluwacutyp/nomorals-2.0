@@ -1801,6 +1801,7 @@ class Leaderboard:
         if game:
             rows = [
                 {
+                    "key": p.key,
                     "name": overrides.get(p.key) or p.name or p.key.split(":", 1)[-1],
                     "platform": p.platform,
                     "wins": p.per_game.get(game, {}).get("wins", 0),
@@ -1814,6 +1815,7 @@ class Leaderboard:
             return rows[:limit]
         rows = [
             {
+                "key": p.key,
                 "name": overrides.get(p.key) or p.name or p.key.split(":", 1)[-1],
                 "platform": p.platform,
                 "points": p.points,
@@ -1853,13 +1855,29 @@ class Leaderboard:
         if game:
             title += f" — {styled_name(game)}"
         from ..social.chat.design import divider as _divider
+        # ✨ name glow: the gem shop's 30-day prestige — a glowing
+        # name on the board. Lazy import: economy imports players,
+        # so the module level would be circular.
+        _glowing: set[str] = set()
+        try:
+            from .economy import gem_effect_active
+            _db = getattr(self.store, "db", None)
+            if _db is not None:
+                _glowing = {r["key"] for r in rows
+                            if gem_effect_active(_db, r["key"],
+                                                 "name_glow")}
+        except Exception:  # noqa: BLE001 - glow is cosmetic, never fatal
+            _glowing = set()
         lines = [title, _divider()]
         medals = ("🥇", "🥈", "🥉")
         for i, row in enumerate(rows):
             mark = medals[i] if i < 3 else f"{i + 1}."
+            shown = (f"✨ {styled_name(row['name'])}"
+                     if row["key"] in _glowing
+                     else styled_name(row['name']))
             if game:
                 lines.append(
-                    f" {mark} {styled_name(row['name'])} — "
+                    f" {mark} {shown} — "
                     f"{styled_number(row['points'])} pts · "
                     f"{styled_number(row['wins'])}W/"
                     f"{styled_number(row['played'])} games"
@@ -1872,7 +1890,7 @@ class Leaderboard:
                     streak = f" 🧊{styled_number(-row['streak'])} down"
                 rate = styled_number(f"{row['win_rate']:.0%}")
                 lines.append(
-                    f" {mark} {styled_name(row['name'])} — "
+                    f" {mark} {shown} — "
                     f"{styled_number(row['points'])} pts · "
                     f"{styled_number(row['wins'])}W-"
                     f"{styled_number(row['losses'])}L · "

@@ -186,31 +186,45 @@ class Tournament:
 
     def collect_antes(self, store: Any, platform: str = "spine") -> list[str]:
         """Deduct the stake from every player. Returns problems (empty = ok)."""
-        from .players import Player
         problems: list[str] = []
         if not self.stake:
             return problems
         for key in self.players:
-            p = Player.from_sender(platform, key, key)
+            p = _player_for_key(key, platform)
             prof = store.get_for(p)
             if prof.coins < self.stake:
                 problems.append(f"{key} has 🪙 {prof.coins}, needs 🪙 {self.stake}")
         if problems:
             return problems
         for key in self.players:
-            p = Player.from_sender(platform, key, key)
+            p = _player_for_key(key, platform)
             store.record_outcome(p, won=None, game="tournament",
                                  coins=-self.stake)
         return []
 
     def pay_pot(self, store: Any, platform: str = "spine") -> str:
         """Award the pot to the tournament winner."""
-        from .players import Player
         if not (self.pot and self.winner):
             return ""
-        p = Player.from_sender(platform, self.winner, self.winner)
+        p = _player_for_key(self.winner, platform)
         store.record_outcome(p, won=True, game="tournament", coins=self.pot)
         return f"{self.winner} banks 🪙 {self.pot}"
+
+
+def _player_for_key(key: str, platform: str = "spine") -> Any:
+    """The Player for a stored tournament player key.
+
+    Player keys are already ``platform:sender`` — rebuilding one via
+    ``from_sender(platform, key)`` would double the prefix and pay a
+    phantom profile (``spine:telegram:123``). Split the stored key
+    instead so antes and pots land on the real profile.
+    """
+    from .players import Player
+    if ":" in key:
+        plat, sender = key.split(":", 1)
+    else:
+        plat, sender = platform, key
+    return Player.from_sender(plat, sender, key)
 
 
 def new_tournament(name: str, games: list[str], players: list[str],

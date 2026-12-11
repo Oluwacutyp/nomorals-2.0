@@ -120,7 +120,10 @@ GAME_COMMANDS = (
     # easy (wave G1): engine games that predated direct commands
     "20q", "rps", "digits",
     # medium
-    "mafia", "king", "story", "rpg", "shop", "duel", "case",
+    "mafia", "king", "story", "rpg", "market", "duel", "case",
+    # alias of /duel (the quiz duel) — resolved to "duel" in
+    # _control_game via GAME_ALIASES below
+    "quizduel",
     # pvp + raid boss (arena multiplayer)
     "pvp", "raid",
     # ambitious
@@ -154,6 +157,14 @@ GAME_COMMANDS = (
     # player-to-player gifting (coins, gear, items — with confirmation)
     "gift",
 )
+
+#: Direct-command aliases for engine games: the key is the typed
+#: command, the value the engine game it starts. ``_control_game``
+#: resolves these before dispatch so /quizduel starts the quiz duel
+#: ("duel") instead of erroring on an unknown game.
+GAME_ALIASES: dict[str, str] = {
+    "quizduel": "duel",
+}
 
 #: The GAME_COMMANDS kinds that :meth:`PartnerRuntime.handle_control`
 #: dispatches through its generic game branch (``_control_game``) rather
@@ -190,7 +201,7 @@ PUBLIC_GAME_COMMANDS: tuple[str, ...] = (
     # easy, wave G1 (3)
     "20q", "rps", "digits",
     # medium (7)
-    "mafia", "king", "story", "rpg", "shop", "duel", "case",
+    "mafia", "king", "story", "rpg", "market", "duel", "case",
     # ambitious (3)
     "world", "escape", "political",
     # wild, wave 95 (7)
@@ -537,7 +548,8 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "20q": (0, 0), "rps": (0, 0), "digits": (0, 0),
     # medium
     "mafia": (0, 0), "king": (0, 0), "story": (0, 0),
-    "rpg": (0, 0), "shop": (0, 0), "duel": (0, 0), "case": (0, 0),
+    "rpg": (0, 0), "market": (0, 0), "duel": (0, 0), "case": (0, 0),
+    "quizduel": (0, 0),  # alias of /duel (quiz duel) — see GAME_ALIASES
     # pvp + raid boss (arena multiplayer)
     "pvp": (0, 1), "raid": (0, 0),
     # ambitious
@@ -842,6 +854,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "balance": (0, 0),        # /balance — your sparks + the group treasury (P2 economy)
     "mine": (0, 0),           # /mine — claim mined sparks at the decaying rate (P2)
     "work": (0, 0),           # /work — a cooldown-bound shift; pay follows engagement + level (P2)
+    "thanks": (0, None),      # /thanks @member — thank a helpful answer; it pays +15 sparks (games-economy)
     "pay": (0, None),         # /pay @member <amount> — transfer sparks; the tax % feeds the treasury (P2)
     "gshop": (0, None),       # /gshop [buy <item>] — the group status shop (P2; 'shop' is the shop GAME)
     "quests": (0, None),      # /quests [claim <id>] — group quests and their rewards (P2)
@@ -2823,10 +2836,10 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
     "features": {"what": "list or toggle system features: arena, group_posts, proactive_dm, vision, search.",
                  "usage": "/features [name on|off]", "example": "/features arena on",
                  "related": "/arena /power"},
-    "arena": {"what": "the content arena: research a topic, stream drafts, review, export, approve builds.",
-              "usage": "/arena [status|run [topic]|topics|stream [n]|export [n]|approve <id>|deny <id>|promote <build-id>|ship|apply <proposal-id>|reject <proposal-id> <reason>|scores|sample]",
+    "arena": {"what": "the content arena: research a topic, stream drafts, review, export, approve builds. This is Devon's self-improvement arena — NOT the combat arena. For fights: /game arena (combat game), /arena challenge @user (PvP duel), /arena raid (raid boss).",
+              "usage": "/arena [status|run [topic]|topics|stream [n]|export [n]|approve <id>|deny <id>|promote <build-id>|ship|apply <proposal-id>|reject <proposal-id> <reason>|scores|sample] — combat lives under /arena challenge | /arena raid | /game arena",
               "example": "/arena run llama fine-tuning",
-              "related": "/features /research"},
+              "related": "/features /research · /game arena · /pvp"},
     "trial": {"what": "plan / store / send ONE trial-account signup you asked for (stored encrypted, one account); full auto signups (forms, CAPTCHA solver, temp email/SMS) with a confirmation gate.",
               "usage": "/trial [list|start <p>|assist <p> [--yes]|signup <p>|confirm <token>|status|sms [country]|sms code|inbox <service>|save <p> <login> <pass>|send <p>|rm <p>]",
               "example": "/trial list", "related": "/say"},
@@ -3010,14 +3023,17 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                    "plain messages are moves and the engine owns the turns.",
              "usage": "/rpg", "example": "/rpg",
              "related": "/game list · /game leaderboard rpg · /game quit"},
-    "shop": {"what": "shop game — the in-chat market turns into a game of spending and sniping. Start it from any chat; while it's live, "
-                   "plain messages are moves and the engine owns the turns.",
-             "usage": "/shop", "example": "/shop",
-             "related": "/game list · /game leaderboard shop · /game quit"},
+    "market": {"what": "market game — the in-chat market turns into a game of spending and sniping (10 rounds, buy low, sell high). Start it from any chat; while it's live, "
+                   "plain messages are moves and the engine owns the turns. (Was /shop — renamed 2026-12-11: /game shop is the coin shop.)",
+             "usage": "/market", "example": "/market",
+             "related": "/game list · /game leaderboard market · /game quit"},
     "duel": {"what": "quiz duel — one-on-one rapid-fire questions, best of the round wins. Start it from any chat; while it's live, "
-                   "plain messages are moves and the engine owns the turns.",
+                   "plain messages are moves and the engine owns the turns. Not the combat duel — that's /pvp (or /arena challenge @user). Not the math duel — that's /math duel.",
              "usage": "/duel", "example": "/duel",
-             "related": "/game list · /game leaderboard duel · /game quit"},
+             "related": "/game list · /game leaderboard duel · /game quit · /quizduel · /pvp · /math duel"},
+    "quizduel": {"what": "quiz duel — alias of /duel: one-on-one rapid-fire questions, best of the round wins.",
+             "usage": "/quizduel", "example": "/quizduel",
+             "related": "/duel · /game list · /game leaderboard duel · /game quit"},
     "pvp": {"what": "pvp — 1v1 combat against another human: your level, gear, and learned skills all fight. Start a lobby in a group "
                    "(/pvp), or challenge DM-to-DM (/pvp @user, /arena challenge @user). 120s per move; stall 3× and you forfeit.",
              "usage": "/pvp [@user]", "example": "/pvp @user",
@@ -4181,6 +4197,10 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
             "usage": "/work",
             "example": "/work",
             "related": "/balance /mine /quests"},
+    "thanks": {"what": "thank a member for a helpful answer — it pays them +15 sparks from the earn table (helpful_answer).",
+            "usage": "/thanks @member",
+            "example": "/thanks @ada",
+            "related": "/balance /quests"},
     "pay": {"what": "send sparks to another member of this group. A small tax (set by the admins, default 2%) goes to the group treasury.",
             "usage": "/pay @member <amount>",
             "example": "/pay @ada 50",
@@ -5360,8 +5380,8 @@ _HELP_GROUPS: list[tuple[str, list[str]]] = [
      ["game", "inventory", "equip", "unequip", "repair", "level",
       "skill", "title", "stats", "daily", "mastery", "gift",
       "wordchain", "hangman", "numberguess", "two_truths", "wyrr",
-      "spy", "auction", "trivia", "mafia", "king", "story", "rpg", "shop",
-      "duel", "case", "world", "escape", "political",
+      "spy", "auction", "trivia", "mafia", "king", "story", "rpg", "market",
+      "duel", "quizduel", "case", "world", "escape", "political",
       "poker", "ttt", "bulls", "craps", "memory", "mines", "wordle",
       "2048", "snake", "connect4", "battleship",
       "blackjack", "roulette", "slots", "miniapp", "gtrip", "predict",
@@ -5704,8 +5724,8 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
      ["game", "inventory", "equip", "unequip", "repair", "level",
       "skill", "title", "stats", "daily", "mastery", "gift",
       "wordchain", "hangman", "numberguess", "two_truths", "wyrr",
-      "spy", "auction", "trivia", "mafia", "king", "story", "rpg", "shop",
-      "duel", "case", "world", "escape", "political",
+      "spy", "auction", "trivia", "mafia", "king", "story", "rpg", "market",
+      "duel", "quizduel", "case", "world", "escape", "political",
       "poker", "ttt", "bulls", "craps", "memory", "mines", "wordle",
       "2048", "snake", "connect4", "battleship",
       "blackjack", "roulette", "slots", "miniapp", "gtrip", "predict",
@@ -6099,8 +6119,9 @@ LIST_ONELINERS: dict[str, str] = {
     "king": "king of the hill — climb and defend",
     "story": "story chain — one sentence each, the story grows",
     "rpg": "rpg adventure — a shared dungeon crawl",
-    "shop": "shop game — the market turns into a game",
-    "duel": "quiz duel — one-on-one rapid fire",
+    "market": "market game — buy low, sell high over 10 rounds",
+    "duel": "quiz duel — one-on-one rapid fire (combat is /pvp)",
+    "quizduel": "quiz duel — alias of /duel",
     "case": "the case — a cooperative investigation",
     "world": "world — a continuing town that just grows",
     "escape": "escape room — 4 locks, break out together",

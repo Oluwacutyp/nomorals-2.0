@@ -21,6 +21,7 @@ from nomorals.games import (
 )
 from nomorals.games.economy import GameEconomy
 from nomorals.games.players import Leaderboard
+from nomorals.social.chat.design import name as styled_name
 from nomorals.games.games.easy import (
     AuctionGame,
     HangmanGame,
@@ -35,9 +36,9 @@ from nomorals.games.games.medium import (
     InvestigationGame,
     KingOfHillGame,
     MafiaGame,
+    MarketGame,
     QuizDuelGame,
     RpgAdventureGame,
-    ShopGame,
     StoryChainGame,
 )
 from nomorals.games.games.ambitious import (
@@ -318,7 +319,7 @@ class EasyGamesTests(unittest.TestCase):
         expected = {
             "wordchain", "hangman", "numberguess", "two_truths", "wyrr",
             "spy", "auction", "trivia", "20q", "rps", "digits",
-            "mafia", "king", "story", "rpg", "shop", "duel", "case",
+            "mafia", "king", "story", "rpg", "market", "duel", "case",
             "world", "arena", "escape", "political",
         }
         self.assertEqual(names, expected)
@@ -377,13 +378,13 @@ class MediumGamesTests(unittest.TestCase):
         self.assertTrue(any("potion" in m.lower() for m in out))
 
     def test_shop_ten_rounds_waiting(self):
-        room, msgs = drive(self.engine, "telegram:1", "shop", ADA,
+        room, msgs = drive(self.engine, "telegram:1", "market", ADA,
                            responder=lambda r, s: "wait", max_moves=40)
         self.assertTrue(finished(room))
         self.assertTrue(any("final ledgers" in m for m in msgs))
 
     def test_shop_buy_and_sell(self):
-        self.engine.start("telegram:1", "shop", ADA)
+        self.engine.start("telegram:1", "market", ADA)
         room = self.engine.live("telegram:1")
         # buy whatever is in the 100c starting wallet — a 1.4x spike on
         # silk thread (110c fair) can price slot 1 out of reach
@@ -644,9 +645,12 @@ class PlayerEconomyTests(unittest.TestCase):
         self.store.record_outcome(BOB, won=False, game="duel", points=10,
                                   coins=15, score=0)
         text = self.engine.board.render(5)
-        self.assertIn("Ada", text)
-        self.assertIn("Bob", text)
-        self.assertTrue(text.index("Ada") < text.index("Bob"),
+        # Names render in the design system's script font on the
+        # game surface — assert on the styled form, same helper the
+        # board itself uses, so the test follows the design.
+        self.assertIn(styled_name("Ada"), text)
+        self.assertIn(styled_name("Bob"), text)
+        self.assertTrue(text.index(styled_name("Ada")) < text.index(styled_name("Bob")),
                         "the leader must rank first")
 
     def test_leaderboard_per_game(self):
@@ -672,7 +676,9 @@ class PlayerEconomyTests(unittest.TestCase):
         self.store.add_coins(ADA, 5, "test grant")
         ok, msg = self.econ.purchase(ADA, "keycard")
         self.assertFalse(ok)
-        self.assertIn("500c", msg)
+        # Coin amounts render with the coin emoji, never number+'c'
+        # (owner rule 2026-12-03) — the message says "🪙 500".
+        self.assertIn("🪙 500", msg)
 
     def test_catalog_scoped_per_game(self):
         arena_items = self.econ.catalog("battle_arena")

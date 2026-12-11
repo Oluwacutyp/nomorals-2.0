@@ -423,8 +423,24 @@ def run_season_tick_once(context: Any = None, *,
     for group_id in store.group_ids():
         data = store.load(group_id)
         if _rollover(data, group_id, now):
+            closed_id = data["archive"][-1]["season"]["id"]
             summary["closed"].append(
-                {"group": group_id, "season": data["archive"][-1]["season"]["id"]})
+                {"group": group_id, "season": closed_id})
+            # the game season rolled over: close the sparks season
+            # too. close_season was dead code before this — called
+            # only by tests — so balances never reset and season
+            # badges never minted. It is idempotent (badge dedupe +
+            # zero-balance no-ops), so a retried tick is safe.
+            try:
+                if econ is None:
+                    econ = _prize_economy(context)
+                closed = econ.close_season(group_id, closed_id, now=now)
+                summary.setdefault("season_closes", []).append(
+                    {"group": group_id, "season": closed_id,
+                     "closed": len(closed.get("closed") or [])})
+            except Exception as exc:  # noqa: BLE001 - prizes still pay
+                _log.warning("season close failed for %s: %s",
+                             group_id, exc)
         for entry in data.get("archive", []):
             if entry.get("settled"):
                 continue

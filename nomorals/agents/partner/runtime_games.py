@@ -87,7 +87,8 @@ def _game_live_move_rows(engine: Any, chat_key: str,
                         exit_label: str = "🚪 Quit") -> list | None:
     """Buttons for a live-table reply — the table card's own
     convention (``games.table.build_table_card``): the current
-    options (at most 6) as ``game move <rev> <opt>``, Pass when
+    options (at most 9 — tic-tac-toe needs all nine squares) as
+    ``game move <rev> <opt>``, Pass when
     the game doesn't list one, and the exit action. Options are
     offered only to the player whose turn it is — anyone else
     gets the exit alone. A room that is waiting (not yet active)
@@ -118,7 +119,7 @@ def _game_live_move_rows(engine: Any, chat_key: str,
         except Exception:  # noqa: BLE001 - the fence,
             options = []  # not the list, is the guard
     pairs = [(str(opt), f"game move {room.revision} {opt}")
-             for opt in options[:6]]
+             for opt in options[:9]]
     if not any(o.strip().lower() in ("pass", "/pass")
                for o in options):
         pairs.append(("Pass", f"game move {room.revision} /pass"))
@@ -589,6 +590,12 @@ class RuntimeGamesMixin:
             return "games are off. /features games on"
         parts = (tail or "").split()
         verb = parts[0].lower() if parts else ""
+        # direct-command aliases: /quizduel starts the quiz duel.
+        try:
+            from ...social.chat.control import GAME_ALIASES
+            verb = GAME_ALIASES.get(verb, verb)
+        except Exception:  # noqa: BLE001 - no aliases, no mapping
+            pass
         _log.debug("_control_game: verb=%r", verb)
         if verb == "math":
             # Math Class is a standalone handler, not an engine game —
@@ -667,17 +674,27 @@ class RuntimeGamesMixin:
             if live is not None:
                 spec.append([("rematch", "Rematch", "game rematch"),
                              ("quit", "Quit game", "game quit")])
-            # The list's OWN buttons (owner order 2026-12-07): one
-            # per game on the list's first page — tap a game, start
-            # it. The easy group opens the catalog (the 7 games the
-            # reader shows first); the full catalog starts by typing
-            # /game <name>, as the text says. Packed 2-per-row (the
-            # menu grid rule: categories sit side by side, never one
-            # stretched line each).
+            # The list's OWN buttons: one per game in the catalog —
+            # tap a game, start it. Packed 2-per-row (the menu grid
+            # rule: categories sit side by side, never one stretched
+            # line each). Invented games ride along too: the engine
+            # registers saved designs as real tables.
+            from ...games.games.ambitious import AMBITIOUS_GAMES
+            from ...games.games.arcade import ARCADE_GAMES
+            from ...games.games.casino import CASINO_GAMES
             from ...games.games.easy import EASY_GAMES
+            from ...games.games.inbox import INBOX_GAMES
+            from ...games.games.medium import MEDIUM_GAMES
+            from ...games.games.puzzles import PUZZLE_GAMES
+            from ...games.games.pvp import PVP_GAMES
+            from ...games.games.wild import WILD_GAMES
 
+            _all_games = (*EASY_GAMES, *MEDIUM_GAMES, *AMBITIOUS_GAMES,
+                          *WILD_GAMES, *ARCADE_GAMES, *CASINO_GAMES,
+                          *PUZZLE_GAMES, *PVP_GAMES, *INBOX_GAMES)
             _starts = [(f"🎲 {g.name}", f"game {g.name}")
-                       for g in EASY_GAMES]
+                       for g in _all_games
+                       if g.name in engine.games]
             spec.extend(_starts[i:i + 2]
                         for i in range(0, len(_starts), 2))
             spec.append([("leaderboard", "Leaderboard",
@@ -1037,6 +1054,53 @@ class RuntimeGamesMixin:
                 text, rows,
                 session=_shop_session,
                 session_edit=bool(_shop_session))
+        if verb in ("use", "freeze"):
+            # Spend a bought consumable where it works: a Fast Pass
+            # jumps the matchmaking queue, a Time Freeze pauses your
+            # turn clock. The engine refuses before spending when
+            # the item can't apply — buying one only banks it.
+            if player is None:
+                return "use needs a chat sender — run it where you play."
+            item = ("time_freeze" if verb == "freeze"
+                    else " ".join(parts[1:]).strip().lower())
+            if item == "fast_pass":
+                ok, msg = engine.use_fast_pass(player)
+                rows = [[("⚔️ Queue status", "game queue"),
+                         ("🛒 Shop", "game shop")]]
+            elif item == "time_freeze":
+                ok, msg = engine.use_time_freeze(player, chat_key)
+                rows = [[("🎮 Table", "game table"),
+                         ("🛒 Shop", "game shop")]]
+            elif not item:
+                return ("use what? /game use fast_pass jumps the "
+                        "matchmaking queue; /game use time_freeze "
+                        "pauses your turn clock for one turn.")
+            else:
+                return (f"nothing to use {item!r} on — usable items: "
+                        "fast_pass, time_freeze. /game shop lists them.")
+            return _actionable_or_text(msg, rows)
+        if verb == "gems":
+            # the gem shop: prestige only, earned from achievements,
+            # raid wins and tournament championships — never sold.
+            if player is None:
+                return "gems need a chat sender — run it where you play."
+            from ...games.economy import GEM_SHOP, gem_shop_text
+            rest = " ".join(parts[1:]).strip()
+            if rest.startswith("buy "):
+                ok, msg = engine.economy.purchase_gem(
+                    player, rest[4:].strip())
+                return _actionable_or_text(
+                    msg,
+                    [[("💎 Gem shop", "game gems"),
+                      ("🛒 Coin shop", "game shop")]])
+            text = gem_shop_text(engine.db, player.key)
+            buy_pairs = [(f"💎 Buy {slug}", f"game gems buy {slug}")
+                         for slug, _desc, _cost in GEM_SHOP]
+            rows = [buy_pairs[i:i + 2]
+                    for i in range(0, len(buy_pairs), 2)]
+            rows.append([("🛒 Coin shop", "game shop")])
+            rows.append([("↩️ Back", "game profile")])
+            return _actionable_or_text(text, rows)
         if verb == "fair":
             # provable-fairness status for the live table in this chat
             from ...games.fairness import FAIR_GAMES, verify
@@ -1119,6 +1183,131 @@ class RuntimeGamesMixin:
                              "to open the board.")
             return _actionable_or_text(
                 "\n".join(lines), [[("🎮 Play", "game list")]])
+        if verb == "tournament":
+            # chat tournaments: create, join, start, standings. A
+            # finished group game auto-advances any running
+            # tournament whose round is that game — play the games,
+            # the bracket moves itself. The pot pays and the champion
+            # banks +25 gems when the last round closes.
+            if player is None:
+                return "tournaments need a chat sender — run it where you play."
+            from ...games.tournaments import (
+                TOURNAMENT_FORMATS, _player_for_key, list_tournaments,
+                load_tournament, new_tournament)
+            sub = (parts[1].lower() if len(parts) > 1 else "list")
+            rest = parts[2:]
+            if sub == "new":
+                if not rest:
+                    return ("usage: /game tournament new <name> <game> "
+                            "[<game> ...] [stake <n>] [rounds <n>] "
+                            "[format points|swiss|elimination|round_robin]")
+                name = rest[0]
+                games: list[str] = []
+                stake = 0
+                rounds = 3
+                fmt = "points"
+                i = 1
+                while i < len(rest):
+                    w = rest[i].lower()
+                    if w == "stake" and i + 1 < len(rest) \
+                            and rest[i + 1].isdigit():
+                        stake = int(rest[i + 1])
+                        i += 2
+                    elif w == "rounds" and i + 1 < len(rest) \
+                            and rest[i + 1].isdigit():
+                        rounds = int(rest[i + 1])
+                        i += 2
+                    elif w == "format" and i + 1 < len(rest):
+                        fmt = rest[i + 1].lower()
+                        i += 2
+                    else:
+                        games.append(w)
+                        i += 1
+                games = [g for g in games if g in engine.games]
+                if not games:
+                    return ("a tournament needs at least one real game — "
+                            f"known games: {', '.join(sorted(engine.games))}")
+                if fmt not in TOURNAMENT_FORMATS:
+                    return (f"unknown format {fmt!r} — "
+                            f"{', '.join(TOURNAMENT_FORMATS)}")
+                t = new_tournament(name, games, [player.key],
+                                   rounds=rounds, stake=stake, format=fmt)
+                return _actionable_or_text(
+                    f"🏟️ **{t.name}** open ({t.id}) — {fmt}, "
+                    f"{t.rounds} rounds: {', '.join(t.games)}"
+                    + (f" · stake 🪙 {stake} each (pot 🪙 {t.pot})"
+                       if stake else " · free entry")
+                    + f"\n{player.name} is in. Others join with "
+                      f"/game tournament join {t.id}.",
+                    [[("🏟️ Standings", f"game tournament standings {t.id}"),
+                      ("🎮 Play", "game list")]])
+            if sub == "list":
+                ts = list_tournaments(active_only=True)
+                if not ts:
+                    return _actionable_or_text(
+                        "no tournaments running — start one with "
+                        "/game tournament new <name> <game> [...].",
+                        [[("🎮 Play", "game list")]])
+                lines = ["🏟️ tournaments running:"]
+                for t in ts:
+                    lines.append(f"  {t.id} — **{t.name}** "
+                                 f"({t.status}, round {t.current_round}/"
+                                 f"{t.rounds}, {t.format}, "
+                                 f"{len(t.players)} players)")
+                return _actionable_or_text("\n".join(lines), [])
+            tid = rest[0] if rest else ""
+            t = load_tournament(tid) if tid else None
+            if t is None:
+                return (f"no tournament {tid!r} — /game tournament list "
+                        "to see the running ones.")
+            if sub == "join":
+                if t.status != "open":
+                    return f"{t.name} is already {t.status} — no more joins."
+                if player.key in t.players:
+                    return f"you're already in {t.name}."
+                t.players.append(player.key)
+                t.points[player.key] = 0
+                t.pot = t.stake * len(t.players)
+                t.save()
+                return _actionable_or_text(
+                    f"🏟️ {player.name} joins **{t.name}** "
+                    f"({len(t.players)} players).",
+                    [[("🏟️ Standings",
+                       f"game tournament standings {t.id}")]])
+            if sub == "start":
+                if t.status != "open":
+                    return f"{t.name} is already {t.status}."
+                if len(t.players) < 2:
+                    return (f"{t.name} needs at least 2 players to "
+                            "start — /game tournament join first.")
+                problems = t.collect_antes(engine.store)
+                if problems:
+                    return ("the stake can't be collected:\n" +
+                            "\n".join(f"  • {p}" for p in problems))
+                t.status = "running"
+                t.save()
+                pairs = t.pair_round()
+                pair_lines = []
+                for a, b in pairs:
+                    an = engine.store.get_for(
+                        _player_for_key(a)).name if a else "?"
+                    bn = engine.store.get_for(
+                        _player_for_key(b)).name if b else "bye"
+                    pair_lines.append(f"  {an} vs {bn}")
+                return _actionable_or_text(
+                    f"🏟️ **{t.name}** starts! round 1/{t.rounds} — "
+                    f"game: {t.game_for_round()}\n"
+                    + "\n".join(pair_lines)
+                    + "\nfinish a game of it and the bracket advances.",
+                    [[("🏟️ Standings",
+                       f"game tournament standings {t.id}")]])
+            if sub in {"standings", "board", "show"}:
+                return _actionable_or_text(
+                    t.standings_text(),
+                    [[("🏟️ Tournaments", "game tournament list"),
+                      ("🎮 Play", "game list")]])
+            return ("usage: /game tournament "
+                    "new|list|join <id>|start <id>|standings <id>")
         if verb == "queue":
             if player is None:
                 return "queue needs a chat sender — run it where you play."
@@ -1269,23 +1458,57 @@ class RuntimeGamesMixin:
                 return str(exc)
             if msgs and not msgs[0].startswith("🎮"):
                 msgs[0] = f"🎮 {msgs[0]}"  # the table-opening banner
-            # show the difficulty mode so it's clear what's active
-            diff_line = f"🎯 difficulty: {difficulty}"
-            if daily:
-                diff_line += " · 📅 daily"
-            if timed:
-                diff_line += " · ⏱️ timed"
+            # flag honesty (2026-12-11): a mode word this game
+            # doesn't support is said out loud instead of silently
+            # dropped — the old "/game ttt daily" just played a
+            # normal game and never said so. The engine only hands
+            # opt-in kwargs to games whose new_state declares them,
+            # so the same test decides what shows as active.
+            import inspect as _inspect
+            try:
+                _params = set(_inspect.signature(
+                    game_def.new_state).parameters)
+            except (TypeError, ValueError):
+                _params = set()
+            _ignored: list[str] = []
+            if daily and "daily" not in _params:
+                _ignored.append("daily")
+            if timed and "timed" not in _params:
+                _ignored.append("timed")
+            if any(w in ("easy", "normal", "hard", "expert")
+                   for w in words) \
+                    and not getattr(game_def, "difficulties", None):
+                _ignored.append("difficulty")
+            _known = {"daily", "timed", "easy", "normal", "hard",
+                      "expert"} | set(getattr(game_def, "variants", {}))
+            _ignored.extend(w for w in words if w not in _known
+                            and not w.isdigit())
+            # show the difficulty mode so it's clear what's active —
+            # only the modes the game actually honors.
+            _diff_parts: list[str] = []
+            if getattr(game_def, "difficulties", None):
+                _diff_parts.append(f"🎯 difficulty: {difficulty}")
+            if daily and "daily" in _params:
+                _diff_parts.append("📅 daily")
+            if timed and "timed" in _params:
+                _diff_parts.append("⏱️ timed")
             if variant:
-                diff_line += f" · 🃏 {variant}"
+                _diff_parts.append(f"🃏 {variant}")
             # mastery tier: shown at every game start
             try:
                 from ...games.mastery import get_one_game_stats, mastery_line
-                diff_line += " · " + mastery_line(
-                    verb, get_one_game_stats(engine.db, player.key, verb))
+                _diff_parts.append(mastery_line(
+                    verb, get_one_game_stats(engine.db, player.key, verb)))
             except Exception as e:
                 record_failure("runtime_games.RuntimeGamesMixin._control_game", e)
+            diff_line = " · ".join(_diff_parts)
             body = "\n".join(msgs) or engine.describe(room)
-            text = f"{diff_line}\n{body}"
+            text = f"{diff_line}\n{body}" if diff_line else body
+            if _ignored:
+                _names = sorted(set(_ignored))
+                _verb = "isn't" if len(_names) == 1 else "aren't"
+                text += (f"\n⚠️ {', '.join(_names)} {_verb} a mode "
+                         f"for {verb} — played standard.")
             return _actionable_or_text(
                 text, _game_start_rows(body))
         if verb == "delete":

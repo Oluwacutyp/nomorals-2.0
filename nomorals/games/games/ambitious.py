@@ -28,7 +28,7 @@ from ..combat import skill_power_mult
 from ..failures import record_failure
 from ..gamemaster import feed
 from ..players import Player
-from .base import MultiGame, Room
+from .base import MultiGame, Room, spend_mirrored_item
 
 __all__ = ["AMBITIOUS_GAMES"]
 
@@ -221,7 +221,9 @@ class WorldGame(MultiGame):
              "dilemmas — answer 1 or 2. Happiness drives productivity "
              "and growth; golden ages double income. Eight ranks, hamlet "
              "to legend. Four seasons turn every 10 days. Leave whenever "
-             "— your prosperity is settled in coins when you go.")
+             "— 'retire' ends your run and settles your prosperity in "
+             "coins; a City Blueprint (/game shop) builds one building "
+             "for free.")
 
     def new_state(self, rng: random.Random) -> dict[str, Any]:
         return {"day": 1, "pop": 8, "food": 24, "gold": 12, "tools": 3,
@@ -780,10 +782,21 @@ class WorldGame(MultiGame):
             # special:artisan is baked into concrete upgrade: effects at
             # offer time; special:dragon resolves in _dragon_fight.
 
+    def describe_options(self, room) -> list[str]:
+        return ["farm", "mine", "craft", "trade", "rest", "feast",
+                "retire"]
+
     def on_move(self, room, player, text, mind):
         s = self._norm(room.state)
         t = text.strip().lower()
         out: list[str] = []
+        if t == "retire":
+            # the run ends by play — the town closes its gates and
+            # the prosperity settles (finish_won already pays a win).
+            s["retired"] = True
+            return [f"🏁 {player.name} retires the town — the gates "
+                    "close on a finished run.",
+                    self._report(room)]
         # a waiting dilemma: 1 / 2 (or `choose 1`) answers it; anything
         # else plays on and the dilemma keeps waiting (3 days)
         pc = s.get("pending_choice")
@@ -903,13 +916,37 @@ class WorldGame(MultiGame):
             else:
                 out.append(f"{name} needs {spec['cost_g']}g.")
         elif t.startswith("build "):
-            name = t[6:].strip()
+            # 'build <name> free' spends a City Blueprint for a free
+            # build — explicit, so a 400-coin blueprint is never
+            # burned silently on a cheap shed by a plain 'build'.
+            raw = t[6:].strip()
+            use_blueprint = raw.endswith(" free") or \
+                raw.endswith(" blueprint")
+            if use_blueprint:
+                raw = raw.rsplit(" ", 1)[0].strip()
+            name = raw
             spec = BUILDINGS.get(name)
             if spec is None:
                 out.append("buildable: " + ", ".join(BUILDINGS) + ".")
             elif spec.get("requires_rank", 0) > s["rank"]:
                 need = TOWN_RANKS[spec["requires_rank"]][1]
                 out.append(f"a {name} needs a {need} — grow the town first.")
+            elif use_blueprint and not spend_mirrored_item(
+                    room, player, "blueprint"):
+                out.append("no City Blueprint — buy one with "
+                           "'/game shop buy blueprint' (🪙 400).")
+            elif use_blueprint:
+                # City Blueprint: one building free, no resources.
+                s["buildings"][name] = \
+                    int(s["buildings"].get(name, 0)) + 1
+                if name == "wonder":
+                    s["happiness"] = min(100, s["happiness"] + 15)
+                    out.append("a WONDER rises over the town — the age "
+                               "will remember this. +15 happiness. "
+                               "(📐 City Blueprint spent — free build.)")
+                else:
+                    out.append(f"a {name} rises — {spec['effect']}. "
+                               "(📐 City Blueprint spent — free build.)")
             elif s["gold"] >= spec["cost_g"] and s["food"] >= spec["cost_f"] \
                     and s["tools"] >= spec["cost_t"]:
                 s["gold"] -= spec["cost_g"]
@@ -925,11 +962,12 @@ class WorldGame(MultiGame):
                     out.append(f"a {name} rises — {spec['effect']}.")
             else:
                 out.append(f"a {name} needs {spec['cost_g']}g, "
-                           f"{spec['cost_f']}f, {spec['cost_t']}t.")
+                           f"{spec['cost_f']}f, {spec['cost_t']}t — or a "
+                           f"City Blueprint: 'build {name} free'.")
         else:
             out.append("farm · mine · craft · trade · rest · feast · "
                        "build <name> · upgrade <name> · research <tech> · "
-                       "tithe.")
+                       "tithe · retire.")
         out.extend(self._tick(room))
         out.append(self._report(room))
         return out
@@ -938,7 +976,10 @@ class WorldGame(MultiGame):
         return []
 
     def is_over(self, room):
-        return False  # the town doesn't end
+        # the town ends when its mayor retires it — never by the
+        # clock alone, so an open town never blocks the chat's one
+        # game slot without a way out.
+        return bool(room.state.get("retired", False))
 
     def finish_won(self, room, player):
         """Leaving the town settles it as a completed run — a win.
@@ -2753,6 +2794,9 @@ class BattleArenaGame(MultiGame):
     def ai_turn(self, room, mind):
         return []
 
+    def describe_options(self, room) -> list[str]:
+        return ["attack", "focus", "fury", "defend", "potion"]
+
     def is_over(self, room):
         return room.state.get("done", False)
 
@@ -2929,12 +2973,18 @@ class EscapeRoomGame(MultiGame):
             return out
         return []
 
+    def describe_options(self, room) -> list[str]:
+        return ["hint", "use keycard"]
+
     def is_over(self, room):
         return room.state.get("done", False)
 
     def winner(self, room):
         if room.state["lock"] >= len(room.state["puzzles"]):
-            return "draw"  # the table escaped together — everyone scores
+            # co-op win: the table escaped together — every human
+            # at the table won (contrast the old "draw", which paid
+            # draw rate for a shared victory).
+            return "all"
         return Player(key="ai:escape", platform="ai", name="The Room",
                       is_ai=True)
 
@@ -2986,14 +3036,15 @@ class PoliticalGame(MultiGame):
              "'pledge N' from the board) and vote (your turn: a "
              "candidate's name — you can vote yourself). Most votes wins "
              "the election; ties void it. After 3, the most election "
-             "wins makes mayor. One 'veto <name>' per game cancels one "
-             "vote (if you own a veto token).")
+             "wins makes mayor. One free 'veto <name>' per game cancels "
+             "one vote — a Veto Token (/game shop, 🪙 250) buys another.")
     howto = ("\U0001f5f3\ufe0f Political is live — /game join to run (up to 6 candidates).\n"
              "3 elections. Each: campaign (your turn: make a pledge), then vote "
              "(name a candidate — yourself counts).\n"
              "Most votes takes the election; ties void it. Most election wins "
              "becomes mayor.\n"
-             "One 'veto <name>' per game cancels a single vote.")
+             "One free 'veto <name>' per game cancels a single vote — a "
+             "Veto Token buys another.")
 
     def new_state(self, rng: random.Random) -> dict[str, Any]:
         return {"election": 1, "elections": 3, "phase": "campaign",
@@ -3080,21 +3131,36 @@ class PoliticalGame(MultiGame):
             else:
                 return ["a real pledge — your words, or 'pledge N'."]
         else:  # voting
-            if tl.startswith("veto ") and player.key not in \
-                    s["veto_used"]:
+            if tl.startswith("veto "):
                 target = tl[5:].strip().lower()
+                match = None
                 for v, cand in list(s["votes"].items()):
                     c = room.player(cand)
                     if c and target in c.name.lower():
-                        s["votes"][v] = None
-                        s["veto_used"][player.key] = True
-                        out = [f"{player.name} vetoes {c.name}'s vote. "
-                               "the ballot shrinks."]
-                        if self._vote_over(room):
-                            out.extend(self._tally(room))
-                        return out
-                return ["veto a candidate who already voted — "
-                        "'veto <name>'."]
+                        match = (v, c)
+                        break
+                if match is None:
+                    return ["veto a candidate who already voted — "
+                            "'veto <name>'."]
+                used = int(s["veto_used"].get(player.key, 0))
+                spent_token = False
+                if used >= 1:
+                    # the free veto is spent — a Veto Token buys
+                    # another (the shop item's consumer).
+                    if not spend_mirrored_item(room, player, "veto"):
+                        return ["your free veto is spent — buy a Veto "
+                                "Token ('/game shop buy veto', 🪙 250) "
+                                "for another."]
+                    spent_token = True
+                v, c = match
+                s["votes"][v] = None
+                s["veto_used"][player.key] = used + 1
+                note = " (Veto Token spent)" if spent_token else ""
+                out = [f"{player.name} vetoes {c.name}'s vote. "
+                       f"the ballot shrinks.{note}"]
+                if self._vote_over(room):
+                    out.extend(self._tally(room))
+                return out
             for p in self._candidates(room):
                 if tl and (p.name.lower() in tl or tl in p.name.lower()):
                     s["votes"][player.key] = p.key
@@ -3139,6 +3205,15 @@ class PoliticalGame(MultiGame):
                 out.extend(self._tally(room))
             return out
         return []
+
+    def describe_options(self, room) -> list[str]:
+        s = room.state
+        if s.get("phase") == "vote":
+            # vote by name — every candidate is a button.
+            return [p.name for p in self._candidates(room)]
+        # campaign: the eight stock pledges are buttons; free-text
+        # pledges still work by typing.
+        return [f"pledge {i}" for i in range(1, len(PLEDGES) + 1)]
 
     def is_over(self, room):
         return room.state.get("done", False)

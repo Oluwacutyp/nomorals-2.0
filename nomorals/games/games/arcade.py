@@ -15,7 +15,7 @@ from typing import Any
 
 from ..ai import GameMind, battleship_shot, connect4_move
 from ..players import Player
-from .base import (DIFFICULTY_LEVELS, MultiGame, Room,
+from .base import (DIFFICULTY_LEVELS, MultiGame, Room, spend_mirrored_item,
                    normalize_difficulty)
 from .laser import LaserAsteroidsGame
 
@@ -37,7 +37,9 @@ class TwentyFortyEightGame(MultiGame):
         "big": "marathon 5×5 board (Master mastery+)",
     }
     rules = ("Swipe u/d/l/r to slide all tiles. Equal tiles merge. "
-             "Reach 2048 to win, or keep going for a high score. "
+             "Reach 2048 and choose: 'finish' banks the win, or "
+             "'continue' keeps sliding for a high score (the win "
+             "still counts when the board finally fills). "
              "The board is full and no moves left? Game over. "
              "/game 2048 big plays the 5×5 marathon (Master mastery+).")
 
@@ -56,7 +58,8 @@ class TwentyFortyEightGame(MultiGame):
         self._spawn(grid, rng)
         return {"grid": grid, "score": 0, "won": False, "lost": False,
                 "size": size, "locked": locked, "variant": variant,
-                "start": time.time()}
+                "start": time.time(), "done": False, "endless": False,
+                "won_announced": False}
 
     def _spawn(self, grid: list[list[int]], rng: random.Random) -> None:
         n = len(grid)
@@ -154,9 +157,26 @@ class TwentyFortyEightGame(MultiGame):
             out = "⬛ marathon 5×5 — more room, longer road.\n" + out
         return out
 
+    def describe_options(self, room) -> list[str]:
+        s = room.state
+        if s.get("won") and not s.get("endless") and not s.get("done"):
+            return ["finish", "continue"]
+        return ["u", "d", "l", "r"]
+
     def on_move(self, room, player, text, mind):
         s = room.state
         t = text.strip().lower()
+        if s.get("won") and not s.get("endless") and not s.get("done"):
+            if t in {"finish", "end", "stop", "bank"}:
+                # banking the win ends the run — the win settles.
+                s["done"] = True
+                return [self._render(s["grid"], s["score"]),
+                        f"🏆 2048 banked — final score {s['score']}."]
+            if t in {"continue", "keep going", "keepgoing", "endless"}:
+                s["endless"] = True
+                return ["endless mode — keep sliding for a high score. "
+                        "the 2048 win already counts.",
+                        self._render(s["grid"], s["score"])]
         if t not in {"u", "d", "l", "r", "up", "down", "left", "right"}:
             return ["swipe u / d / l / r"]
         direction = t[0]
@@ -173,7 +193,8 @@ class TwentyFortyEightGame(MultiGame):
             s["lost"] = True
         out = [self._render(s["grid"], s["score"])]
         if s["won"] and not s.get("won_announced"):
-            out.append("🏆 you hit 2048! keep going or start over.")
+            out.append("🏆 you hit 2048! 'finish' banks the win, or "
+                       "'continue' to keep sliding for a high score.")
             s["won_announced"] = True
         if s["lost"]:
             out.append(f"game over — final score {s['score']}.")
@@ -183,7 +204,8 @@ class TwentyFortyEightGame(MultiGame):
         return []
 
     def is_over(self, room):
-        return room.state.get("lost", False)
+        return bool(room.state.get("lost", False)
+                    or room.state.get("done", False))
 
     def winner(self, room):
         # reaching 2048 IS the win — even if you keep sliding for a
@@ -192,6 +214,9 @@ class TwentyFortyEightGame(MultiGame):
         if s.get("won"):
             humans = [p for p in room.players if not p.is_ai]
             return humans[0] if humans else "draw"
+        if s.get("lost"):
+            return Player(key="ai:2048", platform="ai",
+                          name="The Board", is_ai=True)
         return None
 
     def final_message(self, room, mind):
@@ -224,7 +249,8 @@ class SnakeGame(MultiGame):
     ai_seats = 0
     move_timeout = 0
     rules = ("Move u/d/l/r. Eat food (+10 pts, +1 length). Don't hit "
-             "the wall or yourself. The board is 10×10.")
+             "the wall or yourself. The board is 10×10. Score 50+ "
+             "before you crash and the run is a win.")
 
     def new_state(self, rng: random.Random) -> dict[str, Any]:
         snake = [(5, 5)]
@@ -290,11 +316,25 @@ class SnakeGame(MultiGame):
             s["snake"].pop()
         return [self._render(s["snake"], s["food"], s["score"], size)]
 
+    def describe_options(self, room) -> list[str]:
+        return ["u", "d", "l", "r"]
+
     def ai_turn(self, room, mind):
         return []
 
     def is_over(self, room):
         return not room.state.get("alive", True)
+
+    def winner(self, room):
+        # solo score-attack: 50+ is a win line the player can see
+        # and aim for — below it, the walls win (same shape as the
+        # other solo house games: a real loser, not a silent draw).
+        s = room.state
+        humans = [p for p in room.players if not p.is_ai]
+        if s.get("score", 0) >= 50:
+            return humans[0] if humans else "draw"
+        return Player(key="ai:snake", platform="ai",
+                      name="The Walls", is_ai=True)
 
     def score(self, room, player):
         return room.state.get("score", 0)
@@ -322,13 +362,29 @@ class ConnectFourGame(MultiGame):
              "is 6 rows × 7 columns. The house thinks ahead — deeper "
              "search on hard/expert; easy genuinely misses wins "
              "sometimes. Pick its strength with "
-             "/game connect4 [easy|normal|hard|expert].")
+             "/game connect4 [easy|normal|hard|expert]. "
+             "An Oracle (/game shop) suggests a column; a Second "
+             "Chance undoes your last move ('undo').")
 
     def new_state(self, rng: random.Random,
                   difficulty: str = "normal") -> dict[str, Any]:
         return {"board": [[0] * 7 for _ in range(6)], "turn": 1,
                 "winner": 0, "moves": 0,
-                "difficulty": normalize_difficulty(difficulty)}
+                "difficulty": normalize_difficulty(difficulty),
+                "history": []}
+
+    def _snapshot(self, room) -> None:
+        """Board snapshot before a drop — the take-back record for
+        a Second Chance undo."""
+        s = room.state
+        s.setdefault("history", []).append({
+            "board": [row[:] for row in s["board"]],
+            "turn": s["turn"], "moves": s["moves"]})
+
+    def describe_options(self, room) -> list[str]:
+        s = room.state
+        return [str(c + 1) for c in range(7)
+                if s["board"][0][c] == 0]
 
     def _drop(self, board: list[list[int]], col: int, player: int) -> int:
         """Drop a disc into col. Returns the row it landed on, or -1 if full."""
@@ -373,11 +429,52 @@ class ConnectFourGame(MultiGame):
     def on_move(self, room, player, text, mind):
         s = room.state
         t = text.strip()
+        if t == "oracle":
+            # 🔮 Oracle: the house's own search suggests the column
+            # — a hint, not a move. The disc stays in your hand.
+            if not spend_mirrored_item(room, player, "oracle"):
+                return ["no Oracle — buy one with "
+                        "'/game shop buy oracle' (🪙 250)."]
+            col = connect4_move([row[:] for row in s["board"]],
+                                s["turn"],
+                                difficulty=self.difficulty(room),
+                                rng=self.rng(room))
+            if col < 0:
+                return ["the board is full — no column to suggest."]
+            return [f"🔮 the Oracle suggests column {col + 1}."]
+        if t == "undo":
+            # Second Chance: rewind to before YOUR last drop — the
+            # board returns to how it was, and the other side moves
+            # again (its reply to your undone move is rewound too).
+            if not spend_mirrored_item(room, player, "second_chance"):
+                return ["no Second Chance — buy one with "
+                        "'/game shop buy second_chance' (🪙 150)."]
+            me = room.players.index(player) + 1 \
+                if player in room.players else s["turn"]
+            hist = s.setdefault("history", [])
+            snap = None
+            for i in range(len(hist) - 1, -1, -1):
+                if hist[i]["turn"] == me:
+                    snap = hist[i]
+                    del hist[i:]
+                    break
+            if snap is None:
+                return ["nothing to undo yet — play a disc first."]
+            s["board"] = [row[:] for row in snap["board"]]
+            s["moves"] = snap["moves"]
+            s["winner"] = 0
+            s["turn"] = 3 - me
+            return [self._render(s["board"]),
+                    "↩️ your last move is undone — the other side "
+                    "moves again."]
         if not t.isdigit() or not (1 <= int(t) <= 7):
             return ["pick a column 1–7"]
         col = int(t) - 1
+        self._snapshot(room)
         row = self._drop(s["board"], col, s["turn"])
         if row < 0:
+            # the column was full — the snapshot is meaningless now.
+            s["history"].pop()
             return ["that column is full"]
         s["moves"] += 1
         if self._check_win(s["board"], s["turn"]):
@@ -398,6 +495,7 @@ class ConnectFourGame(MultiGame):
                             rng=self.rng(room))
         if col < 0:
             return ["no column left — the board is full."]
+        self._snapshot(room)
         self._drop(s["board"], col, me)
         s["moves"] += 1
         name = room.current.name if room.current else "the house"

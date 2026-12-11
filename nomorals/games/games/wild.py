@@ -35,7 +35,8 @@ from ..fairness import draw_int
 from ..fairness import shuffle as fair_shuffle
 from ..players import Player
 from .base import (DIFFICULTY_LEVELS, MultiGame, Room,
-                   normalize_difficulty, table_purse)
+                   normalize_difficulty, spend_mirrored_item,
+                   table_purse)
 
 __all__ = ["WILD_GAMES"]
 
@@ -375,6 +376,16 @@ class PokerGame(MultiGame):
                 out.append(f"the house calls {pay}.")
         return out
 
+    def describe_options(self, room) -> list[str]:
+        # amounts stay typed — a bare 'bet' button would bet the
+        # whole stack, so the buttons are the three safe verbs.
+        s = room.state
+        call = self._to_call(s, room.current.key) \
+            if room.current else 0
+        if call > 0:
+            return ["call", "fold", "allin"]
+        return ["check", "fold", "allin"]
+
     def on_move(self, room, player, text, mind):
         s = room.state
         if s.get("done"):
@@ -589,14 +600,29 @@ class TicTacToeGame(MultiGame):
              "'c' center, 'c1'–'c3' corners, 'e1'–'e4' edges). On "
              "normal and up the house plays perfect minimax: the best "
              "you can do is a draw. On easy it blunders sometimes — "
-             "beating it is the legend. /game ttt [easy|normal|hard|expert].")
+             "beating it is the legend. /game ttt [easy|normal|hard|expert]. "
+             "An Oracle (/game shop) suggests the best square; a "
+             "Second Chance undoes your last move ('undo').")
 
     def new_state(self, rng: random.Random,
                   difficulty: str = "normal") -> dict[str, Any]:
         board = [""] * 9
         return {"board": board, "turn": "X", "over": False,
                 "winner": "", "moves": 0,
-                "difficulty": normalize_difficulty(difficulty)}
+                "difficulty": normalize_difficulty(difficulty),
+                "history": []}
+
+    def describe_options(self, room) -> list[str]:
+        return [str(i + 1) for i, cell in
+                enumerate(room.state["board"]) if not cell]
+
+    def _snapshot(self, room) -> None:
+        """Board snapshot before a placement — the take-back record
+        for a Second Chance undo."""
+        s = room.state
+        s.setdefault("history", []).append({
+            "board": list(s["board"]), "turn": s["turn"],
+            "moves": s["moves"]})
 
     def _house_move(self, room: Room) -> int:
         """The house's square: perfect minimax on normal+, a blundering
@@ -652,6 +678,7 @@ class TicTacToeGame(MultiGame):
             return ["a square 1–9."]
         if s["board"][idx]:
             return [f"square {idx+1} is taken."]
+        self._snapshot(room)
         s["board"][idx] = mark
         s["moves"] += 1
         glyph = "❌" if mark == "X" else "⭕"
@@ -677,6 +704,38 @@ class TicTacToeGame(MultiGame):
 
     def _human_move(self, room: Room, p: Player, text: str) -> list[str]:
         s = room.state
+        t = text.strip().lower()
+        if t == "oracle":
+            # 🔮 Oracle: perfect minimax suggests the best square
+            # for whoever is to move — a hint, not a move.
+            if s.get("over"):
+                return ["the board is done."]
+            if not spend_mirrored_item(room, p, "oracle"):
+                return ["no Oracle — buy one with "
+                        "'/game shop buy oracle' (🪙 250)."]
+            _sc, move = _ttt_minimax(list(s["board"]), s["turn"],
+                                     s["turn"], 0)
+            if move < 0:
+                return ["no move left to suggest."]
+            return [f"🔮 the Oracle suggests square {move + 1}."]
+        if t == "undo":
+            # Second Chance: rewind the last placement (in solo play
+            # the snapshot is from before your move, so the house's
+            # reply to it rewinds too).
+            if not spend_mirrored_item(room, p, "second_chance"):
+                return ["no Second Chance — buy one with "
+                        "'/game shop buy second_chance' (🪙 150)."]
+            hist = s.setdefault("history", [])
+            if not hist:
+                return ["nothing to undo yet — play a square first."]
+            snap = hist.pop()
+            s["board"] = list(snap["board"])
+            s["turn"] = snap["turn"]
+            s["moves"] = snap["moves"]
+            s["over"] = False
+            s["winner"] = ""
+            return ["↩️ your last move is undone.",
+                    self._board_text(room)]
         if len(room.humans) >= 2:
             return self._duel_move(room, p, text)
         if s["over"]:
@@ -688,6 +747,7 @@ class TicTacToeGame(MultiGame):
             return ["a square 1–9."]
         if s["board"][idx]:
             return [f"square {idx+1} is taken."]
+        self._snapshot(room)
         s["board"][idx] = "X"
         s["moves"] += 1
         out = [f"you take {idx+1}.", self._board_text(room)]
@@ -1028,6 +1088,9 @@ class CrapsGame(MultiGame):
         s["bank"][player.key] = self.BUY_IN
         return (f"🎲 {player.name} buys in for 🪙 {self.BUY_IN} "
                 "and joins the craps table.")
+
+    def describe_options(self, room) -> list[str]:
+        return ["roll"]
 
     def on_move(self, room, player, text, mind):
         s = room.state
@@ -1464,13 +1527,14 @@ class WordleGame(MultiGame):
              "5-letter word each turn — 6 tries. Green = right letter "
              "right place, yellow = right letter wrong place, gray = "
              "not in the word. I count each letter only once, the real "
-             "way.")
+             "way. A Letter Reveal (/game shop) gives away one "
+             "position for free — 'reveal'.")
 
     def new_state(self, rng: random.Random) -> dict[str, Any]:
         from ..lexicon import FIVE_LETTERS
         pool = FIVE_LETTERS()
         return {"secret": rng.choice(pool), "guesses": [],
-                "done": False, "max": 6}
+                "done": False, "max": 6, "revealed": []}
 
     def setup(self, room, mind):
         return ("wordle — a 5-letter word, 6 guesses. say the word. "
@@ -1504,6 +1568,23 @@ class WordleGame(MultiGame):
         s = room.state
         if s.get("done"):
             return ["the word is found."]
+        if text.strip().lower() in {"reveal", "letter", "hint"}:
+            # 🔤 Letter Reveal: give away one position the table
+            # hasn't already turned green — no guess spent. The
+            # spend happens only when a letter is actually revealed.
+            known = {i for _g, fb in s["guesses"]
+                     for i, m in enumerate(fb) if m == "g"}
+            known |= {pos for pos, _ch in s.get("revealed", [])}
+            hidden = [i for i in range(5) if i not in known]
+            if not hidden:
+                return ["every letter is already known."]
+            if not spend_mirrored_item(room, player, "letter_reveal"):
+                return ["no Letter Reveal — buy one with "
+                        "'/game shop buy letter_reveal' (🪙 120)."]
+            pos = room.rng().choice(hidden)
+            s.setdefault("revealed", []).append((pos, s["secret"][pos]))
+            return [f"🔤 Letter Reveal: position {pos + 1} is "
+                    f"'{s['secret'][pos]}'. (🔤 spent)"]
         from ..lexicon import FIVE_LETTERS
         guess = _word_of(text)
         if len(guess) != 5:

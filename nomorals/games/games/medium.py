@@ -1,7 +1,7 @@
 """Medium-complexity games: state machines with real phases, roles, and
 economics. Same contract as the easy games — pure state logic over
 ``room.state``, scripted-move testable — but longer arcs: mafia's
-night/day cycle, the shop's ten rounds of price drift, an
+night/day cycle, the market's ten rounds of price drift, an
 investigation's clue-by-clue reveal, an RPG's sixteen-scene campaign.
 """
 from __future__ import annotations
@@ -637,12 +637,15 @@ class MafiaGame(MultiGame):
     #: the DM narrates every night kill and the town's fate
     dm_finale = True
     rules = ("The house is the mafia. You are the town. Each night the "
-             "mafia kills one of you (you'll see who). By day: talk "
+             "mafia kills one of you (you'll see who) — it preys on the "
+             "quiet townsfolk first, so the named humans at the table "
+             "get a fighting chance even in a small group. By day: talk "
              "(your turn = say anything), then vote — most votes "
-             "exposes someone. The town wins by surviving five nights "
-             "or outliving the mafia's credibility; the mafia wins "
-             "when the table stops trusting itself. It's a social game "
-             "— argue, misdirect, survive.")
+             "exposes someone; the last human standing votes double. "
+             "The town wins by surviving five nights or exposing every "
+             "mafia seat; the mafia wins when the table stops trusting "
+             "itself. It's a social game — argue, misdirect, survive. "
+             "Best with 3+ humans — /game join to sit down.")
     howto = ("🔪 Mafia is live — /game join to sit at the table.\n"
              "The house plays the mafia; you're all town. Each night it "
              "claims one of you.\n"
@@ -694,6 +697,12 @@ class MafiaGame(MultiGame):
             s["done"] = True
             out.append("🏁 the table is empty. the mafia owns the "
                        "streets.")
+        elif role == "mafia" and not any(
+                s["roles"].get(k) == "mafia" for k in s["alive"]):
+            # every mafia seat exposed — the town wins outright.
+            s["done"] = True
+            out.append("🏁 every mafia seat is exposed — the town "
+                       "wins. the streets are safe.")
         elif s["kills"] >= s["nights"]:
             s["done"] = True
             out.append("🏁 five nights and the table is still standing. "
@@ -702,6 +711,8 @@ class MafiaGame(MultiGame):
 
     def on_move(self, room, player, text, mind):
         s = room.state
+        if player.key not in s.get("alive", []):
+            return ["you're out of this one — watch from the sidelines."]
         if s["phase"] == "talk":
             s["spoke"].append(player.key)
             s["suspicion"][player.key] = \
@@ -743,9 +754,15 @@ class MafiaGame(MultiGame):
     def _tally(self, room: Room, mind: GameMind) -> list[str]:
         s = room.state
         counts: dict[str, int] = {}
-        for target in s["votes"].values():
+        # the last human standing votes double — a lone town can
+        # still expose the mafia instead of losing every tie 1–1.
+        humans_alive = [k for k in s["alive"]
+                        if not k.startswith("ai:")]
+        for voter, target in s["votes"].items():
             if target:
-                counts[target] = counts.get(target, 0) + 1
+                weight = 2 if (len(humans_alive) == 1
+                               and voter in humans_alive) else 1
+                counts[target] = counts.get(target, 0) + weight
         if not counts:
             out = ["nobody voted. the town is quiet — the mafia "
                    "loves a quiet town."]
@@ -757,7 +774,14 @@ class MafiaGame(MultiGame):
                 for k in leaders:
                     s["suspicion"][k] = min(1.0, s["suspicion"].get(k, 0) + 0.15)
             else:
-                out = self._kill(room, leaders[0])
+                exposed = leaders[0]
+                if s["roles"].get(exposed) == "mafia":
+                    # the voters who named a mafia seat are hunters.
+                    hunters = s.setdefault("mafia_hunters", [])
+                    for voter, target in s["votes"].items():
+                        if target == exposed and voter not in hunters:
+                            hunters.append(voter)
+                out = self._kill(room, exposed)
         if s.get("done"):
             return out
         s["phase"] = "night"
@@ -768,6 +792,10 @@ class MafiaGame(MultiGame):
     def ai_turn(self, room, mind):
         s = room.state
         me = room.current
+        # a voted-out / killed seat stays in room.players, but it is
+        # out of the game — the dead don't talk, vote, or kill.
+        if me is None or me.key not in s.get("alive", []):
+            return []
         if s["phase"] == "talk":
             s["spoke"].append(me.key)
             out = [f"{me.name} (the house, publicly): {mind.choice(('the well dried up the same night the map vanished, interesting', 'i trust the table, but i check the locks', 'who was last at the vault? we should say it out loud'), 'mafia day talk')}"]
@@ -800,10 +828,15 @@ class MafiaGame(MultiGame):
         if s["phase"] == "night":
             mafia = s.get("mafia", [])
             if me.key in mafia and s["kills"] < s["nights"]:
-                victims = [k for k in s["alive"]
-                           if not k.startswith("ai:")]
-                if not victims:
+                # the mafia preys on the quiet townsfolk first: AI
+                # town seats are valid victims and are taken before
+                # any named human, so a small table is survivable.
+                town = [k for k in s["alive"]
+                        if s["roles"].get(k, "town") == "town"]
+                if not town:
                     return []
+                ai_town = [k for k in town if k.startswith("ai:")]
+                victims = ai_town or town
                 pick = mind.vote([room.player(k).name for k in victims],
                                  {k: 1.0 for k in victims},
                                  "you are the mafia; pick tonight's "
@@ -830,6 +863,57 @@ class MafiaGame(MultiGame):
                 return []
         return []
 
+    def on_join(self, room, player, mind):
+        """A human sits down mid-game: they take a dead AI seat's
+        place at the table. The seat they replace keeps its fate —
+        if it was a mafia seat, the mafia moves to another living
+        AI seat (the house is the mafia, never a human); a joiner
+        is always town."""
+        s = room.state
+        current_keys = {p.key for p in room.players}
+        gone = [k for k in list(s.get("alive", []))
+                if k not in current_keys and k.startswith("ai:")]
+        if not gone:
+            # no AI seat was replaced (table had room) — the joiner
+            # is a fresh town seat.
+            if player.key not in s["alive"]:
+                s["alive"].append(player.key)
+            s["roles"][player.key] = "town"
+            s["suspicion"][player.key] = 0.0
+            return f"{player.name} joins the town."
+        old = gone[0]
+        s["alive"] = [player.key if k == old else k
+                      for k in s["alive"]]
+        was_mafia = s["roles"].get(old) == "mafia"
+        s["roles"].pop(old, None)
+        s["suspicion"].pop(old, None)
+        s["roles"][player.key] = "town"
+        s["suspicion"][player.key] = 0.0
+        if was_mafia:
+            s["mafia"] = [k for k in s.get("mafia", []) if k != old]
+            living_ai = [k for k in s["alive"]
+                         if k.startswith("ai:")
+                         and s["roles"].get(k) == "town"]
+            if living_ai:
+                new_mafia = living_ai[0]
+                s["roles"][new_mafia] = "mafia"
+                s["mafia"].append(new_mafia)
+            elif not any(s["roles"].get(k) == "mafia"
+                         for k in s["alive"]):
+                # no mafia seat left to move to — the town has won
+                # by arrival.
+                s["done"] = True
+        # a vote already cast by the replaced seat dies with it.
+        s["votes"].pop(old, None)
+        return (f"{player.name} sits down at the town's table.")
+
+    def describe_options(self, room) -> list[str]:
+        if room.state.get("phase") == "vote":
+            opts = [room.player(k).name for k in room.state["alive"]
+                    if room.player(k) is not None]
+            return opts + ["skip"]
+        return []
+
     def is_over(self, room):
         return room.state.get("done", False)
 
@@ -840,9 +924,23 @@ class MafiaGame(MultiGame):
                            for k in room.state["alive"]
                            if not k.startswith("ai:"))
         if humans_alive:
-            return "draw"  # the table survived together
+            # co-op win: the table survived together (or exposed
+            # every mafia seat) — every human at the table won.
+            return "all"
         return Player(key="ai:mafia", platform="ai", name="The House",
                       is_ai=True)
+
+    def score(self, room, player):
+        s = room.state
+        if player.is_ai:
+            return 0
+        nights = int(s.get("kills", 0))
+        pts = nights * 20
+        if player.key in s.get("alive", []):
+            pts += 100  # survived to the end
+        if player.key in (s.get("mafia_hunters") or []):
+            pts += 50  # named a mafia seat that got exposed
+        return pts
 
     def describe_state(self, room):
         s = room.state
@@ -1221,10 +1319,15 @@ class RpgAdventureGame(MultiGame):
                            if not s["sheets"][p.key]["out"]))
 
 
-# ── 13. shop / economy game ──────────────────────────────────────────────────
+# ── 13. market / trading game ───────────────────────────────────────────────
+#
+# Was "shop" until 2026-12-11: the name collided with the economy shop,
+# so /game shop (and bare /shop) always opened the coin shop and this
+# game could never be started from chat. It is "market" now; the coin
+# shop keeps /game shop.
 
-class ShopGame(MultiGame):
-    name = "shop"
+class MarketGame(MultiGame):
+    name = "market"
     description = "10 rounds of buying low, selling high — beat the house's ledger"
     min_players = 1
     max_players = 4
@@ -1245,9 +1348,13 @@ class ShopGame(MultiGame):
             room.state["wallets"][p.key] = 100
             room.state["goods"][p.key] = []
         self._market(room, mind.rng)
-        return (f"shop — 10 rounds, 🪙 100 each. "
+        return (f"market — 10 rounds, 🪙 100 each. "
                 f"{self._market_text(room)}\n"
                 f"{room.players[0].name}: 'buy N', 'sell N', or 'wait'.")
+
+    def describe_options(self, room) -> list[str]:
+        return ["buy 1", "buy 2", "buy 3",
+                "sell 1", "sell 2", "sell 3", "wait"]
 
     def _market(self, room: Room, rng: random.Random) -> None:
         s = room.state
@@ -1817,5 +1924,5 @@ class InvestigationGame(MultiGame):
 
 MEDIUM_GAMES: tuple[MultiGame, ...] = (
     MafiaGame(), KingOfHillGame(), StoryChainGame(), RpgAdventureGame(),
-    ShopGame(), QuizDuelGame(), InvestigationGame(),
+    MarketGame(), QuizDuelGame(), InvestigationGame(),
 )

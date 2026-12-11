@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
+from nomorals.social.chat.design import number as styled_number
 from nomorals.social.chat.group_surface import GroupStore, GroupSurface
 from tests.frozen_clock import MIDDAY_TS
 
@@ -106,7 +107,11 @@ def test_daily_once_a_day_and_streak_grows(tmp_path):
     surface.handle_message(KEY, "55", username="bola", name="Bola",
                            text="hi")
     out = rt._control_group_daily(_msg())
-    assert "daily claimed" in out.text and "+25" in out.text, out
+    # Key numbers render in the design system's double-struck
+    # digits — assert on the styled form, same helper the reply
+    # itself uses, so the test follows the design.
+    assert ("daily claimed" in out.text
+            and ("+" + styled_number(25)) in out.text), out
     out = rt._control_group_daily(_msg())
     assert "already claimed" in str(out), out
     # LIVE CLOCK (grandfathered, baseline 2 — this read): the
@@ -330,6 +335,10 @@ def test_monetary_policy_throttles_the_faucet(tmp_path):
     surface.handle_message(KEY, "77", username="crim", name="Crim",
                            text="hi")
     econ = surface.economy
+    # 2026-12-11 (games-economy): the issuance throttle is opt-in
+    # per group now (unlimited/off by default) — this test opts the
+    # group in, then the hot-issuance halving must land.
+    econ.set_limit(KEY, "issuance_throttle", True)
     now = MIDDAY_TS
     # Seed HOT ISSUANCE through a channel the policy counts and the
     # earn caps do not bind: conversion-in (§25).  issuance_state
@@ -372,6 +381,12 @@ def test_monetary_policy_seed_does_not_ride_the_faucet(tmp_path):
     surface.handle_message(KEY, "77", username="crim", name="Crim",
                            text="hi")
     econ = surface.economy
+    # 2026-12-11 (games-economy): the 200 daily cap and the issuance
+    # throttle are opt-in per group now (unlimited/off by default) —
+    # this test opts the group into both, then the old saturation
+    # logic applies exactly as before.
+    econ.set_limit(KEY, "earn_daily", 200)
+    econ.set_limit(KEY, "issuance_throttle", True)
     now = MIDDAY_TS
     # Saturate member 55's faucet for today: the message earn (5)
     # + a 195 grind award fills the 200 daily cap exactly.

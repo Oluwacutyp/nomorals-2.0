@@ -29,7 +29,8 @@ from ..ai import GameMind
 from ..players import AI_PLAYER, Player
 
 __all__ = ["Room", "MultiGame", "parse_command", "GAME_COMMANDS",
-           "DIFFICULTY_LEVELS", "DEFAULT_DIFFICULTY", "table_purse"]
+           "DIFFICULTY_LEVELS", "DEFAULT_DIFFICULTY", "table_purse",
+           "spend_mirrored_item"]
 
 #: in-game commands understood by the engine (not the game).
 GAME_COMMANDS = {
@@ -225,6 +226,28 @@ class Room:
             except (TypeError, ValueError):
                 pass
         return room
+
+
+def spend_mirrored_item(room: Room, player: Player, slug: str) -> bool:
+    """Spend one shop item from the room's mirrored inventory.
+
+    The engine snapshots each human's items into
+    ``room.state["inventory"][player.key]`` at setup (and refreshes
+    it on an in-game shop buy); games that spend items mid-match
+    read that snapshot, decrement it here, and record the spend in
+    ``state["consumed"]`` for the engine to reconcile against the
+    real ledger when the room closes. False = none held. This is the
+    one shared implementation — every game's item consumer uses it
+    instead of re-implementing the snapshot/consumed dance.
+    """
+    s = room.state
+    inv = (s.get("inventory") or {}).get(player.key, {})
+    if int(inv.get(slug, 0)) <= 0:
+        return False
+    inv[slug] = int(inv.get(slug, 0)) - 1
+    used = s.setdefault("consumed", {}).setdefault(player.key, {})
+    used[slug] = int(used.get(slug, 0)) + 1
+    return True
 
 
 def table_purse(room: Room) -> Any | None:

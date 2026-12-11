@@ -262,6 +262,88 @@ class PartyStore:
                 return p
         return None
 
+    # ── theme votes: the next party's theme, voted in advance ──
+    # One file per group, next to the party file: theme → voters +
+    # weight. A bought party_theme_vote casts weight 2 (the
+    # "counts double" the shop promises); a plain vote would be
+    # weight 1. Votes are consumed when a party takes the winner
+    # as its theme — never carried across two parties.
+    def _votes_path(self, group_id: str) -> Path:
+        safe = "".join(c if c.isalnum() or c in ("_", "-", ".") else "_"
+                       for c in str(group_id)).strip("_") or "group"
+        return self.data_dir / f"{safe}_theme_votes.json"
+
+    def load_theme_votes(self, group_id: str) -> dict[str, dict[str, Any]]:
+        try:
+            raw = json.loads(
+                self._votes_path(group_id).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(raw, dict):
+            return {}
+        out: dict[str, dict[str, Any]] = {}
+        for key, val in raw.items():
+            if not isinstance(val, dict):
+                continue
+            out[str(key)] = {
+                "name": str(val.get("name") or key),
+                "voters": [str(v) for v in (val.get("voters") or [])],
+                "weight": int(val.get("weight") or 0),
+            }
+        return out
+
+    def save_theme_votes(self, group_id: str,
+                         votes: dict[str, dict[str, Any]]) -> None:
+        try:
+            self.data_dir.mkdir(parents=True, exist_ok=True)
+            tmp = self._votes_path(group_id).with_suffix(".tmp")
+            tmp.write_text(json.dumps(votes, ensure_ascii=False,
+                                      indent=1), encoding="utf-8")
+            tmp.replace(self._votes_path(group_id))
+        except OSError as exc:
+            _log.warning("party theme votes save failed for %s: %s",
+                         group_id, exc)
+
+    def cast_theme_vote(self, group_id: str, member: str, theme: str,
+                        weight: int = 1) -> dict[str, Any] | None:
+        """Cast a (weighted) theme vote for the next party. Returns
+        the theme's tally entry, or None when the theme is blank."""
+        name = (theme or "").strip()[:80]
+        if not name or not member:
+            return None
+        key = name.lower()
+        votes = self.load_theme_votes(group_id)
+        entry = votes.get(key) or {"name": name, "voters": [],
+                                   "weight": 0}
+        entry["name"] = str(entry.get("name") or name)
+        voters = [str(v) for v in (entry.get("voters") or [])]
+        if str(member) not in voters:
+            voters.append(str(member))
+        entry["voters"] = voters
+        entry["weight"] = int(entry.get("weight") or 0) + max(1, int(weight))
+        votes[key] = entry
+        self.save_theme_votes(group_id, votes)
+        return dict(entry)
+
+    def theme_standings(self, group_id: str) -> list[dict[str, Any]]:
+        """Theme tallies, leader first (weight desc, name asc)."""
+        votes = self.load_theme_votes(group_id)
+        return sorted((dict(v) for v in votes.values()),
+                      key=lambda v: (-int(v.get("weight") or 0),
+                                     str(v.get("name") or "").lower()))
+
+    def leading_theme(self, group_id: str) -> str:
+        standings = self.theme_standings(group_id)
+        return str(standings[0]["name"]) if standings else ""
+
+    def take_winning_theme(self, group_id: str) -> str:
+        """Take the leading theme for a new party and clear the
+        ballot — the votes picked ONE party's theme, never two."""
+        winner = self.leading_theme(group_id)
+        if winner:
+            self.save_theme_votes(group_id, {})
+        return winner
+
     def put(self, party: Party) -> None:
         parties = [p for p in self.load(party.group_id) if p.id != party.id]
         parties.append(party)
@@ -295,13 +377,26 @@ class PartyManager:
                  dj_opener: Callable[[dict[str, Any]], str | None] | None = None,
                  trivia_provider: Callable[[Party], dict[str, Any] | None] | None = None,
                  economy_hook: Callable[[str, str, int, str], bool] | None = None,
-                 emit: Callable[[str], None] | None = None) -> None:
+                 emit: Callable[[str], None] | None = None,
+                 activity_hook: Callable[[str, str, str], Any] | None = None) -> None:
         self.store = store or PartyStore()
         self.events = event_store or EventStore()
         self.dj_opener = dj_opener
         self.trivia_provider = trivia_provider
         self.economy_hook = economy_hook
         self._emit = emit
+        # activity_hook: (group_id, member, kind) — records the
+        # GroupEconomy earn-table activity (event_host, event_attend,
+        # trivia_win). Separate from economy_hook (token credits);
+        # fail-soft like everything else here.
+        self.activity_hook = activity_hook
+
+    def _activity(self, party: Party, member: str, kind: str) -> None:
+        if party.rehearsal or self.activity_hook is None:
+            return
+        self._safe(party, f"activity.{kind}",
+                   lambda: self.activity_hook(party.group_id, member,
+                                              kind))
 
     # ── fail-soft core ──
     def _safe(self, party: Party, step: str, fn: Callable[[], Any]) -> Any:
@@ -320,6 +415,21 @@ class PartyManager:
             party.outbox.append(text)
 
     # ── INVITE ──
+    # ── THEME VOTES ──
+    def cast_theme_vote(self, group_id: str, member: str, theme: str,
+                        weight: int = 2) -> dict[str, Any] | None:
+        """A theme vote for the next party. The shop's
+        party_theme_vote buys weight 2 — the vote counts double."""
+        return self.store.cast_theme_vote(group_id, member, theme,
+                                          weight=weight)
+
+    def theme_standings(self, group_id: str) -> list[dict[str, Any]]:
+        return self.store.theme_standings(group_id)
+
+    def take_winning_theme(self, group_id: str) -> str:
+        """Take the ballot winner for a new party (ballot clears)."""
+        return self.store.take_winning_theme(group_id)
+
     def create_party(self, group_id: str, title: str, starts_at: float,
                      host: str = "", theme: str = "",
                      recurrence: str = "") -> Party | None:
@@ -350,6 +460,9 @@ class PartyManager:
                 party.event_id = ev.id
             party.state = "invited"
             self.store.put(party)
+            # the host earns the earn-table's event_host (40) — the
+            # activity hook pays it through the GroupEconomy.
+            self._activity(party, party.host, "event_host")
             flag = " 🧪 rehearsal — points are dry-run" if rehearsal else ""
             self._say(party, f"🎉 **{title}** is on!{flag}\n"
                              f"Theme: {theme or 'open'} · "
@@ -366,6 +479,9 @@ class PartyManager:
             return ""
         result = self._safe(party, "rsvp",
                             lambda: self.events.rsvp(party.event_id, member, choice))
+        if str(choice or "").strip().lower() in ("yes", "y", "going"):
+            # showing up earns the earn-table's event_attend (10).
+            self._activity(party, member, "event_attend")
         return str(result or "")
 
     # ── START ──
@@ -382,7 +498,13 @@ class PartyManager:
         line = self._safe(party, "dj.open", lambda: self.dj_opener(opener)
                           if self.dj_opener is not None else None)
         if not line:
-            line = f"🎧 DJ opens with **{opener.get('title', 'the opener')}** — let's go!"
+            if opener_track is None and party.theme:
+                # The voted theme shapes the night: the DJ opens
+                # with a set in the theme the group voted for.
+                line = (f"🎧 DJ opens with a **{party.theme}** set — "
+                        "the theme the group voted for. Let's go!")
+            else:
+                line = f"🎧 DJ opens with **{opener.get('title', 'the opener')}** — let's go!"
         self._say(party, str(line))
         party.current_track = dict(opener)
         self.store.put(party)
@@ -506,6 +628,8 @@ class PartyManager:
             msg = f"✅ {member} +{points} pts" + (f" 🔥 {streak} streak!" if streak >= 2 else "")
             self._say(party, msg)
             self._check_achievements(party, member, streak)
+            # a correct answer also earns the earn-table's trivia_win
+            self._activity(party, member, "trivia_win")
             if not party.rehearsal and self.economy_hook is not None:
                 credited = self._safe(party, "economy.credit", lambda: self.economy_hook(
                     party.group_id, member, points, f"party trivia: {party.title}"))
@@ -716,6 +840,7 @@ _PARTY_HELP = (
     "/party request <track title>   •   /party vote <track id>\n"
     "/party next   •   /party trivia   •   /party answer <number>\n"
     "/party wall <text>   •   /party react <post id> <emoji>\n"
+    "/party themes — theme votes for the next party\n"
     "/party lastnight\n"
     "Fast variant: /party quick new <title> · start · request · "
     "vote <n> · next · wall · end")
@@ -764,6 +889,46 @@ def party_economy_hook(context: Any = None):
     return hook
 
 
+def party_activity_hook(context: Any = None):
+    """The GroupEconomy activity hook for PartyManager.
+
+    Records the earn-table activity (event_host, event_attend,
+    trivia_win) so the sparks faucet actually pays for party life —
+    the earn table's event rows were unwired before this. Best-effort
+    like the token hook: a failure returns False and the party runs on.
+    """
+    root = _economy_root(context)
+
+    def hook(group_id: str, member: str, kind: str) -> bool:
+        try:
+            from .group_economy import GroupEconomy
+
+            economy = GroupEconomy(
+                data_dir=root) if root else GroupEconomy()
+            return economy.record_activity(group_id, member,
+                                           kind) is not None
+        except Exception as exc:  # noqa: BLE001 - best-effort by design
+            _log.warning("party activity hook failed: %s", exc)
+            return False
+
+    return hook
+
+
+def live_party(context: Any = None,
+               group_id: str = "") -> tuple[Any, Any]:
+    """The live party in a group, with its manager.
+
+    Returns (manager, party) — either may be None. The DJ-request
+    fulfilment (group shop) uses this to queue a bought track into
+    the party that is actually playing.
+    """
+    try:
+        mgr = _party_manager(context)
+        return mgr, _active_party(mgr.store, group_id)
+    except Exception:  # noqa: BLE001 - no party, no crash
+        return None, None
+
+
 def _quiz_bank(context: Any, group_id: str) -> list[dict[str, Any]]:
     """The group's quiz mini-apps as a trivia bank (options + answer)."""
     try:
@@ -808,7 +973,8 @@ def _party_manager(context: Any) -> PartyManager:
 
     return PartyManager(store=store, event_store=events,
                         trivia_provider=trivia,
-                        economy_hook=party_economy_hook(context))
+                        economy_hook=party_economy_hook(context),
+                        activity_hook=party_activity_hook(context))
 
 
 def _active_party(store: PartyStore, group_id: str) -> Party | None:
@@ -827,11 +993,16 @@ def _drain(store: PartyStore, party: Party) -> list[str]:
     return lines
 
 
-def _render_party(party: Party) -> str:
+def _render_party(party: Party,
+                  theme_votes: list[dict[str, Any]] | None = None) -> str:
     lines = [f"🎉 **{party.title}** — {party.state}"
              + (" (rehearsal)" if party.rehearsal else ""),
              f"Host: {party.host}"
              + (f" · theme: {party.theme}" if party.theme else "")]
+    if theme_votes:
+        top = " · ".join(f"{v['name']} ({v['weight']})"
+                         for v in theme_votes[:3])
+        lines.append(f"🗳️ Next-party theme votes: {top}")
     if party.current_track:
         lines.append(f"🎵 Now: {party.current_track.get('title')}")
     ranked = party.queue_ranked()
@@ -890,12 +1061,42 @@ def _control_party(tail: str, context: Any, chat: Any,
         title = title.strip()
         if not title:
             return "Name the party: /party new <title> [| <theme>] [in 2h]"
+        theme = theme.strip()
+        won_note = ""
+        if not theme:
+            # No theme named: the ballot picks this party's theme
+            # and the votes are spent on this one party only.
+            won = manager.take_winning_theme(group_id)
+            if won:
+                theme = won
+                won_note = (f"🗳️ Theme vote winner: **{won}** — "
+                            "the votes picked this party's theme.")
         party = manager.create_party(group_id, title, time.time() + delay,
-                                     who, theme=theme.strip())
+                                     who, theme=theme)
         if party is None:
             return "Couldn't create that party — try a different title."
         lines = _drain(store, party)
+        if won_note:
+            lines.append(won_note)
         return "\n".join(lines) or f"🎉 **{title}** is on the calendar."
+
+    if sub == "themes":
+        # The ballot for the NEXT party — needs no live party.
+        standings = manager.theme_standings(group_id)
+        if not standings:
+            return ("no theme votes yet — /gshop buy "
+                    "party_theme_vote <theme> casts a double vote "
+                    "for the next party.")
+        lines = ["🗳️ Theme votes for the next party:"]
+        for entry in standings:
+            lines.append(
+                f"• **{entry['name']}** — {entry['weight']} vote(s) "
+                f"· {len(entry['voters'])} voter(s)")
+        lines.append(
+            f"Leader: **{standings[0]['name']}** — applied when the "
+            "next party is created without a theme of its own. "
+            "Vote: /gshop buy party_theme_vote <theme>.")
+        return "\n".join(lines)
 
     if sub == "list":
         parties = store.load(group_id)
@@ -914,7 +1115,7 @@ def _control_party(tail: str, context: Any, chat: Any,
         return "No party running here — /party new <title> starts one."
 
     if sub == "show":
-        return _render_party(party)
+        return _render_party(party, manager.theme_standings(group_id))
     if sub == "rsvp":
         choice = rest[0].lower() if rest else ""
         if choice not in ("yes", "no", "maybe"):

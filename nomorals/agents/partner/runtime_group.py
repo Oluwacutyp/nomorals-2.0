@@ -2450,19 +2450,30 @@ class RuntimeGroupMixin:
         except Exception:  # noqa: BLE001 - a grant never breaks chat
             _log.debug("group pin grant failed", exc_info=True)
 
-    def _group_coin_sink(self, chat_key, player, coins, game) -> None:  # type: ignore[no-untyped-def]
+    def _group_coin_sink(self, chat_key, player, coins, game):  # type: ignore[no-untyped-def]
         """GameEngine bridge (P2): a human's in-group game coins
         land in the group purse.  Player keys are
-        ``platform:sender_id`` — the sender id IS the member id."""
+        ``platform:sender_id`` — the sender id IS the member id.
+
+        Returns True when the sparks side credited, False when the
+        group turned the double mint off (``game_double_mint``,
+        default on) — the engine prints the group-share line only
+        for what actually landed.
+        """
         try:
             key = str(getattr(player, "key", "") or "")
             if ":" not in key:
-                return
+                return False
+            surface = self._group_surface()
+            if not surface.economy.limit(chat_key, "game_double_mint"):
+                return False
             member = key.split(":", 1)[1]
-            self._group_surface().game_award(
+            credited = surface.game_award(
                 chat_key, member, int(coins), str(game))
+            return credited > 0
         except Exception:  # noqa: BLE001 - bridge is best-effort
             _log.debug("group coin sink failed", exc_info=True)
+            return False
 
     def _group_wager_purse(self, room):  # type: ignore[no-untyped-def]
         """GameEngine wager-purse source: a GROUP room's table
@@ -7146,6 +7157,68 @@ class RuntimeGroupMixin:
                 + cmd("/lock <type> [action]") + " locks one, " + cmd("/unlock <type>") + " " +
                 "opens it, " + cmd("/gsettings medialock") + " does the same.")
 
+    def _gsettings_economy_limits(self, key, rest, surface) -> str:  # type: ignore[no-untyped-def]
+        """`/gsettings economy_limits [show|<key> <value|off>]` — the
+        per-group economy limits (admins only; the /gsettings
+        admin gate already ran). Every limit defaults to
+        unlimited/off — a limit only exists when the admins set
+        one. ``off`` clears it back to unlimited."""
+        from ...community.group_economy import (
+            LIMIT_DEFAULTS, LIMIT_KEYS)
+        econ = surface.economy
+        parts = str(rest or "").split()
+        if not parts or parts[0].lower() in ("show", "list"):
+            lines = []
+            for name in LIMIT_KEYS:
+                val = econ.limit(key, name)
+                if name == "game_double_mint":
+                    lines.append(
+                        f"game_double_mint: {'on' if val else 'off'}"
+                        " (game wins also mint sparks 1:1 to the "
+                        "group purse)")
+                elif name == "issuance_throttle":
+                    lines.append(
+                        f"issuance_throttle: {'on' if val else 'off'}"
+                        " (activity pays halve when issuance runs hot)")
+                else:
+                    lines.append(
+                        f"{name}: {'unlimited' if val is None else val}")
+            return ("economy limits for this group:\n"
+                    + "\n".join(lines)
+                    + "\nset one: /gsettings economy_limits "
+                      "<key> <value> — or <key> off for unlimited.")
+        name = parts[0].lower()
+        if name not in LIMIT_KEYS:
+            return ("no such limit: " + name + ". Keys: "
+                    + ", ".join(LIMIT_KEYS) + ".")
+        if len(parts) < 2:
+            val = econ.limit(key, name)
+            return (f"{name}: "
+                    f"{'unlimited' if val is None else val}")
+        raw = parts[1].lower()
+        if raw in ("off", "none", "unlimited"):
+            value = LIMIT_DEFAULTS[name]
+        elif name in ("game_double_mint", "issuance_throttle"):
+            if raw in ("on", "true", "yes", "1"):
+                value = True
+            elif raw in ("false", "no", "0"):
+                value = False
+            else:
+                return (f"{name} takes on or off — got {parts[1]}.")
+        else:
+            try:
+                value = int(parts[1])
+            except ValueError:
+                return (f"{name} takes a number or off — got "
+                        f"{parts[1]}.")
+            if value < 0:
+                return f"{name} can't be negative."
+        econ.set_limit(key, name, value)
+        show = ("on" if value is True else
+                "off" if value is False else
+                "unlimited" if value is None else value)
+        return f"economy limit {name} is now {show}."
+
     def _control_gsettings(self, tail, message) -> str:  # type: ignore[no-untyped-def]
         key = self._group_key_or_none(message)
         if key is None:
@@ -7154,6 +7227,11 @@ class RuntimeGroupMixin:
             return "group settings are for admins."
         surface = self._group_surface()
         text = str(tail or "").strip()
+        if text.split(None, 1)[0].lower() == "economy_limits":
+            rest = text.split(None, 1)[1] if len(
+                text.split(None, 1)) > 1 else ""
+            return self._gsettings_economy_limits(key, rest,
+                                                  surface)
         if not text:
             s = surface.store.settings(key)
             mod = s["moderation"]
@@ -20484,6 +20562,44 @@ class RuntimeGroupMixin:
             message, card,
             [[("⛏️ Mine", "mine"), ("🪙 My balance", "balance")]])
 
+    def _control_thanks(self, tail, message) -> str:  # type: ignore[no-untyped-def]
+        """`/thanks @member` — the earn table's helpful_answer (+15
+        sparks) finally has a wire: thank a member for a helpful
+        answer and it pays. No target, no self-thanks, no pay."""
+        key, err = self._economy_gate(message)
+        if err:
+            return err
+        surface = self._group_surface()
+        who = str(tail or "").strip().lstrip("@").split()[0] \
+            if str(tail or "").strip() else ""
+        if not who:
+            return ("thank who? /thanks @username — the helpful "
+                    "answer earns them +15 sparks.")
+        target = None
+        for uid, rec in (surface.store.group(key).get("members")
+                         or {}).items():
+            if (str(rec.get("username") or "").lower() == who.lower()
+                    or str(rec.get("name") or "").lower()
+                    == who.lower()):
+                target = uid
+                break
+        if target is None:
+            return f"no member called @{who} here — check the name."
+        user_id = str(message.sender_id or message.sender or "")
+        if target == user_id:
+            return ("you can't thank yourself — thank someone else's "
+                    "helpful answer.")
+        econ = surface.economy
+        if not econ.is_verified(key, target):
+            econ.verify_member(key, target)
+        entry = econ.record_activity(key, target, "helpful_answer")
+        if entry is None:
+            return ("the thanks didn't land — the earn table's "
+                    "helpful_answer is off or capped in this group "
+                    "(/gsettings economy_limits to check).")
+        return (f"🙏 thanks to @{who} — +{entry.amount} sparks for "
+                "the helpful answer.")
+
     def _control_pay(self, tail, message) -> str:  # type: ignore[no-untyped-def]
         key, err = self._economy_gate(message)
         if err:
@@ -20540,7 +20656,10 @@ class RuntimeGroupMixin:
         user_id = str(message.sender_id or message.sender or "")
         text = str(tail or "").strip()
         if text.lower().startswith("buy "):
-            item_id = text[4:].strip().lower()
+            raw = text[4:].strip()
+            item_id = raw.split(None, 1)[0].lower() if raw else ""
+            arg = raw.split(None, 1)[1].strip() if len(
+                raw.split(None, 1)) > 1 else ""
             from ...community.group_conflict import ARSENAL
             from ...community.group_real_estate import PREMIUM_SHELF
 
@@ -20564,8 +20683,60 @@ class RuntimeGroupMixin:
                         "governance gifts — never from "
                         "sparks.",
                         [[("💎 Rent", "rent")]])
+                if item_id == "vip_shout":
+                    who = (message.sender_username
+                           and f"@{message.sender_username}") \
+                        or message.sender or "a member"
+                    return (f"💎👑 VIP SHOUT-OUT for {who}! "
+                            "premium sting, heard by the whole group.")
                 return (f"💎 {grant['name']} is yours — granted "
                         "for gems and ledgered.")
+            # arg-gated items refuse BEFORE the charge: a DJ request
+            # with no party live, or a nickname with no name, must
+            # never take sparks for nothing.
+            if item_id == "dj_request":
+                if not arg:
+                    return ("DJ Request needs a track: "
+                            "`gshop buy dj_request <track title>`.")
+                from ...community.parties import live_party
+                _mgr, _party = live_party(self.context, key)
+                if _party is None:
+                    return ("no party is live right now — DJ requests "
+                            "queue into a live party. Your sparks were "
+                            "not spent; start a party first.")
+            if item_id == "nickname_change" and not arg:
+                return ("Nickname Change needs a name: "
+                        "`gshop buy nickname_change <name>`.")
+            # Arg-gated items refuse BEFORE the charge: a sticker,
+            # emoji or theme vote with nothing to make/vote on must
+            # never take sparks for nothing.
+            if item_id in ("custom_sticker", "custom_emoji",
+                           "party_theme_vote") and not arg:
+                usage = {
+                    "custom_sticker": (
+                        "Custom Sticker needs a description: "
+                        "`gshop buy custom_sticker <what it should "
+                        "be>` — a laughing cat, a gold rocket…"),
+                    "custom_emoji": (
+                        "Custom Emoji needs a description: "
+                        "`gshop buy custom_emoji <what it should "
+                        "be>` — a laughing cat, a gold rocket…"),
+                    "party_theme_vote": (
+                        "Party Theme Vote needs a theme: "
+                        "`gshop buy party_theme_vote <theme>` — "
+                        "afrobeats, throwback, chill…"),
+                }
+                return usage[item_id]
+            # A sticker/emoji that can't be dropped in this room
+            # refuses before the charge too — the maker itself
+            # would gate, but only after the sparks were taken.
+            if item_id in ("custom_sticker", "custom_emoji"):
+                gate = getattr(self, "_group_gate", None)
+                if gate is not None and not gate(message, "emoji"):
+                    return ("I can make that — but this room isn't "
+                            "claimed for my bot-system posts, so I'm "
+                            "not dropping it here. Your sparks were "
+                            "not spent.")
             grant = surface.economy.buy_status(key, user_id, item_id)
             if grant is None:
                 item = STATUS_SHOP.get(item_id)
@@ -20592,6 +20763,101 @@ class RuntimeGroupMixin:
                     or message.sender or "a member"
                 return (f"📣 SHOUT-OUT for {who}! bought with "
                         "sparks, heard by the whole group.")
+            if item_id == "dj_request":
+                # the pre-charge check found a live party; queue the
+                # bought track at the top of its queue.
+                from ...community.parties import live_party
+                _mgr, _party = live_party(self.context, key)
+                track = None
+                if _mgr is not None and _party is not None:
+                    track = _mgr.request_track(_party, user_id, arg)
+                    if track is not None and _party.queue:
+                        _party.queue.remove(track)
+                        _party.queue.insert(0, track)
+                        _mgr.store.put(_party)
+                if track is None:
+                    # the party ended between check and charge: refund
+                    surface.economy.award(key, user_id,
+                                          int(grant["cost"]),
+                                          "refund: dj_request — party ended",
+                                          ref="refund:dj_request")
+                    return ("the party ended before your track queued — "
+                            "sparks refunded.")
+                return (f"🎧 DJ Request — **{track['title']}** jumps "
+                        "to the front of the party queue!")
+            if item_id == "nickname_change":
+                surface.economy.set_nickname(key, user_id, arg)
+                return (f"✏️ your group nickname is now **{arg}** "
+                        "for a week — it rides the group boards.")
+            if item_id == "party_theme_vote":
+                # The vote is cast AFTER the charge; a vote that
+                # wouldn't land refunds the sparks.
+                from ...community.parties import _party_manager
+
+                mgr = _party_manager(self.context)
+                tally = mgr.cast_theme_vote(key, user_id, arg, weight=2)
+                if tally is None:
+                    surface.economy.award(
+                        key, user_id, int(grant["cost"]),
+                        "refund: party_theme_vote — vote would not land",
+                        ref="refund:party_theme_vote")
+                    return ("your theme vote wouldn't land — sparks "
+                            "refunded.")
+                standings = mgr.theme_standings(key)
+                leader = (standings[0]["name"]
+                          if standings else str(tally["name"]))
+                return (f"🗳️ Double vote cast for "
+                        f"**{tally['name']}** — it now carries "
+                        f"{tally['weight']} vote(s). Leader for the "
+                        f"next party: **{leader}**. The winner "
+                        f"becomes the next party's theme "
+                        f"(/party themes shows the ballot).")
+            if item_id == "custom_sticker":
+                # The maker runs after the charge; a creation or
+                # send failure refunds the sparks — the buyer pays
+                # for a sticker that lands, not for an attempt.
+                result = self._emoji_sticker_and_send(arg, message)
+                if result:
+                    surface.economy.award(
+                        key, user_id, int(grant["cost"]),
+                        "refund: custom_sticker — " + result[:120],
+                        ref="refund:custom_sticker")
+                    return (f"couldn't make that sticker: {result} "
+                            "Your sparks were refunded.")
+                return (f"🎨 Custom sticker made from **{arg}** — "
+                        "sent in this group as a sticker. It's in "
+                        "my sticker shelf too, so it can come back.")
+            if item_id == "custom_emoji":
+                # Creation is real (studio art + the custom-emoji
+                # set + the Telegram pack where the surface
+                # allows). The refund line is creation failure
+                # only: once the emoji exists in /customemoji it
+                # is the buyer's, even if this one send missed.
+                library = self._expression_library()
+                before = set(library.custom_emoji.names())
+                result = self._emoji_create_and_send(arg, message)
+                made = sorted(
+                    set(library.custom_emoji.names()) - before)
+                if not made:
+                    surface.economy.award(
+                        key, user_id, int(grant["cost"]),
+                        "refund: custom_emoji — creation failed",
+                        ref="refund:custom_emoji")
+                    return (f"couldn't create that emoji: {result} "
+                            "Your sparks were refunded.")
+                name = made[0]
+                try:
+                    registry = library.custom_emoji
+                    registry.add(name, owner=user_id, group=key)
+                    library.save_custom_emoji(registry)
+                except Exception:  # noqa: BLE001 - tagging is garnish
+                    _log.debug("custom emoji owner tag failed",
+                               exc_info=True)
+                who = (message.sender_username
+                       and f"@{message.sender_username}") \
+                    or message.sender or "a member"
+                return (f"😀 {result}\nBought with sparks for {who} "
+                        "— it's yours in this group, in /customemoji.")
             return (f"✨ {grant['name']} is yours — granted and "
                     "ledgered.")
         from ...social.chat.typography import Card, sparks
@@ -24342,6 +24608,13 @@ class RuntimeGroupMixin:
             ("Rent standing",
              f"{summary['rent_ready_gems']} 💎", True),
         ])
+        # an Estate Banner (premium shelf) flies over the portfolio
+        if "estate_banner" in (summary.get("premium_owned") or []):
+            card.line("🏳️ **ESTATE BANNER** — this portfolio flies "
+                      "the premium colours")
+        if "gold_nameplate" in (summary.get("premium_owned") or []):
+            card.line("🌟 Golden Nameplate — your name rides gold "
+                      "on the group boards")
         wallet = surface.economy.balance(key, user_id)
         gems = summary["gems"]
         buy_buttons: list = []

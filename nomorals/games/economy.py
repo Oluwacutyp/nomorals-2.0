@@ -23,7 +23,8 @@ __all__ = ["ShopItem", "GameEconomy", "DEFAULT_SHOP",
            # ledger / health / gems / dynamic pricing
            "record_ledger", "economy_health", "render_economy_health",
            "gem_balance", "grant_gems", "spend_gems", "GEM_SHOP",
-           "gem_shop_text", "earn_velocity", "dynamic_price"]
+           "gem_shop_text", "earn_velocity", "dynamic_price",
+           "grant_gem_effect", "gem_effect_active"]
 
 
 @dataclass(frozen=True)
@@ -62,27 +63,36 @@ DEFAULT_SHOP: tuple[ShopItem, ...] = (
              "build a building for free once", "world"),
     ShopItem("veto", "Veto Token", 250,
              "cancel one vote once per game", "political"),
+    # ── queue + clock: for the wait and the timer ──
+    # fast_pass + time_freeze RELISTED 2026-12-11 (were delisted
+    # "no consumer"): fast_pass now jumps the matchmaking queue
+    # (matchmaking.use_fast_pass) and time_freeze now pauses the
+    # turn clock (engine.use_time_freeze). Both are consumed by
+    # /game use <item>, never at settle — buying one only banks it.
     ShopItem("fast_pass", "Fast Pass", 100,
-             "skip one waiting turn", "any"),
+             "jump the matchmaking queue — /game use fast_pass "
+             "while queued", "any"),
+    ShopItem("time_freeze", "Time Freeze", 100,
+             "pause the turn clock for one turn — "
+             "/game use time_freeze on your turn", "any"),
     # ── puzzle power-ups: for the thinking games ──
     ShopItem("xray", "X-Ray", 150,
-             "sudoku: reveal one cell", "sudoku"),
+             "sudoku: reveal a whole row", "sudoku"),
     ShopItem("pencil", "Pencil Marks", 100,
-             "sudoku: auto-fill all pencil marks", "sudoku"),
+             "sudoku: list one cell's candidates", "sudoku"),
     ShopItem("letter_reveal", "Letter Reveal", 120,
              "anagram/cryptogram/wordle: reveal one letter", "any"),
     ShopItem("word_bank", "Word Bank", 200,
-             "anagram: show 3 candidate words", "anagram"),
+             "anagram: show 4 candidate words, one is the answer",
+             "anagram"),
     ShopItem("code_crack", "Code Cracker", 180,
              "cryptogram: reveal the most common letter", "cryptogram"),
     # ── board game aids: for the strategy tables ──
     ShopItem("second_chance", "Second Chance", 150,
              "undo your last move", "any"),
     ShopItem("oracle", "Oracle", 250,
-             "ttt/gomoku/checkers/chess: the house suggests its best move",
+             "ttt/connect4: the house suggests its best move",
              "any"),
-    ShopItem("time_freeze", "Time Freeze", 100,
-             "pause the clock for one turn", "any"),
     # ── boosters: for every game ──
     ShopItem("double_xp", "Double XP Charm", 300,
              "next game pays double XP", "any"),
@@ -110,6 +120,13 @@ class GameEconomy:
         for item in items:
             self._items[item.slug] = item
 
+    def _price(self, base_cost: int) -> int:
+        """The price the player actually pays: the base cost bent by
+        server earn velocity (``dynamic_price``). With no ledger data
+        the base stands — a fresh economy charges list price."""
+        db = getattr(self.store, "db", None)
+        return dynamic_price(int(base_cost), db)
+
     def catalog(self, game: str = "any") -> list[ShopItem]:
         """Everything sellable to a given game (its items + shared ones)."""
         out = [i for i in self._items.values()
@@ -134,8 +151,11 @@ class GameEconomy:
         for item in items:
             if item.slug in ("gear_sword", "gear_armor"):
                 continue  # legacy one-shots: superseded by durable gear below
+            price = self._price(item.cost)
+            tag = (f" (list 🪙 {_number(item.cost)})"
+                   if price != item.cost else "")
             lines.append(f"  {_name(item.name)} ({item.slug}) — "
-                         f"🪙 {_number(item.cost)}"
+                         f"🪙 {_number(price)}{tag}"
                          + (f" · {item.effect}" if item.effect else ""))
         gear_lines = self.gear_catalog_text()
         if gear_lines:
@@ -174,9 +194,12 @@ class GameEconomy:
                 dur_tag = ("∞ unbreakable"
                            if defn.unbreakable
                            else f"{_number(defn.max_durability)} dur")
+                price = self._price(defn.cost)
+                tag = (f" (list 🪙 {_number(defn.cost)})"
+                       if price != defn.cost else "")
                 lines.append(
                     f"  {_name(defn.name)} ({defn.slug}) — "
-                    f"🪙 {_number(defn.cost)} · "
+                    f"🪙 {_number(price)}{tag} · "
                     f"{stats}{set_tag} · {dur_tag}")
         return "\n".join(lines)
 
@@ -203,17 +226,18 @@ class GameEconomy:
                 return False, (f"{gear_defn.name} isn't for sale — it "
                                f"drops from raid bosses. /raid and get "
                                f"lucky.")
+            price = self._price(gear_defn.cost)
             new_balance = self.store.spend_coins(
-                player, gear_defn.cost, f"buy:{slug}")
+                player, price, f"buy:{slug}")
             if new_balance is None:
                 prof = self.store.get_for(player)
-                return False, (f"{gear_defn.name} costs 🪙 {gear_defn.cost} — "
+                return False, (f"{gear_defn.name} costs 🪙 {price} — "
                                f"you have 🪙 {prof.coins}. win games to earn more.")
             try:
                 inst = self.gear.grant(player.key, slug)
             except Exception as exc:  # noqa: BLE001
                 # coins already taken — refund rather than lose them
-                self.store.add_coins(player, gear_defn.cost,
+                self.store.add_coins(player, price,
                                      f"refund:{slug}")
                 return False, f"couldn't forge {gear_defn.name}: {exc}"
             atk, df = effective_stats(gear_defn)
@@ -221,25 +245,83 @@ class GameEconomy:
             dur_note = ("∞ unbreakable — it will never wear or break."
                         if gear_defn.unbreakable
                         else f"{inst.durability} durability.")
-            _ledger_sink(self.store, player, gear_defn.cost, f"shop:{slug}")
-            return True, (f"bought {gear_defn.name} for 🪙 {gear_defn.cost} — "
+            _ledger_sink(self.store, player, price, f"shop:{slug}")
+            return True, (f"bought {gear_defn.name} for 🪙 {price} — "
                           f"{stats}, {dur_note} "
                           f"/equip {slug} to wear it in the arena.")
         item = self._items.get(slug)
         if item is None:
             known = ", ".join(sorted(self._items))
             return False, f"no such item {slug!r}. in stock: {known}"
-        new_balance = self.store.spend_coins(player, item.cost,
+        price = self._price(item.cost)
+        new_balance = self.store.spend_coins(player, price,
                                              f"buy:{slug}")
         if new_balance is None:
             prof = self.store.get_for(player)
-            return False, (f"{item.name} costs 🪙 {item.cost} — you have "
+            return False, (f"{item.name} costs 🪙 {price} — you have "
                            f"🪙 {prof.coins}. win games to earn more.")
         self.store.grant_item(player, slug)
-        _ledger_sink(self.store, player, item.cost, f"shop:{slug}")
-        return True, (f"bought {item.name} for 🪙 {item.cost} — "
+        _ledger_sink(self.store, player, price, f"shop:{slug}")
+        return True, (f"bought {item.name} for 🪙 {price} — "
                       f"{item.effect} (you now have "
                       f"{self.count(player, slug)}).")
+
+    def purchase_gem(self, player: Player, slug: str) -> tuple[bool, str]:
+        """Buy a gem-shop item. Returns (ok, message).
+
+        Every item delivers: loot_reroll reforges the newest loot
+        piece's affixes, streak_freeze banks a missed-day forgive,
+        name_glow lights the name on leaderboards for 30 days, and
+        myth_charm doubles the next raid drop (spent when it pays).
+        A buy whose effect has nothing to land on refuses BEFORE
+        the gems move.
+        """
+        slug = (slug or "").strip().lower()
+        costs = {s: c for s, _d, c in GEM_SHOP}
+        if slug not in costs:
+            return False, (f"no such gem item {slug!r}. in stock: "
+                           f"{', '.join(sorted(costs))}")
+        db = getattr(self.store, "db", None)
+        if db is None:
+            return False, "gems need the database — try again in a live chat."
+        cost = costs[slug]
+        if gem_balance(db, player.key) < cost:
+            return False, (f"{slug} costs {cost}💎 — you have "
+                           f"{gem_balance(db, player.key)}💎. earn gems "
+                           "from achievement unlocks (+5), raid wins "
+                           "(+5) and tournament championships (+25).")
+        if slug == "loot_reroll":
+            if self.gear is None:
+                return False, "no gear store — the reroll has nowhere to land."
+            if self.gear.latest_loot(player.key) is None:
+                return False, ("no loot piece to reforge yet — raid "
+                               "bosses and arena wins drop loot.")
+            if not spend_gems(db, player.key, cost, "gem:loot_reroll"):
+                return False, "the gems moved — try again."
+            inst = self.gear.reroll_latest_loot(player.key)
+            if inst is None:  # the piece vanished mid-buy: refund
+                grant_gems(db, player.key, cost, "refund:loot_reroll")
+                return False, "the loot piece vanished — gems refunded."
+            affixes = ", ".join(n for n, _ in inst.affixes) or "plain"
+            return True, (f"🎲 loot reroll — your "
+                          f"{inst.display_name()} was reforged: "
+                          f"{affixes}.")
+        if not spend_gems(db, player.key, cost, f"gem:{slug}"):
+            return False, "the gems moved — try again."
+        if slug == "streak_freeze":
+            from .daily import grant_freeze
+            n = grant_freeze(db, player.key, 1)
+            return True, (f"🧊 streak freeze banked — you now hold {n}. "
+                          "the next missed day is forgiven automatically.")
+        if slug == "name_glow":
+            grant_gem_effect(db, player.key, "name_glow", days=30)
+            return True, ("✨ your name glows on the leaderboards for "
+                          "30 days.")
+        if slug == "myth_charm":
+            self.store.grant_item(player, "myth_charm")
+            return True, ("💫 myth charm — your next raid drop rolls "
+                          "at double luck. it is spent when it pays off.")
+        return False, f"no such gem item {slug!r}."
 
     def count(self, player: Player, slug: str) -> int:
         return int(self.store.get_for(player).items.get(slug) or 0)
@@ -533,9 +615,59 @@ def gem_shop_text(db: Any, player_key: str) -> str:
              f"(/game gems buy <slug>)"]
     for slug, desc, cost in GEM_SHOP:
         lines.append(f"  {slug:<14} {desc} — {cost}💎")
-    lines.append("gems are earned from achievements, seasons and "
-                 "tournament wins — never sold.")
+    lines.append("gems are earned from achievement unlocks (+5), raid "
+                 "wins (+5) and tournament championships (+25) — "
+                 "never sold.")
     return "\n".join(lines)
+
+
+# ── gem effects: timed prestige granted by the gem shop ───────────────────
+#
+# A small store of (player, effect, expiry): name_glow lives here and
+# the leaderboard render reads it. Effects expire on their own; the
+# render never trusts a row past its expiry.
+
+def _ensure_gem_effects(db: Any) -> None:
+    try:
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS game_gem_effects ("
+            "player_key TEXT NOT NULL, slug TEXT NOT NULL, "
+            "expires_at REAL NOT NULL, "
+            "PRIMARY KEY (player_key, slug))")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def grant_gem_effect(db: Any, player_key: str, slug: str,
+                     days: int = 30) -> float:
+    """Grant a timed gem effect. Returns the expiry timestamp."""
+    _ensure_gem_effects(db)
+    expires = _etime.time() + max(1, int(days)) * 86400.0
+    try:
+        db.execute(
+            "INSERT INTO game_gem_effects (player_key, slug, expires_at) "
+            "VALUES (?, ?, ?) ON CONFLICT(player_key, slug) DO UPDATE "
+            "SET expires_at = excluded.expires_at",
+            (player_key, slug, expires))
+    except Exception:  # noqa: BLE001
+        pass
+    return expires
+
+
+def gem_effect_active(db: Any, player_key: str, slug: str) -> bool:
+    """True while the player holds an unexpired effect."""
+    if db is None:
+        return False
+    _ensure_gem_effects(db)
+    try:
+        rows = db.query(
+            "SELECT expires_at FROM game_gem_effects "
+            "WHERE player_key = ? AND slug = ?",
+            (player_key, slug)) or []
+    except Exception:  # noqa: BLE001
+        return False
+    return bool(rows) and float(rows[0].get("expires_at") or 0) \
+        > _etime.time()
 
 
 # ── dynamic pricing: the shop reads the room ────────────────────────────────

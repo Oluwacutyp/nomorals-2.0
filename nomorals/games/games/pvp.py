@@ -23,7 +23,7 @@ from ..ai import GameMind
 from ..combat import new_fighter, strike, tick_fighter, skill_power_mult
 from ..gamemaster import feed
 from ..players import Player
-from .base import MultiGame, Room
+from .base import MultiGame, Room, spend_mirrored_item
 
 __all__ = ["DuelGame", "RaidGame", "PVP_GAMES"]
 
@@ -561,6 +561,11 @@ class _ArenaCombat:
         if s.get("set_bonus", {}).get(seat):
             msg += f" ✨ {s['set_bonus'][seat]} set bonus active!"
         return msg
+
+    def describe_options(self, room: Room) -> list[str]:
+        # the five core combat verbs — skills, combos, and items stay
+        # typed (they need a name after the verb).
+        return ["attack", "focus", "fury", "defend", "potion"]
 
     # ── one full combat move ──────────────────────────────────────────
     def _do_move(self, room: Room, player: Player, seat: str,
@@ -1162,9 +1167,17 @@ class RaidGame(_ArenaCombat, MultiGame):
         for p in room.humans:
             share = shares.get(p.key, 0)
             chance = self.DROP_BASE + self.DROP_SHARE_BONUS * (share / 100.0)
+            # 🍀 Myth Charm: held charms double the drop chance; a
+            # charm is spent when it actually pays off with a drop.
+            inv = (s.get("inventory") or {}).get(p.key, {})
+            charmed = int(inv.get("myth_charm", 0)) > 0
+            if charmed:
+                chance = min(1.0, chance * 2)
             if rng.random() < chance:
                 out.setdefault(p.key, []).append(
                     rng.choice(RAID_EXCLUSIVE_GEAR))
+                if charmed:
+                    spend_mirrored_item(room, p, "myth_charm")
         return out
 
     def describe_state(self, room: Room) -> str:

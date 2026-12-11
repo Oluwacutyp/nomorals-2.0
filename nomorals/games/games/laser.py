@@ -21,6 +21,10 @@ from .base import GAME_COMMANDS, MultiGame, Room
 __all__ = ["LaserAsteroidsGame"]
 
 #: Exact strings the brain may reply with as moves.
+#: ("png" was dropped 2026-12-11: it saved a frame to a temp path on
+#: the host that chat can never see — the engine's send is text-only,
+#: so the field renders as text here. The PNG frame still exists for
+#: the local CLI, see cmdline/commands/game.py.)
 MOVE_OPTIONS = ("up", "down", "left", "right", "aim 90", "fire",
                 "tick 10", "render")
 
@@ -40,7 +44,8 @@ class LaserAsteroidsGame(MultiGame):
         "Destroying a rock scores by size — small rocks pay 100, medium "
         "50, large 25 — and big rocks split into two smaller ones. "
         "A rock hit costs 10 health; at 0 the game is over. "
-        "render shows the field again; png saves one frame as a picture."
+        "render shows the field again. The field renders as text in "
+        "chat — score 100+ before you die and the run is a win."
     )
 
     # ── state ────────────────────────────────────────────────────────────
@@ -74,9 +79,10 @@ class LaserAsteroidsGame(MultiGame):
         if verb == "render":
             return [game.render_text()]
         if verb == "png":
-            path = Path(tempfile.gettempdir()) / f"laser-{room.id}.png"
-            game.render_png(str(path))
-            return [f"frame saved to {path}", game.render_text()]
+            # removed 2026-12-11: the frame went to a temp path on
+            # the host that chat can never see. Text rendering only.
+            return ["the field renders as text in chat — no picture "
+                    "here. 'render' shows it again."]
         if verb == "tick":
             parts = t.split()
             count = 1
@@ -93,7 +99,7 @@ class LaserAsteroidsGame(MultiGame):
             self._save(room, game)
             return events + [game.render_text()]
         return ["move: up / down / left / right / aim <deg> / fire / "
-                "tick [n] / render / png"]
+                "tick [n] / render"]
 
     def ai_turn(self, room: Room, mind: Any) -> list[str]:
         return []
@@ -108,8 +114,7 @@ class LaserAsteroidsGame(MultiGame):
             return False
         if words[0] in GAME_COMMANDS:
             return len(words) == 1
-        if words[0] in ("up", "down", "left", "right", "fire", "render",
-                        "png"):
+        if words[0] in ("up", "down", "left", "right", "fire", "render"):
             return len(words) == 1
         if words[0] == "aim":
             if len(words) != 2:
@@ -135,6 +140,15 @@ class LaserAsteroidsGame(MultiGame):
     # ── outcome ──────────────────────────────────────────────────────────
     def is_over(self, room: Room) -> bool:
         return bool(room.state.get("game_over", False))
+
+    def winner(self, room: Room) -> Player | str | None:
+        # solo score-attack: 100+ (one small rock) is a win line the
+        # player can see and aim for — below it, the rocks win.
+        humans = [p for p in room.players if not p.is_ai]
+        if int(room.state.get("score", 0)) >= 100:
+            return humans[0] if humans else "draw"
+        return Player(key="ai:laser", platform="ai",
+                      name="The Rocks", is_ai=True)
 
     def score(self, room: Room, player: Player) -> int:
         return int(room.state.get("score", 0))

@@ -87,8 +87,15 @@ TOKEN_DISCLAIMER = (
 )
 
 #: Earn caps per member per period (in token units).
+#: LEGACY defaults only — the live values are the per-group limits
+#: (``token_earn_daily`` / ``token_earn_weekly`` in the group
+#: economy's ``economy_limits``, None = unlimited by default). A cap
+#: only bites when the group's admins set one.
 EARN_CAPS: dict[str, int] = {"daily": 500, "weekly": 2000}
 #: Transfer caps per member per period (in token units).
+#: Legacy defaults only — see EARN_CAPS; the live values are the
+#: per-group ``token_transfer_daily`` / ``token_transfer_weekly``
+#: limits (None = unlimited by default).
 TRANSFER_CAPS: dict[str, int] = {"daily": 1000, "weekly": 4000}
 #: Repeat same-kind earns inside this window decay.
 DECAY_WINDOW_S = 3600.0
@@ -316,12 +323,30 @@ class TokenEconomy:
         self._flags = [f for f in self._flags if f["member"] != member]
         return before - len(self._flags)
 
+    def _limit(self, key: str) -> Any:
+        """One per-group token limit (None = unlimited, the default).
+        Reads the group's ``economy_limits`` through the wrapped
+        GroupEconomy — one settings surface for every ledger."""
+        try:
+            return self._economy.limit(self.group_id, key)
+        except Exception:  # noqa: BLE001 - limits never block an earn
+            return None
+
     def _velocity_check(self, member: str, kind: str, now: float) -> bool:
-        """True when velocity is abusive: too many same-kind entries lately."""
+        """True when velocity is abusive: too many same-kind entries lately.
+
+        The tripwire only exists when the group set one
+        (``token_velocity_earns`` / ``token_velocity_transfers``);
+        unlimited by default, so a busy member is never flagged
+        for simply being active.
+        """
         window_start = now - VELOCITY_WINDOW_S
-        kinds = {"earn": ("earn", VELOCITY_MAX_EARNS),
-                 "transfer": ("transfer_out", VELOCITY_MAX_TRANSFERS)}
+        kinds = {"earn": ("earn", self._limit("token_velocity_earns")),
+                 "transfer": ("transfer_out",
+                              self._limit("token_velocity_transfers"))}
         want, limit = kinds[kind]
+        if limit is None:
+            return False
         recent = sum(1 for e in self.entries(member)
                      if e.kind == want and e.ts >= window_start)
         if recent >= limit:
@@ -373,8 +398,14 @@ class TokenEconomy:
         amount = int(base_amount * (DECAY_FACTOR ** repeats))
         if amount <= 0:
             return None
-        for period, cap in EARN_CAPS.items():
-            if self._earned_in_period(member, period, now) + amount > cap:
+        # per-group earn caps (token_earn_daily / token_earn_weekly):
+        # None = unlimited, the default — a cap only bites when the
+        # group's admins set one via /gsettings economy_limits.
+        for period in ("daily", "weekly"):
+            cap = self._limit(f"token_earn_{period}")
+            if cap is not None and (
+                    self._earned_in_period(member, period, now)
+                    + amount > cap):
                 self._flag(member, f"earn_cap_{period}",
                            f"earn of {amount} would exceed {period} cap {cap}")
                 return None
@@ -397,8 +428,11 @@ class TokenEconomy:
             return False
         if self._velocity_check(sender, "transfer", now):
             return False
-        for period, cap in TRANSFER_CAPS.items():
-            if self._transferred_in_period(sender, period, now) + amount > cap:
+        for period in ("daily", "weekly"):
+            cap = self._limit(f"token_transfer_{period}")
+            if cap is not None and (
+                    self._transferred_in_period(sender, period, now)
+                    + amount > cap):
                 self._flag(sender, f"transfer_cap_{period}",
                            f"transfer of {amount} would exceed {period} cap {cap}")
                 return False

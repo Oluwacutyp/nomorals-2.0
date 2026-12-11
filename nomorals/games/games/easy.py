@@ -16,7 +16,7 @@ from typing import Any
 from ...core.logging_setup import get_logger
 from ..ai import GameMind
 from ..players import Player
-from .base import MultiGame, Room
+from .base import MultiGame, Room, spend_mirrored_item as _spend_item
 
 _log = get_logger(__name__)
 
@@ -714,6 +714,8 @@ class HangmanGame(MultiGame):
 
 # ── 3. number guess battle ───────────────────────────────────────────────────
 
+
+
 class NumberGuessGame(MultiGame):
     name = "numberguess"
     description = "both of you pick a secret 1–100 — first to crack the other's wins"
@@ -724,7 +726,9 @@ class NumberGuessGame(MultiGame):
     rules = ("You both secretly pick a number 1–100. Then you trade "
              "guesses: you guess mine, I guess yours, with high/low "
              "feedback. First to hit the other's exact number wins. "
-             "The house plays perfect bisection — bring it.")
+             "The house plays perfect bisection — bring it. A Lucky "
+             "Coin (/game shop) jinxes one killing house guess — the "
+             "house loses your scent for the rest of the battle.")
 
     def new_state(self, rng: random.Random) -> dict[str, Any]:
         return {"phase": "pick", "p_secret": None, "a_secret": None,
@@ -769,6 +773,18 @@ class NumberGuessGame(MultiGame):
         # the house guesses the player's number (perfect bisection)
         guess = mind.number(s["p_lo"], s["p_hi"])
         if guess == s["p_secret"]:
+            if _spend_item(room, player, "lucky_coin"):
+                # the coin jinxes the killing guess: the house's
+                # window narrows AWAY from the true number, so it
+                # loses the scent for the rest of the battle.
+                if guess < 100:
+                    s["p_lo"] = guess + 1
+                else:
+                    s["p_hi"] = guess - 1
+                out.append(f"🍀 Lucky Coin! the house had **{guess}** — "
+                           "the coin jinxes it and the house loses your "
+                           "scent. your move.")
+                return out
             room.state["done"] = "house"
             out.append(f"house guessed **{guess}** — that's your number. "
                        "house wins.")
@@ -1000,6 +1016,12 @@ class TwoTruthsGame(MultiGame):
             return self._resolve(room)
         return []
 
+    def describe_options(self, room) -> list[str]:
+        # voting and reveal are 1/2/3 taps; posting is free text.
+        if room.state.get("phase") in ("voting", "reveal"):
+            return ["1", "2", "3"]
+        return []
+
     def is_over(self, room):
         return room.state.get("done", False)
 
@@ -1029,12 +1051,17 @@ class WyrrGame(MultiGame):
     move_timeout = 60
     rules = ("Would you rather — each player in turn answers 1 or 2. "
              "When the table has all answered, the picks are revealed "
-             "and the next pair lands. 5 rounds, participation pays.")
+             "and the next pair lands. 5 rounds — the player who sides "
+             "with the table's majority most often wins (10 pts per "
+             "majority pick).")
 
     def new_state(self, rng: random.Random) -> dict[str, Any]:
         pairs = rng.sample(list(WYRR_PAIRS), 5)
         return {"pairs": pairs, "idx": 0, "answers": {},
-                "rounds": 5}
+                "rounds": 5, "agree": {}}
+
+    def describe_options(self, room) -> list[str]:
+        return ["1", "2"]
 
     def setup(self, room, mind):
         a, b = room.state["pairs"][0]
@@ -1064,6 +1091,23 @@ class WyrrGame(MultiGame):
     def _next_round(self, room: Room, mind: GameMind) -> list[str]:
         s = room.state
         a, b = s["pairs"][s["idx"]]
+        # majority-agreement scoring: the pick most of the table made
+        # is the majority; everyone on it banks +1 agreement. A tied
+        # table has NO majority — nobody banks (a 1–1 split is not
+        # a majority for either side, and awarding it would make a
+        # two-player game unwinnable-as-a-draw).
+        picks = [v for v in s["answers"].values() if v in (1, 2)]
+        if picks.count(1) > picks.count(2):
+            majority = 1
+        elif picks.count(2) > picks.count(1):
+            majority = 2
+        else:
+            majority = None
+        agree = s.setdefault("agree", {})
+        if majority is not None:
+            for p in room.players:
+                if s["answers"].get(p.key) == majority:
+                    agree[p.key] = int(agree.get(p.key, 0)) + 1
         lines = ["the table says:"]
         for p in room.players:
             pick = s["answers"].get(p.key)
@@ -1071,6 +1115,11 @@ class WyrrGame(MultiGame):
                 lines.append(f"  {p.name} → {a[:40]}")
             elif pick == 2:
                 lines.append(f"  {p.name} → {b[:40]}")
+        if majority is None:
+            lines.append("split — no majority this round.")
+        else:
+            lines.append(f"majority: {majority} "
+                         f"({'· '.join(f'{room.player(k).name if room.player(k) else k} {v}' for k, v in sorted(agree.items(), key=lambda kv: -kv[1])) or '—'})")
         s["answers"] = {}
         s["idx"] += 1
         if s["idx"] >= s["rounds"]:
@@ -1098,10 +1147,18 @@ class WyrrGame(MultiGame):
         return room.state.get("done", False)
 
     def winner(self, room):
-        return "draw"  # participation game — the ledger gets the points
+        # most majority picks wins; a tie at the top is a real draw.
+        agree = room.state.get("agree", {}) or {}
+        if not agree:
+            return "draw"
+        top = max(agree.values())
+        leaders = [k for k, v in agree.items() if v == top]
+        if len(leaders) > 1:
+            return "draw"
+        return room.player(leaders[0])
 
     def score(self, room, player):
-        return room.state["rounds"]
+        return int(room.state.get("agree", {}).get(player.key, 0)) * 10
 
 
 # ── 6. spy (the house holds a word you never see) ────────────────────────────
@@ -1186,6 +1243,14 @@ class SpyGame(MultiGame):
 
     def ai_turn(self, room, mind):
         return []
+
+    def score(self, room, player):
+        # clean rounds pay; walking free pays a bonus on top.
+        s = room.state
+        if player.is_ai:
+            return 0
+        return int(s.get("wins", 0)) * 50 + \
+            (50 if s.get("done") == "player" else 0)
 
     def is_over(self, room):
         return "done" in room.state
@@ -1611,6 +1676,9 @@ class RpsGame(MultiGame):
     def setup(self, room, mind):
         return "rock paper scissors, first to 3. type rock, paper or scissors."
 
+    def describe_options(self, room) -> list[str]:
+        return ["rock", "paper", "scissors"]
+
     def on_move(self, room, player, text, mind):
         s = room.state
         guess = text.strip().lower()
@@ -1662,7 +1730,9 @@ class DigitMemoryGame(MultiGame):
     ai_seats = 0
     move_timeout = 120
     rules = ("I show you digits, you type them back. Each round adds a "
-             "digit. Survive 8 rounds.")
+             "digit. Survive 8 rounds. One wrong digit ends it — unless "
+             "a Lucky Coin (/game shop) is in your pocket, which absorbs "
+             "one mistake.")
 
     def new_state(self, rng: random.Random) -> dict[str, Any]:
         return {"round": 0, "number": "", "best": 0}
@@ -1689,6 +1759,10 @@ class DigitMemoryGame(MultiGame):
                         f"brain, not a phone."]
             return [f"correct. now: {s['number']} "
                     f"({len(s['number'])} digits)"]
+        if _spend_item(room, player, "lucky_coin"):
+            return [f"🍀 Lucky Coin absorbs the mistake — it was "
+                    f"{target}, but the coin buys you one retry. "
+                    f"same number: {target}"]
         s["done"] = "house"
         return [f"that's not it — it was {target}. "
                 f"best round: {s['best']}."]

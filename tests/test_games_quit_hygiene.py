@@ -66,7 +66,9 @@ GAME_MOVES = [
     ("roulette", "dm", "red 10"),
     ("rpg", "dm", "north"),
     ("rps", "dm", "rock"),
-    ("shop", "dm", "buy torch"),
+    ("market", "dm", "buy 1"),  # was ("shop", …, "buy torch"):
+    # the shop game is the market game now (2026-12-11) and it
+    # trades by slot number, not item name.
     ("slots", "dm", "spin"),
     ("snake", "dm", "up"),
     ("spy", "dm", "bob"),

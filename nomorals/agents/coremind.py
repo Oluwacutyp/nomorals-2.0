@@ -172,8 +172,12 @@ GAME_ALIASES: dict[str, str] = {
     "rpg adventure": "rpg",
     "rpg": "rpg",
     "dungeon": "rpg",
-    "shop game": "shop",
-    "shop": "shop",
+    # the shop game is the market game now (2026-12-11: /game shop
+    # was shadowed by the economy shop) — NL keeps working.
+    "shop game": "market",
+    "shop": "market",
+    "market game": "market",
+    "market": "market",
     "quiz duel": "duel",
     "duel": "duel",
     "pvp": "pvp",
@@ -245,7 +249,7 @@ GAME_ALIASES: dict[str, str] = {
 #: by the self-improvement arena control command — it stays /game arena).
 COMMAND_STARTABLE = [
     "wordchain", "hangman", "numberguess", "two_truths", "wyrr", "spy",
-    "auction", "trivia", "mafia", "king", "story", "rpg", "shop", "duel",
+    "auction", "trivia", "mafia", "king", "story", "rpg", "market", "duel",
     "case", "world", "escape", "political",
     # wild / arcade / casino / inbox — every engine game is NL-startable
     # in the owner's DM (wave F2)
@@ -802,9 +806,9 @@ def _game_intent(text: str, live_game: str | None) -> Intent | None:
         action = "economy"
         target = ""
         m = re.search(r"\bbuy\s+(.+)", prose, re.I)
-        if m and (live_game or name == "shop"):
+        if m and (live_game or name == "market"):
             target = f"buy {m.group(1).strip()}"
-        elif name == "shop" and has_play:
+        elif name == "market" and has_play:
             pass  # falls through to start below
         elif _RE_URL.search(text):
             # "buy" inside a URL-carrying message is the WEB

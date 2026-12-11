@@ -32,7 +32,7 @@ GAME_CLUSTERS: dict[str, list[str]] = {
     "puzzle": ["sudoku", "2048", "minesweeper", "bullscows",
                "concentration", "digitmemory"],
     "creative": ["storychain", "rpg", "escaperoom", "world", "political"],
-    "party": ["auction", "numberguess", "rps", "shop"],
+    "party": ["auction", "numberguess", "rps", "market"],
 }
 
 

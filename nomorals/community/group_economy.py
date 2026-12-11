@@ -107,15 +107,47 @@ EARN_TABLE: dict[str, int] = {
     "helpful_answer": 15,   # a member's answer marked helpful
     "event_host": 40,       # hosted a group event / party
     "event_attend": 10,     # showed up (RSVP yes + attended)
-    "invite_joined": 25,    # invited someone who actually joined
     "streak_day": 5,        # one more day on a daily streak
     "trivia_win": 10,       # party trivia correct answer (base)
     "quest": 0,             # quests pay their own table amount (see QUESTS)
     "mining_claim": 0,      # mining pays the decaying claim rate
 }
+# "invite_joined" was REMOVED 2026-12-11: no signal exists anywhere
+# for who invited a joiner (Telegram doesn't reliably provide one),
+# so the earn and its quest could never pay. An earn table entry
+# with no signal is a promise that never lands.
+
+#: Per-group economy limits (``economy_limits`` store, per group).
+#: Every limit is OPTIONAL — None means unlimited, and unlimited is
+#: the default (user rule 2026-12-09: no hard caps; any limit that
+#: remains must be user-configurable with unlimited as the default).
+#: ``EARN_CAPS`` below is kept as the legacy shape for readers/tests
+#: that reference it — the live enforcement reads the per-group
+#: limits, which default to no caps at all.
+LIMIT_KEYS: tuple[str, ...] = (
+    "earn_daily", "earn_weekly", "rob_max", "work_max",
+    "daily_streak_cap", "issuance_throttle", "game_double_mint",
+    # the token-economy caps live here too, so one /gsettings
+    # surface governs every ledger in the group.
+    "token_earn_daily", "token_earn_weekly",
+    "token_transfer_daily", "token_transfer_weekly",
+    "token_velocity_earns", "token_velocity_transfers",
+)
+LIMIT_DEFAULTS: dict[str, Any] = {
+    "earn_daily": None, "earn_weekly": None, "rob_max": None,
+    "work_max": None, "daily_streak_cap": None,
+    "issuance_throttle": False,  # the halving faucet: off by default
+    "game_double_mint": True,    # wins pay coins AND sparks: on
+    # token caps: all unlimited by default (None = no cap) — a cap
+    # only exists when the group's admins set one.
+    "token_earn_daily": None, "token_earn_weekly": None,
+    "token_transfer_daily": None, "token_transfer_weekly": None,
+    "token_velocity_earns": None, "token_velocity_transfers": None,
+}
 
 #: Per-member earn caps per period. Caps count real earns (quests,
 #: activity, mining) — not transfers in, not treasury grants.
+#: Legacy defaults only — see LIMITS above for the live values.
 EARN_CAPS: dict[str, int] = {"daily": 200, "weekly": 800}
 
 #: Bank vaults + jackpot live under pseudo-members, the treasury's
@@ -163,9 +195,8 @@ QUESTS: dict[str, dict[str, Any]] = {
     "helpful_3": {"name": "Helpful Hands", "period": "daily",
                   "kind": "helpful_answer", "need": 3, "reward": 30,
                   "blurb": "3 helpful answers in a day"},
-    "invite_1": {"name": "Bring a Friend", "period": "weekly",
-                 "kind": "invite_joined", "need": 1, "reward": 25,
-                 "blurb": "Invite someone who joins this week"},
+    # "invite_1" was REMOVED 2026-12-11 with its earn-table entry:
+    # no inviter signal exists, so the quest could never complete.
     "streak_7": {"name": "Week Warrior", "period": "weekly",
                  "kind": "streak_day", "need": 7, "reward": 50,
                  "blurb": "Active 7 days in a week"},
@@ -183,16 +214,41 @@ STATUS_SHOP: dict[str, dict[str, Any]] = {
                   "blurb": "The bot shouts you out in the group"},
     "pinned_message": {"name": "Pinned Message", "cost": 60,
                        "blurb": "Your message pinned for 24h"},
+    # custom_sticker + custom_emoji + party_theme_vote RELISTED
+    # 2026-12-11 (were delisted "no consumer"): the sticker maker
+    # (expression.create_emoji_sticker) and the custom-emoji set
+    # (expression.CustomEmojiRegistry + Telegram pack) are real
+    # systems the shop now buys into, and party theme votes are
+    # real ballots in parties.PartyStore that the next party
+    # takes as its theme. All three need an argument — the
+    # handler refuses before charging when it is missing.
     "custom_sticker": {"name": "Custom Sticker", "cost": 80,
-                       "blurb": "A sticker made from your words"},
+                       "blurb": "A sticker made from your words, "
+                                "sent in the group "
+                                "(buy as: gshop buy custom_sticker "
+                                "<what it should be>)",
+                       "needs_arg": True},
     "custom_emoji": {"name": "Custom Emoji", "cost": 80,
-                     "blurb": "A group emoji in your honour"},
-    "dj_request": {"name": "DJ Request", "cost": 50,
-                   "blurb": "Your track jumps the party queue"},
+                     "blurb": "A custom emoji in your honour, made "
+                              "and registered for real "
+                              "(buy as: gshop buy custom_emoji "
+                              "<what it should be>)",
+                     "needs_arg": True},
     "party_theme_vote": {"name": "Party Theme Vote", "cost": 40,
-                         "blurb": "Your theme pick counts double next party"},
+                         "blurb": "Your theme pick counts double "
+                                  "for the next party "
+                                  "(buy as: gshop buy party_theme_vote "
+                                  "<theme>)",
+                         "needs_arg": True},
+    "dj_request": {"name": "DJ Request", "cost": 50,
+                   "blurb": "Your track jumps the live party queue "
+                            "(buy as: gshop buy dj_request <track>)",
+                   "needs_arg": True},
     "nickname_change": {"name": "Nickname Change", "cost": 20,
-                        "blurb": "A new group nickname for a week"},
+                        "blurb": "A new group nickname for a week "
+                                 "(buy as: gshop buy nickname_change "
+                                 "<name>)",
+                        "needs_arg": True},
 }
 
 #: Mining: first claim of the day pays this; each further claim that day
@@ -510,6 +566,56 @@ class GroupEconomy:
                 f"group economy save failed for {group_id}/{name}: "
                 f"{exc} — the operation was not committed") from exc
 
+    # ── per-group economy limits (2026-12-11) ─────────────────────
+    # Every limit is opt-in: None = unlimited, and unlimited is the
+    # default. Stored in the group's own ``economy_limits`` file so
+    # each group tunes its own economy; /gsettings economy_limits
+    # reads and writes them.
+
+    def get_limits(self, group_id: str) -> dict[str, Any]:
+        stored = self._load_json(group_id, "economy_limits", {}) or {}
+        out = dict(LIMIT_DEFAULTS)
+        for key in LIMIT_KEYS:
+            if key in stored:
+                out[key] = stored[key]
+        return out
+
+    def set_limit(self, group_id: str, key: str,
+                  value: Any) -> dict[str, Any] | None:
+        """Set one limit (None = unlimited). Returns the new limits
+        dict, or None for an unknown key."""
+        if key not in LIMIT_KEYS:
+            return None
+        stored = self._load_json(group_id, "economy_limits", {}) or {}
+        stored[key] = value
+        self._save_json(group_id, "economy_limits", stored)
+        return self.get_limits(group_id)
+
+    def limit(self, group_id: str, key: str) -> Any:
+        return self.get_limits(group_id).get(key)
+
+    # ── nicknames (status shop: nickname_change) ───────────────────
+    # A bought nickname rides the member's label on group boards for
+    # a week, then falls off on its own. Stored here, applied in the
+    # surface's _member_label.
+
+    def set_nickname(self, group_id: str, member: str, name: str,
+                     days: int = 7, now: float | None = None) -> None:
+        now = now if now is not None else time.time()
+        nicks = self._load_json(group_id, "nicknames", {}) or {}
+        nicks[member] = {"name": (name or "").strip()[:40],
+                         "until": now + max(1, days) * 86400}
+        self._save_json(group_id, "nicknames", nicks)
+
+    def nickname(self, group_id: str, member: str,
+                 now: float | None = None) -> str:
+        now = now if now is not None else time.time()
+        nicks = self._load_json(group_id, "nicknames", {}) or {}
+        rec = nicks.get(member) or {}
+        if rec and float(rec.get("until") or 0) > now:
+            return str(rec.get("name") or "")
+        return ""
+
     def _ledger(self, group_id: str) -> list[LedgerEntry]:
         # The ledger is the money: an existing-but-unreadable
         # ledger file is NOT an empty ledger.  Reading it as empty
@@ -734,12 +840,14 @@ class GroupEconomy:
               op_id: str = "") -> LedgerEntry | None:
         """Credit points for real activity. Returns None when blocked.
 
-        Blocked when: unverified member, non-positive amount, or either
-        earn cap (daily / weekly) would be exceeded. Caps are enforced
-        here, in the one place all earns flow through. With ``op_id``,
-        a retry returns the ORIGINAL entry — the receipt — before any
-        cap check: the award already happened, so it is never paid
-        twice and never re-judged.
+        Blocked when: unverified member, non-positive amount, or a
+        per-group earn cap (daily / weekly) the GROUP set would be
+        exceeded. Caps are enforced here, in the one place all earns
+        flow through — and they are opt-in: unset means unlimited
+        (user rule 2026-12-09). With ``op_id``, a retry returns the
+        ORIGINAL entry — the receipt — before any cap check: the
+        award already happened, so it is never paid twice and never
+        re-judged.
         """
         now = now if now is not None else time.time()
         amount = int(amount)
@@ -752,8 +860,13 @@ class GroupEconomy:
                     return found[0]
             if not self.is_verified(group_id, member):
                 return None
-            for period, cap in EARN_CAPS.items():
-                if self._earned_in_period(group_id, member, period, now) + amount > cap:
+            limits = self.get_limits(group_id)
+            for period, key in (("daily", "earn_daily"),
+                                ("weekly", "earn_weekly")):
+                cap = limits.get(key)
+                if cap is None:
+                    continue  # unlimited — the default
+                if self._earned_in_period(group_id, member, period, now) + amount > int(cap):
                     self._flag(group_id, member, f"earn_cap_{period}",
                                f"earn of {amount} would exceed {period} cap {cap}")
                     return None
@@ -872,8 +985,10 @@ class GroupEconomy:
             if amount > 0:
                 # Monetary policy: when issuance runs hot, the faucet
                 # halves — visibly (issuance_state is on /treasury),
-                # never silently.
-                if self.issuance_state(group_id, now=now)["throttled"]:
+                # never silently. The throttle is opt-in per group
+                # (issuance_throttle, default off — unlimited default).
+                if self.limit(group_id, "issuance_throttle") and \
+                        self.issuance_state(group_id, now=now)["throttled"]:
                     amount = max(1, amount // 2)
                 return self.award(group_id, member, amount,
                                   f"activity: {kind}", ref=kind, now=now)
@@ -1542,7 +1657,10 @@ class GroupEconomy:
             if wallet <= 0:
                 return {"ok": False, "reason": "empty"}
             if rng.random() < 0.45:
-                amount = max(1, min(200, int(wallet * rng.uniform(0.10, 0.25))))
+                amount = max(1, int(wallet * rng.uniform(0.10, 0.25)))
+                rob_max = self.limit(group_id, "rob_max")
+                if rob_max is not None:
+                    amount = min(int(rob_max), amount)
                 moved = self._move(group_id, target, actor, amount,
                                    "robbery", f"robbed by {actor}", now)
                 return {"ok": True, "success": bool(moved),
@@ -1760,6 +1878,11 @@ class GroupEconomy:
             closed: list[dict[str, Any]] = []
             for member, bal in list(balances.items()):
                 if bal == 0:
+                    continue
+                # the treasury ("") and pseudo members (bank vaults,
+                # jackpot) are NOT member balances — zeroing them
+                # would wipe the group's own money at every close.
+                if not member or self.is_pseudo_member(member):
                     continue
                 closing = self._new_entry(
                     group_id, member, "season_close", -bal,

@@ -74,7 +74,15 @@ def _ensure(db: Any) -> None:
             "platform TEXT NOT NULL DEFAULT '', "
             "game TEXT NOT NULL, "
             "elo INTEGER NOT NULL DEFAULT 1000, "
-            "enqueued_at REAL NOT NULL DEFAULT 0)")
+            "enqueued_at REAL NOT NULL DEFAULT 0, "
+            "priority INTEGER NOT NULL DEFAULT 0)")
+        # Tables created before the Fast Pass existed have no
+        # priority column — add it in place, never a rebuild.
+        try:
+            db.execute("ALTER TABLE match_queue "
+                       "ADD COLUMN priority INTEGER NOT NULL DEFAULT 0")
+        except Exception:  # noqa: BLE001 - column already there
+            pass
         db.execute(
             "CREATE TABLE IF NOT EXISTS game_elo ("
             "player_key TEXT NOT NULL, "
@@ -526,14 +534,28 @@ class QueuedPlayer:
     game: str
     elo: int
     enqueued_at: float
+    priority: int = 0  # 1 = a Fast Pass is burning on this seat
 
 
-def _tolerance(enqueued_at: float, now: float) -> float:
+#: A Fast Pass pairs its holder like a long waiter: this wide a
+#: tolerance on the next sweep, so the holder pairs with the
+#: closest rated player waiting instead of waiting for a close
+#: ELO to show up. The closest opponent still wins the pairing —
+#: the pass jumps the queue, it never rigs the match.
+FAST_PASS_TOLERANCE = 600.0
+
+
+def _tolerance(enqueued_at: float, now: float, *,
+               priority: int = 0) -> float:
     """ELO pairing tolerance widens the longer you wait: ±100 fresh,
     +120 per minute, uncapped — a quiet week still finds you a game,
-    nobody waits forever."""
+    nobody waits forever. A Fast Pass holder pairs at the wide
+    tolerance immediately."""
     waited_min = max(0.0, (now - enqueued_at) / 60.0)
-    return 100.0 + 120.0 * waited_min
+    tol = 100.0 + 120.0 * waited_min
+    if priority:
+        tol = max(tol, FAST_PASS_TOLERANCE)
+    return tol
 
 
 def match_status(db: Any, player_key: str) -> str | None:
@@ -541,18 +563,24 @@ def match_status(db: Any, player_key: str) -> str | None:
     _ensure(db)
     try:
         row = db.query_one(
-            "SELECT game, enqueued_at FROM match_queue WHERE player_key = ?",
+            "SELECT game, enqueued_at, priority FROM match_queue "
+            "WHERE player_key = ?",
             (player_key,))
         if not row:
             return None
-        ahead = db.query_one(
-            "SELECT COUNT(*) AS n FROM match_queue WHERE game = ? "
-            "AND enqueued_at < ?",
-            (row.get("game"), row.get("enqueued_at") or 0))
-        n = int((ahead or {}).get("n") or 0)
+        priority = int(row.get("priority") or 0)
+        if priority:
+            n = 0  # a Fast Pass holder is first in line by definition
+        else:
+            ahead = db.query_one(
+                "SELECT COUNT(*) AS n FROM match_queue WHERE game = ? "
+                "AND (priority > 0 OR enqueued_at < ?)",
+                (row.get("game"), row.get("enqueued_at") or 0))
+            n = int((ahead or {}).get("n") or 0)
         waited = int(time.time() - float(row.get("enqueued_at") or 0))
+        fast = " ⚡ Fast Pass — first in line." if priority else ""
         return (f"⏳ queued for {row.get('game')} — {n} ahead of you, "
-                f"waiting {waited}s. /game dequeue to leave.")
+                f"waiting {waited}s.{fast} /game dequeue to leave.")
     except Exception:  # noqa: BLE001
         _log.debug("match status failed", exc_info=True)
         return None
@@ -604,14 +632,89 @@ class Matchmaker:
     def dequeue(self, player_key: str) -> str:
         _ensure(self.db)
         try:
+            # An unused Fast Pass comes back: the pass bought
+            # priority in THIS queue run, and leaving the queue
+            # spends nothing — charging for a match that never
+            # happened would be sparks-for-nothing in coin form.
+            row = None
+            try:
+                row = self.db.query_one(
+                    "SELECT player_name, platform, priority "
+                    "FROM match_queue WHERE player_key = ?",
+                    (player_key,))
+            except Exception:  # noqa: BLE001 - refund is garnish
+                row = None
             cur = self.db.execute(
                 "DELETE FROM match_queue WHERE player_key = ?",
                 (player_key,))
             if cur.rowcount:
+                if row is not None and int(row.get("priority") or 0):
+                    try:
+                        from .players import Player
+
+                        self.engine.store.grant_item(
+                            Player(key=player_key,
+                                   platform=str(row.get("platform")
+                                                or "local"),
+                                   name=str(row.get("player_name")
+                                            or player_key)),
+                            "fast_pass")
+                        return ("left the queue — your unused Fast "
+                                "Pass is back in your inventory.")
+                    except Exception:  # noqa: BLE001 - left anyway
+                        _log.debug("fast pass refund failed",
+                                   exc_info=True)
                 return "left the queue."
         except Exception:  # noqa: BLE001
             _log.debug("dequeue failed", exc_info=True)
         return "you weren't queued."
+
+    def use_fast_pass(self, player: Any) -> tuple[bool, str]:
+        """Burn one Fast Pass on a queued seat: first in line, wide
+        pairing tolerance on the next sweep. Refuses BEFORE spending
+        when there is nothing to jump — not queued, already first,
+        or no pass owned. Returns (ok, message)."""
+        _ensure(self.db)
+        if self.db is None:
+            return False, "matchmaking needs the database — it's not available."
+        try:
+            row = self.db.query_one(
+                "SELECT game, priority FROM match_queue "
+                "WHERE player_key = ?",
+                (player.key,))
+        except Exception:  # noqa: BLE001
+            _log.debug("fast pass lookup failed", exc_info=True)
+            return False, "couldn't check the queue — try again."
+        if not row:
+            return False, ("you're not in the matchmaking queue — "
+                           "/game queue <game> first. Your Fast Pass "
+                           "stays in your inventory.")
+        if int(row.get("priority") or 0):
+            return False, ("your Fast Pass is already burning — "
+                           "you're first in line. It stays put; "
+                           "nothing was spent.")
+        if not self.engine.store.consume_item(player, "fast_pass"):
+            return False, ("you don't own a Fast Pass — /game shop "
+                           "buy fast_pass (🪙 100). Nothing was spent.")
+        try:
+            self.db.execute(
+                "UPDATE match_queue SET priority = 1 "
+                "WHERE player_key = ?",
+                (player.key,))
+        except Exception as exc:  # noqa: BLE001 - refund, never lose it
+            _log.debug("fast pass priority write failed", exc_info=True)
+            try:
+                self.engine.store.grant_item(player, "fast_pass")
+            except Exception:  # noqa: BLE001 - logged, not silent
+                _log.warning("fast pass refund failed for %s",
+                             player.key)
+            return False, (f"the queue wouldn't take your Fast Pass "
+                           f"({exc}) — refunded, try again.")
+        return True, (f"⚡ Fast Pass burning — you're FIRST in line "
+                      f"for {row.get('game')}, paired on the next "
+                      f"sweep with the closest player waiting. "
+                      f"Leave with /game dequeue and the unused "
+                      f"pass comes back.")
 
     # ── the sweep ──────────────────────────────────────────────────────────
     def maybe_sweep(self) -> None:
@@ -663,7 +766,8 @@ class Matchmaker:
                     player_name=r.get("player_name") or "",
                     platform=r.get("platform") or "",
                     game=r["game"], elo=int(r.get("elo") or START_ELO),
-                    enqueued_at=float(r.get("enqueued_at") or now))
+                    enqueued_at=float(r.get("enqueued_at") or now),
+                    priority=int(r.get("priority") or 0))
             except Exception:  # noqa: BLE001
                 continue
             if _chat_busy(entry.chat_key):
@@ -676,7 +780,12 @@ class Matchmaker:
 
     def _pair_game(self, game: str, entries: list[QueuedPlayer],
                    now: float) -> int:
-        unpaired = sorted(entries, key=lambda e: e.enqueued_at)
+        # Fast Pass holders go first (priority desc), then the
+        # longest waiters — the pass jumps the queue, it never
+        # cuts in front of another pass holder who got there first.
+        unpaired = sorted(entries,
+                          key=lambda e: (-int(e.priority or 0),
+                                         e.enqueued_at))
         # Pair on the conservative Glicko ordinal (mu − 3·sigma), not raw
         # Elo: uncertain newcomers can't be fed to certain veterans, and
         # rusty returners land fair fights. Players with no rated games
@@ -699,13 +808,16 @@ class Matchmaker:
         made = 0
         while unpaired:
             a = unpaired.pop(0)
-            tol_a = _tolerance(a.enqueued_at, now)
+            tol_a = _tolerance(a.enqueued_at, now,
+                               priority=int(a.priority or 0))
             best: QueuedPlayer | None = None
             best_diff = float("inf")
             sa = skill(a)
             for b in unpaired:
                 diff = abs(sa - skill(b))
-                if diff <= max(tol_a, _tolerance(b.enqueued_at, now)) \
+                if diff <= max(tol_a, _tolerance(
+                        b.enqueued_at, now,
+                        priority=int(b.priority or 0))) \
                         and diff < best_diff:
                     best, best_diff = b, diff
             if best is None:

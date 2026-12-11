@@ -845,7 +845,8 @@ class CustomEmojiRegistry:
     def add(self, name: str, *, unicode: str = "",
             platform: str = "", ref: str = "",
             image_path: str = "",
-            format: str = "") -> dict[str, Any]:
+            format: str = "", owner: str = "",
+            group: str = "") -> dict[str, Any]:
         key = str(name or "").strip().lower()
         if not key:
             raise ValueError("a custom emoji needs a name")
@@ -866,6 +867,13 @@ class CustomEmojiRegistry:
             # key at all: they were static-era, and nobody
             # backfills them into a claim they never earned.
             entry["format"] = str(format)
+        if owner:
+            # Who bought / made this one, and in which group —
+            # the shop's custom emoji is the buyer's own, not
+            # just another entry in her set.
+            entry["owner"] = str(owner)
+        if group:
+            entry["group"] = str(group)
         entry.setdefault("unicode", "")
         self._data[key] = entry
         return dict(entry)

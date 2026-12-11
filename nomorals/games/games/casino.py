@@ -158,6 +158,17 @@ class BlackjackGame(MultiGame):
                 f"{bet_line}\n"
                 f"{tail}")
 
+    def describe_options(self, room) -> list[str]:
+        s = room.state
+        if s.get("done"):
+            return []
+        opts = ["hit", "stand"]
+        if len(s.get("player", [])) == 2:
+            opts.append("double")
+            if len(set(s["player"])) == 1:
+                opts.append("split")
+        return opts
+
     def on_move(self, room, player, text, mind):
         s = room.state
         t = text.strip().lower()
@@ -672,6 +683,11 @@ class SlotsGame(MultiGame):
                     "not enough")
         s["escrow"] = bet
         return True
+
+    def describe_options(self, room) -> list[str]:
+        # the bet amount stays typed — 'bet <amount>' — so the
+        # only safe button is the spin itself.
+        return [] if room.state.get("done") else ["spin"]
 
     def on_move(self, room, player, text, mind):
         s = room.state

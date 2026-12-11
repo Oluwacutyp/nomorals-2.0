@@ -54,11 +54,16 @@ MATH_COINS_DISCLAIMER = (
 
 #: Per-member earn caps per period for math earning. Caps count real
 #: earns (lessons, quizzes, teaching, creator bonuses) — not reversals.
+#: Legacy earn-cap defaults (daily 500 / weekly 2000). The live
+#: caps are the instance's ``earn_caps`` — None (unlimited) by
+#: default; a cap only exists when the caller sets one.
 MATH_EARN_CAPS: dict[str, int] = {"daily": 500, "weekly": 2000}
 
 #: Teaching: each upvote on your explanation pays this, up to the cap
 #: per explanation. (coins, xp)
 TEACH_UPVOTE_BONUS: tuple[int, int] = (5, 10)
+#: Legacy per-explanation teaching-bonus cap. The live cap is the
+#: instance's ``teach_upvote_cap`` — None (unlimited) by default.
 TEACH_UPVOTE_CAP = 10
 
 #: Creator bonus: a solver failing your problem pays this base amount,
@@ -129,9 +134,16 @@ class MathEconomy:
     """
 
     def __init__(self, credit_fn: Callable[..., Any] | None = None,
-                 db: Any = None) -> None:
+                 db: Any = None,
+                 earn_caps: dict[str, int] | None = None,
+                 teach_upvote_cap: int | None = None) -> None:
         self.credit_fn = credit_fn
         self.db = db
+        # Caps are per-instance and unlimited by default (None):
+        # pass {"daily": 500} to opt a group back into a cap. The
+        # module constants above are legacy defaults only.
+        self.earn_caps: dict[str, int] | None = earn_caps
+        self.teach_upvote_cap: int | None = teach_upvote_cap
         self._entries: list[MathLedgerEntry] = []
         self._verified: dict[str, dict[str, Any]] = {}
         self._fingerprints: dict[str, list[str]] = {}  # fp -> players
@@ -203,7 +215,9 @@ class MathEconomy:
             return None
         if not self.is_verified(player):
             return None
-        for period, cap in MATH_EARN_CAPS.items():
+        # per-instance earn caps: None = unlimited (the default).
+        # A cap only bites when the caller set one.
+        for period, cap in (self.earn_caps or {}).items():
             if (self._earned_in_period(player, period, now) + max(coins, 0)
                     > cap):
                 self._flag(player, f"earn_cap_{period}",
@@ -354,7 +368,8 @@ class MathEconomy:
             return {"ok": False, "error": "invalid_vote",
                     "message": "Self-upvotes and repeat votes pay nothing."}
         expl["voters"].append(voter)
-        if expl["upvotes"] >= TEACH_UPVOTE_CAP:
+        if (self.teach_upvote_cap is not None
+                and expl["upvotes"] >= self.teach_upvote_cap):
             expl["upvotes"] += 1
             return {"ok": True, "paid": False,
                     "message": "Upvote counted; this explanation already hit its bonus cap."}

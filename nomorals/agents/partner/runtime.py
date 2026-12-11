@@ -12684,6 +12684,9 @@ class PartnerRuntime(
         if kind == "work":
             return self._control_work(message)
 
+        if kind == "thanks":
+            return self._control_thanks(command.tail, message)
+
         if kind == "pay":
             return self._control_pay(command.tail, message)
 

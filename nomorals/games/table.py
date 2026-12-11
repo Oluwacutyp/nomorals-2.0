@@ -179,7 +179,13 @@ def build_table_card(engine: Any, room: Room, *,
         rows.append(("turn", cur.name if not cur.is_ai else "the house"))
     if view["deadline_at"]:
         left = max(0, int(view["deadline_at"] - time.time()))
-        rows.append(("deadline", f"{left}s left"))
+        if view.get("frozen_until"):
+            frozen_left = max(
+                0, int(view["frozen_until"] - time.time()))
+            rows.append(("deadline",
+                         f"{left}s left (⏸ frozen {frozen_left}s)"))
+        else:
+            rows.append(("deadline", f"{left}s left"))
     rows.append(("clock", timeout_policy(game) if game else ""))
     rows.append(("stakes", view["stakes"]))
 
@@ -191,7 +197,7 @@ def build_table_card(engine: Any, room: Room, *,
             options = list(game.describe_options(room) or [])
         except Exception:  # noqa: BLE001 - options are a courtesy;
             options = []  # the fence, not the list, is the guard
-        for opt in options[:6]:
+        for opt in options[:9]:
             actions.append(Action(
                 label=str(opt),
                 data=f"game move {room.revision} {opt}",

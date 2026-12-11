@@ -456,6 +456,62 @@ class GearStore:
             return []
         return [self._row_to_instance(r) for r in rows]
 
+    def latest_loot(self, player_key: str) -> GearInstance | None:
+        """The player's most recent loot piece (affixed), or None."""
+        for inst in self.list(player_key):
+            if inst.is_loot() and inst.affixes:
+                return inst
+        return None
+
+    def reroll_latest_loot(self, player_key: str,
+                           rng: Any = None) -> GearInstance | None:
+        """Reforge the newest loot piece's affixes — the gem shop's
+        loot reroll.
+
+        A true reforge, not a new roll: the affix MIX changes (new
+        random prefixes/suffixes) while the rolled VALUES carry over
+        in order, so the piece keeps its power and changes its build.
+        Returns the reforged instance, or None when there is no loot.
+        """
+        import json as _json
+        import random as _random
+        rng = rng or _random.Random()
+        inst = self.latest_loot(player_key)
+        if inst is None:
+            return None
+        base = GEAR_CATALOG.get(inst.base_slug())
+        if base is None:
+            return None
+        pre_names = {a.name for a in PREFIXES}
+        old = list(inst.affixes)
+        n_pre = sum(1 for n, _ in old if n in pre_names)
+        n_suf = len(old) - n_pre
+        used: set[str] = set()
+        new = _pick_affixes(PREFIXES, n_pre, 1, base.slot, used, rng)
+        new += _pick_affixes(SUFFIXES, n_suf, 1, base.slot, used, rng)
+        if not new and old:
+            # the pool had nothing for this slot: keep the piece
+            return inst
+        values = [v for _n, mods in old for v in mods.values()]
+        idx = 0
+        reforged: list[tuple[str, dict[str, int]]] = []
+        for affix, _rolled in new:
+            mods: dict[str, int] = {}
+            for stat in affix.mods:
+                mods[stat] = values[idx % len(values)] if values else 1
+                idx += 1
+            reforged.append((affix.name, mods))
+        inst.affixes = tuple(reforged)
+        self._ensure()
+        try:
+            self.db.execute(
+                "UPDATE game_gear SET affixes = ? WHERE id = ?",
+                (_json.dumps([[n, m] for n, m in reforged]), inst.id))
+        except Exception:  # noqa: BLE001
+            _log.debug("loot reroll save failed", exc_info=True)
+            return None
+        return inst
+
     def get(self, instance_id: str) -> GearInstance | None:
         self._ensure()
         if self.db is None:

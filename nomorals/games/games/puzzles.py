@@ -29,7 +29,7 @@ from ..ai import GameMind
 from ..lexicon import WORDSET
 from ..players import Player
 from .base import (DIFFICULTY_LEVELS, MultiGame, Room,
-                   normalize_difficulty)
+                   normalize_difficulty, spend_mirrored_item)
 
 __all__ = ["PUZZLE_GAMES", "SudokuGame", "AnagramGame", "CryptogramGame"]
 
@@ -158,7 +158,9 @@ class SudokuGame(MultiGame):
              "digit, 'erase r3c5' to clear one of your entries. A wrong "
              "digit is a strike — three strikes and the puzzle beats "
              "you. 'hint' spends a Hint Scroll (see /shop) to reveal a "
-             "cell. Pick the puzzle: /game sudoku "
+             "cell. An X-Ray reveals a whole row; 'pencil r3c5' lists "
+             "that cell's candidates (Pencil Marks, /shop). Pick the "
+             "puzzle: /game sudoku "
              "[easy|normal|hard|expert]. hard unlocks at Tactician "
              "mastery, expert at Expert mastery — /mastery to check "
              "yours. /game sudoku timed adds a speed bonus; "
@@ -245,6 +247,9 @@ class SudokuGame(MultiGame):
                     f" — playing normal. (/mastery)")
         return out
 
+    def describe_options(self, room: Room) -> list[str]:
+        return ["hint", "xray", "pencil"]
+
     # ── moves ────────────────────────────────────────────────────────
     def on_move(self, room: Room, player: Player, text: str,
                 mind: GameMind) -> list[str]:
@@ -255,6 +260,10 @@ class SudokuGame(MultiGame):
 
         if t == "hint":
             return self._use_hint(room, player)
+        if t == "xray":
+            return self._use_xray(room, player)
+        if t.startswith("pencil"):
+            return self._use_pencil(room, player, t)
 
         m = _ERASE_RE.match(t)
         if m:
@@ -299,21 +308,16 @@ class SudokuGame(MultiGame):
 
     def _use_hint(self, room: Room, player: Player) -> list[str]:
         s = room.state
-        inv = (s.get("inventory") or {}).get(player.key, {})
-        if int(inv.get("hint_scroll", 0)) <= 0:
-            return ["no Hint Scroll — buy one with '/shop buy "
-                    "hint_scroll' (🪙 80)."]
         empties = [i for i in range(81)
                    if s["board"][i] == 0 and not s["givens"][i]]
         if not empties:
             return ["nothing left to reveal."]
+        if not spend_mirrored_item(room, player, "hint_scroll"):
+            return ["no Hint Scroll — buy one with '/shop buy "
+                    "hint_scroll' (🪙 80)."]
         i = self.rng(room).choice(empties)
         s["board"][i] = s["solution"][i]
         s["hints_used"] += 1
-        used = s.setdefault("consumed", {}).setdefault(player.key, {})
-        used["hint_scroll"] = int(used.get("hint_scroll", 0)) + 1
-        # the snapshot is spent: keep it consistent for further hints
-        inv["hint_scroll"] = int(inv.get("hint_scroll", 0)) - 1
         out = [f"💡 hint reveals r{i // 9 + 1}c{i % 9 + 1} = "
                f"{s['solution'][i]}.", self._render(room)]
         if all(s["board"]):
@@ -321,6 +325,63 @@ class SudokuGame(MultiGame):
             s["won"] = True
             out.append("🏆 solved!")
         return out
+
+    def _use_xray(self, room: Room, player: Player) -> list[str]:
+        """📡 X-Ray: reveal a whole row — the row with the most
+        empty cells fills in at once."""
+        s = room.state
+        empties = [i for i in range(81)
+                   if s["board"][i] == 0 and not s["givens"][i]]
+        if not empties:
+            return ["nothing left to reveal."]
+        best_row = max(range(9), key=lambda r: sum(
+            1 for c in range(9) if s["board"][r * 9 + c] == 0))
+        if not spend_mirrored_item(room, player, "xray"):
+            return ["no X-Ray — buy one with '/shop buy xray' "
+                    "(🪙 150)."]
+        filled = 0
+        for c in range(9):
+            i = best_row * 9 + c
+            if s["board"][i] == 0:
+                s["board"][i] = s["solution"][i]
+                filled += 1
+        s["hints_used"] += 1
+        out = [f"📡 X-Ray lights up row {best_row + 1} — {filled} "
+               f"cells revealed.", self._render(room)]
+        if all(s["board"]):
+            s["over"] = True
+            s["won"] = True
+            out.append("🏆 solved!")
+        return out
+
+    def _use_pencil(self, room: Room, player: Player,
+                    text: str) -> list[str]:
+        """✏️ Pencil Marks: list the candidate digits for one cell —
+        the digits no row, column, or box rule forbids."""
+        s = room.state
+        m = _CELL_RE.match(text.replace("pencil", "", 1).strip())
+        if m is None:
+            return ["pencil <cell> — e.g. 'pencil r3c5'."]
+        r = int(m.group("r1") or m.group("r2")) - 1
+        c = int(m.group("c1") or m.group("c2")) - 1
+        i = r * 9 + c
+        if s["board"][i] != 0:
+            return [f"r{r + 1}c{c + 1} is already {s['board'][i]}."]
+        if not spend_mirrored_item(room, player, "pencil"):
+            return ["no Pencil Marks — buy some with '/shop buy "
+                    "pencil' (🪙 100)."]
+        taken = set()
+        for k in range(9):
+            taken.add(s["board"][r * 9 + k])
+            taken.add(s["board"][k * 9 + c])
+        br, bc = (r // 3) * 3, (c // 3) * 3
+        for dr in range(3):
+            for dc in range(3):
+                taken.add(s["board"][(br + dr) * 9 + bc + dc])
+        cands = [d for d in range(1, 10) if d not in taken]
+        return [f"✏️ r{r + 1}c{c + 1} candidates: "
+                + (" ".join(map(str, cands)) if cands else "none — "
+                   "check your entries.")]
 
     def ai_turn(self, room: Room, mind: GameMind) -> list[str]:
         return []
@@ -415,7 +476,10 @@ class AnagramGame(MultiGame):
              "the word — first correct answer takes the round "
              "(longer words and faster solves score more). In a DM you "
              "race the house; in a group, everyone races. Set the house: "
-             "/game anagram [easy|normal|hard|expert].")
+             "/game anagram [easy|normal|hard|expert]. A Letter Reveal "
+             "gives away one letter ('reveal'); a Word Bank lists four "
+             "candidates, one of them the answer ('bank'). Both are in "
+             "/shop.")
 
     def new_state(self, rng: random.Random,
                   difficulty: str = "normal") -> dict[str, Any]:
@@ -426,8 +490,11 @@ class AnagramGame(MultiGame):
             "round": 0, "rounds": _ANAGRAM_ROUNDS,
             "attempts": 0, "scores": {}, "round_wins": {},
             "difficulty": normalize_difficulty(difficulty),
-            "over": False,
+            "over": False, "revealed": {},
         }
+
+    def describe_options(self, room: Room) -> list[str]:
+        return ["reveal", "bank"]
 
     def setup(self, room: Room, mind: GameMind) -> str:
         s = room.state
@@ -473,6 +540,36 @@ class AnagramGame(MultiGame):
         if s["over"]:
             return ["the match is done — /game rematch for another."]
         guess = (text or "").strip().lower()
+        if guess in {"reveal", "letter"}:
+            # 🔤 Letter Reveal: give away one position of this
+            # round's word that isn't revealed yet.
+            word = s["words"][s["round"]]
+            shown = set(s.setdefault("revealed", {}).get(s["round"], []))
+            hidden = [i for i in range(len(word)) if i not in shown]
+            if not hidden:
+                return ["every letter of this word is already shown."]
+            if not spend_mirrored_item(room, player, "letter_reveal"):
+                return ["no Letter Reveal — buy one with "
+                        "'/game shop buy letter_reveal' (🪙 120)."]
+            pos = hidden[0]
+            s["revealed"].setdefault(s["round"], []).append(pos)
+            return [f"🔤 Letter Reveal: position {pos + 1} of "
+                    f"'{s['scrambles'][s['round']]}' is "
+                    f"'{word[pos]}'. (🔤 spent)"]
+        if guess in {"bank", "word bank", "wordbank"}:
+            # 📚 Word Bank: four same-length candidates, one of them
+            # the answer — the player still has to pick right.
+            if not spend_mirrored_item(room, player, "word_bank"):
+                return ["no Word Bank — buy one with "
+                        "'/game shop buy word_bank' (🪙 200)."]
+            word = s["words"][s["round"]]
+            pool = [w for w in WORDSET()
+                    if len(w) == len(word) and w != word and w.isalpha()]
+            picks = self.rng(room).sample(pool, min(3, len(pool)))
+            cands = picks + [word]
+            self.rng(room).shuffle(cands)
+            return ["📚 Word Bank — one of these is the answer: "
+                    + " · ".join(cands) + ". (📚 spent)"]
         if not guess.isalpha():
             return ["just say the word."]
         word = s["words"][s["round"]]
@@ -640,9 +737,14 @@ class CryptogramGame(MultiGame):
              "letters like 'q=e' (cipher Q is plain E) — correct guesses "
              "reveal every occurrence (+5 each). Say 'solve <your decode>' "
              "to crack the whole quote (+50). 'hint' spends a Hint Scroll "
-             "to reveal a letter. 3 quotes; most points wins. The house "
-             "does real frequency analysis — set it with /game cryptogram "
-             "[easy|normal|hard|expert].")
+             "to reveal a letter, 'reveal' spends a Letter Reveal the "
+             "same way, and 'crack' spends a Code Crack to reveal the "
+             "most frequent hidden letter. 3 quotes; most points wins. "
+             "The house does real frequency analysis — set it with "
+             "/game cryptogram [easy|normal|hard|expert].")
+
+    def describe_options(self, room: Room) -> list[str]:
+        return ["hint", "reveal", "crack"]
 
     def new_state(self, rng: random.Random,
                   difficulty: str = "normal") -> dict[str, Any]:
@@ -743,6 +845,11 @@ class CryptogramGame(MultiGame):
 
         if t == "hint":
             return self._use_hint(room, player)
+        if t in {"reveal", "letter"}:
+            return self._reveal_letter(room, player, "letter_reveal",
+                                       120, "🔤", "Letter Reveal")
+        if t in {"crack", "code crack", "codecrack"}:
+            return self._use_crack(room, player)
 
         if t.startswith("solve "):
             attempt = t[6:].strip()
@@ -773,26 +880,56 @@ class CryptogramGame(MultiGame):
         return [f"❌ {cipher_ch.upper()} is not {plain_ch.upper()}."]
 
     def _use_hint(self, room: Room, player: Player) -> list[str]:
+        # the reveal line keeps main's "💡 hint: X → Y." wording —
+        # the display name (Hint Scroll) only names the item to buy.
+        return self._reveal_letter(room, player, "hint_scroll", 80,
+                                   "💡", "hint", "Hint Scroll")
+
+    def _reveal_letter(self, room: Room, player: Player, slug: str,
+                       price: int, emoji: str, label: str,
+                       display: str | None = None) -> list[str]:
+        """Reveal one random hidden cipher letter — the shared
+        mechanic behind 'hint' (Hint Scroll) and 'reveal' (Letter
+        Reveal). The spend happens only when a letter is revealed."""
         s = room.state
         rnd = s["rounds"][s["round"]]
-        inv = (s.get("inventory") or {}).get(player.key, {})
-        if int(inv.get("hint_scroll", 0)) <= 0:
-            return ["no Hint Scroll — buy one with '/shop buy "
-                    "hint_scroll' (🪙 80)."]
         need = [ch for ch in {c for c in rnd["enciphered"] if c.isalpha()}
                 if ch not in rnd["revealed"]]
         if not need:
             return ["nothing left to reveal."]
+        if not spend_mirrored_item(room, player, slug):
+            return [f"no {display or label} — buy one with "
+                    f"'/game shop buy {slug}' (🪙 {price})."]
         truth = {v: k for k, v in rnd["cipher"].items()}
         pick = self.rng(room).choice(sorted(need))
         rnd["revealed"][pick] = truth[pick]
         rnd["letters"][player.key] = \
             int(rnd["letters"].get(player.key, 0)) + 1
-        used = s.setdefault("consumed", {}).setdefault(player.key, {})
-        used["hint_scroll"] = int(used.get("hint_scroll", 0)) + 1
-        inv["hint_scroll"] = int(inv.get("hint_scroll", 0)) - 1
-        out = [f"💡 hint: {pick.upper()} → {truth[pick].upper()}.",
-               self._board(room)]
+        out = [f"{emoji} {label}: {pick.upper()} → "
+               f"{truth[pick].upper()}.", self._board(room)]
+        out.extend(self._check_fully_revealed(room))
+        return out
+
+    def _use_crack(self, room: Room, player: Player) -> list[str]:
+        """💥 Code Crack: reveal the most frequent hidden cipher
+        letter — the strongest single hint in the game."""
+        s = room.state
+        rnd = s["rounds"][s["round"]]
+        need = {c for c in rnd["enciphered"] if c.isalpha()}
+        need -= set(rnd["revealed"])
+        if not need:
+            return ["nothing left to reveal."]
+        if not spend_mirrored_item(room, player, "code_crack"):
+            return ["no Code Crack — buy one with '/game shop buy "
+                    "code_crack' (🪙 180)."]
+        counts = {ch: rnd["enciphered"].count(ch) for ch in need}
+        pick = max(sorted(counts), key=lambda ch: counts[ch])
+        truth = {v: k for k, v in rnd["cipher"].items()}
+        rnd["revealed"][pick] = truth[pick]
+        rnd["letters"][player.key] = \
+            int(rnd["letters"].get(player.key, 0)) + 1
+        out = [f"💥 Code Crack: {pick.upper()} → {truth[pick].upper()} "
+               f"(×{counts[pick]} in the quote).", self._board(room)]
         out.extend(self._check_fully_revealed(room))
         return out
 

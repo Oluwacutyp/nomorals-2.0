@@ -227,6 +227,17 @@ class _SettleAbort(Exception):
 #: whose per-turn timeouts would otherwise ping-pong forever.
 IDLE_ROOM_TTL = 3600.0
 
+#: One Time Freeze pauses the turn clock for this long. The clock
+#: resumes with exactly the time that was left when the freeze
+#: started — the frozen minutes never count against the player.
+#: No cap on how many a player may own or burn: each freeze is
+#: one bought item, spent on one turn.
+TIME_FREEZE_SECONDS = 300.0
+
+#: Room-state key for an active freeze (engine bookkeeping, like
+#: ``_stalls`` — games never see it; it rides the persisted blob).
+_FREEZE_KEY = "_time_freeze"
+
 
 def _new_state_accepts_kwargs(game: MultiGame) -> bool:
     """True when the game's new_state takes **kw (hangman: the daily flag)."""
@@ -545,6 +556,23 @@ class GameEngine:
                      *WILD_GAMES, *ARCADE_GAMES, *CASINO_GAMES,
                      *INBOX_GAMES, *PUZZLE_GAMES, *PVP_GAMES):
             self.games[game.name] = game
+        # invented games: designs saved by /invent load as real
+        # tables, one bad file never blocks the rest. The referee
+        # is the model when one is connected; model-less, the
+        # seeded fallback narrates honestly — the help says so.
+        try:
+            from .invent import InventedGame, load_designs
+            for design in load_designs():
+                try:
+                    invented = InventedGame(design)
+                except Exception:  # noqa: BLE001 - bad design, skip it
+                    _log.debug("invented game skipped: bad design",
+                               exc_info=True)
+                    continue
+                if invented.name not in self.games:
+                    self.games[invented.name] = invented
+        except Exception:  # noqa: BLE001 - invented games are optional
+            _log.debug("invented games failed to load", exc_info=True)
 
     def register(self, game: MultiGame) -> None:
         self.games[game.name] = game
@@ -571,6 +599,109 @@ class GameEngine:
             self.shutdown()
         except Exception:  # noqa: BLE001
             pass
+
+    # ── shop consumables: Fast Pass + Time Freeze ───────────────────
+    def use_fast_pass(self, player: Any) -> tuple[bool, str]:
+        """Burn one Fast Pass on the caller's queued seat (see
+        :meth:`Matchmaker.use_fast_pass`). Thin wrapper so the
+        chat layer has one engine surface for both use-items."""
+        return self.matchmaker.use_fast_pass(player)
+
+    def use_time_freeze(self, player: Any,
+                        chat_key: str) -> tuple[bool, str]:
+        """Burn one Time Freeze on the caller's own turn: the turn
+        clock stops for :data:`TIME_FREEZE_SECONDS` and resumes
+        with the time that was left. Refuses BEFORE spending when
+        there is no clock to freeze, it isn't the caller's turn,
+        a freeze is already running, or no freeze is owned.
+        Returns (ok, message)."""
+        room = self.live(chat_key)
+        if room is None or room.status != "active":
+            return False, ("no game is live here — Time Freeze "
+                           "freezes a live turn clock. Nothing was "
+                           "spent.")
+        game = self.games.get(room.game)
+        if game is None or game.move_timeout <= 0:
+            return False, (f"{room.game} has no turn clock — Time "
+                           "Freeze has nothing to freeze here. "
+                           "Nothing was spent.")
+        cur = room.current
+        if cur is None or cur.is_ai or cur.key != player.key:
+            waiting = cur.name if cur is not None else "…"
+            return False, (f"it's not your turn — waiting on "
+                           f"{waiting}. Time Freeze freezes YOUR "
+                           f"turn clock. Nothing was spent.")
+        now = time.time()
+        if self._freeze_active(room, now):
+            freeze = room.state.get(_FREEZE_KEY) or {}
+            until = float(freeze.get("until") or now)
+            left = max(0, int(until - now))
+            return False, (f"the clock is already frozen — {left}s "
+                           "left on this freeze. Nothing was spent.")
+        if not self.store.consume_item(player, "time_freeze"):
+            return False, ("you don't own a Time Freeze — /game shop "
+                           "buy time_freeze (🪙 100). Nothing was spent.")
+        remaining = max(0.0, game.move_timeout - (now - room.turn_started))
+        room.state[_FREEZE_KEY] = {
+            "by": player.key, "started": now,
+            "until": now + TIME_FREEZE_SECONDS,
+            "remaining": remaining,
+        }
+        self._journal_clock(room, "freeze", player)
+        if not self._persist(room):
+            # The freeze never landed — hand the item back rather
+            # than take coins for a freeze that doesn't exist.
+            room.state.pop(_FREEZE_KEY, None)
+            try:
+                self.store.grant_item(player, "time_freeze")
+            except Exception:  # noqa: BLE001 - logged, not silent
+                _log.warning("time freeze refund failed for %s",
+                             player.key)
+            return False, ("the table wouldn't hold your Time Freeze "
+                           "— refunded, try again.")
+        mins = int(TIME_FREEZE_SECONDS // 60)
+        return True, (f"⏸ Time Freeze — the turn clock is frozen for "
+                      f"{mins} minutes. It resumes with the "
+                      f"{int(remaining)}s you had left, and the "
+                      f"frozen minutes never count against you.")
+
+    def _freeze_active(self, room: Any, now: float | None = None) -> bool:
+        """True when this room's turn clock is frozen right now:
+        a freeze record exists, it belongs to the player whose
+        turn it is, and its window hasn't passed. Pure read —
+        safe anywhere, including under the sweep lock."""
+        freeze = room.state.get(_FREEZE_KEY)
+        if not isinstance(freeze, dict):
+            return False
+        if now is None:
+            now = time.time()
+        cur = room.current
+        return (cur is not None and not cur.is_ai
+                and freeze.get("by") == cur.key
+                and float(freeze.get("until") or 0) > now)
+
+    def _settle_freeze(self, room: Any, now: float) -> bool:
+        """Settle a freeze record: drop it when its turn is over,
+        and when its window has passed shift ``turn_started``
+        forward by the frozen span so the clock resumes with the
+        time that was left. Returns True when the clock is frozen
+        right now (the caller must not tick the turn clock)."""
+        freeze = room.state.get(_FREEZE_KEY)
+        if not isinstance(freeze, dict):
+            return False
+        cur = room.current
+        if cur is None or cur.is_ai or freeze.get("by") != cur.key:
+            room.state.pop(_FREEZE_KEY, None)
+            self._persist(room)
+            return False
+        until = float(freeze.get("until") or 0)
+        if now < until:
+            return True
+        started = float(freeze.get("started") or until)
+        room.turn_started += max(0.0, until - started)
+        room.state.pop(_FREEZE_KEY, None)
+        self._persist(room)
+        return False
 
     def _sweep_timeouts(self) -> None:
         now = time.time()
@@ -610,6 +741,12 @@ class GameEngine:
                 # closes; the clock simply does not run while the
                 # bot cannot speak. A successful send clears it.
                 if self._is_send_blocked(room.chat_key):
+                    continue
+                # A frozen turn clock never ticks: settle the freeze
+                # first (an expired freeze shifts turn_started so
+                # the remaining time survives) and skip the
+                # due-check entirely while the freeze is running.
+                if self._settle_freeze(room, now):
                     continue
                 cur = room.current
                 if (cur is not None and not cur.is_ai
@@ -1477,7 +1614,19 @@ class GameEngine:
         with room.guard:
             if room.status != "active":
                 return []  # quit/timeout closed it while we waited
+            rev_before = room.revision
             out = self._move_inner(room, game, chat_key, text, sender)
+            if room.status == "active" and room.revision != rev_before:
+                # A freeze belongs to the turn it was bought on: a
+                # real move by the freezing player ends that turn,
+                # so the freeze ends with it. A status/shop check
+                # is not a move — the revision only moves when the
+                # table changes — so the freeze survives those.
+                freeze = room.state.get(_FREEZE_KEY)
+                if isinstance(freeze, dict) \
+                        and freeze.get("by") == sender.key:
+                    room.state.pop(_FREEZE_KEY, None)
+                    self._persist(room)
             if room.status == "active":
                 self._table_event(room, "moved")
             return out
@@ -1770,6 +1919,12 @@ class GameEngine:
             # turn_started, and the stale selection must NOT stall
             # the player whose new turn only just began.
             if game.move_timeout <= 0:
+                return
+            # A frozen clock never fires, even if this room was
+            # selected due before the freeze landed: settle the
+            # freeze (an expired one shifts turn_started first)
+            # and walk away while it runs.
+            if self._settle_freeze(room, time.time()):
                 return
             if time.time() - room.turn_started <= game.move_timeout:
                 return
@@ -2425,6 +2580,10 @@ class GameEngine:
                         for ach_name in new_ach:
                             msgs.append(
                                 f"🏆 {p.name} unlocked “{ach_name}”!")
+                        if new_ach and self.db is not None:
+                            msgs.append(
+                                f"💎 {p.name}: +{5 * len(new_ach)} gems "
+                                "for the unlocks!")
                         for tname in new_titles:
                             # the unlock line only: the effect stays
                             # off until the title is equipped, so it
@@ -2434,6 +2593,18 @@ class GameEngine:
                                 f"“{_bold(tname)}”!")
                     except Exception:  # noqa: BLE001
                         _log.debug("achievement award failed", exc_info=True)
+                    # gem faucet, source 2: a raid victory banks 5
+                    # gems per winning raider.
+                    if room.game == "raid" and won is True \
+                            and self.db is not None:
+                        try:
+                            from .economy import grant_gems
+                            grant_gems(self.db, p.key, 5, "raid:win")
+                            msgs.append(f"💎 {p.name}: +5 gems — raid "
+                                      "victory!")
+                        except Exception:  # noqa: BLE001
+                            _log.debug("raid gem grant failed",
+                                       exc_info=True)
                     # titles the achievements just earned: a title
                     # unlock gets its own line so the reply's buttons
                     # can offer View + Equip for it. Idempotent — a
@@ -2663,6 +2834,26 @@ class GameEngine:
                                       season_results, context=self.context)
             except Exception:  # noqa: BLE001
                 _log.debug("season record failed", exc_info=True)
+        # tournament auto-advance: a finished group game feeds every
+        # running tournament in this chat whose round is this game
+        # and whose roster holds the whole table. A settlement
+        # replay advances nothing — the original finish already did.
+        if room.kind == "group" and not settle_replay:
+            try:
+                for line in self._tournament_advance(room, game):
+                    msgs.append(line)
+            except Exception:  # noqa: BLE001
+                _log.debug("tournament advance failed", exc_info=True)
+        # double mint, surfaced: group wins pay coins AND sparks
+        # 1:1 into the group purse (the sink fired above). The line
+        # prints only what the sink actually credited — a group that
+        # turned the sparks side off (game_double_mint) sees nothing.
+        sparks_credited = int(getattr(room, "_sink_sparks", 0) or 0)
+        if sparks_credited > 0:
+            msgs.append(
+                f"✨ group share: +{sparks_credited} ✨ sparks to the "
+                "group purse — wins pay coins AND sparks "
+                "(/gsettings game_double_mint off to keep coins only).")
         if not settle_replay:
             try:
                 self._reconcile_items(room)
@@ -2745,7 +2936,14 @@ class GameEngine:
         changed = False
         for p, amount in due:
             try:
-                sink(room.chat_key, p, int(amount), room.game)
+                # the sink reports whether it credited the sparks
+                # side (False when the group turned the double mint
+                # off); None is the legacy "credited" answer.
+                credited = sink(room.chat_key, p, int(amount), room.game)
+                if credited is not False:
+                    room._sink_sparks = int(
+                        getattr(room, "_sink_sparks", 0) or 0) \
+                        + int(amount)
             except Exception:  # noqa: BLE001 - bridge is best-effort
                 _log.debug("coin sink failed", exc_info=True)
                 continue
@@ -2886,6 +3084,68 @@ class GameEngine:
                            exc_info=True)
         return room, ["🔁 rematch — same game, same table."] + joined + msgs
 
+    def _tournament_advance(self, room: Room, game: Any) -> list[str]:
+        """Feed a finished group game into running tournaments.
+
+        A tournament takes the match when its current round is this
+        game and its roster holds the whole table (winner included);
+        tournaments carry no chat key, so the roster + round is the
+        link. A finished tournament pays its pot and banks the
+        champion +25 gems — the gem faucet's third source.
+        """
+        if room.kind != "group" or game is None:
+            return []
+        try:
+            winner = game.winner(room)
+        except Exception:  # noqa: BLE001
+            return []
+        winner_key: str | None = None
+        if winner is not None and winner not in ("draw", "all"):
+            winner_key = getattr(winner, "key", None)
+        humans = [p.key for p in room.humans]
+        if not humans:
+            return []
+        try:
+            from .tournaments import MatchResult, list_tournaments
+        except Exception:  # noqa: BLE001
+            return []
+        msgs: list[str] = []
+        for t in list_tournaments(active_only=True):
+            try:
+                if t.game_for_round() != room.game:
+                    continue
+                if winner_key is not None \
+                        and winner_key not in t.players:
+                    continue
+                if any(k not in t.players for k in humans):
+                    continue
+                lines = t.record_match(MatchResult(
+                    game=room.game, players=list(humans),
+                    winner=winner_key, room_id=room.id))
+            except Exception:  # noqa: BLE001
+                _log.debug("tournament record failed", exc_info=True)
+                continue
+            msgs.extend(lines)
+            if t.status == "finished" and t.winner:
+                try:
+                    paid = t.pay_pot(self.store)
+                    if paid:
+                        msgs.append(f"🏟️ {paid}")
+                except Exception:  # noqa: BLE001
+                    _log.debug("tournament pot pay failed",
+                               exc_info=True)
+                try:
+                    if self.db is not None:
+                        from .economy import grant_gems
+                        grant_gems(self.db, t.winner, 25,
+                                   f"tournament:{t.id}")
+                        msgs.append("💎 +25 gems — tournament "
+                                    "champion!")
+                except Exception:  # noqa: BLE001
+                    _log.debug("tournament gem grant failed",
+                               exc_info=True)
+        return msgs
+
     def _grant_victory_loot(self, room: Room, game: Any) -> list[str]:
         """Grant exclusive gear drops from a game's ``victory_loot``.
 
@@ -2941,6 +3201,17 @@ class GameEngine:
                     ach = names.get(achievement_id)
                     if ach is not None:
                         newly.append(ach.name)
+                    # gem faucet, source 1: every achievement unlock
+                    # banks 5 gems. Idempotent — a replayed finish
+                    # re-unlocks nothing, so no gems move twice.
+                    if db is not None:
+                        try:
+                            from .economy import grant_gems
+                            grant_gems(db, player.key, 5,
+                                       f"achievement:{achievement_id}")
+                        except Exception:  # noqa: BLE001
+                            _log.debug("achievement gem grant failed",
+                                       exc_info=True)
             except Exception:  # noqa: BLE001
                 _log.debug("achievement grant failed", exc_info=True)
 
@@ -3388,9 +3659,18 @@ class GameEngine:
             if game is not None else dict(room.state or {})
         cur = room.current
         deadline = None
+        frozen_until = None
         if game is not None and game.move_timeout > 0 \
                 and room.status == "active":
             deadline = room.turn_started + game.move_timeout
+            if self._freeze_active(room):
+                # While frozen the deadline is the freeze end plus
+                # the time that was left when the freeze started —
+                # the frozen minutes never count against the player.
+                freeze = room.state.get(_FREEZE_KEY) or {}
+                frozen_until = float(freeze.get("until") or 0)
+                deadline = frozen_until + max(
+                    0.0, float(freeze.get("remaining") or 0))
         return {
             "room_id": room.id, "game": room.game,
             "family": game_family(game) if game is not None else "table",
@@ -3401,6 +3681,7 @@ class GameEngine:
             "turn": ({"key": cur.key, "name": cur.name}
                      if cur is not None else None),
             "deadline_at": deadline,
+            "frozen_until": frozen_until,
             "stakes": stakes_label(game, room) if game is not None
             else "",
             "policy": timeout_policy(game) if game is not None else "",
@@ -3453,6 +3734,13 @@ class GameEngine:
         cur = room.current
         if cur is not None and not cur.is_ai and room.status == "active":
             lines.append(f"turn: {cur.name}")
+        if self._freeze_active(room):
+            freeze = room.state.get(_FREEZE_KEY) or {}
+            until = time.strftime(
+                "%H:%M:%S",
+                time.localtime(float(freeze.get("until") or 0)))
+            lines.append(f"⏸ clock frozen until {until} — "
+                         "the frozen minutes don't count")
         health = self.persist_health()
         if health["degraded"]:
             # OFF vs BROKEN: a table whose saves are failing must
@@ -3472,16 +3760,21 @@ class GameEngine:
         from .games.casino import CASINO_GAMES
         from .games.inbox import INBOX_GAMES
         from .games.puzzles import PUZZLE_GAMES
-        lines = ["games — start one with /game <name>:"]
-        for label, group in (("easy", EASY_GAMES),
-                             ("medium", MEDIUM_GAMES),
-                             ("ambitious", AMBITIOUS_GAMES),
-                             ("wild", WILD_GAMES),
-                             ("arcade", ARCADE_GAMES),
-                             ("casino", CASINO_GAMES),
-                             ("puzzles", PUZZLE_GAMES),
-                             ("inbox — async, one message per turn, "
-                              "no clock", INBOX_GAMES)):
+        from .games.pvp import PVP_GAMES
+        groups = (("easy", EASY_GAMES),
+                  ("medium", MEDIUM_GAMES),
+                  ("ambitious", AMBITIOUS_GAMES),
+                  ("wild", WILD_GAMES),
+                  ("arcade", ARCADE_GAMES),
+                  ("casino", CASINO_GAMES),
+                  ("puzzles", PUZZLE_GAMES),
+                  ("pvp — head-to-head combat, /pvp to challenge",
+                   PVP_GAMES),
+                  ("inbox — async, one message per turn, "
+                   "no clock", INBOX_GAMES))
+        total = sum(len(g) for _label, g in groups)
+        lines = [f"games — {total} total, start one with /game <name>:"]
+        for label, group in groups:
             lines.append(f"  — {label} —")
             for g in group:
                 extra = " (group)" if g.needs_group else ""
@@ -3493,6 +3786,8 @@ class GameEngine:
         lines.append("  /game profile [name]       your full character sheet")
         lines.append("  /game stats [name]         a player's record")
         lines.append("  /game shop                 spend your coins")
+        lines.append("  /game market               the market game — "
+                     "10 rounds of buy low, sell high")
         lines.append("  /game quit                 leave the table")
         return "\n".join(lines)
 

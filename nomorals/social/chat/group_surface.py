@@ -3324,10 +3324,25 @@ class GroupSurface:
     def _member_label(self, group_key: str, user_id: str) -> str:
         member = self.store.group(group_key)["members"].get(
             user_id) or {}
-        return (member.get("name")
-                or (f"@{member['username']}"
-                    if member.get("username") else "")
-                or user_id or "someone")
+        # a bought nickname rides the label for a week (status shop)
+        nick = ""
+        try:
+            nick = self.economy.nickname(group_key, user_id)
+        except Exception:  # noqa: BLE001 - a nickname never breaks a board
+            nick = ""
+        label = (nick
+                 or member.get("name")
+                 or (f"@{member['username']}"
+                     if member.get("username") else "")
+                 or user_id or "someone")
+        # a Golden Nameplate (premium shelf) rides gold on the boards
+        try:
+            owned = self.estate.premium_owned(group_key, user_id)
+        except Exception:  # noqa: BLE001 - cosmetic, never fatal
+            owned = []
+        if "gold_nameplate" in (owned or []):
+            label = f"🌟 {label}"
+        return label
 
     # ---- durable deleted-message store -------------------------
     def record_deleted(self, group_key: str, *, message_id: str,
@@ -4307,7 +4322,13 @@ class GroupSurface:
         shifts = int(mine.get("shifts") or 0)
         level = shifts // 10
         rate = int(econ.hashrate(group_key, user_id, now)["hashrate"])
-        pay = min(60, 10 + min(40, rate) + 2 * level)
+        # the work cap is per-group and opt-in (work_max, default
+        # unlimited): the rate term itself stays capped at 40 — the
+        # hashrate is a measure, not a pay lever.
+        pay = 10 + min(40, rate) + 2 * level
+        work_max = econ.limit(group_key, "work_max")
+        if work_max is not None:
+            pay = min(int(work_max), pay)
         entry = econ.award(group_key, user_id, pay, "work shift",
                            ref="work", now=now)
         if entry is None:
@@ -4692,7 +4713,7 @@ class GroupSurface:
         """/daily: the front-door faucet.  Once a day; a streak
         of consecutive days grows it (data in the organ)."""
         from ...community.group_economy import (
-            DAILY_BASE, DAILY_STREAK_CAP, DAILY_STREAK_STEP)
+            DAILY_BASE, DAILY_STREAK_STEP)
 
         now = now if now is not None else time.time()
         if not self.economy_on(group_key):
@@ -4707,9 +4728,15 @@ class GroupSurface:
             "%Y-%m-%d", time.gmtime(now - 86400))
         streak = (int(mine.get("streak") or 0) + 1
                   if mine.get("day") == yesterday else 1)
-        amount = DAILY_BASE + min(
-            DAILY_STREAK_CAP, DAILY_STREAK_STEP * (streak - 1))
+        # the streak bonus cap is per-group and opt-in
+        # (daily_streak_cap, default unlimited — the streak itself
+        # is the achievement, the pay follows it).
         econ = self.economy
+        streak_cap = econ.limit(group_key, "daily_streak_cap")
+        step = DAILY_STREAK_STEP * (streak - 1)
+        if streak_cap is not None:
+            step = min(int(streak_cap), step)
+        amount = DAILY_BASE + step
         if not econ.is_verified(group_key, user_id):
             econ.verify_member(group_key, user_id)
         entry = econ.award(group_key, user_id, amount,

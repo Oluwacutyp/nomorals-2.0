@@ -916,6 +916,17 @@ class GroupRealEstate:
                 "ledger_id": entry["id"], "granted_at": now,
                 "currency": "gems"}
 
+    def premium_owned(self, group_id: str, member: str) -> list[str]:
+        """Premium-shelf items this member owns (nameplates,
+        banners, …). Empty on any failure — cosmetics never
+        break a render."""
+        try:
+            state = self._load_state(group_id)
+            return list((state.get("premium_owned") or {}).get(
+                member) or [])
+        except Exception:  # noqa: BLE001
+            return []
+
     # ── the member market ──
     def list_property(self, group_id: str, member: str, pid: str,
                       ask: int, *, now: float | None = None

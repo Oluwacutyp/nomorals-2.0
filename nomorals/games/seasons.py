@@ -77,7 +77,7 @@ SEASON_ROSTER: tuple[dict[str, Any], ...] = (
         "id": "harvest",
         "name": "Harvest Festival",
         "emoji": "🌾",
-        "games": ("world", "shop", "auction"),
+        "games": ("world", "market", "auction"),
         "coin_mult": 1.5,
         "xp_mult": 1.5,
         "blurb": "builders & traders earn +50%.",
