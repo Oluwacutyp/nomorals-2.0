@@ -4067,12 +4067,31 @@ class PartnerRuntime(
                         record_failure("runtime.PartnerRuntime.start", e)
                         _log.debug("no resource advisor for scheduler",
                                    exc_info=True)
+                # NM_SCHEDULER_* env wins over settings at boot
+                # (docs/SCHEDULER.md config table).
+                import os as _os
+
+                def _env_num(name, fallback, cast=float):
+                    raw = (_os.environ.get(name) or "").strip()
+                    try:
+                        return cast(raw) if raw else fallback
+                    except ValueError:
+                        _log.warning("bad %s=%r — using %s",
+                                     name, raw, fallback)
+                        return fallback
+
                 self._scheduler = Scheduler(
                     self.context,
                     gateway=self.gateway,
-                    tick_seconds=getattr(sched_settings, "tick_seconds", 60.0),
-                    max_concurrent=getattr(sched_settings, "max_concurrent", 2),
-                    wall_seconds=getattr(sched_settings, "wall_seconds", 300.0),
+                    tick_seconds=_env_num(
+                        "NM_SCHEDULER_TICK_S",
+                        getattr(sched_settings, "tick_seconds", 60.0)),
+                    max_concurrent=_env_num(
+                        "NM_SCHEDULER_MAX_CONCURRENT",
+                        getattr(sched_settings, "max_concurrent", 2), int),
+                    wall_seconds=_env_num(
+                        "NM_SCHEDULER_WALL_S",
+                        getattr(sched_settings, "wall_seconds", 300.0)),
                     resources=_resources,
                 )
                 if sched_settings.enabled:
@@ -5295,6 +5314,26 @@ class PartnerRuntime(
                 except Exception as exc:  # noqa: BLE001 - optional
                     _log.warning(
                         "show schedule tick job not registered: %s", exc)
+                # Registrar census (scheduler surfaces round): Gmail
+                # triage + weekly red-team had async user-scheduler
+                # registrars that boot never called — wire both onto
+                # the canonical agent scheduler. Idempotent by name;
+                # red-team stays workstation-only, triage no-ops
+                # until Gmail is connected.
+                try:
+                    from ..email_triage import ensure_email_triage_agent_job
+
+                    ensure_email_triage_agent_job(self._scheduler)
+                except Exception as exc:  # noqa: BLE001 - optional
+                    _log.warning(
+                        "gmail triage job not registered: %s", exc)
+                try:
+                    from ..redteam import ensure_redteam_agent_job
+
+                    ensure_redteam_agent_job(self._scheduler)
+                except Exception as exc:  # noqa: BLE001 - optional
+                    _log.warning(
+                        "redteam weekly job not registered: %s", exc)
             except Exception as exc:  # noqa: BLE001 - scheduler is optional
                 _log.warning("scheduler failed to start: %s", exc)
                 self._scheduler = None

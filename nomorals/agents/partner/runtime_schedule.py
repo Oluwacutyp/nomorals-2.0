@@ -39,130 +39,227 @@ class RuntimeScheduleMixin:
     """RuntimeScheduleMixin for :class:`PartnerRuntime`."""
 
 
-    def _control_schedule(self, tail: str) -> str:
+    def _sched_actionable(self, text: str, rows: list) -> Any:
+        from ...social.chat.tgbot_buttons import HOME_BUTTON, actionable
+
+        rows = [r for r in rows if r]
+        rows.append([HOME_BUTTON])
+        return actionable(text, rows)
+
+    def _control_schedule(self, tail: str) -> Any:
         from ...core.errors import AmbiguousRef
+        from ..scheduler_surfaces import (
+            list_command, parse_list_args, parse_update_args,
+            render_explain, render_list, render_preview)
         scheduler = self._scheduler_or_build()
         parts = (tail or "").split()
         verb = parts[0].lower() if parts else "status"
-        if verb == "health":
-            return self._schedule_health(scheduler)
-        if verb == "runs":
-            ref = " ".join(parts[1:])
-            if not ref:
-                return "usage: /schedule runs <name or id>"
-            try:
-                runs = scheduler.recent_runs(ref, limit=10)
-            except AmbiguousRef as exc:
-                return str(exc)
-            if not runs:
-                return f"no runs recorded for {ref!r}"
-            lines = [f"recent runs for {ref}:"]
-            for r in runs:
-                # AA-67: a run that never executed (skipped/missed)
-                # gets its own mark — neither success nor failure.
-                mark = {"skipped": "⏭", "missed": "🕐"}.get(
-                    r.get("status") or "", "✅" if r["ok"] else "❌")
-                ts = time.strftime("%m-%d %H:%M",
-                                   time.localtime(r["started_at"]))
-                from ..job_reports import summarize_last_result
-
-                lines.append(
-                    f"  {mark} {ts} {r['seconds']}s "
-                    f"[{r['trigger_source']}] "
-                    f"{summarize_last_result({'last_result': r['result']}, with_mark=False)}")
-            return "\n".join(lines)
-        if verb in {"status", "list"}:
-            jobs = scheduler.list_jobs()
-            if not jobs:
-                return "no scheduled jobs — /schedule add <name> <when> <action>"
-            lines = ["scheduled jobs:"]
-            for job in jobs[:15]:
-                state = "on " if job["enabled"] else "off"
-                nxt = job.get("next_run_iso") or ("past" if job["kind"] == "at" else "—")
-                lines.append(f"  [{state}] {job['name']} — {job['kind']} {job['spec']} (next: {nxt})")
-                extras = []
-                deps = job.get("depends_on") or []
-                if deps:
-                    deps = deps if isinstance(deps, list) else [deps]
-                    extras.append("after:" + ",".join(d[:8] for d in deps))
-                    if str(job.get("depends_policy") or "all_ok") != "all_ok":
-                        extras.append(f"gate:{job['depends_policy']}")
-                if job.get("max_retries"):
-                    extras.append(f"retry×{job['max_retries']}")
-                if job.get("retry_count"):
-                    extras.append(f"retrying({job['retry_count']})")
-                if job.get("heavy"):
-                    extras.append("heavy")
-                if job.get("routine"):
-                    extras.append("routine")
-                if str(job.get("missed_fire_policy") or "fire_now") != "fire_now":
-                    extras.append(f"missed:{job['missed_fire_policy']}")
-                if str(job.get("overlap_policy") or "concurrent") != "concurrent":
-                    extras.append(f"overlap:{job['overlap_policy']}")
-                if extras:
-                    lines[-1] += " [" + ", ".join(extras) + "]"
-                if job.get("last_result"):
-                    # Formatting F7: re-presented from the job row's
-                    # data (job_reports) — the result's own first
-                    # fact line, whole — instead of slicing the
-                    # stored contract string mid-word at 80 chars.
-                    # The stored string itself is untouched.
+        try:
+            if verb == "health":
+                return self._schedule_health(scheduler)
+            if verb == "runs":
+                args = parts[1:]
+                limit = 10
+                if args and args[-1].isdigit() and len(args) > 1:
+                    limit, args = int(args[-1]), args[:-1]
+                ref = " ".join(args)
+                if not ref:
+                    return "usage: `/schedule runs <name or id> [n]`"
+                runs = scheduler.recent_runs(ref, limit=limit)
+                if not runs:
+                    return self._sched_actionable(
+                        f"no runs recorded for {ref!r}\n"
+                        f"`/schedule explain {ref}`",
+                        [[("🔎 Explain", f"schedule explain {ref[:30]}"),
+                          ("🗓️ Jobs", "schedule list")]])
+                lines = [f"╭─ 🧾 recent runs for {ref} ──"]
+                for r in runs:
+                    mark = {"skipped": "⏭", "missed": "🕐"}.get(
+                        r.get("status") or "", "✅" if r["ok"] else "❌")
+                    ts = time.strftime("%m-%d %H:%M",
+                                       time.localtime(r["started_at"]))
                     from ..job_reports import summarize_last_result
-
                     lines.append(
-                        f"        last: {summarize_last_result(job)}")
-            return "\n".join(lines)
-        if verb == "add":
-            return self._schedule_add(parts[1:], scheduler)
-        if verb in {"rm", "remove"}:
-            ref = " ".join(parts[1:])
-            if not ref:
-                return "usage: /schedule rm <name or id>"
-            try:
+                        f"│ {mark} {ts} {r['seconds']}s "
+                        f"[{r['trigger_source']}] "
+                        f"{summarize_last_result({'last_result': r['result']}, with_mark=False)}")
+                lines += ["├─ copyable commands ──",
+                          f"│ `/schedule explain {ref}`",
+                          "│ `/schedule list`", "╰──────────────────────"]
+                return self._sched_actionable(
+                    "\n".join(lines),
+                    [[("🔎 Explain", f"schedule explain {ref[:30]}"),
+                      ("🗓️ Jobs", "schedule list")]])
+            if verb in {"status", "list"}:
+                if verb == "status" and len(parts) > 1:
+                    return self._sched_actionable(
+                        render_explain(scheduler.explain(" ".join(parts[1:]))),
+                        [[("🗓️ Jobs", "schedule list"),
+                          ("❤️ Health", "schedule health")]])
+                opts = parse_list_args(parts[1:])
+                result = scheduler.list_page(**opts)
+                if not result["total"]:
+                    return ("no scheduled jobs\n"
+                            "`/schedule add <name> <when> message <text>`")
+                rows: list = []
+                nav = []
+                if opts["per_page"] and result["page"] > 1:
+                    cmd = list_command("", page=result["page"] - 1,
+                                       per_page=opts["per_page"],
+                                       state=opts["state"],
+                                       filter_text=opts["filter_text"]).strip()
+                    if len(cmd.encode()) <= 47:
+                        nav.append(("⬅️ Prev", f"schedule {cmd}"))
+                if opts["per_page"] and result["page"] < result["pages"]:
+                    cmd = list_command("", page=result["page"] + 1,
+                                       per_page=opts["per_page"],
+                                       state=opts["state"],
+                                       filter_text=opts["filter_text"]).strip()
+                    if len(cmd.encode()) <= 47:
+                        nav.append(("➡️ Next", f"schedule {cmd}"))
+                nav.append(("❤️ Health", "schedule health"))
+                rows.append(nav)
+                # One Explain button per displayed job — the button is
+                # for the exact thing shown, never a random page.
+                explain_btns = [
+                    (f"🔎 {str(j['name'])[:22]}",
+                     f"schedule explain {str(j['id'])[:12]}")
+                    for j in result["jobs"]]
+                for i in range(0, len(explain_btns), 3):
+                    rows.append(explain_btns[i:i + 3])
+                return self._sched_actionable(render_list(result), rows)
+            if verb == "add":
+                return self._schedule_add(parts[1:], scheduler)
+            if verb in {"rm", "remove", "cancel"}:
+                ref = " ".join(parts[1:])
+                if not ref:
+                    return "usage: `/schedule rm <name or id>`"
                 if scheduler.remove(ref):
-                    return "removed."
-                from ...social.chat.tgbot_buttons import actionable
-
-                return actionable(
-                    f"no job named {ref!r}.",
+                    return self._sched_actionable(
+                        "removed.\n`/schedule list`",
+                        [[("🗓️ Jobs", "schedule list")]])
+                return self._sched_actionable(
+                    f"no job named {ref!r}.\n`/schedule list`",
                     [[("🗓️ Scheduled jobs", "schedule list")]])
-            except AmbiguousRef as exc:
-                return str(exc)
-        if verb in {"enable", "disable"}:
-            ref = " ".join(parts[1:])
-            if not ref:
-                return f"usage: /schedule {verb} <name or id>"
-            try:
-                job = scheduler.set_enabled(ref, enabled=(verb == "enable"))
-            except (LookupError, AmbiguousRef) as exc:
-                return str(exc)
-            return f"{job['name']} {'enabled' if job['enabled'] else 'disabled'} (next {job.get('next_run_iso') or '—'})."
-        if verb == "routine":
-            # /schedule routine <name or id> <on|off> — toggle the #71
-            # quiet-on-success flag on an existing job (Pass #84). The
-            # value is the LAST word; everything before it is the ref
-            # (job names may contain spaces).
-            from ..scheduler import parse_routine_word
-            args = parts[1:]
-            value = parse_routine_word(args[-1]) if args else None
-            if len(args) < 2 or value is None:
-                return "usage: /schedule routine <name or id> <on|off>"
-            ref = " ".join(args[:-1])
-            try:
+            if verb in {"enable", "disable", "pause", "resume"}:
+                args = parts[1:]
+                enable_missed = None
+                if args and args[-1].lower() in {
+                        "recompute", "fire_now", "missed_policy"} \
+                        and len(args) > 1:
+                    enable_missed, args = args[-1].lower(), args[:-1]
+                ref = " ".join(args)
+                if not ref:
+                    return f"usage: `/schedule {verb} <name or id>`"
+                if verb == "pause":
+                    job = scheduler.pause(ref)
+                elif verb == "resume":
+                    job = scheduler.resume(ref, enable_missed=enable_missed)
+                else:
+                    job = scheduler.set_enabled(
+                        ref, enabled=(verb == "enable"),
+                        enable_missed=enable_missed)
+                word = {"enable": "enabled", "disable": "disabled",
+                        "pause": "paused", "resume": "resumed"}[verb]
+                nxt = job.get("next_run_iso") or "—"
+                toggle = ("pause" if job["enabled"] else "resume")
+                return self._sched_actionable(
+                    f"{job['name']} {word} (next {nxt}).\n"
+                    f"`/schedule explain {job['name']}`",
+                    [[(f"{'⏸️ Pause' if job['enabled'] else '▶️ Resume'}",
+                       f"schedule {toggle} {str(job['id'])[:12]}"),
+                      ("🔎 Explain",
+                       f"schedule explain {str(job['id'])[:12]}"),
+                      ("🗓️ Jobs", "schedule list")]])
+            if verb in {"update", "edit"}:
+                ref, fields = parse_update_args(parts[1:])
+                job = scheduler.update_job(ref, **fields)
+                changed = ", ".join(sorted(fields))
+                return self._sched_actionable(
+                    f"✏️ {job['name']} updated ({changed}) — "
+                    f"{job['kind']} {job['spec']} "
+                    f"(next {job.get('next_run_iso') or '—'}).\n"
+                    f"`/schedule explain {job['name']}`",
+                    [[("🔎 Explain",
+                       f"schedule explain {str(job['id'])[:12]}"),
+                      ("⏭️ Preview",
+                       f"schedule preview {str(job['id'])[:12]} 5"),
+                      ("🗓️ Jobs", "schedule list")]])
+            if verb == "revive":
+                args = parts[1:]
+                when = "recompute"
+                if args and args[-1].lower() in {"now", "recompute"} \
+                        and len(args) > 1:
+                    when, args = args[-1].lower(), args[:-1]
+                ref = " ".join(args)
+                if not ref:
+                    return ("usage: `/schedule revive <name or id> [now]`\n"
+                            "`/schedule revive dead`")
+                if ref.lower() in {"dead", "dead-lettered", "dead_letters"}:
+                    n = scheduler.revive_dead_letters()
+                    return self._sched_actionable(
+                        f"♻️ revived {n} dead-lettered notification(s) "
+                        "— redelivery sweep will retry them.\n"
+                        "`/schedule health`",
+                        [[("❤️ Health", "schedule health"),
+                          ("🗓️ Jobs", "schedule list")]])
+                job = scheduler.revive(ref, when=when)
+                return self._sched_actionable(
+                    f"♻️ {job['name']} revived — enabled, claim/retry "
+                    f"cleared (next {job.get('next_run_iso') or '—'}).\n"
+                    f"`/schedule explain {job['name']}`",
+                    [[("▶️ Run now",
+                       f"schedule run {str(job['id'])[:12]}"),
+                      ("🔎 Explain",
+                       f"schedule explain {str(job['id'])[:12]}"),
+                      ("🗓️ Jobs", "schedule list")]])
+            if verb in {"explain", "why"}:
+                ref = " ".join(parts[1:])
+                if not ref:
+                    return "usage: `/schedule explain <name or id>`"
+                data = scheduler.explain(ref)
+                job = data["job"]
+                rows = [[("⏭️ Preview",
+                          f"schedule preview {str(job['id'])[:12]} 5"),
+                         ("🧾 Runs", f"schedule runs {str(job['id'])[:12]}"),
+                         ("🗓️ Jobs", "schedule list")]]
+                if not job["enabled"]:
+                    rows[0].insert(0, ("▶️ Resume",
+                                       f"schedule resume {str(job['id'])[:12]}"))
+                return self._sched_actionable(render_explain(data), rows)
+            if verb in {"preview", "next"}:
+                args = parts[1:]
+                n = 5
+                if args and args[-1].isdigit() and len(args) > 1:
+                    n, args = int(args[-1]), args[:-1]
+                ref = " ".join(args)
+                if not ref:
+                    return "usage: `/schedule preview <name or id> [n]`"
+                data = scheduler.preview(ref, n)
+                job = data["job"]
+                return self._sched_actionable(
+                    render_preview(data),
+                    [[("🔎 Explain",
+                       f"schedule explain {str(job['id'])[:12]}"),
+                      ("🗓️ Jobs", "schedule list")]])
+            if verb == "routine":
+                from ..scheduler import parse_routine_word
+                args = parts[1:]
+                value = parse_routine_word(args[-1]) if args else None
+                if len(args) < 2 or value is None:
+                    return "usage: `/schedule routine <name or id> <on|off>`"
+                ref = " ".join(args[:-1])
                 job = scheduler.set_routine(ref, value)
-            except (LookupError, AmbiguousRef) as exc:
-                return str(exc)
-            return (f"{job['name']} routine "
-                    f"{'on' if job['routine'] else 'off'} "
-                    f"(next {job.get('next_run_iso') or '—'}).")
-        if verb == "run":
-            args = parts[1:]
-            consume = bool(args) and args[-1].lower() == "consume" \
-                and len(args) > 1
-            ref = " ".join(args[:-1] if consume else args)
-            if not ref:
-                return "usage: /schedule run <name or id> [consume]"
-            try:
+                return (f"{job['name']} routine "
+                        f"{'on' if job['routine'] else 'off'} "
+                        f"(next {job.get('next_run_iso') or '—'}).")
+            if verb == "run":
+                args = parts[1:]
+                consume = bool(args) and args[-1].lower() == "consume" \
+                    and len(args) > 1
+                ref = " ".join(args[:-1] if consume else args)
+                if not ref:
+                    return "usage: `/schedule run <name or id> [consume]`"
                 if consume:
                     try:
                         scheduler._find(ref)
@@ -170,21 +267,45 @@ class RuntimeScheduleMixin:
                         consume = False
                         ref = " ".join(args)
                 outcome = scheduler.run_now(ref, consume=consume)
-            except (LookupError, AmbiguousRef) as exc:
-                return str(exc)
-            return f"ran {outcome['name']}: {outcome['result'][:400]}"
-        if verb == "cron":
-            return self._schedule_cron(parts[1:])
-        return ("usage: /schedule add <name> <when> <message|tool|command> <...> [options] | list | "
-                "health | runs <name> | rm <name> | enable|disable <name> | run <name> | "
-                "routine <name> <on|off> | cron <expr> [tz <IANA>] [n <1..10>]\n"
-                "  when: 'at 2026-12-25 09:00' | 'every 30m' | '22:00' | 'daily 22:00 America/New_York'\n"
-                "        | 'cron 0 22 * * *' (minute hour day month weekday)\n"
-                "  cron: inspect an expression without creating a job — "
-                "e.g. /schedule cron 0 9 * JAN MON"
-                "  action: message goodnight | tool web_research {\"query\":\"ai news\"} | command python3 -V\n"
-                "  options: tz <IANA> | after <job> | retry <n> [delay <secs>] | routine [on|off] "
-                "(quiet on success; failures still surface)")
+                return self._sched_actionable(
+                    f"ran {outcome['name']}: {outcome['result'][:400]}\n"
+                    f"`/schedule runs {outcome['name']}`",
+                    [[("🧾 Runs", f"schedule runs {ref[:30]}"),
+                      ("🗓️ Jobs", "schedule list")]])
+            if verb == "cron":
+                return self._schedule_cron(parts[1:])
+        except AmbiguousRef as exc:
+            return str(exc)
+        except (LookupError, ValueError) as exc:
+            return f"schedule: {exc}"
+        return (
+            "╭─ 🗓️ /schedule ──\n"
+            "│ `/schedule list [page|all] [per n] [enabled|disabled|failed|overdue|routine|heavy] [filter]`\n"
+            "│ `/schedule status [name]`\n"
+            "│ `/schedule health`\n"
+            "│ `/schedule add <name> <when> <message|tool|command> <...> [options]`\n"
+            "│ `/schedule explain <name>`\n"
+            "│ `/schedule preview <name> [n]`\n"
+            "│ `/schedule runs <name> [n]`\n"
+            "│ `/schedule update <name> key=value …`\n"
+            "│ `/schedule pause <name>`\n"
+            "│ `/schedule resume <name> [recompute|fire_now|missed_policy]`\n"
+            "│ `/schedule enable <name>`\n"
+            "│ `/schedule disable <name>`\n"
+            "│ `/schedule revive <name> [now]`\n"
+            "│ `/schedule revive dead`\n"
+            "│ `/schedule run <name> [consume]`\n"
+            "│ `/schedule rm <name>`\n"
+            "│ `/schedule routine <name> <on|off>`\n"
+            "│ `/schedule cron <expr> [tz <IANA>] [n <k>]`\n"
+            "│ when: at 2026-12-25 09:00 | every 30m | 22:00 | "
+            "daily 22:00 America/New_York | cron 0 22 * * * | "
+            "rrule FREQ=DAILY\n"
+            "│ update keys: spec= tz= retry= delay= backoff= missed= "
+            "overlap= timeout= heavy= routine= alert_on= depends= "
+            "blackout= … (see docs/SCHEDULER.md)\n"
+            "╰──────────────────────")
+
 
     def _schedule_cron(self, words: list[str]) -> str:
         """``/schedule cron <expr> [tz <IANA>] [n <k>]`` — inspect a cron
@@ -264,7 +385,32 @@ class RuntimeScheduleMixin:
             lines.append(f"  ⚠️ {reason}")
         for note in h.get("notes") or []:
             lines.append(f"  ℹ️ {note}")
-        return "\n".join(lines)
+        # Failure paging surface: name the failing/overdue/dead jobs
+        # with a copyable fix per job (alerts already reach the
+        # notifier via alert_on; this is the pull-side twin).
+        for label, key in (("❌ failing", "failing"),
+                           ("⏰ overdue", "overdue"),
+                           ("💀 dead", "dead_jobs")):
+            for job in h.get(key) or []:
+                extra = (f" (retry {job['retry_count']})"
+                         if job.get("retry_count") else
+                         f" ({job['overdue_s']}s)" if job.get("overdue_s")
+                         else "")
+                lines.append(f"  {label}: {job['name']}{extra}")
+        for name in h.get("stuck_claims") or []:
+            lines.append(f"  🔒 stuck claim: {name}")
+        from ..scheduler_surfaces import health_fix_commands
+
+        commands = health_fix_commands(h)
+        lines.append("copyable fix commands:")
+        lines += [f"  `{c}`" for c in commands]
+        rows: list = [[("🗓️ Jobs", "schedule list")]]
+        if q.get("dead"):
+            rows[0].append(("♻️ Revive dead", "schedule revive dead"))
+        for job in (h.get("failing") or [])[:6]:
+            rows.append([(f"🔎 {str(job['name'])[:22]}",
+                          f"schedule explain {str(job.get('id') or job['name'])[:12]}")])
+        return self._sched_actionable("\n".join(lines), rows)
 
     def _schedule_add(self, parts: list[str], scheduler: Any) -> str:
         """parts = the tail after 'add': [name, spec..., verb, payload...]"""

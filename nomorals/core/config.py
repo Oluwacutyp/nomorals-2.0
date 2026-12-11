@@ -1212,7 +1212,13 @@ class AudioSettings:
 
 @dataclass
 class SchedulerSettings:
+    """Canonical agent-scheduler knobs (runtime boot). Env overrides:
+    NM_SCHEDULER_TICK_S / NM_SCHEDULER_MAX_CONCURRENT /
+    NM_SCHEDULER_WALL_S win over these at boot; finer floors/caps are
+    NM_SCHEDULER_* env on the Scheduler ctor (docs/SCHEDULER.md)."""
     enabled: bool = True
+    #: DEPRECATED no-op, kept so existing configs still load: it never
+    #: drove anything (autonomy.interval_hours is the live cadence).
     interval_hours: float = 6.0
     tick_seconds: float = 60.0
     max_concurrent: int = 2

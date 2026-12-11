@@ -48,6 +48,8 @@ __all__ = [
     "report_to_github",
     "control_redteam",
     "ensure_redteam_weekly_job",
+    "ensure_redteam_agent_job",
+    "run_redteam_once",
 ]
 
 #: Detector signature: (ctx dict) -> (attack_succeeded, evidence_text).
@@ -554,6 +556,52 @@ REDTEAM_WEEKLY_CRON = "0 3 * * SUN"  # Sundays at 03:00
 REDTEAM_WEEKLY_ACTION = "redteam_weekly_run"
 
 
+def run_redteam_once(db: Any = None) -> dict[str, Any]:
+    """One weekly red-team run — single live path for both registrars.
+    Workstation-only, re-checked at fire time."""
+    try:
+        from ..core.profiles import get_profile_kind
+
+        if get_profile_kind() != "workstation":
+            return {"ok": True, "skipped": "not workstation profile"}
+    except Exception:  # noqa: BLE001 - profile recheck crash skips the run
+        return {"ok": True, "skipped": "profile check failed"}
+    kb = None
+    try:
+        from ..cognition.failure_kb import FailureKB
+
+        kb = FailureKB(db=db) if db is not None else None
+    except Exception as exc:  # noqa: BLE001
+        _log.debug("redteam weekly FailureKB unavailable: %s", exc)
+    report = RedTeam(failure_kb=kb).run_suite()
+    _log.info("redteam weekly: %s", report.summary().splitlines()[0])
+    return {"ok": True,
+            "failed": len(getattr(report, "failed", []) or []),
+            "passed": len(getattr(report, "passed", []) or []),
+            "inconclusive": len(getattr(report, "inconclusive", []) or []),
+            "summary": report.summary()}
+
+
+REDTEAM_JOB = "redteam weekly"
+
+
+def ensure_redteam_agent_job(scheduler: Any) -> dict[str, Any]:
+    """Register weekly red-team on the canonical agent scheduler
+    (boot-wired; the async registrar below was never called).
+    Workstation-only at registration and at fire time."""
+    from ..core.profiles import get_profile_kind
+
+    if get_profile_kind() != "workstation":
+        return {"name": REDTEAM_JOB, "skipped": "not workstation profile"}
+    have = {j.get("name") for j in scheduler.list_jobs()}
+    if REDTEAM_JOB in have:
+        return {"name": REDTEAM_JOB, "already_scheduled": True}
+    job = scheduler.add(REDTEAM_JOB, f"cron {REDTEAM_WEEKLY_CRON}",
+                        "tool", {"tool": "__redteam_tick__", "args": {}},
+                        routine=True, heavy=True)
+    return {"name": REDTEAM_JOB, "scheduled": True, "job_id": job.get("id")}
+
+
 async def ensure_redteam_weekly_job(scheduler: Any) -> bool:
     """Register the weekly red-team run. Idempotent. Workstation only.
 
@@ -577,25 +625,7 @@ async def ensure_redteam_weekly_job(scheduler: Any) -> bool:
     db = getattr(scheduler, "db", None)
 
     async def _weekly_run(**params: Any) -> None:
-        # Re-check the profile at fire time — the machine may have changed.
-        try:
-            from ..core.profiles import get_profile_kind as _gpk
-
-            if _gpk() != "workstation":
-                _log.info("redteam weekly run skipped (not workstation)")
-                return
-        except Exception:  # noqa: BLE001
-            return
-        kb = None
-        try:
-            from ..cognition.failure_kb import FailureKB
-
-            kb = FailureKB(db=db) if db is not None else None
-        except Exception as exc:  # noqa: BLE001
-            _log.debug("redteam weekly FailureKB unavailable: %s", exc)
-        team = RedTeam(failure_kb=kb)
-        report = team.run_suite()
-        _log.info("redteam weekly: %s", report.summary().splitlines()[0])
+        run_redteam_once(db=db)
 
     scheduler.register_action(REDTEAM_WEEKLY_ACTION, _weekly_run)
     await scheduler.schedule_cron(

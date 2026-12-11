@@ -969,10 +969,10 @@ class Scheduler:
     def __init__(self, context: Any, *, gateway: Any = None,
                  tick_seconds: float = 20.0, max_concurrent: int | None = None,
                  wall_seconds: float = 300.0,
-                 redeliver_interval: float = 120.0,
+                 redeliver_interval: float | None = None,
                  resources: Any = None,
-                 missed_grace_s: float = MISSED_GRACE_SECONDS,
-                 run_history_limit: int | None = 200,
+                 missed_grace_s: float | None = None,
+                 run_history_limit: int | None = None,
                  tool_grant_mode: str = DEFAULT_TOOL_GRANT_MODE,
                  mission_runner: Any = None,
                  claim_stale_after_s: float | None = None,
@@ -1029,18 +1029,24 @@ class Scheduler:
         self.wall_seconds = max(self.min_wall_s, float(wall_seconds))
         #: how often the tick loop sweeps the notification redelivery
         #: queue (throttled: one sweep per interval, not per tick).
-        self.redeliver_interval = max(0.0, float(redeliver_interval))
+        self.redeliver_interval = max(0.0, float(
+            redeliver_interval if redeliver_interval is not None
+            else _env_float("NM_SCHEDULER_REDELIVER_S", 120.0)))
         #: Optional resource advisor (duck-typed: consult() -> dict with
         #: ok/throttled/reasons).  Injected by L7 entry points; heavy jobs
         #: defer (never drop) while it reports pressure.
         self._resources = resources
         #: Grace window: a job this late is merely late, not missed.
-        self.missed_grace_s = max(0.0, float(missed_grace_s))
+        self.missed_grace_s = max(0.0, float(
+            missed_grace_s if missed_grace_s is not None
+            else _env_float("NM_SCHEDULER_MISSED_GRACE_S",
+                            MISSED_GRACE_SECONDS)))
         #: Per-job run-history retention: schedule_runs keeps this many
         #: rows per job (K8s successfulJobsHistoryLimit, but per job).
         #: 0 = unlimited history (never pruned).
-        self.run_history_limit = (200 if run_history_limit is None
-                                  else max(0, int(run_history_limit)))
+        self.run_history_limit = max(0, int(
+            run_history_limit if run_history_limit is not None
+            else _env_float("NM_SCHEDULER_RUN_HISTORY_LIMIT", 200)))
         self.tool_grant_mode = (str(tool_grant_mode or "minimal").strip().lower()
                                 if str(tool_grant_mode or "minimal").strip().lower()
                                 in SCHEDULER_GRANT_MODES else "minimal")
@@ -2125,6 +2131,328 @@ class Scheduler:
                 (json.dumps(blackout), time.time(), row["id"]),
             )
         return self._format_job(self._find(ref))
+
+    # ── surfaces: pagination / explain / preview / update / revive ──
+    def get_job(self, ref: str) -> dict[str, Any] | None:
+        row = self._find(ref)
+        return self._format_job(row) if row else None
+
+    def list_page(self, *, page: int = 1, per_page: int = 15,
+                  filter_text: str = "", state: str = "all") -> dict[str, Any]:
+        """One page of jobs + totals. ``per_page=0`` = all (unlimited,
+        user-configurable page size; no hard cap). ``state``:
+        all|enabled|disabled|failed|overdue|routine|heavy.
+        ``filter_text`` matches name/kind/spec/payload_kind/id."""
+        jobs = self.list_jobs()
+        now = time.time()
+        state = (state or "all").strip().lower()
+        if state not in {"all", "enabled", "disabled", "failed",
+                         "overdue", "routine", "heavy"}:
+            raise ValueError(f"unknown list state {state!r} — want "
+                             "all|enabled|disabled|failed|overdue|routine|heavy")
+        def _keep(j: dict[str, Any]) -> bool:
+            if state == "enabled" and not j.get("enabled"):
+                return False
+            if state == "disabled" and j.get("enabled"):
+                return False
+            if state == "failed" and not (
+                    str(j.get("last_result") or "").startswith("job failed")
+                    or j.get("retry_count")):
+                return False
+            if state == "overdue" and not (
+                    j.get("enabled") and j.get("next_run")
+                    and float(j["next_run"]) <= now):
+                return False
+            if state == "routine" and not j.get("routine"):
+                return False
+            if state == "heavy" and not j.get("heavy"):
+                return False
+            if filter_text:
+                hay = " ".join(str(j.get(k) or "") for k in
+                               ("name", "kind", "spec", "payload_kind", "id"))
+                if filter_text.lower() not in hay.lower():
+                    return False
+            return True
+        matched = [j for j in jobs if _keep(j)]
+        total, matched_n = len(jobs), len(matched)
+        per_page = int(per_page)
+        if per_page < 0:
+            raise ValueError("per_page must be >= 0 (0 = all)")
+        if per_page == 0:
+            return {"jobs": matched, "total": total, "matched": matched_n,
+                    "page": 1, "pages": 1, "per_page": 0,
+                    "filter": filter_text, "state": state}
+        pages = max(1, -(-matched_n // per_page))
+        page = min(max(1, int(page)), pages)
+        start = (page - 1) * per_page
+        return {"jobs": matched[start:start + per_page], "total": total,
+                "matched": matched_n, "page": page, "pages": pages,
+                "per_page": per_page, "filter": filter_text, "state": state}
+
+    def pause(self, ref: str) -> dict[str, Any]:
+        """Pause = disable while preserving next_run, so resume can
+        honour the stored enable_missed policy. Distinct verb from
+        disable (same stored state today; pause/resume is the
+        temporary-stop pair, enable/disable the on/off pair)."""
+        return self.set_enabled(ref, enabled=False)
+
+    def resume(self, ref: str,
+               enable_missed: str | None = None) -> dict[str, Any]:
+        return self.set_enabled(ref, enabled=True,
+                                enable_missed=enable_missed)
+
+    def update_job(self, ref: str, **fields: Any) -> dict[str, Any]:
+        """Edit a job's policies (and optionally its spec) in place.
+
+        Every policy ``add()`` accepts is editable here; unknown
+        fields and invalid policy values are refused by name, nothing
+        is silently dropped. ``spec`` re-parses and recomputes
+        next_run on the new grid."""
+        row = self._find(ref)
+        if not row:
+            raise LookupError(f"no job {ref!r}")
+        if not fields:
+            raise ValueError("update needs at least one field")
+        enum_fields = {
+            "depends_policy": DEPENDS_POLICIES, "backoff": BACKOFF_STRATEGIES,
+            "missed_fire_policy": MISSED_FIRE_POLICIES,
+            "overlap_policy": OVERLAP_POLICIES, "alert_on": ALERT_POLICIES,
+            "enable_missed": ENABLE_MISSED_POLICIES,
+            "blackout_oneshot": BLACKOUT_ONESHOT_POLICIES,
+            "dst_gap": DST_GAP_POLICIES,
+        }
+        int_fields = {"max_retries", "retry_floor"}
+        float_fields = {"retry_delay", "backoff_max_s", "backoff_jitter",
+                        "run_timeout_s", "weight", "depends_freshness_s"}
+        bool_fields = {"heavy", "routine", "detached", "detached_retry"}
+        allowed = (set(enum_fields) | int_fields | float_fields
+                   | bool_fields | {"spec", "timezone", "depends_on",
+                                    "blackout_dates", "rrule_month_end",
+                                    "name"})
+        unknown = sorted(set(fields) - allowed)
+        if unknown:
+            raise ValueError(f"unknown update field(s): {', '.join(unknown)} "
+                             f"— editable: {', '.join(sorted(allowed))}")
+        sets: dict[str, Any] = {}
+        for key, value in fields.items():
+            if key in enum_fields:
+                v = str(value or "").strip().lower()
+                if v not in enum_fields[key]:
+                    raise ValueError(f"{key} must be one of "
+                                     f"{sorted(enum_fields[key])}, got {value!r}")
+                sets[key] = v
+            elif key in int_fields:
+                sets[key] = max(0, int(value))
+            elif key in float_fields:
+                v = float(value)
+                if v < 0:
+                    raise ValueError(f"{key} must be >= 0 (0 = unlimited/off)")
+                sets[key] = v
+            elif key in bool_fields:
+                sets[key] = 1 if value else 0
+            elif key == "timezone":
+                tz = str(value or "").strip()
+                if tz:
+                    try:
+                        ZoneInfo(tz)
+                    except ZoneInfoNotFoundError:
+                        raise ValueError(f"unknown timezone: {tz!r}")
+                sets[key] = tz
+            elif key == "depends_on":
+                deps = []
+                for dep in _parse_depends(value):
+                    dep_row = self._find(dep)
+                    if dep_row is None:
+                        raise ValueError(f"depends_on: no job {dep!r}")
+                    if dep_row["id"] == row["id"]:
+                        raise ValueError("a job cannot depend on itself")
+                    deps.append(dep_row["id"])
+                sets[key] = json.dumps(deps)
+            elif key == "blackout_dates":
+                sets[key] = json.dumps(_parse_blackout_dates(value))
+            elif key == "rrule_month_end":
+                v = str(value or "").strip().lower()
+                if v not in ("clamp", "skip"):
+                    raise ValueError("rrule_month_end must be 'clamp' or 'skip'")
+                sets[key] = v
+            elif key == "name":
+                name = str(value or "").strip()
+                if not name:
+                    raise ValueError("name must not be empty")
+                sets[key] = name
+            elif key == "spec":
+                kind, detail = parse_schedule_spec(
+                    str(value), min_interval_s=getattr(self, "min_interval_s", None))
+                tz = sets.get("timezone", str(row.get("timezone") or ""))
+                now = time.time()
+                if kind == "at" and float(detail) <= now:
+                    raise ValueError("one-shot time is in the past")
+                nxt = self._initial_next_run(kind, detail, now, tz)
+                if nxt is None:
+                    raise ValueError("schedule yields no future occurrences")
+                if kind == "every":
+                    spec_str = (f"{float(detail):.10f}".rstrip("0").rstrip(".")
+                                if float(detail) % 1 else str(int(detail)))
+                elif kind == "daily" and tz and " " not in str(detail):
+                    spec_str = f"{detail} {tz}"
+                else:
+                    spec_str = str(detail)
+                sets.update(kind=kind, spec=spec_str, next_run=nxt,
+                            retry_count=0)
+        sets["updated_at"] = time.time()
+        cols = ", ".join(f"{k} = ?" for k in sets)
+        with self.db.transaction():
+            self.db.execute(f"UPDATE schedule_jobs SET {cols} WHERE id = ?",
+                            (*sets.values(), row["id"]))
+        return self._format_job(self._find(row["id"]))
+
+    def revive(self, ref: str, *, when: str = "recompute") -> dict[str, Any]:
+        """Revive a dead/stuck job: clear firing claim + retry count,
+        re-enable, and land next_run per ``when`` (recompute = next
+        grid slot, now = due immediately; a past one-shot revives to
+        now under both — it has no future grid)."""
+        when = (when or "recompute").strip().lower()
+        if when not in {"recompute", "now"}:
+            raise ValueError("when must be 'recompute' or 'now'")
+        row = self._find(ref)
+        if not row:
+            raise LookupError(f"no job {ref!r}")
+        now = time.time()
+        if when == "now" or row.get("kind") == "at":
+            next_run: float | None = now
+        else:
+            next_run, still = self._next_after_run(row, now)
+            if not still or next_run is None:
+                next_run = now
+            next_run = self._next_non_blackout(row, next_run)
+        with self.db.transaction():
+            self.db.execute(
+                "UPDATE schedule_jobs SET enabled = 1, next_run = ?, "
+                "retry_count = 0, firing_claim = NULL, updated_at = ? "
+                "WHERE id = ?", (next_run, now, row["id"]))
+        return self._format_job(self._find(row["id"]))
+
+    def revive_dead_letters(self, limit: int = 0) -> int:
+        """Requeue dead-lettered notifications (0 = all). Delegates
+        to the notifier — the delivery queue's owner."""
+        revive = getattr(self.notifier, "revive_dead_letters", None)
+        return int(revive(limit=limit)) if revive else 0
+
+    def preview(self, ref: str, n: int = 5) -> dict[str, Any]:
+        """Next ``n`` firings (no hard cap — n is the caller's ask),
+        honouring blackout dates. One-shot/exhausted jobs return
+        fewer, honestly."""
+        if int(n) < 1:
+            raise ValueError("preview n must be >= 1")
+        row = self._find(ref)
+        if not row:
+            raise LookupError(f"no job {ref!r}")
+        now = time.time()
+        out: list[float] = []
+        probe = dict(row)
+        candidate = row.get("next_run")
+        if candidate is None or float(candidate) <= now:
+            if row.get("kind") == "at":
+                candidate = float(candidate) if candidate else None
+            else:
+                candidate, still = self._next_after_run(probe, now)
+                if not still:
+                    candidate = None
+        while candidate is not None and len(out) < int(n):
+            candidate = self._next_non_blackout(probe, float(candidate))
+            if candidate is None:
+                break
+            out.append(float(candidate))
+            probe["next_run"] = float(candidate)
+            nxt, still = self._next_after_run(probe, float(candidate))
+            candidate = nxt if still else None
+            if candidate is not None and out and candidate <= out[-1]:
+                break
+        return {"job": self._format_job(row), "next": out,
+                "next_iso": [datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M")
+                             for t in out]}
+
+    def explain(self, ref: str) -> dict[str, Any]:
+        """Why a job is / isn't firing, with copyable fix commands."""
+        row = self._find(ref)
+        if not row:
+            raise LookupError(f"no job {ref!r}")
+        job = self._format_job(row)
+        now = time.time()
+        reasons: list[dict[str, str]] = []
+        fixes: list[str] = []
+        name = job["name"]
+        if not job["enabled"]:
+            reasons.append({"code": "disabled",
+                            "detail": "job is disabled/paused"})
+            fixes.append(f"/schedule resume {name}")
+        nxt = job.get("next_run")
+        if job["enabled"] and not nxt:
+            reasons.append({"code": "no_next_run",
+                            "detail": "enabled but no next firing is stored "
+                                      "(exhausted or corrupt)"})
+            fixes.append(f"/schedule revive {name}")
+        if nxt and float(nxt) <= now and job["enabled"]:
+            overdue = int(now - float(nxt))
+            grace = float(getattr(self, "missed_grace_s", MISSED_GRACE_SECONDS))
+            reasons.append({"code": "overdue" if overdue > grace else "due",
+                            "detail": f"due {overdue}s ago"
+                                      + (" (beyond grace; missed-fire policy "
+                                         f"{job['missed_fire_policy']} decides)"
+                                         if overdue > grace else "")})
+            fixes.append(f"/schedule run {name}")
+        dep = job.get("dependency") or {}
+        if dep.get("blocked"):
+            reasons.append({"code": "dependency",
+                            "detail": str(dep.get("detail") or "blocked")})
+            for dep_id in dep.get("missing") or []:
+                fixes.append(f"/schedule update {name} depends_on=")
+            fixes.append(f"/schedule explain {name}")
+        if self._is_blackout_day(row, now):
+            reasons.append({"code": "blackout",
+                            "detail": "scheduled date is a blackout date "
+                                      f"({', '.join(job['blackout_dates'])})"})
+            fixes.append(f"/schedule update {name} blackout_dates=")
+        claim = str(row.get("firing_claim") or "")
+        if claim:
+            try:
+                claimed_at = float(claim.rsplit(":", 1)[1])
+                age = int(now - claimed_at)
+            except (ValueError, IndexError):
+                age = -1
+            stale = float(getattr(self, "claim_stale_after_s", 0) or 0)
+            reasons.append({"code": "claim",
+                            "detail": f"firing claim held ({age}s old"
+                                      + (f", stale after {int(stale)}s — "
+                                         "next tick can steal it)"
+                                         if stale and age > stale else ")")})
+            if stale and age > stale:
+                fixes.append(f"/schedule revive {name}")
+        if job.get("retry_count"):
+            reasons.append({"code": "retrying",
+                            "detail": f"retry {job['retry_count']}/"
+                                      f"{job['max_retries']} pending"})
+        if str(job.get("last_result") or "").startswith("job failed"):
+            reasons.append({"code": "last_failed",
+                            "detail": str(job["last_result"])[:200]})
+            fixes.append(f"/schedule runs {name}")
+        if job["id"] in getattr(self, "_active", {}):
+            reasons.append({"code": "running", "detail": "a run is in flight now"})
+        deferred = (getattr(self, "_deferrals", {}) or {}).get(job["id"])
+        if deferred:
+            reasons.append({"code": "deferred",
+                            "detail": f"deferred {deferred}× under resource pressure"})
+        if not self.running() and getattr(self, "_started_at", None):
+            reasons.append({"code": "loop_stopped",
+                            "detail": "tick loop died after start — restart runtime"})
+            fixes.append("/schedule health")
+        blocked_codes = {"disabled", "no_next_run", "dependency", "blackout"}
+        verdict = ("blocked" if any(r["code"] in blocked_codes for r in reasons)
+                   else "due" if any(r["code"] in {"due", "overdue"} for r in reasons)
+                   else "waiting")
+        return {"job": job, "verdict": verdict, "reasons": reasons,
+                "fixes": list(dict.fromkeys(fixes)),
+                "preview": self.preview(ref, 3)["next_iso"]}
 
     def _find(self, ref: str) -> dict[str, Any] | None:
         """Resolve a job by id, name, or id prefix — never guesses.
@@ -5056,6 +5384,24 @@ class Scheduler:
             except Exception as exc:  # noqa: BLE001
                 record_failure("scheduler.health_verdict", exc)
                 reasons.append(f"health verdict probe failed: {exc}")
+            out["failing"] = [
+                {"name": j.get("name"), "id": j.get("id"),
+                 "retry_count": j.get("retry_count", 0),
+                 "last_result": str(j.get("last_result") or "")[:160]}
+                for j in jobs
+                if str(j.get("last_result") or "").startswith("job failed")
+                or j.get("retry_count")]
+            out["dead_jobs"] = [
+                {"name": j.get("name"), "id": j.get("id"),
+                 "kind": j.get("kind")}
+                for j in jobs
+                if (j.get("enabled") and not j.get("next_run"))
+                or (not j.get("enabled") and j.get("kind") == "at"
+                    and j.get("next_run")
+                    and float(j["next_run"]) <= now
+                    and str(j.get("last_result") or "").startswith("job failed"))]
+            if out["failing"]:
+                reasons.append(f"{len(out['failing'])} job(s) failing/retrying")
             out["ok"] = not reasons
         except Exception as exc:  # noqa: BLE001 - health must never raise
             out["ok"] = False

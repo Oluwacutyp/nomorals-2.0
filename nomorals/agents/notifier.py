@@ -2236,6 +2236,29 @@ class Notifier:
             record_failure("notifier.dead_letters", exc)
             return []
 
+    def revive_dead_letters(self, limit: int = 0) -> int:
+        """Requeue dead-lettered rows for redelivery (0 = all).
+
+        Resets retry_count/next_retry_at so the normal redelivery
+        sweep picks them up — same path as any retryable row, no
+        parallel sender. Returns rows revived; never raises."""
+        if self.db is None:
+            return 0
+        try:
+            rows = self.dead_letters(limit=int(limit) if limit else 1000000)
+            now = time.time()
+            with self.db.transaction():
+                for row in rows:
+                    self.db.execute(
+                        "UPDATE notifications SET delivery_state = ?, "
+                        "retry_count = 0, next_retry_at = ? WHERE id = ? "
+                        "AND delivery_state = ?",
+                        (STATE_PENDING, now, row["id"], STATE_DEAD))
+            return len(rows)
+        except Exception as exc:  # noqa: BLE001
+            record_failure("notifier.revive_dead_letters", exc)
+            return 0
+
     def queue_depth(self) -> dict[str, int]:
         """Current undelivered queue depth: ``retryable`` (pending/failed,
         still being retried with backoff), ``held`` (quiet hours),

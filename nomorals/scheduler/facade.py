@@ -229,6 +229,28 @@ class SchedulerFacade:
     def set_agent_routine(self, ref: str, value: Any) -> Any:
         return self.agent_scheduler.set_routine(ref, value)
 
+    # Surfaces round delegates — same results as direct calls.
+    def list_agent_page(self, **kwargs: Any) -> Any:
+        return self.agent_scheduler.list_page(**kwargs)
+
+    def explain_agent_job(self, ref: str) -> Any:
+        return self.agent_scheduler.explain(ref)
+
+    def preview_agent_job(self, ref: str, n: int = 5) -> Any:
+        return self.agent_scheduler.preview(ref, n)
+
+    def update_agent_job(self, ref: str, **fields: Any) -> Any:
+        return self.agent_scheduler.update_job(ref, **fields)
+
+    def pause_agent_job(self, ref: str) -> Any:
+        return self.agent_scheduler.pause(ref)
+
+    def resume_agent_job(self, ref: str, **kwargs: Any) -> Any:
+        return self.agent_scheduler.resume(ref, **kwargs)
+
+    def revive_agent_job(self, ref: str, **kwargs: Any) -> Any:
+        return self.agent_scheduler.revive(ref, **kwargs)
+
     def health(self) -> Any:
         """Health of the selected backend (agent canonical)."""
         if self.backend == "agent" and self._agent_scheduler is not None:

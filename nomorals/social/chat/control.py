@@ -801,7 +801,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "sing": (1, None),       # /sing <melody> — sing it (C4:0.5:hello …)
     # (no second "say" entry: the single entry above covers all three forms)
     "look": (1, None),       # /look <path|url> [focus] — screen-reader analysis
-    "schedule": (0, None),   # /schedule add|list|rm|enable|disable|run|status|cron
+    "schedule": (0, None),   # /schedule add|list|status|health|explain|preview|runs|update|pause|resume|enable|disable|revive|run|rm|routine|cron
     "db": (0, None),         # /db tables | schema <t> | query <sql> | counts
     "artifact": (0, None),   # /artifact list | info <ref> | search <words> | send <ref> [as <fmt>] | export <ref|facet> — saved artifacts, sent to this chat
     "api": (0, None),        # /api list | <connector> [json params]
@@ -1297,8 +1297,14 @@ _HELP_TEXT = "\n".join(
         "  /tts [speed=1.0] [pace=natural] [gap=0] <text>  speak it aloud (audio sent back) · /tts engines",
         "  /stt <path>                             transcribe an audio file",
         "  /look <path|url> [focus]                screen-reader analysis of a screenshot",
-        "  /schedule add <name> <when> <action>    at 2026-01-01 09:00 | every 30m | 22:00",
-        "  /schedule list | rm <name> | enable <name> | disable <name> | run <name>",
+        "  `/schedule add <name> <when> <action>`    at 2026-01-01 09:00 | every 30m | 22:00 | cron … | rrule …",
+        "  `/schedule list [page|all] [per n] [state] [filter]`",
+        "  `/schedule health`",
+        "  `/schedule explain <name>`",
+        "  `/schedule preview <name> [n]`",
+        "  `/schedule update <name> key=value …`",
+        "  `/schedule pause <name>` · `/schedule resume <name>` · `/schedule revive <name|dead>`",
+        "  `/schedule run <name>` · `/schedule rm <name>` · `/schedule cron <expr>`",
         "  /db tables | schema <table> | query <sql> | counts",
         "  /api list | <connector> [json]          external APIs (weather, fx, github, …)",
         "  /connectors [list] | status <name>     manage the service connectors",
@@ -3907,10 +3913,10 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
     "look": {"what": "screen-reader analysis of a screenshot or image URL (she actually sees the pixels).",
              "usage": "/look <path|url> [focus]", "example": "/look /sdcard/pic.jpg what app is this",
              "related": "/image /lens"},
-    "schedule": {"what": "cron-style jobs that run in-process: at / every / daily; 'cron <expr>' inspects a cron expression (month names JAN-DEC work) without creating a job.",
-                 "usage": "/schedule add <name> <when> <action> | list | rm | enable | disable | run | status | cron <minute hour day month weekday> [tz <IANA>] [n <1..10>]",
-                 "example": "/schedule cron 0 9 * JAN MON",
-                 "related": "/task"},
+    "schedule": {"what": "cron-style jobs that run in-process (at / every / daily / cron / rrule; message|tool|command actions). list paginates/filters/searches the whole job table (page, per n, all, state enabled|disabled|failed|overdue|routine|heavy, filter text) with prev/next + per-job Explain buttons and Home; health names failing/overdue/dead jobs with copyable fix commands; explain says why a job is or isn't firing (disabled, dependency, blackout, claim, overdue, retrying); preview lists the next n firings; update edits any policy in place (key=value: spec=, tz=, retry=, missed=, overlap=, alert_on=, depends=, blackout=, …); pause/resume is the temporary-stop pair (resume takes recompute|fire_now|missed_policy), enable/disable the on/off pair; revive clears claim/retry and re-enables a dead job, revive dead requeues dead-lettered notifications; 'cron <expr>' inspects a cron expression (month names JAN-DEC work) without creating a job. Every command in replies is individually copyable. Owner-only.",
+                 "usage": "/schedule list [page|all] [per n] [state] [filter] | status [name] | health | add <name> <when> <action> | explain <name> | preview <name> [n] | runs <name> [n] | update <name> key=value … | pause|resume|enable|disable <name> | revive <name|dead> | run <name> [consume] | rm <name> | routine <name> <on|off> | cron <minute hour day month weekday> [tz <IANA>] [n <k>]",
+                 "example": "/schedule list 2 per 15 failed",
+                 "related": "/registry /task /notify"},
     "db": {"what": "inspect the database: tables, schema, counts, or a query.",
            "usage": "/db tables | schema <t> | query <sql> | counts",
            "example": "/db counts", "related": ""},

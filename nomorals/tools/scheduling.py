@@ -1,0 +1,281 @@
+"""Devon's scheduling body tools — schedule/inspect her own jobs.
+
+Granular ``schedule_*`` tools over the canonical agent scheduler
+(``schedule_jobs`` — the same table ``/schedule`` and ``nm schedule``
+drive; no parallel store), plus ``reminder_*`` unified onto that
+engine as message jobs (the user-scheduler reminder table stays a
+backend, not a second reminder system for Devon).
+
+Capabilities: reads ``sched.read`` (readonly/critic/owner/
+orchestrator), writes ``sched.write`` (owner/orchestrator only —
+creating a command job is exec-adjacent, so the write grant is
+narrower than memory's). Routine-job exemption is untouched: these
+are interactive body tools, not routine ticks.
+"""
+
+from __future__ import annotations
+
+import time
+from datetime import datetime, timedelta
+from typing import Any
+
+REMINDER_PREFIX = "reminder: "
+
+
+def _scheduler(registry: Any):
+    context = registry.context
+    extras = getattr(context, "extras", None) or {}
+    sched = extras.get("scheduler") if isinstance(extras, dict) else None
+    if sched is not None:
+        return sched
+    facade = getattr(context, "scheduler_facade", None)
+    if facade is not None and getattr(facade, "agent_scheduler", None):
+        return facade.agent_scheduler
+    cached = getattr(registry, "_scheduling_scheduler", None)
+    if cached is not None:
+        return cached
+    from ..agents.scheduler import Scheduler
+
+    sched = Scheduler(context)
+    registry._scheduling_scheduler = sched
+    return sched
+
+
+def _wrap(fn):
+    try:
+        return {"ok": True, **fn()}
+    except Exception as exc:  # noqa: BLE001 - tool result, not a crash
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+
+_TYPE_MAP = {"str": "string", "int": "integer", "float": "number",
+             "bool": "boolean", "dict": "object", "list": "array"}
+
+
+def _typed(parameters: dict[str, Any] | None) -> dict[str, Any]:
+    """String specs ("int (optional) — …") → real JSON-schema dicts,
+    so the census never sees type:any for these tools."""
+    out: dict[str, Any] = {}
+    for name, spec in (parameters or {}).items():
+        if isinstance(spec, dict):
+            out[name] = spec
+            continue
+        text = str(spec)
+        head = text.split()[0].strip("[]") if text.split() else "str"
+        entry: dict[str, Any] = {
+            "type": _TYPE_MAP.get(head, "string"),
+            "description": text,
+        }
+        if "(optional)" not in text and "optional" not in text.split("—")[0]:
+            entry["required"] = True
+        out[name] = entry
+    return out
+
+
+def register(registry: Any) -> None:
+    from ..core.policy import Capability
+
+    read, write = Capability.SCHED_READ, Capability.SCHED_WRITE
+
+    def _register(name, **kwargs):
+        kwargs["parameters"] = _typed(kwargs.get("parameters"))
+        return registry.register(name, **kwargs)
+
+    @_register(
+        "schedule_list",
+        description="List scheduled jobs, paginated/filterable. page/per_page "
+                    "(per_page=0 = all, unlimited), state "
+                    "all|enabled|disabled|failed|overdue|routine|heavy, "
+                    "filter matches name/kind/spec/id. Returns totals so "
+                    "nothing hides past page 1.",
+        capability=read, result_protocol="dict_ok",
+        parameters={"page": "int (optional) — 1-based page, default 1",
+                    "per_page": "int (optional) — page size, 0 = all, default 15",
+                    "state": "str (optional) — all|enabled|disabled|failed|overdue|routine|heavy",
+                    "filter": "str (optional) — substring over name/kind/spec/id"})
+    def _list(page: int = 1, per_page: int = 15, state: str = "all",
+              filter: str = "") -> dict[str, Any]:
+        return _wrap(lambda: _scheduler(registry).list_page(
+            page=int(page), per_page=int(per_page), state=state or "all",
+            filter_text=filter or ""))
+
+    @_register(
+        "schedule_add",
+        description="Schedule a job. spec: 'at 2026-12-25 09:00' | 'in 20 minutes' "
+                    "| 'every 30m' | 'daily 22:00 [IANA tz]' | '22:00' | "
+                    "'cron 0 22 * * *' | 'rrule FREQ=WEEKLY;BYDAY=MO'. "
+                    "payload_kind message (text) | tool (tool+args) | command "
+                    "(command). Policy options mirror /schedule add; every "
+                    "limit is configurable, 0 = unlimited/off where noted.",
+        capability=write, result_protocol="dict_ok",
+        parameters={
+            "name": "str — job name", "spec": "str — when (see description)",
+            "payload_kind": "str — message|tool|command",
+            "text": "str (message) — message text",
+            "tool": "str (tool) — tool name to fire",
+            "args": "dict (tool, optional) — tool arguments",
+            "command": "str (command) — shell command",
+            "timezone": "str (optional) — IANA timezone",
+            "depends_on": "str (optional) — job name/id, or comma list",
+            "depends_policy": "str (optional) — all_ok|any_ok|latest_ok",
+            "max_retries": "int (optional) — retries, default 0",
+            "retry_delay": "float (optional) — seconds, default 60",
+            "backoff": "str (optional) — constant|linear|exponential",
+            "missed_fire_policy": "str (optional) — fire_now|skip|next_only",
+            "overlap_policy": "str (optional) — concurrent|skip|queue",
+            "run_timeout_s": "float (optional) — silence window, 0 = default",
+            "heavy": "bool (optional) — defer under resource pressure",
+            "routine": "bool (optional) — quiet on success",
+            "alert_on": "str (optional) — exhaustion|first|every|never",
+            "blackout_dates": "str (optional) — comma YYYY-MM-DD dates"})
+    def _add(name: str, spec: str, payload_kind: str = "message",
+             text: str = "", tool: str = "", args: Any = None,
+             command: str = "", timezone: str = "", depends_on: str = "",
+             depends_policy: str = "all_ok", max_retries: int = 0,
+             retry_delay: float = 60.0, backoff: str = "exponential",
+             missed_fire_policy: str = "fire_now",
+             overlap_policy: str = "concurrent", run_timeout_s: float = 0.0,
+             heavy: bool = False, routine: bool = False,
+             alert_on: str = "exhaustion",
+             blackout_dates: str = "") -> dict[str, Any]:
+        payload = ({"text": text} if payload_kind == "message"
+                   else {"tool": tool, "args": dict(args or {})}
+                   if payload_kind == "tool" else {"command": command})
+        deps: Any = depends_on
+        if isinstance(depends_on, str) and "," in depends_on:
+            deps = [d.strip() for d in depends_on.split(",") if d.strip()]
+        return _wrap(lambda: {"job": _scheduler(registry).add(
+            name, spec, payload_kind, payload, timezone=timezone,
+            depends_on=deps, depends_policy=depends_policy,
+            max_retries=int(max_retries), retry_delay=float(retry_delay),
+            backoff=backoff, missed_fire_policy=missed_fire_policy,
+            overlap_policy=overlap_policy,
+            run_timeout_s=float(run_timeout_s), heavy=bool(heavy),
+            routine=bool(routine), alert_on=alert_on,
+            blackout_dates=blackout_dates or None)})
+
+    def _simple(name, desc, cap, params, fn):
+        _register(name, description=desc, capability=cap,
+                          result_protocol="dict_ok",
+                          parameters=params)(fn)
+
+    _ref = {"ref": "str — job name, id, or unique id prefix"}
+    _simple("schedule_cancel", "Cancel (remove) a scheduled job by name/id.",
+            write, _ref,
+            lambda ref: _wrap(lambda: {
+                "removed": _scheduler(registry).remove(ref)}))
+    _simple("schedule_pause",
+            "Pause a job (temporary stop; next_run preserved for resume).",
+            write, _ref,
+            lambda ref: _wrap(lambda: {
+                "job": _scheduler(registry).pause(ref)}))
+    _simple("schedule_resume",
+            "Resume a paused/disabled job. enable_missed: recompute "
+            "(default, next grid slot) | fire_now | missed_policy.",
+            write, {**_ref,
+                    "enable_missed": "str (optional) — recompute|fire_now|missed_policy"},
+            lambda ref, enable_missed="": _wrap(lambda: {
+                "job": _scheduler(registry).resume(
+                    ref, enable_missed=enable_missed or None)}))
+    _simple("schedule_run_now",
+            "Run a job immediately. consume=true retires a one-shot.",
+            write, {**_ref, "consume": "bool (optional) — retire one-shot"},
+            lambda ref, consume=False: _wrap(lambda: {
+                "outcome": _scheduler(registry).run_now(
+                    ref, consume=bool(consume))}))
+    _simple("schedule_health",
+            "Scheduler + delivery health: tick loop, totals, next/last job, "
+            "failing/overdue/dead jobs, stuck claims, delivery queue.",
+            read, {},
+            lambda: _wrap(lambda: {"health": _scheduler(registry).health()}))
+    _simple("schedule_runs", "Recent run history for one job.",
+            read, {**_ref, "limit": "int (optional) — rows, default 10"},
+            lambda ref, limit=10: _wrap(lambda: {
+                "runs": _scheduler(registry).recent_runs(
+                    ref, limit=int(limit))}))
+    _simple("schedule_explain",
+            "Why a job is/isn't firing: disabled, dependency, blackout, "
+            "claim, overdue, retrying, last failure — with fix commands.",
+            read, _ref,
+            lambda ref: _wrap(lambda: _scheduler(registry).explain(ref)))
+    _simple("schedule_preview",
+            "Next n firings of a job (blackout-aware, no hard cap on n).",
+            read, {**_ref, "n": "int (optional) — firings, default 5"},
+            lambda ref, n=5: _wrap(lambda: _scheduler(registry).preview(
+                ref, int(n))))
+    _simple("schedule_update",
+            "Edit a job's policies/spec in place. fields keys: spec, "
+            "timezone, max_retries, retry_delay, backoff, "
+            "missed_fire_policy, overlap_policy, run_timeout_s, heavy, "
+            "routine, alert_on, depends_on, depends_policy, "
+            "blackout_dates, enable_missed, name, … Unknown keys refused.",
+            write, {**_ref, "fields": "dict — policy fields to change"},
+            lambda ref, fields=None: _wrap(lambda: {
+                "job": _scheduler(registry).update_job(
+                    ref, **dict(fields or {}))}))
+    _simple("schedule_revive",
+            "Revive a dead/stuck job (clear claim+retry, re-enable) or "
+            "ref='dead' to requeue dead-lettered notifications. "
+            "when: recompute|now.",
+            write, {**_ref, "when": "str (optional) — recompute|now"},
+            lambda ref, when="recompute": _wrap(
+                lambda: ({"revived_dead_letters":
+                          _scheduler(registry).revive_dead_letters()}
+                         if str(ref).lower() in {"dead", "dead-lettered"}
+                         else {"job": _scheduler(registry).revive(
+                             ref, when=when)})))
+
+    # ── reminders, unified on the canonical engine ──────────────────
+    @_register(
+        "reminder_create",
+        description="Create a reminder (a message job on the canonical "
+                    "scheduler). when: 'in 20 minutes' | 'at 2026-12-25 09:00' "
+                    "| 'daily 08:00' | 'every 1h' | cron/rrule spec.",
+        capability=write, result_protocol="dict_ok",
+        parameters={"text": "str — what to remind about",
+                    "when": "str — schedule spec (see description)",
+                    "timezone": "str (optional) — IANA timezone"})
+    def _reminder_create(text: str, when: str,
+                         timezone: str = "") -> dict[str, Any]:
+        name = REMINDER_PREFIX + text.strip()[:60]
+        return _wrap(lambda: {"reminder": _scheduler(registry).add(
+            name, when, "message", {"text": f"⏰ reminder: {text}"},
+            timezone=timezone)})
+
+    _simple("reminder_list", "List reminders (message jobs named 'reminder: …').",
+            read, {"include_disabled": "bool (optional) — default false"},
+            lambda include_disabled=False: _wrap(lambda: {"reminders": [
+                j for j in _scheduler(registry).list_jobs()
+                if str(j.get("name") or "").startswith(REMINDER_PREFIX)
+                and (include_disabled or j.get("enabled"))]}))
+    _simple("reminder_complete", "Complete a reminder (removes its job).",
+            write, _ref,
+            lambda ref: _wrap(lambda: {
+                "completed": _scheduler(registry).remove(ref)}))
+    # Scheduler-internal ticks for the boot-wired registrars whose
+    # async user-scheduler twins were never called (census round).
+    _simple("__email_triage_tick__",
+            "Run one Gmail triage tick: queue reply drafts for review "
+            "(never sends). Scheduler-internal; daily 08:00; no-op "
+            "until Gmail is connected.",
+            Capability.NET_OUT, {},
+            lambda: _wrap(lambda: __import__(
+                "nomorals.agents.email_triage", fromlist=["x"]
+            ).run_email_triage_once(registry.context)))
+    _simple("__redteam_tick__",
+            "Run one weekly red-team suite (sandboxed loop, scripted "
+            "LLM, fake tools; findings to FailureKB). "
+            "Scheduler-internal; Sundays 03:00; workstation only.",
+            Capability.EXEC_CODE, {},
+            lambda: _wrap(lambda: __import__(
+                "nomorals.agents.redteam", fromlist=["x"]
+            ).run_redteam_once(
+                db=getattr(registry.context, "db", None))))
+    _simple("reminder_snooze",
+            "Snooze a reminder by minutes from now (re-arms as one-shot).",
+            write, {**_ref, "minutes": "float (optional) — default 15"},
+            lambda ref, minutes=15: _wrap(lambda: {"reminder":
+                _scheduler(registry).update_job(
+                    ref, spec="at " + (datetime.now()
+                                       + timedelta(minutes=float(minutes))
+                                       ).strftime("%Y-%m-%d %H:%M:%S"))}))

@@ -119,6 +119,9 @@ class Capability:
     SYS_CONFIG = "sys.config"
     SYS_BACKUP = "sys.backup"
     SYS_SHUTDOWN = "sys.shutdown"
+    # Scheduling (Devon's own jobs/reminders)
+    SCHED_READ = "sched.read"
+    SCHED_WRITE = "sched.write"
 
     ALL: tuple[str, ...] = (
         FS_READ, FS_WRITE, FS_DELETE,
@@ -129,6 +132,7 @@ class Capability:
         AGENT_SPAWN, MISSION_START,
         SOCIAL_POST, SOCIAL_READ, SOCIAL_DM, SOCIAL_BULK,
         SYS_CONFIG, SYS_BACKUP, SYS_SHUTDOWN,
+        SCHED_READ, SCHED_WRITE,
         MEDIA,
     )
 
@@ -229,8 +233,8 @@ ROLE_PRESETS: dict[str, tuple[str, ...]] = {
     # default_grant ceiling.
     "orchestrator": tuple(Capability.ALL),
     "owner": tuple(Capability.ALL),
-    "critic": (Capability.MEM_READ, Capability.DB_READ, Capability.MODEL_CALL),
-    "readonly": (Capability.FS_READ, Capability.MEM_READ, Capability.DB_READ),
+    "critic": (Capability.MEM_READ, Capability.DB_READ, Capability.MODEL_CALL, Capability.SCHED_READ),
+    "readonly": (Capability.FS_READ, Capability.MEM_READ, Capability.DB_READ, Capability.SCHED_READ),
 }
 
 
@@ -2372,6 +2376,7 @@ _OBSERVE_CAPABILITIES: frozenset[str] = frozenset(
         Capability.NET_OUT,
         Capability.NET_BROWSER,
         Capability.NET_DOWNLOAD,
+        Capability.SCHED_READ,
     }
 )
 
