@@ -20,7 +20,7 @@ brain tool, unknown names silently filtered, disk measured at
 ACE-Step `uv sync` in the process cwd, `nm models setup` unreachable,
 lifecycle download shape, piper kwarg, madmom Windows paths).
 
-After: **64 registry entries, ~107.9 GB nominal** — the 22 legacy
+After: **68 registry entries, ~133.6 GB nominal** — the 22 legacy
 backends plus brain GGUFs (codebeast-3.8b, qwen3.5-4b, phi-4-mini,
 qwen3-vl-4b + mmproj), llama-server, Ollama binary + model pull,
 literary house, embeddings (fastembed/bge, Qwen3 GGUF,

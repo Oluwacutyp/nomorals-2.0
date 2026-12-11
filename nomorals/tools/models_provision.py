@@ -1787,7 +1787,7 @@ def _config():
         if raw:
             cfg[key] = raw
     try:
-        cfg["concurrency"] = max(1, int(cfg["concurrency"]))
+        cfg["concurrency"] = max(0, int(cfg["concurrency"]))  # 0 = unlimited
     except (TypeError, ValueError):
         cfg["concurrency"] = 1
     for key in ("timeout_s", "health_interval_hours"):
@@ -2170,26 +2170,42 @@ def provision_models(backends: Any = None, *,
             for name in legacy:
                 if progress:
                     progress(name, reports.get(name) or {})
-        for name in extra:
+        def _one_extra(name: str) -> tuple[str, dict[str, Any]]:
             if cancel is not None and (cancel() if callable(cancel)
                                        else cancel.is_set()):
-                reports[name] = _report(False, "cancelled",
-                                        "cancelled by operator")
-                continue
+                return name, _report(False, "cancelled",
+                                     "cancelled by operator")
             row = plan_by_id[name]
             if row["action"] == "skip" and not force:
-                reports[name] = _report(True, "already-installed",
-                                        f"{name} already installed")
+                rep = _report(True, "already-installed",
+                              f"{name} already installed")
             elif row["action"] == "status":
-                reports[name] = _report(True, "status", row["reason"])
+                rep = _report(True, "status", row["reason"])
             elif row["action"] == "unavailable" and not force:
-                reports[name] = _report(False, "unavailable", row["reason"])
+                rep = _report(False, "unavailable", row["reason"])
             else:
-                reports[name] = _install_any(name, box, context=context,
-                                             force=force)
+                rep = _install_any(name, box, context=context, force=force)
                 _invalidate_detect_cache(name)
-            if progress:
-                progress(name, reports[name])
+            return name, rep
+
+        concurrency = int(_config()["concurrency"])
+        if concurrency == 1 or len(extra) <= 1:
+            for name in extra:
+                _n, rep = _one_extra(name)
+                reports[_n] = rep
+                if progress:
+                    progress(_n, rep)
+        else:
+            # Independent extra items in parallel; 0 = unlimited.
+            from concurrent.futures import ThreadPoolExecutor, as_completed
+            workers = len(extra) if concurrency == 0 else concurrency
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                futures = [pool.submit(_one_extra, n) for n in extra]
+                for fut in as_completed(futures):
+                    _n, rep = fut.result()
+                    reports[_n] = rep
+                    if progress:
+                        progress(_n, rep)
     ok, verdict = _verdict(reports)
     return {"ok": ok, "box": box, "backends": reports,
             "learners": learner_status(), "verdict": verdict,
