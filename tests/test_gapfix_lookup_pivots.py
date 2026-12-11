@@ -183,6 +183,10 @@ class PivotFetchTests(unittest.TestCase):
         return open_it
 
     def test_fetch_wa_registered_with_name_business_photo(self):
+        # wa.me cannot confirm registration (verified live
+        # 2026-12-10: the send page answers 200 for any number
+        # and its og:image is the generic logo) — a 200 page
+        # means only "answered", never a name/photo/business.
         pv = _pivots()
         found = pv.fetch_wa(
             "+2348012345678",
@@ -190,10 +194,11 @@ class PivotFetchTests(unittest.TestCase):
                 "wa.me/": (200, WA_REGISTERED_PAGE),
                 "api.whatsapp.com": (200, WA_SEND_PAGE)}))
         assert found is not None
-        assert found["registered"] is True
-        assert found["name"] == "Ada Lovelace"
-        assert found["business"] is True
-        assert found["photo_url"] == "https://cdn.example/ada.jpg"
+        assert found["registered"] is None
+        assert found["answered"] is True
+        assert found["name"] == ""
+        assert found["business"] is None
+        assert found["photo_url"] == ""
 
     def test_fetch_wa_not_registered_is_a_real_answer(self):
         pv = _pivots()
@@ -476,7 +481,7 @@ class PivotRuntimeTests(unittest.TestCase):
         assert "Ada Lovelace" in out
         assert "Builder of things." in out
         assert "Pivot confidence" in out
-        assert "wa.me" in out.lower()
+        assert "whatsapp: registered" in out.lower()
         assert "t.me/+number" in out.lower()
         assert "no record of +2348012345678" not in out.lower()
 
@@ -550,7 +555,7 @@ class PivotRuntimeTests(unittest.TestCase):
         assert "Fragment" in out
         assert "for sale" in out.lower()
         assert "Pivot confidence" in out
-        assert "wa.me: registered" in out.lower()
+        assert "whatsapp: registered" in out.lower()
         assert "fragment: for sale" in out.lower()
 
     def test_pivot_edges_land_in_the_graph(self):

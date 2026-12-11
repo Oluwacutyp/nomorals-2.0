@@ -22,9 +22,16 @@ needed only at build time and the build installs it itself.
 Honesty rules, same as the other phone routes:
 - a number is returned only from a row in the local copy;
   absence is "not visible", never a guess;
-- the data is STALE (collected 2019–2024): absence means
-  nothing, presence is a signal to cross-check, never proof
-  the number is still the account's;
+- the data is STALE (a contact-import scrape, effectively
+  frozen ~Mar 2020 — the stocked copy's measured coverage
+  window, see coverage(); the mirror's "2019–2024" claim does
+  not survive that measurement): absence means nothing,
+  presence is a signal to cross-check, never proof the number
+  is still the account's;
+- only ~9.7M of the mirror's ~188M rows survive the usable-row
+  filter (account_id + username + a 7–15 digit phone) — the
+  provision output says so, so the operator knows the real
+  size of the copy, not the mirror's headline number;
 - the row names its source: "Telegram user database
   (leaked corpus)".
 

@@ -4110,11 +4110,12 @@ class RuntimeGroupMixin:
                 if kind == "tme":
                     return self._lookup_tme_dossier(
                         resolved.get("tme") or {}, wanted, tried,
+                        message,
                         pivots=resolved.get("pivots") or {})
                 if kind == "pivot":
                     return self._lookup_pivot_dossier(
                         resolved.get("pivots") or {}, wanted,
-                        tried)
+                        tried, message)
                 if kind == "id":
                     target_id = str(resolved.get("target_id") or "")
                     live = resolved.get("live") or {}
@@ -4869,50 +4870,70 @@ class RuntimeGroupMixin:
         # as a photo message captioned with the name + id.
         # A failed fetch sends nothing — the dossier text
         # still answers on its own, and a missing photo is
-        # never faked with a placeholder.
+        # never faked with a placeholder.  The file lives in
+        # the persistent photo dir, NOT a temp dir deleted
+        # right after the send: when the bridge is down the
+        # send only queues, and the outbox flush re-reads the
+        # same path later — deleting it made the flush fail
+        # with "media file not found" while the dossier still
+        # claimed a photo.  It is deleted only once the send
+        # confirms.
         try:
             import os
-            import shutil
             import tempfile
+            import time
 
-            tmpdir = tempfile.mkdtemp(prefix="nm-lookup-")
-            try:
-                photo_path = ""
-                if not is_whatsapp:
+            folder = (self._lookup_photo_dir()
+                      or tempfile.mkdtemp(prefix="nm-lookup-"))
+            photo_path = ""
+            if not is_whatsapp:
+                adapter = self._group_adapter("telegram")
+                fn = getattr(adapter, "user_photo_path",
+                             None) if adapter else None
+                if fn is not None:
+                    photo_path = fn(str(target_id),
+                                    folder) or ""
+            else:
+                # WhatsApp: the contact read already ran for
+                # the rows above — its photo URL, downloaded
+                # here, never fetched twice.  When it has no
+                # photo (e.g. a Telegram ID looked up from the
+                # WhatsApp side), fall back to Telegram's own
+                # photo download instead of sending nothing.
+                photo_url = str(
+                    wa_contact.get("photo_url") or "")
+                if photo_url:
+                    import urllib.request
+
+                    photo_path = os.path.join(
+                        folder,
+                        f"pfp-{int(time.time() * 1000)}.jpg")
+                    try:
+                        urllib.request.urlretrieve(
+                            photo_url, photo_path)
+                    except Exception:  # noqa: BLE001
+                        photo_path = ""
+                    if photo_path and (
+                            not os.path.exists(photo_path)
+                            or os.path.getsize(photo_path)
+                            == 0):
+                        photo_path = ""
+                if not photo_path:
                     adapter = self._group_adapter("telegram")
                     fn = getattr(adapter, "user_photo_path",
                                  None) if adapter else None
                     if fn is not None:
                         photo_path = fn(str(target_id),
-                                        tmpdir) or ""
-                else:
-                    # WhatsApp: the contact read already ran for
-                    # the rows above — its photo URL, downloaded
-                    # here, never fetched twice.
-                    photo_url = str(
-                        wa_contact.get("photo_url") or "")
-                    if photo_url:
-                        import urllib.request
-
-                        photo_path = os.path.join(
-                            tmpdir, "pfp.jpg")
-                        try:
-                            urllib.request.urlretrieve(
-                                photo_url, photo_path)
-                        except Exception:  # noqa: BLE001
-                            photo_path = ""
-                        if photo_path and (
-                                not os.path.exists(photo_path)
-                                or os.path.getsize(photo_path)
-                                == 0):
-                            photo_path = ""
-                if photo_path:
-                    caption = (f"{name or username or target_id}"
-                               f" · {target_id}")
-                    self._lookup_send_photo(message, photo_path,
-                                            caption)
-            finally:
-                shutil.rmtree(tmpdir, ignore_errors=True)
+                                        folder) or ""
+            if photo_path:
+                caption = (f"{name or username or target_id}"
+                           f" · {target_id}")
+                if self._lookup_send_photo(message, photo_path,
+                                           caption):
+                    try:
+                        os.unlink(photo_path)
+                    except Exception:  # noqa: BLE001 - bonus
+                        pass
         except Exception:  # noqa: BLE001 - photo is best-effort
             pass
         return dossier
@@ -5574,9 +5595,12 @@ class RuntimeGroupMixin:
     @staticmethod
     def _lookup_wa_tried(wa) -> str:
         if (wa or {}).get("registered") is True:
-            return "wa.me: registered"
+            return "whatsapp: registered"
         if (wa or {}).get("registered") is False:
-            return "wa.me: not registered"
+            return "whatsapp: not registered"
+        if (wa or {}).get("answered"):
+            return ("wa.me: answered — registration not confirmed "
+                    "(wa.me cannot tell registered from unregistered)")
         return "wa.me: no answer"
 
     @staticmethod
@@ -5605,11 +5629,17 @@ class RuntimeGroupMixin:
                 text += f" — {wa['name']}"
             if wa.get("business"):
                 text += " · business account"
-            if wa.get("photo_url"):
-                text += f" · photo: {wa['photo_url']}"
-            return text + " (wa.me)"
+            if wa.get("about"):
+                text += f" — about: {wa['about']}"
+            if wa.get("verified_name"):
+                text += f" · verified name: {wa['verified_name']}"
+            source = str(wa.get("source") or "whatsapp")
+            return text + f" ({source})"
         if wa.get("registered") is False:
-            return "not registered on WhatsApp (wa.me)"
+            return "not registered on WhatsApp"
+        if wa.get("answered"):
+            return ("wa.me answered but cannot confirm registration "
+                    "— the bridge check is the real answer")
         return "no answer from wa.me"
 
     @staticmethod
@@ -5706,15 +5736,54 @@ class RuntimeGroupMixin:
         pivots["tried"] = tried
         return pivots
 
+    def _lookup_wa_bridge(self, phone: str) -> dict:
+        """The AUTHORITATIVE WhatsApp check for a number on file:
+        the bridge's ``check_number`` (registered?) plus
+        ``contact_info`` (About, photo URL, verified name, LID,
+        business profile).  {} when the bridge is down or the
+        read refuses — the caller then falls back to wa.me.
+        Never raises."""
+        adapter = self._group_adapter("whatsapp")
+        if adapter is None:
+            return {}
+        try:
+            checked = adapter.check_number(str(phone)) or {}
+        except Exception:  # noqa: BLE001 - no bridge, no detail
+            return {}
+        if not isinstance(checked, dict) or not checked.get("ok"):
+            return {}
+        out: dict = {"registered": bool(checked.get("exists")),
+                     "source": "whatsapp bridge"}
+        if not out["registered"]:
+            return out
+        try:
+            info = adapter.contact_info(str(phone)) or {}
+        except Exception:  # noqa: BLE001 - registered is enough
+            info = {}
+        if isinstance(info, dict) and info.get("ok"):
+            for key in ("about", "photo_url", "verified_name",
+                        "lid", "business"):
+                if info.get(key):
+                    out[key] = info[key]
+            if info.get("name"):
+                out["name"] = info["name"]
+        return out
+
     def _lookup_full_pivots(self, phone, username):
-        """The pivots for a full dossier: wa.me on the number
-        when one is on file, fragment on the @username when
-        one is known.  A personal account gets no t.me/s
-        preview.  Returns {"wa", "fragment", "tried"}."""
+        """The pivots for a full dossier: the WhatsApp bridge on
+        the number when one is on file (registration + About +
+        photo + verified name + business, live from WhatsApp
+        itself), wa.me only as fallback when the bridge cannot
+        answer — wa.me alone cannot confirm registration — and
+        fragment on the @username when one is known.  A personal
+        account gets no t.me/s preview.  Returns {"wa",
+        "fragment", "tried"}."""
         pivots: dict = {"wa": {}, "fragment": {}}
         tried: list[str] = []
         if phone:
-            wa = self._lookup_wa_me(phone)
+            wa = self._lookup_wa_bridge(phone)
+            if not wa:
+                wa = self._lookup_wa_me(phone)
             pivots["wa"] = wa
             tried.append(self._lookup_wa_tried(wa))
         if username:
@@ -6078,7 +6147,8 @@ class RuntimeGroupMixin:
             buttons.append([(str(i), f"lookup {cand['id']}")])
         return actionable("\n".join(lines), buttons)
 
-    def _lookup_tme_dossier(self, tme, wanted, tried, pivots=None):
+    def _lookup_tme_dossier(self, tme, wanted, tried, message=None,
+                            pivots=None):
         """The dossier when only the public t.me page answered:
         a name, a verified badge, a bio and a photo link — but
         no Telegram ID, so the account-age estimate, the groups
@@ -6087,19 +6157,27 @@ class RuntimeGroupMixin:
         visible".  The keyless pivots hang off it when they
         ran: fragment, the t.me/s preview (channels/groups
         only), wa.me on a public phone, and the composite
-        confidence."""
+        confidence.  The photo goes out as real media ahead of
+        the card (a bare URL in the text never renders on
+        WhatsApp) — the card carries no photo link at all."""
         from ...social.chat.design import name as _design_name
         from ...social.chat.design import number as _design_number
         from ...social.chat.typography import Card, render_card
 
         pivots = pivots or {}
+        if str(tme.get("photo_url") or "") and message is not None:
+            self._lookup_send_photo_url(
+                message, str(tme.get("photo_url")),
+                f"{tme.get('name') or wanted}")
         card = Card(f"Telegram — {tme.get('name') or wanted}")
         rows = [
             ("Display name",
              _design_name(str(tme.get("name") or ""))),
             ("Verified", "yes" if tme.get("verified") else "no"),
             ("Bio", str(tme.get("bio") or "no bio")),
-            ("Photo", str(tme.get("photo_url") or "no photo link")),
+            ("Photo", ("sent as a photo message above"
+                       if tme.get("photo_url")
+                       else "no photo")),
             ("Subscribers",
              _design_number(str(tme.get("subscribers") or "—"))),
         ]
@@ -6158,7 +6236,8 @@ class RuntimeGroupMixin:
                 fragment=pivots.get("fragment"))
         return render_card(card)
 
-    def _lookup_pivot_dossier(self, pivots, wanted, tried):
+    def _lookup_pivot_dossier(self, pivots, wanted, tried,
+                              message=None):
         """The dossier when no Telegram route could see the
         number, but a keyless pivot could: wa.me says whether
         it is a WhatsApp account, t.me/+number shows the
@@ -6166,7 +6245,8 @@ class RuntimeGroupMixin:
         Telegram ID exists to dossier, so the account-age
         estimate, the groups and the economy record cannot be
         read — the card says exactly that instead of ending
-        at "not visible"."""
+        at "not visible".  The photo goes out as real media
+        ahead of the card, never as a bare link in the text."""
         from ...social.chat.typography import Card, render_card
 
         wa = pivots.get("wa") or {}
@@ -6178,8 +6258,10 @@ class RuntimeGroupMixin:
                 tg_text += " (verified)"
             if tme.get("bio"):
                 tg_text += f" — {tme['bio']}"
-            if tme.get("photo_url"):
-                tg_text += f" · photo: {tme['photo_url']}"
+            if tme.get("photo_url") and message is not None:
+                self._lookup_send_photo_url(
+                    message, str(tme["photo_url"]),
+                    f"{tme.get('name') or number}")
         else:
             tg_text = ("not visible on Telegram for this number "
                        "(the number is not public there)")
@@ -6323,7 +6405,9 @@ class RuntimeGroupMixin:
                     "after that window are not in it."
                     if window else "")
                 return ("Telegram user database: already stocked "
-                        + f"— {st['rows']} usable rows.  " + cmd("/lookup") + " can "
+                        + f"— {st['rows']} usable rows (of ~188M in "
+                        "the public mirror — most rows carry no "
+                        "usable phone).  " + cmd("/lookup") + " can "
                         "uncover a number from it when the account "
                         f"hides it.{window_note}")
             if in_memory_building or st["status"] == "building":
@@ -6385,7 +6469,9 @@ class RuntimeGroupMixin:
                 if window else
                 " (Stale data: absence means nothing.)")
             return ("Telegram user database: stocked — "
-                    + f"{st['rows']} usable rows.  " + cmd("/lookup") + " can "
+                    + f"{st['rows']} usable rows (of ~188M in the "
+                    "public mirror — most rows carry no usable "
+                    "phone).  " + cmd("/lookup") + " can "
                     "uncover a number from it when the account "
                     f"hides it.{window_note}")
         if st["status"] in ("failed", "interrupted"):
@@ -6441,6 +6527,78 @@ class RuntimeGroupMixin:
         except Exception:  # noqa: BLE001 - no read, no detail
             return {}
         return out if isinstance(out, dict) else {}
+
+    def _lookup_photo_dir(self):
+        """Persistent dir for dossier photos, under Devon's home
+        (``lookup-photos/``).  Photos are NOT kept in a temp dir
+        that is deleted right after the send: when the bridge is
+        down the send only queues, and the outbox flush re-reads
+        the same path later — a deleted temp file made the flush
+        fail with "media file not found" while the dossier still
+        claimed a photo.  Files older than a day are pruned on
+        each call.  Never raises."""
+        import os
+        import time
+
+        home = self._telegramdb_home() or os.path.expanduser(
+            "~/.nomorals")
+        try:
+            folder = os.path.join(str(home), "lookup-photos")
+            os.makedirs(folder, exist_ok=True)
+            now = time.time()
+            for name in os.listdir(folder):
+                path = os.path.join(folder, name)
+                try:
+                    if (os.path.isfile(path)
+                            and now - os.path.getmtime(path)
+                            > 24 * 3600):
+                        os.unlink(path)
+                except Exception:  # noqa: BLE001 - prune is bonus
+                    pass
+            return folder
+        except Exception:  # noqa: BLE001 - fall back to temp
+            return None
+
+    def _lookup_send_photo_url(self, message, photo_url: str,
+                               caption: str) -> bool:
+        """Send a photo URL as real media ahead of a dossier:
+        download it into the persistent photo dir (same size
+        check as the main dossier), send it through the chat's
+        own adapter, delete it only when the send confirms —
+        a queued send keeps the file so the outbox flush can
+        still read it.  This is what the fallback dossiers used
+        to get wrong — they pasted the URL into the card text,
+        and on WhatsApp a bare URL is just text: no preview, no
+        picture, and the CDN link expires.  False when there is
+        no URL, the download fails, or the send refuses — the
+        dossier text still answers on its own.  Never raises."""
+        import os
+        import tempfile
+        import time
+        import urllib.request
+
+        url = str(photo_url or "").strip()
+        if not url or message is None:
+            return False
+        folder = self._lookup_photo_dir()
+        if folder is None:
+            folder = tempfile.mkdtemp(prefix="nm-lookup-")
+        path = os.path.join(
+            folder, f"pfp-{int(time.time() * 1000)}.jpg")
+        try:
+            urllib.request.urlretrieve(url, path)
+        except Exception:  # noqa: BLE001 - no photo, no crash
+            return False
+        if (not os.path.exists(path)
+                or os.path.getsize(path) == 0):
+            return False
+        sent = self._lookup_send_photo(message, path, caption)
+        if sent:
+            try:
+                os.unlink(path)
+            except Exception:  # noqa: BLE001 - unlink is bonus
+                pass
+        return sent
 
     def _lookup_send_photo(self, message, path: str,
                            caption: str) -> bool:

@@ -14,7 +14,12 @@ Nov 2025), built from the MIT-licensed open-source tdage data
 to Oct 2021 and CreationDate after it.  Rows marked adjusted
 in the source carry the latest date forward so a higher ID
 never maps to an earlier month.  Reused here with attribution;
-the table is data, not code.
+the table is data, not code.  This is the NEWEST public
+reference set (checked Dec 2026: AgedSocials' own 31 Oct 2026
+table ends at Nov 2025 and states IDs above 8,355,000,000
+cannot be placed reliably; every alternative ends earlier) —
+there is no newer reference to refresh from, so the dossier
+says so instead of guessing.
 
 Rules the dossier obeys:
 - an estimate is ALWAYS labelled an estimate, with its basis

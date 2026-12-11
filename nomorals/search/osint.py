@@ -325,11 +325,11 @@ class EmailCheckAdapter(SourceAdapter):
         ))
         if len(out) >= limit:
             return out
-        # Hudson Rock free breach check (no key) — cavalry for "is this email in breaches"
-        # endpoint pattern: https://cavalry.hudsonrock.com/api/json/v2/osint-tools/search-by-email
+        # Hudson Rock free breach check (no key) — cavalier for "is this email in breaches"
+        # endpoint pattern: https://cavalier.hudsonrock.com/api/json/v2/osint-tools/search-by-email
         try:
             data = _get_json(
-                "https://cavalry.hudsonrock.com/api/json/v2/osint-tools/search-by-email?email="
+                "https://cavalier.hudsonrock.com/api/json/v2/osint-tools/search-by-email?email="
                 + urllib.parse.quote(email), timeout=15)
             if isinstance(data, dict):
                 steals = data.get("stealers") or []
@@ -730,38 +730,97 @@ class GravatarAdapter(SourceAdapter):
 
 
 class LeakCheckAdapter(SourceAdapter):
-    """Username/email → breach exposure via LeakCheck free API."""
+    """Username/email → breach exposure via LeakCheck free API.
+
+    The free API returns breach NAMES + data categories only —
+    never values, so it can never return a phone number.  The
+    host moved to leakcheck.io (docs.leakcheck.io); .net still
+    answers, so it is kept as fallback.
+    """
 
     name = "osint_leakcheck"
     result_type = "breach"
     description = "LeakCheck: free breach database search for usernames/emails."
 
-    def search(self, query: str, *, limit: int, since=None, before=None):
+    _HOSTS = ("https://leakcheck.io", "https://leakcheck.net")
+
+    def search_with_status(self, query: str, *, limit: int = 5
+                           ) -> tuple[list, str]:
+        """Like search(), but the second value says whether the
+        API actually answered: "ok", or "blocked" when every
+        host failed / returned non-200.  A blocked call must
+        never read as a clean negative — callers render it as
+        "no answer", not "no breach"."""
         q = query.strip()
         if not q or " " in q:
-            return []
-        out: list[SearchResult] = []
-        try:
-            import urllib.parse as _up
+            return [], "ok"
+        import urllib.parse as _up
+
+        for host in self._HOSTS:
             data = _get_json(
-                f"https://leakcheck.net/api/public?check={_up.quote(q)}",
+                f"{host}/api/public?check={_up.quote(q)}",
                 timeout=15)
             if isinstance(data, dict) and data.get("success"):
                 sources = data.get("sources", [])
-                if sources:
-                    names = [s.get("name", "?") for s in sources[:5]
-                             if isinstance(s, dict)]
-                    out.append(build_osint_hit(
-                        self, query,
-                        f"Breach exposure: {q}",
-                        "https://leakcheck.net",
-                        (f"Found in {len(sources)} breach(es): "
-                         f"{', '.join(names)}"),
-                        0.85, confidence="high" if len(sources) >= 2 else "medium",
-                    ))
-        except Exception as exc:  # noqa: BLE001
-            _log.debug("leakcheck failed: %s", exc)
-        return out[:limit]
+                if not sources:
+                    return [], "ok"
+                names = [s.get("name", "?") for s in sources[:5]
+                         if isinstance(s, dict)]
+                return [build_osint_hit(
+                    self, query,
+                    f"Breach exposure: {q}",
+                    "https://leakcheck.io",
+                    (f"Found in {len(sources)} breach(es): "
+                     f"{', '.join(names)}"),
+                    0.85, confidence="high" if len(sources) >= 2
+                    else "medium",
+                )], "ok"
+            if isinstance(data, dict):
+                # A real JSON answer with success=false is an
+                # answer, not a failure (e.g. bad query shape).
+                return [], "ok"
+        return [], "blocked"
+
+    def search(self, query: str, *, limit: int, since=None, before=None):
+        hits, _status = self.search_with_status(query, limit=limit)
+        return hits[:limit]
+
+    def search_pro(self, query: str, *, api_key: str, limit: int = 5
+                   ) -> tuple[list[dict], str]:
+        """LeakCheck Pro API v2 (KEYED: NM_LEAKCHECK_API_KEY,
+        Pro from $9.99/mo): full breach RECORDS, not just names
+        — a record can carry a phone field, which is how the
+        Telegram number bots work (breach corpus, not the
+        Telegram API).  Returns (records, status) where status
+        is "ok", "blocked" (HTTP failure / key rejected) or
+        "skipped" (no key).  Records are raw dicts; callers
+        must label any phone from them an UNVERIFIED lead.
+        Never raises."""
+        import urllib.parse as _up
+        import urllib.request as _req
+
+        key = str(api_key or "").strip()
+        if not key:
+            return [], "skipped"
+        url = ("https://leakcheck.io/api/v2/query/"
+               + _up.quote(query.strip()))
+        try:
+            request = _req.Request(
+                url, headers={"X-API-Key": key,
+                              "User-Agent": _UA["User-Agent"]})
+            with _req.urlopen(request, timeout=20) as resp:
+                data = json.loads(resp.read().decode(
+                    "utf-8", "replace"))
+        except Exception as exc:  # noqa: BLE001 - a rung is a status
+            _log.debug("leakcheck pro failed: %s", exc)
+            return [], "blocked"
+        if not isinstance(data, dict):
+            return [], "blocked"
+        records = (data.get("result") or data.get("results")
+                   or data.get("data") or [])
+        if not isinstance(records, list):
+            records = []
+        return records[:limit], "ok"
 
 
 class DisifyAdapter(SourceAdapter):

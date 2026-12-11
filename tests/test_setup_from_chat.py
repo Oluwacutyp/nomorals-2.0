@@ -105,13 +105,14 @@ def test_lookup_key_services_registered():
     svcs = lookup_key_services()
     assert [s.id for s in svcs] == list(LOOKUP_KEY_SERVICE_IDS)
     assert [s.id for s in svcs] == [
-        "numverify", "dehashed", "intelx", "truecaller"]
+        "numverify", "dehashed", "intelx", "truecaller", "leakcheck"]
     by_id = {s.id: s for s in svcs}
     assert by_id["numverify"].env_keys == ("NM_NUMVERIFY_API_KEY",)
     assert by_id["dehashed"].env_keys == (
         "NM_DEHASHED_EMAIL", "NM_DEHASHED_API_KEY")
     assert by_id["intelx"].env_keys == ("NM_INTELX_API_KEY",)
     assert by_id["truecaller"].env_keys == ("NM_TRUECALLER_TOKEN",)
+    assert by_id["leakcheck"].env_keys == ("NM_LEAKCHECK_API_KEY",)
     for svc in svcs:
         assert svc.token_url.startswith("https://")
         assert _is_key_handoff_service(svc) is True

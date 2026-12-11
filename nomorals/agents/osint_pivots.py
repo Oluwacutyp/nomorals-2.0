@@ -161,12 +161,22 @@ def _num(text: str) -> int | None:
 # ── WhatsApp ────────────────────────────────────────────────────
 def fetch_wa(number: str, *, opener: Callable[..., Any] | None = None,
              timeout: float = 10.0) -> dict[str, Any] | None:
-    """Registered check via wa.me, plus the display name, photo
-    URL and business flag off the send page.  Returns
-    {"registered", "name", "photo_url", "business"} — with
-    registered False as a real answer when wa.me says the
-    number is invalid — or None when the pages do not answer
-    at all.  Never raises."""
+    """Registered check via wa.me — honestly, a weak one.
+
+    Verified live 2026-12-10: ``wa.me/<number>`` 302-redirects to
+    ``api.whatsapp.com/send/?phone=<number>`` with HTTP 200 for
+    BOTH a real number and a nonsense one, and the send page's
+    ``og:image`` is the generic WhatsApp logo, not the user's
+    photo.  So wa.me CANNOT tell registered from unregistered,
+    and its name/photo/business fields are junk — this function
+    no longer claims them.  Returns ``{"registered": None,
+    "answered": True}`` when the pages answer (registration
+    unconfirmed — use the WhatsApp bridge's ``check_number`` /
+    ``contact_info`` for the real answer), ``{"registered":
+    False}`` only when wa.me itself says the number is invalid
+    (404 / "phone number shared via url is invalid"), or None
+    when the pages do not answer at all.  Never raises.
+    """
     bare = str(number or "").strip().lstrip("+")
     if not bare or not bare.isdigit():
         return None
@@ -174,35 +184,19 @@ def fetch_wa(number: str, *, opener: Callable[..., Any] | None = None,
                           opener=opener, timeout=timeout)
     if status is None:
         return None
-    out: dict[str, Any] = {"registered": None, "name": "",
-                           "photo_url": "", "business": None}
+    out: dict[str, Any] = {"registered": None, "answered": True,
+                           "name": "", "photo_url": "",
+                           "business": None}
     low = (body or "").lower()
     if status == 404 \
             or "phone number shared via url is invalid" in low:
         out["registered"] = False
+        out["answered"] = False
         return out
-    if status == 200 and "api.whatsapp.com/send" in body:
-        out["registered"] = True
-    else:
-        return None
-    _status2, page = _fetch(
-        f"https://api.whatsapp.com/send?phone={bare}",
-        opener=opener, timeout=timeout)
-    if page:
-        title = _TITLE.search(page)
-        if title:
-            name = re.sub(
-                r"(?i)whatsapp|send message|share on", "",
-                title.group(1)).strip(" -·|")
-            if name and not name.replace("+", "").replace(
-                    " ", "").isdigit():
-                out["name"] = name[:80]
-        image = _OG_IMAGE.search(page)
-        if image:
-            out["photo_url"] = _html.unescape(
-                image.group(1)).strip()
-        out["business"] = bool(re.search(
-            r"business account", page, re.IGNORECASE))
+    # Any other answer — including a 200 send page — proves only
+    # that wa.me answered.  The send page is a JS shell: its
+    # title is "Share on WhatsApp" and its og:image is the
+    # generic logo, so no name/photo/business is read off it.
     return out
 
 

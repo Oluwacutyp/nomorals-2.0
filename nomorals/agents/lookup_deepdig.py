@@ -281,6 +281,7 @@ def breach_check(username: str = "", phone: str = "", *,
                  dehashed_email: str | None = None,
                  dehashed_key: str | None = None,
                  intelx_key: str | None = None,
+                 leakcheck_pro_key: str | None = None,
                  ) -> dict[str, Any]:
     """Breach / leak exposure for a handle or a number (slice 2).
 
@@ -292,7 +293,16 @@ def breach_check(username: str = "", phone: str = "", *,
       box: ``john`` → 67 breaches; the prove target
       ``PRETONJosh10123`` → not found.  (A plain urllib UA gets
       Cloudflare 1010 from this box; the repo adapter already
-      sends a browser UA, so the rung goes through it.)
+      sends a browser UA, so the rung goes through it.)  An HTTP
+      failure is now "blocked", never a clean "not found".
+    - LeakCheck Pro API v2 (KEYED: ``NM_LEAKCHECK_API_KEY``, Pro
+      from $9.99/mo): full breach RECORDS, not just names — a
+      record for a @handle can carry a phone field, which is the
+      route the Telegram number bots actually use (breach corpus,
+      never the Telegram API).  Any phone from a record is
+      surfaced as an UNVERIFIED lead, never as a confirmed
+      number.  No key: skipped honestly, and the dossier says
+      exactly which key unlocks it.
     - Hudson Rock username (KEYLESS, browser UA): is the @handle
       tied to a computer hit by an info-stealer.  Proven live:
       the prove target → "not associated with an info-stealer".
@@ -358,8 +368,17 @@ def breach_check(username: str = "", phone: str = "", *,
             try:
                 from ..search.osint import LeakCheckAdapter
 
-                hits = LeakCheckAdapter().search(query, limit=5) or []
-                if hits:
+                hits, api_status = LeakCheckAdapter(
+                    ).search_with_status(query, limit=5)
+                if api_status == "blocked":
+                    rungs.append({
+                        "rung": "leakcheck", "kind": kind,
+                        "status": "blocked", "count": 0, "detail": "",
+                        "tried": "leakcheck: no answer — the API "
+                                 "did not respond (not a clean "
+                                 "negative)",
+                    })
+                elif hits:
                     snippet = str(
                         getattr(hits[0], "snippet", "") or "")
                     rungs.append({
@@ -380,6 +399,33 @@ def breach_check(username: str = "", phone: str = "", *,
                     "rung": "leakcheck", "kind": kind,
                     "status": "error", "count": 0, "detail": "",
                     "tried": "leakcheck: failed (" +
+                             _clip(str(exc), 60) + ")",
+                })
+    # — LeakCheck Pro (keyed) — full records, may carry a phone —
+    pro_key = (leakcheck_pro_key if leakcheck_pro_key is not None
+               else os.environ.get("NM_LEAKCHECK_API_KEY", "") or "")
+    if not pro_key:
+        rungs.append({
+            "rung": "leakcheck-pro", "kind": "both",
+            "status": "skipped", "count": 0, "detail": "",
+            "tried": "leakcheck-pro: skipped — no key "
+                     "(NM_LEAKCHECK_API_KEY, Pro from $9.99/mo; "
+                     "hand it over with /keys set leakcheck)",
+        })
+    else:
+        for kind, query in queries:
+            try:
+                from ..search.osint import LeakCheckAdapter
+
+                records, api_status = LeakCheckAdapter(
+                    ).search_pro(query, api_key=pro_key, limit=5)
+                rungs.append(_leakcheck_pro_rung(
+                    records, api_status, kind, query))
+            except Exception as exc:  # noqa: BLE001 - a rung is a status
+                rungs.append({
+                    "rung": "leakcheck-pro", "kind": kind,
+                    "status": "error", "count": 0, "detail": "",
+                    "tried": "leakcheck-pro: failed (" +
                              _clip(str(exc), 60) + ")",
                 })
     # — Hudson Rock username (keyless) —
@@ -547,6 +593,78 @@ def breach_check(username: str = "", phone: str = "", *,
     return {"status": status, "rungs": rungs,
             "tried": "breach: " + " · ".join(
                 r["tried"] for r in rungs)}
+
+
+def _leakcheck_pro_phone(record: Any) -> str:
+    """One Pro breach record → a phone-looking value, or "".
+    Records vary: a top-level "phone"/"telephone"/"mobile" key,
+    or a nested "fields" dict.  Only digits (+, spaces, dashes)
+    of 7–15 digits count — anything else is not a phone."""
+    import re
+
+    def _pick(mapping: Any) -> str:
+        if not isinstance(mapping, dict):
+            return ""
+        for key in ("phone", "telephone", "mobile", "phone_number",
+                    "msisdn"):
+            value = str(mapping.get(key) or "").strip()
+            digits = re.sub(r"[^0-9]", "", value)
+            if 7 <= len(digits) <= 15:
+                return "+" + digits
+        return ""
+
+    found = _pick(record)
+    if found:
+        return found
+    if isinstance(record, dict):
+        return _pick(record.get("fields"))
+    return ""
+
+
+def _leakcheck_pro_rung(records: Any, api_status: str, kind: str,
+                        query: str) -> dict[str, Any]:
+    """One LeakCheck Pro answer → a rung dict.  A record for a
+    @handle that carries a phone is surfaced as an UNVERIFIED
+    lead — the same mechanism the Telegram number bots use
+    (breach corpus, not the Telegram API) — never as a
+    confirmed number: it still needs the import-contacts
+    verification the TelegramDB route uses before the dossier
+    may call it the account's number."""
+    if api_status == "blocked":
+        return {"rung": "leakcheck-pro", "kind": kind,
+                "status": "blocked", "count": 0, "detail": "",
+                "tried": "leakcheck-pro: no answer — the API did "
+                         "not respond or the key was rejected"}
+    rows = records if isinstance(records, list) else []
+    if not rows:
+        return {"rung": "leakcheck-pro", "kind": kind,
+                "status": "not_found", "count": 0, "detail": "",
+                "tried": f"leakcheck-pro: no breach for {kind} "
+                         f"{query}"}
+    phones = []
+    for row in rows:
+        phone = _leakcheck_pro_phone(row)
+        if phone and phone not in phones:
+            phones.append(phone)
+    sources = []
+    for row in rows:
+        if isinstance(row, dict):
+            name = str(row.get("source") or row.get("breach")
+                       or row.get("name") or "").strip()
+            if name and name not in sources:
+                sources.append(name)
+    detail = f"{len(rows)} breach record(s)"
+    if sources:
+        detail += " in " + ", ".join(sources[:3])
+    if phones:
+        detail += (" — possible phone " + ", ".join(phones[:2])
+                   + " (UNVERIFIED lead from a breach record, "
+                   "not a confirmed number)")
+    return {"rung": "leakcheck-pro", "kind": kind,
+            "status": "found", "count": len(rows),
+            "detail": _clip(detail, 200),
+            "tried": "leakcheck-pro: " + _clip(detail, 120),
+            "possible_phones": phones}
 
 
 def _hudsonrock_rung(data: Any) -> dict[str, Any]:
@@ -961,10 +1079,12 @@ def render_deepdig(dig: dict[str, Any]) -> str:
         for rung in found_rungs:
             lines.append(f"· {rung.get('rung')} ({rung.get('kind')}): "
                          f"{rung.get('detail') or rung.get('tried')}")
-        skipped = [r for r in breach_rungs
-                   if r.get("status") == "skipped"]
-        for rung in skipped:
-            lines.append(f"· {rung.get('tried')}")
+        # Every other rung is named too — a clean negative or a
+        # blocked/skipped rung used to vanish from the board,
+        # which is why the dossier read as "nothing ran".
+        for rung in breach_rungs:
+            if rung.get("status") != "found":
+                lines.append(f"· {rung.get('tried')}")
     elif breach_rungs:
         lines.append(f"{_d_section('Breaches')} — " +
                      {"not_found": "no breach found on the rungs "
@@ -977,8 +1097,7 @@ def render_deepdig(dig: dict[str, Any]) -> str:
                          str(breach.get("status") or ""),
                          "not checked"))
         for rung in breach_rungs:
-            if rung.get("status") in ("skipped", "blocked", "error"):
-                lines.append(f"· {rung.get('tried')}")
+            lines.append(f"· {rung.get('tried')}")
     else:
         lines.append(f"{_d_section('Breaches')} — "
                      "not checked (no handle or number)")
@@ -1025,7 +1144,8 @@ def render_deepdig(dig: dict[str, Any]) -> str:
         missing.append("truecaller")
     for rung in breach_rungs:
         if rung.get("status") == "skipped" and \
-                rung.get("rung") in ("dehashed", "intelx") and \
+                rung.get("rung") in ("dehashed", "intelx",
+                                     "leakcheck-pro") and \
                 rung.get("rung") not in missing:
             missing.append(str(rung.get("rung")))
     if missing:

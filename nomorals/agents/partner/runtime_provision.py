@@ -82,6 +82,8 @@ _KEY_RUNG_LIVE = {
     "dehashed": "the dehashed breach rung",
     "intelx": "the intelx breach rung",
     "truecaller": "the caller-name rung",
+    "leakcheck": "the leakcheck-pro breach rung (full records — "
+                 "a record for a handle can carry a phone)",
 }
 
 

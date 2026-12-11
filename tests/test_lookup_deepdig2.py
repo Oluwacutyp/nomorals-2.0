@@ -122,7 +122,8 @@ class BreachCheckTests(unittest.TestCase):
                                             "total_user_services": 0})
         skipped = [r for r in out["rungs"]
                    if r["status"] == "skipped"]
-        assert {r["rung"] for r in skipped} == {"dehashed", "intelx"}
+        assert {r["rung"] for r in skipped} == {"dehashed", "intelx",
+                                                "leakcheck-pro"}
         assert "dehashed: skipped — no key" in out["tried"]
         assert "intelx: skipped — no key" in out["tried"]
 

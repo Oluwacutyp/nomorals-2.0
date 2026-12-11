@@ -302,12 +302,19 @@ register_provision_service(ProvisionService(
     env_keys=("NM_TRUECALLER_TOKEN",),
     token_url="https://developer.truecaller.com/",
 ))
+register_provision_service(ProvisionService(
+    id="leakcheck",
+    display="LeakCheck",
+    env_keys=("NM_LEAKCHECK_API_KEY",),
+    token_url="https://leakcheck.io/",
+))
 
 #: Services whose key is handed over in chat (``/keys set <id>``) rather
 #: than fetched by a provisioning drive — the lookup rungs' keyed
 #: services. A bring-your-own-key service: token_url set, no flow,
 #: no signup flow, no validator.
-LOOKUP_KEY_SERVICE_IDS = ("numverify", "dehashed", "intelx", "truecaller")
+LOOKUP_KEY_SERVICE_IDS = ("numverify", "dehashed", "intelx",
+                          "truecaller", "leakcheck")
 
 
 def lookup_key_services() -> list[ProvisionService]:
