@@ -1217,12 +1217,17 @@ class SchedulerSettings:
     NM_SCHEDULER_WALL_S win over these at boot; finer floors/caps are
     NM_SCHEDULER_* env on the Scheduler ctor (docs/SCHEDULER.md)."""
     enabled: bool = True
-    #: DEPRECATED no-op, kept so existing configs still load: it never
-    #: drove anything (autonomy.interval_hours is the live cadence).
+    #: Improvement-tick cadence in hours (formerly a dead knob, now
+    #: wired in PartnerRuntime.start; autonomy.interval_hours drives
+    #: the cognitive loop).
     interval_hours: float = 6.0
     tick_seconds: float = 60.0
     max_concurrent: int = 2
     wall_seconds: float = 300.0
+    #: minimal (default, deny-closed named grant) | all (legacy full
+    #: grant, explicit unsafe opt-in). Env NM_SCHEDULER_TOOL_GRANT_MODE
+    #: wins. Was constructor-only — no config could reach it.
+    tool_grant_mode: str = "minimal"
 
 @dataclass
 class NewsSettings:
@@ -1799,6 +1804,8 @@ _ENV_MAP: dict[str, str] = {
     "NM_CHAT_SMS_AUTH_TOKEN": "chat.sms_auth_token",
     "NM_CHAT_SMS_PUBLIC_URL": "chat.sms_public_url",
     "NM_CHAT_WHATSAPP_OUTBOX_DIR": "chat.whatsapp_outbox_dir",
+    "NM_SCHEDULER_ENABLED": "scheduler.enabled",
+    "NM_SCHEDULER_TOOL_GRANT_MODE": "scheduler.tool_grant_mode",
     "NM_ARENA_ENABLED": "arena.enabled",
     "NM_ARENA_BUILD": "arena.build",
     "NM_ARENA_INTERVAL_HOURS": "arena.interval_hours",

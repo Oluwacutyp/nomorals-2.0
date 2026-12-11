@@ -52,6 +52,8 @@ _log = get_logger(__name__)
 #: Scheduler action + cron for the proactive renewal/deadline check.
 PORTFOLIO_CHECK_ACTION = "portfolio_check"
 PORTFOLIO_CRON = "0 8 * * *"  # 08:00 daily
+PORTFOLIO_JOB = "contracts portfolio"
+PORTFOLIO_TICK_TOOL = "__portfolio_check_tick__"
 
 #: Renewal-pipeline buckets (days) — the Ironclad 30/60/90 pattern.
 RENEWAL_BUCKETS = (30, 60, 90)
@@ -1231,9 +1233,29 @@ def check_all(portfolio: ContractPortfolio | None = None,
         return []
 
 
+def run_portfolio_check_once(context: Any = None, *,
+                             sender: Any = None) -> dict[str, Any]:
+    """One portfolio sweep: due-obligation alerts, delivered via
+    ``sender(text)`` when given, always returned."""
+    alerts = check_all()
+    if sender is not None:
+        for text in alerts:
+            sender(text)
+    return {"ok": True, "alerts": alerts, "count": len(alerts)}
+
+
 def ensure_schedule(scheduler: Any) -> bool:
-    """Register the daily portfolio cron. Idempotent-ish."""
+    """Register the daily portfolio cron on the canonical agent
+    scheduler (boot-wired); async path kept for that stack."""
     try:
+        from ..scheduler.ensure import ensure_job, is_canonical_scheduler
+
+        if is_canonical_scheduler(scheduler):
+            ensure_job(scheduler, PORTFOLIO_JOB,
+                       f"cron {PORTFOLIO_CRON}", "tool",
+                       {"tool": PORTFOLIO_TICK_TOOL, "args": {}},
+                       routine=True)
+            return True
         import asyncio
 
         async def _ensure() -> bool:

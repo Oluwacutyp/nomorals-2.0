@@ -56,6 +56,7 @@ entries all name the format that actually delivered.
 """
 
 from __future__ import annotations
+from ..scheduler.ensure import ensure_job, remove_job_by_name
 
 import json
 import logging
@@ -278,7 +279,19 @@ def ensure_motivation_jobs(context: Any, *,
     now_ts = time.time() if now is None else now
     prefs = _prefs(context)
     if not prefs.get("enabled", True):
-        return {"enabled": False}
+        # Disable-via-config retires the persisted jobs.
+        removed = 0
+        try:
+            from .scheduler import Scheduler
+
+            sched = Scheduler(context)
+            removed += remove_job_by_name(sched, BACKSTOP_JOB)
+            for window in WINDOW_DEFAULTS:
+                removed += remove_job_by_name(
+                    sched, _window_cfg(prefs, window)["job"])
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("motivation disable cleanup failed: %s", exc)
+        return {"enabled": False, "removed": removed}
     out: dict[str, Any] = {"enabled": True, "windows": {}}
     for window in WINDOW_DEFAULTS:
         try:
@@ -294,18 +307,16 @@ def ensure_motivation_jobs(context: Any, *,
         from .scheduler import Scheduler
 
         sched = Scheduler(context)
-        have = {j.get("name") for j in sched.list_jobs()
-                if j.get("enabled")}
-        if BACKSTOP_JOB in have:
-            out["backstop"] = {"already_scheduled": True}
-        else:
-            job = sched.add(
-                BACKSTOP_JOB, "daily 06:30", "tool",
-                {"tool": "motivation", "args": {"action": "backstop"}},
-                timezone=LAGOS, routine=True,
-                missed_fire_policy="fire_now", overlap_policy="skip",
-                run_timeout_s=900.0)
-            out["backstop"] = {"scheduled": True, "job_id": job.get("id")}
+        job = ensure_job(
+            sched, BACKSTOP_JOB, "daily 06:30", "tool",
+            {"tool": "motivation", "args": {"action": "backstop"}},
+            timezone=LAGOS, routine=True,
+            missed_fire_policy="fire_now", overlap_policy="skip",
+            run_timeout_s=900.0)
+        out["backstop"] = {
+            "scheduled": job.get("status") == "created",
+            "already_scheduled": job.get("status") != "created",
+            "status": job.get("status"), "job_id": job.get("id")}
     except Exception as exc:  # noqa: BLE001
         out["backstop"] = {"error": f"{type(exc).__name__}: {exc}"}
     return out

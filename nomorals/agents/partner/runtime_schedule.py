@@ -47,6 +47,27 @@ class RuntimeScheduleMixin:
         return actionable(text, rows)
 
     def _control_schedule(self, tail: str) -> Any:
+        result = self._control_schedule_inner(tail)
+        # Silent non-firing surfacing: every /schedule reply carries
+        # the disabled / loop-not-running warning when it applies.
+        try:
+            scheduler = getattr(self, "_scheduler", None)
+            note = scheduler.disabled_note() if scheduler is not None \
+                and hasattr(scheduler, "disabled_note") else ""
+        except Exception:  # noqa: BLE001
+            note = ""
+        if note:
+            if isinstance(result, str):
+                return f"{note}\n{result}"
+            text = getattr(result, "text", None)
+            if isinstance(text, str) and note not in text:
+                try:
+                    result.text = f"{note}\n{text}"
+                except Exception:  # noqa: BLE001
+                    pass
+        return result
+
+    def _control_schedule_inner(self, tail: str) -> Any:
         from ...core.errors import AmbiguousRef
         from ..scheduler_surfaces import (
             list_command, parse_list_args, parse_update_args,
@@ -417,8 +438,9 @@ class RuntimeScheduleMixin:
         if len(parts) < 3:
             return ("usage: /schedule add <name> <when> <message|tool|command> <...>\n"
                     "  e.g. /schedule add goodnight 22:00 message goodnight 🌙")
-        name = parts[0]
-        rest = parts[1:]
+        from ..scheduler_surfaces import parse_add_name
+
+        name, rest = parse_add_name(parts)
         payload_kind = ""
         split_at = -1
         for i, tok in enumerate(rest):
@@ -583,6 +605,8 @@ class RuntimeScheduleMixin:
             from ..scheduler import Scheduler
 
             scheduler = Scheduler(self.context, gateway=self.gateway)
+            # Built on demand, loop NOT started: replies carry
+            # disabled_note() so this never looks like live firing.
             self._scheduler = scheduler
         return scheduler
 

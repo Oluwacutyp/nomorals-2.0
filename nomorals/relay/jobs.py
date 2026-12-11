@@ -8,6 +8,7 @@ polls every open ticket's issue and posts new comments and state
 changes back to Discord. Best-effort: never raises.
 """
 from __future__ import annotations
+from ..scheduler.ensure import ensure_job
 
 import contextlib
 from typing import Any
@@ -30,26 +31,11 @@ def ensure_ticket_relay_job(scheduler: Any, *,
     if scheduler is None:
         return None
     try:
-        for job in (scheduler.list_jobs() or []):
-            name = (job.get("name") if isinstance(job, dict)
-                    else getattr(job, "name", None))
-            if name == TICKET_RELAY_JOB:
-                job_spec = (job.get("spec") if isinstance(job, dict)
-                            else getattr(job, "spec", None))
-                if job_spec == spec:
-                    _reconcile_overlap_skip(scheduler, job)
-                    return job
-                with contextlib.suppress(Exception):
-                    job_id = (job.get("id") if isinstance(job, dict)
-                              else getattr(job, "id", None))
-                    scheduler.remove(job_id)
-                break
-        job = scheduler.add(TICKET_RELAY_JOB, spec, "tool",
+        job = ensure_job(scheduler, TICKET_RELAY_JOB, spec, "tool",
                             {"tool": TICKET_RELAY_TOOL, "args": {}},
-                            overlap_policy="skip")
+                            overlap_policy="skip", owned_fields={"overlap_policy"})
         # add() is idempotent by exact replay: an existing row at the
         # same spec comes back deduped carrying its OLD policy.
-        _reconcile_overlap_skip(scheduler, job)
         return job
     except Exception:  # noqa: BLE001 - scheduling is best-effort
         return None

@@ -43,6 +43,8 @@ SAVED_SEARCH_ACTION = "saved_search_check"
 
 #: the scheduler cron runs hourly; each search's own cadence gates it
 CHECK_CRON = "0 * * * *"
+SAVED_SEARCH_JOB = "saved search"
+SAVED_SEARCH_TICK_TOOL = "__saved_search_tick__"
 
 _DEFAULT_DB = os.path.expanduser("~/.nomorals/triggers/saved_search.db")
 
@@ -892,12 +894,40 @@ def deliver_digests(store: SavedSearchStore, *,
         return sent
 
 
+def run_saved_search_once(context: Any = None, *,
+                          sender: Any = None) -> dict[str, Any]:
+    """One saved-search sweep: due searches checked with the
+    registered matchers, matches + due digests delivered via
+    ``sender`` when given, always returned as alert texts."""
+    store = SavedSearchStore()
+    texts: list[str] = []
+
+    def _send(text: str) -> None:
+        texts.append(text)
+        if sender is not None:
+            sender(text)
+
+    matches = check_all(store, sender=_send)
+    digests = deliver_digests(store, sender=_send)
+    return {"ok": True, "alerts": texts, "count": len(texts),
+            "matches": len(matches), "digests": digests}
+
+
 def ensure_schedule(scheduler: Any) -> bool:
-    """Register the hourly saved-search cron. Idempotent-ish.
+    """Register the hourly saved-search cron on the canonical agent
+    scheduler (boot-wired); async path kept for that stack.
 
     Returns True when a job was (or is already) registered.
     """
     try:
+        from ..scheduler.ensure import ensure_job, is_canonical_scheduler
+
+        if is_canonical_scheduler(scheduler):
+            ensure_job(scheduler, SAVED_SEARCH_JOB,
+                       f"cron {CHECK_CRON}", "tool",
+                       {"tool": SAVED_SEARCH_TICK_TOOL, "args": {}},
+                       routine=True)
+            return True
         import asyncio
 
         async def _ensure() -> bool:

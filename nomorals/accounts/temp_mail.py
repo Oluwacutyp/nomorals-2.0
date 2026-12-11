@@ -23,6 +23,7 @@ Use :func:`grab_address_cascade` to try providers in order.
 """
 
 from __future__ import annotations
+from ..scheduler.ensure import ensure_job
 
 import json
 import os
@@ -1145,23 +1146,7 @@ def ensure_own_domain_mail_job(scheduler: Any, *,
     try:
         import contextlib
 
-        for job in scheduler.list_jobs() or []:
-            if isinstance(job, dict):
-                name, job_spec, job_id = (job.get("name"),
-                                          job.get("spec"),
-                                          job.get("id"))
-            else:
-                name = getattr(job, "name", None)
-                job_spec = getattr(job, "spec", None)
-                job_id = getattr(job, "id", None)
-            if name != OWN_DOMAIN_MAIL_JOB:
-                continue
-            if job_spec == spec:
-                return job
-            with contextlib.suppress(Exception):
-                scheduler.remove(job_id)
-            break
-        return scheduler.add(
+        return ensure_job(scheduler,
             OWN_DOMAIN_MAIL_JOB, spec, "tool",
             {"tool": OWN_DOMAIN_MAIL_TOOL, "args": {}}, routine=True)
     except Exception:

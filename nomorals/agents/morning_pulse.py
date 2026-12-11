@@ -27,6 +27,7 @@ on every boot.  Wired into ``PartnerRuntime`` alongside
 """
 
 from __future__ import annotations
+from ..scheduler.ensure import ensure_job, remove_job_by_name
 
 import json
 import logging
@@ -234,31 +235,12 @@ def ensure_pulse_job(context: Any) -> dict[str, Any]:
     sched = Scheduler(context)
     want = pulse_time(context)
     tz = pulse_timezone(context)
-    try:
-        have = [j for j in sched.list_jobs()
-                if j.get("name") == PULSE_JOB_NAME]
-    except Exception as exc:  # noqa: BLE001 — scheduler table may not exist yet
-        record_failure("morning_pulse.ensure_pulse_job.list_jobs", exc)
-        have = []
-    if have:
-        job0 = have[0]
-        same_policies = all(
-            job0.get(k) == v for k, v in PULSE_POLICIES.items())
-        if _pulse_spec_matches(job0.get("spec") or "", want) and same_policies:
-            return {"name": PULSE_JOB_NAME, "already_scheduled": True,
-                    "job_id": job0.get("id")}
-    for j in have:  # stale time or policies → replace
-        try:
-            sched.remove(j["id"])
-        except Exception as exc:  # noqa: BLE001
-            record_failure("morning_pulse.ensure_pulse_job.remove", exc)
-            pass
-    job = sched.add(PULSE_JOB_NAME, f"daily {want}", "tool",
+    job = ensure_job(sched, PULSE_JOB_NAME, f"daily {want}", "tool",
                     {"tool": "pulse", "args": {"action": "run"}},
                     timezone=tz, **PULSE_POLICIES)
     _log.info("scheduled morning-pulse job: %s (daily %s %s)",
               PULSE_JOB_NAME, want, tz)
-    return {"name": PULSE_JOB_NAME, "scheduled": True,
+    return {"name": PULSE_JOB_NAME, "scheduled": job.get("status") == "created", "already_scheduled": job.get("status") != "created", "status": job.get("status"),
             "job_id": job.get("id")}
 
 
@@ -2074,9 +2056,7 @@ def ensure_slot_job(context: Any, slot: str = "morning") -> dict[str, Any]:
         # enabled=False → make sure no stale job lingers
         try:
             sched = Scheduler(context)
-            for j in sched.list_jobs():
-                if j.get("name") == spec["job_name"]:
-                    sched.remove(j["id"])
+            remove_job_by_name(sched, spec["job_name"])
         except Exception as exc:  # noqa: BLE001
             record_failure("morning_pulse.ensure_slot_job.disable_remove", exc)
             pass
@@ -2087,31 +2067,13 @@ def ensure_slot_job(context: Any, slot: str = "morning") -> dict[str, Any]:
     sched = Scheduler(context)
     want = slot_time(context, slot)
     tz = str(_slot_prefs(context, slot).get("timezone") or PULSE_TIMEZONE)
-    try:
-        have = [j for j in sched.list_jobs()
-                if j.get("name") == spec["job_name"]]
-    except Exception as exc:  # noqa: BLE001
-        record_failure("morning_pulse.ensure_slot_job.list_jobs", exc)
-        have = []
-    if have:
-        job0 = have[0]
-        same = all(job0.get(k) == v for k, v in PULSE_POLICIES.items())
-        if _pulse_spec_matches(job0.get("spec") or "", want) and same:
-            return {"name": spec["job_name"], "already_scheduled": True,
-                    "job_id": job0.get("id")}
-    for j in have:
-        try:
-            sched.remove(j["id"])
-        except Exception as exc:  # noqa: BLE001
-            record_failure("morning_pulse.ensure_slot_job.remove", exc)
-            pass
-    job = sched.add(spec["job_name"], f"daily {want}", "tool",
+    job = ensure_job(sched, spec["job_name"], f"daily {want}", "tool",
                     {"tool": "pulse",
                      "args": {"action": "run", "slot": slot}},
                     timezone=tz, **PULSE_POLICIES)
     _log.info("scheduled %s job: %s (daily %s %s)",
               slot, spec["job_name"], want, tz)
-    return {"name": spec["job_name"], "scheduled": True,
+    return {"name": spec["job_name"], "scheduled": job.get("status") == "created", "already_scheduled": job.get("status") != "created", "status": job.get("status"),
             "job_id": job.get("id")}
 
 

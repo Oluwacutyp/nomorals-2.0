@@ -4093,9 +4093,17 @@ class PartnerRuntime(
                         "NM_SCHEDULER_WALL_S",
                         getattr(sched_settings, "wall_seconds", 300.0)),
                     resources=_resources,
+                    # enabled/tool_grant_mode resolve in ctor:
+                    # env NM_SCHEDULER_* > config > default.
                 )
-                if sched_settings.enabled:
+                if self._scheduler.enabled:
                     self._scheduler.start()
+                else:
+                    _log.warning(
+                        "scheduler DISABLED (scheduler.enabled=0 / "
+                        "NM_SCHEDULER_ENABLED=0): boot jobs register "
+                        "and adds succeed, but NOTHING will fire "
+                        "until re-enabled + restart")
                 # expose to agents: the cognitive loop's cost-aware cadence
                 # (wave 63) reschedules its own job through this handle
                 self.context.extras["scheduler"] = self._scheduler
@@ -4103,31 +4111,41 @@ class PartnerRuntime(
                 # (improvement.auto_tick, mode != "off"); run a cycle on a
                 # schedule. Idempotent — one durable job by name.
                 imp = getattr(self.settings, "improvement", None)
-                if imp is not None and imp.auto_tick and imp.mode != "off":
-                    try:
-                        have = [j for j in self._scheduler.list_jobs()
-                                if j.get("name") == "improvement tick"]
-                        if not have:
-                            self._scheduler.add(
-                                "improvement tick", "every 6h", "tool",
-                                {"tool": "improve", "args": {"action": "cycle"}},
-                                routine=True,
-                            )
-                    except Exception as exc:  # noqa: BLE001 - optional
-                        _log.warning(
-                            "improvement tick job not registered: %s", exc)
+                try:
+                    if imp is not None and imp.auto_tick \
+                            and imp.mode != "off":
+                        _imp_hours = float(
+                            getattr(sched_settings, "interval_hours", 6.0)
+                            or 6.0)
+                        # interval_hours was a deprecated no-op; when
+                        # set non-default it now drives this tick
+                        # (the ctor also warns). Default stays 6h.
+                        self._scheduler.ensure_job(
+                            "improvement tick",
+                            f"every {_imp_hours:g}h", "tool",
+                            {"tool": "improve",
+                             "args": {"action": "cycle"}},
+                            routine=True)
+                    elif imp is not None:
+                        from ...scheduler.ensure import remove_job_by_name
+
+                        remove_job_by_name(self._scheduler,
+                                           "improvement tick")
+                except Exception as exc:  # noqa: BLE001 - optional
+                    _log.warning(
+                        "improvement tick job not registered: %s", exc)
                 # Mining session: daily conversation→training-data mining.
                 # Idempotent — one durable job by name. Mines new chat
                 # pairs into scored bundles for nm train; manual runs
                 # still work via /data mine.
                 try:
-                    have_mine = [j for j in self._scheduler.list_jobs()
-                                 if j.get("name") == "mining session"]
-                    if not have_mine:
-                        self._scheduler.add(
-                            "mining session", "daily 03:00", "tool",
-                            {"tool": "train_mine", "args": {}},
-                        )
+                    _mine_routine = _os.environ.get(
+                        "NM_MINING_ROUTINE", "1").strip().lower() \
+                        not in ("0", "false", "no", "off")
+                    self._scheduler.ensure_job(
+                        "mining session", "daily 03:00", "tool",
+                        {"tool": "train_mine", "args": {}},
+                        routine=_mine_routine)
                 except Exception as exc:  # noqa: BLE001 - optional
                     _log.warning("mining session job not registered: %s", exc)
                 # Autonomous organs: research + wisdom run their own ticks on
@@ -4152,14 +4170,10 @@ class PartnerRuntime(
                      "wisdom_organ_tick", True, True),
                 ):
                     try:
-                        _have = [j for j in self._scheduler.list_jobs()
-                                 if j.get("name") == _name]
-                        if not _have:
-                            self._scheduler.add(
-                                _name, _spec, "tool",
-                                {"tool": _tool, "args": {}},
-                                heavy=_heavy, routine=_routine,
-                            )
+                        self._scheduler.ensure_job(
+                            _name, _spec, "tool",
+                            {"tool": _tool, "args": {}},
+                            heavy=_heavy, routine=_routine)
                     except Exception as exc:  # noqa: BLE001 - optional
                         _log.warning("%s job not registered: %s", _name, exc)
                 # Prompt 01: skill self-rewrite loop + synthesis scan jobs.
@@ -4818,6 +4832,10 @@ class PartnerRuntime(
                 # (config, power mode, or the durable `nm autonomy on`).
                 # Idempotent.
                 from ..cognition import autonomy_enabled as _auto_on
+                if not _auto_on(self.context):
+                    from ...scheduler.ensure import remove_job_by_name
+
+                    remove_job_by_name(self._scheduler, "cognitive loop")
                 if _auto_on(self.context):
                     try:
                         # Warm the tick's lazy imports on the main
@@ -4834,42 +4852,24 @@ class PartnerRuntime(
                         except Exception:  # noqa: BLE001 - warm is best-effort
                             _log.debug("cognitive import warm failed",
                                        exc_info=True)
-                        have = [j for j in self._scheduler.list_jobs()
-                                if j.get("name") == "cognitive loop"]
-                        if not have:
-                            try:
-                                from ..cognition import CognitiveLoop
+                        try:
+                            from ..cognition import CognitiveLoop
 
-                                hours = CognitiveLoop(self.context) \
-                                    .effective_interval()
-                            except Exception as e:
-                                record_failure("runtime.PartnerRuntime.start:2232", e)
-                                _auto = getattr(self.settings, "autonomy", None)
-                                hours = max(0.25, float(getattr(
-                                    _auto, "interval_hours", 6.0) or 6.0))
-                            hours = max(0.25, hours)
-                            self._scheduler.add(
-                                "cognitive loop", f"every {hours:g}h", "tool",
-                                {"tool": "autonomy", "args": {"action": "tick"}},
-                                # A wedged loop must never stack a second
-                                # worker behind the first (2026-12-04:
-                                # 1 → 2 → 3 abandoned workers). The
-                                # ghost gate is the hard backstop; skip
-                                # is the declared policy.
-                                overlap_policy="skip",
-                            )
-                        else:
-                            # Reconcile the persisted row with the policy
-                            # the code now declares: add() only sets
-                            # overlap_policy on a fresh row, so a loop
-                            # registered months ago keeps the policy it
-                            # was born with (concurrent) forever — the
-                            # news poll needed the same reconcile.
-                            row = have[0]
-                            if ((row.get("overlap_policy") or "concurrent")
-                                    != "skip"):
-                                self._scheduler.set_overlap_policy(
-                                    row["id"], "skip")
+                            hours = CognitiveLoop(self.context) \
+                                .effective_interval()
+                        except Exception as e:
+                            record_failure("runtime.PartnerRuntime.start:2232", e)
+                            _auto = getattr(self.settings, "autonomy", None)
+                            hours = max(0.25, float(getattr(
+                                _auto, "interval_hours", 6.0) or 6.0))
+                        hours = max(0.25, hours)
+                        # ensure_job reconciles cadence + owned overlap
+                        # policy in place, preserving disable/history.
+                        self._scheduler.ensure_job(
+                            "cognitive loop", f"every {hours:g}h", "tool",
+                            {"tool": "autonomy", "args": {"action": "tick"}},
+                            overlap_policy="skip",
+                            owned_fields={"overlap_policy"})
                     except Exception as exc:  # noqa: BLE001 - optional
                         _log.warning(
                             "cognitive loop job not registered: %s", exc)
@@ -4879,15 +4879,11 @@ class PartnerRuntime(
                     from ..monitor import MonitorAgent as _MonitorAgent
 
                     if _MonitorAgent(self.context).list():
-                        have = [j for j in self._scheduler.list_jobs()
-                                if j.get("name") == "monitor tick"]
-                        if not have:
-                            self._scheduler.add(
-                                "monitor tick", "every 5m", "tool",
-                                {"tool": "monitor",
-                                 "args": {"action": "tick"}},
-                                routine=True,
-                            )
+                        self._scheduler.ensure_job(
+                            "monitor tick", "every 5m", "tool",
+                            {"tool": "monitor",
+                             "args": {"action": "tick"}},
+                            routine=True)
                 except Exception as exc:  # noqa: BLE001 - optional
                     _log.warning("monitor tick job not registered: %s", exc)
                 # Agent modes: the autonomous-modes engine gets its
@@ -5334,6 +5330,35 @@ class PartnerRuntime(
                 except Exception as exc:  # noqa: BLE001 - optional
                     _log.warning(
                         "redteam weekly job not registered: %s", exc)
+                # Formerly-dead registrars (audit): community events,
+                # legal portfolio/regulatory, marketing guardrails,
+                # travel price-watch, saved search + evergreen — each
+                # now registers a real tick tool on the canonical
+                # scheduler; their async twins remain for that stack.
+                for _label, _mod, _fn in (
+                    ("community event reminders",
+                     "nomorals.community.events", "ensure_schedule"),
+                    ("contracts portfolio",
+                     "nomorals.legal.portfolio", "ensure_schedule"),
+                    ("regulatory watch",
+                     "nomorals.legal.regulatory", "ensure_schedule"),
+                    ("guardrails daily",
+                     "nomorals.marketing.guardrails", "ensure_schedule"),
+                    ("price watch",
+                     "nomorals.travel.watchers", "ensure_schedule"),
+                    ("saved search",
+                     "nomorals.triggers.saved_search", "ensure_schedule"),
+                    ("evergreen repost",
+                     "nomorals.social.voice", "ensure_evergreen_job"),
+                ):
+                    try:
+                        import importlib as _il
+
+                        getattr(_il.import_module(_mod), _fn)(
+                            self._scheduler)
+                    except Exception as exc:  # noqa: BLE001 - optional
+                        _log.warning("%s job not registered: %s",
+                                     _label, exc)
             except Exception as exc:  # noqa: BLE001 - scheduler is optional
                 _log.warning("scheduler failed to start: %s", exc)
                 self._scheduler = None

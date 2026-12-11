@@ -138,7 +138,7 @@ class RunLoopTests(unittest.TestCase):
             def _clear_pending(self, key):
                 pass
 
-            def decide(self, text, live_game=None, allow_model=True):
+            def decide(self, text, live_game=None, allow_model=True, **_kw):
                 return Intent(self._kind, 0.9, route=self._kind)
 
             def _dispatch(self, intent, chat_key, message):

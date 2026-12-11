@@ -507,6 +507,7 @@ class Inbox:
         vision: Callable[[bytes, str, str], dict[str, Any]] | None = None,
         min_confidence: float = 0.5,
         store: Any = None,
+        context: Any = None,
     ) -> None:
         self.root = Path(root).resolve()
         self.dir = self.root / "inbox"
@@ -529,6 +530,7 @@ class Inbox:
 
         self._notifier = notifier
         self._scheduler = scheduler
+        self._context = context
         self._classifier = classifier or _default_classify
         self._fetch = fetcher or default_fetch
         #: Prompt 09 vision hook: ``(image_bytes, action, prompt) -> dict``.
@@ -1743,11 +1745,37 @@ def _handle_file(inbox: Inbox, item: InboxItem) -> ActionResult:
 
 def _schedule_reminder(inbox: Inbox, text: str, due: float,
                        item: InboxItem) -> Any:
-    """Create a scheduler reminder; works with the real Scheduler or a fake."""
+    """Create a reminder on the CANONICAL agent scheduler (a message
+    job the tick loop actually fires/delivers — the async reminder
+    table had no worker).  An explicitly injected async/fake
+    scheduler with only ``create_reminder`` keeps that seam."""
     sched = inbox._scheduler  # noqa: SLF001
-    if sched is None:
-        from ..scheduler.scheduler import Scheduler
-        sched = Scheduler(inbox.db)
+    context = getattr(inbox, "_context", None)
+    if sched is None and context is not None:
+        extras = getattr(context, "extras", None) or {}
+        if isinstance(extras, dict):
+            sched = extras.get("scheduler")
+    from ..scheduler.ensure import is_canonical_scheduler
+
+    if sched is None or is_canonical_scheduler(sched):
+        if sched is None:
+            from ..agents.scheduler import Scheduler
+
+            ctx = context or SimpleNamespace(
+                db=inbox.db, settings=None, extras={})
+            if getattr(ctx, "db", None) is None:
+                ctx.db = inbox.db
+            try:
+                inbox.db.migrate()
+            except Exception:  # noqa: BLE001 - table may exist already
+                pass
+            sched = Scheduler(ctx)
+        when = datetime.fromtimestamp(due).strftime("%Y-%m-%d %H:%M:%S")
+        return sched.add(
+            f"reminder: {text[:60]}", f"at {when}", "message",
+            {"text": f"⏰ reminder: {text}",
+             "inbox_item": item.id, "item_path": item.path,
+             "item_name": item.name})
     res = sched.create_reminder(
         text=text, due_at=due, user_id="owner",
         parameters={"inbox_item": item.id, "item_path": item.path,

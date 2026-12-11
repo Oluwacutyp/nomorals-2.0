@@ -70,6 +70,7 @@ from the verified catalogue on every refresh, and the
 """
 
 from __future__ import annotations
+from ...scheduler.ensure import ensure_job
 
 import time
 from datetime import datetime
@@ -257,18 +258,14 @@ def ensure_explore_jobs(scheduler: Any) -> list[dict[str, Any]]:
     bookkeeping whose findings land in the briefing and the
     board — but a failed run still records as failed."""
     out: list[dict[str, Any]] = []
-    have = {j.get("name") for j in scheduler.list_jobs()}
     tz_name, _tz = owner_tz()
     for name, at in _JOBS:
-        if name in have:
-            out.append({"name": name, "already_scheduled": True})
-            continue
-        job = scheduler.add(
+        job = ensure_job(scheduler,
             name, f"daily {at}", "tool",
             {"tool": "video_explore", "args": {"action": "sweep"}},
             timezone=tz_name, missed_fire_policy="fire_now",
             overlap_policy="skip", run_timeout_s=1800, routine=True)
-        out.append({"name": name, "scheduled": True,
+        out.append({"name": name, "scheduled": job.get("status") == "created", "already_scheduled": job.get("status") != "created", "status": job.get("status"),
                     "job_id": job.get("id")})
     return out
 

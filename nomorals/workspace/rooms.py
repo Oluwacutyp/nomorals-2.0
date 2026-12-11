@@ -28,6 +28,7 @@ any escape raises :class:`RoomEscapeError`.  All text written to logs and
 """
 
 from __future__ import annotations
+from ..scheduler.ensure import ensure_job
 
 import json
 import os
@@ -1209,17 +1210,9 @@ def ensure_rooms_tick_job(context: Any) -> dict[str, Any]:
     from ..agents.scheduler import Scheduler
 
     sched = Scheduler(context)
-    try:
-        have = [j for j in sched.list_jobs()
-                if j.get("name") == ROOMS_TICK_JOB_NAME]
-    except Exception:  # noqa: BLE001 — scheduler table may not exist yet
-        have = []
-    if have:
-        return {"name": ROOMS_TICK_JOB_NAME, "already_scheduled": True,
-                "job_id": have[0].get("id")}
-    job = sched.add(ROOMS_TICK_JOB_NAME, "every 5m", "tool",
+    job = ensure_job(sched, ROOMS_TICK_JOB_NAME, "every 5m", "tool",
                     {"tool": "room", "args": {"action": "tick"}},
                     routine=True)
     _log.info("scheduled rooms tick job: %s", ROOMS_TICK_JOB_NAME)
-    return {"name": ROOMS_TICK_JOB_NAME, "scheduled": True,
+    return {"name": ROOMS_TICK_JOB_NAME, "scheduled": job.get("status") == "created", "already_scheduled": job.get("status") != "created", "status": job.get("status"),
             "job_id": job.get("id")}

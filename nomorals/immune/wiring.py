@@ -81,6 +81,7 @@ is tiered, never enforcement.
 """
 
 from __future__ import annotations
+from ..scheduler.ensure import ensure_job
 
 import json
 import logging
@@ -1165,16 +1166,7 @@ def ensure_immune_sampler_job(scheduler: Any, *,
                     scheduler.remove(_job_field(job, "id"))
                 except Exception:  # noqa: BLE001 - legacy cleanup is
                     pass  # best-effort; the new job still registers
-        for job in (scheduler.list_jobs() or []):
-            if _job_field(job, "name") == IMMUNE_SAMPLER_JOB:
-                if _spec_matches(_job_field(job, "spec"), spec):
-                    return job
-                try:
-                    scheduler.remove(_job_field(job, "id"))
-                except Exception:  # noqa: BLE001 - stale job removal
-                    pass
-                break
-        return scheduler.add(IMMUNE_SAMPLER_JOB, spec, "tool",
+        return ensure_job(scheduler, IMMUNE_SAMPLER_JOB, spec, "tool",
                              {"tool": IMMUNE_SAMPLER_TOOL, "args": {}},
                              routine=True)
     except Exception:  # noqa: BLE001 - scheduling is best-effort

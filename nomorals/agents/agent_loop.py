@@ -433,6 +433,13 @@ def _gated_dispatch(mind: Any, intent: Any, *, message: Any,
     )
 
     context = getattr(mind, "context", None)
+    # Deterministic NL reminder: a detected delay creates the job
+    # directly — the brain gate must not turn "remind me in 5
+    # minutes" into a maybe.
+    if getattr(intent, "kind", "") == "schedule":
+        _meta = getattr(intent, "meta", None) or {}
+        if (_meta.get("delay_seconds") or _meta.get("delay_minutes")):
+            return mind._dispatch(intent, chat_key, message)
     kind = intent_command_kind(intent)
     if kind is None:
         return mind._dispatch(intent, chat_key, message)

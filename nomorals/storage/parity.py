@@ -16,6 +16,7 @@ caller on any beat can invoke it unconditionally.
 """
 
 from __future__ import annotations
+from ..scheduler.ensure import ensure_job, remove_job_by_name
 
 import contextlib
 import hashlib
@@ -292,27 +293,18 @@ def ensure_shadow_parity_job(
                     "scheduled": False,
                     "reason": "no scheduler factory injected"}
         interval = _parity_interval_seconds(context)
-        if interval <= 0:
-            return {"name": SHADOW_PARITY_JOB_NAME,
-                    "scheduled": False, "reason": "disabled"}
-        spec = f"every {int(interval)}s"
         sched = scheduler_factory(context)
-        try:
-            have = [j for j in sched.list_jobs()
-                    if j.get("name") == SHADOW_PARITY_JOB_NAME]
-        except Exception:  # noqa: BLE001 — scheduler table may not exist yet
-            have = []
-        if have and have[0].get("spec") == spec:
+        if interval <= 0:
+            # Disable-via-config must retire the persisted job.
+            removed = remove_job_by_name(sched, SHADOW_PARITY_JOB_NAME)
             return {"name": SHADOW_PARITY_JOB_NAME,
-                    "already_scheduled": True,
-                    "job_id": have[0].get("id")}
-        for job in have:  # stale interval → replace
-            with contextlib.suppress(Exception):
-                sched.remove(job["id"])
-        job = sched.add(SHADOW_PARITY_JOB_NAME, spec, "tool",
+                    "scheduled": False, "reason": "disabled",
+                    "removed": removed}
+        spec = f"every {int(interval)}s"
+        job = ensure_job(sched, SHADOW_PARITY_JOB_NAME, spec, "tool",
                         {"tool": "db_shadow_parity", "args": {}})
         _log.info("scheduled storage-shadow-parity job: %s", spec)
-        return {"name": SHADOW_PARITY_JOB_NAME, "scheduled": True,
+        return {"name": SHADOW_PARITY_JOB_NAME, "scheduled": job.get("status") == "created", "already_scheduled": job.get("status") != "created", "status": job.get("status"),
                 "job_id": job.get("id"), "spec": spec}
     except Exception as exc:  # noqa: BLE001 — optional wiring never breaks boot
         _log.warning("shadow parity job not registered: %s", exc)

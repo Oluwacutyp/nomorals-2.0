@@ -46,6 +46,7 @@ position; coverage is whatever the public aggregators carry
 """
 
 from __future__ import annotations
+from ..scheduler.ensure import ensure_job
 
 import contextlib
 import csv
@@ -1199,23 +1200,7 @@ def ensure_flight_track_job(scheduler: Any, *,
     if scheduler is None:
         return None
     try:
-        for job in scheduler.list_jobs() or []:
-            if isinstance(job, dict):
-                name, job_spec, job_id = (job.get("name"),
-                                          job.get("spec"),
-                                          job.get("id"))
-            else:
-                name = getattr(job, "name", None)
-                job_spec = getattr(job, "spec", None)
-                job_id = getattr(job, "id", None)
-            if name != FLIGHT_TRACK_JOB:
-                continue
-            if job_spec == spec:
-                return job
-            with contextlib.suppress(Exception):
-                scheduler.remove(job_id)
-            break
-        return scheduler.add(
+        return ensure_job(scheduler,
             FLIGHT_TRACK_JOB, spec, "tool",
             {"tool": FLIGHT_TRACK_TOOL, "args": {}}, routine=True)
     except Exception:

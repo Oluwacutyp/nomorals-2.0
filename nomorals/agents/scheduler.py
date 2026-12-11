@@ -122,6 +122,8 @@ from ..core.progress import (
     snapshot_for as _snapshot_progress_for,
     unregister_worker as _unregister_progress_worker,
 )
+from ..scheduler.ensure import (USER_PRESERVED_FIELDS, canonical_spec,
+                                specs_equivalent)
 from ..scheduler.recurrence import (
     CronSpec,
     cron_matches as _rec_cron_matches,
@@ -136,6 +138,9 @@ _log = get_logger(__name__)
 
 __all__ = [
     "Scheduler",
+    "canonical_spec",
+    "specs_equivalent",
+    "ensure_persona_jobs",
     "parse_schedule_spec",
     "parse_relative",
     "HEAVY_WEIGHT_THRESHOLD",
@@ -949,6 +954,14 @@ def _profile_name(context: Any) -> str:
     return "workstation"
 
 
+def _payload_field(row: dict[str, Any], key: str) -> Any:
+    try:
+        payload = json.loads(row.get("payload") or "{}")
+    except (ValueError, TypeError):
+        return None
+    return payload.get(key) if isinstance(payload, dict) else None
+
+
 class Scheduler:
     """Owns the schedule_jobs table and the tick loop.
 
@@ -973,7 +986,8 @@ class Scheduler:
                  resources: Any = None,
                  missed_grace_s: float | None = None,
                  run_history_limit: int | None = None,
-                 tool_grant_mode: str = DEFAULT_TOOL_GRANT_MODE,
+                 tool_grant_mode: str | None = None,
+                 enabled: bool | None = None,
                  mission_runner: Any = None,
                  claim_stale_after_s: float | None = None,
                  detached_cap: int | None = None,
@@ -1047,9 +1061,54 @@ class Scheduler:
         self.run_history_limit = max(0, int(
             run_history_limit if run_history_limit is not None
             else _env_float("NM_SCHEDULER_RUN_HISTORY_LIMIT", 200)))
-        self.tool_grant_mode = (str(tool_grant_mode or "minimal").strip().lower()
-                                if str(tool_grant_mode or "minimal").strip().lower()
-                                in SCHEDULER_GRANT_MODES else "minimal")
+        # tool_grant_mode / enabled resolution: ctor kwarg > env
+        # (NM_SCHEDULER_TOOL_GRANT_MODE / NM_SCHEDULER_ENABLED) >
+        # settings.scheduler.* > default (minimal / enabled).  The
+        # grant mode used to be constructor-only, so no config could
+        # ever reach it; the enabled switch likewise only gated the
+        # runtime's start() call, invisibly to health/surfaces.
+        _sched_cfg = getattr(getattr(context, "settings", None),
+                             "scheduler", None)
+        _grant = tool_grant_mode
+        if _grant is None:
+            _grant = (os.environ.get("NM_SCHEDULER_TOOL_GRANT_MODE")
+                      or getattr(_sched_cfg, "tool_grant_mode", None)
+                      or DEFAULT_TOOL_GRANT_MODE)
+        _grant = str(_grant).strip().lower()
+        if _grant not in SCHEDULER_GRANT_MODES:
+            _log.warning("scheduler: bad tool_grant_mode %r — using "
+                         "'minimal'", _grant)
+            _grant = "minimal"
+        self.tool_grant_mode = _grant
+        if enabled is None:
+            _env_enabled = (os.environ.get("NM_SCHEDULER_ENABLED")
+                            or "").strip().lower()
+            if _env_enabled in ("0", "false", "no", "off"):
+                enabled = False
+            elif _env_enabled in ("1", "true", "yes", "on"):
+                enabled = True
+            else:
+                enabled = getattr(_sched_cfg, "enabled", True)
+        self.enabled = bool(enabled)
+        if not self.enabled:
+            _log.warning(
+                "scheduler DISABLED (scheduler.enabled=0 / "
+                "NM_SCHEDULER_ENABLED=0): jobs register and list "
+                "normally but NOTHING will fire until it is "
+                "re-enabled and the runtime restarted")
+        _interval_hours = getattr(_sched_cfg, "interval_hours", None)
+        if _interval_hours is not None:
+            try:
+                if float(_interval_hours) != 6.0:
+                    _log.info(
+                        "scheduler.interval_hours=%s drives the "
+                        "improvement tick cadence (formerly dead; "
+                        "autonomy.interval_hours drives the cognitive "
+                        "loop)", _interval_hours)
+            except (TypeError, ValueError):
+                _log.warning("scheduler.interval_hours=%r is not a "
+                             "number — improvement tick uses 6h",
+                             _interval_hours)
         #: Optional MissionRunner for the tick-time watchdog (H-25):
         #: when set, each tick runs ``health()`` + ``self_heal()`` on
         #: stuck missions. None = no mission watchdog on this tick.
@@ -1946,6 +2005,262 @@ class Scheduler:
         return {"id": job_id, "name": (name or "").strip() or "job", "kind": kind,
                 "next_run": next_run}
 
+    # ── canonical registrar upsert ───────────────────────────────────
+    #: Policy fields ensure_job accepts (mirrors add()'s kwargs).
+    _ENSURE_POLICIES = frozenset({
+        "timezone", "depends_on", "depends_policy", "max_retries",
+        "retry_delay", "backoff", "backoff_max_s", "backoff_jitter",
+        "missed_fire_policy", "overlap_policy", "run_timeout_s",
+        "heavy", "weight", "blackout_dates", "start_jitter_s",
+        "routine", "detached", "progress_unit", "progress_total",
+        "alert_on", "retry_floor", "detached_retry",
+        "depends_freshness_s", "enable_missed", "blackout_oneshot",
+        "dst_gap", "rrule_month_end", "enabled"})
+
+    def ensure_job(self, name: str, spec: str, payload_kind: str,
+                   payload: dict[str, Any], *,
+                   owned_fields: Any = None,
+                   preserve_fields: Any = None,
+                   **policies: Any) -> dict[str, Any]:
+        """Upsert a registrar job by name — the canonical boot seam.
+
+        Returns ``{id, name, kind, next_run, status, changed,
+        already_scheduled, enabled}`` with status
+        ``created|updated|unchanged``.
+
+        Semantics (the registrar-churn root fix):
+
+        * Spec equivalence is canonical (kind+detail+tz parsed on
+          both sides), so ``every 5m`` == stored ``300`` ==
+          formatted ``every 300s``; ``daily 09:00`` == ``09:00``;
+          ``0 3 * * *`` == ``cron 0 3 * * *``.  An unchanged spec
+          never touches ``next_run`` phase, ``last_run``/history or
+          ``retry_count``.
+        * A changed spec/payload/policy updates the SAME row in
+          place (id + run history survive); a spec change recomputes
+          ``next_run`` on the new grid.
+        * User state survives: ``enabled`` (a disabled job stays
+          disabled across boots), ``routine``, ``blackout_dates``
+          and ``overlap_policy`` edits are preserved unless the
+          registrar explicitly owns them via ``owned_fields``.
+          Policies passed but not owned apply only at creation.
+          ``preserve_fields`` subtracts from ownership.
+        * Duplicate names: the row whose payload tool matches (else
+          the earliest) is the registrar's row; distinct same-name
+          jobs are untouched.
+        """
+        if self.db is None:
+            raise RuntimeError("scheduler needs a database context")
+        unknown = sorted(set(policies) - self._ENSURE_POLICIES)
+        if unknown:
+            raise ValueError(
+                f"unknown ensure_job policie(s): {', '.join(unknown)}")
+        job_name = (name or "").strip() or "job"
+        kind, detail = parse_schedule_spec(
+            spec, min_interval_s=getattr(self, "min_interval_s", None))
+        timezone = str(policies.get("timezone") or "").strip()
+        if timezone:
+            try:
+                ZoneInfo(timezone)
+            except ZoneInfoNotFoundError:
+                raise ValueError(f"unknown timezone: {timezone!r}")
+        elif kind == "daily":
+            _, timezone = _split_daily_detail(str(detail))
+        want = canonical_spec(spec, timezone=timezone)
+        with self.db.transaction():
+            rows = self.db.query(
+                "SELECT * FROM schedule_jobs WHERE name = ? "
+                "ORDER BY created_at ASC", (job_name,)) or []
+            row = None
+            for cand in rows:
+                try:
+                    cand_payload = json.loads(cand.get("payload") or "{}")
+                except (ValueError, TypeError):
+                    cand_payload = {}
+                if (cand.get("payload_kind") == payload_kind
+                        and _canonical_json(cand_payload)
+                        == _canonical_json(payload)):
+                    row = cand
+                    break
+            if row is None and rows:
+                # Prefer a same-tool row (payload args may have
+                # drifted in code); else the earliest row.
+                want_tool = str((payload or {}).get("tool") or "")
+                for cand in rows:
+                    try:
+                        cand_payload = json.loads(
+                            cand.get("payload") or "{}")
+                    except (ValueError, TypeError):
+                        continue
+                    if want_tool and str(
+                            cand_payload.get("tool") or "") == want_tool:
+                        row = cand
+                        break
+                if row is None:
+                    row = rows[0]
+            if row is None:
+                create_policies = {
+                    k: v for k, v in policies.items() if k != "enabled"}
+                job = self.add(job_name, spec, payload_kind, payload,
+                               **create_policies)
+                if policies.get("enabled") is False:
+                    self.set_enabled(job["id"], enabled=False)
+                return {**job, "status": "created", "changed": [],
+                        "already_scheduled": False, "scheduled": True,
+                        "enabled": policies.get("enabled") is not False}
+            # Ownership: spec+payload always; passed policies except
+            # user-preserved ones, unless explicitly owned/preserved.
+            if owned_fields is not None:
+                owned = set(owned_fields)
+            else:
+                owned = set(policies) - set(USER_PRESERVED_FIELDS)
+            owned -= set(preserve_fields or ())
+            sets: dict[str, Any] = {}
+            changed: list[str] = []
+            have = canonical_spec(
+                row.get("spec"), kind=str(row.get("kind") or ""),
+                timezone=str(row.get("timezone") or ""))
+            spec_changed = have != want
+            if spec_changed:
+                now = time.time()
+                if kind == "at" and float(detail) <= now:
+                    raise ValueError("one-shot time is in the past")
+                nxt = self._initial_next_run(
+                    kind, detail, now, timezone,
+                    dst_gap=str(policies.get(
+                        "dst_gap", row.get("dst_gap") or "skip")),
+                    rrule_month_end=str(policies.get(
+                        "rrule_month_end",
+                        row.get("rrule_month_end") or "clamp")))
+                if nxt is None:
+                    raise ValueError(
+                        "schedule yields no future occurrences")
+                if kind == "every":
+                    spec_str = (f"{float(detail):.10f}".rstrip("0")
+                                .rstrip(".") if float(detail) % 1
+                                else str(int(detail)))
+                elif kind == "daily" and timezone \
+                        and " " not in str(detail):
+                    spec_str = f"{detail} {timezone}"
+                else:
+                    spec_str = str(detail)
+                sets.update(kind=kind, spec=spec_str, next_run=nxt,
+                            retry_count=0)
+                changed.append("spec")
+            if "timezone" in owned or spec_changed:
+                if str(row.get("timezone") or "") != timezone:
+                    sets["timezone"] = timezone
+                    if "timezone" not in changed:
+                        changed.append("timezone")
+            try:
+                cur_payload = json.loads(row.get("payload") or "{}")
+            except (ValueError, TypeError):
+                cur_payload = {}
+            if (row.get("payload_kind") != payload_kind
+                    or _canonical_json(cur_payload)
+                    != _canonical_json(payload)):
+                sets["payload_kind"] = payload_kind
+                sets["payload"] = _canonical_json(payload)
+                changed.append("payload")
+            for key in sorted(owned & set(policies)):
+                if key in ("timezone", "start_jitter_s"):
+                    continue
+                value = self._ensure_policy_value(key, policies[key])
+                cur = row.get(key)
+                if not self._ensure_values_equal(key, cur, value):
+                    sets[key] = value
+                    changed.append(key)
+            if not sets:
+                return {"id": row["id"], "name": job_name,
+                        "kind": row.get("kind"),
+                        "next_run": row.get("next_run"),
+                        "status": "unchanged", "changed": [],
+                        "already_scheduled": True, "scheduled": False,
+                        "enabled": bool(row.get("enabled"))}
+            sets["updated_at"] = time.time()
+            cols = ", ".join(f"{k} = ?" for k in sets)
+            self.db.execute(
+                f"UPDATE schedule_jobs SET {cols} WHERE id = ?",
+                (*sets.values(), row["id"]))
+            fresh = self._find(row["id"]) or row
+            return {"id": row["id"], "name": job_name,
+                    "kind": fresh.get("kind"),
+                    "next_run": fresh.get("next_run"),
+                    "status": "updated", "changed": changed,
+                    "already_scheduled": True, "scheduled": False,
+                    "enabled": bool(fresh.get("enabled"))}
+
+    def _ensure_policy_value(self, key: str, value: Any) -> Any:
+        """Normalize a policy to its stored column value (validated
+        the same way add()/update_job validate)."""
+        enum_fields = {
+            "depends_policy": DEPENDS_POLICIES,
+            "backoff": BACKOFF_STRATEGIES,
+            "missed_fire_policy": MISSED_FIRE_POLICIES,
+            "overlap_policy": OVERLAP_POLICIES,
+            "alert_on": ALERT_POLICIES,
+            "enable_missed": ENABLE_MISSED_POLICIES,
+            "blackout_oneshot": BLACKOUT_ONESHOT_POLICIES,
+            "dst_gap": DST_GAP_POLICIES,
+            "rrule_month_end": frozenset({"clamp", "skip"}),
+        }
+        if key in enum_fields:
+            v = str(value or "").strip().lower()
+            if v not in enum_fields[key]:
+                raise ValueError(
+                    f"{key} must be one of {sorted(enum_fields[key])}, "
+                    f"got {value!r}")
+            return v
+        if key in ("heavy", "routine", "detached", "detached_retry",
+                   "enabled"):
+            return 1 if value else 0
+        if key in ("max_retries", "retry_floor"):
+            return max(0, int(value))
+        if key in ("retry_delay", "backoff_max_s", "backoff_jitter",
+                   "run_timeout_s", "weight", "depends_freshness_s",
+                   "progress_total"):
+            v = float(value or 0.0)
+            if v < 0:
+                raise ValueError(f"{key} must be >= 0 (0 = unlimited/off)")
+            if key == "retry_delay":
+                v = max(float(getattr(self, "retry_delay_floor_s", 0.0)
+                              or 0.0), v)
+            if key == "backoff_jitter":
+                v = min(0.9, v)
+            return v
+        if key == "blackout_dates":
+            return json.dumps(_parse_blackout_dates(value))
+        if key == "depends_on":
+            deps = []
+            for dep in _parse_depends(value):
+                dep_row = self._find(dep)
+                if dep_row is None:
+                    raise ValueError(f"depends_on: no job {dep!r}")
+                deps.append(dep_row["id"])
+            return json.dumps(deps)
+        if key == "progress_unit":
+            return str(value or "").strip()
+        return value
+
+    @staticmethod
+    def _ensure_values_equal(key: str, cur: Any, value: Any) -> bool:
+        if key in ("blackout_dates", "depends_on"):
+            try:
+                cur_list = json.loads(cur or "[]")
+            except (ValueError, TypeError):
+                cur_list = []
+            try:
+                want_list = json.loads(value or "[]")
+            except (ValueError, TypeError):
+                want_list = []
+            return list(cur_list) == list(want_list)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            try:
+                return float(cur or 0) == float(value)
+            except (TypeError, ValueError):
+                return False
+        return str(cur or "") == str(value or "")
+
     def list_jobs(self, *, include_disabled: bool = True) -> list[dict[str, Any]]:
         if self.db is None:
             return []
@@ -2225,10 +2540,15 @@ class Scheduler:
         float_fields = {"retry_delay", "backoff_max_s", "backoff_jitter",
                         "run_timeout_s", "weight", "depends_freshness_s"}
         bool_fields = {"heavy", "routine", "detached", "detached_retry"}
+        # routine authority lives in the payload (routine_authority
+        # reads it there); editable here so chat/CLI update can set
+        # mode/path-scope/ttl without a registrar re-registration.
+        payload_fields = {"routine_mode", "routine_path_scope",
+                          "routine_ttl_s", "routine_max_uses"}
         allowed = (set(enum_fields) | int_fields | float_fields
-                   | bool_fields | {"spec", "timezone", "depends_on",
-                                    "blackout_dates", "rrule_month_end",
-                                    "name"})
+                   | bool_fields | payload_fields
+                   | {"spec", "timezone", "depends_on",
+                      "blackout_dates", "rrule_month_end", "name"})
         unknown = sorted(set(fields) - allowed)
         if unknown:
             raise ValueError(f"unknown update field(s): {', '.join(unknown)} "
@@ -2275,6 +2595,48 @@ class Scheduler:
                 if v not in ("clamp", "skip"):
                     raise ValueError("rrule_month_end must be 'clamp' or 'skip'")
                 sets[key] = v
+            elif key in payload_fields:
+                try:
+                    payload = json.loads(row.get("payload") or "{}")
+                except (ValueError, TypeError):
+                    payload = {}
+                if not isinstance(payload, dict):
+                    payload = {}
+                payload = dict(sets.get("_payload") or payload)
+                if key == "routine_mode":
+                    mode = str(value or "").strip().lower()
+                    if mode and mode not in (
+                            "scoped", "allowlist", "token", "confirm",
+                            "unlimited"):
+                        raise ValueError(
+                            "routine_mode must be scoped|allowlist|"
+                            f"token|confirm|unlimited, got {value!r}")
+                    if mode:
+                        payload[key] = mode
+                    else:
+                        payload.pop(key, None)
+                elif key == "routine_path_scope":
+                    if isinstance(value, str):
+                        scope = [s.strip() for s in value.split(",")
+                                 if s.strip()]
+                    else:
+                        scope = [str(s) for s in (value or [])]
+                    if scope:
+                        payload[key] = scope
+                    else:
+                        payload.pop(key, None)
+                else:  # routine_ttl_s / routine_max_uses; 0 = unlimited
+                    num = float(value or 0)
+                    if num < 0:
+                        raise ValueError(f"{key} must be >= 0 "
+                                         "(0 = unlimited)")
+                    if num:
+                        payload[key] = (int(num)
+                                        if key == "routine_max_uses"
+                                        else num)
+                    else:
+                        payload.pop(key, None)
+                sets["_payload"] = payload
             elif key == "name":
                 name = str(value or "").strip()
                 if not name:
@@ -2299,6 +2661,8 @@ class Scheduler:
                     spec_str = str(detail)
                 sets.update(kind=kind, spec=spec_str, next_run=nxt,
                             retry_count=0)
+        if "_payload" in sets:
+            sets["payload"] = _canonical_json(sets.pop("_payload"))
         sets["updated_at"] = time.time()
         cols = ", ".join(f"{k} = ?" for k in sets)
         with self.db.transaction():
@@ -2442,11 +2806,23 @@ class Scheduler:
         if deferred:
             reasons.append({"code": "deferred",
                             "detail": f"deferred {deferred}× under resource pressure"})
+        if not getattr(self, "enabled", True):
+            reasons.append({"code": "scheduler_disabled",
+                            "detail": "scheduler.enabled=0 — nothing "
+                                      "fires until re-enabled + restart"})
+            fixes.append("/schedule health")
+        elif not self.running() and not self.daemon_heartbeat()["alive"]:
+            reasons.append({"code": "loop_not_running",
+                            "detail": "tick loop not running here and "
+                                      "no live daemon heartbeat — jobs "
+                                      "fire only when the runtime is up"})
+            fixes.append("/schedule health")
         if not self.running() and getattr(self, "_started_at", None):
             reasons.append({"code": "loop_stopped",
                             "detail": "tick loop died after start — restart runtime"})
             fixes.append("/schedule health")
-        blocked_codes = {"disabled", "no_next_run", "dependency", "blackout"}
+        blocked_codes = {"disabled", "no_next_run", "dependency", "blackout",
+                         "scheduler_disabled"}
         verdict = ("blocked" if any(r["code"] in blocked_codes for r in reasons)
                    else "due" if any(r["code"] in {"due", "overdue"} for r in reasons)
                    else "waiting")
@@ -2992,6 +3368,7 @@ class Scheduler:
             return []
         self._last_tick_at = time.time()
         now = self._last_tick_at
+        self._persist_heartbeat(now)
         _tick_start_errors = self._tick_errors
         try:
             due = self.db.query(
@@ -5123,6 +5500,11 @@ class Scheduler:
         bumps the loop generation; a zombie loop from a previous
         start (stop timed out while a tick was wedged) sees a stale
         generation and exits instead of double-ticking."""
+        if not getattr(self, "enabled", True):
+            _log.warning("scheduler start() refused: scheduler is "
+                         "DISABLED (scheduler.enabled=0) — jobs will "
+                         "not fire")
+            return False
         if self._thread is not None and self._thread.is_alive() \
                 and not getattr(self, "_stopping", False):
             return False
@@ -5156,6 +5538,64 @@ class Scheduler:
     def running(self) -> bool:
         return self._thread is not None and self._thread.is_alive() \
             and not getattr(self, "_stopping", False)
+
+    def _persist_heartbeat(self, now: float) -> None:
+        """Persist last-tick so OTHER processes (CLI health) can tell
+        a live daemon from a dead one.  Best-effort, never raises."""
+        if self.db is None:
+            return
+        try:
+            self.db.execute(
+                "CREATE TABLE IF NOT EXISTS scheduler_meta "
+                "(key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '')")
+            self.db.execute(
+                "INSERT INTO scheduler_meta (key, value) VALUES "
+                "('last_tick_at', ?), ('last_tick_pid', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (repr(float(now)), str(os.getpid())))
+        except Exception as exc:  # noqa: BLE001
+            record_failure("scheduler.persist_heartbeat", exc)
+
+    def daemon_heartbeat(self) -> dict[str, Any]:
+        """Last tick persisted by any process sharing this DB."""
+        out: dict[str, Any] = {"last_tick_at": None, "age_s": None,
+                               "pid": None, "alive": False}
+        if self.db is None:
+            return out
+        try:
+            rows = self.db.query(
+                "SELECT key, value FROM scheduler_meta WHERE key IN "
+                "('last_tick_at', 'last_tick_pid')") or []
+        except Exception:  # noqa: BLE001 - table may not exist yet
+            return out
+        vals = {r.get("key"): r.get("value") for r in rows}
+        try:
+            ts = float(vals.get("last_tick_at") or 0) or None
+        except (TypeError, ValueError):
+            ts = None
+        out["last_tick_at"] = ts
+        out["pid"] = vals.get("last_tick_pid")
+        if ts:
+            age = max(0.0, time.time() - ts)
+            out["age_s"] = round(age, 1)
+            out["alive"] = age <= max(3 * self.tick_seconds,
+                                      self.tick_seconds + 120.0)
+        return out
+
+    def disabled_note(self) -> str:
+        """Owner-visible warning when jobs cannot fire, else ''."""
+        if not getattr(self, "enabled", True):
+            return ("⚠️ scheduler is DISABLED (scheduler.enabled=0): "
+                    "jobs register/list but nothing fires until it is "
+                    "re-enabled and the runtime restarted")
+        if not self.running():
+            hb = self.daemon_heartbeat()
+            if hb["alive"]:
+                return ""
+            return ("⚠️ scheduler tick loop is not running in this "
+                    "process and no live daemon heartbeat was seen — "
+                    "jobs will not fire until the runtime is up")
+        return ""
 
     # ── health ───────────────────────────────────────────────────────────────
     def health(self) -> dict[str, Any]:
@@ -5192,12 +5632,18 @@ class Scheduler:
         try:
             alive = self.running()
             out["running"] = alive
+            out["enabled"] = bool(getattr(self, "enabled", True))
+            out["tool_grant_mode"] = getattr(
+                self, "tool_grant_mode", "minimal")
+            out["daemon_heartbeat"] = self.daemon_heartbeat()
             # loop state: running | not-started (this instance never spun
             # the thread — CLI/test contexts) | stopped (start() was
             # called but the thread died — a real degradation).
-            out["loop_state"] = ("running" if alive
-                                 else ("stopped" if self._started_at
-                                       else "not-started"))
+            out["loop_state"] = (
+                "disabled" if not out["enabled"]
+                else "running" if alive
+                else ("stopped" if self._started_at
+                      else "not-started"))
             if self._last_tick_at:
                 out["last_tick_age_s"] = round(time.time() - self._last_tick_at, 1)
             jobs = self.list_jobs()
@@ -5289,9 +5735,30 @@ class Scheduler:
                 reasons.append("tick loop died after start() — jobs only "
                                "fire on manual /schedule run; restart the "
                                "runtime")
+            if out["loop_state"] == "disabled":
+                reasons.append(
+                    "scheduler DISABLED (scheduler.enabled=0 / "
+                    "NM_SCHEDULER_ENABLED=0) — jobs register and list "
+                    "but nothing fires; re-enable and restart")
             if out["loop_state"] == "not-started":
-                out["notes"].append("tick loop not started in this process — "
-                                    "automatic firing needs the live runtime")
+                hb = out.get("daemon_heartbeat") or {}
+                if hb.get("alive"):
+                    out["notes"].append(
+                        "tick loop not started in THIS process, but a "
+                        f"daemon heartbeat {hb.get('age_s')}s ago "
+                        f"(pid {hb.get('pid')}) shows the live runtime "
+                        "is ticking — jobs fire there")
+                elif hb.get("last_tick_at"):
+                    out["notes"].append(
+                        "tick loop not started in this process and the "
+                        f"last daemon heartbeat is {hb.get('age_s')}s "
+                        "old — no live runtime is ticking; jobs will "
+                        "not fire until it starts")
+                else:
+                    out["notes"].append(
+                        "tick loop not started in this process and no "
+                        "daemon heartbeat has ever been recorded — "
+                        "automatic firing needs the live runtime")
             if out["delivery"]["queue"]["dead"]:
                 reasons.append(
                     f"{out['delivery']['queue']['dead']} notification(s) "
@@ -5520,6 +5987,11 @@ class Scheduler:
             "dst_gap": str(row.get("dst_gap") or "skip"),
             "rrule_month_end": str(row.get("rrule_month_end")
                                    or "clamp"),
+            "routine_mode": _payload_field(row, "routine_mode"),
+            "routine_path_scope": _payload_field(
+                row, "routine_path_scope") or [],
+            "routine_ttl_s": _payload_field(row, "routine_ttl_s"),
+            "routine_max_uses": _payload_field(row, "routine_max_uses"),
             "dependency": (self._dependency_state(row)
                            if _parse_depends(row.get("depends_on"))
                            else {"ok": True, "blocked": False,
@@ -5545,17 +6017,13 @@ def ensure_persona_jobs(context: Any) -> dict[str, Any]:
             (PERSONA_CURATE_JOB, "daily 04:00", "curate")):
         try:
             sched = Scheduler(context)
-            have = [j for j in sched.list_jobs() if j.get("name") == name]
-        except Exception:  # noqa: BLE001 — scheduler table may not exist yet
-            have = []
-        if have:
-            out[name] = {"already_scheduled": True}
-            continue
-        try:
-            job = sched.add(name, spec, "tool",
-                            {"tool": "memory",
-                             "args": {"action": action}})
-            out[name] = {"scheduled": True, "job_id": job.get("id")}
+            job = sched.ensure_job(name, spec, "tool",
+                                   {"tool": "memory",
+                                    "args": {"action": action}})
+            out[name] = {
+                "scheduled": job.get("status") == "created",
+                "already_scheduled": job.get("status") != "created",
+                "status": job.get("status"), "job_id": job.get("id")}
             _log.info("scheduled persona job: %s", name)
         except Exception as exc:  # noqa: BLE001
             out[name] = {"error": str(exc)}

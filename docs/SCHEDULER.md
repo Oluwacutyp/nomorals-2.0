@@ -40,6 +40,21 @@ cannot drift.
 - **Idempotent registration**: re-adding an identical job returns the
   existing row; `on_reregister=update|keep|error` (default update)
   decides policy refresh. Registrars are idempotent by name.
+- **Registrar upsert (`ensure_job`)**: boot registrars call
+  `Scheduler.ensure_job(name, spec, payload_kind, payload, **policies)`
+  (duck-typed twin `nomorals/scheduler/ensure.py:ensure_job` for
+  low-layer registrars) → `created|updated|unchanged`. Spec
+  equivalence is canonical (kind+detail+tz parsed both sides):
+  `every 5m` == stored `300` == formatted `every 300s`,
+  `daily 09:00` == `09:00`, `0 3 * * *` == `cron 0 3 * * *`.
+  Unchanged spec never touches `next_run` phase, history or
+  `retry_count`; changed spec/payload/policy updates the same row
+  in place. User state (`enabled`, `routine`, `blackout_dates`,
+  `overlap_policy`) survives boots unless the registrar explicitly
+  owns it via `owned_fields={...}` (`preserve_fields` subtracts);
+  non-owned policies apply at creation only. Name-only registrars
+  reconcile cadence through the same API — code cadence changes
+  land without destroying owner edits.
 - **Minimal grants**: a scheduled tool job fires with exactly the
   capability its tool declares (`tool_grant_mode=minimal`, default;
   `all` is the explicit unsafe opt-in). Routine jobs satisfy the
@@ -77,7 +92,7 @@ Set at `add`, editable later via `update`. Defaults in **bold**.
 /schedule list [page|all] [per n] [enabled|disabled|failed|overdue|routine|heavy] [filter]
 /schedule status [name]
 /schedule health
-/schedule add <name> <when> <message|tool|command> <...> [tz …] [retry n] [missed …] [overlap …] [routine]
+/schedule add <name|"spaced name"|name=spaced> <when> <message|tool|command> <...> [tz …] [retry n] [missed …] [overlap …] [routine]
 /schedule explain <name>
 /schedule preview <name> [n]
 /schedule runs <name> [n]
@@ -126,15 +141,31 @@ in `tools/autonomy.py`).
 ## Config knobs
 
 Settings (`scheduler:` section, boot): `enabled`, `tick_seconds`
-(60), `max_concurrent` (2), `wall_seconds` (300).
-`interval_hours` is a deprecated no-op kept so old configs load —
-`autonomy.interval_hours` is the live cadence.
+(60), `max_concurrent` (2), `wall_seconds` (300),
+`tool_grant_mode` (`minimal` default | `all`), `interval_hours`
+(6 — drives the improvement-tick cadence; formerly a dead knob,
+now wired; `autonomy.interval_hours` drives the cognitive loop).
+`enabled=0` (or `NM_SCHEDULER_ENABLED=0`) registers jobs but fires
+nothing — boot logs a warning, `/schedule` replies and CLI add
+carry the disabled note, and `health` is `ok=False` with reason.
+An unstarted scheduler (CLI / on-demand build) distinguishes
+this-process state from the daemon via the persisted heartbeat
+(`scheduler_meta.last_tick_at/pid`, written every tick): health
+and replies say whether a live runtime is ticking against the DB.
+Routine authority is editable via update:
+`routine_mode=scoped|allowlist|token|confirm|unlimited`,
+`path_scope=/a,/b`, `routine_ttl=<s>` (0=unlimited),
+`routine_max_uses=<n>` (0=unlimited). Mining session is
+`routine=True` by default (`NM_MINING_ROUTINE=0` to opt out).
 
 Env (win over settings/ctor defaults; 0 = unlimited/no floor where
 meaningful):
 
 | Env | Default | Meaning |
 |---|---|---|
+| `NM_SCHEDULER_ENABLED` | settings | 0 = register but never fire (surfaced) |
+| `NM_SCHEDULER_TOOL_GRANT_MODE` | settings/`minimal` | minimal grants vs `all` |
+| `NM_MINING_ROUTINE` | 1 | mining-session routine flag |
 | `NM_SCHEDULER_TICK_S` | settings | tick loop period |
 | `NM_SCHEDULER_MAX_CONCURRENT` | settings | worker pool size |
 | `NM_SCHEDULER_WALL_S` | settings | per-run wall cap |
@@ -167,6 +198,23 @@ already live via `finance/jobs.py` (the async twins in
 Party tick, economy auto-claim/nudge and channel heartbeat have no
 registrar on this branch (they live on unmerged branches) — nothing
 to wire here; when those merge, register them the same way.
+Registrar-churn round wired the six formerly-dead `ensure_schedule`
+registrars onto the canonical engine with real tick tools:
+community event reminders (`__community_event_reminders_tick__`),
+contracts portfolio, regulatory watch (honest no-op until a
+`regulatory_fetcher` is wired in context/extras), guardrails daily
+(alert-only; spend actions surface, never auto-execute without a
+mandate-gated executor), price watch, saved search, plus evergreen
+repost (`__evergreen_tick__`; reports due winners, posts only when
+a publish_fn is wired). `install_evergreen_job` /
+`install_weekly_content_job` / `install_shorts_publisher_job` and
+the finance async twins delegate to the live canonical registrars
+when handed the agent scheduler; afternoon/evening pulse wrappers
+delegate to `morning_pulse.ensure_slot_job`. Inbox `@remind` and
+CoreMind NL "remind me in N minutes" create canonical
+`reminder: …` message jobs. Disable-via-config (memory cadence,
+shadow parity, pulse slots, motivation, improvement tick,
+cognitive loop) removes the persisted job.
 
 ## Try it
 
@@ -175,6 +223,7 @@ to wire here; when those merge, register them the same way.
 /schedule list 2 per 15 failed
 /schedule health
 /schedule add goodnight 22:00 message goodnight 🌙
+/schedule add "my job" every 5m message hi
 /schedule explain goodnight
 /schedule preview goodnight 5
 /schedule update goodnight retry=3 missed=skip

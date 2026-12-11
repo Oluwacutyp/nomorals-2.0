@@ -530,6 +530,13 @@ def render_alerts(alerts: list[Alert],
 
 async def ensure_alerts_job(scheduler: Any, context: Any) -> bool:
     """Register the 15-minute alert evaluation job. Idempotent."""
+    from ..scheduler.ensure import is_canonical_scheduler
+
+    if is_canonical_scheduler(scheduler):
+        from .jobs import ensure_finance_jobs
+
+        ensure_finance_jobs(scheduler)
+        return True
     try:
         existing = await scheduler.list_cron_jobs()
     except Exception as exc:  # noqa: BLE001

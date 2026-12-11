@@ -66,6 +66,7 @@ run — never the worker's say-so.
 """
 
 from __future__ import annotations
+from ..scheduler.ensure import ensure_job
 
 import json
 import time
@@ -1722,15 +1723,12 @@ def ensure_outcome_steward_job(scheduler: Any) -> list[dict[str, Any]]:
     case records and the P6 inspection surface, not job alerts — a
     failed sweep still records as a failed run."""
     out: list[dict[str, Any]] = []
-    have = {j.get("name") for j in scheduler.list_jobs()}
-    if STEWARD_JOB in have:
-        return [{"name": STEWARD_JOB, "already_scheduled": True}]
-    job = scheduler.add(
+    job = ensure_job(scheduler,
         STEWARD_JOB, STEWARD_SCHEDULE, "tool",
         {"tool": "outcome_steward", "args": {"action": "sweep"}},
         missed_fire_policy="skip", overlap_policy="skip",
         run_timeout_s=1800, routine=True)
-    out.append({"name": STEWARD_JOB, "scheduled": True,
+    out.append({"name": STEWARD_JOB, "scheduled": job.get("status") == "created", "already_scheduled": job.get("status") != "created", "status": job.get("status"),
                 "job_id": job.get("id")})
     return out
 

@@ -39,6 +39,7 @@ columns and confuse both systems; ``MonitorAgent`` keeps working untouched.
 """
 
 from __future__ import annotations
+from ..scheduler.ensure import ensure_job
 
 import abc
 import hashlib
@@ -2033,19 +2034,11 @@ def ensure_sweeper_job(context: Any) -> dict[str, Any]:
     from .scheduler import Scheduler
 
     sched = Scheduler(context)
-    try:
-        have = [j for j in sched.list_jobs()
-                if j.get("name") == SWEEPER_JOB_NAME]
-    except Exception:  # noqa: BLE001 — scheduler table may not exist yet
-        have = []
-    if have:
-        return {"name": SWEEPER_JOB_NAME, "already_scheduled": True,
-                "job_id": have[0].get("id")}
-    job = sched.add(SWEEPER_JOB_NAME, "every 1m", "tool",
+    job = ensure_job(sched, SWEEPER_JOB_NAME, "every 1m", "tool",
                     {"tool": "watch", "args": {"action": "sweep"}},
                     routine=True)
     _log.info("scheduled sweeper job: %s", SWEEPER_JOB_NAME)
-    return {"name": SWEEPER_JOB_NAME, "scheduled": True,
+    return {"name": SWEEPER_JOB_NAME, "scheduled": job.get("status") == "created", "already_scheduled": job.get("status") != "created", "status": job.get("status"),
             "job_id": job.get("id")}
 
 

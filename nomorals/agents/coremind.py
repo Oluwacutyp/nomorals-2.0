@@ -1496,6 +1496,7 @@ def _schedule_intent(text: str) -> Intent | None:
         return None
     # Extract the delay if present
     delay_mins = 0
+    delay_seconds = 0
     for i in (2, 4):
         num = m.group(i)
         unit = m.group(i + 1) if m.group(i + 1) else ""
@@ -1508,9 +1509,13 @@ def _schedule_intent(text: str) -> Intent | None:
                 except ValueError:
                     continue
             if unit.startswith("hour"):
+                delay_seconds = val * 3600
                 val *= 60
             elif unit.startswith("second"):
+                delay_seconds = val
                 val = max(1, val // 60)
+            else:
+                delay_seconds = val * 60
             delay_mins = val
             break
     target = _clean_topic(text, _RE_SCHEDULE)
@@ -1520,7 +1525,8 @@ def _schedule_intent(text: str) -> Intent | None:
         action="remind",
         route="scheduler",
         why=f"one-time reminder intent (delay ~{delay_mins}min)",
-        meta={"delay_minutes": delay_mins},
+        meta={"delay_minutes": delay_mins,
+              "delay_seconds": delay_seconds},
     )
 
 
@@ -2392,6 +2398,7 @@ class CoreMind:
             "finance_log": self._dispatch_finance_log,
             "finance_summary": self._dispatch_finance_summary,
             "mode": self._dispatch_mode,
+            "schedule": self._dispatch_schedule,
         }.get(intent.kind)
         if fn is None:
             self._job_done(job_id, True, "no route — treated as chat")
@@ -3452,6 +3459,53 @@ class CoreMind:
             return None
         AgentModes().set_modes(chat_key, modes)
         return f"agent modes: {', '.join(sorted(modes))}"
+
+    def _dispatch_schedule(self, intent: Intent, job_id: str,
+                           chat_key: str, message: Any) -> str | None:
+        """NL reminder ("remind me in 5 minutes …") → canonical
+        scheduler message job, deterministically.  The intent's
+        delay was detected but consumed nowhere; now it creates the
+        same ``reminder:`` job the reminder_create tool creates and
+        confirms with the fire time.  No delay (event-based "remind
+        me when X") falls through to conversation honestly."""
+        meta = getattr(intent, "meta", None) or {}
+        delay_s = float(meta.get("delay_seconds")
+                        or (meta.get("delay_minutes") or 0) * 60)
+        if delay_s <= 0:
+            return None
+        text = (intent.target or "").strip()
+        # Strip the delay phrase remnants from the reminder text.
+        text = re.sub(r"^in\s+\S+\s+(seconds?|minutes?|hours?)\b\s*",
+                      "", text, flags=re.I).strip(" .,-—")
+        text = re.sub(r"^(to|about)\s+", "", text, flags=re.I)
+        if not text:
+            text = "your reminder"
+        extras = getattr(self.context, "extras", None) or {}
+        sched = extras.get("scheduler") if isinstance(extras, dict) \
+            else None
+        if sched is None and self.runtime is not None:
+            sched = getattr(self.runtime, "_scheduler", None)
+        if sched is None:
+            from .scheduler import Scheduler
+
+            sched = Scheduler(self.context)
+        import time as _time
+        from datetime import datetime as _dt
+
+        due = _time.time() + delay_s
+        when = _dt.fromtimestamp(due).strftime("%Y-%m-%d %H:%M:%S")
+        job = sched.add(
+            f"reminder: {text[:60]}", f"at {when}", "message",
+            {"text": f"⏰ reminder: {text}", "chat_key": chat_key,
+             "source": "coremind-nl"})
+        note = ""
+        disabled_note = getattr(sched, "disabled_note", None)
+        if callable(disabled_note):
+            note = disabled_note()
+        reply = (f"⏰ reminder set for {_dt.fromtimestamp(due).strftime('%H:%M')} "
+                 f"({int(delay_s // 60)}m{int(delay_s % 60)}s): {text}\n"
+                 f"`/schedule explain {job['name']}`")
+        return reply + (f"\n{note}" if note else "")
 
     def _dispatch_status(self, intent: Intent, job_id: str, chat_key: str,
                          message: Any) -> str:

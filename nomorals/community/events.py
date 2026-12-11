@@ -52,7 +52,9 @@ _DATA_DIR = Path.home() / ".devon" / "community" / "events"
 
 #: Scheduler action handled by the host for event reminders.
 REMINDERS_ACTION = "community_event_reminders"
-REMINDERS_CRON = "0 8 * * *"  # daily 08:00 — mirrors the travel watcher seam
+REMINDERS_CRON = "0 8 * * *"
+REMINDERS_JOB = "community event reminders"
+REMINDERS_TICK_TOOL = "__community_event_reminders_tick__"  # daily 08:00 — mirrors the travel watcher seam
 
 RSVP_YES = "yes"
 RSVP_NO = "no"
@@ -805,9 +807,33 @@ class EventStore:
 # ── scheduler seam ─────────────────────────────────────────────────────────
 
 
+def run_event_reminders_once(context: Any = None, *,
+                             store: Any = None,
+                             sender: Any = None) -> dict[str, Any]:
+    """One reminder sweep: due event reminders, delivered via
+    ``sender(text)`` when given, always returned as alert texts."""
+    s = store or EventStore()
+    due = s.check_reminders()
+    alerts = [str(d.get("text") or "") for d in due if d.get("text")]
+    if sender is not None:
+        for text in alerts:
+            sender(text)
+    return {"ok": True, "alerts": alerts, "count": len(alerts)}
+
+
 def ensure_schedule(scheduler: Any) -> bool:
-    """Register the daily event-reminder cron. Mirrors the travel seam."""
+    """Register the daily event-reminder cron on the canonical agent
+    scheduler (boot-wired); the async user-scheduler path remains
+    for that stack's consumers."""
     try:
+        from ..scheduler.ensure import ensure_job, is_canonical_scheduler
+
+        if is_canonical_scheduler(scheduler):
+            ensure_job(scheduler, REMINDERS_JOB,
+                       f"cron {REMINDERS_CRON}", "tool",
+                       {"tool": REMINDERS_TICK_TOOL, "args": {}},
+                       routine=True)
+            return True
         import asyncio
 
         async def _ensure() -> bool:

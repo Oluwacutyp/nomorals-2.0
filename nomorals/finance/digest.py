@@ -162,8 +162,16 @@ async def ensure_finance_digest_job(scheduler: Any, context: Any) -> bool:
     schedules the ``finance_digest`` tool.  This registrar remains
     for async-scheduler surfaces; its run executes the same
     :func:`compose_weekly_digest`, so the digest is identical
-    whichever surface schedules it.
+    whichever surface schedules it.  A canonical agent scheduler
+    delegates to that live registrar instead.
     """
+    from ..scheduler.ensure import is_canonical_scheduler
+
+    if is_canonical_scheduler(scheduler):
+        from .jobs import ensure_finance_jobs
+
+        ensure_finance_jobs(scheduler)
+        return True
     try:
         existing = await scheduler.list_cron_jobs()
     except Exception as exc:  # noqa: BLE001

@@ -327,7 +327,16 @@ def _schedule_health(args: Any, context: Any) -> int:
         "running" if h.get("running") else "not-started")
     print(f"  tick loop: {loop_state} (every {h.get('tick_seconds', '?')}s)")
     age = h.get("last_tick_age_s")
-    print("  last tick:", f"{age}s ago" if age is not None else "never")
+    print("  last tick (this process):",
+          f"{age}s ago" if age is not None else "never")
+    hb = h.get("daemon_heartbeat") or {}
+    if hb.get("last_tick_at"):
+        print(f"  daemon heartbeat: {hb.get('age_s')}s ago "
+              f"(pid {hb.get('pid')}, "
+              f"{'alive' if hb.get('alive') else 'STALE — no live runtime'})")
+    else:
+        print("  daemon heartbeat: none recorded — no runtime has "
+              "ticked against this DB yet")
     jobs = h.get("jobs") or {}
     print(f"  jobs: {jobs.get('total', 0)} total, {jobs.get('enabled', 0)} "
           f"enabled, {jobs.get('due_now', 0)} due now")
@@ -377,8 +386,9 @@ def _schedule_add(context: Any, parts: list[str]) -> int:
               "  e.g. nm schedule add goodnight 22:00 message goodnight",
               file=sys.stderr)
         return 2
-    name = parts[0]
-    rest = parts[1:]
+    from ...agents.scheduler_surfaces import parse_add_name
+
+    name, rest = parse_add_name(parts)
     payload_kind = ""
     split_at = -1
     for i, tok in enumerate(rest):
@@ -527,6 +537,9 @@ def _schedule_add(context: Any, parts: list[str]) -> int:
     marker = " [routine]" if routine else ""
     print(f"scheduled {job['name']} — {job['kind']} ({spec}) — "
           f"next {when}{marker}")
+    note = _scheduler(context).disabled_note()
+    if note:
+        print(note)
     return 0
 
 

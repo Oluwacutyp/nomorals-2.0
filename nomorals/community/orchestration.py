@@ -24,6 +24,7 @@ Only stdlib + ``nomorals.core``. No platform SDKs, no owner data.
 """
 
 from __future__ import annotations
+from ..scheduler.ensure import ensure_job
 
 import json
 import time
@@ -568,10 +569,7 @@ def ensure_orchestration_job(scheduler: Any) -> None:
     idempotent, never raises (a broken registry must not stop boot).
     """
     try:
-        for job in scheduler.list_jobs():
-            if str(job.get("name", "")).strip().lower() == ORCHESTRATION_JOB:
-                return
-        scheduler.add(
+        ensure_job(scheduler,
             ORCHESTRATION_JOB, ORCHESTRATION_JOB_SPEC, "tool",
             {"tool": "__orchestration__", "args": {}}, routine=True)
     except Exception as exc:  # noqa: BLE001 — boot must not fail on this

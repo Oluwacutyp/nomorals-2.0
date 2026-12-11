@@ -57,6 +57,8 @@ _log = get_logger(__name__)
 #: Scheduler action + cron for the daily regulatory scan.
 REGCHECK_ACTION = "regulatory_check"
 REGCHECK_CRON = "0 7 * * *"  # 07:00 daily, before the morning briefing
+REGCHECK_JOB = "regulatory watch"
+REGCHECK_TICK_TOOL = "__regulatory_check_tick__"
 
 _DEFAULT_DB = os.path.join(
     os.path.expanduser("~"), ".nomorals", "legal", "regulatory.db"
@@ -928,9 +930,36 @@ def check_all(store: RegulatoryWatch | None = None,
         return []
 
 
+def run_regulatory_check_once(context: Any = None, *,
+                              sender: Any = None) -> dict[str, Any]:
+    """One regulatory scan. The live fetcher seam is
+    ``context.regulatory_fetcher`` / ``context.extras[...]``; without
+    one the scan honestly no-ops (watches still tracked)."""
+    fetcher = getattr(context, "regulatory_fetcher", None)
+    if fetcher is None:
+        extras = getattr(context, "extras", None) or {}
+        if isinstance(extras, dict):
+            fetcher = extras.get("regulatory_fetcher")
+    alerts = check_all(fetcher=fetcher)
+    if sender is not None:
+        for text in alerts:
+            sender(text)
+    return {"ok": True, "alerts": alerts, "count": len(alerts),
+            "fetcher_configured": fetcher is not None}
+
+
 def ensure_schedule(scheduler: Any) -> bool:
-    """Register the daily regulatory cron. Idempotent-ish."""
+    """Register the daily regulatory cron on the canonical agent
+    scheduler (boot-wired); async path kept for that stack."""
     try:
+        from ..scheduler.ensure import ensure_job, is_canonical_scheduler
+
+        if is_canonical_scheduler(scheduler):
+            ensure_job(scheduler, REGCHECK_JOB,
+                       f"cron {REGCHECK_CRON}", "tool",
+                       {"tool": REGCHECK_TICK_TOOL, "args": {}},
+                       routine=True)
+            return True
         import asyncio
 
         async def _ensure() -> bool:

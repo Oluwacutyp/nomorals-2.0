@@ -57,6 +57,8 @@ PRICE_WATCH_ACTION = "price_watch_check"
 
 #: Cron: daily price check at 07:00.
 WATCH_CRON = "0 7 * * *"
+PRICE_WATCH_JOB = "price watch"
+PRICE_WATCH_TICK_TOOL = "__price_watch_tick__"
 
 #: Verdicts from :func:`forecast` (Hopper-style buy-now/wait guidance).
 VERDICT_BUY = "buy"
@@ -919,12 +921,33 @@ def check_all(watcher: PriceWatcher | None = None, **kwargs: Any) -> list[PriceA
     return w.check_all()
 
 
+def run_price_watch_once(context: Any = None, *,
+                         sender: Any = None) -> dict[str, Any]:
+    """One price-watch sweep: every active watcher checked, alerts
+    delivered via ``sender`` when given, always returned."""
+    alerts = check_all()
+    texts = [a.text or format_alert(a) for a in alerts]
+    if sender is not None:
+        for text in texts:
+            sender(text)
+    return {"ok": True, "alerts": texts, "count": len(texts)}
+
+
 def ensure_schedule(scheduler: Any) -> bool:
-    """Register the daily price-watch cron. Idempotent-ish.
+    """Register the daily price-watch cron on the canonical agent
+    scheduler (boot-wired); async path kept for that stack.
 
     Returns True when a job was (or is already) registered.
     """
     try:
+        from ..scheduler.ensure import ensure_job, is_canonical_scheduler
+
+        if is_canonical_scheduler(scheduler):
+            ensure_job(scheduler, PRICE_WATCH_JOB,
+                       f"cron {WATCH_CRON}", "tool",
+                       {"tool": PRICE_WATCH_TICK_TOOL, "args": {}},
+                       routine=True)
+            return True
         import asyncio
 
         async def _ensure() -> bool:

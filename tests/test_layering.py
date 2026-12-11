@@ -509,6 +509,12 @@ MODULE_PINS: dict[str, int] = {
     # Pin rule: max_imported (0) <= 2 <= min importer (storage.queue,
     # L2); every other importer is L4+. Same shape as research.costs.
     "nomorals.scheduler.recurrence": 2,
+    # ensure is the canonical registrar upsert leaf (stdlib +
+    # recurrence only) in the L4 scheduler package; L2 storage and
+    # L3 memory registrars import it so boot registration is one
+    # seam at every layer. Pin rule: max_imported (2) <= 2 <= min
+    # importer (storage, L2).
+    "nomorals.scheduler.ensure": 2,
     # Low-level adapters inside higher-level packages.
     "nomorals.integrations.voice_integration": 1,
     "nomorals.integrations.sentinel_bridge": 2,  # vendored-sentinel bridge
@@ -552,6 +558,10 @@ MODULE_PINS: dict[str, int] = {
     # tools — pinned with the modules they compose. The rest of tools/
     # stays L4; the full foundation-vs-composition split is T1.6.
     "nomorals.tools.autonomy": 5,
+    # tools/scheduling is Devon's scheduling body-tool surface over
+    # the L5 canonical agent scheduler (plus its tick tools) — same
+    # shape as tools/autonomy; registry loads it dynamically.
+    "nomorals.tools.scheduling": 5,
     "nomorals.tools.finance": 5,
     # tools/visuals is the same shape: a tool *surface* over the L5
     # visuals organ (the scene spec + renderer ladder), not an L4
@@ -926,6 +936,9 @@ KNOWN_DYNAMIC_IMPORTS: frozenset[tuple[str, str]] = frozenset({
     ("nomorals/tools/proxylab.py", "nomorals.connectors.registry"),
     ("nomorals/tools/proxylab.py", "nomorals.connectors.proxypool"),
     ("nomorals/tools/research.py", "nomorals.research.autonomy"),
+    # Scheduler-internal tick tools lazy-load their run-once organs.
+    ("nomorals/tools/scheduling.py", "nomorals.agents.email_triage"),
+    ("nomorals/tools/scheduling.py", "nomorals.agents.redteam"),
     ("nomorals/tools/wisdom.py", "nomorals.wisdom.keeper"),
     ("nomorals/tools/wisdom.py", "nomorals.wisdom.autonomy"),
     ("nomorals/tools/wisdom.py", "nomorals.wisdom.ingestor"),

@@ -1195,9 +1195,53 @@ def execute_override(store: GuardrailStore, adset_id: str, action: str,
                            reason=str(e), override=True, ts=now)
 
 
+GUARDRAILS_JOB = "guardrails daily"
+GUARDRAILS_CRON = "0 6 * * *"
+GUARDRAILS_TICK_TOOL = "__guardrails_tick__"
+
+
+def run_guardrails_once(context: Any = None, *,
+                        store: Any = None,
+                        sender: Any = None) -> dict[str, Any]:
+    """One guardrail evaluation pass over the latest recorded metric
+    snapshots (``record_metrics`` is the ingestion seam; no snapshot
+    = nothing to evaluate, honestly counted).  Alert-only: spend
+    actions still need the mandate-gated executor, so the tick
+    surfaces fired rules instead of executing them silently."""
+    import json as _json
+
+    s = store or GuardrailStore()
+
+    def _latest(adset_id: str) -> dict | None:
+        snaps = s.metric_history_json(adset_id, 0.0)
+        if not snaps:
+            return None
+        try:
+            return _json.loads(snaps[-1] or "{}")
+        except (ValueError, TypeError):
+            return None
+
+    fired = evaluate(s, metrics_fn=_latest)
+    alerts = [format_fired(fa) for fa in fired]
+    if sender is not None:
+        for text in alerts:
+            sender(text)
+    return {"ok": True, "alerts": alerts, "count": len(alerts),
+            "rules": len(s.list_rules(active_only=True))}
+
+
 def ensure_schedule(scheduler: Any) -> bool:
-    """Register the daily guardrail evaluation cron. Never raises."""
+    """Register the daily guardrail cron on the canonical agent
+    scheduler (boot-wired); async path kept for that stack."""
     try:
+        from ..scheduler.ensure import ensure_job, is_canonical_scheduler
+
+        if is_canonical_scheduler(scheduler):
+            ensure_job(scheduler, GUARDRAILS_JOB,
+                       f"cron {GUARDRAILS_CRON}", "tool",
+                       {"tool": GUARDRAILS_TICK_TOOL, "args": {}},
+                       routine=True)
+            return True
         import asyncio
 
         async def _ensure() -> bool:

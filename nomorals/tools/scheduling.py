@@ -271,6 +271,53 @@ def register(registry: Any) -> None:
                 "nomorals.agents.redteam", fromlist=["x"]
             ).run_redteam_once(
                 db=getattr(registry.context, "db", None))))
+    # Scheduler-internal ticks for the six formerly-dead registrars
+    # (community events, legal portfolio/regulatory, marketing
+    # guardrails, travel price-watch, saved search): each run-once
+    # returns alert texts; non-empty alerts publish through the
+    # Notifier so a routine job still reaches the owner.
+    def _tick(module: str, fn_name: str, kind: str, title: str):
+        def _run() -> dict[str, Any]:
+            def _go():
+                import importlib
+
+                mod = importlib.import_module(module)
+                out = getattr(mod, fn_name)(registry.context)
+                alerts = [a for a in (out.get("alerts") or []) if a]
+                if alerts:
+                    # Publish via the canonical scheduler's notifier
+                    # (no upward tools->agents import).
+                    _scheduler(registry).notifier.publish(
+                        kind, title, "\n".join(alerts))
+                return out
+            return _wrap(_go)
+        return _run
+
+    for _tool, _mod, _fn, _kind, _title, _desc in (
+        ("__community_event_reminders_tick__", "nomorals.community.events",
+         "run_event_reminders_once", "community", "⏰ event reminders",
+         "Daily community-event reminder sweep."),
+        ("__portfolio_check_tick__", "nomorals.legal.portfolio",
+         "run_portfolio_check_once", "legal", "⏰ contracts portfolio",
+         "Daily contracts-portfolio obligation check."),
+        ("__regulatory_check_tick__", "nomorals.legal.regulatory",
+         "run_regulatory_check_once", "legal", "⚖️ regulatory watch",
+         "Daily regulatory-change scan (fetcher seam on context)."),
+        ("__guardrails_tick__", "nomorals.marketing.guardrails",
+         "run_guardrails_once", "marketing", "🛡️ guardrails",
+         "Daily ad-guardrail evaluation over recorded metrics."),
+        ("__price_watch_tick__", "nomorals.travel.watchers",
+         "run_price_watch_once", "travel", "👀 price watch",
+         "Daily flight price-watch sweep."),
+        ("__evergreen_tick__", "nomorals.social.voice",
+         "run_evergreen_once", "social", "♻️ evergreen",
+         "Daily evergreen-winner repost sweep."),
+        ("__saved_search_tick__", "nomorals.triggers.saved_search",
+         "run_saved_search_once", "triggers", "🔎 saved search",
+         "Hourly saved-search check + digest delivery."),
+    ):
+        _simple(_tool, _desc + " Scheduler-internal.",
+                Capability.NET_OUT, {}, _tick(_mod, _fn, _kind, _title))
     _simple("reminder_snooze",
             "Snooze a reminder by minutes from now (re-arms as one-shot).",
             write, {**_ref, "minutes": "float (optional) — default 15"},

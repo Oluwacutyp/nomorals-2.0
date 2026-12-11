@@ -53,6 +53,7 @@ of the due list still runs.
 """
 
 from __future__ import annotations
+from ..scheduler.ensure import ensure_job
 
 import contextlib
 import json
@@ -499,20 +500,7 @@ def ensure_unified_scheduler_job(
     if scheduler is None:
         return None
     try:
-        for job in (scheduler.list_jobs() or []):
-            name = (job.get("name") if isinstance(job, dict)
-                    else getattr(job, "name", None))
-            if name == UNIFIED_SCHEDULER_JOB:
-                job_spec = (job.get("spec") if isinstance(job, dict)
-                            else getattr(job, "spec", None))
-                if job_spec == spec:
-                    return job
-                with contextlib.suppress(Exception):
-                    job_id = (job.get("id") if isinstance(job, dict)
-                              else getattr(job, "id", None))
-                    scheduler.remove(job_id)
-                break
-        return scheduler.add(UNIFIED_SCHEDULER_JOB, spec, "tool",
+        return ensure_job(scheduler, UNIFIED_SCHEDULER_JOB, spec, "tool",
                              {"tool": UNIFIED_SCHEDULER_TOOL, "args": {}},
                              routine=True)
     except Exception:  # noqa: BLE001 - scheduling is best-effort

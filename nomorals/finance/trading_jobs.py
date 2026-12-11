@@ -31,6 +31,7 @@ across control changes and restarts.
 """
 
 from __future__ import annotations
+from ..scheduler.ensure import ensure_job
 
 from typing import Any
 
@@ -69,13 +70,9 @@ def ensure_trading_jobs(scheduler: Any) -> list[dict[str, Any]]:
          {"tool": "trading", "args": {"action": "pipeline_audit"}}),
     )
     out: list[dict[str, Any]] = []
-    have = {j.get("name") for j in scheduler.list_jobs()}
     for name, spec, payload in jobs:
-        if name in have:
-            out.append({"name": name, "already_scheduled": True})
-            continue
-        job = scheduler.add(name, spec, "tool", payload, routine=True,
+        job = ensure_job(scheduler, name, spec, "tool", payload, routine=True,
                             overlap_policy="skip")
-        out.append({"name": name, "scheduled": True,
+        out.append({"name": name, "scheduled": job.get("status") == "created", "already_scheduled": job.get("status") != "created", "status": job.get("status"),
                     "job_id": job.get("id")})
     return out

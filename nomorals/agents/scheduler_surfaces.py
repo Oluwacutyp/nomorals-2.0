@@ -19,17 +19,62 @@ LIST_STATES = ("all", "enabled", "disabled", "failed", "overdue",
 _BOOL_KEYS = {"heavy", "routine", "detached", "detached_retry"}
 _INT_KEYS = {"max_retries", "retry_floor"}
 _FLOAT_KEYS = {"retry_delay", "backoff_max_s", "backoff_jitter",
-               "run_timeout_s", "weight", "depends_freshness_s"}
+               "run_timeout_s", "weight", "depends_freshness_s",
+               "routine_ttl_s"}
+_INT_KEYS |= {"routine_max_uses"}
 UPDATE_KEYS = (_BOOL_KEYS | _INT_KEYS | _FLOAT_KEYS | {
     "spec", "timezone", "depends_on", "depends_policy", "backoff",
     "missed_fire_policy", "overlap_policy", "alert_on", "enable_missed",
     "blackout_oneshot", "dst_gap", "blackout_dates", "rrule_month_end",
-    "name"})
+    "name", "routine_mode", "routine_path_scope"})
 # Friendly aliases accepted on every surface.
 UPDATE_ALIASES = {"missed": "missed_fire_policy", "overlap": "overlap_policy",
+                  "routine_ttl": "routine_ttl_s",
+                  "path_scope": "routine_path_scope",
                   "retry": "max_retries", "delay": "retry_delay",
                   "timeout": "run_timeout_s", "tz": "timezone",
                   "depends": "depends_on", "blackout": "blackout_dates"}
+
+
+_QUOTES = (chr(34), chr(39))
+
+
+def parse_add_name(parts: list[str]) -> tuple[str, list[str]]:
+    """Job name for ``add``: one token (compat), a quoted spaced name
+    (``"my job"`` / ``'my job'``, quotes may span split tokens), or
+    ``name=<spaced name>`` / ``name="my job"``.  Boot registrars use
+    spaced names; chat/CLI add must be able to create them too.
+    Returns (name, remaining parts)."""
+    if not parts:
+        return "", []
+    first = parts[0]
+    if first.lower().startswith("name="):
+        value = first[5:]
+        if value[:1] in _QUOTES and len(value) >= 2 \
+                and value[-1] == value[0]:
+            return value[1:-1], parts[1:]
+        if value[:1] in _QUOTES:
+            quote = value[0]
+            collected = [value[1:]]
+            for i, tok in enumerate(parts[1:], 1):
+                if tok.endswith(quote):
+                    collected.append(tok[:-1])
+                    return " ".join(collected).strip(), parts[i + 1:]
+                collected.append(tok)
+            return " ".join(collected).strip(), []
+        return value, parts[1:]
+    if first[:1] in _QUOTES:
+        quote = first[0]
+        if len(first) >= 2 and first.endswith(quote):
+            return first[1:-1], parts[1:]
+        collected = [first[1:]]
+        for i, tok in enumerate(parts[1:], 1):
+            if tok.endswith(quote):
+                collected.append(tok[:-1])
+                return " ".join(collected).strip(), parts[i + 1:]
+            collected.append(tok)
+        return " ".join(collected).strip(), []
+    return first, parts[1:]
 
 
 def parse_list_args(words: list[str]) -> dict[str, Any]:

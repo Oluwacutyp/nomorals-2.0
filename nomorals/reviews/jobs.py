@@ -26,6 +26,7 @@ Boot wiring lives beside the other focus/review jobs in
 """
 
 from __future__ import annotations
+from ..scheduler.ensure import ensure_job
 
 import contextlib
 import json
@@ -103,22 +104,7 @@ def ensure_weekly_review_job(scheduler: Any, *,
     if scheduler is None:
         return None
     try:
-        for job in scheduler.list_jobs() or []:
-            if isinstance(job, dict):
-                name, job_spec, job_id = (job.get("name"), job.get("spec"),
-                                          job.get("id"))
-            else:
-                name = getattr(job, "name", None)
-                job_spec = getattr(job, "spec", None)
-                job_id = getattr(job, "id", None)
-            if name != WEEKLY_REVIEW_JOB:
-                continue
-            if job_spec == spec:
-                return job
-            with contextlib.suppress(Exception):
-                scheduler.remove(job_id)
-            break
-        return scheduler.add(
+        return ensure_job(scheduler,
             WEEKLY_REVIEW_JOB, spec, "tool",
             {"tool": WEEKLY_REVIEW_TOOL, "args": {}}, routine=True)
     except Exception:

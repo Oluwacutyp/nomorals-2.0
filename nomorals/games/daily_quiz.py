@@ -35,6 +35,7 @@ board. No owner-data imports.
 """
 
 from __future__ import annotations
+from ..scheduler.ensure import ensure_job
 
 import contextlib
 import json
@@ -585,14 +586,7 @@ def ensure_daily_quiz_job(scheduler: Any, *,
     if scheduler is None:
         return None
     try:
-        for job in (scheduler.list_jobs() or []):
-            if _job_field(job, "name") == QUIZ_JOB:
-                if str(_job_field(job, "spec")) == spec:
-                    return job
-                with contextlib.suppress(Exception):
-                    scheduler.remove(_job_field(job, "id"))
-                break
-        return scheduler.add(QUIZ_JOB, spec, "tool",
+        return ensure_job(scheduler, QUIZ_JOB, spec, "tool",
                              {"tool": QUIZ_TOOL, "args": {}},
                              routine=True)
     except Exception:  # noqa: BLE001 - scheduling is best-effort

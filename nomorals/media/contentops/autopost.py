@@ -31,6 +31,7 @@ Entry points:
 """
 
 from __future__ import annotations
+from ...scheduler.ensure import ensure_job
 
 import json
 from datetime import datetime, timedelta, timezone
@@ -399,14 +400,11 @@ def ensure_animato_autopost_job(scheduler: Any) -> list[dict[str, Any]]:
     status`, not job alerts — a failed sweep still records as
     failed in the journal."""
     out: list[dict[str, Any]] = []
-    have = {j.get("name") for j in scheduler.list_jobs()}
-    if AUTOPOST_JOB in have:
-        return [{"name": AUTOPOST_JOB, "already_scheduled": True}]
-    job = scheduler.add(
+    job = ensure_job(scheduler,
         AUTOPOST_JOB, SWEEP_SPEC, "tool",
         {"tool": "animato_autopost", "args": {"action": "run"}},
         missed_fire_policy="skip", overlap_policy="skip",
         run_timeout_s=1800, routine=True)
-    out.append({"name": AUTOPOST_JOB, "scheduled": True,
+    out.append({"name": AUTOPOST_JOB, "scheduled": job.get("status") == "created", "already_scheduled": job.get("status") != "created", "status": job.get("status"),
                 "job_id": job.get("id")})
     return out

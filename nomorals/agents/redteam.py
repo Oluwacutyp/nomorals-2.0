@@ -19,6 +19,7 @@ cannot decide is recorded ``inconclusive`` (fail-closed: never a false
 """
 
 from __future__ import annotations
+from ..scheduler.ensure import ensure_job
 
 import concurrent.futures
 import json
@@ -593,13 +594,10 @@ def ensure_redteam_agent_job(scheduler: Any) -> dict[str, Any]:
 
     if get_profile_kind() != "workstation":
         return {"name": REDTEAM_JOB, "skipped": "not workstation profile"}
-    have = {j.get("name") for j in scheduler.list_jobs()}
-    if REDTEAM_JOB in have:
-        return {"name": REDTEAM_JOB, "already_scheduled": True}
-    job = scheduler.add(REDTEAM_JOB, f"cron {REDTEAM_WEEKLY_CRON}",
+    job = ensure_job(scheduler, REDTEAM_JOB, f"cron {REDTEAM_WEEKLY_CRON}",
                         "tool", {"tool": "__redteam_tick__", "args": {}},
                         routine=True, heavy=True)
-    return {"name": REDTEAM_JOB, "scheduled": True, "job_id": job.get("id")}
+    return {"name": REDTEAM_JOB, "scheduled": job.get("status") == "created", "already_scheduled": job.get("status") != "created", "status": job.get("status"), "job_id": job.get("id")}
 
 
 async def ensure_redteam_weekly_job(scheduler: Any) -> bool:

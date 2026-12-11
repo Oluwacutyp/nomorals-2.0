@@ -31,6 +31,7 @@ blocks application.
 """
 
 from __future__ import annotations
+from ..scheduler.ensure import ensure_job
 
 import contextlib
 import time
@@ -467,14 +468,7 @@ def ensure_failure_loop_job(scheduler: Any, *,
     if scheduler is None:
         return None
     try:
-        for job in (scheduler.list_jobs() or []):
-            if _job_field(job, "name") == FAILURE_LOOP_JOB:
-                if _spec_matches(_job_field(job, "spec"), spec):
-                    return job
-                with contextlib.suppress(Exception):
-                    scheduler.remove(_job_field(job, "id"))
-                break
-        return scheduler.add(FAILURE_LOOP_JOB, spec, "tool",
+        return ensure_job(scheduler, FAILURE_LOOP_JOB, spec, "tool",
                              {"tool": FAILURE_LOOP_TOOL, "args": {}},
                              routine=True)
     except Exception:  # noqa: BLE001 - scheduling is best-effort

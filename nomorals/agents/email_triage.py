@@ -26,6 +26,7 @@ and only the owner's explicit "send it" in chat sends it.
 """
 
 from __future__ import annotations
+from ..scheduler.ensure import ensure_job
 
 import json
 import logging
@@ -772,13 +773,10 @@ def ensure_email_triage_agent_job(scheduler: Any) -> dict[str, Any]:
     never called at boot — this is the boot-wired path (runtime
     registrar census). Idempotent by name; routine (drafts queue
     silently, failures still surface)."""
-    have = {j.get("name") for j in scheduler.list_jobs()}
-    if EMAIL_TRIAGE_JOB in have:
-        return {"name": EMAIL_TRIAGE_JOB, "already_scheduled": True}
-    job = scheduler.add(EMAIL_TRIAGE_JOB, f"cron {EMAIL_DAILY_CRON}",
+    job = ensure_job(scheduler, EMAIL_TRIAGE_JOB, f"cron {EMAIL_DAILY_CRON}",
                         "tool", {"tool": "__email_triage_tick__", "args": {}},
                         routine=True)
-    return {"name": EMAIL_TRIAGE_JOB, "scheduled": True,
+    return {"name": EMAIL_TRIAGE_JOB, "scheduled": job.get("status") == "created", "already_scheduled": job.get("status") != "created", "status": job.get("status"),
             "job_id": job.get("id")}
 
 

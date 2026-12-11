@@ -30,6 +30,7 @@ Only stdlib + ``nomorals.core``. No owner-data imports.
 """
 
 from __future__ import annotations
+from ..scheduler.ensure import ensure_job
 
 import calendar
 import contextlib
@@ -551,14 +552,7 @@ def ensure_season_tick_job(scheduler: Any, *,
     if scheduler is None:
         return None
     try:
-        for job in (scheduler.list_jobs() or []):
-            if _job_field(job, "name") == SEASON_JOB:
-                if _spec_matches(_job_field(job, "spec"), spec):
-                    return job
-                with contextlib.suppress(Exception):
-                    scheduler.remove(_job_field(job, "id"))
-                break
-        return scheduler.add(SEASON_JOB, spec, "tool",
+        return ensure_job(scheduler, SEASON_JOB, spec, "tool",
                              {"tool": SEASON_TOOL, "args": {}},
                              routine=True)
     except Exception:  # noqa: BLE001 - scheduling is best-effort

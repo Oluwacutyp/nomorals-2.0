@@ -31,6 +31,7 @@ Idempotent by name; no-ops when the jobs already exist.
 """
 
 from __future__ import annotations
+from ..scheduler.ensure import ensure_job
 
 from typing import Any
 
@@ -56,7 +57,6 @@ def ensure_backup_jobs(scheduler: Any) -> list[dict[str, Any]]:
     Idempotent by name. Returns one status dict per job.
     """
     out: list[dict[str, Any]] = []
-    have = {j.get("name") for j in scheduler.list_jobs()}
     for spec in schedule_specs():
         name = spec["name"]
         handler = str((spec.get("payload") or {}).get("handler") or "")
@@ -65,9 +65,6 @@ def ensure_backup_jobs(scheduler: Any) -> list[dict[str, Any]]:
             out.append({"name": name, "scheduled": False,
                         "error": f"unknown handler {handler!r}"})
             continue
-        if name in have:
-            out.append({"name": name, "already_scheduled": True})
-            continue
         cron_spec = str((spec.get("recurrence") or {}).get("spec") or "")
         # Heavy: a generation snapshots + encrypts + uploads; defer under
         # pressure, never drop. Skip-on-overlap: two generations must never
@@ -75,12 +72,12 @@ def ensure_backup_jobs(scheduler: Any) -> list[dict[str, Any]]:
         # run reports itself through the notifier, so the job stays silent
         # at the scheduler. 30-minute wall: a big upload outruns the
         # default 300s tick cap.
-        job = scheduler.add(
+        job = ensure_job(scheduler,
             name, f"cron {cron_spec}", "tool",
             {"tool": tool, "args": {}},
             heavy=True, run_timeout_s=1800.0, overlap_policy="skip",
             routine=True,
         )
-        out.append({"name": name, "scheduled": True,
+        out.append({"name": name, "scheduled": job.get("status") == "created", "already_scheduled": job.get("status") != "created", "status": job.get("status"),
                     "job_id": job.get("id")})
     return out

@@ -42,46 +42,37 @@ Usage:
     await scheduler.complete_reminder(reminder.reminder_id)
 """
 
-from .scheduler import Scheduler, CronJob, Reminder, EventHook, ScheduledTask
-from .recurrence import (
-    CronNeverMatchesError,
-    CronSpec,
-    CronTimezoneError,
-    RRule,
-    describe_cron,
-    describe_rrule,
-    inspect_cron,
-    next_cron,
-    next_n_cron,
-    parse_cron,
-    parse_natural_datetime,
-    parse_natural_schedule,
-    parse_rrule,
-    parse_rrule_set,
-    prev_cron,
-    validate_cron,
-)
+# Lazy package surface (PEP 562): importing a leaf submodule
+# (scheduler.ensure / scheduler.recurrence) from low layers
+# (storage L2, memory L3) must not drag in the async Scheduler,
+# which imports storage.db — that was a circular import.
+import importlib as _importlib
+from typing import Any as _Any
 
-__all__ = [
-    "Scheduler",
-    "CronJob",
-    "Reminder",
-    "EventHook",
-    "ScheduledTask",
-    "CronSpec",
-    "CronNeverMatchesError",
-    "CronTimezoneError",
-    "RRule",
-    "describe_cron",
-    "describe_rrule",
-    "inspect_cron",
-    "next_cron",
-    "next_n_cron",
-    "parse_cron",
-    "parse_natural_datetime",
-    "parse_natural_schedule",
-    "parse_rrule",
-    "parse_rrule_set",
-    "prev_cron",
-    "validate_cron",
-]
+_LAZY = {
+    "Scheduler": ".scheduler", "CronJob": ".scheduler",
+    "Reminder": ".scheduler", "EventHook": ".scheduler",
+    "ScheduledTask": ".scheduler",
+    "CronNeverMatchesError": ".recurrence", "CronSpec": ".recurrence",
+    "CronTimezoneError": ".recurrence", "RRule": ".recurrence",
+    "describe_cron": ".recurrence", "describe_rrule": ".recurrence",
+    "inspect_cron": ".recurrence", "next_cron": ".recurrence",
+    "next_n_cron": ".recurrence", "parse_cron": ".recurrence",
+    "parse_natural_datetime": ".recurrence",
+    "parse_natural_schedule": ".recurrence",
+    "parse_rrule": ".recurrence", "parse_rrule_set": ".recurrence",
+    "prev_cron": ".recurrence", "validate_cron": ".recurrence",
+}
+
+__all__ = sorted(_LAZY)
+
+
+def __getattr__(name: str) -> _Any:
+    mod_name = _LAZY.get(name)
+    if mod_name is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    return getattr(_importlib.import_module(mod_name, __name__), name)
+
+
+def __dir__() -> list[str]:
+    return sorted(__all__)

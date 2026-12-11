@@ -882,6 +882,14 @@ def install_weekly_content_job(
     Follows the ``install_evergreen_job`` pattern from voice.py.
     """
     kwargs = dict(pipeline_kwargs or {})
+    from ..scheduler.ensure import is_canonical_scheduler
+
+    if is_canonical_scheduler(scheduler):
+        # Canonical stack: delegate to the live boot registrar
+        # (weekly content tool job, review batch, never auto-posts).
+        from .jobs import ensure_weekly_content_jobs
+
+        return ensure_weekly_content_jobs(scheduler)
 
     def _fire(**params: Any) -> Any:
         result = weekly_content(niche, **kwargs)

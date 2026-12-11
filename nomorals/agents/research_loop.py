@@ -42,6 +42,7 @@ unmodified; gates are the existing ``features`` flag and
 system.
 """
 from __future__ import annotations
+from ..scheduler.ensure import ensure_job
 
 import contextlib
 import json
@@ -791,23 +792,10 @@ def ensure_research_job(context: Any) -> dict[str, Any]:
     sched = Scheduler(context)
     hours = research_hours()
     want = f"every {int(hours * 3600)}s"
-    try:
-        have = [j for j in sched.list_jobs()
-                if j.get("name") == RESEARCH_LOOP_JOB]
-    except Exception:  # noqa: BLE001 — scheduler table may not exist yet
-        have = []
-    if have and have[0].get("spec") == want:
-        return {"name": RESEARCH_LOOP_JOB, "already_scheduled": True,
-                "job_id": have[0].get("id"), "interval_hours": hours}
-    for j in have:  # stale interval -> replace
-        try:
-            sched.remove(j["id"])
-        except Exception as exc:  # noqa: BLE001
-            record_failure("research_loop.ensure_research_job", exc)
-    job = sched.add(RESEARCH_LOOP_JOB, f"every {hours:g}h", "tool",
+    job = ensure_job(sched, RESEARCH_LOOP_JOB, f"every {hours:g}h", "tool",
                     {"tool": "research_loop", "args": {"action": "tick"}})
     _log.info("scheduled research loop job: every %.2gh", hours)
-    return {"name": RESEARCH_LOOP_JOB, "scheduled": True,
+    return {"name": RESEARCH_LOOP_JOB, "scheduled": job.get("status") == "created", "already_scheduled": job.get("status") != "created", "status": job.get("status"),
             "job_id": job.get("id"), "interval_hours": hours}
 
 

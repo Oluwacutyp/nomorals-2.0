@@ -37,6 +37,7 @@ settings secrets, or anything under ``nomorals/connectors/`` — see
 ``EXCLUDED_PATTERNS``, enforced before any write.
 """
 from __future__ import annotations
+from ..scheduler.ensure import ensure_job
 
 import difflib
 import hashlib
@@ -1046,18 +1047,13 @@ def ensure_improvement_schedule(context: Any) -> list[dict[str, Any]]:
     out = []
     for name, spec, tool, args, routine in jobs:
         try:
-            existing = context.db.query_one(
-                "SELECT id FROM schedule_jobs WHERE name=? LIMIT 1", (name,))
-        except Exception as exc:  # noqa: BLE001
-            record_failure("skill_evolution.ensure_schedule_query", exc)
-            existing = None
-        if existing:
-            out.append({"name": name, "already_scheduled": True})
-            continue
-        try:
-            job = sched.add(name, spec, "tool", {"tool": tool, "args": args},
-                            routine=routine)
-            out.append({"name": name, "scheduled": True,
+            job = ensure_job(sched, name, spec, "tool",
+                             {"tool": tool, "args": args},
+                             routine=routine)
+            out.append({"name": name,
+                        "scheduled": job.get("status") == "created",
+                        "already_scheduled": job.get("status") != "created",
+                        "status": job.get("status"),
                         "job_id": job.get("id")})
         except Exception as exc:  # noqa: BLE001
             out.append({"name": name, "error": str(exc)[:200]})

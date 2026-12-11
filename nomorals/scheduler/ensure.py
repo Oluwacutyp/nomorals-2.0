@@ -1,0 +1,308 @@
+"""Canonical registrar upsert — the one idempotent-registration seam.
+
+Boot registrars used to compare ``list_jobs()``'s *formatted* spec
+(``every 300s``, ``cron 0 3 * * *``, ``09:00``) against their declared
+form (``every 5m``, ``0 3 * * *``, ``daily 09:00``) with naive ``==``.
+The mismatch removed and re-added the job on every boot, destroying
+the owner's disable state, routine/blackout/overlap edits, run
+history and the ``next_run`` phase.  Name-only registrars had the
+opposite bug: a code cadence change never reconciled.
+
+:func:`ensure_job` is the root fix.  On the canonical agent scheduler
+it delegates to ``Scheduler.ensure_job`` (in-place upsert by name:
+spec/payload/policies reconcile, user state and history survive).
+On any duck-typed scheduler (test fakes, other stacks) it emulates
+the same contract with canonical spec equivalence, falling back to
+remove+add only on a *real* mismatch when no in-place update exists.
+
+This module is a leaf (stdlib + the recurrence canonicalizer) so
+low-layer registrars (storage, memory) can import it without pulling
+in the agent layer.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Any
+
+__all__ = ["canonical_spec", "specs_equivalent", "ensure_job",
+           "remove_job_by_name", "USER_PRESERVED_FIELDS"]
+
+#: Policy fields a registrar does NOT own by default: the owner edits
+#: these on the live job (``/schedule routine|update``) and a boot
+#: re-registration must not stomp them.  A registrar that genuinely
+#: owns one passes ``owned_fields={...}`` explicitly.
+USER_PRESERVED_FIELDS = frozenset(
+    {"routine", "blackout_dates", "overlap_policy", "enabled"})
+
+_UNIT_SECONDS = {
+    "s": 1.0, "sec": 1.0, "secs": 1.0, "second": 1.0, "seconds": 1.0,
+    "m": 60.0, "min": 60.0, "mins": 60.0, "minute": 60.0,
+    "minutes": 60.0, "h": 3600.0, "hr": 3600.0, "hrs": 3600.0,
+    "hour": 3600.0, "hours": 3600.0, "d": 86400.0, "day": 86400.0,
+    "days": 86400.0, "w": 604800.0, "week": 604800.0, "weeks": 604800.0,
+}
+_INTERVAL_RE = re.compile(
+    r"^(\d+(?:\.\d+)?)\s*([a-z]+)$", re.IGNORECASE)
+_TIME_RE = re.compile(r"^(\d{1,2}):(\d{1,2})$")
+_TZ_TAIL_RE = re.compile(r"\s*\[([^\]]+)\]\s*$")
+
+
+def _cron_canonical(expr: str) -> str:
+    try:
+        from .recurrence import CronSpec
+
+        return CronSpec(expr).expression
+    except Exception:  # noqa: BLE001 - unparseable: normalized text
+        return " ".join(str(expr).upper().split())
+
+
+def canonical_spec(spec: Any, *, kind: str | None = None,
+                   timezone: str = "") -> tuple:
+    """Canonical ``(kind, detail, tz)`` for equivalence comparison.
+
+    Accepts every form a spec appears in: declared (``every 5m``,
+    ``daily 09:00 Africa/Lagos``, ``0 3 * * *``, ``cron 0 3 * * *``,
+    ``22:00``, ``30m``, ``rrule FREQ=DAILY``), stored detail with its
+    ``kind`` (``300``/every, ``09:00``/daily, ``0 3 * * *``/cron),
+    and ``list_jobs()`` formatted output (``every 300s``,
+    ``09:00 [Africa/Lagos]``).  Unparseable specs canonicalize to
+    their normalized text so equality still works textually.
+    """
+    text = str(spec if spec is not None else "").strip()
+    tz = str(timezone or "").strip()
+    m = _TZ_TAIL_RE.search(text)
+    if m:
+        tz = tz or m.group(1).strip()
+        text = text[:m.start()].strip()
+    low = text.lower()
+    # Stored detail + explicit kind.
+    if kind:
+        k = str(kind).strip().lower()
+        if k == "every":
+            try:
+                return ("every", float(text), "")
+            except ValueError:
+                pass
+        elif k == "daily":
+            parts = text.split()
+            if parts and _TIME_RE.match(parts[0]):
+                hh, mm = parts[0].split(":")
+                return ("daily", f"{int(hh):02d}:{int(mm):02d}",
+                        tz or (parts[1] if len(parts) > 1 else ""))
+        elif k == "cron":
+            return ("cron", _cron_canonical(text), tz)
+        elif k == "rrule":
+            return ("rrule", _rrule_canonical(text), tz)
+        elif k == "at":
+            try:
+                return ("at", round(float(text), 3), "")
+            except ValueError:
+                pass
+    if low.startswith("every "):
+        return _interval_canonical(text[6:].strip()) or ("raw", low, tz)
+    if low.startswith("daily "):
+        parts = text[6:].strip().split()
+        if parts and _TIME_RE.match(parts[0]):
+            hh, mm = parts[0].split(":")
+            return ("daily", f"{int(hh):02d}:{int(mm):02d}",
+                    tz or (parts[1] if len(parts) > 1 else ""))
+        return ("raw", low, tz)
+    if low.startswith("cron "):
+        return ("cron", _cron_canonical(text[5:].strip()), tz)
+    if low.startswith("rrule "):
+        return ("rrule", _rrule_canonical(text[6:].strip()), tz)
+    if low.startswith("at "):
+        return ("at", text[3:].strip(), tz)
+    if low in ("@daily", "@hourly", "@weekly", "@monthly", "@yearly",
+               "@annually", "@midnight"):
+        return ("cron", _cron_canonical(text), tz)
+    if _TIME_RE.match(text):
+        hh, mm = text.split(":")
+        return ("daily", f"{int(hh):02d}:{int(mm):02d}", tz)
+    parts = text.split()
+    if len(parts) == 2 and _TIME_RE.match(parts[0]):
+        hh, mm = parts[0].split(":")
+        return ("daily", f"{int(hh):02d}:{int(mm):02d}", tz or parts[1])
+    iv = _interval_canonical(text)
+    if iv is not None:
+        return iv
+    if len(parts) == 5:
+        return ("cron", _cron_canonical(text), tz)
+    if re.match(r"(?i)^(?:RRULE:)?FREQ=", text):
+        return ("rrule", _rrule_canonical(text), tz)
+    return ("raw", " ".join(low.split()), tz)
+
+
+def _interval_canonical(text: str) -> tuple | None:
+    m = _INTERVAL_RE.match(text.strip())
+    if not m:
+        return None
+    unit = m.group(2).lower()
+    if unit not in _UNIT_SECONDS:
+        return None
+    return ("every", float(m.group(1)) * _UNIT_SECONDS[unit], "")
+
+
+def _rrule_canonical(text: str) -> str:
+    body = text.strip()
+    if body.upper().startswith("RRULE:"):
+        body = body[6:].strip()
+    parts = [p.strip().upper() for p in body.split(";") if p.strip()]
+    return ";".join(sorted(parts))
+
+
+def specs_equivalent(a: Any, b: Any, *, kind_a: str | None = None,
+                     kind_b: str | None = None, timezone_a: str = "",
+                     timezone_b: str = "") -> bool:
+    return (canonical_spec(a, kind=kind_a, timezone=timezone_a)
+            == canonical_spec(b, kind=kind_b, timezone=timezone_b))
+
+
+def _job_field(job: Any, key: str, default: Any = None) -> Any:
+    if isinstance(job, dict):
+        return job.get(key, default)
+    return getattr(job, key, default)
+
+
+def _find_by_name(scheduler: Any, name: str) -> Any | None:
+    try:
+        jobs = scheduler.list_jobs() or []
+    except Exception:  # noqa: BLE001 - caller decides; treat as none
+        return None
+    for job in jobs:
+        if _job_field(job, "name") == name:
+            return job
+    return None
+
+
+def remove_job_by_name(scheduler: Any, name: str) -> int:
+    """Remove every job with ``name``; returns how many.  The
+    disable-via-config path: turning a feature off in config must
+    actually retire its persisted job, not just skip registration."""
+    removed = 0
+    try:
+        jobs = scheduler.list_jobs() or []
+    except Exception:  # noqa: BLE001
+        return 0
+    for job in jobs:
+        if _job_field(job, "name") == name:
+            job_id = _job_field(job, "id")
+            if job_id is not None and scheduler.remove(job_id):
+                removed += 1
+    return removed
+
+
+def ensure_job(scheduler: Any, name: str, spec: str, payload_kind: str,
+               payload: dict[str, Any], **policies: Any) -> dict[str, Any]:
+    """Upsert ``name`` on ``scheduler``; returns a status dict.
+
+    ``status`` is ``created`` | ``updated`` | ``unchanged``; the dict
+    also carries ``id``/``name``/``kind``/``next_run`` when known and
+    ``already_scheduled`` (status != created) for registrar callers
+    that report that shape.  ``owned_fields`` / ``preserve_fields``
+    in ``policies`` configure ownership (see USER_PRESERVED_FIELDS).
+    """
+    if scheduler is None:
+        raise ValueError("ensure_job needs a scheduler")
+    native = getattr(scheduler, "ensure_job", None)
+    if callable(native):
+        return native(name, spec, payload_kind, payload, **policies)
+    # Duck-typed scheduler (fakes / other stacks): same contract.
+    owned = policies.pop("owned_fields", None)
+    preserve = set(policies.pop("preserve_fields", None) or ())
+    existing = _find_by_name(scheduler, name)
+    if existing is None:
+        job = scheduler.add(name, spec, payload_kind, payload, **policies)
+        out = dict(job) if isinstance(job, dict) else {
+            "id": _job_field(job, "id"), "name": name}
+        out.setdefault("name", name)
+        out.update(status="created", already_scheduled=False,
+                   scheduled=True)
+        return out
+    existing_spec = _job_field(existing, "spec")
+    tz = str(policies.get("timezone") or "")
+    same_spec = (
+        existing_spec is None
+        or specs_equivalent(existing_spec, spec,
+                            kind_a=_job_field(existing, "kind"),
+                            timezone_a=str(
+                                _job_field(existing, "timezone") or ""),
+                            timezone_b=tz))
+    # Policy reconcile where the row exposes the field and the
+    # registrar owns it (overlap skip for news/watcher, run cap...).
+    owned_set = (set(owned) if owned is not None else
+                 (set(policies) - USER_PRESERVED_FIELDS))
+    owned_set -= preserve
+    updates: dict[str, Any] = {}
+    if not same_spec:
+        updates["spec"] = spec
+    for key in owned_set:
+        if key in policies and _job_field(existing, key, _MISSING) \
+                is not _MISSING \
+                and not _values_equal(_job_field(existing, key),
+                                      policies[key]):
+            updates[key] = policies[key]
+    if not updates:
+        if isinstance(existing, dict):
+            existing.setdefault("status", "unchanged")
+            existing["already_scheduled"] = True
+            return existing
+        return {"id": _job_field(existing, "id"), "name": name,
+                "status": "unchanged", "already_scheduled": True}
+    update_job = getattr(scheduler, "update_job", None)
+    job_id = _job_field(existing, "id")
+    if callable(update_job) and job_id is not None:
+        job = update_job(job_id, **updates)
+        out = dict(job) if isinstance(job, dict) else {"id": job_id}
+        out.setdefault("name", name)
+        out.update(status="updated", already_scheduled=True,
+                   changed=sorted(updates))
+        return out
+    # Last resort for a stack with no in-place update: replace only
+    # on a real mismatch (never on formatting differences).
+    if job_id is not None:
+        scheduler.remove(job_id)
+    job = scheduler.add(name, spec, payload_kind, payload, **policies)
+    out = dict(job) if isinstance(job, dict) else {
+        "id": _job_field(job, "id"), "name": name}
+    out.setdefault("name", name)
+    out.setdefault("spec", spec)
+    out.update(status="updated", already_scheduled=True,
+               changed=sorted(updates))
+    return out
+
+
+class _Missing:
+    pass
+
+
+_MISSING = _Missing()
+
+
+def _values_equal(a: Any, b: Any) -> bool:
+    if isinstance(a, (list, tuple)) or isinstance(b, (list, tuple)):
+        return list(a or []) == list(b or [])
+    if isinstance(a, bool) or isinstance(b, bool):
+        return bool(a) == bool(b)
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        return float(a) == float(b)
+    if isinstance(a, str) and a.startswith("["):
+        try:
+            return json.loads(a) == b
+        except (ValueError, TypeError):
+            pass
+    return a == b
+
+
+def is_canonical_scheduler(scheduler: Any) -> bool:
+    """True for the canonical agent scheduler (ensure_job/add tool
+    payloads), False for the async user scheduler (schedule_cron
+    actions) and for None/garbage."""
+    if scheduler is None:
+        return False
+    if callable(getattr(scheduler, "ensure_job", None)):
+        return True
+    return (callable(getattr(scheduler, "add", None))
+            and not callable(getattr(scheduler, "schedule_cron", None)))

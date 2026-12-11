@@ -16,6 +16,7 @@ and recording each degrade independently and the run record says what
 happened.
 """
 from __future__ import annotations
+from ...scheduler.ensure import ensure_job
 
 import os
 import time
@@ -388,30 +389,14 @@ def ensure_arena_researcher_job(context: Any) -> dict[str, Any]:
     sched = Scheduler(context)
     hours = arena_hours()
     want = f"every {int(hours * 3600)}s"
-    try:
-        have = [j for j in sched.list_jobs()
-                if j.get("name") == ARENA_RESEARCHER_JOB]
-    except Exception:  # noqa: BLE001 — scheduler table may not exist yet
-        have = []
-    if have and have[0].get("spec") == want:
-        _reconcile_overlap_skip(sched, have[0])
-        return {"name": ARENA_RESEARCHER_JOB, "already_scheduled": True,
-                "job_id": have[0].get("id"), "interval_hours": hours}
-    for j in have:  # stale interval -> replace
-        try:
-            sched.remove(j["id"])
-        except Exception as exc:  # noqa: BLE001
-            record_failure("arena_researcher.ensure_arena_researcher_job",
-                           exc)
-    job = sched.add(ARENA_RESEARCHER_JOB, f"every {hours:g}h", "tool",
+    job = ensure_job(sched, ARENA_RESEARCHER_JOB, f"every {hours:g}h", "tool",
                     {"tool": "arena_researcher",
                      "args": {"action": "tick"}},
-                    overlap_policy="skip")
+                    overlap_policy="skip", owned_fields={"overlap_policy"})
     # add() is idempotent by exact replay: an existing row at the same
     # spec comes back deduped, carrying its OLD policy — reconcile it
     # so the skip lands on persisted rows too, not just fresh ones.
-    _reconcile_overlap_skip(sched, job)
-    return {"name": ARENA_RESEARCHER_JOB, "scheduled": True,
+    return {"name": ARENA_RESEARCHER_JOB, "scheduled": job.get("status") == "created", "already_scheduled": job.get("status") != "created", "status": job.get("status"),
             "job_id": job.get("id"), "interval_hours": hours}
 
 

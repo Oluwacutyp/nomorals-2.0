@@ -47,6 +47,7 @@ abstention gate reads.  A bad row never kills the tick.
 """
 
 from __future__ import annotations
+from ..scheduler.ensure import ensure_job
 
 import contextlib
 import time
@@ -324,14 +325,7 @@ def ensure_calibration_loop_job(
     if scheduler is None:
         return None
     try:
-        for job in (scheduler.list_jobs() or []):
-            if _job_field(job, "name") == CALIBRATION_LOOP_JOB:
-                if _spec_matches(_job_field(job, "spec"), spec):
-                    return job
-                with contextlib.suppress(Exception):
-                    scheduler.remove(_job_field(job, "id"))
-                break
-        return scheduler.add(CALIBRATION_LOOP_JOB, spec, "tool",
+        return ensure_job(scheduler, CALIBRATION_LOOP_JOB, spec, "tool",
                              {"tool": CALIBRATION_LOOP_TOOL, "args": {}},
                              routine=True)
     except Exception:  # noqa: BLE001 - scheduling is best-effort

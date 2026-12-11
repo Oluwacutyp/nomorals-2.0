@@ -782,6 +782,61 @@ class EvergreenQueue:
             _log.debug("evergreen mark_posted failed", exc_info=True)
 
 
+EVERGREEN_JOB = "evergreen repost"
+EVERGREEN_TICK_TOOL = "__evergreen_tick__"
+#: Runtime seam set by install_evergreen_job (queue + publish_fn
+#: cannot persist in the job row; the tick reads them here or from
+#: context.extras["evergreen_publish_fn"]).
+_EVERGREEN_RUNTIME: dict[str, Any] = {}
+
+
+def run_evergreen_once(context: Any = None, *,
+                       sender: Any = None) -> dict[str, Any]:
+    """One evergreen sweep: repost due winners per category through
+    the wired publish_fn.  Without a publish_fn the sweep reports
+    what is due and posts nothing (honest no-op, never fake)."""
+    queue = _EVERGREEN_RUNTIME.get("queue") or EvergreenQueue()
+    publish_fn = _EVERGREEN_RUNTIME.get("publish_fn")
+    if publish_fn is None:
+        extras = getattr(context, "extras", None) or {}
+        if isinstance(extras, dict):
+            publish_fn = extras.get("evergreen_publish_fn")
+    categories = _EVERGREEN_RUNTIME.get(
+        "categories") or ("tips", "wins", "questions")
+    due: list[str] = []
+    posted: list[str] = []
+    for cat in categories:
+        for post in queue.next_due(cat, limit=1):
+            due.append(f"{cat}: {post.content[:120]}")
+            if publish_fn is not None:
+                res = publish_fn(post.content, post.category)
+                if hasattr(res, "__await__"):
+                    import asyncio
+
+                    asyncio.run(res)
+                queue.mark_posted(post.id)
+                posted.append(post.id)
+    alerts = ([f"♻️ evergreen reposted {len(posted)} winner(s)"]
+              if posted else [])
+    if sender is not None:
+        for text in alerts:
+            sender(text)
+    return {"ok": True, "alerts": alerts, "count": len(alerts),
+            "due": due, "posted": posted,
+            "publish_configured": publish_fn is not None}
+
+
+def ensure_evergreen_job(scheduler: Any, *,
+                         cron: str = "0 9 * * *") -> dict[str, Any]:
+    """Register the daily evergreen repost job on the canonical
+    agent scheduler (boot-wired)."""
+    from ..scheduler.ensure import ensure_job
+
+    return ensure_job(scheduler, EVERGREEN_JOB, f"cron {cron}",
+                      "tool", {"tool": EVERGREEN_TICK_TOOL,
+                               "args": {}}, routine=True)
+
+
 def install_evergreen_job(
     scheduler: Any,
     queue: EvergreenQueue,
@@ -797,6 +852,13 @@ def install_evergreen_job(
     adapter, drafts.execute_post, …). Follows the ``social.post_draft``
     action pattern from drafts.py.
     """
+    _EVERGREEN_RUNTIME.update(queue=queue, publish_fn=publish_fn,
+                              categories=tuple(categories))
+    from ..scheduler.ensure import is_canonical_scheduler
+
+    if is_canonical_scheduler(scheduler):
+        return ensure_evergreen_job(scheduler, cron=cron)
+
     async def _fire(**params: Any) -> None:
         for cat in categories:
             for post in queue.next_due(cat, limit=1):

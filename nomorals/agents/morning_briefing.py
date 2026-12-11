@@ -22,6 +22,7 @@ unrelated — this module is deliberately named ``morning_briefing.py``.
 """
 
 from __future__ import annotations
+from ..scheduler.ensure import ensure_job
 
 import abc
 import contextlib
@@ -2385,24 +2386,11 @@ def ensure_briefing_job(context: Any) -> dict[str, Any]:
 
     sched = Scheduler(context)
     want = briefing_time(context)
-    try:
-        have = [j for j in sched.list_jobs()
-                if j.get("name") == BRIEFING_JOB_NAME]
-    except Exception:  # noqa: BLE001 — scheduler table may not exist yet
-        have = []
-    if have and have[0].get("spec") == want:
-        return {"name": BRIEFING_JOB_NAME, "already_scheduled": True,
-                "job_id": have[0].get("id")}
-    for j in have:  # stale time → replace
-        try:
-            sched.remove(j["id"])
-        except Exception as exc:  # noqa: BLE001
-            record_failure("morning_briefing.ensure_briefing_job.remove_stale", exc)
-    job = sched.add(BRIEFING_JOB_NAME, f"daily {want}", "tool",
+    job = ensure_job(sched, BRIEFING_JOB_NAME, f"daily {want}", "tool",
                     {"tool": "briefing", "args": {"action": "run"}})
     _log.info("scheduled briefing job: %s (daily %s)", BRIEFING_JOB_NAME,
               want)
-    return {"name": BRIEFING_JOB_NAME, "scheduled": True,
+    return {"name": BRIEFING_JOB_NAME, "scheduled": job.get("status") == "created", "already_scheduled": job.get("status") != "created", "status": job.get("status"),
             "job_id": job.get("id")}
 
 

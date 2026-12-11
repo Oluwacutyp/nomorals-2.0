@@ -22,7 +22,7 @@ def _inbox_obj(context: Any) -> Any:
         from ...tools.vision import make_inbox_vision_hook
 
         hook = make_inbox_vision_hook(context)
-    return Inbox(root, db=context.db, vision=hook)
+    return Inbox(root, db=context.db, vision=hook, context=context)
 
 
 def _cmd_improve(args: argparse.Namespace, context: Any) -> int:
