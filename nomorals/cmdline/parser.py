@@ -6503,7 +6503,14 @@ def _parser() -> argparse.ArgumentParser:
                               "search-stories", "follow", "following", "read",
                               "next", "prev", "sync", "progress", "bookmark",
                               "bible", "continue", "fiction", "fiction-write",
-                              "fiction-status"],
+                              "fiction-status",
+                              "novel-status", "novel-search",
+                              "novel-directions", "novel-arc",
+                              "novel-outline", "novel-complete",
+                              "novel-reconcile", "novel-universe",
+                              "novel-analyze", "novel-original",
+                              "novel-mode", "novel-style",
+                              "novel-feedback"],
                      help="Action to perform")
     book.add_argument("topic", nargs="?", default="", help="Book topic / story title / premise")
     book.add_argument("--chapters", type=int, default=5, help="Number of chapters")

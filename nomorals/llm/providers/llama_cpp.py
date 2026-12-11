@@ -56,6 +56,13 @@ class LlamaCppProvider(OpenAICompatProvider):
         # This is the user's own box talking to itself, not an SSRF attack.
         self.http.allow_private_ips = True
 
+    def _is_free_model(self, model_id: str) -> bool:
+        # llama-server runs on the operator's own hardware: every model
+        # it serves is zero-cost, so the inherited ``zero_cost``
+        # property exempts local chains from the router's
+        # "no daily budget configured" block.
+        return True
+
     @property
     def capabilities(self) -> set[str]:
         return {"chat", "complete", "embed", "grammar"}

@@ -2781,12 +2781,33 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
              "usage": "/library | /library shelf <class> | /library class <slug> <class> | /library search <words> | /library send <slug> | /library cite <slug>",
              "example": "/library shelf fantasy   ·   /library send dragon-codex",
              "related": "/museum /books"},
-    "novel": {"what": "Story reader + continuer: follow webnovels (freewebnovel, pandanovel, "
-                      "more), read chapters with progress tracking, and continue any story "
-                      "past its ending in the story's own voice (story bible auto-built).",
-             "usage": "/novel follow <url|title> | /novel list | /novel read <slug> [chapter] | /novel continue <slug> [n]",
-             "example": "/novel continue my-vampire-system 3",
-             "related": "/book"},
+    "novel": {"what": "Novel continuation engine + story reader: add a novel by name or link "
+                      "(candidates when ambiguous), she ingests it whole and digests the bible, "
+                      "then continue it past the author's last chapter in its own voice — a "
+                      "chapter, a whole planned arc, or complete the novel to its ending. "
+                      "Steer with directions, check for new official releases and reconcile "
+                      "when the author publishes past the divergence, link novels into one "
+                      "universe. Reading covers official and continuation chapters alike.",
+             "usage": "/novel add <name|link> [pick n] | /novel search <title> | /novel list | "
+                      "/novel status <slug> | /novel read <slug> [chapter] | /novel next <slug> | "
+                      "/novel continue <slug> [n] [direction] | /novel continue <slug> unending [n] | "
+                      "/novel direction <slug> <id> | /novel arc <slug> [chapters] [direction] | "
+                      "/novel arc <slug> write | /novel outline <slug> | "
+                      "/novel complete <slug> [direction] | /novel releases <slug> | "
+                      "/novel reconcile <slug> [keep_both|adopt_official|merge] | "
+                      "/novel universe <slug> | /novel universe link <slug1> <slug2> [as <name>] | "
+                      "/novel original <premise> [genre] | /novel mode <slug> [mode] | "
+                      "/novel style <slug> | /novel feedback <slug> <chapter> <reaction> | "
+                      "/novel house | /novel personas [role] | "
+                      "/novel persona create <role> <name> [genre] | "
+                      "/novel ask <persona> <task> | /novel convene <task> | "
+                      "/novel panel <slug> <chapter> | /novel queue [add <persona> <task> | run] | "
+                      "/novel debate <topic> | /novel demo [title] | "
+                      "/novel scores <slug> | /novel cadence <slug> daily|weekly|off [hour] | "
+                      "/novel follow <url|title> | "
+                      "/novel sync <slug> | /novel sources",
+             "example": "/novel add cultivation online   ·   /novel continue cultivation-online 3",
+             "related": "/book /books"},
     "wisdom": {"what": "WisdomKeeper: ask the esoteric corpus (answer + provenance), "
                        "browse the history timeline, or run a guided breathing / "
                        "sitting session right here in chat with timed messages.",
@@ -6391,7 +6412,7 @@ LIST_ONELINERS: dict[str, str] = {
     "effect": "Motion compositor: /effect create <name> [w h fps dur] | layer <name> <kind> ... | keyframe|expression|effect <name> <layer> ... | camera <name> ... | show <name> | list | effects | render <name> [out] | delete <name>",
     "artist": "Artist studio: /artist create <title> | layer|pose|camera|location|backdrop|stage|shot <id> ... | show <id> | list | status | compose|generate|edit|cutout|upscale|video <id> ...",
     "like": "last production was good: /like [notes…]",
-    "novel": "webnovel tracker: /novel follow <url|title> | list | read <slug> [ch] | continue <slug> [n]",
+    "novel": "novel engine: /novel add <name|link> | search <title> | status <slug> | read <slug> [ch] | next <slug> | continue <slug> [n] [mode] | directions <slug> | mode <slug> | style <slug> | arc <slug> [write] | outline <slug> | complete <slug> | releases <slug> | reconcile <slug> | universe <slug>",
     "produce": "compose original music, taste-aware: /produce [spotify-url|vibe words…]",
     "rewind": "restore a coding checkpoint: /rewind [n]",
     "sham": "reply to an audio/voice note to identify the song: /sham",

@@ -278,6 +278,56 @@ register_provision_service(ProvisionService(
     known_account_env="NM_HF_ACCOUNT",
 ))
 
+# The LLM providers Devon can actually think with, registered the same
+# way as Hugging Face: a provisioning drive can fetch a key on the
+# owner's account (login/signup + the generic API-key page flow +
+# a real validator), and the key can equally be handed over in chat
+# (``/keys set groq`` — see LOOKUP_KEY_SERVICE_IDS below).  Env keys
+# match the provider registry's auth env_keys, so a vaulted key bridges
+# into exactly the variables the providers read.
+register_provision_service(ProvisionService(
+    id="groq",
+    display="Groq",
+    vault_service="groq",
+    env_keys=("GROQ_API_KEY", "NM_GROQ_API_KEY"),
+    login_url="https://console.groq.com/login",
+    token_url="https://console.groq.com/keys",
+    signup_url="https://console.groq.com/login",
+    validator="groq_models",
+    flow="api_key_page_v1",
+    signup_flow="form_signup_v1",
+    known_account_env="NM_GROQ_ACCOUNT",
+))
+
+register_provision_service(ProvisionService(
+    id="openrouter",
+    display="OpenRouter",
+    aliases=("open-router",),
+    vault_service="openrouter",
+    env_keys=("OPENROUTER_API_KEY", "NM_OPENROUTER_API_KEY"),
+    login_url="https://openrouter.ai/sign-in",
+    token_url="https://openrouter.ai/keys",
+    signup_url="https://openrouter.ai/sign-up",
+    validator="openrouter_key",
+    flow="api_key_page_v1",
+    signup_flow="form_signup_v1",
+    known_account_env="NM_OPENROUTER_ACCOUNT",
+))
+
+register_provision_service(ProvisionService(
+    id="venice",
+    display="Venice",
+    vault_service="venice",
+    env_keys=("VENICE_API_KEY", "NM_VENICE_API_KEY"),
+    login_url="https://venice.ai/sign-in",
+    token_url="https://venice.ai/settings/api",
+    signup_url="https://venice.ai/sign-up",
+    validator="venice_models",
+    flow="api_key_page_v1",
+    signup_flow="form_signup_v1",
+    known_account_env="NM_VENICE_ACCOUNT",
+))
+
 register_provision_service(ProvisionService(
     id="numverify",
     display="Numverify",
@@ -309,16 +359,19 @@ register_provision_service(ProvisionService(
     token_url="https://leakcheck.io/",
 ))
 
-#: Services whose key is handed over in chat (``/keys set <id>``) rather
-#: than fetched by a provisioning drive — the lookup rungs' keyed
-#: services. A bring-your-own-key service: token_url set, no flow,
-#: no signup flow, no validator.
-LOOKUP_KEY_SERVICE_IDS = ("numverify", "dehashed", "intelx",
-                          "truecaller", "leakcheck")
+#: Services whose key may be handed over in chat (``/keys set <id>``):
+#: the lookup rungs' bring-your-own-key services (token_url set, no
+#: flow, no signup flow, no validator — nothing for a drive to fetch),
+#: plus the LLM providers (groq/openrouter/venice), which a drive CAN
+#: fetch but whose key the owner may equally already hold — both
+#: paths land in the same vault slot and bridge to the same env keys.
+#: ``leakcheck`` rides along (lookup-deep's LeakCheck Pro route).
+LOOKUP_KEY_SERVICE_IDS = ("numverify", "dehashed", "intelx", "truecaller",
+                          "leakcheck", "groq", "openrouter", "venice")
 
 
 def lookup_key_services() -> list[ProvisionService]:
-    """The registered lookup-key services, in handoff order."""
+    """The registered hand-over-key services, in handoff order."""
     return [svc for svc in
             (get_provision_service(sid) for sid in LOOKUP_KEY_SERVICE_IDS)
             if svc is not None]
@@ -431,8 +484,43 @@ def _validate_hf_whoami(token: str, http_get: HttpGet) -> ValidationResult:
     return ValidationResult("inconclusive", f"whoami answered HTTP {status}")
 
 
+def _bearer_validator(url: str, display: str,
+                      ) -> Callable[[str, HttpGet], ValidationResult]:
+    """A validator for an authenticated GET endpoint: 200 proves the
+    key, 401/403 rejects it, anything else (network, 5xx, a page that
+    moved) is inconclusive — never counted as success, never blamed
+    on the key. The same honesty shape as the HF whoami validator."""
+    def _validate(token: str, http_get: HttpGet) -> ValidationResult:
+        try:
+            status, _body = http_get(
+                url, {"Authorization": f"Bearer {token}"})
+        except Exception as exc:  # noqa: BLE001 - transport inconclusive
+            return ValidationResult(
+                "inconclusive", f"validation request failed: {exc}")
+        if status == 200:
+            return ValidationResult(
+                "ok", f"{display} accepted the key (HTTP 200 from {url})")
+        if status in (401, 403):
+            return ValidationResult(
+                "rejected", f"{display} answered HTTP {status}")
+        return ValidationResult(
+            "inconclusive", f"{display} answered HTTP {status}")
+    return _validate
+
+
 _VALIDATORS: dict[str, Callable[[str, HttpGet], ValidationResult]] = {
     "hf_whoami": _validate_hf_whoami,
+    # Groq/OpenRouter/Venice are OpenAI-shaped: an authenticated model
+    # list (Groq, Venice — Venice's /models needs the key, see
+    # llm/providers/venice.py) or key-introspection (OpenRouter's /key,
+    # the same endpoint OpenRouterProvider.key_info reads) proves a
+    # key without spending a generation.
+    "groq_models": _bearer_validator(
+        "https://api.groq.com/openai/v1/models", "Groq"),
+    "openrouter_key": _bearer_validator(
+        "https://openrouter.ai/api/v1/key", "OpenRouter"),
+    "venice_models": _bearer_validator(
+        "https://api.venice.ai/api/v1/models", "Venice"),
 }
 
 
@@ -681,11 +769,128 @@ def hf_token_flow(tab: Any, service: ProvisionService, *,
     return token
 
 
+#: Known key shapes per service, for reading a just-created key off
+#: its page. Venice keys carry no documented prefix, so Venice (and
+#: any future service) falls back to the generic field scan in
+#: :func:`_extract_api_key` — and whatever is extracted still has to
+#: pass the service validator before anything is stored, so a wrong
+#: grab is rejected, never vaulted.
+_API_KEY_RES: dict[str, re.Pattern[str]] = {
+    "groq": re.compile(r"gsk_[A-Za-z0-9]{20,}"),
+    "openrouter": re.compile(r"sk-or-(?:v1-)?[A-Za-z0-9]{20,}"),
+}
+
+_GENERIC_KEY_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_\-]{31,}")
+
+
+def _extract_api_key(tab: Any, service: ProvisionService) -> str:
+    """Read the just-created API key off the page: the service's known
+    key shape first (inputs/code/textarea, then page text), else the
+    longest token-shaped value sitting in a field. Never logged."""
+    pattern = _API_KEY_RES.get(service.id)
+    evaluate = getattr(tab, "evaluate", None)
+    values: list[str] = []
+    if callable(evaluate):
+        js = ("(() => [...document.querySelectorAll("
+              "'input, code, textarea')].map(e => e.value || "
+              "e.textContent || ''))()")
+        try:
+            found = evaluate(js)
+            if isinstance(found, (list, tuple)):
+                values = [str(v) for v in found if v]
+        except Exception:  # noqa: BLE001 - fall through to text scan
+            values = []
+    if pattern is not None:
+        for value in values:
+            match = pattern.search(value)
+            if match:
+                return match.group(0)
+        match = pattern.search(_tab_text(tab, max_chars=40000))
+        if match:
+            return match.group(0)
+    candidates = [m.group(0) for value in values
+                  for m in _GENERIC_KEY_RE.finditer(value)]
+    return max(candidates, key=len) if candidates else ""
+
+
+def api_key_page_flow(tab: Any, service: ProvisionService, *,
+                      token_name: str,
+                      captcha_solver: Callable[[dict[str, Any]],
+                                               dict[str, Any]]
+                      | None = None) -> str:
+    """Create an API key on a service's keys page (Groq console,
+    OpenRouter keys, Venice API settings).
+
+    The generic sibling of :func:`hf_token_flow`: open the keys page
+    (a login wall means the session restore failed), open the create
+    dialog, name the key when a name field is offered, confirm, read
+    the once-shown value off the page. Each step fails loudly by name;
+    the extracted value is still validator-checked by the driver
+    before anything is stored.
+    """
+    tab.navigate(service.token_url)
+    text = _tab_text(tab)
+    url = str(getattr(tab, "url", "") or "")
+    if "/login" in url or "/sign-in" in url or (
+            "password" in text.lower()
+            and ("log in" in text.lower() or "sign in" in text.lower())):
+        raise FlowStepError(
+            "open_keys_page",
+            "the keys page answered with a login wall — the browser "
+            "session was not logged in")
+    for ch in _detect_captchas(tab):
+        if captcha_solver is None:
+            raise FlowBlocked(
+                f"CAPTCHA ({ch.get('kind')}) on the keys page")
+        result = captcha_solver(ch)
+        if not result.get("ok"):
+            raise FlowBlocked(
+                f"CAPTCHA ({ch.get('kind')}) on the keys page and the "
+                f"solver could not clear it: {result.get('detail', '')}")
+    try:
+        _click_text(tab, "Create API Key", "Create API key",
+                    "Create new API key", "New API key", "Create key",
+                    "Generate API key", "Create")
+    except FlowStepError as exc:
+        raise FlowStepError(
+            "open_create_dialog", "no 'create key' control found") from exc
+    # Some consoles create immediately and show the value; if it is
+    # already on the page there is no dialog to drive.
+    key = _extract_api_key(tab, service)
+    if key:
+        return key
+    for candidate in ("name", "key-name", "key_name", "api-key-name",
+                      "label", "description"):
+        try:
+            tab.fill(candidate, token_name)
+            break
+        except Exception:  # noqa: BLE001 - name field is optional
+            continue
+    try:
+        _click_text(tab, "Create API Key", "Create API key",
+                    "Create key", "Generate", "Create", "Submit")
+    except FlowStepError:
+        try:
+            tab.submit("")
+        except Exception as submit_exc:  # noqa: BLE001
+            raise FlowStepError(
+                "create_key", "no create control and submit failed"
+            ) from submit_exc
+    key = _extract_api_key(tab, service)
+    if not key:
+        raise FlowStepError(
+            "read_key_value",
+            "the created key value was not found on the page — it is "
+            "shown only once, so nothing was stored")
+    return key
+
+
 #: Page-flow implementations by registry flow id. A flow takes the tab,
 #: the service entry, and keyword args (token_name, captcha_solver) and
 #: returns the created secret VALUE (handled as a secret everywhere).
 _PAGE_FLOWS: dict[str, Callable[..., str]] = {
     "hf_token_v1": hf_token_flow,
+    "api_key_page_v1": api_key_page_flow,
 }
 
 

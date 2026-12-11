@@ -37,7 +37,8 @@ from typing import Any
 
 from ..core.profiles import get_profile_kind
 
-__all__ = ["ensure_story_jobs", "STORY_DISCOVERY_JOB"]
+__all__ = ["ensure_story_jobs", "ensure_novel_cadence_jobs",
+           "STORY_DISCOVERY_JOB"]
 
 STORY_DISCOVERY_JOB = "story chapter discovery"
 
@@ -64,4 +65,52 @@ def ensure_story_jobs(scheduler: Any) -> list[dict[str, Any]]:
         job = scheduler.add(name, spec, "tool", payload, routine=True)
         out.append({"name": name, "scheduled": True,
                     "job_id": job.get("id")})
+    return out
+
+
+def ensure_novel_cadence_jobs(scheduler: Any,
+                              workspace_dir: Any = None) -> list[dict[str, Any]]:
+    """Register persisted novel chapter-drop cadences at boot.
+
+    ``/novel cadence <slug> daily|weekly`` persists entries to
+    ``<workspace>/books/novel_cadence.json`` (books/tools.py); this
+    boot hook turns them back into scheduler jobs after a restart, so
+    a daily-drop novel keeps dropping without the owner re-asking.
+    Idempotent by job name; corrupt/absent file is a no-op.
+    """
+    import json
+    from pathlib import Path
+
+    root = Path(workspace_dir) if workspace_dir else Path.cwd() / "workspace"
+    path = root / "books" / "novel_cadence.json"
+    if not path.exists():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 - cadence is optional at boot
+        return [{"name": "novel cadence", "error": "unreadable cadence file"}]
+    if not isinstance(data, dict):
+        return []
+    out: list[dict[str, Any]] = []
+    try:
+        have = {j.get("name") for j in scheduler.list_jobs()}
+    except Exception:  # noqa: BLE001
+        have = set()
+    for slug, entry in sorted(data.items()):
+        if not isinstance(entry, dict):
+            continue
+        name = entry.get("job_name") or f"novel cadence {slug}"
+        spec = entry.get("spec") or ""
+        if not spec or entry.get("cadence") == "off":
+            continue
+        if name in have:
+            out.append({"name": name, "already_scheduled": True})
+            continue
+        job = scheduler.add(
+            name, spec, "tool",
+            {"tool": entry.get("tool") or "novel_write",
+             "args": entry.get("args") or {"slug": slug, "n": 1}},
+            routine=True)
+        out.append({"name": name, "scheduled": True,
+                    "job_id": (job or {}).get("id")})
     return out

@@ -103,6 +103,7 @@ __all__ = [
     "FreeWebNovelAdapter", "NovelFullAdapter", "RoyalRoadAdapter",
     "PandaNovelAdapter", "GenericAdapter",
     "ADAPTERS", "adapter_for_url", "search_all", "normalize_url",
+    "normalize_status", "rank_search_hits",
     "BOOK_SOURCE_DOMAINS", "BOOK_SOURCE_BY_DOMAIN", "BOOK_SEARCH_SOURCES",
     "book_registry_for_context", "registry_desc_for_adapter",
     "grown_book_adapters", "ordered_book_adapters",
@@ -187,6 +188,11 @@ BOOK_SOURCE_BY_DOMAIN: dict[str, str] = {
     "archiveofourown.org": "ao3",
     "wattpad.com": "wattpad",
     "webnovel.com": "webnovel",
+    "novelbin.com": "novelbin",
+    "wuxiaworld.com": "wuxiaworld",
+    "lightnovelworld.org": "lightnovelworld",
+    "lightnovelworld.com": "lightnovelworld",
+    "novelfire.net": "novelfire",
 }
 
 #: The dedicated-adapter search pool, in search_all's day-one order.
@@ -624,10 +630,20 @@ class SearchHit:
     source: str
     author: str = ""
     snippet: str = ""
+    #: Official serial status where the archive exposes it
+    #: (``ongoing`` | ``completed`` | ``hiatus`` | ``dropped``);
+    #: "" when the archive does not say.  Completed novels are
+    #: first-class results, never filtered or demoted for it.
+    status: str = ""
+    #: Latest chapter number the archive advertises for this hit
+    #: (0 = not exposed); the search ranking tiebreak.
+    latest_chapter: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {"title": self.title, "url": self.url, "source": self.source,
-                "author": self.author, "snippet": self.snippet[:200]}
+                "author": self.author, "snippet": self.snippet[:200],
+                "status": self.status,
+                "latest_chapter": self.latest_chapter}
 
 
 class SourceError(Exception):
@@ -851,6 +867,8 @@ class Fetcher:
 
 
 def _looks_blocked(html: str) -> bool:
+    if (html or "").lstrip()[:1] in ("{", "["):
+        return False  # a JSON API answer, however short, is content
     if len(html) < 800:
         return True
     low = html[:6000].lower()
@@ -924,8 +942,90 @@ def _clean_paragraphs(paras: list[str]) -> list[str]:
 
 
 def _chapter_number_from_text(text: str) -> int:
-    m = re.search(r"chapter\s+(\d+)", text, re.I)
+    m = re.search(r"chapter[-_\s]+(\d+)", text, re.I)
     return int(m.group(1)) if m else 0
+
+
+_STATUS_WORDS = (
+    ("completed", ("completed", "complete", "finished")),
+    ("ongoing", ("ongoing", "on-going", "on going", "serializing",
+                 "serialising")),
+    ("hiatus", ("hiatus", "paused")),
+    ("dropped", ("dropped", "abandoned", "discontinued")),
+)
+
+
+def normalize_status(text: Any) -> str:
+    """Canonical serial status from an archive's own label.
+
+    ``ongoing`` | ``completed`` | ``hiatus`` | ``dropped``; "" when
+    the label says nothing recognisable (never guessed)."""
+    # inline markup often concatenates ("SystemCompletedChapter")
+    spaced = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", str(text or ""))
+    low = re.sub(r"\s+", " ", spaced.strip().lower())
+    if not low:
+        return ""
+    for canonical, words in _STATUS_WORDS:
+        if low in words:
+            return canonical
+    for canonical, words in _STATUS_WORDS:
+        if any(re.search(r"\b" + re.escape(w) + r"\b", low)
+               for w in words):
+            return canonical
+    return ""
+
+
+def _status_from_text(text: str) -> str:
+    """Status word inside a search-card / page-header text blob."""
+    return normalize_status(text)
+
+
+def _latest_chapter_from_text(text: str) -> int:
+    """Latest chapter a card advertises ("Chapter 1234", "1,234
+    chapters"); 0 when it advertises none."""
+    blob = str(text or "")
+    found = [int(m.replace(",", "")) for m in
+             re.findall(r"chapter\s+([\d,]+)", blob, re.I)]
+    found += [int(m.replace(",", "")) for m in
+              re.findall(r"([\d,]+)\s+chapters?\b", blob, re.I)]
+    return max(found, default=0)
+
+
+def _hit_extras(dom: Node, base_url: str,
+                href: str) -> tuple[str, int]:
+    """(status, latest_chapter) from the card around a search hit.
+
+    Climbs a few ancestors from the matching anchor and reads the
+    smallest card text that carries either fact — archives put
+    "Completed" / "Chapter 1234" beside the title, not in it."""
+    status, latest = "", 0
+    for node in dom.find_all("a"):
+        raw = (node.attrs.get("href") or "").strip()
+        if not raw or urllib.parse.urljoin(base_url, raw) != href:
+            continue
+        ancestor: Node | None = node
+        for _ in range(5):
+            if ancestor is None:
+                break
+            text = ancestor.inner_text()
+            if len(text) <= 1200:
+                status = status or _status_from_text(text)
+                latest = latest or _latest_chapter_from_text(text)
+                if status and latest:
+                    return status, latest
+            ancestor = ancestor.parent
+    return status, latest
+
+
+def _status_from_dom(dom: Node) -> str:
+    """Official status from a novel page: og:novel:status / status
+    meta first (freewebnovel, novelfull), then a status word in the
+    page header text (royalroad / wuxiaworld badge shapes)."""
+    for prop in ("og:novel:status", "novel:status", "status"):
+        found = normalize_status(_meta(dom, prop))
+        if found:
+            return found
+    return _status_from_text(dom.inner_text()[:2500])
 
 
 # ── adapter base ─────────────────────────────────────────────────────────────
@@ -1099,8 +1199,10 @@ class FreeWebNovelAdapter(SourceAdapter):
             if not m or href in seen:
                 continue
             seen.add(href)
+            status, latest = _hit_extras(dom, url, href)
             hits.append(SearchHit(title=text or m.group(1).replace("-", " ").title(),
-                                  url=href, source=self.name))
+                                  url=href, source=self.name,
+                                  status=status, latest_chapter=latest))
             if len(hits) >= limit:
                 break
         return hits
@@ -1215,7 +1317,9 @@ class NovelFullAdapter(SourceAdapter):
                 continue
             seen.add(href)
             title = text or href.rsplit("/", 1)[-1][:-5].replace("-", " ").title()
-            hits.append(SearchHit(title=title, url=href, source=self.name))
+            status, latest = _hit_extras(dom, base, href)
+            hits.append(SearchHit(title=title, url=href, source=self.name,
+                                  status=status, latest_chapter=latest))
             if len(hits) >= limit:
                 break
         return hits
@@ -1371,9 +1475,12 @@ class RoyalRoadAdapter(SourceAdapter):
                         if alt:
                             by_url[abs_url] = alt
                             break
-        hits = [SearchHit(title=by_url[h] or "Unknown", url=h,
-                          source=self.name)
-                for h in order[:limit]]
+        hits = []
+        for h in order[:limit]:
+            status, latest = _hit_extras(dom, url, h)
+            hits.append(SearchHit(title=by_url[h] or "Unknown", url=h,
+                                  source=self.name, status=status,
+                                  latest_chapter=latest))
         return hits
 
     def novel(self, url: str) -> StoryMeta:
@@ -1391,6 +1498,7 @@ class RoyalRoadAdapter(SourceAdapter):
         chapters = self._chapter_links(dom, final_url)
         return StoryMeta(title=title or "Unknown", url=final_url,
                           source=self.name, author=author, synopsis=synopsis,
+                          status=_status_from_dom(dom) or "unknown",
                           total_chapters=len(chapters), cover_url=cover)
 
     def _chapter_links(self, dom: Node, base: str) -> list[tuple[int, str, str]]:
@@ -1554,6 +1662,7 @@ class GenericAdapter(SourceAdapter):
         return StoryMeta(title=title or "Unknown", url=final_url,
                           source=self.name, author=_meta(dom, "author"),
                           synopsis=_meta(dom, "og:description"),
+                          status=_status_from_dom(dom),
                           cover_url=_meta(dom, "og:image"))
 
     def chapter_list(self, novel_url: str, *, limit: int = 0) -> list[tuple[int, str, str]]:
@@ -1580,11 +1689,24 @@ class GenericAdapter(SourceAdapter):
                 "browser-context fallback or manual mapping)")
         number = _chapter_number_from_text(final_url)
         title = ""
-        for h in dom.find_all(("h1", "h2")):
-            t = h.inner_text().strip()
-            if t and len(t) < 160:
+        headings = [h.inner_text().strip()
+                    for h in dom.find_all(("h1", "h2"))]
+        page_title = _meta(dom, "og:title")
+        if not page_title:
+            for t in dom.find_all("title"):
+                page_title = t.inner_text().strip()
+                break
+        if page_title and "chapter" in page_title.lower():
+            headings.insert(0, page_title)
+        for t in headings:
+            if t and len(t) < 160 and "chapter" in t.lower():
                 title = t
                 break
+        if not title:
+            for t in headings:
+                if t and len(t) < 160:
+                    title = t
+                    break
         return Chapter(number=number, title=title or f"Chapter {number}",
                        url=final_url, paragraphs=paras, source=self.name)
 
@@ -1694,51 +1816,186 @@ def adapter_for_url(url: str,
     return GenericAdapter(name=f"generic:{host}", domains=(host,))
 
 
-def search_all(query: str, *, limit: int = 10,
+# ── cross-source search: collect all, dedupe, rank ───────────────────────────
+
+
+def _norm_key_text(text: Any) -> str:
+    """Title/author/query normalisation for dedupe + ranking."""
+    return re.sub(r"[^a-z0-9]+", " ",
+                  str(text or "").lower()).strip()
+
+
+def _hit_score(query: str, hit: SearchHit) -> float:
+    """Title/author similarity to *query*: exact > prefix >
+    substring > token overlap, author overlap as a bonus."""
+    q = _norm_key_text(query)
+    title = _norm_key_text(hit.title)
+    author = _norm_key_text(hit.author)
+    if not q:
+        return 0.0
+    score = 0.0
+    if title == q:
+        score = 100.0
+    elif title.startswith(q + " "):
+        score = 85.0
+    elif q in title:
+        score = 75.0
+    elif title and q.startswith(title + " "):
+        score = 70.0
+    q_tokens = set(q.split())
+    if q_tokens:
+        title_overlap = len(q_tokens & set(title.split())) / len(q_tokens)
+        score = max(score, 60.0 * title_overlap)
+        if author:
+            if author == q:
+                score = max(score, 90.0)
+            score += 15.0 * (
+                len(q_tokens & set(author.split())) / len(q_tokens))
+    return score
+
+
+def rank_search_hits(query: str,
+                     hits: list[SearchHit]) -> list[SearchHit]:
+    """Dedupe + rank hits from every source into one list.
+
+    Dedupe by normalized URL and by normalized title+author (the
+    same novel on three archives is one result — the best-ranked
+    copy, enriched with any status / latest-chapter / author a
+    duplicate copy exposed).  Rank by title/author similarity to
+    the query (exact > prefix > token overlap), latest chapter as
+    tiebreak, then original pool order — so with equally-good
+    hits the day-one source order is preserved exactly.  Status
+    never demotes: a completed novel ranks on relevance alone."""
+    indexed = list(enumerate(hits))
+    indexed.sort(key=lambda ih: (
+        -_hit_score(query, ih[1]),
+        -(ih[1].latest_chapter or 0),
+        ih[0]))
+    out: list[SearchHit] = []
+    seen_urls: dict[str, SearchHit] = {}
+    seen_titles: dict[tuple[str, str], SearchHit] = {}
+    for _i, hit in indexed:
+        url_key = normalize_url(hit.url) if hit.url else ""
+        title_key = (_norm_key_text(hit.title),
+                     _norm_key_text(hit.author))
+        kept = None
+        if url_key and url_key in seen_urls:
+            kept = seen_urls[url_key]
+        elif title_key[0] and title_key in seen_titles:
+            kept = seen_titles[title_key]
+        if kept is not None:
+            # enrich the kept copy with facts only this copy exposed
+            kept.status = kept.status or normalize_status(hit.status)
+            kept.latest_chapter = max(kept.latest_chapter or 0,
+                                      hit.latest_chapter or 0)
+            kept.author = kept.author or hit.author
+            kept.snippet = kept.snippet or hit.snippet
+            if url_key:
+                seen_urls.setdefault(url_key, kept)
+            if title_key[0]:
+                seen_titles.setdefault(title_key, kept)
+            continue
+        hit.status = normalize_status(hit.status) or hit.status
+        out.append(hit)
+        if url_key:
+            seen_urls[url_key] = hit
+        if title_key[0]:
+            seen_titles[title_key] = hit
+    return out
+
+
+def _descriptor_pool_adapters() -> list[SourceAdapter]:
+    """Descriptor-backed adapters for the expanded search pool
+    (scribblehub / ao3 / wattpad / webnovel / novelbin /
+    wuxiaworld / lightnovelworld / novelfire + owner descriptors),
+    lazily imported — descriptors imports this module.  Gutenberg
+    is excluded: it already joins via :func:`_gutenberg_adapter`
+    with its cooldown.  Never raises."""
+    try:
+        from .descriptors import descriptor_adapters
+        return [a for a in descriptor_adapters()
+                if a.name != "gutenberg"]
+    except Exception as exc:  # noqa: BLE001 - pool degrades, never breaks
+        record_failure("sources.descriptor_pool", exc)
+        return []
+
+
+def _include_unverified(include_unverified: bool | None) -> bool:
+    """Expanded-pool gate: explicit argument wins; otherwise the
+    ``NM_NOVEL_SOURCES=all`` environment opt-in; default off, so
+    the default pool stays exactly the verified pool."""
+    if include_unverified is not None:
+        return bool(include_unverified)
+    return os.environ.get("NM_NOVEL_SOURCES", "").strip().lower() in (
+        "all", "unverified", "expanded")
+
+
+def search_all(query: str, *, limit: int | None = 10,
                sources: list[str] | None = None,
-               source_registry: Any = None) -> list[SearchHit]:
-    """Search every (verified) source; failures are per-source, never fatal.
+               source_registry: Any = None,
+               include_unverified: bool | None = None) -> list[SearchHit]:
+    """Search every pool source, then dedupe + rank across sources.
+
+    Collects from ALL pool adapters — no early short-circuit, so a
+    weak first-source hit can no longer hide an exact match on a
+    later source — then :func:`rank_search_hits` dedupes and
+    ranks (exact > prefix > token overlap; latest chapter
+    tiebreak).  ``limit=None`` means unlimited.  A failing source
+    is logged and skipped, never fatal to the others.
+
+    Default pool = the verified adapters (``ADAPTERS``' verified
+    rows + Gutenberg last, per :data:`BOOK_SEARCH_SOURCES`).
+    Unverified / descriptor-backed archives (pandanovel,
+    scribblehub, ao3, wattpad, webnovel, novelbin, wuxiaworld,
+    lightnovelworld, novelfire, owner descriptors) join only when
+    explicitly requested: ``include_unverified=True``,
+    ``NM_NOVEL_SOURCES=all``, or naming the source in *sources*.
 
     With *source_registry* (Pass #89) the pool is bound for the
     duration of the search (bindings restored afterwards — the
     global adapters keep no stale registry) and ordered
-    outcome-aware via :func:`ordered_book_adapters`: with zero
-    learned state the order, and therefore the result, is exactly
-    the pre-#89 behaviour.
-
-    Gutenberg joins the pool lazily (52-websites #10), LAST, via
-    :func:`_gutenberg_adapter`: the proven four answer first and
-    ``search_all`` short-circuits once the limit is hit, so a
-    Gutenberg-only title is the only case that pays Gutenberg's
-    (bounded — 8s + cooldown) failure cost."""
+    outcome-aware via :func:`ordered_book_adapters`, so registry
+    health recording and stood-down demotion keep working; health
+    order breaks relevance ties, relevance itself wins."""
+    if limit is not None and limit <= 0:
+        return []
+    expanded = _include_unverified(include_unverified)
     pool = list(ADAPTERS)
     gutenberg = _gutenberg_adapter()
     if gutenberg is not None:
         pool.append(gutenberg)
+    named = set(sources or [])
+    if expanded or (named - {a.name for a in pool}):
+        known = {a.name for a in pool}
+        pool.extend(a for a in _descriptor_pool_adapters()
+                    if a.name not in known)
     previous: list[tuple[SourceAdapter, Any]] = []
     if source_registry is not None:
         pool = ordered_book_adapters(pool, source_registry)
         for adapter in pool:
             previous.append((adapter, adapter._book_registry))
             adapter.bind_book_registry(source_registry)
+    # ask each source for more than the final limit: ranking can
+    # only surface an exact match the source actually returned
+    per_source = 50 if limit is None else max(limit, min(50, limit * 3))
     hits: list[SearchHit] = []
     try:
         for adapter in pool:
-            if sources and adapter.name not in sources:
+            if named and adapter.name not in named:
                 continue
-            if not adapter.verified:
+            if not adapter.verified and not expanded \
+                    and adapter.name not in named:
                 continue
             try:
-                hits.extend(adapter.search(query, limit=limit))
-            except SourceError as exc:
+                hits.extend(adapter.search(query, limit=per_source) or [])
+            except Exception as exc:  # noqa: BLE001 - per-source, never fatal
                 _log.warning("story search failed on %s: %s",
                              adapter.name, exc)
-            if len(hits) >= limit:
-                break
     finally:
         for adapter, old in previous:
             adapter._book_registry = old
             fetcher = getattr(adapter, "fetcher", None)
             if isinstance(fetcher, Fetcher):
                 fetcher._book_registry = old
-    return hits[:limit]
+    ranked = rank_search_hits(query, hits)
+    return ranked if limit is None else ranked[:limit]

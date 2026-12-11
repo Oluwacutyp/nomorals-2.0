@@ -386,6 +386,77 @@ def _buttons_for_text_inner(text: str) -> Keyboard | None:
     if "🧪 tour —" in t and "commands probed" in t:
         return [[("🔁 Re-run tour", "tour")]]
 
+    # ── novel candidates — one pick button per copyable pick line ──
+    # The add/search reply lists "`/novel add <query> pick <n>`" per
+    # candidate; each button runs that pick (query prefix-truncated
+    # to the 47-byte budget, the typed command stays exact).
+    if "/novel add " in t and " pick " in t:
+        import re as _re
+        rows: list[list[tuple[str, str]]] = []
+        for query, num in _re.findall(
+                r"`/novel add (.+?) pick (\d+)`", t):
+            suffix = f" pick {num}"
+            budget = CALLBACK_PAYLOAD_LIMIT - len(
+                f"novel add {suffix}".encode())
+            ref = query[:max(0, budget)].rstrip()
+            if not ref:
+                continue
+            btn = _personal_btn(f"📖 Pick {num}",
+                                f"novel add {ref}{suffix}")
+            if btn is not None:
+                rows.append([btn])
+        if rows:
+            rows.append([("🏠 Home", "menu")])
+            return rows
+
+    # ── novel status screen — the screen's own next actions ──
+    # Identified by its copyable status/directions command pair on
+    # one slug; buttons mirror the designed screen (read/write
+    # modes, directions, releases, home).
+    if "`/novel status " in t and "`/novel directions " in t:
+        import re as _re
+        m = _re.search(r"`/novel status ([a-z0-9][a-z0-9\-]*)`", t)
+        if m:
+            slug = m.group(1)
+            rows = [
+                _personal_row(("📖 Read next", f"novel next {slug}"),
+                              ("✍️ Write next",
+                               f"novel continue {slug}")),
+                _personal_row(("✍️ Chapter",
+                               f"novel continue {slug} 1"),
+                              ("📚 Whole arc",
+                               f"novel arc {slug} write"),
+                              ("🏁 Complete novel",
+                               f"novel complete {slug}"),
+                              ("♾️ Unending",
+                               f"novel continue {slug} unending")),
+                _personal_row(("🧭 Directions",
+                               f"novel directions {slug}"),
+                              ("🔍 Analyze",
+                               f"novel analyze {slug}"),
+                              ("🔔 Check releases",
+                               f"novel releases {slug}")),
+                [("🏠 Home", "menu")],
+            ]
+            rows = [r for r in rows if r]
+            if len(rows) > 1:
+                return rows
+
+    # ── novel directions — one button per copyable direction line ──
+    if "`/novel direction " in t:
+        import re as _re
+        rows = []
+        for slug, did in _re.findall(
+                r"`/novel direction ([a-z0-9][a-z0-9\-]*) "
+                r"([a-z0-9][a-z0-9\-]*)`", t):
+            btn = _personal_btn(f"🧭 {did}",
+                                f"novel direction {slug} {did}")
+            if btn is not None:
+                rows.append([btn])
+        if rows:
+            rows.append([("🏠 Home", "menu")])
+            return rows
+
     # ── novel follow / read — Read / Continue on the named slug ──
     # The follow reply names "/novel read <slug>" (and, when the
     # whole story is in, "/novel continue <slug>"); the buttons run

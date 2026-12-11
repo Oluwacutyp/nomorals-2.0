@@ -4651,8 +4651,13 @@ class PartnerRuntime(
                 # engine below does the reading itself, immediately
                 # on the discovery event.  Idempotent by name.
                 try:
-                    from ...books.jobs import ensure_story_jobs
+                    from ...books.jobs import (
+                        ensure_novel_cadence_jobs, ensure_story_jobs)
                     ensure_story_jobs(self._scheduler)
+                    ensure_novel_cadence_jobs(
+                        self._scheduler,
+                        getattr(self.context.settings,
+                                "workspace_dir", None))
                 except Exception as exc:  # noqa: BLE001 - optional
                     _log.warning("story discovery job not "
                                  "registered: %s", exc)

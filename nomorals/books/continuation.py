@@ -119,8 +119,13 @@ class StoryContinuer:
     def _any_chapter_text(self, slug: str, number: int, final: int) -> str:
         """Chapter text across the seam: source chapters up to the
         story's end, Devon's written chapters beyond it."""
-        if final and number > final:
-            return self._continuation_text(slug, number)
+        if number > final:
+            # includes final == 0 (original novels: every chapter is
+            # Devon-written, there is no source to fetch from)
+            path = (self.reader.story_dir(slug) / "continuations"
+                    / f"chapter-{number:05d}.md")
+            if path.exists() or not final:
+                return self._continuation_text(slug, number)
         try:
             return self.reader.chapter_text(slug, number)
         except ReaderError:
@@ -296,11 +301,53 @@ class StoryContinuer:
                     "verdict": "voice check failed — reported, not blocking"}
 
     # ── writing ───────────────────────────────────────────────────────────
+    def compose_chapter(self, slug: str, title: str, bible: StoryBible,
+                        chapter_no: int, *, words: int = 1500,
+                        direction: str = "", brief: str = "",
+                        final: int = 0, seed_salt: int = 0) -> str:
+        """Compose ONE chapter's text WITHOUT persisting or digesting it.
+
+        The novel engine's QA gate needs the draft before anything is
+        saved: a failed chapter is reworked, never shipped and then
+        apologised for.  ``brief`` is this chapter's arc brief (beat,
+        threads, POV); it rides with ``direction`` on EVERY chapter,
+        unlike the legacy direction which only steered chapter 1.
+        Model when one answers, heuristic composer as the floor.
+        """
+        tails: list[str] = []
+        anchor_text = ""
+        for num in (chapter_no - 3, chapter_no - 2, chapter_no - 1):
+            if num < 1:
+                continue
+            try:
+                text_n = self._any_chapter_text(slug, num, final)
+            except ReaderError:
+                continue
+            if num == chapter_no - 1:
+                anchor_text = text_n
+                tails.append(_tail(text_n, 8000))
+            else:
+                tails.append(_tail(text_n, 3000))
+        scene = self._final_scene_anchor(anchor_text, bible) \
+            if anchor_text else None
+        steer = "\n".join(p for p in (direction.strip(), brief.strip())
+                          if p)
+        text = self._model_continuation(
+            bible, chapter_no, tails, words, steer,
+            temperature=0.7 + 0.05 * (seed_salt % 5), scene=scene)
+        if not text:
+            text = self._compose_continuation(
+                bible, chapter_no, tails, words, steer,
+                seed_salt=seed_salt, scene=scene)
+        return text
+
     def continue_story(self, slug: str, n: int = 1, *,
                        words: int = 1500,
                        direction: str = "",
                        takes: int = 1,
-                       from_chapter: int = 0) -> dict[str, Any]:
+                       from_chapter: int = 0,
+                       briefs: list[str] | None = None,
+                       label: str = "") -> dict[str, Any]:
         """Write ``n`` new chapters continuing the story.
 
         Anchored at the story's TRUE END: the library is ingested to
@@ -330,11 +377,16 @@ class StoryContinuer:
             anchor = max([final, *written])
         written_out: list[dict[str, Any]] = []
         last = anchor
-        for _ in range(max(1, n)):
+        for i in range(max(1, n)):
             chapter_no = last + 1
+            # per-chapter briefs steer EVERY chapter; the legacy bare
+            # direction still only steers the first (unchanged contract)
+            brief = briefs[i] if briefs and i < len(briefs) else ""
+            steer = "\n".join(p for p in (direction, brief) if p) \
+                if brief else direction
             result = self._write_one(slug, story.title, bible, chapter_no,
-                                     words=words, direction=direction,
-                                     takes=takes, final=final)
+                                     words=words, direction=steer,
+                                     takes=takes, final=final, label=label)
             written_out.append(result)
             last = chapter_no
             # digest back into the bible so continuity compounds
@@ -342,7 +394,8 @@ class StoryContinuer:
                 slug, [(chapter_no, result["title"], result["text"])])
             self._update_summary(bible, chapter_no, result["text"])
             self.bibles.save(bible)
-            direction = ""  # only the first chapter takes a direction
+            if not briefs:
+                direction = ""  # only the first chapter takes a direction
         return {"slug": slug, "title": story.title,
                 "chapters": written_out,
                 "continued_from_chapter": anchor,
@@ -374,7 +427,7 @@ class StoryContinuer:
     def _write_one(self, slug: str, title: str, bible: StoryBible,
                    chapter_no: int, *, words: int,
                    direction: str, takes: int = 1,
-                   final: int = 0) -> dict[str, Any]:
+                   final: int = 0, label: str = "") -> dict[str, Any]:
         # immediate continuity: tails of the last three chapters — the
         # story's actual last chapters (source tail, then any chapters
         # Devon already wrote beyond it).  The final chapter rides
@@ -426,7 +479,8 @@ class StoryContinuer:
         out_dir = self.reader.story_dir(slug) / "continuations"
         out_dir.mkdir(exist_ok=True)
         path = out_dir / f"chapter-{chapter_no:05d}.md"
-        path.write_text(f"# {ch_title}\n\n*Devon continuation — chapter {chapter_no}*\n\n{text}\n",
+        header = label or f"Devon continuation — chapter {chapter_no}"
+        path.write_text(f"# {ch_title}\n\n*{header}*\n\n{text}\n",
                         encoding="utf-8")
         # alternate takes live next to the chapter, pickable later
         for alt in alt_takes:
@@ -825,12 +879,23 @@ class StoryContinuer:
         and padding beats rotate without replacement, and padding
         stops when the facts run out rather than looping.
         """
+        # The seed carries the steering text too: two chapters with
+        # different briefs must not draw the same textures/beats just
+        # because the bible barely moved between them (the repetition
+        # bug — consecutive heuristic chapters shared their opener,
+        # hottest thread, dialogue and rule lines verbatim).
         seed = int.from_bytes(hashlib.md5(
-            f"{bible.story_slug}|{chapter_no}|{seed_salt}".encode("utf-8")
+            f"{bible.story_slug}|{chapter_no}|{seed_salt}|{direction}"
+            .encode("utf-8")
         ).digest()[:4], "little")
         rng = random.Random(seed)
-        threads = bible.open_threads()
-        thread = max(threads, key=lambda t: t.heat) if threads else None
+        threads = sorted(bible.open_threads(),
+                         key=lambda t: t.heat, reverse=True)
+        # rotate the focal thread across the hottest few by chapter, so
+        # chapter N+1 advances a different live thread than chapter N
+        # instead of re-staging the same task every time
+        thread = (threads[chapter_no % min(3, len(threads))]
+                  if threads else None)
         chars = bible.characters
         protag = next((c for c in chars if c.role == "protagonist"), None)
         if protag is None and chars:
@@ -863,11 +928,26 @@ class StoryContinuer:
         # place, the live task with its deadline and stakes, the time
         # pressure from the closing scene.
         place_bit = f" at {place}" if place else ""
+        openers = (
+            f"{lead} had not moved{place_bit}.",
+            f"{lead} was already moving{place_bit} before the "
+            f"echo of the last moment faded.",
+            f"By the time {lead} looked up{place_bit}, the "
+            f"situation had changed its shape.",
+            f"{lead} counted the exits{place_bit}, then stopped "
+            f"pretending there was a clean way out.",
+        )
+        open_text = openers[chapter_no % len(openers)]
         if thread:
-            open_text = (f"{lead} had not moved{place_bit}. "
-                         f"The task was plain: {thread.summary.rstrip('.')}.")
-        else:
-            open_text = f"{lead} had not moved{place_bit}."
+            open_text += rng.choice([
+                f" The task was plain: {thread.summary.rstrip('.')}.",
+                f" Nothing had changed about the job: "
+                f"{thread.summary.rstrip('.')}.",
+                f" It still came down to one thing. "
+                f"{thread.summary.rstrip('.')}.",
+                f" The deadline had not moved. "
+                f"{thread.summary.rstrip('.')}.",
+            ])
         if time_nouns:
             open_text += f" The {time_nouns[0]} was nearly gone."
         paras.append(_with_texture(open_text))
@@ -888,11 +968,25 @@ class StoryContinuer:
             clause = self._thread_first_clause(thread.summary)
             who = (speaker or lead).split()[0]
             line = clause[0].upper() + clause[1:] if clause else clause
-            paras.append(f"\"{line}.\" — {who}")
+            paras.append(rng.choice([
+                f'"{line}." — {who}',
+                f'"{line}," {who} said, and nobody argued.',
+                f'{who} said it plainly, the way people say things '
+                f'they have already decided: "{line}."',
+                f'"And if we fail?" {who} asked. Nobody answered '
+                f'that one.',
+            ]))
         # 5. action turn — the lead closes on the opposing force.
         if opponent:
-            paras.append(_with_texture(
-                f"{lead} closed the distance to {opponent}."))
+            paras.append(_with_texture(rng.choice([
+                f"{lead} closed the distance to {opponent}.",
+                f"{lead} did not look away from {opponent}. "
+                f"Looking away was how people lost.",
+                f"Between {lead} and {opponent} there was exactly "
+                f"enough ground for one bad decision.",
+                f"{opponent} smiled first. {lead} had been counting "
+                f"on that.",
+            ])))
         else:
             paras.append(_with_texture(
                 f"{lead} moved before doubt could finish its sentence — "
@@ -901,30 +995,150 @@ class StoryContinuer:
         if opponent and thread:
             clause = self._thread_first_clause(thread.summary)
             lowered = clause[0].lower() + clause[1:] if clause else clause
-            paras.append(_with_texture(
-                f"But {opponent} had been waiting — of course {opponent} "
-                f"had been waiting — and {lowered} would not come cheap."))
+            paras.append(_with_texture(rng.choice([
+                f"But {opponent} had been waiting, and it would "
+                f"not come cheap.",
+                f"The price of it changed while {lead} watched. "
+                f"Yes, still the same job — but not the way anyone "
+                f"had planned it.",
+                f"What {opponent} wanted was simpler and worse. "
+                f"{lead} would have to give something up first.",
+                f"Somewhere behind {opponent}, a door closed that "
+                f"{lead} had not known was open.",
+            ])))
         else:
             paras.append(_with_texture(self._complication(
                 rng, lead, opponent or None, thread)))
+        # 6b. middle beats from the bible's facts, rotated by chapter
+        # so consecutive chapters draw different material — locations,
+        # cast states, relationships, recent arcs.
+        middle: list[str] = []
+        locs = sorted(bible.locations, key=lambda x: x.last_seen,
+                      reverse=True)
+        if locs:
+            loc = locs[chapter_no % len(locs)]
+            if loc.note:
+                middle.append(
+                    f"{loc.name} had not changed. {loc.note[:180]}")
+        cast = [c for c in chars if c.name != lead]
+        if cast:
+            other = cast[chapter_no % len(cast)]
+            if other.state:
+                fact = self._state_fact(other.state, other.name)
+                if fact:
+                    middle.append(fact)
+            elif other.relationships:
+                middle.append(
+                    f"{other.name} was still bound up in it: "
+                    f"{other.relationships[0][:160]}.")
+        if bible.recaps:
+            recap = bible.recaps[chapter_no % len(bible.recaps)]
+            middle.append(
+                f"What had happened between chapters {recap.start} "
+                f"and {recap.end} still sat in the room with them.")
+        rng.shuffle(middle)
+        for beat in middle[:2]:
+            paras.append(_with_texture(beat))
+        # scene beats: concrete staged action, drawn without
+        # replacement per chapter — the heuristic floor must invent
+        # NEW scene material each chapter, not re-stage the digest
+        scene_place = place or "the road"
+        scene_beats = [
+            f"{lead} tested the ground at {scene_place} with one "
+            f"boot before trusting it with full weight. Old habits. "
+            f"Good ones.",
+            f"A servant crossed {scene_place} carrying something "
+            f"covered, and did not look at {lead}. People who did "
+            f"not look were usually carrying the interesting things.",
+            f"{lead} counted heartbeats instead of seconds. "
+            f"Heartbeats could not be argued with.",
+            f"Somewhere close, metal rang against stone, once, and "
+            f"then whoever it was thought better of it.",
+            f"{lead} found the mark someone had scratched at "
+            f"{scene_place} and rubbed it out with a thumb. "
+            f"Let them wonder.",
+            f"The light changed. {lead} had been waiting for "
+            f"exactly that, and moved with it.",
+            f"{opponent or 'Someone'} laughed at the wrong moment, "
+            f"and the sound told {lead} more than the words had.",
+            f"{lead} ate standing up, without tasting it, the way "
+            f"soldiers and thieves do.",
+            f"A dog followed {lead} for fifty paces at "
+            f"{scene_place}, decided against it, and left with "
+            f"dignity intact.",
+            f"{lead} rehearsed the lie twice, quietly, then threw "
+            f"it away. The truth, trimmed, would travel faster.",
+            f"Rain threatened and did not arrive. {lead} took that "
+            f"as the day's one honest mercy.",
+            f"{lead} checked the exits again. One had been blocked "
+            f"since morning. Interesting.",
+            f"An old woman at {scene_place} sold {lead} tea and "
+            f"refused the coin. 'For luck,' she said, which meant "
+            f"the opposite.",
+            f"{lead} listened to the building settle, board by "
+            f"board, mapping it by sound.",
+            f"A bell counted an hour nobody had asked for. "
+            f"{lead} counted with it, out of spite.",
+            f"{lead} traded a coin for news and got change in "
+            f"rumours, most of them counterfeit.",
+            f"The stairs at {scene_place} complained under "
+            f"{lead}, step by step, like an old witness.",
+            f"{lead} wrote nothing down. Paper could be read by "
+            f"the wrong eyes; memory only by the right ones.",
+            f"Someone had left food wrapped in cloth at "
+            f"{scene_place}. {lead} left it. Gifts had hooks.",
+            f"{lead} watched the crowd sort itself into people "
+            f"hurrying and people pretending not to.",
+            f"Cold found the gap in {lead}'s coat and made a "
+            f"home there. Fine. Cold kept a person honest.",
+            f"{lead} practised the first three words of the "
+            f"conversation and discarded all of them.",
+        ]
+        rng.shuffle(scene_beats)
+        for beat in scene_beats[:4]:
+            paras.append(beat)
         # 7. hook — end on the stakes.
         consequence = self._thread_consequence(thread.summary) \
             if thread else ""
         if consequence:
-            paras.append(f"One way or another, {consequence}.")
+            paras.append(rng.choice([
+                f"One way or another, {consequence}.",
+                f"If they were wrong, {consequence}. That was the "
+                f"shape of it now.",
+                f"Behind them, the way back had already closed. "
+                f"Ahead: {consequence}, or something worse.",
+            ]))
         else:
             paras.append(_with_texture(self._hook(rng, lead, thread)))
         if direction:
-            paras.insert(3, direction.rstrip(".") + ".")
+            # only the steering's first sentence becomes prose; the
+            # rest is instruction (briefs, QA feedback) for the model
+            # path and must never leak into the chapter as meta-text
+            sentences = re.split(r"(?<=[.!?])\s+",
+                                 direction.strip())
+            first = " ".join(sentences[:2])
+            paras.insert(3, first.rstrip(".")[:400] + ".")
         # pad toward the word target with unused fact-beats, never repeats
         text = "\n\n".join(paras)
         padding: list[str] = []
-        for other in threads[1:3]:
+        others = [t for t in threads if t is not thread]
+        for other in others[:2]:
             padding.append(
                 f"{lead} had not forgotten: {other.summary.rstrip('.')}.")
-        for rule in bible.world_rules[:2]:
-            padding.append(
-                f"The old rule held, as it always did: {rule.rstrip('.')}.")
+        # rotate which world rules surface, by chapter — the same two
+        # rule lines in every chapter was half the repetition bug
+        rules = list(bible.world_rules)
+        if rules:
+            start = chapter_no % len(rules)
+            rules = rules[start:] + rules[:start]
+        for rule in rules[:2]:
+            padding.append(rng.choice([
+                f"The old rule held, as it always did: "
+                f"{rule.rstrip('.')}.",
+                f"Nobody had repealed the rule. {rule.rstrip('.')}.",
+                f"It was written over the gate for a reason: "
+                f"{rule.rstrip('.')}.",
+            ]))
         for entry in bible.lore:
             if entry.kind == "rule" and entry.text:
                 if any(entry.text[:60].lower()
@@ -937,7 +1151,7 @@ class StoryContinuer:
                     f"{entry.text.rstrip('.')[:200]}.")
                 break
         for beat in padding:
-            if count_words(text) >= words * 0.5:
+            if count_words(text) >= words * 0.8:
                 break
             text = text + "\n\n" + _with_texture(beat)
         return text

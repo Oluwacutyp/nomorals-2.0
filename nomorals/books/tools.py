@@ -19,6 +19,22 @@
     story_lorebook       lorebook injection preview (keyed entries)
     story_continue       continue a story (takes=N for alternate takes)
 
+    Novel continuation engine:
+    novel_search / novel_add / novel_import_text / novel_status
+    novel_directions / novel_plan_arc / novel_plan_completion
+    novel_write (chapter|arc|complete) / novel_complete / novel_read
+    novel_check_releases / novel_reconcile
+    novel_link_universe / novel_universe
+    novel_analyze / novel_create_original / novel_set_mode
+    novel_style_profile / novel_feedback
+
+    Literary house:
+    literary_roster / literary_personas
+    literary_create_persona / literary_work
+    literary_collaborate / literary_beta_panel
+    literary_queue_work / literary_run_queue
+    literary_debate
+
     Branches:
     branch_fork / branch_write / branch_list / branch_merge
     branch_tree / branch_choice / branch_diff
@@ -133,6 +149,184 @@ def _render_class_shelf(view: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 __all__ = ["register"]
+
+
+#: Built-in demo premise when /novel demo gets no title.
+DEMO_PREMISE = ("A night-market cook in a cultivation city levels "
+                "up by feeding dragons, one impossible dish at a "
+                "time")
+
+
+def _chapter_metrics(chapter: dict) -> dict:
+    qa = chapter.get("qa") if isinstance(chapter.get("qa"), dict) \
+        else {}
+    scores = qa.get("scores") if isinstance(qa.get("scores"), dict) \
+        else {}
+    return {
+        "overall": scores.get("overall", qa.get("score")),
+        "style": chapter.get("style_score",
+                             scores.get("style", qa.get("style"))),
+        "continuity": scores.get("continuity"),
+        "repetition": scores.get("repetition"),
+        "tension": scores.get("tension",
+                              chapter.get("tension")),
+        "human_likeness": scores.get("human_likeness"),
+        "verdict": qa.get("verdict"),
+    }
+
+
+def _run_novel_demo(context, title: str = "", user: str = "",
+                    progress=None, engine=None, house=None) -> dict:
+    """The proof loop, end to end: add/import → analyze → outline →
+    write a chapter → editor/critic/beta panel → delivered sample
+    with metrics.  Each stage reports through ``progress`` and a
+    failed stage is recorded, never fatal to the rest."""
+    if engine is None:
+        from .novel_engine import NovelEngine
+
+        engine = NovelEngine(context)
+    if house is None:
+        try:
+            from .literary_house import LiteraryHouse
+
+            house = LiteraryHouse(context)
+        except Exception:  # noqa: BLE001 - panel is best-effort
+            house = None
+    stages: list[dict] = []
+
+    def _stage(name, fn):
+        if progress:
+            progress(name)
+        try:
+            result = fn()
+            stages.append({"stage": name, "ok": True})
+            return result
+        except Exception as exc:  # noqa: BLE001 - recorded, not fatal
+            stages.append({"stage": name, "ok": False,
+                           "error": f"{type(exc).__name__}: {exc}"})
+            return None
+
+    if title:
+        added = _stage("add", lambda: engine.add(title, user=user))
+        if added and added.get("status") == "candidates":
+            added = _stage("add-pick-1", lambda: engine.add(
+                title, pick=1, user=user))
+        slug = str((added or {}).get("slug") or "")
+    else:
+        created = _stage("create-original", lambda:
+                         engine.create_original(
+                             DEMO_PREMISE, genre="fantasy", user=user))
+        slug = str((created or {}).get("slug") or "")
+    if not slug:
+        return {"ok": False, "slug": "", "stages": stages,
+                "error": "could not add/create the demo novel"}
+    analysis = _stage("analyze", lambda: engine.analyze(slug))
+    outline = _stage("outline",
+                     lambda: engine.plan_completion(slug))
+    written = _stage("write", lambda: engine.write(
+        slug, n=1, user=user))
+    chapters = (written or {}).get("chapters") or []
+    chapter = chapters[0] if chapters else {}
+    number = chapter.get("number")
+    panel = editor = critic = None
+    if house is not None and number:
+        panel = _stage("beta-panel", lambda: house.beta_panel(
+            f"{slug}:{number}"))
+        editor = _stage("editor", lambda: house.work(
+            "editor", f"edit chapter {number} of {slug}"))
+        critic = _stage("critic", lambda: house.work(
+            "critic", f"critique chapter {number} of {slug}"))
+    return {
+        "ok": bool(chapter), "slug": slug, "title": title,
+        "stages": stages,
+        "analysis": analysis, "outline": outline,
+        "chapter": {k: chapter.get(k) for k in
+                    ("number", "title", "text", "words")},
+        "metrics": _chapter_metrics(chapter),
+        "panel": panel, "editor": editor, "critic": critic,
+    }
+
+
+def _novel_scores(engine, slug: str) -> dict:
+    """Stored per-chapter QA scores, however the engine exposes
+    them (scores() seam, else status payload)."""
+    getter = getattr(engine, "scores", None) or \
+        getattr(engine, "qa_scores", None)
+    if callable(getter):
+        result = getter(slug) or {}
+        rows = result.get("chapters") or result.get("scores") \
+            if isinstance(result, dict) else result
+        return {"slug": slug, "chapters": list(rows or [])}
+    status = engine.status(slug) or {}
+    rows = (status.get("scores") or status.get("qa_scores")
+            or status.get("chapter_scores") or [])
+    return {"slug": slug, "chapters": list(rows)}
+
+
+def _cadence_path(context):
+    from pathlib import Path
+
+    settings = getattr(context, "settings", None)
+    root = getattr(settings, "workspace_dir", None) \
+        if settings else None
+    base = Path(root) if root else Path.cwd() / "workspace"
+    return base / "books" / "novel_cadence.json"
+
+
+def _novel_cadence_set(context, slug: str, cadence: str,
+                       hour: int = 9) -> dict:
+    """Persist a novel's chapter-drop cadence and register the
+    scheduler job when a scheduler is reachable on the context;
+    otherwise the persisted setting carries the exact job spec a
+    boot hook must register (reported, not silently dropped)."""
+    import json
+
+    cadence = (cadence or "off").strip().lower()
+    if cadence not in ("daily", "weekly", "off"):
+        raise ValueError("cadence must be daily|weekly|off")
+    hour = min(23, max(0, int(hour)))
+    path = _cadence_path(context)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = {}
+    if path.exists():
+        try:
+            data = json.loads(path.read_text())
+        except Exception:  # noqa: BLE001 - start clean, keep setting
+            data = {}
+    spec = {"daily": f"daily {hour:02d}:00",
+            "weekly": f"cron 0 {hour} * * 1"}.get(cadence, "")
+    job_name = f"novel cadence {slug}"
+    entry = {"slug": slug, "cadence": cadence, "hour": hour,
+             "job_name": job_name, "spec": spec,
+             "tool": "novel_write",
+             "args": {"slug": slug, "n": 1}}
+    if cadence == "off":
+        data.pop(slug, None)
+    else:
+        data[slug] = entry
+    path.write_text(json.dumps(data, indent=2))
+    scheduled = False
+    hook_needed = cadence != "off"
+    scheduler = getattr(context, "scheduler", None)
+    if scheduler is not None:
+        try:
+            have = {j.get("name") for j in scheduler.list_jobs()}
+            if cadence == "off":
+                if job_name in have:
+                    scheduler.remove(job_name)
+                scheduled, hook_needed = True, False
+            else:
+                if job_name in have:
+                    scheduler.remove(job_name)
+                scheduler.add(job_name, spec, "tool",
+                              {"tool": "novel_write",
+                               "args": {"slug": slug, "n": 1}},
+                              routine=True)
+                scheduled, hook_needed = True, False
+        except Exception as exc:  # noqa: BLE001 - persisted anyway
+            entry["schedule_error"] = f"{type(exc).__name__}: {exc}"
+    return {**entry, "persisted": str(path),
+            "scheduled": scheduled, "hook_needed": hook_needed}
 
 
 def register(registry: Any) -> None:
@@ -596,9 +790,13 @@ def register(registry: Any) -> None:
             "Continue a read story in its own voice — new chapter(s) that "
             "respect the auto-built bible (cast, open threads, world "
             "rules). The owner's example: keep 'My Vampire System' going "
-            "past its ending. Saved under the story's continuations/."
+            "past its ending. Saved under the story's continuations/. "
+            "Capability is NET_OUT (not FS_WRITE): continuing may first "
+            "ingest/fetch missing official chapters over the network, "
+            "and the registry carries one capability per tool, so the "
+            "network reach is the one declared."
         ),
-        capability=Capability.FS_WRITE,
+        capability=Capability.NET_OUT,
         parameters={
             "slug": "str — the followed story slug",
             "n": "int (optional, 1) — how many chapters to write",
@@ -614,6 +812,586 @@ def register(registry: Any) -> None:
 
         return StoryContinuer(context).continue_story(
             slug, n=n, words=words, direction=direction, takes=takes)
+
+    # ── novel continuation engine ───────────────────────────────────
+    def _novel() -> Any:
+        from .novel_engine import NovelEngine
+
+        return NovelEngine(context)
+
+    @registry.register(
+        "novel_search",
+        description=(
+            "Search every story archive for a novel by name — ranked "
+            "candidates (title, author, source, URL, latest chapter) "
+            "for novel_add to pick from. The find step of the novel "
+            "continuation engine."
+        ),
+        capability=Capability.NET_OUT,
+        parameters={
+            "query": "str — novel name to search",
+            "limit": "int (optional) — max candidates",
+        },
+    )
+    def novel_search(query: str, *, limit: int = 0) -> dict[str, Any]:
+        return _novel().search(query, limit=limit or None)
+
+    @registry.register(
+        "novel_add",
+        description=(
+            "Add a novel by name or link: searches the archives, "
+            "follows the match and ingests it whole (library + bible) "
+            "so it can be continued. Ambiguous names return "
+            "candidates instead — call again with pick=<n>."
+        ),
+        capability=Capability.NET_OUT,
+        parameters={
+            "query": "str — novel name or archive URL",
+            "pick": "int (optional) — candidate number from a "
+                    "previous candidates reply",
+            "user": "str (optional) — who is adding it",
+        },
+    )
+    def novel_add(query: str, *, pick: int = 0,
+                  user: str = "") -> dict[str, Any]:
+        return _novel().add(query, pick=pick or None, user=user)
+
+    @registry.register(
+        "novel_import_text",
+        description=(
+            "Import pasted novel text as a followed story (title + "
+            "the text so far), ready for bible digestion and "
+            "continuation — for stories no archive carries."
+        ),
+        capability=Capability.FS_WRITE,
+        parameters={
+            "title": "str — the novel's title",
+            "text": "str — the story text so far",
+            "author": "str (optional)",
+            "user": "str (optional) — who is importing it",
+        },
+    )
+    def novel_import_text(title: str, text: str, *, author: str = "",
+                          user: str = "") -> dict[str, Any]:
+        return _novel().import_text(title, text, author=author,
+                                    user=user)
+
+    @registry.register(
+        "novel_status",
+        description=(
+            "A followed novel's full state: official latest vs "
+            "ingested vs bible canon vs continuation head, "
+            "divergence chapter, chosen direction, planned arc, "
+            "official ongoing/completed, completion state."
+        ),
+        capability=Capability.FS_READ,
+        parameters={"slug": "str — the novel slug"},
+    )
+    def novel_status(slug: str) -> dict[str, Any]:
+        return _novel().status(slug)
+
+    @registry.register(
+        "novel_directions",
+        description=(
+            "The directions a novel's continuation can take (faithful "
+            "and its rivals), each with a summary and the open "
+            "threads it pulls on. Pick one with novel_write's "
+            "direction, or set it as the standing direction."
+        ),
+        capability=Capability.FS_READ,
+        parameters={"slug": "str — the novel slug"},
+    )
+    def novel_directions(slug: str) -> dict[str, Any]:
+        return _novel().directions(slug)
+
+    @registry.register(
+        "novel_plan_arc",
+        description=(
+            "Plan the next arc of a novel's continuation: per-chapter "
+            "briefs in the chosen direction, saved as the standing "
+            "arc novel_write(mode='arc') then writes whole."
+        ),
+        capability=Capability.FS_WRITE,
+        parameters={
+            "slug": "str — the novel slug",
+            "direction": "str (optional, faithful) — direction id",
+            "chapters": "int (optional, 10) — chapters to plan",
+        },
+    )
+    def novel_plan_arc(slug: str, *, direction: str = "faithful",
+                       chapters: int = 10) -> dict[str, Any]:
+        return _novel().plan_arc(slug, direction=direction,
+                                 chapters=chapters)
+
+    @registry.register(
+        "novel_plan_completion",
+        description=(
+            "Plan how a novel ENDS: the full completion outline from "
+            "the continuation head to a landed finale, in the chosen "
+            "direction. novel_complete then writes it."
+        ),
+        capability=Capability.FS_WRITE,
+        parameters={
+            "slug": "str — the novel slug",
+            "direction": "str (optional, faithful) — direction id",
+        },
+    )
+    def novel_plan_completion(slug: str, *,
+                              direction: str = "faithful"
+                              ) -> dict[str, Any]:
+        return _novel().plan_completion(slug, direction=direction)
+
+    @registry.register(
+        "novel_write",
+        description=(
+            "Write continuation chapter(s) of a followed novel past "
+            "the author's last chapter, in its own voice, QA-checked "
+            "against the bible. mode='chapter' writes n chapters, "
+            "mode='arc' writes the whole planned arc, "
+            "mode='complete' writes to the planned ending, mode='unending' keeps the story going without a planned end. "
+            "Capability is NET_OUT: writing may first ingest/fetch "
+            "missing official chapters, and the registry carries one "
+            "capability per tool."
+        ),
+        capability=Capability.NET_OUT,
+        parameters={
+            "slug": "str — the novel slug",
+            "n": "int (optional, 1) — chapters to write (chapter mode)",
+            "direction": "str (optional, faithful) — direction id",
+            "words": "int (optional) — target words per chapter",
+            "mode": "str (optional, chapter) — continue_ongoing | sequel | "
+                    "original_ending | original_unending | "
+                    "continue_unending | extended_ending | "
+                    "chapter | arc | complete | unending (legacy)",
+            "user": "str (optional) — who asked",
+        },
+    )
+    def novel_write(slug: str, *, n: int = 1,
+                    direction: str = "faithful", words: int = 0,
+                    mode: str = "chapter",
+                    user: str = "") -> dict[str, Any]:
+        return _novel().write(slug, n=n, direction=direction,
+                              words=words or None, user=user,
+                              mode=mode)
+
+    @registry.register(
+        "novel_complete",
+        description=(
+            "Complete a novel: write every remaining chapter from "
+            "the continuation head to the planned ending. Long-"
+            "running. Capability is NET_OUT for the same ingest "
+            "reason as novel_write."
+        ),
+        capability=Capability.NET_OUT,
+        parameters={
+            "slug": "str — the novel slug",
+            "direction": "str (optional, faithful) — direction id",
+            "words": "int (optional) — target words per chapter",
+            "user": "str (optional) — who asked",
+            "mode": "str (optional) — one of the six modes "
+                    "(continue_ongoing | sequel | original_ending | "
+                    "original_unending | continue_unending | "
+                    "extended_ending)",
+        },
+    )
+    def novel_complete(slug: str, *, direction: str = "faithful",
+                       words: int = 0, user: str = "",
+                       mode: str = "") -> dict[str, Any]:
+        engine = _novel()
+        if mode:
+            # complete() takes no mode: the standing mode is set
+            # first (an unending mode then refuses honestly).
+            engine.set_mode(slug, mode, user=user)
+        return engine.complete(slug, direction=direction,
+                               words=words or None, user=user)
+
+    @registry.register(
+        "novel_read",
+        description=(
+            "Read one chapter of a followed novel — official "
+            "chapters and continuations past the author's end alike "
+            "(kind says which). No chapter = this user's next "
+            "chapter. May fetch an unheld official chapter."
+        ),
+        capability=Capability.NET_OUT,
+        parameters={
+            "slug": "str — the novel slug",
+            "chapter": "int (optional) — chapter number; omit for "
+                       "the user's next",
+            "user": "str (optional) — whose place to advance",
+        },
+    )
+    def novel_read(slug: str, *, chapter: int = 0,
+                   user: str = "") -> dict[str, Any]:
+        return _novel().read(slug, chapter or None, user=user)
+
+    @registry.register(
+        "novel_check_releases",
+        description=(
+            "Check whether the author published new official "
+            "chapters since the continuation diverged — reports the "
+            "official latest, how many are new, and the divergence "
+            "chapter novel_reconcile would settle."
+        ),
+        capability=Capability.NET_OUT,
+        parameters={"slug": "str — the novel slug"},
+    )
+    def novel_check_releases(slug: str) -> dict[str, Any]:
+        return _novel().check_releases(slug)
+
+    @registry.register(
+        "novel_reconcile",
+        description=(
+            "Reconcile a continuation with new official chapters: "
+            "keep_both (both lines stand), adopt_official (the "
+            "author's line wins), or merge (fold the official "
+            "chapters into the continuation's bible/arc)."
+        ),
+        capability=Capability.FS_WRITE,
+        parameters={
+            "slug": "str — the novel slug",
+            "mode": "str (optional, keep_both) — keep_both | "
+                    "adopt_official | merge",
+        },
+    )
+    def novel_reconcile(slug: str, *, mode: str = "keep_both"
+                        ) -> dict[str, Any]:
+        return _novel().reconcile(slug, mode=mode)
+
+    @registry.register(
+        "novel_link_universe",
+        description=(
+            "Link two or more followed novels into one shared "
+            "universe, so continuations honour the shared world, "
+            "cast and timeline across all of them."
+        ),
+        capability=Capability.FS_WRITE,
+        parameters={
+            "slugs": "str — comma-separated novel slugs (2+)",
+            "name": "str (optional) — the universe's name",
+        },
+    )
+    def novel_link_universe(slugs: str, *, name: str = ""
+                            ) -> dict[str, Any]:
+        parts = [s.strip() for s in str(slugs).split(",")
+                 if s.strip()]
+        return _novel().link_universe(parts, name=name)
+
+    @registry.register(
+        "novel_universe",
+        description=(
+            "The universe a novel belongs to: its name and every "
+            "linked member novel."
+        ),
+        capability=Capability.FS_READ,
+        parameters={"slug": "str — the novel slug"},
+    )
+    def novel_universe(slug: str) -> dict[str, Any]:
+        return _novel().universe(slug)
+
+    @registry.register(
+        "novel_analyze",
+        description=(
+            "Analyze a followed novel: its themes, trajectory, "
+            "character motivations and open threads — the read on "
+            "the story that steers directions and continuations."
+        ),
+        capability=Capability.FS_READ,
+        parameters={"slug": "str — the novel slug"},
+    )
+    def novel_analyze(slug: str) -> dict[str, Any]:
+        return _novel().analyze(slug)
+
+    @registry.register(
+        "novel_create_original",
+        description=(
+            "Create an original novel from a title or premise at "
+            "the novel-engine standard — its own bible, directions, "
+            "arcs and continuation (chapter/arc/complete/unending) "
+            "from birth. Capability is NET_OUT: creation may "
+            "research/ingest reference material, and the registry "
+            "carries one capability per tool."
+        ),
+        capability=Capability.NET_OUT,
+        parameters={
+            "title_or_premise": "str — title or premise",
+            "genre": "str (optional) — genre",
+            "user": "str (optional) — who asked",
+        },
+    )
+    def novel_create_original(title_or_premise: str, *,
+                              genre: str = "",
+                              user: str = "") -> dict[str, Any]:
+        return _novel().create_original(title_or_premise,
+                                        genre=genre, user=user)
+
+    @registry.register(
+        "novel_set_mode",
+        description=(
+            "Set a novel's standing mode — how its continuation "
+            "relates to the original: continue_ongoing (keep pace "
+            "with the running original), sequel (new story after "
+            "the end), original_ending (finish an original), "
+            "original_unending (an original without end), "
+            "continue_unending (continue indefinitely), "
+            "extended_ending (stretch the ending further)."
+        ),
+        capability=Capability.FS_WRITE,
+        parameters={
+            "slug": "str — the novel slug",
+            "mode": "str — continue_ongoing | sequel | "
+                    "original_ending | original_unending | "
+                    "continue_unending | extended_ending",
+            "user": "str (optional) — who asked",
+        },
+    )
+    def novel_set_mode(slug: str, mode: str, *, user: str = ""
+                       ) -> dict[str, Any]:
+        return _novel().set_mode(slug, mode, user=user)
+
+    @registry.register(
+        "novel_style_profile",
+        description=(
+            "A novel's style fingerprint: the author's measurable "
+            "voice (sentence rhythm, dialogue ratio, diction…) and "
+            "the ranges continuations are held inside."
+        ),
+        capability=Capability.FS_READ,
+        parameters={"slug": "str — the novel slug"},
+    )
+    def novel_style_profile(slug: str) -> dict[str, Any]:
+        return _novel().style_profile(slug)
+
+    @registry.register(
+        "novel_feedback",
+        description=(
+            "Record a reader's reaction to a continuation chapter "
+            "(continue | skip | praise | complaint | free text) — "
+            "feedback steers what gets written next."
+        ),
+        capability=Capability.FS_WRITE,
+        parameters={
+            "slug": "str — the novel slug",
+            "chapter": "int — chapter number",
+            "reaction": "str — continue | skip | praise | "
+                        "complaint | free text",
+            "user": "str (optional) — who reacted",
+        },
+    )
+    def novel_feedback(slug: str, chapter: int, reaction: str, *,
+                       user: str = "") -> dict[str, Any]:
+        return _novel().feedback(slug, chapter, reaction, user=user)
+
+    # ── literary house ──────────────────────────────────────────────
+    def _house() -> Any:
+        from .literary_house import LiteraryHouse
+
+        return LiteraryHouse(context)
+
+    @registry.register(
+        "literary_roster",
+        description=(
+            "The literary house roster: every role on staff "
+            "(authors, poets, editors, critics…) and its personas."
+        ),
+        capability=Capability.FS_READ,
+    )
+    def literary_roster() -> dict[str, Any]:
+        return _house().roster()
+
+    @registry.register(
+        "literary_personas",
+        description=(
+            "List literary-house personas, optionally one role's "
+            "(author | poet | editor | critic | …)."
+        ),
+        capability=Capability.FS_READ,
+        parameters={
+            "role": "str (optional) — restrict to one role",
+        },
+    )
+    def literary_personas(role: str = "") -> dict[str, Any]:
+        return _house().list_personas(role=role or None)
+
+    @registry.register(
+        "literary_create_persona",
+        description=(
+            "Create a literary-house persona in a role, with its "
+            "own name, voice and genre — a standing author/poet/"
+            "editor the house can put to work."
+        ),
+        capability=Capability.FS_WRITE,
+        parameters={
+            "role": "str — author | poet | editor | critic | …",
+            "name": "str (optional) — persona name",
+            "voice": "str (optional) — voice description",
+            "genre": "str (optional) — genre",
+        },
+    )
+    def literary_create_persona(role: str, *, name: str = "",
+                                voice: str = "", genre: str = ""
+                                ) -> dict[str, Any]:
+        return _house().create_persona(role, name=name, voice=voice,
+                                       genre=genre)
+
+    @registry.register(
+        "literary_work",
+        description=(
+            "Put one literary-house persona to work on a task — "
+            "address a specific author/poet/editor and get their "
+            "text back with attribution."
+        ),
+        capability=Capability.MODEL_CALL,
+        parameters={
+            "persona": "str — persona id or name",
+            "task": "str — what to write/do",
+        },
+    )
+    def literary_work(persona: str, task: str) -> dict[str, Any]:
+        return _house().work(persona, task)
+
+    @registry.register(
+        "literary_collaborate",
+        description=(
+            "Convene the literary house on one task: several "
+            "personas collaborate (draft, critique, edit) and the "
+            "house returns the combined text with attribution."
+        ),
+        capability=Capability.MODEL_CALL,
+        parameters={
+            "personas": "str — comma-separated persona ids/names; "
+                        "empty convenes by role",
+            "task": "str — what the house should produce",
+            "roles": "str (optional) — comma-separated roles to "
+                     "convene when personas is empty",
+        },
+    )
+    def literary_collaborate(personas: str, task: str, *,
+                             roles: str = "") -> dict[str, Any]:
+        house = _house()
+        names = [p.strip() for p in str(personas).split(",")
+                 if p.strip()]
+        if names:
+            return house.collaborate(names, task)
+        role_list = [r.strip() for r in roles.split(",") if r.strip()]
+        return house.convene(task, roles=role_list or None)
+
+    @registry.register(
+        "literary_beta_panel",
+        description=(
+            "Convene parallel beta readers on a chapter (or raw "
+            "text): independent verdicts per reader plus the "
+            "panel consensus — the house reads like a room, not "
+            "one opinion."
+        ),
+        capability=Capability.MODEL_CALL,
+        parameters={
+            "text_or_slug_chapter": "str — 'slug:chapter' or the "
+                                    "chapter text itself",
+            "n": "int (optional) — how many beta readers",
+        },
+    )
+    def literary_beta_panel(text_or_slug_chapter: str, *,
+                            n: int = 0) -> dict[str, Any]:
+        return _house().beta_panel(text_or_slug_chapter,
+                                   n=n or None)
+
+    @registry.register(
+        "literary_queue_work",
+        description=(
+            "Queue a commission for a literary-house persona — "
+            "work waits in the house queue until literary_run_queue "
+            "runs it."
+        ),
+        capability=Capability.FS_WRITE,
+        parameters={
+            "persona": "str — persona id or name",
+            "task": "str — the commission",
+        },
+    )
+    def literary_queue_work(persona: str, task: str
+                            ) -> dict[str, Any]:
+        return _house().queue_work(persona, task)
+
+    @registry.register(
+        "literary_run_queue",
+        description=(
+            "Run the literary house's commission queue: every "
+            "queued persona task executes and returns with "
+            "attribution."
+        ),
+        capability=Capability.MODEL_CALL,
+    )
+    def literary_run_queue() -> dict[str, Any]:
+        return _house().run_queue()
+
+    @registry.register(
+        "literary_debate",
+        description=(
+            "The literary house debates a topic or text: personas "
+            "argue their corners and the house returns the "
+            "transcript and verdict."
+        ),
+        capability=Capability.MODEL_CALL,
+        parameters={
+            "topic_or_text": "str — debate topic or text",
+        },
+    )
+    def literary_debate(topic_or_text: str) -> dict[str, Any]:
+        return _house().debate(topic_or_text)
+
+    @registry.register(
+        "novel_demo",
+        description=(
+            "The proof loop in one call: add a novel by title (or "
+            "create the built-in original premise), analyze it, "
+            "plan its completion outline, write a chapter, run it "
+            "past editor/critic/beta panel, and return the sample "
+            "chapter with style/continuity/repetition/tension "
+            "metrics. Long-running."
+        ),
+        capability=Capability.NET_OUT,
+        parameters={
+            "title": "str (optional) — novel title; omit for the "
+                     "built-in original premise",
+            "user": "str (optional) — who asked",
+        },
+    )
+    def novel_demo(title: str = "", *, user: str = ""
+                   ) -> dict[str, Any]:
+        return _run_novel_demo(context, title=title, user=user)
+
+    @registry.register(
+        "novel_scores",
+        description=(
+            "Stored per-chapter QA scores for a novel — the "
+            "quality trend across its continuation chapters."
+        ),
+        capability=Capability.FS_READ,
+        parameters={"slug": "str — the novel slug"},
+    )
+    def novel_scores(slug: str) -> dict[str, Any]:
+        return _novel_scores(_novel(), slug)
+
+    @registry.register(
+        "novel_cadence",
+        description=(
+            "Scheduled chapter drops for a novel: daily|weekly at "
+            "an hour, or off. Persists the setting and registers "
+            "the scheduler job when a scheduler is reachable; "
+            "otherwise reports the exact job spec a boot hook "
+            "must register (hook_needed)."
+        ),
+        capability=Capability.FS_WRITE,
+        parameters={
+            "slug": "str — the novel slug",
+            "cadence": "str — daily | weekly | off",
+            "hour": "int (optional, 9) — drop hour 0-23",
+        },
+    )
+    def novel_cadence(slug: str, cadence: str, *, hour: int = 9
+                      ) -> dict[str, Any]:
+        return _novel_cadence_set(context, slug, cadence, hour)
 
     # ── FictionWriter ───────────────────────────────────────────────────
     def _fiction() -> Any:
