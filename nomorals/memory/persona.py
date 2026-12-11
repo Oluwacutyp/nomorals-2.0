@@ -860,7 +860,8 @@ class MemoryCurator:
         from .base import MemoryKind as MK
         now = time.time()
         rows = self.db.query(
-            "SELECT id, importance, decay, created_at, kind FROM memories")
+            "SELECT id, importance, decay, created_at, kind, metadata"
+            " FROM memories")
         doomed: list[str] = []
         for row in rows:
             record = MemoryRecord.from_row({**row, "content": ""})
@@ -918,7 +919,14 @@ class MemoryCurator:
             return False
 
     def restore(self, record_id: str) -> bool:
-        """Undo an archived deletion within the 30-day window."""
+        """Undo a forgotten record (tombstone, quarantine, or archive).
+
+        Retention is ``memory.tombstone_retention_days`` — 0 (default)
+        keeps undo forever; the old hard 30-day window is now a setting.
+        """
+        restore_fn = getattr(self.manager, "restore", None)
+        if callable(restore_fn):
+            return bool(restore_fn(record_id, actor="curator").get("ok"))
         if self.db is None:
             return False
         try:
@@ -929,8 +937,6 @@ class MemoryCurator:
         if not rows:
             return False
         row = rows[0]
-        if time.time() - float(row["archived_at"] or 0) > 30 * 86400:
-            return False  # undo window expired
         try:
             metadata = json.loads(row["metadata"] or "{}")
         except Exception:  # noqa: BLE001
@@ -972,7 +978,12 @@ def register(registry: Any) -> None:
             "export | rebuild | curate | anticipate (query) | consolidate | "
             "health | repair | contradictions (record_id) | timeline (query) "
             "| deep (query) | related (record_id) | scopes | schedule | "
-            "backup (dest) | import (path). "
+            "backup (dest) | import (path) | maintain | dashboard | "
+            "explain (record_id, query) | provenance (record_id) | "
+            "tombstones | restore (record_id) | weights | "
+            "tune-weights (text=JSON) | reset-weights | rehearse | "
+            "correct (record_id, text) | search (query) | chats | "
+            "thread (record_id=chat_key). "
             "Writes are explicit; recall never returns private records. "
             "Consolidation is additive — nothing is ever deleted by it."
         ),
@@ -981,7 +992,9 @@ def register(registry: Any) -> None:
             "action": "str — recall|show|list|remember|update|forget|private|"
                       "public|export|rebuild|curate|anticipate|consolidate|"
                       "health|repair|contradictions|timeline|deep|related|"
-                      "scopes|schedule|backup|import",
+                      "scopes|schedule|backup|import|maintain|dashboard|"
+                      "explain|provenance|tombstones|restore|weights|"
+                      "tune-weights|reset-weights|rehearse|correct|search|chats|thread",
             "query": "str (optional) — search text",
             "record_id": "str (optional) — target record",
             "kind": "str (optional) — memory kind filter",
@@ -1108,6 +1121,63 @@ def register(registry: Any) -> None:
             records = bundle.get("records", bundle) if isinstance(
                 bundle, dict) else bundle
             return import_records(manager, records, dry_run=bool(dry_run))
+        if action == "maintain":
+            # the scheduled memory-maintenance tick, runnable by hand:
+            # health + auto-repair (+ rehearsal / tombstone purge /
+            # curation per settings). This action's absence left the
+            # registered job with no handler (dead maintenance).
+            from .cadence import maintenance_now
+            return maintenance_now(manager)
+        if action == "dashboard":
+            return manager.dashboard()
+        if action == "explain":
+            if not record_id:
+                return {"ok": False, "error": "record_id required"}
+            return manager.explain(record_id, query)
+        if action == "provenance":
+            if not record_id:
+                return {"ok": False, "error": "record_id required"}
+            return manager.provenance(record_id)
+        if action == "tombstones":
+            return {"tombstones": manager.tombstones(
+                limit=int(limit) if limit else 0)}
+        if action == "restore":
+            if not record_id:
+                return {"ok": False, "error": "record_id required"}
+            return manager.restore(record_id, actor="agent")
+        if action == "weights":
+            return {"weights": dict(manager.weights),
+                    "history": manager.weight_history(
+                        limit=int(limit) if limit else 0)}
+        if action == "tune-weights":
+            import json as _json
+            try:
+                updates = _json.loads(text or query or "{}")
+            except Exception as exc:  # noqa: BLE001
+                return {"ok": False,
+                        "error": f"text must be JSON weights: {exc}"}
+            if not isinstance(updates, dict):
+                return {"ok": False, "error": "text must be a JSON object"}
+            return manager.tune_weights_detail(
+                updates, actor="agent", reason="tool")
+        if action == "reset-weights":
+            return {"ok": True,
+                    "weights": manager.reset_weights(actor="agent")}
+        if action == "rehearse":
+            return manager.rehearse()
+        if action == "correct":
+            if not record_id:
+                return {"ok": False, "error": "record_id required"}
+            return manager.correct(record_id, text, actor="agent")
+        if action == "search":
+            return manager.unified_recall(
+                query or text, limit=int(limit) if limit else 10)
+        if action == "chats":
+            return manager.chats_overview()
+        if action == "thread":
+            if not record_id:
+                return {"ok": False, "error": "record_id=chat_key required"}
+            return manager.chat_context(record_id)
         return {"ok": False, "error": f"unknown action: {action}"}
 
 
@@ -1120,7 +1190,15 @@ def export_model(manager: Any) -> dict[str, Any]:
     try:
         # the owner's own portable dump — includes private records (it's
         # their data), each flagged so re-import can restore the flag
-        result = manager.recall("", limit=5000, include_private=True)
+        _export_limit = 0
+        try:
+            _export_limit = int(manager._setting("export_limit", 0) or 0)
+        except Exception:  # noqa: BLE001
+            _export_limit = 0
+        result = manager.recall(
+            "", limit=_export_limit if _export_limit > 0 else 10**9,
+            include_private=True, include_superseded=True,
+            include_quarantined=True)
         for r in result.records:
             d = r.to_dict()
             d["private"] = _is_private(r)

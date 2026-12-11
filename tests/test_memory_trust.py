@@ -64,7 +64,9 @@ def test_explicit_trust_wins_and_is_validated():
 
 
 def test_infer_trust_never_raises():
-    assert infer_trust(None, None, None) == TRUSTED
+    # H-32: strict default fails closed; legacy keeps the old default.
+    assert infer_trust(None, None, None) == UNTRUSTED
+    assert infer_trust(None, None, None, mode="legacy") == TRUSTED
 
 
 # ── remember() writes trust + session_id ────────────────────────────────

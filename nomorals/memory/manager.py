@@ -16,7 +16,9 @@ Public surface used by agents:
 
 from __future__ import annotations
 
+import hashlib
 import json
+import math
 import time
 from dataclasses import dataclass
 from typing import Any, Iterable, Sequence
@@ -36,8 +38,8 @@ from .base import (
     UNTRUSTED,
     MemoryKind,
     MemoryRecord,
-    infer_trust,
     normalize_scores,
+    trust_reason,
 )
 from .cadence import maintenance_status as _maintenance_cadence_status
 from .cadence import status as _cadence_status
@@ -389,7 +391,10 @@ class MemoryManager:
         self.consolidate_every = (
             int(getattr(memory_settings, "consolidate_on_pressure", 5000)) if memory_settings else 5000
         )
+        self.memory_settings = memory_settings
         self.weights = dict(weights or (memory_settings.weights if memory_settings else DEFAULT_WEIGHTS))
+        self._weight_audit_memory: list[dict[str, Any]] = []
+        self.weights = self._sanitize_weights(self.weights)
 
         self.repo = Repository(self.db, "memories", json_columns=("metadata",))
         self.vectors = VectorStore(self.db)
@@ -410,7 +415,10 @@ class MemoryManager:
         )
         self.stats = {"remembered": 0, "recalls": 0, "consolidations": 0, "forgotten": 0}
         #: Letta-style self-editing core blocks (pinned in-context memory).
-        self.core_blocks = CoreBlocks(self.db)
+        _core_chars = int(self._setting("core_block_chars", CORE_BLOCK_LIMIT) or 0)
+        self.core_blocks = CoreBlocks(
+            self.db, limit=_core_chars if _core_chars > 0 else 10**18)
+        self.core_blocks.unlimited = _core_chars <= 0  # type: ignore[attr-defined]
         #: Hashing embedder for recall-time MMR diversification — content
         #: space, zero provider cost. Built lazily in _mmr_diversify.
         self._diversity_embedder: Embedder | None = None
@@ -429,6 +437,13 @@ class MemoryManager:
         # Trust provenance columns (migration 82) — belt and braces for DBs
         # that were created without running migrations. Never raises.
         self._ensure_trust_columns()
+        # Governance tables (migration 93): tombstones + weight audit.
+        self._ensure_governance_tables()
+        # Reflector-tuned weights survive restart when weight_persist.
+        if bool(self._setting("weight_persist", True)):
+            persisted = self._load_persisted_weights()
+            if persisted:
+                self.weights = self._sanitize_weights(persisted)
 
     def _note_health_event(self, lane: str, reason: str) -> None:
         """Record a degraded-path event for health(). Never raises."""
@@ -455,6 +470,77 @@ class MemoryManager:
                     )
         except Exception as exc:  # noqa: BLE001
             record_failure("memory.ensure_trust_columns", exc)
+
+    # ── governance settings ──────────────────────────────────────────────
+    def _setting(self, name: str, default: Any) -> Any:
+        ms = getattr(self, "memory_settings", None)
+        return getattr(ms, name, default) if ms is not None else default
+
+    def _mode(self, name: str, default: str, allowed: Any) -> str:
+        val = str(self._setting(name, default) or default).strip().lower()
+        return val if val in allowed else default
+
+    def _ensure_governance_tables(self) -> None:
+        """Tombstone + weight-audit tables (migration 93 covers migrated
+        DBs; this covers hand-built ones). Never raises."""
+        try:
+            self.db.execute(
+                """CREATE TABLE IF NOT EXISTS memory_tombstones (
+                       id TEXT PRIMARY KEY,
+                       kind TEXT NOT NULL DEFAULT '',
+                       content TEXT,
+                       content_hash TEXT NOT NULL DEFAULT '',
+                       importance REAL NOT NULL DEFAULT 0.5,
+                       source TEXT NOT NULL DEFAULT '',
+                       origin TEXT NOT NULL DEFAULT '',
+                       trust TEXT NOT NULL DEFAULT '',
+                       session_id TEXT NOT NULL DEFAULT '',
+                       tags TEXT NOT NULL DEFAULT '',
+                       agent TEXT NOT NULL DEFAULT '',
+                       metadata TEXT NOT NULL DEFAULT '{}',
+                       created_at REAL NOT NULL DEFAULT 0,
+                       forgotten_at REAL NOT NULL DEFAULT 0,
+                       reason TEXT NOT NULL DEFAULT '',
+                       actor TEXT NOT NULL DEFAULT '',
+                       superseded_by TEXT NOT NULL DEFAULT '',
+                       mode TEXT NOT NULL DEFAULT 'archive'
+                   )""")
+            self.db.execute(
+                """CREATE TABLE IF NOT EXISTS memory_weight_audit (
+                       id INTEGER PRIMARY KEY AUTOINCREMENT,
+                       at REAL NOT NULL DEFAULT 0,
+                       actor TEXT NOT NULL DEFAULT '',
+                       reason TEXT NOT NULL DEFAULT '',
+                       mode TEXT NOT NULL DEFAULT '',
+                       before_weights TEXT NOT NULL DEFAULT '{}',
+                       after_weights TEXT NOT NULL DEFAULT '{}',
+                       requested TEXT NOT NULL DEFAULT '{}',
+                       rejected TEXT NOT NULL DEFAULT '{}'
+                   )""")
+            self.db.execute(
+                """CREATE TABLE IF NOT EXISTS memory_archive (
+                       id TEXT PRIMARY KEY,
+                       kind TEXT NOT NULL DEFAULT '',
+                       content TEXT NOT NULL DEFAULT '',
+                       importance REAL NOT NULL DEFAULT 0.5,
+                       metadata TEXT NOT NULL DEFAULT '{}',
+                       archived_at REAL NOT NULL DEFAULT 0,
+                       reason TEXT NOT NULL DEFAULT '',
+                       superseded_by TEXT NOT NULL DEFAULT ''
+                   )""")
+        except Exception as exc:  # noqa: BLE001
+            record_failure("memory.ensure_governance_tables", exc)
+
+    def _trust_for(self, source: str, origin: str,
+                   explicit: str = "") -> tuple[str, str]:
+        return trust_reason(
+            source, origin, explicit,
+            mode=self._mode("trust_mode", "strict",
+                            ("strict", "legacy", "explicit", "permissive")),
+            explicit_mode=self._mode(
+                "trust_explicit_mode", "honor",
+                ("honor", "ignore", "downgrade-only")),
+            trusted_sources=self._setting("trusted_sources", []) or [])
 
     # ── write path ───────────────────────────────────────────────────────────
     def remember(
@@ -504,13 +590,25 @@ class MemoryManager:
         now = time.time()
         record_id = new_id()
         origin = (origin or "").strip()
-        tag_str = join_tags(tags)
+        _max_tags = int(self._setting("max_tags", 0) or 0)
+        tag_str = join_tags(tags, max_tags=_max_tags)
         scope_name = normalize_scope(scope)
         if scope_name:
             # the scope tag leads so the 8-tag cap never drops the space
             # marker — a scoped record that loses its scope tag leaks.
-            tag_str = (join_tags([scope_tag(scope_name), tag_str])
+            tag_str = (join_tags([scope_tag(scope_name), tag_str],
+                                 max_tags=_max_tags)
                        if tag_str else scope_tag(scope_name))
+        _trust_value, _trust_reason = self._trust_for(source, origin, trust)
+        _metadata = dict(metadata or {})
+        _metadata.setdefault("provenance", {
+            "source": source, "origin": origin, "agent": agent,
+            "trust": _trust_value, "trust_reason": _trust_reason,
+            "trust_mode": self._mode(
+                "trust_mode", "strict",
+                ("strict", "legacy", "explicit", "permissive")),
+            "scope": scope_name, "recorded_at": now,
+        })
         row = {
             "id": record_id,
             "kind": kind,
@@ -524,12 +622,12 @@ class MemoryManager:
             "agent": agent,
             "tags": tag_str,
             "origin": origin,
-            "trust": infer_trust(source, origin, explicit=trust),
+            "trust": _trust_value,
             "session_id": (session_id or origin).strip(),
             "created_at": now,
             "updated_at": now,
             "expires_at": now + ttl_seconds if ttl_seconds else None,
-            "metadata": metadata or {},
+            "metadata": _metadata,
         }
         vector = None
         if index:
@@ -577,7 +675,8 @@ class MemoryManager:
         now = time.time()
         ids = [new_id() for _ in materialized]
         scope_name = normalize_scope(scope)
-        batch_tags = join_tags(kw.get("tags", ""))
+        batch_tags = join_tags(kw.get("tags", ""),
+                               max_tags=int(self._setting("max_tags", 0) or 0))
         if scope_name:
             batch_tags = (join_tags([scope_tag(scope_name), batch_tags])
                           if batch_tags else scope_tag(scope_name))
@@ -587,7 +686,7 @@ class MemoryManager:
                 "importance": kw.get("importance", 0.5), "salience": kw.get("importance", 0.5),
                 "decay": 1.0, "access_count": 0, "last_access": 0.0,
                 "source": source, "agent": kw.get("agent", ""),
-                "trust": infer_trust(source, kw.get("origin", ""), explicit=kw.get("trust", "")),
+                "trust": self._trust_for(source, kw.get("origin", ""), kw.get("trust", ""))[0],
                 "session_id": (kw.get("session_id") or kw.get("origin") or "").strip(),
                 "tags": batch_tags,
                 "created_at": now, "updated_at": now, "metadata": kw.get("metadata") or {},
@@ -639,6 +738,7 @@ class MemoryManager:
         tags: str = "",
         origin: str = "",
         include_superseded: bool = False,
+        include_quarantined: bool = False,
         trust_filter: str = "",
         explain: bool = False,
         scope: str = "",
@@ -709,6 +809,9 @@ class MemoryManager:
             if not include_superseded:
                 recents = [r for r in recents
                            if not (r.metadata or {}).get("superseded_by")]
+            if not include_quarantined:
+                recents = [r for r in recents
+                           if not (r.metadata or {}).get("quarantined")]
             if explain:
                 for record in recents:
                     record.explanation = {
@@ -737,7 +840,8 @@ class MemoryManager:
         # user's memories.
         vector = self.embedder.embed(query)
         try:
-            for rank, hit in enumerate(self.semantic.search(vector, limit=limit * 6)):
+            for rank, hit in enumerate(self.semantic.search(
+                    vector, limit=limit * max(1, int(self._setting('semantic_overfetch', 6) or 6)))):
                 semantic_scores[hit.owner_id] = hit.score
                 semantic_ranks.setdefault(hit.owner_id, rank)
                 candidates[hit.owner_id] = hit.owner_id  # placeholder, resolved below
@@ -749,7 +853,7 @@ class MemoryManager:
         # Lexical pass: catches identifiers and rare terms vectors blur.
         # rowid→id is resolved in ONE query, not one per hit (N+1): with a
         # busy FTS index this pass can return limit*4 hits per recall.
-        fts_hits = self.fts.search(query, limit=limit * 4)
+        fts_hits = self.fts.search(query, limit=limit * max(1, int(self._setting('lexical_overfetch', 4) or 4)))
         if fts_hits:
             id_placeholders = ", ".join("?" for _ in fts_hits)
             id_rows = self.db.query(
@@ -773,6 +877,9 @@ class MemoryManager:
             if not include_superseded:
                 recents = [r for r in recents
                            if not (r.metadata or {}).get("superseded_by")]
+            if not include_quarantined:
+                recents = [r for r in recents
+                           if not (r.metadata or {}).get("quarantined")]
             return RecallResult(records=recents, query=query,
                                 elapsed_ms=(time.perf_counter() - started) * 1000)
 
@@ -787,6 +894,8 @@ class MemoryManager:
             if not include_private and _is_private(record):
                 continue
             if not include_superseded and (record.metadata or {}).get("superseded_by"):
+                continue
+            if not include_quarantined and (record.metadata or {}).get("quarantined"):
                 continue
             if kind and record.kind != kind:
                 continue
@@ -815,8 +924,9 @@ class MemoryManager:
             # Session boost: memories from the same origin (chat) rank higher.
             # This is a boost, not a filter — global knowledge stays accessible.
             if origin and record.origin == origin:
-                record.score = min(1.0, record.score + 0.15)
-                adjustments.append("session_boost:+0.15")
+                _boost = float(self._setting("session_boost", 0.15))
+                record.score = min(1.0, record.score + _boost)
+                adjustments.append(f"session_boost:+{_boost:g}")
             # Trust downrank (mem-false-fact): tool output / external content
             # never outranks the owner's own memories, no matter how well it
             # matches. Cross-session untrusted content is downranked further
@@ -825,12 +935,16 @@ class MemoryManager:
                 continue
             if record.is_untrusted:
                 try:
-                    record.score *= 0.5
-                    adjustments.append("untrusted_downrank:x0.5")
+                    _down = float(self._setting("untrusted_downrank", 0.5))
+                    record.score *= _down
+                    adjustments.append(f"untrusted_downrank:x{_down:g}")
                     rec_session = (record.session_id or record.origin or "").strip()
                     if origin and rec_session and rec_session != origin.strip():
-                        record.score *= 0.5
-                        adjustments.append("cross_session_downrank:x0.5")
+                        _xdown = float(self._setting(
+                            "cross_session_downrank", 0.5))
+                        record.score *= _xdown
+                        adjustments.append(
+                            f"cross_session_downrank:x{_xdown:g}")
                 except Exception as exc:  # noqa: BLE001
                     record_failure("memory.recall_trust_downrank", exc)
             if explain:
@@ -1054,7 +1168,77 @@ class MemoryManager:
             record_failure("memory.supersession_chain", exc)
             return []
 
-    def forget(self, record_id: str) -> int:
+    def _tombstone_mode(self, override: str = "") -> str:
+        val = str(override or self._setting("tombstone_mode", "archive")
+                  or "archive").strip().lower()
+        return val if val in ("archive", "metadata-only", "quarantine",
+                              "none") else "archive"
+
+    def _write_tombstone(self, record: MemoryRecord, *, reason: str,
+                         actor: str, superseded_by: str,
+                         mode: str) -> bool:
+        """Persist the undo copy BEFORE deletion. False = do not delete."""
+        try:
+            self._ensure_governance_tables()
+            content = record.content if mode == "archive" else None
+            self.db.execute(
+                "INSERT OR REPLACE INTO memory_tombstones (id, kind, content,"
+                " content_hash, importance, source, origin, trust,"
+                " session_id, tags, agent, metadata, created_at,"
+                " forgotten_at, reason, actor, superseded_by, mode)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (record.id, record.kind, content,
+                 hashlib.sha256((record.content or "").encode()).hexdigest(),
+                 record.importance, record.source, record.origin,
+                 record.trust, record.session_id, record.tags,
+                 record.agent, json.dumps(record.metadata or {}),
+                 record.created_at, time.time(), reason, actor,
+                 superseded_by, mode))
+            if mode == "archive":
+                # Keep the legacy archive in sync: curator restore and
+                # older tooling read memory_archive.
+                self.db.execute(
+                    "INSERT OR REPLACE INTO memory_archive (id, kind,"
+                    " content, importance, metadata, archived_at, reason,"
+                    " superseded_by) VALUES (?,?,?,?,?,?,?,?)",
+                    (record.id, record.kind, record.content,
+                     record.importance,
+                     json.dumps(record.metadata or {}), time.time(),
+                     reason, superseded_by))
+            return True
+        except Exception as exc:  # noqa: BLE001
+            record_failure("memory.write_tombstone", exc)
+            _log.warning("tombstone write failed for %s: %s",
+                         record.id, exc)
+            return False
+
+    def forget(self, record_id: str, *, reason: str = "explicit",
+               actor: str = "", superseded_by: str = "",
+               tombstone_mode: str = "") -> int:
+        """Forget one record — restorable by default (H-33).
+
+        Disposition is ``memory.tombstone_mode``: ``archive`` (default,
+        full tombstone + archive copy), ``metadata-only`` (hash +
+        provenance, no content), ``quarantine`` (row kept, excluded
+        from recall), ``none`` (legacy hard delete, explicit opt-in).
+        If the tombstone write fails, the record is NOT deleted.
+        """
+        mode = self._tombstone_mode(tombstone_mode)
+        record = self.get(record_id)
+        if record is None:
+            return 0
+        if mode == "quarantine":
+            md = dict(record.metadata or {})
+            md.update(quarantined=True, quarantine_reason=reason,
+                      quarantine_actor=actor, quarantined_at=time.time())
+            n = self.update(record_id, metadata=md)
+            if n:
+                self.stats["forgotten"] += 1
+            return int(bool(n))
+        if mode != "none" and not self._write_tombstone(
+                record, reason=reason, actor=actor,
+                superseded_by=superseded_by, mode=mode):
+            return 0  # no deletion without its undo copy
         self.semantic.delete_owner(record_id)
         rowid = self._rowid(record_id)
         if rowid:
@@ -1063,20 +1247,195 @@ class MemoryManager:
         self.stats["forgotten"] += removed
         return removed
 
-    def forget_below(self, threshold: float) -> int:
-        """Drop low-value memories: the forgetting half of consolidation."""
+    def tombstones(self, *, limit: int = 0) -> list[dict[str, Any]]:
+        """Forgotten records, newest first. limit 0 = unlimited."""
+        try:
+            self._ensure_governance_tables()
+            sql = ("SELECT * FROM memory_tombstones"
+                   " ORDER BY forgotten_at DESC")
+            if limit and int(limit) > 0:
+                sql += f" LIMIT {int(limit)}"
+            out = []
+            for row in self.db.query(sql):
+                d = dict(row)
+                try:
+                    d["metadata"] = json.loads(d.get("metadata") or "{}")
+                except Exception:  # noqa: BLE001
+                    d["metadata"] = {}
+                d["restorable"] = d.get("content") is not None
+                out.append(d)
+            return out
+        except Exception as exc:  # noqa: BLE001
+            record_failure("memory.tombstones", exc)
+            return []
+
+    def restore(self, record_id: str, *, actor: str = "") -> dict[str, Any]:
+        """Bring a forgotten record back with its original id.
+
+        Works for tombstones (archive mode), quarantine (unflag), and
+        the legacy memory_archive. Retention is
+        ``memory.tombstone_retention_days`` (0 = forever, default).
+        """
+        record = self.get(record_id)
+        if record is not None:
+            md = dict(record.metadata or {})
+            if md.get("quarantined"):
+                for k in ("quarantined", "quarantine_reason",
+                          "quarantine_actor", "quarantined_at"):
+                    md.pop(k, None)
+                md["restored_at"] = time.time()
+                self.update(record_id, metadata=md)
+                return {"ok": True, "id": record_id, "via": "quarantine"}
+            return {"ok": False, "id": record_id,
+                    "error": "record is live, nothing to restore"}
+        retention = float(self._setting("tombstone_retention_days", 0) or 0)
+        try:
+            self._ensure_governance_tables()
+            rows = self.db.query(
+                "SELECT * FROM memory_tombstones WHERE id = ?",
+                (record_id,))
+            if rows:
+                row = dict(rows[0])
+                if retention > 0 and time.time() - float(
+                        row.get("forgotten_at") or 0) > retention * 86400:
+                    return {"ok": False, "id": record_id,
+                            "error": "tombstone retention window expired"}
+                if row.get("content") is None:
+                    return {"ok": False, "id": record_id,
+                            "error": "metadata-only tombstone: content "
+                                     "was not kept, cannot restore"}
+                try:
+                    md = json.loads(row.get("metadata") or "{}")
+                except Exception:  # noqa: BLE001
+                    md = {}
+                md["restored_at"] = time.time()
+                md["restored_by"] = actor
+                now = time.time()
+                with self.db.transaction():
+                    self.repo.create({
+                        "id": record_id, "kind": row.get("kind") or "episode",
+                        "content": row["content"],
+                        "importance": float(row.get("importance") or 0.5),
+                        "salience": float(row.get("importance") or 0.5),
+                        "decay": 1.0, "access_count": 0, "last_access": 0.0,
+                        "source": row.get("source") or "",
+                        "agent": row.get("agent") or "",
+                        "tags": row.get("tags") or "",
+                        "origin": row.get("origin") or "",
+                        "trust": row.get("trust") or "",
+                        "session_id": row.get("session_id") or "",
+                        "created_at": float(row.get("created_at") or now),
+                        "updated_at": now, "metadata": md,
+                    }, commit=False)
+                    embedding_id = self.semantic.put(
+                        self.embedder.embed(row["content"]), record_id)
+                    self.db.execute(
+                        "UPDATE memories SET embedding_id = ? WHERE id = ?",
+                        (embedding_id, record_id))
+                    self._index_text(record_id, row["content"])
+                    self.db.execute(
+                        "DELETE FROM memory_tombstones WHERE id = ?",
+                        (record_id,))
+                    self.db.execute(
+                        "DELETE FROM memory_archive WHERE id = ?",
+                        (record_id,))
+                return {"ok": True, "id": record_id, "via": "tombstone"}
+            rows = self.db.query(
+                "SELECT * FROM memory_archive WHERE id = ?", (record_id,))
+            if rows:
+                row = dict(rows[0])
+                if retention > 0 and time.time() - float(
+                        row.get("archived_at") or 0) > retention * 86400:
+                    return {"ok": False, "id": record_id,
+                            "error": "archive retention window expired"}
+                try:
+                    md = json.loads(row.get("metadata") or "{}")
+                except Exception:  # noqa: BLE001
+                    md = {}
+                new_id = self.remember(
+                    row["content"], kind=row.get("kind") or "episode",
+                    importance=float(row.get("importance") or 0.5),
+                    metadata=md, source="restore")
+                return {"ok": bool(new_id), "id": new_id or record_id,
+                        "via": "archive"}
+        except Exception as exc:  # noqa: BLE001
+            record_failure("memory.restore", exc)
+            return {"ok": False, "id": record_id, "error": str(exc)}
+        return {"ok": False, "id": record_id,
+                "error": "no tombstone or archive copy found"}
+
+    def purge_tombstones(self, *, retention_days: float | None = None,
+                         dry_run: bool = False) -> dict[str, Any]:
+        """Drop tombstones past retention. Retention 0 (default) = keep
+        forever, so this is a no-op unless configured."""
+        days = float(self._setting("tombstone_retention_days", 0) or 0) \
+            if retention_days is None else float(retention_days)
+        if days <= 0:
+            return {"ok": True, "purged": 0, "retention_days": days,
+                    "note": "retention unlimited; nothing purged"}
+        cutoff = time.time() - days * 86400
+        try:
+            self._ensure_governance_tables()
+            n = int(self.db.scalar(
+                "SELECT COUNT(*) FROM memory_tombstones"
+                " WHERE forgotten_at < ?", (cutoff,), default=0) or 0)
+            if not dry_run and n:
+                self.db.execute(
+                    "DELETE FROM memory_tombstones WHERE forgotten_at < ?",
+                    (cutoff,))
+                self.db.execute(
+                    "DELETE FROM memory_archive WHERE archived_at < ?",
+                    (cutoff,))
+            return {"ok": True, "purged": 0 if dry_run else n,
+                    "would_purge": n, "retention_days": days}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": str(exc)}
+
+    def forget_below_detail(self, threshold: float, *,
+                            dry_run: bool = False, actor: str = "",
+                            reason: str = "forget_below",
+                            protected_kinds: Any = None,
+                            ) -> dict[str, Any]:
+        """forget_below with its work shown; deletions are tombstoned."""
         now = time.time()
-        rows = self.db.query("SELECT id, importance, decay, created_at, kind FROM memories")
+        protected = set(protected_kinds) if protected_kinds is not None \
+            else set(self._setting(
+                "forget_protected_kinds",
+                [MemoryKind.FACT, MemoryKind.PREFERENCE]) or [])
+        rows = self.db.query(
+            "SELECT id, importance, decay, created_at, kind, metadata"
+            " FROM memories")
         doomed: list[str] = []
         for row in rows:
             record = MemoryRecord.from_row({**row, "content": ""})
-            if record.kind in {MemoryKind.FACT, MemoryKind.PREFERENCE}:
-                continue  # never forget stated facts
-            if record.recency(self.half_life, now) * record.importance < threshold:
+            if record.kind in protected:
+                continue
+            if (record.metadata or {}).get("private"):
+                continue  # private records are never auto-forgotten
+            if (record.metadata or {}).get("quarantined"):
+                continue
+            if record.recency(self.half_life, now) * record.importance \
+                    < threshold:
                 doomed.append(row["id"])
-        for record_id in doomed:
-            self.forget(record_id)
-        return len(doomed)
+        forgotten: list[str] = []
+        failed: list[str] = []
+        if not dry_run:
+            for record_id in doomed:
+                if self.forget(record_id, reason=reason, actor=actor):
+                    forgotten.append(record_id)
+                else:
+                    failed.append(record_id)
+        return {"forgotten": len(forgotten), "forgotten_ids": forgotten,
+                "would_forget": doomed if dry_run else [],
+                "failed": failed, "dry_run": dry_run,
+                "protected_kinds": sorted(protected)}
+
+    def forget_below(self, threshold: float, **kw: Any) -> int:
+        """Drop low-value memories: the forgetting half of consolidation.
+
+        Every deletion is tombstoned/restorable under the default
+        ``tombstone_mode="archive"`` (H-33)."""
+        return self.forget_below_detail(threshold, **kw)["forgotten"]
 
     # ── Prompt 11: privacy controls ──────────────────────────────────────
     def mark_private(self, record_id: str) -> int:
@@ -1195,46 +1554,96 @@ class MemoryManager:
         return f"{header}\n" + "\n".join(parts)
 
     # ── consolidation ────────────────────────────────────────────────────────
-    def consolidate(self, *, min_episodes: int = 5, forget: bool = True) -> dict[str, Any]:
-        """The sleep cycle: dedupe, distill episodes into facts, then forget.
+    def consolidate(self, *, min_episodes: int = 5, forget: bool = True,
+                    dry_run: bool = False, confirmed: bool = False,
+                    actor: str = "", mode: str = "") -> dict[str, Any]:
+        """The sleep cycle: dedupe, distil episodes into facts, then forget.
 
-        Runs on a schedule or when memory pressure crosses a threshold. Without
-        the forgetting step a long-running system's recall degrades monotonically
-        as the index fills with stale near-duplicates.
+        H-33: forgetting is governed by
+        ``memory.consolidate_forget_mode`` — ``tombstoned`` (default:
+        proceed, every deletion restorable), ``dry-run`` (report only
+        unless ``confirmed=True``), ``confirm-required`` (distil only
+        unless confirmed), ``additive-only`` (never forget here),
+        ``legacy`` (proceed; tombstone_mode still governs disposition).
+        ``dry_run=True`` writes nothing at all.
         """
         started = time.perf_counter()
         self._last_consolidation = time.time()
         self.stats["consolidations"] += 1
+        forget_mode = str(mode or self._setting(
+            "consolidate_forget_mode", "tombstoned") or "tombstoned"
+        ).strip().lower()
+        if forget_mode not in ("tombstoned", "dry-run", "confirm-required",
+                               "additive-only", "legacy"):
+            forget_mode = "tombstoned"
+        may_forget = bool(forget) and not dry_run and (
+            forget_mode in ("tombstoned", "legacy")
+            or (forget_mode in ("dry-run", "confirm-required")
+                and confirmed))
         rows = self.db.query(
-            "SELECT id, content, importance, created_at FROM memories WHERE kind = ? ORDER BY created_at",
+            "SELECT id, content, importance, created_at FROM memories"
+            " WHERE kind = ? ORDER BY created_at",
             (MemoryKind.EPISODE,),
         )
-        report: dict[str, Any] = {"episodes": len(rows), "merged": 0, "summaries": 0, "forgotten": 0}
+        report: dict[str, Any] = {
+            "episodes": len(rows), "merged": 0, "summaries": 0,
+            "forgotten": 0, "forgotten_ids": [], "mode": forget_mode,
+            "dry_run": dry_run,
+            "confirmation_required": bool(
+                forget and not may_forget and not dry_run
+                and forget_mode in ("dry-run", "confirm-required")),
+        }
         if len(rows) < min_episodes:
+            report["seconds"] = round(time.perf_counter() - started, 3)
+            report["remaining"] = self.repo.count()
             return report
 
         contents = [r["content"] for r in rows]
         dedup = dedupe_by_simhash(contents, threshold=4)
         report["merged"] = len(dedup.dropped)
-        for index in dedup.dropped:
-            self.forget(rows[index]["id"])
-            report["forgotten"] += 1
+        kept_ids = [rows[i]["id"] for i in dedup.kept]
+        if dry_run or not may_forget:
+            report["would_forget"] = [rows[i]["id"]
+                                      for i in dedup.dropped]
+        else:
+            for index in dedup.dropped:
+                if self.forget(rows[index]["id"], reason="consolidate-dedup",
+                               actor=actor,
+                               superseded_by=kept_ids[0] if kept_ids else ""):
+                    report["forgotten"] += 1
+                    report["forgotten_ids"].append(rows[index]["id"])
 
         kept = [rows[i] for i in dedup.kept]
         if len(kept) >= min_episodes:
-            summary = self._summarize_episodes([r["content"] for r in kept])
-            if summary:
-                self.remember(
-                    summary,
-                    kind=MemoryKind.FACT,
-                    importance=0.7,
-                    source="consolidation",
-                    metadata={"distilled_from": len(kept)},
-                )
-                report["summaries"] = 1
+            if dry_run:
+                report["would_summarize"] = len(kept)
+            else:
+                summary = self._summarize_episodes(
+                    [r["content"] for r in kept])
+                if summary:
+                    self.remember(
+                        summary,
+                        kind=MemoryKind.FACT,
+                        importance=0.7,
+                        source="consolidation",
+                        metadata={"distilled_from": len(kept),
+                                  "distilled_ids": [r["id"] for r in kept]},
+                    )
+                    report["summaries"] = 1
 
-        if forget:
-            report["forgotten"] += self.forget_below(self.forget_threshold)
+        if forget and forget_mode != "additive-only":
+            detail = self.forget_below_detail(
+                self.forget_threshold, dry_run=not may_forget,
+                actor=actor, reason="consolidate-forget-below")
+            report["forgotten"] += detail["forgotten"]
+            report["forgotten_ids"] += detail["forgotten_ids"]
+            if detail["would_forget"]:
+                report["would_forget"] = (
+                    report.get("would_forget", [])
+                    + detail["would_forget"])
+            if detail["failed"]:
+                report["forget_failed"] = detail["failed"]
+        report["tombstone_mode"] = self._tombstone_mode()
         report["seconds"] = round(time.perf_counter() - started, 3)
         report["remaining"] = self.repo.count()
         self._last_consolidation_report = dict(report)
@@ -1579,20 +1988,42 @@ class MemoryManager:
         return report
 
     def _summarize_episodes(self, contents: Sequence[str]) -> str:
-        router = getattr(self.context, "router", None) if self.context else None
+        """Distil episodes. ``consolidation_summarizer_mode``: auto
+        (default: router small-model hook, extractive fallback) | llm |
+        extractive. The hook is ``consolidation_task_kind`` +
+        ``consolidation_model_tier`` through the existing brain/router —
+        provisioning a dedicated small model is a later area, this is
+        the general hook it will plug into."""
+        mode = self._mode("consolidation_summarizer_mode", "auto",
+                          ("auto", "llm", "extractive"))
         corpus = "\n".join(f"- {c}" for c in contents)
-        if router is not None:
-            from ..llm.base import Message, SamplingParams
+        router = getattr(self.context, "router", None) if self.context else None
+        if mode in ("auto", "llm") and router is not None:
+            try:
+                from ..llm.base import Message, SamplingParams
 
-            response = brain_for(self.context).chat(
-                [
-                    Message.system("Distil these notes into at most 5 durable facts. One per line."),
-                    Message.user(corpus[:8000]),
-                ],
-                SamplingParams(temperature=0.2, max_tokens=512),
-            task_kind="judge")
-            if response.ok and response.text.strip():
-                return response.text.strip()
+                kw: dict[str, Any] = {
+                    "task_kind": str(self._setting(
+                        "consolidation_task_kind", "judge") or "judge")}
+                tier = str(self._setting(
+                    "consolidation_model_tier", "") or "").strip()
+                if tier:
+                    kw["tier"] = tier
+                response = brain_for(self.context).chat(
+                    [
+                        Message.system(
+                            "Distil these notes into at most 5 durable "
+                            "facts. One per line."),
+                        Message.user(corpus[:8000]),
+                    ],
+                    SamplingParams(temperature=0.2, max_tokens=512),
+                    **kw)
+                if response.ok and response.text.strip():
+                    return response.text.strip()
+            except Exception as exc:  # noqa: BLE001 — degrade, never die
+                record_failure("memory.summarize_episodes", exc)
+        if mode == "llm":
+            return ""
         return summarize(corpus, max_sentences=5)
 
     # ── retrieval over documents ─────────────────────────────────────────────
@@ -1634,15 +2065,461 @@ class MemoryManager:
         rows = self.db.query("SELECT kind, COUNT(*) AS n FROM memories GROUP BY kind")
         return {r["kind"]: int(r["n"]) for r in rows}
 
-    def tune_weights(self, updates: dict[str, float]) -> dict[str, float]:
-        """Adjust recall weights (called by the reflector after a mission)."""
-        for key, value in updates.items():
-            if key in self.weights:
-                self.weights[key] = max(0.0, float(value))
-        total = sum(self.weights.values())
-        if total > 0:
-            self.weights = {k: round(v / total, 4) for k, v in self.weights.items()}
+    # ── recall weights (H-32) ────────────────────────────────────────────
+    def _weight_mode(self, override: str = "") -> str:
+        val = str(override or self._setting("weight_mode", "floor-ceiling")
+                  or "floor-ceiling").strip().lower()
+        return val if val in ("floor-ceiling", "floor-only",
+                              "ceiling-only", "unbounded",
+                              "frozen") else "floor-ceiling"
+
+    def _sanitize_weights(self, weights: dict[str, float],
+                          *, mode: str = "") -> dict[str, float]:
+        """Finite, bounded, normalised weights — nan/inf can never enter.
+
+        Bounds per ``weight_mode``; renormalisation is iterative so the
+        floor/ceiling still hold after scaling to sum 1.
+        """
+        mode = self._weight_mode(mode)
+        floor = float(self._setting("weight_floor", 0.02) or 0.0)
+        ceiling = float(self._setting("weight_ceiling", 0.70) or 1.0)
+        out: dict[str, float] = {}
+        for key in DEFAULT_WEIGHTS:
+            try:
+                val = float((weights or {}).get(key, DEFAULT_WEIGHTS[key]))
+            except (TypeError, ValueError):
+                val = DEFAULT_WEIGHTS[key]
+            if not math.isfinite(val):
+                val = DEFAULT_WEIGHTS[key]
+            out[key] = max(0.0, val)
+        if mode == "unbounded":
+            total = sum(out.values())
+            if total <= 0:
+                return dict(DEFAULT_WEIGHTS)
+            return {k: round(v / total, 6) for k, v in out.items()}
+        lo = floor if mode in ("floor-ceiling", "floor-only") else 0.0
+        hi = ceiling if mode in ("floor-ceiling", "ceiling-only") else 1.0
+        lo = min(lo, 1.0 / len(out))
+        hi = max(hi, 1.0 / len(out))
+        for _ in range(50):
+            out = {k: min(hi, max(lo, v)) for k, v in out.items()}
+            total = sum(out.values())
+            if abs(total - 1.0) < 1e-9:
+                break
+            # Scale only the unclamped mass toward sum 1.
+            free = {k: v for k, v in out.items() if lo < v < hi}
+            clamped = sum(v for k, v in out.items() if k not in free)
+            free_total = sum(free.values())
+            if not free or free_total <= 0:
+                out = {k: v / total for k, v in out.items()}
+                break
+            factor = (1.0 - clamped) / free_total
+            for k in free:
+                out[k] = free[k] * factor
+        out = {k: min(hi, max(lo, v)) for k, v in out.items()}
+        total = sum(out.values()) or 1.0
+        return {k: round(v / total, 6) for k, v in out.items()}
+
+    def _persist_weights(self) -> None:
+        try:
+            from .cadence import meta_set
+            meta_set(self.db, "weights.current",
+                     json.dumps(self.weights))
+        except Exception as exc:  # noqa: BLE001
+            record_failure("memory.persist_weights", exc)
+
+    def _load_persisted_weights(self) -> dict[str, float]:
+        try:
+            from .cadence import meta_get
+            raw = meta_get(self.db, "weights.current", "")
+            data = json.loads(raw) if raw else {}
+            return data if isinstance(data, dict) and data else {}
+        except Exception:  # noqa: BLE001
+            return {}
+
+    def _audit_weights(self, *, actor: str, reason: str, mode: str,
+                       before: dict, after: dict, requested: dict,
+                       rejected: dict) -> None:
+        audit_mode = self._mode("weight_audit_mode", "db",
+                                ("db", "memory", "off"))
+        if audit_mode == "off":
+            return
+        entry = {"at": time.time(), "actor": actor, "reason": reason,
+                 "mode": mode, "before": before, "after": after,
+                 "requested": requested, "rejected": rejected}
+        if audit_mode == "memory":
+            self._weight_audit_memory.append(entry)
+            limit = int(self._setting("weight_audit_limit", 0) or 0)
+            if limit > 0:
+                del self._weight_audit_memory[:-limit]
+            return
+        try:
+            self._ensure_governance_tables()
+            self.db.execute(
+                "INSERT INTO memory_weight_audit (at, actor, reason, mode,"
+                " before_weights, after_weights, requested, rejected)"
+                " VALUES (?,?,?,?,?,?,?,?)",
+                (entry["at"], actor, reason, mode, json.dumps(before),
+                 json.dumps(after), json.dumps(requested, default=str),
+                 json.dumps(rejected, default=str)))
+            limit = int(self._setting("weight_audit_limit", 0) or 0)
+            if limit > 0:
+                self.db.execute(
+                    "DELETE FROM memory_weight_audit WHERE id NOT IN"
+                    " (SELECT id FROM memory_weight_audit"
+                    "  ORDER BY id DESC LIMIT ?)", (limit,))
+        except Exception as exc:  # noqa: BLE001
+            record_failure("memory.audit_weights", exc)
+
+    def tune_weights(self, updates: dict[str, float], *,
+                     actor: str = "", reason: str = "",
+                     mode: str = "") -> dict[str, float]:
+        """Adjust recall weights (reflector) — bounded and audited (H-32).
+
+        ``memory.weight_mode``: floor-ceiling (default) | floor-only |
+        ceiling-only | unbounded (legacy) | frozen. Per-call step is
+        capped by ``weight_max_step`` (0 = unlimited). Non-finite or
+        non-numeric updates are rejected and recorded in the audit, never
+        applied. Every call lands in the weight audit (db/memory/off)
+        and tuned weights persist across restart by default.
+        """
+        return self.tune_weights_detail(
+            updates, actor=actor, reason=reason, mode=mode)["weights"]
+
+    def tune_weights_detail(self, updates: dict[str, float], *,
+                            actor: str = "", reason: str = "",
+                            mode: str = "") -> dict[str, Any]:
+        mode = self._weight_mode(mode)
+        before = dict(self.weights)
+        requested: dict[str, Any] = {}
+        rejected: dict[str, str] = {}
+        if mode == "frozen":
+            return {"ok": False, "weights": before, "before": before,
+                    "mode": mode, "rejected": {"*": "weights frozen"},
+                    "error": "weight_mode=frozen: tuning disabled"}
+        max_step = float(self._setting("weight_max_step", 0.10) or 0.0)
+        candidate = dict(self.weights)
+        for key, value in (updates or {}).items():
+            requested[key] = value
+            if key not in candidate:
+                rejected[key] = "unknown weight"
+                continue
+            try:
+                val = float(value)
+            except (TypeError, ValueError):
+                rejected[key] = "not a number"
+                continue
+            if not math.isfinite(val):
+                rejected[key] = "not finite (nan/inf rejected)"
+                continue
+            val = max(0.0, val)
+            if max_step > 0 and mode != "unbounded":
+                val = min(before[key] + max_step,
+                          max(before[key] - max_step, val))
+            candidate[key] = val
+        self.weights = self._sanitize_weights(candidate, mode=mode)
+        self._audit_weights(actor=actor, reason=reason, mode=mode,
+                            before=before, after=dict(self.weights),
+                            requested=requested, rejected=rejected)
+        if bool(self._setting("weight_persist", True)):
+            self._persist_weights()
+        return {"ok": True, "weights": dict(self.weights),
+                "before": before, "mode": mode, "rejected": rejected}
+
+    def weight_history(self, *, limit: int = 0) -> list[dict[str, Any]]:
+        """Weight-tuning audit trail, newest first. 0 = unlimited."""
+        audit_mode = self._mode("weight_audit_mode", "db",
+                                ("db", "memory", "off"))
+        if audit_mode == "memory":
+            rows = list(reversed(self._weight_audit_memory))
+            return rows[:limit] if limit and limit > 0 else rows
+        try:
+            self._ensure_governance_tables()
+            sql = ("SELECT * FROM memory_weight_audit ORDER BY id DESC")
+            if limit and int(limit) > 0:
+                sql += f" LIMIT {int(limit)}"
+            out = []
+            for row in self.db.query(sql):
+                d = dict(row)
+                for src, dst in (("before_weights", "before"),
+                                 ("after_weights", "after"),
+                                 ("requested", "requested"),
+                                 ("rejected", "rejected")):
+                    try:
+                        d[dst] = json.loads(d.pop(src) or "{}")
+                    except Exception:  # noqa: BLE001
+                        d[dst] = {}
+                out.append(d)
+            return out
+        except Exception as exc:  # noqa: BLE001
+            record_failure("memory.weight_history", exc)
+            return []
+
+    def reset_weights(self, *, actor: str = "") -> dict[str, float]:
+        before = dict(self.weights)
+        self.weights = self._sanitize_weights(dict(DEFAULT_WEIGHTS))
+        self._audit_weights(actor=actor, reason="reset",
+                            mode=self._weight_mode(), before=before,
+                            after=dict(self.weights),
+                            requested=dict(DEFAULT_WEIGHTS), rejected={})
+        if bool(self._setting("weight_persist", True)):
+            self._persist_weights()
         return dict(self.weights)
+
+    # ── provenance / explain / dashboard ─────────────────────────────────
+    def provenance(self, record_id: str) -> dict[str, Any]:
+        """Where a memory came from — live record or tombstone."""
+        record = self.get(record_id)
+        if record is None:
+            for tomb in self.tombstones():
+                if tomb["id"] == record_id:
+                    return {"id": record_id, "state": "forgotten",
+                            "kind": tomb.get("kind"),
+                            "source": tomb.get("source"),
+                            "origin": tomb.get("origin"),
+                            "trust": tomb.get("trust"),
+                            "forgotten_at": tomb.get("forgotten_at"),
+                            "forget_reason": tomb.get("reason"),
+                            "forget_actor": tomb.get("actor"),
+                            "superseded_by": tomb.get("superseded_by"),
+                            "tombstone_mode": tomb.get("mode"),
+                            "restorable": tomb.get("restorable")}
+            return {"id": record_id, "state": "unknown",
+                    "error": "no live record or tombstone with that id"}
+        md = record.metadata or {}
+        from .scopes import scope_of
+        return {
+            "id": record.id, "state": "quarantined"
+            if md.get("quarantined") else "live",
+            "kind": record.kind, "content": record.content,
+            "source": record.source, "origin": record.origin,
+            "agent": record.agent, "session_id": record.session_id,
+            "trust": record.trust,
+            "provenance": md.get("provenance") or {},
+            "scope": scope_of(record), "tags": record.tags,
+            "importance": record.importance,
+            "access_count": record.access_count,
+            "created_at": record.created_at,
+            "updated_at": record.updated_at,
+            "private": bool(md.get("private")),
+            "supersedes": md.get("supersedes"),
+            "superseded_by": md.get("superseded_by"),
+            "distilled_into": md.get("distilled_into"),
+            "distilled_ids": md.get("distilled_ids"),
+            "merged_ids": md.get("merged_ids"),
+        }
+
+    def explain(self, record_id: str, query: str = "") -> dict[str, Any]:
+        """Why a record ranks where it does + where it came from."""
+        record = self.get(record_id)
+        if record is None:
+            return self.provenance(record_id)
+        semantic = lexical = 0.0
+        lane = "no-query"
+        if query:
+            result = self.recall(query, limit=max(20, self.limit),
+                                 explain=True, include_private=True,
+                                 include_superseded=True,
+                                 include_quarantined=True)
+            for hit in result.records:
+                if hit.id == record_id:
+                    semantic, lexical = hit.semantic, hit.lexical
+                    lane = (hit.explanation or {}).get("lane", "recall")
+                    break
+            else:
+                lane = "not in recall top set for query"
+        score, contributions = _explain_score(
+            record, semantic=semantic, lexical=lexical,
+            weights=self.weights, half_life_seconds=self.half_life)
+        return {"id": record_id, "query": query, "lane": lane,
+                "score": round(score, 5), "contributions": contributions,
+                "weights": dict(self.weights),
+                "provenance": self.provenance(record_id)}
+
+    # ── total recall: every chat, every surface ─────────────────────
+    def ingest_message(self, message: Any, *, is_owner: bool = False) -> dict[str, Any]:
+        """Remember one message from any surface (gateway choke point)."""
+        from . import total_recall as _tr
+        return _tr.ingest_message(self.db, message,
+                                  settings=getattr(self, 'memory_settings', None),
+                                  is_owner=is_owner)
+
+    def index_conversations(self, *, limit: int = 0) -> dict[str, Any]:
+        """Backfill-index the existing conversation log (unlimited)."""
+        from . import total_recall as _tr
+        return _tr.index_conversations(self.db, settings=getattr(self, 'memory_settings', None),
+                                       limit=limit)
+
+    def search_conversations(self, query: str, **kw: Any) -> dict[str, Any]:
+        """Search every remembered conversation (person/chat/topic/time)."""
+        from . import total_recall as _tr
+        kw.setdefault("settings", getattr(self, "memory_settings", None))
+        return _tr.search_conversations(self.db, query, **kw)
+
+    def unified_recall(self, query: str, **kw: Any) -> dict[str, Any]:
+        """Memories + conversations merged, natural cross-chat lines."""
+        from . import total_recall as _tr
+        kw.setdefault("settings", getattr(self, "memory_settings", None))
+        return _tr.unified_recall(self, query, **kw)
+
+    def chat_context(self, chat_key: str) -> dict[str, Any]:
+        """Per-chat context model: profile, people, recent, sharing."""
+        from . import total_recall as _tr
+        return _tr.chat_context(self.db, chat_key, settings=getattr(self, 'memory_settings', None))
+
+    def chats_overview(self, *, limit: int = 0) -> dict[str, Any]:
+        """Every chat Devon remembers."""
+        from . import total_recall as _tr
+        return _tr.chats_overview(self.db, settings=getattr(self, 'memory_settings', None),
+                                  limit=limit)
+
+    def conversation_thread(self, chat_key: str, **kw: Any) -> dict[str, Any]:
+        from . import total_recall as _tr
+        return _tr.conversation_thread(self.db, chat_key, **kw)
+
+    def dashboard(self) -> dict[str, Any]:
+        """One-glance memory health: counts, trust, scopes, weights,
+        tombstones, cadence, degraded recalls. Never raises."""
+        health = self.health()
+        by_trust: dict[str, int] = {}
+        try:
+            for row in self.db.query(
+                    "SELECT trust, COUNT(*) AS n FROM memories"
+                    " GROUP BY trust"):
+                by_trust[str(row["trust"] or "(legacy)")] = int(row["n"])
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            from .scopes import scopes_summary
+            scopes = scopes_summary(self)
+        except Exception:  # noqa: BLE001
+            scopes = {}
+        tombs = self.tombstones()
+        _tr_counts: dict[str, Any] = {}
+        try:
+            from . import total_recall as _tr
+            _ov = _tr.chats_overview(self.db, settings=getattr(self, 'memory_settings', None))
+            _tr_counts = {"chats_remembered": _ov["count"],
+                          "messages_remembered": _ov["total_messages"]}
+        except Exception:  # noqa: BLE001
+            _tr_counts = {}
+        return {
+            "total_recall": _tr_counts,
+            "ok": health.get("ok"), "problems": health.get("problems"),
+            "records": health.get("records"),
+            "by_kind": health.get("by_kind"), "by_trust": by_trust,
+            "scopes": scopes,
+            "vectors": health.get("vectors"),
+            "vector_backend": health.get("vector_backend"),
+            "fts_documents": health.get("fts_documents"),
+            "dimension_drift": health.get("dimension_drift"),
+            "weights": dict(self.weights),
+            "weight_mode": self._weight_mode(),
+            "weight_audit_entries": len(self.weight_history()),
+            "trust_mode": self._mode(
+                "trust_mode", "strict",
+                ("strict", "legacy", "explicit", "permissive")),
+            "tombstones": len(tombs),
+            "tombstone_mode": self._tombstone_mode(),
+            "tombstone_retention_days": float(
+                self._setting("tombstone_retention_days", 0) or 0),
+            "consolidate_forget_mode": self._mode(
+                "consolidate_forget_mode", "tombstoned",
+                ("tombstoned", "dry-run", "confirm-required",
+                 "additive-only", "legacy")),
+            "last_consolidation_report":
+                health.get("last_consolidation_report"),
+            "consolidation_cadence": health.get("consolidation_cadence"),
+            "maintenance_cadence": health.get("maintenance_cadence"),
+            "degraded_recalls": health.get("degraded_recalls"),
+            "core_blocks": self.core_blocks.stats_snapshot(),
+            "stats": dict(self.stats),
+        }
+
+    def correct(self, record_id: str, new_content: str, *,
+                actor: str = "", mode: str = "") -> dict[str, Any]:
+        """Correct a memory: supersede (default, audit trail kept) or
+        in-place rewrite — ``memory.correction_mode`` picks, ``mode``
+        overrides per call."""
+        mode = str(mode or self._setting("correction_mode", "supersede")
+                   or "supersede").strip().lower()
+        old = self.get(record_id)
+        if old is None:
+            return {"ok": False, "error": f"no memory with id {record_id}"}
+        if mode == "in-place":
+            n = self.update(record_id, content=new_content)
+            return {"ok": bool(n), "id": record_id, "mode": mode}
+        from .scopes import scope_of
+        new_id = self.supersede(
+            record_id, new_content, source="user:correction",
+            kind=old.kind, importance=old.importance,
+            tags=old.tags, scope=scope_of(old),
+            origin=old.origin, session_id=old.session_id,
+            metadata={"corrected_by": actor} if actor else {})
+        return {"ok": bool(new_id), "id": new_id,
+                "superseded": record_id, "mode": "supersede"}
+
+    def rehearse(self, *, limit: int | None = None,
+                 mode: str = "") -> dict[str, Any]:
+        """Spaced rehearsal: boost fading durable records so they stay
+        recallable. ``memory.rehearsal_mode``: spaced (default) |
+        access-only | off. limit None -> setting (0 = unlimited)."""
+        mode = str(mode or self._setting("rehearsal_mode", "spaced")
+                   or "spaced").strip().lower()
+        if mode in ("off", "access-only"):
+            return {"ok": True, "mode": mode, "rehearsed": 0,
+                    "note": "rehearsal disabled by mode"
+                    if mode == "off" else
+                    "access-only: recall touch is the rehearsal"}
+        if limit is None:
+            limit = int(self._setting("rehearsal_limit", 0) or 0)
+        now = time.time()
+        rows = self.db.query(
+            "SELECT id, importance, decay, created_at, kind, metadata"
+            " FROM memories WHERE kind IN ('fact','preference','skill',"
+            "'decision','relationship')")
+        due: list[tuple[float, str]] = []
+        for row in rows:
+            record = MemoryRecord.from_row({**row, "content": ""})
+            if (record.metadata or {}).get("quarantined"):
+                continue
+            if (record.metadata or {}).get("superseded_by"):
+                continue
+            strength = record.recency(self.half_life, now) \
+                * max(record.importance, 0.05)
+            if strength < 0.5:
+                due.append((strength, row["id"]))
+        due.sort()
+        chosen = [rid for _s, rid in
+                  (due[:limit] if limit and limit > 0 else due)]
+        if chosen:
+            self._touch(chosen)
+            placeholders = ", ".join("?" for _ in chosen)
+            self.db.execute(
+                f"UPDATE memories SET decay = MIN(1.0, decay + 0.1)"
+                f" WHERE id IN ({placeholders})", chosen)
+        return {"ok": True, "mode": mode, "rehearsed": len(chosen),
+                "rehearsed_ids": chosen, "due": len(due)}
+
+    def export_records(self, *, limit: int | None = None,
+                       include_tombstones: bool = False,
+                       include_private: bool = True) -> dict[str, Any]:
+        """Portable record dump. limit None -> memory.export_limit
+        (0 = unlimited, default). Import via backup.import_records."""
+        if limit is None:
+            limit = int(self._setting("export_limit", 0) or 0)
+        fetch = int(limit) if limit and int(limit) > 0 else 10**9
+        result = self.recall("", limit=fetch,
+                             include_private=include_private,
+                             include_superseded=True,
+                             include_quarantined=True)
+        out: dict[str, Any] = {
+            "exported_at": time.time(),
+            "records": [r.to_dict() for r in result.records],
+        }
+        if include_tombstones:
+            out["tombstones"] = self.tombstones()
+        return out
 
     def stats_snapshot(self) -> dict[str, Any]:
         return {
@@ -1658,12 +2535,13 @@ class MemoryManager:
         }
 
 
-def join_tags(tags: Any) -> str:
+def join_tags(tags: Any, *, max_tags: int = 0) -> str:
     """Normalize tags into a comma-joined canonical string.
 
     Accepts a list or an already-joined string; lowercases, trims, drops
-    empties and duplicates, preserves first-seen order, caps at 8 tags so
-    one sloppy input can't bloat the row.
+    empties and duplicates, preserves first-seen order. ``max_tags``
+    caps the count when > 0; 0 (default) is unlimited — the old hard
+    8-tag cap is now ``memory.max_tags``.
     """
     if not tags:
         return ""
@@ -1679,6 +2557,6 @@ def join_tags(tags: Any) -> str:
         tag = part.strip().lower()
         if tag and tag not in seen:
             seen.append(tag)
-        if len(seen) >= 8:
+        if max_tags and max_tags > 0 and len(seen) >= max_tags:
             break
     return ",".join(seen)

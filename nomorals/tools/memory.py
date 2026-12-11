@@ -12,6 +12,12 @@ brain picks them naturally from plain language:
 - ``memory_consolidate`` — additive distillation (never deletes)
 - ``memory_timeline`` — episodic walk through time
 - ``memory_anticipate`` — surface what might matter soon
+- ``memory_inspect`` — provenance + why a record ranks where it does
+- ``memory_dashboard`` — memory health at a glance
+- ``memory_correct`` — supersede a wrong record (audit trail kept)
+- ``memory_tombstones`` / ``memory_restore`` — forgotten, restorable
+- ``memory_weights`` / ``memory_tune_weights`` — recall weights + audit
+- ``memory_rehearse`` / ``memory_maintain`` — upkeep ticks
 
 The user's standing rule: never delete/forget except on explicit command.
 Consolidation is additive — nothing is ever deleted by it.
@@ -62,7 +68,7 @@ def register(registry: Any) -> None:
         record_id = memory.remember(
             text, kind=kind or "fact",
             importance=max(0.0, min(1.0, float(importance or 0.7))),
-            scope=scope or None,
+            scope=scope or "",
             source="spine:memory_remember",
         )
         return {"ok": True, "record_id": record_id}
@@ -87,7 +93,7 @@ def register(registry: Any) -> None:
                 scope: str = "") -> dict[str, Any]:
         memory = _manager(registry)
         result = memory.recall(query, limit=int(limit or 5),
-                               kind=kind or None, scope=scope or None)
+                               kind=kind or "", scope=scope or "")
         records = getattr(result, "records", []) or []
         return {
             "ok": True,
@@ -95,8 +101,10 @@ def register(registry: Any) -> None:
                 {
                     "id": r.id,
                     "kind": getattr(r, "kind", ""),
-                    "text": getattr(r, "text", ""),
+                    "text": getattr(r, "content", ""),
                     "score": round(float(getattr(r, "score", 0.0) or 0.0), 3),
+                    "trust": getattr(r, "trust", ""),
+                    "source": getattr(r, "source", ""),
                     "created": getattr(r, "created_at", ""),
                 }
                 for r in records
@@ -126,8 +134,14 @@ def register(registry: Any) -> None:
                          "owner command, never on your own initiative",
             }
         memory = _manager(registry)
-        removed = memory.forget(record_id)
-        return {"ok": True, "removed": removed}
+        try:
+            removed = memory.forget(record_id, reason="explicit",
+                                    actor="devon-tool")
+        except TypeError:  # duck-typed managers with the old signature
+            removed = memory.forget(record_id)
+        return {"ok": True, "removed": removed,
+                "restorable": bool(removed),
+                "note": "tombstoned; memory_restore brings it back"}
 
     @registry.register(
         "memory_update",
@@ -145,20 +159,16 @@ def register(registry: Any) -> None:
     )
     def _update(record_id: str, text: str) -> dict[str, Any]:
         memory = _manager(registry)
-        record = memory.find_one(record_id)
+        record = memory.get(record_id) or memory.find_one(record_id)
         if record is None:
             return {"ok": False, "error": f"no memory with id {record_id}"}
-        # Additive correction: keep the record, update its text.
-        update_fn = getattr(memory, "update", None)
-        if update_fn is not None:
-            update_fn(record_id, text)
-        else:
-            # Fallback: remember the correction linked to the original.
-            memory.remember(
-                text, kind=getattr(record, "kind", "fact"),
-                importance=0.8, source=f"spine:correction-of:{record_id}",
-            )
-        return {"ok": True, "record_id": record_id}
+        # Correction per memory.correction_mode: supersede (default,
+        # audit trail) or in-place.
+        result = memory.correct(record.id, text, actor="devon-tool")
+        return {"ok": bool(result.get("ok")),
+                "record_id": result.get("id", record.id),
+                "superseded": result.get("superseded"),
+                "mode": result.get("mode")}
 
     @registry.register(
         "memory_consolidate",
@@ -206,7 +216,7 @@ def register(registry: Any) -> None:
             "episodes": [
                 {
                     "id": r.id,
-                    "text": getattr(r, "text", ""),
+                    "text": getattr(r, "content", ""),
                     "created": getattr(r, "created_at", ""),
                 }
                 for r in episodes
@@ -246,8 +256,221 @@ def register(registry: Any) -> None:
                 {
                     "id": r.id,
                     "kind": getattr(r, "kind", ""),
-                    "text": getattr(r, "text", ""),
+                    "text": getattr(r, "content", ""),
                 }
                 for r in ranked
             ],
         }
+
+    @registry.register(
+        "memory_inspect",
+        description=(
+            "Inspect one memory like a body part: where it came from "
+            "(source, origin, trust and why), its scope, supersession "
+            "chain links, and — with a query — why it ranks where it "
+            "does. Use when asked 'where did you learn that?' or before "
+            "correcting/forgetting a record."
+        ),
+        capability=Capability.MEM_READ,
+        parameters={
+            "record_id": "str — the record to inspect",
+            "query": "str (optional) — explain ranking for this query",
+        },
+    )
+    def _inspect(record_id: str, query: str = "") -> dict[str, Any]:
+        memory = _manager(registry)
+        record = memory.get(record_id) or memory.find_one(record_id)
+        rid = record.id if record is not None else record_id
+        return {"ok": True, **memory.explain(rid, query or "")}
+
+    @registry.register(
+        "memory_dashboard",
+        description=(
+            "Memory-system health at a glance: record/trust/scope "
+            "counts, index parity, recall weights + audit size, "
+            "tombstones, consolidation/maintenance cadence, degraded "
+            "recalls. Use to check your own memory before upkeep."
+        ),
+        capability=Capability.MEM_READ,
+        parameters={},
+    )
+    def _dashboard() -> dict[str, Any]:
+        return {"ok": True, **_manager(registry).dashboard()}
+
+    @registry.register(
+        "memory_correct",
+        description=(
+            "Correct a wrong memory. Supersedes it by default (old "
+            "record kept as audit trail, excluded from recall); "
+            "memory.correction_mode can make it in-place."
+        ),
+        capability=Capability.MEM_WRITE,
+        parameters={
+            "record_id": "str — the record to correct",
+            "text": "str — the corrected content",
+        },
+    )
+    def _correct(record_id: str, text: str) -> dict[str, Any]:
+        memory = _manager(registry)
+        record = memory.get(record_id) or memory.find_one(record_id)
+        if record is None:
+            return {"ok": False, "error": f"no memory with id {record_id}"}
+        return memory.correct(record.id, text, actor="devon-tool")
+
+    @registry.register(
+        "memory_tombstones",
+        description=(
+            "List forgotten memories (tombstones) — what was deleted, "
+            "when, why, by whom, and whether it can be restored."
+        ),
+        capability=Capability.MEM_READ,
+        parameters={
+            "limit": "int (optional) — max entries, 0 = all",
+        },
+    )
+    def _tombstones(limit: int = 0) -> dict[str, Any]:
+        memory = _manager(registry)
+        return {"ok": True,
+                "tombstones": memory.tombstones(limit=int(limit or 0))}
+
+    @registry.register(
+        "memory_restore",
+        description=(
+            "Restore a forgotten memory from its tombstone/archive/"
+            "quarantine, with its original id."
+        ),
+        capability=Capability.MEM_WRITE,
+        parameters={"record_id": "str — the forgotten record to restore"},
+    )
+    def _restore(record_id: str) -> dict[str, Any]:
+        return _manager(registry).restore(record_id, actor="devon-tool")
+
+    @registry.register(
+        "memory_weights",
+        description=(
+            "Current recall weights (recency/importance/semantic/"
+            "lexical), the tuning mode, and the audit history of every "
+            "tune."
+        ),
+        capability=Capability.MEM_READ,
+        parameters={
+            "limit": "int (optional) — audit entries, 0 = all",
+        },
+    )
+    def _weights(limit: int = 0) -> dict[str, Any]:
+        memory = _manager(registry)
+        return {"ok": True, "weights": dict(memory.weights),
+                "history": memory.weight_history(limit=int(limit or 0))}
+
+    @registry.register(
+        "memory_tune_weights",
+        description=(
+            "Tune recall weights. Bounded by memory.weight_mode "
+            "(floor/ceiling/step) and audited; non-finite values are "
+            "rejected, never applied."
+        ),
+        capability=Capability.MEM_WRITE,
+        parameters={
+            "recency": "float (optional)",
+            "importance": "float (optional)",
+            "semantic": "float (optional)",
+            "lexical": "float (optional)",
+            "reason": "str (optional) — why, for the audit",
+        },
+    )
+    def _tune_weights(recency: float = -1, importance: float = -1,
+                      semantic: float = -1, lexical: float = -1,
+                      reason: str = "") -> dict[str, Any]:
+        updates = {k: v for k, v in (
+            ("recency", recency), ("importance", importance),
+            ("semantic", semantic), ("lexical", lexical))
+            if v is not None and float(v) >= 0}
+        return _manager(registry).tune_weights_detail(
+            updates, actor="devon-tool", reason=reason or "tool")
+
+    @registry.register(
+        "memory_rehearse",
+        description=(
+            "Spaced rehearsal: boost fading durable memories (facts, "
+            "preferences, skills) so they stay recallable."
+        ),
+        capability=Capability.MEM_WRITE,
+        parameters={},
+    )
+    def _rehearse() -> dict[str, Any]:
+        return _manager(registry).rehearse()
+
+    @registry.register(
+        "memory_maintain",
+        description=(
+            "Run memory maintenance now: health + index auto-repair + "
+            "rehearsal + tombstone upkeep. Never deletes records."
+        ),
+        capability=Capability.MEM_WRITE,
+        parameters={},
+    )
+    def _maintain() -> dict[str, Any]:
+        from ..memory.cadence import maintenance_now
+        return maintenance_now(_manager(registry))
+
+    @registry.register(
+        "memory_search_conversations",
+        description=(
+            "Search EVERY remembered conversation across all chats and "
+            "surfaces (bot DM, userbot, WhatsApp, groups, channels) by "
+            "words, person, chat, platform, kind or time. Total recall."
+        ),
+        capability=Capability.MEM_READ,
+        parameters={
+            "query": "str — words to find",
+            "limit": "int (optional) — 0 = unlimited",
+            "chat_key": "str (optional) — only this chat",
+            "person": "str (optional) — sender name/id",
+            "platform": "str (optional)",
+            "kind": "str (optional) — dm|group|channel",
+        },
+    )
+    def _search_conversations(query: str, limit: int = 20,
+                              chat_key: str = "", person: str = "",
+                              platform: str = "",
+                              kind: str = "") -> dict[str, Any]:
+        return {"ok": True, **_manager(registry).search_conversations(
+            query, limit=int(limit), chat_key=chat_key, person=person,
+            platform=platform, kind=kind)}
+
+    @registry.register(
+        "memory_unified_recall",
+        description=(
+            "Unified recall: memories + conversations from every chat "
+            "merged. Use naturally in any chat; provenance is in the "
+            "result when asked, not narrated by default."
+        ),
+        capability=Capability.MEM_READ,
+        parameters={
+            "query": "str — what to remember",
+            "limit": "int (optional)",
+            "current_chat": "str (optional) — chat key you're in",
+            "person": "str (optional)",
+        },
+    )
+    def _unified_recall(query: str, limit: int = 10,
+                        current_chat: str = "",
+                        person: str = "") -> dict[str, Any]:
+        return {"ok": True, **_manager(registry).unified_recall(
+            query, limit=int(limit), current_chat=current_chat,
+            person=person)}
+
+    @registry.register(
+        "memory_chat_context",
+        description=(
+            "One chat's context model: who talks there, topics, recent "
+            "thread, sharing status. No chat_key = every remembered chat."
+        ),
+        capability=Capability.MEM_READ,
+        parameters={"chat_key": "str (optional)"},
+    )
+    def _chat_context(chat_key: str = "") -> dict[str, Any]:
+        memory = _manager(registry)
+        if chat_key:
+            return {"ok": True, **memory.chat_context(chat_key)}
+        return {"ok": True, **memory.chats_overview()}

@@ -11,12 +11,18 @@ from .base import (
     format_record,
     score_memory,
 )
+from .base import TRUST_MODES, infer_trust, trust_reason
 from .cadence import (
     CONSOLIDATION_JOB_NAME,
     LEGACY_CONSOLIDATION_JOB_NAME,
+    MAINTENANCE_JOB_NAME,
     consolidate_now,
     ensure_consolidation_job,
+    ensure_maintenance_job,
+    maintenance_now,
+    maintenance_status,
     maybe_run as maybe_consolidate,
+    maybe_run_maintenance,
     status as consolidation_status,
 )
 from .contradictions import (
@@ -64,7 +70,10 @@ from .repetition import (
     retrievability,
 )
 from .scopes import (
+    chat_scope,
+    group_scope,
     normalize_scope,
+    person_scope,
     record_matches_scope,
     scope_of,
     scope_tag,
@@ -81,6 +90,17 @@ from .vector_backends import (
 )
 
 __all__ = [
+    "trust_reason",
+    "person_scope",
+    "maybe_run_maintenance",
+    "maintenance_status",
+    "maintenance_now",
+    "infer_trust",
+    "group_scope",
+    "ensure_maintenance_job",
+    "chat_scope",
+    "TRUST_MODES",
+    "MAINTENANCE_JOB_NAME",
     "BACKEND_NAMES",
     "BurnNoteStore",
     "CONSOLIDATION_JOB_NAME",

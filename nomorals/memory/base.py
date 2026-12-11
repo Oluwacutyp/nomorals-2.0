@@ -24,12 +24,14 @@ __all__ = [
     "MemoryKind",
     "MemoryRecord",
     "TRUSTED",
+    "TRUST_MODES",
     "UNTRUSTED",
     "decay_factor",
     "format_record",
     "format_recall",
     "infer_trust",
     "score_memory",
+    "trust_reason",
 ]
 
 DEFAULT_WEIGHTS: dict[str, float] = {
@@ -74,7 +76,20 @@ TRUSTED = "trusted"
 #: recalled only with a downrank, and preferences are flagged for confirmation
 UNTRUSTED = "untrusted"
 
+#: Legacy (pre-H-32) trusted prefixes. Kept ONLY for trust_mode="legacy":
+#: any caller could mint trust by writing source="cli..." — that is the
+#: spoof H-32 names, so it is no longer the default.
 _TRUSTED_SOURCE_PREFIXES = ("user:", "owner:", "cli", "tui")
+
+#: Strict-mode allowlist: EXACT sources, or a listed prefix ending in ":"
+#: (so "cli" and "cli:remember" are trusted, "clitool-evil" is not).
+#: Internal system writers that distil/restore the owner's own records
+#: are listed; extraction/agent/tool paths are not.
+_TRUSTED_EXACT = frozenset({
+    "user", "owner", "cli", "tui", "consolidation", "restore",
+    "spine:memory_remember", "system:memory",
+})
+_TRUSTED_PREFIXES_STRICT = ("user:", "owner:", "cli:", "tui:")
 
 #: substrings in a record's source/origin that mark external provenance:
 #: tool calls, web/browser output, document ingestion, extraction passes,
@@ -85,32 +100,111 @@ _UNTRUSTED_SOURCE_MARKERS = (
     "agent", "curate", "feed", "rss",
 )
 
+#: Trust inference modes (memory.trust_mode) — all designs, user picks:
+#: strict (default) exact allowlist, unknown/empty = untrusted, external
+#: markers beat a trusted-looking prefix; legacy = pre-H-32 behaviour;
+#: explicit = only an explicit attestation counts; permissive = trusted
+#: unless explicitly untrusted.
+TRUST_MODES = ("strict", "legacy", "explicit", "permissive")
+
+
+def _source_is_allowlisted(source: str, extra: Any = ()) -> bool:
+    if source in _TRUSTED_EXACT:
+        return True
+    if any(source.startswith(p) for p in _TRUSTED_PREFIXES_STRICT):
+        return True
+    for item in extra or ():
+        entry = str(item or "").strip().lower()
+        if entry and (source == entry or source.startswith(entry)):
+            return True
+    return False
+
+
+def trust_reason(source: str = "", origin: str = "",
+                 explicit: str = "", *, mode: str = "strict",
+                 explicit_mode: str = "honor",
+                 trusted_sources: Any = ()) -> tuple[str, str]:
+    """Resolve ``(trust, reason)`` — provenance with its work shown.
+
+    Never raises. Fail-closed: a crash under strict/explicit resolves
+    untrusted (legacy/permissive keep their documented trusted default).
+
+    ``explicit_mode`` governs the caller attestation ``explicit=``:
+    ``honor`` (default) it wins; ``ignore`` inference decides;
+    ``downgrade-only`` an explicit *untrusted* wins but explicit
+    *trusted* is ignored — the mode for callers you do not fully trust
+    to attest. Note the honest limit: in-process, ``source``/``explicit``
+    are attestations by code, not authentication; strict mode stops
+    accidental/spoofed-string trust, it cannot stop trusted code lying.
+    """
+    mode = str(mode or "strict").strip().lower()
+    if mode not in TRUST_MODES:
+        mode = "strict"
+    explicit_mode = str(explicit_mode or "honor").strip().lower()
+    try:
+        e = (explicit or "").strip().lower() if isinstance(explicit, str) else ""
+        if e in (TRUSTED, UNTRUSTED):
+            if explicit_mode == "honor":
+                return e, f"explicit attestation ({e})"
+            if explicit_mode == "downgrade-only" and e == UNTRUSTED:
+                return UNTRUSTED, "explicit attestation (untrusted, downgrade-only)"
+            # ignore / downgrade-only-trusted: fall through to inference
+        s = (source or "").strip().lower() if isinstance(source, str) else ""
+        o = (origin or "").strip().lower() if isinstance(origin, str) else ""
+        if mode == "permissive":
+            return TRUSTED, "permissive mode: trusted unless explicit untrusted"
+        if mode == "explicit":
+            return UNTRUSTED, "explicit mode: no attestation, untrusted"
+        if mode == "legacy":
+            if any(s.startswith(p) for p in _TRUSTED_SOURCE_PREFIXES):
+                return TRUSTED, f"legacy trusted prefix ({s!r})"
+            if any(m in s for m in _UNTRUSTED_SOURCE_MARKERS):
+                return UNTRUSTED, f"external marker in source ({s!r})"
+            if any(m in o for m in _UNTRUSTED_SOURCE_MARKERS):
+                return UNTRUSTED, f"external marker in origin ({o!r})"
+            return TRUSTED, "legacy default: unknown source trusted"
+        # strict
+        if _source_is_allowlisted(s, trusted_sources):
+            # A trusted prefix with an external tail ("user:tool-x") is
+            # a spoof shape, not owner input.
+            tail = s.split(":", 1)[1] if ":" in s else ""
+            if s not in _TRUSTED_EXACT and any(
+                    m in tail for m in _UNTRUSTED_SOURCE_MARKERS):
+                return UNTRUSTED, f"external marker after trusted prefix ({s!r})"
+            # External markers in the ORIGIN still win: a user-command
+            # record captured from a web page is web content.
+            if any(m in o for m in _UNTRUSTED_SOURCE_MARKERS):
+                return UNTRUSTED, f"external marker in origin ({o!r})"
+            return TRUSTED, f"allowlisted source ({s!r})"
+        if any(m in s for m in _UNTRUSTED_SOURCE_MARKERS):
+            return UNTRUSTED, f"external marker in source ({s!r})"
+        if any(m in o for m in _UNTRUSTED_SOURCE_MARKERS):
+            return UNTRUSTED, f"external marker in origin ({o!r})"
+        if not s:
+            return UNTRUSTED, "strict: no source recorded, untrusted"
+        return UNTRUSTED, f"strict: source {s!r} not allowlisted, untrusted"
+    except Exception:  # noqa: BLE001 — never raises
+        if mode in ("legacy", "permissive"):
+            return TRUSTED, f"{mode} crash default: trusted"
+        return UNTRUSTED, f"{mode} crash default: untrusted (fail-closed)"
+
 
 def infer_trust(source: str = "", origin: str = "",
-                explicit: str = "") -> str:
+                explicit: str = "", *, mode: str = "strict",
+                explicit_mode: str = "honor",
+                trusted_sources: Any = ()) -> str:
     """Resolve a record's trust level. Never raises.
 
-    Precedence: an explicit ``"trusted"``/``"untrusted"`` wins; a source
-    that starts with a user/owner prefix is trusted; a source/origin that
-    carries a tool/external marker is untrusted; anything else (including
-    legacy records with an empty source) defaults to trusted so existing
-    recall behaviour is unchanged.
+    Default is now ``strict`` (H-32): only exact allowlisted sources
+    (``user:``/``owner:``/``cli``/``tui``/internal distillers, plus
+    ``memory.trusted_sources``) are trusted; unknown or empty sources
+    are untrusted, and ``source="clitool-evil"`` no longer mints trust.
+    ``mode="legacy"`` reproduces the pre-H-32 prefix behaviour exactly.
+    See :func:`trust_reason` for the full mode list and the reason trace.
     """
-    try:
-        e = (explicit or "").strip().lower()
-        if e in (TRUSTED, UNTRUSTED):
-            return e
-        s = (source or "").strip().lower()
-        if any(s.startswith(p) for p in _TRUSTED_SOURCE_PREFIXES):
-            return TRUSTED
-        if any(m in s for m in _UNTRUSTED_SOURCE_MARKERS):
-            return UNTRUSTED
-        o = (origin or "").strip().lower()
-        if any(m in o for m in _UNTRUSTED_SOURCE_MARKERS):
-            return UNTRUSTED
-        return TRUSTED
-    except Exception:  # noqa: BLE001
-        return TRUSTED
+    return trust_reason(source, origin, explicit, mode=mode,
+                        explicit_mode=explicit_mode,
+                        trusted_sources=trusted_sources)[0]
 
 
 #: Kinds that decay slowly because they stay relevant.

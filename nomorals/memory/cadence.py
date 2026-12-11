@@ -362,6 +362,44 @@ def maintenance_now(manager: Any) -> dict[str, Any]:
     report: dict[str, Any] = {"ok": False}
     try:
         report = manager.auto_repair()
+        # Governance upkeep, each governed by its own mode setting:
+        # spaced rehearsal, tombstone retention purge (no-op while
+        # retention is unlimited), optional curation.
+        try:
+            report["rehearsal"] = manager.rehearse()
+        except Exception as exc:  # noqa: BLE001
+            report["rehearsal"] = {"ok": False, "error": str(exc)[:200]}
+        try:
+            if manager._setting("total_recall_backfill", True):
+                report["total_recall_index"] = manager.index_conversations()
+            from . import total_recall as _tr
+            report["total_recall_retention"] = _tr.purge_expired(
+                manager.db,
+                settings=getattr(manager, "memory_settings", None))
+        except Exception as exc:  # noqa: BLE001
+            report["total_recall_index"] = {"ok": False,
+                                            "error": str(exc)[:200]}
+        try:
+            report["tombstone_purge"] = manager.purge_tombstones()
+        except Exception as exc:  # noqa: BLE001
+            report["tombstone_purge"] = {"ok": False,
+                                         "error": str(exc)[:200]}
+        curation = "off"
+        try:
+            curation = str(manager._setting(
+                "maintenance_curation_mode", "off") or "off").lower()
+        except Exception:  # noqa: BLE001
+            curation = "off"
+        if curation in ("dedup-only", "full"):
+            try:
+                from .persona import MemoryCurator
+                curator = MemoryCurator(manager)
+                report["curation"] = (
+                    curator.deduplicate() if curation == "dedup-only"
+                    else curator.scheduled_pass())
+            except Exception as exc:  # noqa: BLE001
+                report["curation"] = {"ok": False,
+                                      "error": str(exc)[:200]}
         report["ok"] = True
         now = time.time()
         meta_set(manager.db, _KEY_MAINT_LAST_RUN, str(now))
@@ -453,11 +491,9 @@ def ensure_maintenance_job(
     action — the same tick ``maintenance_now`` runs by hand. Safe to
     call on every boot; a changed interval replaces the job. Never raises.
 
-    NOTE: the tool-side ``maintain`` action lives in the tools layer
-    (``nomorals/tools/`` — outside this module's scope); until it
-    exists, the registered job's tick has no tool handler. The
-    scheduler registration and the ``maybe_run_maintenance`` boot path
-    are the wiring this module owns.
+    The tick payload is the ``memory`` tool's ``maintain`` action
+    (persona.register -> maintenance_now); the partner runtime
+    registers this job beside memory-consolidation at boot.
 
     ``scheduler_factory`` builds the scheduler (``Scheduler(context)``,
     injected — memory is L3 and may not import agents L5). None means

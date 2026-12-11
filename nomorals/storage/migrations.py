@@ -1570,6 +1570,49 @@ ALTER TABLE schedule_jobs ADD COLUMN progress_total REAL NOT NULL DEFAULT 0;
 """
 
 
+_V93_MEMORY_GOVERNANCE = """
+-- Memory governance (H-32/H-33): tombstones make every forget restorable
+-- (ARCHITECTURE.md section 6 promised tombstones; consolidate deleted
+-- row+vector+FTS with none), and the weight audit records every
+-- reflector tune_weights call with before/after/rejected.
+CREATE TABLE IF NOT EXISTS memory_tombstones (
+    id            TEXT PRIMARY KEY,
+    kind          TEXT NOT NULL DEFAULT '',
+    content       TEXT,
+    content_hash  TEXT NOT NULL DEFAULT '',
+    importance    REAL NOT NULL DEFAULT 0.5,
+    source        TEXT NOT NULL DEFAULT '',
+    origin        TEXT NOT NULL DEFAULT '',
+    trust         TEXT NOT NULL DEFAULT '',
+    session_id    TEXT NOT NULL DEFAULT '',
+    tags          TEXT NOT NULL DEFAULT '',
+    agent         TEXT NOT NULL DEFAULT '',
+    metadata      TEXT NOT NULL DEFAULT '{}',
+    created_at    REAL NOT NULL DEFAULT 0,
+    forgotten_at  REAL NOT NULL DEFAULT 0,
+    reason        TEXT NOT NULL DEFAULT '',
+    actor         TEXT NOT NULL DEFAULT '',
+    superseded_by TEXT NOT NULL DEFAULT '',
+    mode          TEXT NOT NULL DEFAULT 'archive'
+);
+CREATE INDEX IF NOT EXISTS idx_memory_tombstones_at
+    ON memory_tombstones (forgotten_at DESC);
+CREATE TABLE IF NOT EXISTS memory_weight_audit (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    at             REAL NOT NULL DEFAULT 0,
+    actor          TEXT NOT NULL DEFAULT '',
+    reason         TEXT NOT NULL DEFAULT '',
+    mode           TEXT NOT NULL DEFAULT '',
+    before_weights TEXT NOT NULL DEFAULT '{}',
+    after_weights  TEXT NOT NULL DEFAULT '{}',
+    requested      TEXT NOT NULL DEFAULT '{}',
+    rejected       TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_memory_weight_audit_at
+    ON memory_weight_audit (at DESC);
+"""
+
+
 _V84_NOTIFICATION_DELIVERIES = """
 -- Per-channel delivery attempts: every Notifier._deliver pass records one
 -- row per resolved owner target (state sent/failed/skipped, the platform's
@@ -3295,6 +3338,29 @@ def _apply_conversation_scope_rekey(db: object) -> None:
         _move(old, old[len("transient-"):])
 
 
+_V94_TOTAL_RECALL = """
+CREATE TABLE IF NOT EXISTS message_index (
+    row_id TEXT PRIMARY KEY,
+    conversation_id TEXT NOT NULL,
+    platform TEXT NOT NULL DEFAULT '',
+    chat_kind TEXT NOT NULL DEFAULT '',
+    chat_title TEXT NOT NULL DEFAULT '',
+    sender TEXT NOT NULL DEFAULT '',
+    sender_id TEXT NOT NULL DEFAULT '',
+    platform_message_id TEXT NOT NULL DEFAULT '',
+    role TEXT NOT NULL DEFAULT 'user',
+    shared INTEGER NOT NULL DEFAULT 1,
+    created_at REAL NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_message_index_conv
+    ON message_index(conversation_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_message_index_sender
+    ON message_index(sender, created_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_message_index_dedupe
+    ON message_index(conversation_id, platform_message_id)
+    WHERE platform_message_id != '';
+"""
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "core_state", sql=_V1),
     Migration(2, "agents_tasks_missions", sql=_V2),
@@ -3414,6 +3480,10 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(91, "hashchain_columns", sql=_V91_HASHCHAIN_COLUMNS),
     Migration(92, "scheduler_detached_progress",
               sql=_V92_SCHEDULER_DETACHED_PROGRESS),
+    Migration(93, "memory_governance_tombstones_weight_audit",
+              sql=_V93_MEMORY_GOVERNANCE),
+    Migration(94, "total_recall_message_index",
+              sql=_V94_TOTAL_RECALL),
 )
 
 

@@ -20,7 +20,9 @@ def _cmd_memory(args: argparse.Namespace, context: Any) -> int:
         _emit(args, {"id": record_id}, f"remembered as {record_id}")
         return 0
     if args.consolidate:
-        report = memory.consolidate()
+        report = memory.consolidate(
+            dry_run=bool(getattr(args, "dry_run", False)),
+            confirmed=bool(getattr(args, "yes", False)), actor="cli")
         _emit(args, report, f"consolidated: {report}")
         return 0
     if args.stats or not args.query:
@@ -126,7 +128,7 @@ def _cmd_memory_action(args: argparse.Namespace, context: Any) -> int:
         curator = MemoryCurator(memory)
         curator._archive(args.record_id, reason="cli-forget")
         n = memory.forget(args.record_id)
-        print("forgotten (archived, 30-day undo via curator)"
+        print("forgotten (tombstoned; nm memory restore <id> undoes it)"
               if n else "not found")
         return 0 if n else 1
 
@@ -303,6 +305,127 @@ def _cmd_memory_action(args: argparse.Namespace, context: Any) -> int:
               f"import: {report.get('imported', 0)} imported, "
               f"{report.get('skipped_duplicate', 0)} duplicates skipped, "
               f"{report.get('failed', 0)} failed")
+        return 0 if report.get("ok") else 1
+
+    if action == "dashboard":
+        report = memory.dashboard()
+        _emit(args, report, json.dumps(report, indent=2, default=str))
+        return 0 if report.get("ok") else 1
+
+    if action == "explain":
+        report = memory.explain(args.record_id, args.query or "")
+        _emit(args, report, json.dumps(report, indent=2, default=str))
+        return 0
+
+    if action == "tombstones":
+        rows = memory.tombstones(limit=args.limit)
+        if args.json:
+            print(json.dumps(rows, indent=2, default=str))
+            return 0
+        if not rows:
+            print("no tombstones — nothing forgotten (or hard-delete mode)")
+            return 0
+        for row in rows:
+            print(f"{row['id']} [{row.get('kind')}] "
+                  f"reason={row.get('reason')} actor={row.get('actor')} "
+                  f"restorable={row.get('restorable')} "
+                  f"{(row.get('content') or '')[:100]}")
+        return 0
+
+    if action == "restore":
+        report = memory.restore(args.record_id, actor="cli")
+        _emit(args, report,
+              f"restored {report.get('id')} via {report.get('via')}"
+              if report.get("ok")
+              else f"restore failed: {report.get('error')}")
+        return 0 if report.get("ok") else 1
+
+    if action == "weights":
+        report = {"weights": dict(memory.weights),
+                  "history": memory.weight_history(limit=args.limit)}
+        _emit(args, report, json.dumps(report, indent=2, default=str))
+        return 0
+
+    if action == "tune-weights":
+        try:
+            updates = json.loads(args.updates or "{}")
+        except ValueError as exc:
+            print(f"updates must be JSON: {exc}", file=sys.stderr)
+            return 2
+        report = memory.tune_weights_detail(
+            updates, actor="cli", reason="cli")
+        _emit(args, report, json.dumps(report, indent=2, default=str))
+        return 0 if report.get("ok") else 1
+
+    if action == "reset-weights":
+        weights = memory.reset_weights(actor="cli")
+        _emit(args, {"weights": weights}, f"weights reset: {weights}")
+        return 0
+
+    if action == "rehearse":
+        report = memory.rehearse()
+        _emit(args, report,
+              f"rehearsed {report.get('rehearsed', 0)} records "
+              f"({report.get('mode')} mode)")
+        return 0
+
+    if action == "maintain":
+        from ...memory.cadence import maintenance_now
+        report = maintenance_now(memory)
+        _emit(args, report, json.dumps(report, indent=2, default=str))
+        return 0 if report.get("ok") else 1
+
+    if action == "search":
+        report = memory.unified_recall(
+            " ".join(args.query), limit=args.limit, person=args.person)
+        if args.chat or args.platform:
+            report["messages"] = memory.search_conversations(
+                " ".join(args.query), limit=args.limit,
+                chat_key=args.chat, platform=args.platform,
+                person=args.person)["messages"]
+        if args.json:
+            print(json.dumps(report, indent=2, default=str))
+            return 0
+        for m in report.get("memories", []):
+            print(f"[memory] {m['content']}")
+        for msg in report.get("messages", []):
+            print(f"[{msg['chat_title'] or msg['conversation_id']}] "
+                  f"{msg['sender']}: {msg['content']}")
+        if not report.get("memories") and not report.get("messages"):
+            print("nothing remembered matches")
+        return 0
+
+    if action == "chats":
+        report = memory.chats_overview()
+        if args.json:
+            print(json.dumps(report, indent=2, default=str))
+            return 0
+        print(f"{report['total_messages']} messages across "
+              f"{report['count']} chats")
+        for c in report["chats"]:
+            print(f"{c['chat_key']}  {c['title']}  "
+                  f"({c['platform']}/{c['kind']})  {c['messages']} msgs"
+                  f"{'' if c['shared'] else '  unshared'}")
+        return 0
+
+    if action == "thread":
+        report = memory.conversation_thread(args.chat_key,
+                                            limit=args.limit)
+        if args.json:
+            print(json.dumps(report, indent=2, default=str))
+            return 0
+        print(f"{report['title'] or report['chat_key']} "
+              f"({report['platform']})")
+        for msg in report["messages"]:
+            print(f"{msg['sender'] or msg['role']}: {msg['content']}")
+        return 0
+
+    if action == "correct":
+        report = memory.correct(args.record_id, args.text, actor="cli")
+        _emit(args, report,
+              f"corrected ({report.get('mode')}): {report.get('id')}"
+              if report.get("ok")
+              else f"correct failed: {report.get('error')}")
         return 0 if report.get("ok") else 1
 
     print(f"unknown memory action: {action}", file=sys.stderr)

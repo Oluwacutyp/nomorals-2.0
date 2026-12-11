@@ -361,7 +361,13 @@ def _parser() -> argparse.ArgumentParser:
                             help="inspect and query memory")
     memory.add_argument("--query", default="")
     memory.add_argument("--limit", type=int, default=8)
-    memory.add_argument("--consolidate", action="store_true")
+    memory.add_argument("--consolidate", action="store_true",
+                        help="destructive consolidation (tombstoned/"
+                             "restorable by default; see "
+                             "memory.consolidate_forget_mode)")
+    memory.add_argument("--dry-run", action="store_true")
+    memory.add_argument("--yes", action="store_true",
+                        help="confirm forgetting in confirm modes")
     memory.add_argument("--stats", action="store_true")
     memory.add_argument("--remember", default="")
     # Prompt 11 subcommands — the flat flags above keep working for compat
@@ -418,6 +424,47 @@ def _parser() -> argparse.ArgumentParser:
                                   help="merge an export bundle into memory")
     m_import.add_argument("path")
     m_import.add_argument("--dry-run", action="store_true")
+    mem_sub.add_parser("dashboard",
+                       help="memory health at a glance")
+    m_explain = mem_sub.add_parser(
+        "explain", help="provenance + ranking for one record")
+    m_explain.add_argument("record_id")
+    m_explain.add_argument("--query", default="")
+    m_tomb = mem_sub.add_parser(
+        "tombstones", help="forgotten records (restorable)")
+    m_tomb.add_argument("--limit", type=int, default=0,
+                        help="max entries; 0 = all")
+    m_restore = mem_sub.add_parser(
+        "restore", help="restore a forgotten record by id")
+    m_restore.add_argument("record_id")
+    m_weights = mem_sub.add_parser(
+        "weights", help="recall weights + tuning audit")
+    m_weights.add_argument("--limit", type=int, default=0)
+    m_tune = mem_sub.add_parser(
+        "tune-weights", help="tune recall weights (bounded, audited)")
+    m_tune.add_argument("updates", nargs="?", default="{}",
+                        help='JSON, e.g. {"lexical": 0.3}')
+    mem_sub.add_parser("reset-weights", help="reset recall weights")
+    mem_sub.add_parser("rehearse", help="spaced rehearsal pass")
+    mem_sub.add_parser("maintain",
+                       help="health + auto-repair + upkeep tick")
+    m_correct = mem_sub.add_parser(
+        "correct", help="correct a record (supersede by default)")
+    m_correct.add_argument("record_id")
+    m_correct.add_argument("text")
+    m_search = mem_sub.add_parser(
+        "search", help="total recall: search every remembered chat")
+    m_search.add_argument("query", nargs="+")
+    m_search.add_argument("--limit", type=int, default=20,
+                          help="max results; 0 = unlimited")
+    m_search.add_argument("--person", default="")
+    m_search.add_argument("--chat", default="")
+    m_search.add_argument("--platform", default="")
+    mem_sub.add_parser("chats", help="every chat Devon remembers")
+    m_thread = mem_sub.add_parser(
+        "thread", help="one chat's context + recent thread")
+    m_thread.add_argument("chat_key")
+    m_thread.add_argument("--limit", type=int, default=50)
 
     owner = sub.add_parser("owner", aliases=CLI_ALIASES["owner"], help="owner identity seal (ingrained in code)")
     owner_sub = owner.add_subparsers(dest="owner_action")

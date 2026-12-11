@@ -937,6 +937,12 @@ class PartnerBrain:
         """
         chat = message.chat
         db = self.context.db
+        # Total recall already stored this message at the gateway
+        # choke point — don't double-write it.
+        if (message.meta or {}).get("total_recall_row_id"):
+            message.meta["_inbound_row_id"] = message.meta[
+                "total_recall_row_id"]
+            return float(getattr(message, "ts", 0) or time.time())
         # Session-scoped conversation id (falls back to chat.key).
         conv_id = message.meta.get("os_session_id") or chat.key
         title = chat.title or chat.peer or chat.chat_id
@@ -1491,6 +1497,23 @@ class PartnerBrain:
             user_in_us=flags["in_us"],
             romantic=romantic,
         )
+        # Total recall: draw on every other chat seamlessly —
+        # natural memory, no provenance narration by default
+        # (provenance_mode=always narrates; tools answer on demand).
+        if not restricted and self.context.memory is not None:
+            try:
+                _mem_settings = getattr(self.settings, "memory", None)
+                _limit = int(getattr(
+                    _mem_settings, "total_recall_context_limit", 5) or 0)
+                _unified = self.context.memory.unified_recall(
+                    message.text, limit=_limit or 5,
+                    current_chat=chat.key)
+                _lines = [ln for ln in _unified.get("context_lines", [])
+                          if not ln.startswith("You remember:")]
+                if _lines:
+                    proactive_lines = list(proactive_lines) + _lines[:_limit or None]
+            except Exception as e:  # noqa: never load-bearing
+                record_failure("brain.total_recall_lines", e)
         # Per-chat context profile: who talks here, what it's about. Mined
         # from this chat's own history — keeps replies grounded instead of
         # weird. Best-effort; a missing profile is just no extra context.

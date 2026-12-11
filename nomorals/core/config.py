@@ -299,6 +299,102 @@ class MemorySettings:
     #: alongside MemoryManager — events + distilled facts. OFF by default:
     #: the existing recall is trusted and stays exactly as it is.
     two_tier_enabled: bool = False
+    # ── memory governance (H-32/H-33): every valid design is an option ──
+    #: scheduled health()+auto-repair cadence (<=0 disables). The cadence
+    #: module read this via getattr long before the field existed.
+    maintenance_interval_seconds: float = 86400.0
+    #: weight tuning bounds: floor-ceiling (default) | floor-only |
+    #: ceiling-only | unbounded (legacy) | frozen (reflector cannot tune)
+    weight_mode: str = "floor-ceiling"
+    weight_floor: float = 0.02
+    weight_ceiling: float = 0.70
+    #: max change per tune_weights call, per weight; 0 = unlimited step
+    weight_max_step: float = 0.10
+    #: weight audit trail: db (default) | memory | off
+    weight_audit_mode: str = "db"
+    #: audit rows kept; 0 = unlimited (default)
+    weight_audit_limit: int = 0
+    #: tuned weights survive restart (memory_meta) when True
+    weight_persist: bool = True
+    #: trust inference: strict (default, exact allowlist, unknown =
+    #: untrusted) | legacy (prefix + unknown trusted) | explicit (only an
+    #: explicit attestation counts) | permissive (trusted unless explicit
+    #: untrusted)
+    trust_mode: str = "strict"
+    #: how an explicit trust= attestation is treated:
+    #: honor (default) | ignore | downgrade-only
+    trust_explicit_mode: str = "honor"
+    #: extra exact/prefix sources trusted under strict mode
+    trusted_sources: list[str] = field(default_factory=list)
+    #: recall adjustments (were hardcoded 0.15 / x0.5 / x0.5)
+    session_boost: float = 0.15
+    untrusted_downrank: float = 0.5
+    cross_session_downrank: float = 0.5
+    #: recall lane over-fetch multipliers (merge re-ranks)
+    semantic_overfetch: int = 6
+    lexical_overfetch: int = 4
+    #: forgetting disposition: archive (default: full tombstone + archive
+    #: copy, restorable) | metadata-only (tombstone without content) |
+    #: quarantine (keep row, excluded from recall, restorable in place) |
+    #: none (legacy hard delete, explicit opt-in only)
+    tombstone_mode: str = "archive"
+    #: tombstone retention days; 0 = forever (default, unlimited)
+    tombstone_retention_days: float = 0.0
+    #: destructive consolidation: tombstoned (default: proceed, every
+    #: deletion restorable) | dry-run (report only unless confirmed) |
+    #: confirm-required (distil only unless confirmed) | additive-only
+    #: (never forget in consolidate) | legacy (proceed; tombstone_mode
+    #: still governs the disposition)
+    consolidate_forget_mode: str = "tombstoned"
+    #: kinds forget_below never touches (configurable; [] = none spared)
+    forget_protected_kinds: list[str] = field(
+        default_factory=lambda: ["fact", "preference"])
+    #: correction style: supersede (default, audit trail) | in-place
+    correction_mode: str = "supersede"
+    #: rehearsal: spaced (default; maintenance boosts fading durable
+    #: records) | access-only (legacy touch-on-recall) | off
+    rehearsal_mode: str = "spaced"
+    #: records rehearsed per pass; 0 = unlimited (default)
+    rehearsal_limit: int = 0
+    #: maintenance curation: off (default) | dedup-only | full
+    maintenance_curation_mode: str = "off"
+    #: consolidation summarizer: auto (default: small-model hook, then
+    #: extractive) | llm | extractive
+    consolidation_summarizer_mode: str = "auto"
+    #: router task_kind / tier for the consolidation summarizer — the
+    #: small-model hook (provisioning itself is a later area)
+    consolidation_task_kind: str = "judge"
+    consolidation_model_tier: str = ""
+    #: export cap; 0 = unlimited (default)
+    export_limit: int = 0
+    #: core-block char limit; 0 = unlimited
+    core_block_chars: int = 2000
+    #: tags per record; 0 = unlimited (default)
+    max_tags: int = 0
+    # ── total recall: remember literally everything, every surface ──
+    #: ingest every message from every surface (bot DM, userbot on the
+    #: owner's own account, WhatsApp, groups, channels) into the
+    #: conversation log + search index at the gateway choke point
+    total_recall_enabled: bool = True
+    #: everything (default) | owner-only | no-channels | no-groups |
+    #: addressed-only (legacy brain-persist behaviour) | off
+    total_recall_ingest_mode: str = "everything"
+    #: unified (default: draw on all chats seamlessly) | per-chat-only
+    total_recall_cross_chat_mode: str = "unified"
+    #: silent (default: use cross-chat memory naturally, provenance on
+    #: demand) | always (narrate where it came from) | never
+    total_recall_provenance_mode: str = "silent"
+    #: chat keys never ingested at all (privacy exclude)
+    total_recall_excluded_chats: list = field(default_factory=list)
+    #: chat keys remembered for their own context but never drawn on
+    #: from other chats
+    total_recall_unshared_chats: list = field(default_factory=list)
+    #: conversation retention days; 0 = unlimited (default)
+    total_recall_retention_days: float = 0
+    #: cross-chat memories injected per reply; 0 = unlimited
+    total_recall_context_limit: int = 5
+    #: backfill-index the existing conversation log at boot/maintenance
+    total_recall_backfill: bool = True
 
 
 @dataclass
@@ -1508,6 +1604,28 @@ _ENV_MAP: dict[str, str] = {
     "NM_EMBED_PROVIDER": "embedding.provider",
     "NM_EMBED_MODEL": "embedding.model",
     "NM_MEMORY_TWO_TIER": "memory.two_tier_enabled",
+    "NM_MEMORY_WEIGHT_MODE": "memory.weight_mode",
+    "NM_MEMORY_WEIGHT_FLOOR": "memory.weight_floor",
+    "NM_MEMORY_WEIGHT_CEILING": "memory.weight_ceiling",
+    "NM_MEMORY_WEIGHT_MAX_STEP": "memory.weight_max_step",
+    "NM_MEMORY_WEIGHT_AUDIT_MODE": "memory.weight_audit_mode",
+    "NM_MEMORY_TRUST_MODE": "memory.trust_mode",
+    "NM_MEMORY_TRUST_EXPLICIT_MODE": "memory.trust_explicit_mode",
+    "NM_MEMORY_TOMBSTONE_MODE": "memory.tombstone_mode",
+    "NM_MEMORY_TOMBSTONE_RETENTION_DAYS": "memory.tombstone_retention_days",
+    "NM_MEMORY_CONSOLIDATE_FORGET_MODE": "memory.consolidate_forget_mode",
+    "NM_MEMORY_CORRECTION_MODE": "memory.correction_mode",
+    "NM_MEMORY_REHEARSAL_MODE": "memory.rehearsal_mode",
+    "NM_MEMORY_MAINTENANCE_INTERVAL": "memory.maintenance_interval_seconds",
+    "NM_MEMORY_MAINTENANCE_CURATION_MODE": "memory.maintenance_curation_mode",
+    "NM_MEMORY_CONSOLIDATION_TASK_KIND": "memory.consolidation_task_kind",
+    "NM_MEMORY_CONSOLIDATION_MODEL_TIER": "memory.consolidation_model_tier",
+    "NM_MEMORY_TOTAL_RECALL_ENABLED": "memory.total_recall_enabled",
+    "NM_MEMORY_TOTAL_RECALL_INGEST_MODE": "memory.total_recall_ingest_mode",
+    "NM_MEMORY_TOTAL_RECALL_CROSS_CHAT_MODE": "memory.total_recall_cross_chat_mode",
+    "NM_MEMORY_TOTAL_RECALL_PROVENANCE_MODE": "memory.total_recall_provenance_mode",
+    "NM_MEMORY_TOTAL_RECALL_RETENTION_DAYS": "memory.total_recall_retention_days",
+    "NM_MEMORY_TOTAL_RECALL_CONTEXT_LIMIT": "memory.total_recall_context_limit",
     "NM_API_HOST": "api.host",
     "NM_API_BIND_MODE": "api.bind_mode",
     "NM_API_PORT": "api.port",
@@ -2394,6 +2512,39 @@ def _validate(settings: Settings) -> None:
         problems.append("memory.weights must sum to a positive value")
     if any(w < 0 for w in settings.memory.weights.values()):
         problems.append("memory.weights must not contain negative values")
+    import math as _math
+    if any(not _math.isfinite(w) for w in settings.memory.weights.values()):
+        problems.append("memory.weights must be finite (no nan/inf)")
+    _mem_modes = {
+        "weight_mode": {"floor-ceiling", "floor-only", "ceiling-only",
+                        "unbounded", "frozen"},
+        "weight_audit_mode": {"db", "memory", "off"},
+        "trust_mode": {"strict", "legacy", "explicit", "permissive"},
+        "trust_explicit_mode": {"honor", "ignore", "downgrade-only"},
+        "tombstone_mode": {"archive", "metadata-only", "quarantine", "none"},
+        "consolidate_forget_mode": {"tombstoned", "dry-run",
+                                    "confirm-required", "additive-only",
+                                    "legacy"},
+        "correction_mode": {"supersede", "in-place"},
+        "rehearsal_mode": {"spaced", "access-only", "off"},
+        "maintenance_curation_mode": {"off", "dedup-only", "full"},
+        "consolidation_summarizer_mode": {"auto", "llm", "extractive"},
+        "total_recall_ingest_mode": {"everything", "owner-only",
+                                     "no-channels", "no-groups",
+                                     "addressed-only", "off"},
+        "total_recall_cross_chat_mode": {"unified", "per-chat-only"},
+        "total_recall_provenance_mode": {"silent", "always", "never"},
+    }
+    for _field, _allowed in _mem_modes.items():
+        _val = str(getattr(settings.memory, _field, "") or "").strip().lower()
+        if _val not in _allowed:
+            problems.append(
+                f"memory.{_field} must be one of "
+                f"{'|'.join(sorted(_allowed))}; got {_val!r}")
+    if settings.memory.weight_floor < 0 or settings.memory.weight_ceiling <= 0:
+        problems.append("memory.weight_floor/ceiling out of range")
+    if settings.memory.weight_floor > settings.memory.weight_ceiling:
+        problems.append("memory.weight_floor must be <= weight_ceiling")
     if problems:
         raise ConfigError("invalid configuration: " + "; ".join(problems))
 

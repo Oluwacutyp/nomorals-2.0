@@ -2921,7 +2921,8 @@ class MissionRunner:
             weights = memory.stats_snapshot()["weights"]
             bumped = dict(weights)
             bumped["lexical"] = min(0.4, bumped.get("lexical", 0.15) + 0.05)
-            memory.tune_weights(bumped)
+            memory.tune_weights(bumped, actor="reflector",
+                                reason=f"mission failed: {mission.id}")
         return round(score, 4), lessons
 
 

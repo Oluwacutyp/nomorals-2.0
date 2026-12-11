@@ -43,16 +43,19 @@ def test_infer_trust_marker_source_and_origin_are_untrusted():
 
 
 def test_infer_trust_no_evidence_defaults_trusted():
+    # H-32: strict is the default now — no evidence is UNTRUSTED.
+    # The old fail-open default survives as trust_mode="legacy".
     assert mb.infer_trust("owner", "") == mb.TRUSTED
-    assert mb.infer_trust() == mb.TRUSTED
+    assert mb.infer_trust() == mb.UNTRUSTED
+    assert mb.infer_trust(mode="legacy") == mb.TRUSTED
 
 
 def test_infer_trust_crash_returns_documented_default():
-    # A non-string explicit value raises inside the guard
-    # (``(123).strip``); the pin documents the fail-open shape:
-    # the marker scan never ran, yet the verdict is TRUSTED.
-    assert mb.infer_trust("browser", "", explicit=123) == mb.TRUSTED
-    assert mb.infer_trust(object(), "") == mb.TRUSTED
+    # H-32: strict fails CLOSED on odd input; legacy keeps the old
+    # documented fail-open default for anyone who opts into it.
+    assert mb.infer_trust("browser", "", explicit=123) == mb.UNTRUSTED
+    assert mb.infer_trust(object(), "") == mb.UNTRUSTED
+    assert mb.infer_trust(object(), "", mode="legacy") == mb.TRUSTED
 
 
 # ── 388 / 391: format_record ─────────────────────────────────────

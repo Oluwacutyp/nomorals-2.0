@@ -436,10 +436,35 @@ threading those three through every constructor.
 
 * **Recall is a merge, not a lookup:** recency decay × importance × semantic similarity ×
   FTS bm25, normalized, then re-ranked. Weights are configurable and *tuned by the
-  reflector* — the system learns how to remember.
+  reflector* — the system learns how to remember. Tuning is bounded and audited
+  (`memory.weight_mode`: floor-ceiling default, floor-only, ceiling-only, unbounded,
+  frozen; per-call step cap; nan/inf rejected; every tune in `memory_weight_audit`,
+  persisted across restart). Trust is strict by default (`memory.trust_mode`):
+  exact allowlisted sources only, unknown = untrusted, provenance + reason recorded
+  per record; legacy/explicit/permissive modes remain selectable.
 * **Consolidation** ("sleep cycle") runs on a schedule or when memory pressure crosses a
   threshold: episodes are summarized into semantic facts, low-salience records decay below
-  the forget threshold and are compacted into tombstones.
+  the forget threshold and are compacted into tombstones. Every forget writes a
+  tombstone first (`memory_tombstones`, migration 93; `memory.tombstone_mode`:
+  archive default / metadata-only / quarantine / none) and is restorable with its
+  original id; retention is unlimited by default. Destructive consolidation is
+  governed by `memory.consolidate_forget_mode` (tombstoned default / dry-run /
+  confirm-required / additive-only / legacy). Scheduled additive consolidation
+  (`memory-consolidation`) and maintenance (`memory-maintenance`: health, index
+  repair, rehearsal, tombstone upkeep) both register at boot.
+  Total recall: every message from every surface (Telegram bot DM,
+  Telegram userbot on the owner's own account, WhatsApp, groups,
+  channels) is ingested at the gateway choke point into the
+  conversation log + `message_index` (migration 94) + `messages_fts`,
+  deduped by platform message id; the existing log backfills via
+  maintenance. Unified recall merges memories + conversations across
+  chats naturally (provenance recorded always, narrated only in
+  `total_recall_provenance_mode=always`); ingest/cross-chat/provenance
+  modes, per-chat exclude/unshared lists and retention (unlimited
+  default) are all `memory.total_recall_*` options. Retrieval:
+  `/memories search|chats|thread`, `nm memory search|chats|thread`,
+  `memory_search_conversations` / `memory_unified_recall` /
+  `memory_chat_context` tools.
 * **Embeddings degrade gracefully:** provider embeddings when online, deterministic hashing
   embeddings offline. Same API, same store, so the system works on a phone with no network.
 

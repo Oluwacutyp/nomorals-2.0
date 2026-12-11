@@ -773,7 +773,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "travelclient": (0, None),  # /travelclient create <name> | knowledge <id> <title> | <text> | ask <id> <q> | spend <id> | list | viki [airline]
     "recall": (0, None),     # /recall [query] — what she has stored
     "forget": (1, None),     # /forget <id or description>
-    "memories": (0, 1),      # /memories [name] — trust view: what she remembers
+    "memories": (0, None),   # /memories [name|dashboard|health|explain <id>|tombstones|restore <id>|weights|tune k=v|maintain|...]
     # expense tracking + conversational budgeting (Naira-first)
     "spend": (1, None),      # /spend <amount> [on <category>] [note...]
     "budget": (1, None),     # /budget set <category> <amount> | /budget list
@@ -1290,7 +1290,7 @@ _HELP_TEXT = "\n".join(
         "  /remember <text> [kind] [tags:a,b]      store it in her long-term memory",
         "  /recall [query]                         what she remembers (top 5)",
         "  /forget <id or description>             delete a memory",
-        "  /memories [name]                        trust view: people tracked, memory counts",
+        "  /memories [name|dashboard|health|...]   memory system: dashboard, tombstones, weights",
         "  — voice / screen / tools —",
         "  /tts [speed=1.0] [pace=natural] [gap=0] <text>  speak it aloud (audio sent back) · /tts engines",
         "  /stt <path>                             transcribe an audio file",
@@ -3868,9 +3868,10 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
     "forget": {"what": "delete a memory by id or description.",
                "usage": "/forget <id or description>", "example": "/forget mom's birthday",
                "related": "/recall"},
-    "memories": {"what": "trust view: how many people she tracks, how many long-term memories she holds, recent contact. A name narrows to that person.",
-               "usage": "/memories [name]", "example": "/memories Adaeze",
-               "related": "/recall /remember"},
+    "memories": {"what": "trust view + memory system: people tracked, memories held, dashboard, health, provenance, tombstones/restore, recall weights, maintenance. A name narrows to that person.",
+               "usage": "/memories [name|dashboard|health|explain <id>|provenance <id>|tombstones|restore <id>|weights|tune k=v|rehearse|maintain|consolidate|scopes]",
+               "example": "/memories dashboard",
+               "related": "/recall /remember /forget"},
     "spend": {"what": "log a spend in Naira. Nigerian shorthand works: 5k, 2.5m.",
               "usage": "/spend <amount> [on <category>] [note...]",
               "example": "/spend 5k on transport",
@@ -6062,7 +6063,7 @@ LIST_ONELINERS: dict[str, str] = {
     "remember": "store something in long-term memory",
     "recall": "what she remembers (top 5)",
     "forget": "delete a memory",
-    "memories": "trust view — people tracked, memory counts, recent contact",
+    "memories": "memory system — dashboard, health, tombstones, weights, people",
     "spend": "log a spend, e.g. /spend 5k on transport",
     "budget": "set/list monthly budgets, e.g. /budget set food 50k",
     "spending": "spending summary vs budgets (/spending week|month)",

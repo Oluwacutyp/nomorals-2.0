@@ -247,8 +247,15 @@ def _memory_buttons() -> Keyboard | None:
     NOTE: ``/memory`` is a GAME — memory-system actions are
     ``/recall`` / ``/memories`` / ``/forget``, never ``/memory``.
     """
-    row = _row((button_label("recall", "Recall"), "recall"), (button_label("memories", "Memories"), "memories"))
-    return grid_layout([row] if row else None)
+    rows = [
+        _row((button_label("recall", "Recall"), "recall"),
+             (button_label("memories", "Dashboard"), "memories dashboard")),
+        _row((button_label("memories", "Chats"), "memories chats"),
+             (button_label("status", "Health"), "memories health"),
+             (button_label("memories", "Tombstones"), "memories tombstones"),
+             (button_label("home", "Home"), "memories")),
+    ]
+    return grid_layout([r for r in rows if r])
 
 
 def adaptive_buttons_for(

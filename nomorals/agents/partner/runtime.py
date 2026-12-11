@@ -736,6 +736,11 @@ class PartnerRuntime(
 
         # Tools that deliver files into chats (file_send, report_publish)
         # reach the live gateway through the context, not a second wire.
+        try:
+            self.gateway.memory_settings = getattr(
+                getattr(self.context, "settings", None), "memory", None)
+        except Exception:  # noqa: BLE001
+            pass
         context.extras["gateway"] = self.gateway
         # In-text custom-emoji weaving (F4): the telegram bot
         # adapters consult her custom-emoji registry per send;
@@ -4751,6 +4756,19 @@ class PartnerRuntime(
                         self.context, scheduler_factory=Scheduler)
                 except Exception as exc:  # noqa: BLE001 - optional
                     _log.warning("consolidation job not registered: %s", exc)
+                # Memory maintenance cadence: health + auto-repair +
+                # rehearsal/tombstone upkeep (memory-maintenance, daily
+                # by default). This registration was missing — the job
+                # existed in cadence.py but nothing ever scheduled it,
+                # and its maintain action had no handler.
+                try:
+                    from ...memory.cadence import ensure_maintenance_job
+                    from ..scheduler import Scheduler
+
+                    ensure_maintenance_job(
+                        self.context, scheduler_factory=Scheduler)
+                except Exception as exc:  # noqa: BLE001 - optional
+                    _log.warning("maintenance job not registered: %s", exc)
                 # Shadow-parity housekeeping (Mongo program P2): one
                 # durable "storage-shadow-parity" job (every
                 # storage.shadow_parity_interval_seconds, default 1h)

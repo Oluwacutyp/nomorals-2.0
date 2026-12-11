@@ -1384,6 +1384,204 @@ def _control_memory_subcommand(sub: str, tail: str, mem: Any) -> str:
                          f"{cad.get('undistilled_episodes')}")
             return "\n".join(lines)
 
+        if sub == "dashboard":
+            d = mem.dashboard()
+            lines = [
+                "╔═ 🧠 𝗠𝗘𝗠𝗢𝗥𝗬 𝗗𝗔𝗦𝗛𝗕𝗢𝗔𝗥𝗗 ═╗",
+                f"records {d.get('records')} · vectors {d.get('vectors')}"
+                f" ({d.get('vector_backend')}) · fts {d.get('fts_documents')}",
+                "by kind: " + (", ".join(
+                    f"{k} {v}" for k, v in sorted(
+                        (d.get('by_kind') or {}).items())) or "—"),
+                "by trust: " + (", ".join(
+                    f"{k} {v}" for k, v in sorted(
+                        (d.get('by_trust') or {}).items())) or "—"),
+                f"weights ({d.get('weight_mode')}): " + ", ".join(
+                    f"{k} {v:.2f}" for k, v in
+                    (d.get('weights') or {}).items()),
+                f"total recall: {(d.get('total_recall') or {}).get('messages_remembered', 0)}"
+                f" messages across {(d.get('total_recall') or {}).get('chats_remembered', 0)} chats",
+                f"tombstones {d.get('tombstones')}"
+                f" ({d.get('tombstone_mode')}, retention "
+                f"{'forever' if not d.get('tombstone_retention_days') else str(d.get('tombstone_retention_days')) + 'd'})"
+                f" · trust mode {d.get('trust_mode')}"
+                f" · degraded recalls {d.get('degraded_recalls')}",
+            ]
+            for problem in (d.get("problems") or [])[:5]:
+                lines.append(f"⚠ {problem}")
+            lines += [
+                "╠═ commands (tap to copy) ═╣",
+                "`/memories health`",
+                "`/memories chats`",
+                "`/memories search`",
+                "`/memories tombstones`",
+                "`/memories weights`",
+                "`/memories maintain`",
+                "`/recall`",
+                "╚═ home: `/memories` ═╝",
+            ]
+            return "\n".join(lines)
+
+        if sub == "tombstones":
+            rows = mem.tombstones(limit=10)
+            if not rows:
+                return ("no tombstones — nothing forgotten yet.\n"
+                        "`/memories dashboard`")
+            lines = ["🪦 forgotten (restorable):"]
+            for row in rows:
+                lines.append(
+                    f"• [{row.get('kind')}] "
+                    f"{(row.get('content') or '(metadata only)')[:80]}"
+                    f" — {row.get('reason')} by {row.get('actor') or '?'}")
+                lines.append(f"`/memories restore {row['id']}`")
+            lines.append("home: `/memories`")
+            return "\n".join(lines)
+
+        if sub == "restore":
+            rid = tail.split()[0] if tail else ""
+            if not rid:
+                return "usage: `/memories restore <id>`"
+            # prefix ids from /recall work too
+            if mem.get(rid) is None:
+                match = [t for t in mem.tombstones()
+                         if t["id"].startswith(rid)]
+                if len(match) == 1:
+                    rid = match[0]["id"]
+            report = mem.restore(rid, actor="chat")
+            if report.get("ok"):
+                return (f"restored {report.get('id')} "
+                        f"(via {report.get('via')}).\n`/recall`")
+            return f"restore failed: {report.get('error')}"
+
+        if sub == "weights":
+            lines = ["⚖️ recall weights: " + ", ".join(
+                f"{k} {v:.3f}" for k, v in mem.weights.items())]
+            for entry in mem.weight_history(limit=5):
+                lines.append(
+                    f"• {entry.get('actor') or '?'}: "
+                    f"{entry.get('reason') or entry.get('mode')}")
+            lines += ["`/memories tune lexical=0.3`",
+                      "`/memories reset-weights`", "home: `/memories`"]
+            return "\n".join(lines)
+
+        if sub == "tune":
+            updates = {}
+            for token in tail.split():
+                if "=" in token:
+                    k, _, v = token.partition("=")
+                    try:
+                        updates[k.strip()] = float(v)
+                    except ValueError:
+                        return f"bad weight value: {token}"
+            if not updates:
+                return "usage: `/memories tune lexical=0.3 semantic=0.3`"
+            report = mem.tune_weights_detail(
+                updates, actor="chat", reason="chat tune")
+            if not report.get("ok"):
+                return f"tune refused: {report.get('error')}"
+            note = (f" rejected: {report['rejected']}"
+                    if report.get("rejected") else "")
+            return ("weights now: " + ", ".join(
+                f"{k} {v:.3f}" for k, v in report["weights"].items())
+                + note + "\n`/memories weights`")
+
+        if sub == "reset-weights":
+            weights = mem.reset_weights(actor="chat")
+            return ("weights reset: " + ", ".join(
+                f"{k} {v:.3f}" for k, v in weights.items())
+                + "\n`/memories weights`")
+
+        if sub == "rehearse":
+            report = mem.rehearse()
+            return (f"rehearsed {report.get('rehearsed', 0)} fading "
+                    f"memories ({report.get('mode')} mode).\n"
+                    "`/memories dashboard`")
+
+        if sub == "maintain":
+            from ..memory.cadence import maintenance_now
+            report = maintenance_now(mem)
+            return (f"maintenance {'ok' if report.get('ok') else 'FAILED'}"
+                    f" — rehearsed "
+                    f"{(report.get('rehearsal') or {}).get('rehearsed', 0)},"
+                    f" tombstones purged "
+                    f"{(report.get('tombstone_purge') or {}).get('purged', 0)}"
+                    "\n`/memories dashboard`")
+
+        if sub == "provenance":
+            rid = tail.split()[0] if tail else ""
+            if not rid:
+                return "usage: `/memories provenance <id>`"
+            prov = mem.provenance(rid)
+            lines = [f"🔎 provenance {rid}: {prov.get('state')}"]
+            for key in ("kind", "source", "origin", "trust", "scope",
+                        "session_id", "superseded_by", "distilled_into"):
+                if prov.get(key):
+                    lines.append(f"  {key}: {prov[key]}")
+            reason = (prov.get("provenance") or {}).get("trust_reason")
+            if reason:
+                lines.append(f"  trust reason: {reason}")
+            lines.append(f"`/memories explain {rid}`")
+            return "\n".join(lines)
+
+        if sub == "search":
+            if not tail:
+                return ("search every chat Devon remembers:\n"
+                        "`/memories search dentist`\n"
+                        "`/memories chats`\n"
+                        "home: `/memories dashboard`")
+            res = mem.unified_recall(tail, limit=10)
+            lines = [f"╔═ 🔎 𝗧𝗢𝗧𝗔𝗟 𝗥𝗘𝗖𝗔𝗟𝗟 · {tail} ═╗"]
+            for m in res.get("memories", [])[:5]:
+                lines.append(f"🧠 {m['content'][:140]}")
+            for msg in res.get("messages", [])[:10]:
+                when = time.strftime(
+                    "%Y-%m-%d", time.localtime(msg["created_at"] or 0))
+                lines.append(
+                    f"💬 [{msg['chat_title'] or msg['conversation_id']}]"
+                    f" {msg['sender']}: {msg['content'][:140]} ({when})")
+                lines.append(
+                    f"`/memories thread {msg['conversation_id']}`")
+            if len(lines) == 1:
+                lines.append("nothing remembered matches that yet.")
+            lines += ["╠═ more ═╣", "`/memories chats`",
+                      "╚═ home: `/memories dashboard` ═╝"]
+            return "\n".join(lines)
+        if sub == "chats":
+            ov = mem.chats_overview()
+            lines = ["╔═ 💬 𝗥𝗘𝗠𝗘𝗠𝗕𝗘𝗥𝗘𝗗 𝗖𝗛𝗔𝗧𝗦 ═╗",
+                     f"{ov['total_messages']} messages · "
+                     f"{ov['count']} chats"]
+            for c in ov["chats"][:20]:
+                lines.append(
+                    f"• {c['title'] or c['chat_key']} ({c['platform']}"
+                    f"{'/' + c['kind'] if c['kind'] else ''})"
+                    f" — {c['messages']} msgs"
+                    f"{'' if c['shared'] else ' · unshared'}")
+                lines.append(f"`/memories thread {c['chat_key']}`")
+            lines += ["╠═ more ═╣", "`/memories search`",
+                      "╚═ home: `/memories dashboard` ═╝"]
+            return "\n".join(lines)
+        if sub == "thread":
+            if not tail:
+                return ("which chat?\n`/memories chats`\n"
+                        "home: `/memories dashboard`")
+            ctx = mem.chat_context(tail)
+            ov = ctx.get("overview") or {}
+            lines = [f"╔═ 🧵 {ov.get('title') or tail} ═╗",
+                     f"{ov.get('messages', 0)} messages · "
+                     f"{ov.get('platform', '')}"]
+            people = ", ".join(
+                f"{p['name']} ({p['messages']})"
+                for p in ov.get("people", [])[:8])
+            if people:
+                lines.append(f"people: {people}")
+            for msg in ctx.get("recent", [])[-10:]:
+                lines.append(f"{msg['sender'] or msg['role']}: "
+                             f"{msg['content'][:140]}")
+            lines += ["╠═ more ═╣", "`/memories chats`",
+                      "`/memories search`",
+                      "╚═ home: `/memories dashboard` ═╝"]
+            return "\n".join(lines)
         if sub == "backup":
             from ..memory.backup import backup_to
             import tempfile as _tf
@@ -1403,24 +1601,39 @@ def control_memory(arg: str, context: Any) -> str:
     never raw memory dumps. Slash commands are already owner-only
     (runtime gates control commands to owner chats).
 
-    Subcommands (deep memory surface):
-      /memory health          diagnostics: counts, parity, drift, cadence
-      /memory explain <id>    why a record ranks where it does
-      /memory repair          re-embed missing/drifted vectors
-      /memory contradictions  scan recent facts for disagreements
-      /memory timeline <topic>  how the belief about a topic evolved
-      /memory consolidate     run the additive consolidation tick now
-      /memory scopes          memory spaces and their sizes
-      /memory schedule        consolidation cadence status
-      /memory backup          snapshot the whole store now
-      /memory <name>          one person's summary (people view, default)
+    Subcommands (deep memory surface; chat verb is /memories — /memory
+    is a game):
+      /memories dashboard     health at a glance
+      /memories health        diagnostics: counts, parity, drift, cadence
+      /memories explain <id>  why a record ranks where it does
+      /memories provenance <id>  where a record came from
+      /memories tombstones    forgotten records, restorable
+      /memories restore <id>  bring a forgotten record back
+      /memories weights       recall weights + tuning audit
+      /memories tune k=v      tune recall weights (bounded, audited)
+      /memories rehearse      spaced rehearsal pass
+      /memories maintain      health + auto-repair tick now
+      /memories repair        re-embed missing/drifted vectors
+      /memories contradictions  scan recent facts for disagreements
+      /memories timeline <topic>  how the belief about a topic evolved
+      /memories consolidate   run the additive consolidation tick now
+      /memories scopes        memory spaces and their sizes
+      /memories schedule      consolidation cadence status
+      /memories backup        snapshot the whole store now
+      /memories search <words>  total recall across every chat
+      /memories chats         every remembered chat
+      /memories thread <chat> one chat's context + recent thread
+      /memories <name>        one person's summary (people view, default)
     """
     arg = (arg or "").strip()
     mem = getattr(context, "memory", None)
     head, _, tail = arg.partition(" ")
     sub = head.lower()
     if sub in {"health", "explain", "repair", "contradictions", "timeline",
-               "consolidate", "scopes", "schedule", "backup"}:
+               "consolidate", "scopes", "schedule", "backup", "dashboard",
+               "tombstones", "restore", "weights", "tune",
+               "reset-weights", "rehearse", "maintain", "provenance",
+               "search", "chats", "thread"}:
         return _control_memory_subcommand(sub, tail.strip(), mem)
     people_dir = getattr(getattr(context, "settings", None), "people_dir", None)
     cadence = RelationshipCadence(people_dir=people_dir)

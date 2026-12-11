@@ -16,6 +16,10 @@ Conventions (not enforcement — scopes are user-defined strings):
 - ``project:<slug>`` — one project's working memory
 - ``person:<name>`` — memories about one person
 - ``goal:<slug>`` — memories serving one goal
+- ``group:<id>`` — one group's memory (never leaks into another group)
+- ``chat:<key>`` — one conversation's memory; recall without a scope
+  (or with another chat's scope plus global) is the cross-chat path:
+  each chat stays separate, retrieval across chats stays possible.
 """
 
 from __future__ import annotations
@@ -29,7 +33,10 @@ _log = get_logger(__name__)
 
 __all__ = [
     "SCOPE_PREFIX",
+    "chat_scope",
+    "group_scope",
     "normalize_scope",
+    "person_scope",
     "scope_tag",
     "scope_of",
     "record_matches_scope",
@@ -106,3 +113,26 @@ def scopes_summary(manager: Any) -> dict[str, int]:
         key = scope_of(record) or "<global>"
         counts[key] = counts.get(key, 0) + 1
     return dict(sorted(counts.items(), key=lambda kv: -kv[1]))
+
+
+def person_scope(name: str) -> str:
+    """``person:<name>`` scope for memories about one person."""
+    cleaned = normalize_scope(name)
+    return f"person:{cleaned}" if cleaned else ""
+
+
+def group_scope(group_id: str) -> str:
+    """``group:<id>`` scope: one group's memory space."""
+    cleaned = normalize_scope(group_id)
+    return f"group:{cleaned}" if cleaned else ""
+
+
+def chat_scope(chat_key: str) -> str:
+    """``chat:<key>`` scope: one conversation's memory space.
+
+    Remember with this scope to keep a chat's context separate; recall
+    with no scope to retrieve across chats, or with this scope for
+    this chat plus global knowledge.
+    """
+    cleaned = normalize_scope(chat_key)
+    return f"chat:{cleaned}" if cleaned else ""

@@ -493,14 +493,18 @@ class RuntimeMemoryMixin:
         if self.context.memory is None:
             return "memory is off in this session."
         if re.fullmatch(r"[0-9a-f]{12}", target):
-            removed = self.context.memory.forget(target)
-            return ("forgotten." if removed
+            removed = self.context.memory.forget(
+                target, reason="explicit", actor="chat")
+            return (f"forgotten (tombstoned — undo with "
+                    f"`/memories restore {target}`)." if removed
         else f"no memory with id {target} — /recall <query> to search instead")
         record = self.context.memory.find_one(target)
         if record is None:
             return "didn't find that in memory — give me the id from /recall, or better words."
-        self.context.memory.forget(record.id)
-        return f"forgotten: [{record.kind}] {record.content[:110]}"
+        self.context.memory.forget(record.id, reason="explicit",
+                                   actor="chat")
+        return (f"forgotten: [{record.kind}] {record.content[:110]}\n"
+                f"undo: `/memories restore {record.id}`")
 
     # ── core mind (wave 87) ──────────────────────────────────────────────────
     def _control_mind(self, tail: str, chat_key: str) -> str:

@@ -705,6 +705,21 @@ class ChatGateway:
         # command gating) uses the same answer instead of recomputing it
         # with less information.
         message.meta["is_owner"] = is_owner
+        # Total recall: remember literally everything from every
+        # surface (bot DM, userbot on the owner's own account,
+        # WhatsApp, groups, channels) at this one choke point —
+        # before rate limiting, so even a dropped flood message is
+        # remembered per the configured ingest mode. Best-effort:
+        # remembering never breaks intake. The brain's persist
+        # dedupes against the total_recall_row_id stamp.
+        if self.db is not None:
+            try:
+                from ...memory.total_recall import ingest_message as _tr_ingest
+                _tr_ingest(self.db, message,
+                           settings=getattr(self, "memory_settings", None),
+                           is_owner=is_owner)
+            except Exception as exc:  # noqa: BLE001
+                record_failure("gateway.total_recall_ingest", exc)
         # Cross-platform identity: register the sender and stamp the
         # unified person_id on the message (the same meta seam as the
         # owner verdict / OS session). Registration auto-links ONLY on
