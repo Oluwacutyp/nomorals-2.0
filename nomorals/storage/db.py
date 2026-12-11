@@ -561,7 +561,12 @@ class Database:
                 actual = conn.execute("PRAGMA journal_mode").fetchone()[0]
             except sqlite3.Error:  # pragma: no cover - introspection only
                 actual = "unknown"
-            if str(actual).lower() != "wal":
+            if str(actual).lower() == "unknown":
+                # Introspection itself failed (usually a lock held by a
+                # concurrent migrator) — that is not evidence WAL failed;
+                # a lying warning here trains operators to ignore real ones.
+                _log.debug("could not read journal_mode (locked?)")
+            elif str(actual).lower() != "wal":
                 _log.warning(
                     "requested WAL journal mode but database is in %r mode; "
                     "concurrent readers will block writers",

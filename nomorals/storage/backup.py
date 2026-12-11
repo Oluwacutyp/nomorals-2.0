@@ -1148,7 +1148,8 @@ class BackupManager:
         if isinstance(backup, (str, os.PathLike)):
             candidates = [b for b in self.list()
                           if b.name == Path(str(backup)).name
-                          or b.path == str(backup)]
+                          or b.path == str(backup)
+                          or getattr(b, 'snapshot_id', '') == str(backup)]
             if not candidates:
                 raise StorageError(f"backup not found: {backup}")
             return candidates[-1]
