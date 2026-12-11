@@ -70,6 +70,7 @@ __all__ = [
     "CronNeverMatchesError",
     "CronTimezoneError",
     "parse_cron",
+    "CRON_ALIASES",
     "cron_matches",
     "next_cron",
     "next_n_cron",
@@ -144,9 +145,15 @@ def _parse_simple_set(field: str, lo: int, hi: int) -> set[int]:
             except ValueError:
                 raise ValueError(
                     f"bad cron value {part!r} in field {field!r}") from None
-        if lo_p < lo or hi_p > hi or lo_p > hi_p:
+        if lo_p < lo or hi_p > hi:
             raise ValueError(f"cron value out of range in {field!r}")
-        out.update(range(lo_p, hi_p + 1, step))
+        if lo_p <= hi_p:
+            seq = list(range(lo_p, hi_p + 1))
+        else:
+            # Wrap range (FRI-SUN = 5-0, NOV-FEB = 11-2): the sequence
+            # runs lo_p..hi then lo..hi_p, step applied along the wrap.
+            seq = list(range(lo_p, hi + 1)) + list(range(lo, hi_p + 1))
+        out.update(seq[::step])
     if not out:
         raise ValueError(f"empty cron field {field!r}")
     return out
@@ -242,11 +249,26 @@ def _pos_int(val: str, what: str) -> int:
 
 
 def _parse_until(val: str) -> datetime:
-    """Parse an RRULE UNTIL value (date or datetime, optional Z suffix)."""
+    """Parse an RRULE UNTIL value (date or datetime, optional Z / offset)."""
     text = val.strip()
     utc = text.endswith("Z")
     if utc:
         text = text[:-1]
+    # ISO offset forms: 20261231T000000+02:00 / 2026-12-31T00:00:00-0500
+    m = re.match(r"^(.+?)([+-]\d{2}:?\d{2})$", text)
+    if m and ("T" in m.group(1) or " " in m.group(1)):
+        body, off = m.group(1), m.group(2).replace(":", "")
+        for fmt in ("%Y%m%dT%H%M%S", "%Y-%m-%dT%H:%M:%S",
+                    "%Y-%m-%d %H:%M:%S", "%Y%m%dT%H%M", "%Y-%m-%dT%H:%M"):
+            try:
+                parsed = datetime.strptime(body, fmt)
+            except ValueError:
+                continue
+            from datetime import timezone as _tz
+            sign = 1 if off[0] == "+" else -1
+            delta = timedelta(hours=int(off[1:3]), minutes=int(off[3:5]))
+            return parsed.replace(
+                tzinfo=_tz(sign * delta))
     for fmt in ("%Y%m%dT%H%M%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S",
                 "%Y%m%d", "%Y-%m-%d"):
         try:
@@ -274,7 +296,7 @@ class _DowMatcher:
         field = _dow_name_to_num(field.strip().upper())
         self.any = field in ("*", "?")
         self.days: set[int] = set()       # plain weekday numbers (0/7 = Sunday)
-        self.nth: dict[int, int] = {}     # weekday -> k  ("5#3")
+        self.nth: dict[int, set[int]] = {}  # weekday -> {k,...} ("5#1,5#3")
         self.last: set[int] = set()       # weekdays with L ("5L")
         if self.any:
             return
@@ -284,7 +306,8 @@ class _DowMatcher:
                 continue
             m = re.fullmatch(r"([0-7])#([1-5])", part)
             if m:
-                self.nth[int(m.group(1)) % 7] = int(m.group(2))
+                self.nth.setdefault(int(m.group(1)) % 7, set()).add(
+                    int(m.group(2)))
                 continue
             m = re.fullmatch(r"([0-7])L", part)
             if m:
@@ -306,9 +329,10 @@ class _DowMatcher:
         if cron_dow in self.days:
             return True
         if self.nth and cron_dow in self.nth:
-            if _nth_weekday_of_month(dt.year, dt.month, cron_dow,
-                                     self.nth[cron_dow]) == dt.day:
-                return True
+            for k in self.nth[cron_dow]:
+                if _nth_weekday_of_month(dt.year, dt.month, cron_dow,
+                                         k) == dt.day:
+                    return True
         if self.last and cron_dow in self.last:
             if _last_dow_of_month(dt.year, dt.month, cron_dow) == dt.day:
                 return True
@@ -364,8 +388,20 @@ def _last_dow_of_month(year: int, month: int, cron_dow: int) -> int:
     return dt.day
 
 
+#: Standard crontab nicknames → 5-field expressions.
+CRON_ALIASES = {
+    "@yearly": "0 0 1 1 *",
+    "@annually": "0 0 1 1 *",
+    "@monthly": "0 0 1 * *",
+    "@weekly": "0 0 * * 0",
+    "@daily": "0 0 * * *",
+    "@midnight": "0 0 * * *",
+    "@hourly": "0 * * * *",
+}
+
+
 class CronSpec:
-    """A parsed 5-field extended-cron expression.
+    """A parsed 5-field extended-cron expression (or @-alias).
 
     Parsed ONCE — :func:`next_cron` reuses the matchers instead of
     re-parsing the expression on every probed minute (the old code
@@ -374,6 +410,7 @@ class CronSpec:
     """
 
     def __init__(self, expr: str) -> None:
+        expr = CRON_ALIASES.get(expr.strip().lower(), expr)
         m = _CRON_RE.match(expr.strip())
         if not m:
             raise ValueError(f"not a 5-field cron expression: {expr!r}")
@@ -654,13 +691,17 @@ def parse_cron_preview_args(words: list[str]) -> tuple[str, str, int]:
     ``(expression, timezone, n)``. Raises ValueError with a usage hint
     on bad input.
     """
-    if len(words) < 5:
+    if words and words[0].strip().lower() in CRON_ALIASES:
+        expr = words[0].strip().lower()
+        rest = words[1:]
+    elif len(words) < 5:
         raise ValueError(
             "need a 5-field cron expression — e.g. cron 0 9 * JAN MON")
-    expr = " ".join(words[:5])
+    else:
+        expr = " ".join(words[:5])
+        rest = words[5:]
     timezone = ""
     n = 3
-    rest = words[5:]
     i = 0
     while i < len(rest):
         key = rest[i].lower().lstrip("-")
@@ -757,11 +798,33 @@ class RRule:
     #: Extra datetimes merged into the stream in order (dateutil
     #: ``rruleset.rdate`` semantics — one-off additions to a series).
     rdates: tuple[datetime, ...] = ()
+    #: Monthly/yearly day-of-month overflow: ``clamp`` (default,
+    #: historical — Jan 31 → Feb 28) or ``skip`` (RFC 5545 — months
+    #: without that day simply have no firing).
+    month_end: str = "clamp"
+    #: Bounded search: no occurrence within this many years of the
+    #: pivot (or of the previous occurrence) ends the search with
+    #: None instead of looping forever on a never-matching rule.
+    #: 0 = unbounded (caller accepts the risk).
+    search_horizon_years: float = 10.0
+    #: Hard cap on periods scanned per search (0 = horizon only).
+    search_max_periods: int = 0
 
     # ── parsing ──
     @classmethod
-    def parse(cls, text: str, dtstart: datetime | None = None) -> "RRule":
-        """Parse ``FREQ=...;INTERVAL=...`` → RRule.  Raises ValueError."""
+    def parse(cls, text: str, dtstart: datetime | None = None, *,
+              month_end: str = "clamp",
+              search_horizon_years: float = 10.0,
+              search_max_periods: int = 0) -> "RRule":
+        """Parse ``FREQ=...;INTERVAL=...`` → RRule.  Raises ValueError.
+
+        ``month_end``: ``clamp`` (default) | ``skip`` for Jan-31-style
+        monthly anchors.  ``search_horizon_years`` /
+        ``search_max_periods`` bound the never-matching search.
+        """
+        if month_end not in ("clamp", "skip"):
+            raise ValueError(
+                f"month_end must be 'clamp' or 'skip', got {month_end!r}")
         text = (text or "").strip()
         if not text:
             raise ValueError("empty RRULE")
@@ -841,16 +904,24 @@ class RRule:
         if until is not None:
             # naive and aware must not meet in comparisons: put UNTIL on
             # the same footing as dtstart.
-            if (until.tzinfo is None) != (dtstart.tzinfo is None):
-                if dtstart.tzinfo is None:
-                    until = until.replace(tzinfo=None)
-                else:
-                    until = until.replace(tzinfo=dtstart.tzinfo)
+            if until.tzinfo is not None and dtstart.tzinfo is not None:
+                # Same instant, dtstart's zone — NOT a wall-time relabel
+                # (UNTIL=...Z with a New York dtstart used to shift by
+                # the zone offset).
+                until = until.astimezone(dtstart.tzinfo)
+            elif until.tzinfo is not None:
+                # Aware UNTIL, naive dtstart: the instant in local
+                # wall time, then naive like dtstart.
+                until = until.astimezone().replace(tzinfo=None)
+            elif dtstart.tzinfo is not None:
+                until = until.replace(tzinfo=dtstart.tzinfo)
             kwargs["until"] = until
         return cls(
             dtstart=dtstart,
             byday=byday, bymonthday=bymonthday, bymonth=bymonth,
-            bysetpos=bysetpos, wkst=wkst, **kwargs,
+            bysetpos=bysetpos, wkst=wkst, month_end=month_end,
+            search_horizon_years=float(search_horizon_years),
+            search_max_periods=int(search_max_periods), **kwargs,
         )
 
     # ── occurrence generation ──
@@ -894,44 +965,84 @@ class RRule:
         dt -= timedelta(days=7 * (-ordinal - 1))
         return dt.day if dt.month == month else None
 
+    def _period_anchor0(self) -> datetime:
+        """Anchor datetime of period 0 (the period containing dtstart).
+
+        MINUTELY/HOURLY keep dtstart's finer components (RFC 5545:
+        components not named by a BYxxx rule come from DTSTART — an
+        HOURLY rule anchored 09:30 fires 10:30, 11:30, …, not on the
+        hour; the old code truncated to :00).
+        """
+        if self.freq == "MINUTELY":
+            return self.dtstart
+        if self.freq == "HOURLY":
+            return self.dtstart.replace(second=self.dtstart.second,
+                                        microsecond=self.dtstart.microsecond)
+        if self.freq == "DAILY":
+            return self.dtstart.replace(hour=0, minute=0, second=0,
+                                        microsecond=0)
+        if self.freq == "WEEKLY":
+            base = self.dtstart.replace(hour=0, minute=0, second=0,
+                                        microsecond=0)
+            delta = (base.weekday() - self.wkst) % 7
+            return base - timedelta(days=delta)
+        if self.freq == "MONTHLY":
+            return self.dtstart.replace(day=1, hour=0, minute=0,
+                                        second=0, microsecond=0)
+        return self.dtstart.replace(month=1, day=1, hour=0, minute=0,
+                                    second=0, microsecond=0)
+
+    def _period_anchor(self, k: int) -> datetime:
+        """Anchor of period ``k`` (k >= 0), arithmetic — no walking."""
+        step = self.interval * k
+        a0 = self._period_anchor0()
+        if self.freq == "MINUTELY":
+            return a0 + timedelta(minutes=step)
+        if self.freq == "HOURLY":
+            return a0 + timedelta(hours=step)
+        if self.freq == "DAILY":
+            return a0 + timedelta(days=step)
+        if self.freq == "WEEKLY":
+            return a0 + timedelta(weeks=step)
+        if self.freq == "MONTHLY":
+            total = (a0.year * 12 + (a0.month - 1)) + step
+            return a0.replace(year=total // 12, month=total % 12 + 1)
+        return a0.replace(year=a0.year + step)
+
+    def _period_index_near(self, when: datetime) -> int:
+        """Period index at/just before ``when`` (arithmetic skip-ahead).
+
+        This is what makes an old anchor cheap: a MINUTELY rule
+        anchored years ago used to walk every minute from DTSTART
+        (and hit the occurrences() limit ~69 days in, returning
+        nothing).  One period of slack is subtracted so candidates
+        straddling the boundary are never skipped.
+        """
+        a0 = self._period_anchor0()
+        if when <= a0:
+            return 0
+        if self.freq in ("MINUTELY", "HOURLY", "DAILY", "WEEKLY"):
+            unit = {"MINUTELY": timedelta(minutes=self.interval),
+                    "HOURLY": timedelta(hours=self.interval),
+                    "DAILY": timedelta(days=self.interval),
+                    "WEEKLY": timedelta(weeks=self.interval)}[self.freq]
+            # Aware subtraction is instant arithmetic; wall-clock
+            # periods across DST differ by at most an hour, absorbed
+            # by the slack period below (two for sub-daily rules).
+            k = int((when - a0) / unit)
+            return max(0, k - (2 if self.freq in ("MINUTELY", "HOURLY")
+                               else 1))
+        if self.freq == "MONTHLY":
+            months = (when.year - a0.year) * 12 + (when.month - a0.month)
+            return max(0, months // self.interval - 1)
+        return max(0, (when.year - a0.year) // self.interval - 1)
+
     def _period_starts(self) -> Iterator[datetime]:
         """Yield period anchor datetimes from dtstart, stepping INTERVAL."""
-        step = self.interval
-        if self.freq == "MINUTELY":
-            cur = self.dtstart.replace(second=0, microsecond=0)
-            while True:
-                yield cur
-                cur += timedelta(minutes=step)
-        elif self.freq == "HOURLY":
-            cur = self.dtstart.replace(minute=0, second=0, microsecond=0)
-            while True:
-                yield cur
-                cur += timedelta(hours=step)
-        elif self.freq == "DAILY":
-            cur = self.dtstart.replace(hour=0, minute=0, second=0, microsecond=0)
-            while True:
-                yield cur
-                cur += timedelta(days=step)
-        elif self.freq == "WEEKLY":
-            # anchor on WKST of dtstart's week
-            base = self.dtstart.replace(hour=0, minute=0, second=0, microsecond=0)
-            delta = (base.weekday() - self.wkst) % 7
-            cur = base - timedelta(days=delta)
-            while True:
-                yield cur
-                cur += timedelta(weeks=step)
-        elif self.freq == "MONTHLY":
-            y, m = self.dtstart.year, self.dtstart.month
-            while True:
-                yield datetime(y, m, 1)
-                m += step
-                y += (m - 1) // 12
-                m = (m - 1) % 12 + 1
-        else:  # YEARLY
-            y = self.dtstart.year
-            while True:
-                yield datetime(y, 1, 1)
-                y += step
+        k = 0
+        while True:
+            yield self._period_anchor(k)
+            k += 1
 
     def _period_candidates(self, anchor: datetime) -> list[datetime]:
         """All occurrence datetimes inside one period, sorted."""
@@ -962,9 +1073,14 @@ class RRule:
             days = [datetime(anchor.year, anchor.month, d)
                     for d in range(1, last + 1)]
             if not (self.byday or self.bymonthday or self.bymonth):
-                # default: same day-of-month as dtstart (clamped)
-                day = min(self.dtstart.day, last)
-                days = [datetime(anchor.year, anchor.month, day)]
+                # Default: same day-of-month as dtstart.  ``clamp``
+                # (default, historical): Jan 31 → Feb 28.  ``skip``
+                # (RFC 5545): months without that day have no firing.
+                if self.month_end == "skip" and self.dtstart.day > last:
+                    days = []
+                else:
+                    day = min(self.dtstart.day, last)
+                    days = [datetime(anchor.year, anchor.month, day)]
             cands = sorted(at(d) for d in days if self._day_ok(d))
             return self._apply_bysetpos(cands)
         # YEARLY
@@ -973,8 +1089,11 @@ class RRule:
         for month in sorted(set(months)):
             last = _calendar.monthrange(anchor.year, month)[1]
             if not (self.byday or self.bymonthday):
-                day = min(self.dtstart.day, last)
-                mdays = [datetime(anchor.year, month, day)]
+                if self.month_end == "skip" and self.dtstart.day > last:
+                    mdays = []
+                else:
+                    day = min(self.dtstart.day, last)
+                    mdays = [datetime(anchor.year, month, day)]
             else:
                 mdays = [datetime(anchor.year, month, d)
                          for d in range(1, last + 1)]
@@ -993,35 +1112,177 @@ class RRule:
                 picked.add(cands[idx])
         return sorted(picked)
 
-    def occurrences(self, limit: int = 100_000) -> Iterator[datetime]:
-        """Yield occurrences from dtstart (bounded by COUNT/UNTIL/limit).
+    # ── bounded, skip-ahead occurrence stream ────────────────────────
+    def _horizon(self) -> timedelta:
+        years = float(getattr(self, "search_horizon_years", 10.0) or 0.0)
+        return timedelta(days=366 * years) if years > 0 else timedelta.max
 
-        ``exdates`` are skipped even when the rule matches them and
-        ``rdates`` are merged into the stream in chronological order
-        (dateutil ``rruleset`` semantics).  COUNT / UNTIL / ``limit``
-        apply to the merged stream.
+    def _base_candidates_from(self, k0: int,
+                              not_before: datetime | None,
+                              ) -> Iterator[datetime]:
+        """Rule occurrences (pre exdate/rdate merge) from period ``k0``.
+
+        Bounded: stops when period anchors run more than the search
+        horizon past ``not_before`` (or dtstart) with no candidate —
+        a never-matching rule (``FREQ=MONTHLY;BYMONTH=2;
+        BYMONTHDAY=31``) terminates instead of looping forever — and
+        after ``search_max_periods`` periods regardless.
         """
-        exset = set(self.exdates)
-        extras = sorted(
-            d for d in set(self.rdates)
-            if d >= self.dtstart and d not in exset
-            and (self.until is None or d <= self.until))
+        max_periods = int(getattr(self, "search_max_periods", 0) or 0)
+        anchor_limit = None
+        horizon = self._horizon()
+        if horizon != timedelta.max:
+            base = not_before if not_before is not None else self.dtstart
+            try:
+                anchor_limit = base + horizon
+            except OverflowError:
+                anchor_limit = None
+        k = k0
+        scanned = 0
+        while True:
+            if max_periods and scanned >= max_periods:
+                return
+            try:
+                anchor = self._period_anchor(k)
+            except (OverflowError, ValueError):
+                return
+            if anchor_limit is not None and anchor > anchor_limit:
+                return
+            if self.until is not None and anchor > self.until \
+                    and self.freq in ("MINUTELY", "HOURLY", "DAILY"):
+                # Later periods only get later; WEEKLY+ candidates can
+                # still sit inside this period, so only sub-weekly
+                # anchors prove exhaustion.  (Candidate-level UNTIL
+                # filtering below handles the rest; the horizon bound
+                # terminates the scan either way.)
+                if anchor > self.until + timedelta(days=8):
+                    return
+            scanned += 1
+            k += 1
+            for occ in self._period_candidates(anchor):
+                if occ < self.dtstart:
+                    continue
+                if self.until is not None and occ > self.until:
+                    continue
+                yield occ
+                # A yield resets the never-match clock: the horizon
+                # bounds the GAP between occurrences, not the series.
+                if anchor_limit is not None and horizon != timedelta.max:
+                    try:
+                        anchor_limit = occ + horizon
+                    except OverflowError:
+                        anchor_limit = None
 
-        def base() -> Iterator[datetime]:
-            for anchor in self._period_starts():
+    def _is_base_occurrence(self, when: datetime) -> bool:
+        if when < self.dtstart:
+            return False
+        if self.until is not None and when > self.until:
+            return False
+        k = self._period_index_near(when)
+        for kk in range(max(0, k - 1), k + 3):
+            try:
+                anchor = self._period_anchor(kk)
+            except (OverflowError, ValueError):
+                continue
+            if when in self._period_candidates(anchor):
+                return True
+        return False
+
+    def _count_merged_before(self, bound: datetime,
+                             inclusive: bool) -> int:
+        """Merged-stream occurrences ``<= bound`` (``< bound`` if
+        ``inclusive`` — i.e. strictly before the first wanted one).
+
+        Needed so COUNT stays truthful after skip-ahead.  Sub-daily
+        and unfiltered-daily rules count arithmetically; coarser
+        rules walk periods (a decade of months is 120 iterations).
+        """
+        def wanted(occ: datetime) -> bool:
+            return occ < bound if inclusive else occ <= bound
+
+        if bound < self.dtstart:
+            return 0
+        k_end = self._period_index_near(bound) + 3
+        arithmetic = (
+            self.freq in ("MINUTELY", "HOURLY")
+            or (self.freq == "DAILY" and not (
+                self.byday or self.bymonthday or self.bymonth)))
+        base_count = 0
+        if arithmetic:
+            # One candidate per period, on the dtstart grid.
+            first = self.dtstart
+            unit = {"MINUTELY": timedelta(minutes=self.interval),
+                    "HOURLY": timedelta(hours=self.interval),
+                    "DAILY": timedelta(days=self.interval)}[self.freq]
+            cap = bound
+            cap_inclusive = not inclusive
+            if self.until is not None and self.until < cap:
+                cap, cap_inclusive = self.until, True
+            if cap >= first or (not cap_inclusive and cap > first):
+                span = (cap - first) / unit
+                base_count = int(span) + (1 if cap_inclusive
+                                          or span != int(span) else 0)
+                base_count = max(0, base_count)
+                # DST wall/instant skew can move the true count by a
+                # period near the boundary; verify the tail grid
+                # points against the real candidate generator.
+                for i in range(max(0, base_count - 2), base_count + 2):
+                    cands = self._period_candidates(
+                        self._period_anchor(i))
+                    if not cands:
+                        continue
+                    occ = cands[0]
+                    should = wanted(occ) and (
+                        self.until is None or occ <= self.until)
+                    if should and i >= base_count:
+                        base_count = i + 1
+                    elif not should and i == base_count - 1:
+                        base_count = i
+        else:
+            for k in range(k_end):
+                try:
+                    anchor = self._period_anchor(k)
+                except (OverflowError, ValueError):
+                    break
                 for occ in self._period_candidates(anchor):
                     if occ < self.dtstart:
                         continue
                     if self.until is not None and occ > self.until:
-                        return
-                    if occ in exset:
                         continue
-                    yield occ
+                    if wanted(occ):
+                        base_count += 1
+        exset = set(self.exdates)
+        excluded = sum(1 for d in exset
+                       if wanted(d) and self._is_base_occurrence(d))
+        extras = sum(1 for d in set(self.rdates)
+                     if d >= self.dtstart and d not in exset
+                     and (self.until is None or d <= self.until)
+                     and wanted(d) and not self._is_base_occurrence(d))
+        return base_count - excluded + extras
 
-        stream = base()
-        nxt = next(stream, None)
+    def _iter_from(self, after: datetime,
+                   inclusive: bool) -> Iterator[datetime]:
+        """Merged occurrences after ``after`` (``>=`` if inclusive),
+        COUNT/UNTIL honoured, skip-ahead from the anchor."""
+        exset = set(self.exdates)
+        extras = sorted(
+            d for d in set(self.rdates)
+            if d >= self.dtstart and d not in exset
+            and (self.until is None or d <= self.until)
+            and (d > after or (inclusive and d == after)))
+        seen = self._count_merged_before(after, inclusive) \
+            if self.count is not None else 0
+        if self.count is not None and seen >= self.count:
+            return
+        k0 = self._period_index_near(after)
+        stream = self._base_candidates_from(k0, after)
+        nxt = None
+        for occ in stream:
+            if occ > after or (inclusive and occ == after):
+                if occ not in exset:
+                    nxt = occ
+                    break
         idx = 0
-        seen = 0
         while True:
             extra = extras[idx] if idx < len(extras) else None
             if nxt is None and extra is None:
@@ -1029,49 +1290,79 @@ class RRule:
             if extra is not None and (nxt is None or extra <= nxt):
                 occ = extra
                 idx += 1
-                if nxt == occ:  # rdate duplicates a rule occurrence: once
-                    nxt = next(stream, None)
+                if nxt == occ:
+                    nxt = next(
+                        (o for o in stream if o not in exset), None)
             else:
                 occ = nxt
-                nxt = next(stream, None)
+                nxt = next((o for o in stream if o not in exset), None)
             yield occ
             seen += 1
             if self.count is not None and seen >= self.count:
                 return
-            if seen >= limit:
+
+    def occurrences(self, limit: int = 100_000) -> Iterator[datetime]:
+        """Yield occurrences from dtstart (bounded by COUNT/UNTIL/limit).
+
+        ``exdates`` are skipped even when the rule matches them and
+        ``rdates`` are merged into the stream in chronological order
+        (dateutil ``rruleset`` semantics).  COUNT / UNTIL / ``limit``
+        apply to the merged stream.  A never-matching rule terminates
+        via the search horizon instead of looping forever.
+        ``limit <= 0`` means no limit.
+        """
+        # Start just before dtstart so dtstart itself is included.
+        start = self.dtstart - timedelta(microseconds=1)
+        n = 0
+        for occ in self._iter_from(start, inclusive=False):
+            yield occ
+            n += 1
+            if limit and limit > 0 and n >= limit:
                 return
 
     def _first_after(self, after: datetime, inclusive: bool) -> datetime | None:
-        for occ in self.occurrences():
-            if occ > after or (inclusive and occ == after):
-                return occ
-            # safety: don't scan absurdly far for a far-future `after`
-            if occ > after + timedelta(days=366 * 5):
-                break
-        return None
+        return next(self._iter_from(after, inclusive), None)
 
-    def after(self, after: datetime, *, inclusive: bool = False) -> datetime | None:
+    def after(self, after: datetime, *, inclusive: bool = False,
+              horizon_years: float | None = None,
+              max_periods: int | None = None) -> datetime | None:
         """Next occurrence strictly after ``after`` (``>=`` if inclusive).
 
-        Naive/tz-aware datetimes compare against dtstart as given; mixing
-        naive and aware raises TypeError from the comparison — keep both
-        on the same footing.
+        Skip-ahead: an anchor years in the past costs O(1) periods,
+        not one iteration per missed occurrence.  Returns None when
+        the series is exhausted (COUNT/UNTIL) or no occurrence exists
+        within the search horizon (``horizon_years`` / the rule's
+        ``search_horizon_years``, default 10 years; ``max_periods``
+        caps periods scanned) — a never-matching rule terminates
+        with None instead of hanging.  Naive/tz-aware datetimes
+        compare against dtstart as given; mixing naive and aware
+        raises TypeError from the comparison — keep both on the
+        same footing.
         """
-        return self._first_after(after, inclusive)
+        if horizon_years is None and max_periods is None:
+            return self._first_after(after, inclusive)
+        import dataclasses as _dc
+        clone = _dc.replace(
+            self,
+            search_horizon_years=(self.search_horizon_years
+                                  if horizon_years is None
+                                  else horizon_years),
+            search_max_periods=(self.search_max_periods
+                                if max_periods is None else max_periods))
+        return clone._first_after(after, inclusive)
 
     def between(self, after: datetime, before: datetime,
                 *, inclusive: bool = False) -> list[datetime]:
         """Occurrences in the open interval ``(after, before)``.
 
-        With ``inclusive=True`` the endpoints are included.  The scan
-        stops at ``before``, so infinite rules stay cheap.
+        With ``inclusive=True`` the endpoints are included.  Skip-ahead
+        from the anchor; the scan stops at ``before``.
         """
         out: list[datetime] = []
-        for occ in self.occurrences():
+        for occ in self._iter_from(after, inclusive):
             if occ > before or (occ == before and not inclusive):
                 break
-            if occ > after or (occ == after and inclusive):
-                out.append(occ)
+            out.append(occ)
         return out
 
     def next_n(self, n: int, after: datetime | None = None) -> list[datetime]:
@@ -1081,30 +1372,36 @@ class RRule:
         base = (after if after is not None
                 else datetime.now(tz=self.dtstart.tzinfo))
         out: list[datetime] = []
-        for occ in self.occurrences():
-            if occ > base:
-                out.append(occ)
-                if len(out) >= n:
-                    break
+        for occ in self._iter_from(base, inclusive=False):
+            out.append(occ)
+            if len(out) >= n:
+                break
         return out
 
     # ── convenience ──
     def next_timestamp(self, after_ts: float, tz: str = "") -> float | None:
-        """Next occurrence after a unix timestamp, in an IANA zone."""
-        zone = None
-        if (tz or "").strip():
-            try:
-                zone = ZoneInfo(tz.strip())
-            except ZoneInfoNotFoundError:
-                zone = None
+        """Next occurrence after a unix timestamp, in an IANA zone.
+
+        An unknown zone raises :class:`CronTimezoneError` by name —
+        never a silent fall-back to another zone.
+        """
+        zone = _resolve_cron_tz(tz)
+        if zone is None:
+            zone = self.dtstart.tzinfo
         after = datetime.fromtimestamp(after_ts, tz=zone)
+        if (after.tzinfo is None) != (self.dtstart.tzinfo is None):
+            after = _align_footing(after, self.dtstart)
         nxt = self.after(after)
         return nxt.timestamp() if nxt is not None else None
 
+def parse_rrule(text: str, dtstart: datetime | None = None,
+                **kwargs: Any) -> RRule:
+    """Parse and validate an RRULE string → :class:`RRule`.
 
-def parse_rrule(text: str, dtstart: datetime | None = None) -> RRule:
-    """Parse and validate an RRULE string → :class:`RRule`."""
-    return RRule.parse(text, dtstart)
+    ``month_end`` / ``search_horizon_years`` / ``search_max_periods``
+    pass through to :meth:`RRule.parse`.
+    """
+    return RRule.parse(text, dtstart, **kwargs)
 
 
 def _align_footing(dt: datetime, ref: datetime) -> datetime:
@@ -1259,8 +1556,9 @@ def _describe_dow(dow: _DowMatcher) -> str:
         else:
             bits.append(f"on {_join_names(names)}")
     for cron_dow in sorted(dow.nth):
-        bits.append(f"on the {_ordinal(dow.nth[cron_dow])} "
-                    f"{_CRON_DOW_NAMES[cron_dow]} of the month")
+        for k in sorted(dow.nth[cron_dow]):
+            bits.append(f"on the {_ordinal(k)} "
+                        f"{_CRON_DOW_NAMES[cron_dow]} of the month")
     for cron_dow in sorted(dow.last):
         bits.append(f"on the last {_CRON_DOW_NAMES[cron_dow]} of the month")
     return " or ".join(bits)
@@ -1476,7 +1774,7 @@ def parse_natural_datetime(text: str, *,
         try:
             zone = ZoneInfo(tz.strip())
         except ZoneInfoNotFoundError:
-            raise ValueError(f"unknown timezone: {tz!r}")
+            raise CronTimezoneError(f"unknown timezone: {tz!r}")
     base = now or datetime.now(tz=zone)
 
     def aware(dt: datetime) -> datetime:
@@ -1731,6 +2029,11 @@ def parse_natural_schedule(text: str) -> tuple[str, str]:
         "'daily at 6pm', 'every 2nd tuesday', 'monthly on the 15th'")
 
 
-def parse_rrule(text: str, dtstart: datetime | None = None) -> RRule:
-    """Parse and validate an RRULE string → :class:`RRule`."""
-    return RRule.parse(text, dtstart)
+def parse_rrule(text: str, dtstart: datetime | None = None,
+                **kwargs: Any) -> RRule:
+    """Parse and validate an RRULE string → :class:`RRule`.
+
+    ``month_end`` / ``search_horizon_years`` / ``search_max_periods``
+    pass through to :meth:`RRule.parse`.
+    """
+    return RRule.parse(text, dtstart, **kwargs)
