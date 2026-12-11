@@ -40,11 +40,28 @@ from ..core.policy import CapabilitySet
 from ..core.result import Err, Ok, Outcome
 from ..storage.hashchain import append_chained
 
-__all__ = ["ToolRegistry", "ToolSpec", "ToolHealth", "OpResult",
+__all__ = ["ToolRegistry", "ToolSpec", "ToolHealth", "OpResult", "current_call_frame",
            "sanitize_tool_description", "annotations_for_kind",
            "CANCELLATION_MECHANISMS", "LISTING_GROUPS"]
 
 _log = get_logger(__name__)
+
+#: The live tool-call frame stack (nested-call grant inheritance).
+#: Each frame: {tool, actor, grant, routine_grant, depth}. A tool body
+#: that calls back into the registry without explicit capabilities
+#: inherits its caller's grant (nested_grant_mode="inherit", default) —
+#: privilege never widens, it is exactly the caller's grant — instead
+#: of silently dropping to the deny-closed default. ContextVar, so
+#: parallel call_many workers each see their own stack.
+_CALL_FRAMES: contextvars.ContextVar[tuple] = contextvars.ContextVar(
+    "nomorals_tool_call_frames", default=())
+
+
+def current_call_frame() -> dict[str, Any] | None:
+    """The innermost live tool-call frame, or None outside a tool."""
+    frames = _CALL_FRAMES.get()
+    return dict(frames[-1]) if frames else None
+
 
 #: Crash bound for a tool call's declared leases (doc 18 P3, seated
 #: by public-surface fix 5): a call releases its leases when it
@@ -2843,6 +2860,15 @@ class ToolRegistry:
     # lease_require_mode: "warn" (default: destructive tool without
     #   lease_needs logs a warning at registration) | "require" (raise)
     #   | "off".
+    # routine_confirm_mode: how a routine/system-actor job satisfies
+    #   the confirmation gate — "scoped" (default: per-job scoped
+    #   RoutineGrant) | "allowlist" | "token" (policy-issued job token
+    #   per firing) | "confirm" (no exemption, old behaviour) |
+    #   "unlimited". See core.policy.ROUTINE_CONFIRM_MODES.
+    # nested_grant_mode: "inherit" (default: a nested call with no
+    #   explicit capabilities inherits the caller's grant/actor) |
+    #   "none" (old deny-closed default) | "all" (nested = full grant,
+    #   explicit unlimited opt-in).
     # duplicate_mode: "warn" (default: duplicate name is recorded as a
     #   failure, logged loudly, and the first registration stands) |
     #   "refuse" (raise) | "allow" (legacy last-wins silent overwrite).
@@ -2853,6 +2879,9 @@ class ToolRegistry:
     HEALTH_MODES = ("refuse", "warn", "off")
     LEASE_MODES = ("fail_closed", "fail_open")
     LEASE_REQUIRE_MODES = ("warn", "require", "off")
+    ROUTINE_CONFIRM_MODES = ("scoped", "allowlist", "token", "confirm",
+                             "unlimited")
+    NESTED_GRANT_MODES = ("inherit", "none", "all")
 
     def __init__(self, context: Any = None, *, enforce: bool = True,
                  needs_brain_cache: str | Path | bool | None = None,
@@ -2864,6 +2893,9 @@ class ToolRegistry:
                  lease_mode: str | None = None,
                  lease_require_mode: str | None = None,
                  duplicate_mode: str | None = None,
+                 routine_confirm_mode: str | None = None,
+                 routine_allowlist: Any = None,
+                 nested_grant_mode: str | None = None,
                  ) -> None:
         self.context = context
         self.enforce = enforce
@@ -2882,6 +2914,19 @@ class ToolRegistry:
         self.lease_mode = _pick(lease_mode, "registry_lease_mode", "fail_closed", self.LEASE_MODES)
         self.lease_require_mode = _pick(lease_require_mode, "registry_lease_require_mode", "warn", self.LEASE_REQUIRE_MODES)
         self.duplicate_mode = _pick(duplicate_mode, "registry_duplicate_mode", "warn", self.DUPLICATE_MODES)
+        self.routine_confirm_mode = _pick(routine_confirm_mode, "registry_routine_confirm_mode", "scoped", self.ROUTINE_CONFIRM_MODES)
+        self.nested_grant_mode = _pick(nested_grant_mode, "registry_nested_grant_mode", "inherit", self.NESTED_GRANT_MODES)
+        _allow = routine_allowlist
+        if _allow is None:
+            _allow = getattr(_tool_settings, "registry_routine_allowlist", None)
+        if _allow is None or _allow == "":
+            from ..core.policy import DEFAULT_ROUTINE_ALLOWLIST as _DRA
+            self.routine_allowlist: tuple[str, ...] = tuple(_DRA)
+        elif isinstance(_allow, str):
+            self.routine_allowlist = tuple(
+                x.strip() for x in _allow.split(",") if x.strip())
+        else:
+            self.routine_allowlist = tuple(str(x) for x in _allow if str(x))
         # Capabilities outside Capability.ALL, explicitly registered as
         # extensions (CR-7 self-test: a spec's capability must be in
         # Capability.ALL or in this set). Discovered-but-unregistered
@@ -3419,7 +3464,7 @@ class ToolRegistry:
             "games",
             "gameplayer",
             "goalclass",  # user goal classes (careers/finance/...) — L4, over goals
-            "autonomy",
+            "autonomy", "registry_inspect",  # Devon inspects her own registry/policy
             # the agent bridge registers last: agent modules own the real
             # implementations, and thin tools/ wrappers of the same name
             # must never shadow them (last registration wins).
@@ -3979,6 +4024,84 @@ class ToolRegistry:
             return ok, "" if ok else (msg or "probe reported unhealthy")
         return bool(result), "" if result else "probe returned falsy"
 
+    # ── routine / system-actor grants ────────────────────────────────────
+    def _policy_or_ephemeral(self) -> Any:
+        policy = getattr(self.context, "policy", None) if self.context else None
+        if policy is not None:
+            return policy
+        from ..core.policy import Policy
+
+        return Policy(audit_mode="memory",
+                      routine_confirm_mode=self.routine_confirm_mode,
+                      routine_allowlist=self.routine_allowlist)
+
+    @staticmethod
+    def _path_args(kwargs: dict[str, Any]) -> list[str]:
+        out = []
+        for key, value in (kwargs or {}).items():
+            if isinstance(value, str) and value and any(
+                    tok in key.lower() for tok in
+                    ("path", "file", "dir", "folder", "target")):
+                out.append(value)
+        return out
+
+    def routine_grant_for(self, job: str, tool: str, *,
+                          args: dict[str, Any] | None = None,
+                          mode: str | None = None,
+                          path_scope: Any = (),
+                          ttl_s: float | None = None,
+                          max_uses: int | None = None,
+                          ) -> tuple[Any, str | None, str]:
+        """Build the routine authority for one system-actor firing.
+
+        Returns ``(routine_grant, confirmation_token, effective_mode)``.
+        In ``token`` mode the token is a policy-issued, single-use,
+        args-bound confirmation minted for this firing; in every other
+        mode the grant itself is the authority and the token is None.
+        ``mode`` is the per-job override (payload ``routine_mode``);
+        None uses the registry's configured mode. TTL / max-uses are
+        None = unlimited unless the job/policy sets them.
+        """
+        spec = self._tools.get(tool)
+        capability = spec.capability if spec is not None else ""
+        effective = str(mode or self.routine_confirm_mode).strip().lower()
+        if effective not in self.ROUTINE_CONFIRM_MODES:
+            effective = self.routine_confirm_mode
+        policy = self._policy_or_ephemeral()
+        grant = policy.mint_routine_grant(
+            job=job, tool=tool, capability=capability,
+            path_scope=tuple(path_scope or ()), ttl_s=ttl_s,
+            max_uses=max_uses)
+        token = None
+        if effective == "token" and capability:
+            from ..core.oversight import args_digest
+
+            token = policy.mint_job_token(
+                capability, args_digest=args_digest(args or {}))
+        return grant, token, effective
+
+    def _routine_peek(self, spec: ToolSpec, kwargs: dict[str, Any],
+                      routine_grant: Any, *,
+                      mode: str | None = None) -> tuple[bool, str, str]:
+        """Dry-run routine verdict (no use consumed; policy.check is
+        the single consuming evaluation)."""
+        if routine_grant is None:
+            return False, (mode or self.routine_confirm_mode), ""
+        from ..core.oversight import is_oversight_target
+
+        policy = self._policy_or_ephemeral()
+        ctx = {
+            "tool": spec.name,
+            "routine_mode": mode or self.routine_confirm_mode,
+            "routine_allowlist": self.routine_allowlist,
+            "paths": self._path_args(kwargs),
+            "oversight": is_oversight_target(
+                spec.name, spec.capability, kwargs),
+            "spec_confirm": bool(spec.confirm),
+        }
+        return policy._routine_exemption(
+            spec.capability, ctx, routine_grant, dry_run=True)
+
     # ── dispatch ─────────────────────────────────────────────────────────────
     def _call_inner(
         self,
@@ -3988,6 +4111,8 @@ class ToolRegistry:
         actor: str = "system",
         capabilities: CapabilitySet | None = None,
         confirmation: str | None = None,
+        routine_grant: Any = None,
+        routine_mode: str | None = None,
         **kwargs: Any,
     ) -> Outcome[Any]:
         """Check the capability, run the tool, and audit the call.
@@ -4014,6 +4139,22 @@ class ToolRegistry:
                 else "")
 
         started = time.perf_counter()
+        # Nested-call grant inheritance: a tool body calling back in
+        # with no explicit capabilities inherits its caller's grant +
+        # actor + routine grant (mode "inherit", default) — never wider
+        # than the caller. "none" restores the old deny-closed drop;
+        # "all" is the explicit unlimited opt-in.
+        _frames = _CALL_FRAMES.get()
+        _parent = _frames[-1] if _frames else None
+        if _parent is not None and self.nested_grant_mode != "none":
+            if capabilities is None:
+                capabilities = (CapabilitySet.all()
+                                if self.nested_grant_mode == "all"
+                                else _parent.get("grant"))
+            if actor == "system" and _parent.get("actor"):
+                actor = str(_parent["actor"])
+            if routine_grant is None:
+                routine_grant = _parent.get("routine_grant")
         # CR-7: default grant is configurable; "none" (deny-closed) is
         # the default. "all" is the legacy opt-in; "explicit" uses the
         # constructor/context-configured default_capabilities.
@@ -4047,6 +4188,9 @@ class ToolRegistry:
             from ..core.oversight import args_digest as _args_digest
             from ..core.policy import Capability as _Cap2
             _digest = _args_digest(kwargs)
+            _routine_ok, _routine_mode, _routine_reason = \
+                self._routine_peek(spec, kwargs, routine_grant,
+                                   mode=routine_mode)
             _ok_token = False
             if policy is not None and spec.capability in _Cap2.CONFIRMABLE:
                 # Policy.check above already consumed (and validated) the
@@ -4064,10 +4208,13 @@ class ToolRegistry:
                 # be verified, so fail closed (deny) rather than trusting
                 # an unverifiable string.
                 _ok_token = False
+            if not _ok_token and _routine_ok:
+                _ok_token = True
             if not _ok_token:
                 _msg = (f"tool {name!r} requires a valid confirmation token"
                         + (" (biometric)" if spec.confirm == "biometric" else "")
-                        + " before it may run")
+                        + " before it may run"
+                        + (f" ({_routine_reason})" if _routine_reason else ""))
                 self._audit(name, actor, spec.capability, "deny", kwargs, 0.0, error=_msg)
                 self._bump_stats(denied=1)
                 return Err(CapabilityDenied(_msg, capability=spec.capability, actor=actor))
@@ -4087,11 +4234,18 @@ class ToolRegistry:
             decision = policy.check(
                 spec.capability, actor=actor, grant=grant,
                 confirmation=confirmation,
+                routine_grant=routine_grant,
                 context={
                     "tool": name,
                     "args_digest": digest,
                     "oversight": is_oversight_target(
                         name, spec.capability, kwargs),
+                    "routine_mode": routine_mode or self.routine_confirm_mode,
+                    "routine_allowlist": self.routine_allowlist,
+                    "paths": self._path_args(kwargs),
+                    "spec_confirm": bool(spec.confirm),
+                    "parent_tool": (_parent or {}).get("tool", ""),
+                    "call_depth": len(_frames),
                 },
             )
             if not decision.allowed:
@@ -4123,6 +4277,10 @@ class ToolRegistry:
                         0.0, error=contention)
             self._bump_stats(denied=1)
             return Err(ToolError(contention))
+        _frame_token = _CALL_FRAMES.set(_frames + ({
+            "tool": name, "actor": actor, "grant": grant,
+            "routine_grant": routine_grant, "depth": len(_frames),
+        },))
         try:
             try:
                 result = self._invoke_tool_fn(spec, name, actor, kwargs)
@@ -4154,6 +4312,7 @@ class ToolRegistry:
                 self._record_failure_ledger(name, error.message, error.message)
             return outcome
         finally:
+            _CALL_FRAMES.reset(_frame_token)
             self._release_declared_leases(lease_holds)
 
     # ── doc 18 P3 lease seat (public-surface fix 5) ──────────────
@@ -4750,6 +4909,8 @@ class ToolRegistry:
         capabilities: CapabilitySet | None = None,
         confirmation: str | None = None,
         idempotency_key: str | None = None,
+        routine_grant: Any = None,
+        routine_mode: str | None = None,
         **kwargs: Any,
     ) -> Outcome[Any]:
         """Check the capability, run the tool, and audit the call.
@@ -4785,7 +4946,8 @@ class ToolRegistry:
                                  ok=True, seconds=0.0, phase="start")
             outcome = self._call_inner(
                 name, actor=actor, capabilities=capabilities,
-                confirmation=confirmation, **kwargs)
+                confirmation=confirmation, routine_grant=routine_grant,
+                routine_mode=routine_mode, **kwargs)
             elapsed = time.perf_counter() - started
             self._emit_tool_call(
                 name=name, actor=actor, digest=self._args_digest(kwargs),
@@ -4826,7 +4988,8 @@ class ToolRegistry:
         try:
             outcome = self._call_inner(
                 name, actor=actor, capabilities=capabilities,
-                confirmation=confirmation, **kwargs)
+                confirmation=confirmation, routine_grant=routine_grant,
+                routine_mode=routine_mode, **kwargs)
             completed = True
         finally:
             if not completed:
@@ -4908,6 +5071,192 @@ class ToolRegistry:
                                 thread_name_prefix="tool-call") as pool:
             return list(pool.map(_one, captured))
 
+
+    # ── grant inspector / simulator / dashboard ──────────────────────────
+    def least_privilege(self, name: str) -> dict[str, Any]:
+        """The minimal grant that runs ``name`` — exactly its declared
+        capability, nothing more — plus what confirmation it needs."""
+        from ..core.policy import Capability as _Cap
+
+        spec = self._tools.get(name)
+        if spec is None:
+            return {"ok": False, "error": _unknown_tool_message(name, self._tools)}
+        cap = spec.capability or ""
+        return {
+            "ok": True, "tool": name, "capability": cap,
+            "minimal_grant": [cap] if cap and cap != "none" else [],
+            "confirm": spec.confirm,
+            "confirmable": cap in _Cap.CONFIRMABLE,
+            "biometric": cap in _Cap.BIOMETRIC or spec.confirm == "biometric",
+            "routine_eligible": name.startswith("__") and name.endswith("__"),
+            "recommendation": (
+                f"grant exactly {cap!r} to the actor/job that runs "
+                f"{name!r}; anything wider is excess privilege"
+                if cap and cap != "none" else
+                f"{name!r} is a public/read-only tool; no grant needed"),
+        }
+
+    def explain_call(self, name: str, *, actor: str = "system",
+                     capabilities: CapabilitySet | None = None,
+                     args: dict[str, Any] | None = None,
+                     routine_job: str = "",
+                     routine_mode: str | None = None,
+                     confirmation: str | None = None) -> dict[str, Any]:
+        """Explain-why-denied / capability simulator (dry-run).
+
+        Runs the exact gate stack — health, spec.confirm, policy rules,
+        grant, confirmable/biometric, routine exemption, oversight —
+        WITHOUT executing the tool, consuming a token, or writing an
+        audit record. Returns the verdict, every gate, the minimal
+        grant, excess privilege in the presented grant, and copyable
+        commands to inspect/fix it.
+        """
+        from ..core.oversight import args_digest, is_oversight_target
+        from ..core.policy import Capability as _Cap, RoutineGrant
+
+        spec = self._tools.get(name)
+        if spec is None:
+            return {"ok": False, "tool": name,
+                    "error": _unknown_tool_message(name, self._tools),
+                    "would_allow": False}
+        kwargs = dict(args or {})
+        grant = capabilities if capabilities is not None else CapabilitySet.none()
+        mode = str(routine_mode or self.routine_confirm_mode).lower()
+        routine_grant = None
+        if routine_job:
+            routine_grant = RoutineGrant(
+                job=routine_job, tool=name, capability=spec.capability)
+        gates: list[dict[str, Any]] = []
+        health = self._health.get(name)
+        health_down = bool(health is not None
+                           and getattr(health, "status", "") == "down")
+        gates.append({"gate": "health", "pass": not (
+            health_down and self.health_mode == "refuse"),
+            "detail": (f"down: {health.last_error}" if health_down
+                       else "not down")})
+        granted = (not spec.capability or spec.capability == "none"
+                   or grant.grants(spec.capability))
+        gates.append({"gate": "capability grant", "pass": bool(granted),
+                      "detail": (f"actor holds {spec.capability!r}"
+                                 if granted else
+                                 f"actor lacks {spec.capability!r}; "
+                                 f"grant={grant.as_list()}")})
+        policy = self._policy_or_ephemeral()
+        decision = None
+        if spec.capability and spec.capability != "none":
+            decision = policy.check(
+                spec.capability, actor=actor, grant=grant,
+                confirmation=confirmation, routine_grant=routine_grant,
+                dry_run=True,
+                context={
+                    "tool": name, "args_digest": args_digest(kwargs),
+                    "oversight": is_oversight_target(
+                        name, spec.capability, kwargs),
+                    "routine_mode": mode,
+                    "routine_allowlist": self.routine_allowlist,
+                    "paths": self._path_args(kwargs),
+                    "spec_confirm": bool(spec.confirm),
+                })
+            gates.append({"gate": "policy (rules + confirmable/biometric "
+                                  "+ routine)",
+                          "pass": bool(decision.allowed),
+                          "detail": decision.reason,
+                          "needs_confirmation": decision.needs_confirmation,
+                          "needs_biometric": decision.needs_biometric,
+                          "routine_exempt": decision.routine_exempt})
+        if spec.confirm and self.confirm_mode == "enforce":
+            rok, rmode, rreason = self._routine_peek(
+                spec, kwargs, routine_grant, mode=mode)
+            token_ok = bool(confirmation) and policy._peek_confirmation(
+                confirmation, spec.capability,
+                args_digest=args_digest(kwargs))
+            gates.append({"gate": "spec.confirm", "pass": bool(
+                rok or token_ok or spec.capability in _Cap.CONFIRMABLE
+                and decision is not None and decision.allowed),
+                "detail": (rreason or
+                           f"confirm={spec.confirm!r}; token "
+                           f"{'valid' if token_ok else 'absent/invalid'}")})
+        would_allow = all(g["pass"] for g in gates)
+        excess = [c for c in grant.as_list()
+                  if c != spec.capability and c != "*"]
+        if "*" in grant.patterns:
+            excess = ["* (full grant)"]
+        return {
+            "ok": True, "tool": name, "actor": actor,
+            "capability": spec.capability, "confirm": spec.confirm,
+            "would_allow": would_allow,
+            "verdict": ("WOULD ALLOW" if would_allow else "WOULD DENY"),
+            "reason": (decision.reason if decision is not None else
+                       "public tool" if would_allow else "gate failed"),
+            "needs_confirmation": bool(
+                decision.needs_confirmation) if decision is not None else False,
+            "needs_biometric": bool(
+                decision.needs_biometric) if decision is not None else False,
+            "routine_mode": mode,
+            "routine_exempt": bool(
+                decision.routine_exempt) if decision is not None else False,
+            "gates": gates,
+            "least_privilege": self.least_privilege(name),
+            "excess_privilege": excess,
+            "commands": [
+                f"/registry explain {name}",
+                f"/registry simulate {name} routine",
+                f"nm tools --explain {name}",
+                f"nm tools --dashboard",
+            ],
+        }
+
+    # simulate is the same dry-run under its other name
+    def simulate(self, name: str, **kwargs: Any) -> dict[str, Any]:
+        """Capability simulator: alias of :meth:`explain_call`."""
+        return self.explain_call(name, **kwargs)
+
+    def audit_dashboard(self, *, limit: int = 20) -> dict[str, Any]:
+        """Policy/registry audit dashboard: usage, denials, health,
+        confirmable + routine-eligible tools, modes, recent denials
+        with their explain commands. Read-only."""
+        from ..core.policy import Capability as _Cap
+
+        with self._lock:
+            calls = list(self.calls)
+            stats = {k: dict(v) for k, v in self._tool_stats.items()}
+        denied = [c for c in calls if c.get("decision") == "deny"]
+        by_tool: dict[str, int] = {}
+        for c in denied:
+            by_tool[c.get("tool", "")] = by_tool.get(c.get("tool", ""), 0) + 1
+        top_used = sorted(stats.items(),
+                          key=lambda kv: -kv[1].get("calls", 0))[:limit]
+        policy = getattr(self.context, "policy", None) if self.context else None
+        return {
+            "ok": True,
+            "tools": len(self._tools),
+            "modes": {
+                "routine_confirm_mode": self.routine_confirm_mode,
+                "routine_allowlist": list(self.routine_allowlist),
+                "nested_grant_mode": self.nested_grant_mode,
+                "confirm_mode": self.confirm_mode,
+                "default_grant_mode": self.default_grant_mode,
+            },
+            "stats": dict(self.stats),
+            "policy": policy.describe() if policy is not None else None,
+            "health": self.health_report(),
+            "confirmable_tools": sorted(
+                n for n, sp in self._tools.items()
+                if sp.capability in _Cap.CONFIRMABLE or sp.confirm),
+            "routine_ticks": sorted(
+                n for n in self._tools
+                if n.startswith("__") and n.endswith("__")),
+            "top_used": [{"tool": k, **v} for k, v in top_used],
+            "denied_by_tool": dict(sorted(
+                by_tool.items(), key=lambda kv: -kv[1])),
+            "recent_denials": [
+                {**c, "explain": f"/registry explain {c.get('tool', '')}"}
+                for c in denied[-limit:]],
+            "failed_modules": self.failed_modules(),
+            "commands": ["/registry", "/registry audit",
+                         "nm tools --dashboard", "nm tools --audit"],
+        }
+
     def request_approval(
         self,
         name: str,
@@ -4969,6 +5318,7 @@ class ToolRegistry:
         *,
         ok: bool = False,
         error: str = "",
+        routine: dict[str, Any] | None = None,
     ) -> None:
         entry = {
             "id": new_id(),
@@ -4981,6 +5331,9 @@ class ToolRegistry:
             "duration_ms": round(elapsed * 1000, 3),
             "error": error,
             "ts": time.time(),
+            "routine": routine or {},
+            "parent_tool": (current_call_frame() or {}).get("tool", ""),
+            "call_depth": len(_CALL_FRAMES.get()),
         }
         with self._lock:
             self.calls.append(entry)

@@ -404,6 +404,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "grill-me": (0, None),  # /grill-me [plans | commitments | runs] — an honest roast from the owner's own records: saved plans, the commitment ledger, live delegation runs. Every line names a real record. Owner-only.
     "computer": (0, None),  # /computer [status|open|close|view|watch|unwatch|takeover|handback|stop|resume] — Devon's own desktop: persistent sessions she drives herself; owner watch (live stream) + takeover; sticky owner stop. Owner-only.
     "doctor": (0, 0),  # /doctor — system health: registry + config + stores + adapters + providers (owner-only)
+    "registry": (0, None),  # /registry [dashboard|audit|routine|explain <tool>|simulate <tool> [routine] [mode]|least <tool>] — tool registry + capability policy inspection: grant inspector, explain-why-denied, dry-run simulator, audit dashboard (owner-only)
     "museum": (0, None),  # /museum | /museum hall | /museum <shelf> | /museum shelf <name> | /museum open <n> | /museum page <n> | /museum send <n> | /museum send <id> | /museum all [shelf] | /museum search <words> | /museum zip <id> | /museum unzip <id> | /museum attach <slug> <id> [note] | /museum cite <slug> — the Museum as a browsable board over every system (audit R3-73, owner-only)
     "analytics": (0, None),  # /analytics [status | tables | query "<select sql>" | export <table> [csv|parquet] | export query "<select sql>" [csv|parquet]] — analytical queries + exports over the live store (R3-59; owner-only)
     "airports": (0, 1),  # /airports [status | refresh] — the airport→country table: rows, last refresh, next run, refresh on demand (airport refresh 0bd2bd1f; owner-only)
@@ -2452,6 +2453,10 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
              "usage": "/chatmode [games-only|games-off|games-on|quiet|normal|status|list] [target]  ·  /chatmode feature <games|music|voice|images|proactive|games.<game>> <on|off> [target]  ·  a target is a chat name, a phone number, or a full key (platform:chat_id); no target = this chat",
              "example": "/chatmode games-off   ·   /chatmode feature music off   ·   /chatmode quiet   ·   /chatmode feature games.chess off   ·   /chatmode games-only Think Creativity   ·   /chatmode list",
              "related": "/status /game"},
+    "registry": {"what": "Devon's own tool registry + capability policy, inspected like a body: bare /registry (or dashboard) shows modes (routine-confirm: scoped|allowlist|token|confirm|unlimited; nested-grant: inherit|none|all), usage, denials, health, confirmable tools and routine ticks; /registry audit shows recent denials with the explain command for each; /registry explain <tool> runs the exact gate stack dry (health, grant, policy rules, confirmable/biometric, routine exemption, oversight) and says WOULD ALLOW or WOULD DENY gate by gate without executing or consuming a token; /registry simulate <tool> routine simulates a scheduler firing under the routine mode (add a mode word to try another); /registry least <tool> gives the minimal grant; /registry routine shows the routine modes, allowlist and ticks. Every command in the reply is individually copyable. Read-only. Owner-only.",
+             "usage": "/registry [dashboard|audit|routine|explain <tool>|simulate <tool> [routine] [scoped|allowlist|token|confirm|unlimited]|least <tool>]",
+             "example": "/registry   ·   /registry explain __snapshot_prune_tick__   ·   /registry simulate __snapshot_prune_tick__ routine",
+             "related": "/doctor /schedule /control"},
     "doctor": {"what": "system health — the Telegram twin of nm doctor: registry (every command dispatched + documented), config (ignored keys must be 0), stores (chat-modes + style-overrides + database), adapters (running state + real error), providers (LLM chain keys present). Each check passes or fails with the real cause. Owner-only.",
              "usage": "/doctor", "example": "/doctor",
              "related": "/status /chatmode"},
@@ -5381,7 +5386,7 @@ _HELP_GROUPS: list[tuple[str, list[str]]] = [
                            "tempmail", "checkmail", "vnumber", "checksms",
                            "browser", "takeover", "paper", "backup"]),
     ("platform control", ["start", "stop", "profile", "chatmode", "style",
-                          "doctor",
+                          "doctor", "registry",
                           "update", "pull", "deploy", "restart"]),
     ("groups & communities", ["rules", "member", "lookup", "glog", "gsettings",
                             "strikes", "setlog", "unsetlog", "log", "nolog",
@@ -5628,7 +5633,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
     ("her day — state & control",
      ["status", "ping", "platforms", "mood", "stage", "model", "providers", "say", "power",
       "proposals", "approve", "deny", "start", "stop", "quit",
-      "mode", "agent", "chatmode", "style", "stylepin", "doctor", "museum", "library", "analytics", "airports", "flight", "burn", "share", "arena-research", "profile", "mind",
+      "mode", "agent", "chatmode", "style", "stylepin", "doctor", "registry", "museum", "library", "analytics", "airports", "flight", "burn", "share", "arena-research", "profile", "mind",
       "spend", "budget", "spending", "mandate", "balances", "goal",
       "goals", "careers", "recruit", "ticket", "triage", "ideas", "insights", "subscriptions", "recurring", "trade", "import", "alert", "cost", "heal", "tour", "pulse", "motivation"]),
     ("search & research",
@@ -5828,6 +5833,7 @@ LIST_ONELINERS: dict[str, str] = {
     "stylepin": "pin a style (typography intent/font, theme traits) globally or per family — /stylepin set <global|family> <field> <value…>",
     "pack": "experience packs — 25 journeys as living cards: /pack lists them, /pack open <id> launches one, /pack act <id> <verb> drives it",
     "doctor": "system health: registry + config + stores + adapters + providers",
+    "registry": "tool registry + policy: dashboard | audit | explain <tool> | simulate <tool> routine | least <tool>",
     "profile": "profile-aware runtime: detected environment + every tuned knob",
     "update": "self-update from chat: gate + checkpoint + pull + restart",
     "pull": "git pull --ff-only, no restart",

@@ -3835,6 +3835,75 @@ class RuntimeMetaMixin:
                 f"again. (Feature toggles are kept: "
                 f"/chatmode status shows them.)")
 
+
+    def _control_registry(self, tail: str) -> str:
+        """``/registry`` — tool-registry + policy inspection (owner-only).
+
+        Dashboard / audit / routine / explain / simulate / least,
+        rendered as a designed system message with individually
+        copyable commands. Read-only dry-runs over the live registry;
+        the brain twin is the ``registry`` tool, the CLI twin is
+        ``nm tools --dashboard/--explain``.
+        """
+        from ...core.policy import CapabilitySet
+        from ...tools.registry_inspect import format_registry_reply
+
+        tools = getattr(self.context, "tools", None)
+        if tools is None:
+            return "registry unavailable: no tool registry on this context."
+        try:
+            tools.register_builtins()
+        except Exception:  # noqa: BLE001 - inspection over what exists
+            pass
+        parts = (tail or "").strip().split()
+        verb = parts[0].lower() if parts else "dashboard"
+        try:
+            if verb in ("dashboard", "audit"):
+                return format_registry_reply(
+                    tools.audit_dashboard(), title=f"registry {verb}")
+            if verb == "routine":
+                dash = tools.audit_dashboard(limit=1)
+                return format_registry_reply(
+                    {"ok": True, "modes": dash["modes"],
+                     "routine_ticks": dash["routine_ticks"],
+                     "confirmable_tools": dash["confirmable_tools"],
+                     "tools": dash["tools"], "stats": dash["stats"],
+                     "commands": ["/registry routine",
+                                  "/registry simulate "
+                                  "__snapshot_prune_tick__ routine",
+                                  "nm tools --dashboard"]},
+                    title="registry routine")
+            if verb in ("explain", "simulate", "least", "least_privilege"):
+                if len(parts) < 2:
+                    return (f"usage: `/registry {verb} <tool>` — e.g. "
+                            f"`/registry {verb} __snapshot_prune_tick__`")
+                tool = parts[1]
+                if verb in ("least", "least_privilege"):
+                    return format_registry_reply(
+                        tools.least_privilege(tool),
+                        title="registry least-privilege")
+                routine = "routine" in [x.lower() for x in parts[2:]]
+                mode = next((x.lower() for x in parts[2:]
+                             if x.lower() in ("scoped", "allowlist",
+                                              "token", "confirm",
+                                              "unlimited")), None)
+                lp = tools.least_privilege(tool)
+                grant = CapabilitySet.of(*(lp.get("minimal_grant") or []))
+                data = tools.explain_call(
+                    tool,
+                    actor=("scheduler:simulate" if routine else "owner"),
+                    capabilities=grant,
+                    routine_job=("simulate" if routine else ""),
+                    routine_mode=mode)
+                return format_registry_reply(
+                    data, title=f"registry {verb}")
+            return ("usage: `/registry` · `/registry audit` · "
+                    "`/registry routine` · `/registry explain <tool>` · "
+                    "`/registry simulate <tool> routine` · "
+                    "`/registry least <tool>`")
+        except Exception as exc:  # noqa: BLE001 - never crash the chat
+            return f"registry inspection failed: {exc}"
+
     def _control_doctor(self) -> str:
         """System health — the Telegram twin of ``nm doctor`` (spec §8.6).
 

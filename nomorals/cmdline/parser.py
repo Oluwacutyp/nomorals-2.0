@@ -348,6 +348,14 @@ def _parser() -> argparse.ArgumentParser:
 
     tools = sub.add_parser("tools", aliases=CLI_ALIASES["tools"], help="list available tools and their capabilities")
     tools.add_argument("--schema", action="store_true", help="emit full JSON schemas")
+    tools.add_argument("--dashboard", action="store_true", help="registry/policy audit dashboard")
+    tools.add_argument("--audit", action="store_true", help="recent denials + denied-by-tool")
+    tools.add_argument("--explain", default="", metavar="TOOL", help="explain why a tool call would be allowed/denied (dry-run)")
+    tools.add_argument("--simulate", default="", metavar="TOOL", help="simulate a tool call (dry-run; --routine for a scheduler firing)")
+    tools.add_argument("--routine", action="store_true", help="with --simulate: simulate a routine scheduler firing")
+    tools.add_argument("--routine-mode", default="", help="scoped|allowlist|token|confirm|unlimited")
+    tools.add_argument("--least-privilege", default="", metavar="TOOL", help="minimal grant for a tool")
+    tools.add_argument("--json", action="store_true", help="emit JSON for dashboard/explain/simulate")
 
     memory = sub.add_parser("memory", aliases=CLI_ALIASES["memory"],
                             help="inspect and query memory")

@@ -1087,6 +1087,49 @@ class Scheduler:
             return CapabilitySet.of(Capability.EXEC_SHELL)
         return grant
 
+    def routine_authority(self, job_name: str, tool: str,
+                          payload: dict[str, Any], *,
+                          routine: bool = False,
+                          args: dict[str, Any] | None = None,
+                          ) -> dict[str, Any]:
+        """Routine/system-actor authority kwargs for one firing.
+
+        Eligible when the job row is routine, the tool is an internal
+        ``__*_tick__``, or the payload declares ``routine_mode``. The
+        payload may override per job: ``routine_mode`` (scoped |
+        allowlist | token | confirm | unlimited), ``routine_path_scope``
+        (list of prefixes), ``routine_ttl_s`` / ``routine_max_uses``
+        (absent/None = unlimited). Returns kwargs for ``tools.call``:
+        a named scheduler actor, the per-job scoped RoutineGrant, and
+        in token mode the policy-issued job token. A registry without
+        routine support (test doubles) gets just the actor.
+        """
+        eligible = bool(
+            routine
+            or (tool.startswith("__") and tool.endswith("__"))
+            or payload.get("routine_mode"))
+        actor = f"scheduler:{job_name}" if job_name else "scheduler"
+        if not eligible:
+            return {"actor": actor}
+        tools = getattr(self.context, "tools", None)
+        builder = getattr(tools, "routine_grant_for", None)
+        if not callable(builder):
+            return {"actor": actor}
+        scope = payload.get("routine_path_scope") or ()
+        if isinstance(scope, str):
+            scope = (scope,)
+        grant, token, mode = builder(
+            job_name or tool, tool, args=args or {},
+            mode=payload.get("routine_mode") or None,
+            path_scope=tuple(scope),
+            ttl_s=payload.get("routine_ttl_s"),
+            max_uses=payload.get("routine_max_uses"))
+        out: dict[str, Any] = {"actor": actor, "routine_grant": grant,
+                               "routine_mode": mode}
+        if token:
+            out["confirmation"] = token
+        return out
+
     # ── atomic firing claim (H-25) ───────────────────────────────────────
     def _claim_job(self, job_id: str, *, now: float | None = None) -> str | None:
         """Atomically claim ``job_id`` for this tick's firing.
@@ -2356,11 +2399,13 @@ class Scheduler:
             elif row["payload_kind"] == "tool":
                 box["result"], box["doc"], box["silent"] = \
                     self._run_tool_report(
-                        payload, job_name=str(row.get("name") or ""))
+                        payload, job_name=str(row.get("name") or ""),
+                        routine=self._is_routine(row))
             else:
                 box["result"], box["doc"], box["silent"] = \
                     self._run_command_report(
-                        payload, job_name=str(row.get("name") or ""))
+                        payload, job_name=str(row.get("name") or ""),
+                        routine=self._is_routine(row))
         except Exception as exc:  # noqa: BLE001 - a job failure is a result
             box["error"] = exc
         return box
@@ -3396,7 +3441,8 @@ class Scheduler:
         return text
 
     def _run_tool_report(self, payload: dict[str, Any], *,
-                         job_name: str = "") -> tuple[str, Any, Any]:
+                         job_name: str = "",
+                         routine: bool = False) -> tuple[str, Any, Any]:
         """Run a tool payload; return ``(stored string, report Doc,
         silence reason)`` — the silence reason is None when the run
         has something to report (see :func:`.job_reports.noop_reason`).
@@ -3443,7 +3489,17 @@ class Scheduler:
                         "up; job not run (NO_MODEL_BEHAVIOUR=hold)",
                         None, "held by the brain gate — no model up")
             _note = no_model_note(tool)
-        outcome = tools.call(tool, capabilities=self.grant_for_tool(tool), **args)
+        # Routine/system-actor authority: a scheduled job can never
+        # present an interactive confirmation, so it presents a
+        # per-job scoped RoutineGrant instead (mode configurable:
+        # scoped default | allowlist | token | confirm | unlimited).
+        # This is what unblocks confirmable routine ticks such as
+        # __snapshot_prune_tick__ (fs.delete) and __dunning_tick__
+        # (confirm=True), which were denied on every firing.
+        _authority = self.routine_authority(
+            job_name, tool, payload, routine=routine, args=args)
+        outcome = tools.call(tool, capabilities=self.grant_for_tool(tool),
+                             **_authority, **args)
         if not outcome.ok:
             raise RuntimeError(f"tool {tool} failed: {getattr(outcome.error, 'message', outcome.error)}")
         value = outcome.value
@@ -3487,7 +3543,8 @@ class Scheduler:
         return text
 
     def _run_command_report(self, payload: dict[str, Any], *,
-                            job_name: str = "") -> tuple[str, Any, Any]:
+                            job_name: str = "",
+                            routine: bool = False) -> tuple[str, Any, Any]:
         """Run a command payload; return ``(stored string, report
         Doc, silence reason)``.
 
@@ -3530,9 +3587,13 @@ class Scheduler:
                         "command not run (NO_MODEL_BEHAVIOUR=hold)",
                         None, "held by the brain gate — no model up")
             _note = no_model_note("shell_run")
+        _authority = self.routine_authority(
+            job_name, "shell_run", payload, routine=routine,
+            args={"command": command})
         outcome = tools.call(
             "shell_run", command=command,
             capabilities=self.grant_for_command(),
+            **_authority,
         )
         if not outcome.ok:
             raise RuntimeError(f"command failed: {getattr(outcome.error, 'message', outcome.error)}")

@@ -61,6 +61,9 @@ __all__ = [
     "Policy",
     "PolicyAuditLog",
     "PolicyDecision",
+    "RoutineGrant",
+    "ROUTINE_CONFIRM_MODES",
+    "DEFAULT_ROUTINE_ALLOWLIST",
     "PolicyStore",
     "SystemClock",
     "TimedGrant",
@@ -440,6 +443,9 @@ class PolicyDecision:
     gradient: str = ""
     explicit_override: bool = False
     audit_id: str = ""
+    routine_mode: str = ""
+    routine_exempt: bool = False
+    dry_run: bool = False
 
     def __bool__(self) -> bool:
         return self.allowed
@@ -467,6 +473,9 @@ class PolicyDecision:
             "gradient": self.gradient,
             "explicit_override": self.explicit_override,
             "audit_id": self.audit_id,
+            "routine_mode": self.routine_mode,
+            "routine_exempt": self.routine_exempt,
+            "dry_run": self.dry_run,
         }
 
     def explain(self) -> str:
@@ -494,6 +503,10 @@ class PolicyDecision:
                          + (f" (id {self.proposal_id})" if self.proposal_id else ""))
         if self.explicit_override:
             gates.append("explicit owner instruction bypassed confirmation")
+        if self.routine_exempt:
+            gates.append(f"routine-job exemption applied (mode={self.routine_mode})")
+        if self.dry_run:
+            gates.append("dry-run simulation: nothing executed, no token consumed")
         if self.gradient:
             gates.append(f"permission gradient: {self.gradient}")
         lines.extend(f"gate: {g}" for g in gates)
@@ -529,6 +542,113 @@ class ExplicitOverride:
     @property
     def expired_at(self) -> float:
         return self.minted_at + self.ttl_s
+
+
+#: How a routine (scheduler/system-actor) job satisfies the confirmation
+#: gate on a confirmable/biometric capability. ALL modes are built in and
+#: user-configurable (settings ``tools.registry_routine_confirm_mode``,
+#: per-job payload ``routine_mode``); ``scoped`` is the default.
+#:
+#: * ``scoped`` (default) — a per-job :class:`RoutineGrant` scoped to
+#:   exactly one job + tool + capability (optional path scope, optional
+#:   TTL / max-uses; both unlimited by default) satisfies the gate.
+#: * ``allowlist`` — only tools on the routine allowlist (fnmatch
+#:   patterns; default :data:`DEFAULT_ROUTINE_ALLOWLIST` plus the user's
+#:   ``tools.registry_routine_allowlist``) are exempt, and only when a
+#:   routine grant is presented, with its path scope honoured.
+#: * ``token`` — no exemption: the scheduler mints a policy-issued,
+#:   single-use, args-bound confirmation token per firing
+#:   (:meth:`Policy.mint_job_token`) and presents it like an operator.
+#: * ``confirm`` — no exemption and no minted token: the old behaviour,
+#:   kept as an explicit opt-in (confirmable routine ticks then fail
+#:   honestly, with the reason named).
+#: * ``unlimited`` — any presented routine grant exempts any tool.
+#:   The user's no-caps option; still requires a grant object, still
+#:   subject to deny rules and the capability grant itself.
+#:
+#: In EVERY mode: deny rules still deny, the actor must still hold the
+#: capability grant, and oversight-targeting actions are NEVER exempt.
+ROUTINE_CONFIRM_MODES = ("scoped", "allowlist", "token", "confirm", "unlimited")
+
+#: Tools exempt under ``allowlist`` mode out of the box: the
+#: scheduler-internal ticks whose capability/confirm declaration made
+#: them un-runnable unattended (snapshot prune = fs.delete, dunning =
+#: confirm=True). Users extend/replace via config; patterns allowed.
+DEFAULT_ROUTINE_ALLOWLIST: tuple[str, ...] = (
+    "__snapshot_prune_tick__",
+    "__dunning_tick__",
+    "__wal_checkpoint__",
+)
+
+
+@dataclass
+class RoutineGrant:
+    """A per-job scoped grant for one routine/system-actor firing.
+
+    Minted by the scheduler (or any system actor) for exactly one job,
+    tool, and capability. It is the structured proof that this call is
+    routine bookkeeping the owner scheduled — not an interactive action
+    awaiting a human — which is what satisfies the confirmation gate
+    under the ``scoped``/``allowlist``/``unlimited`` modes. ``ttl_s``
+    and ``max_uses`` are ``None`` = unlimited by default (no hard caps;
+    set them per job/policy when wanted). ``path_scope`` optionally
+    binds path-like arguments to those prefixes. Revocable; every use
+    is counted and audit-recorded by :meth:`Policy.check`.
+    """
+
+    job: str = ""
+    tool: str = ""
+    capability: str = ""
+    path_scope: tuple[str, ...] = ()
+    ttl_s: float | None = None
+    max_uses: int | None = None
+    grant_id: str = ""
+    issued_at: float = 0.0
+    uses: int = 0
+    revoked: bool = False
+    _lock: Any = field(default_factory=threading.Lock, repr=False)
+
+    def __post_init__(self) -> None:
+        if isinstance(self.path_scope, str):
+            self.path_scope = (self.path_scope,)
+        self.path_scope = tuple(str(x) for x in (self.path_scope or ()) if str(x))
+        if not self.grant_id:
+            from .ids import new_short_id
+
+            self.grant_id = new_short_id("rtg_")
+        if not self.issued_at:
+            self.issued_at = time.time()
+
+    @property
+    def expired(self) -> bool:
+        return (self.ttl_s is not None
+                and time.time() > self.issued_at + float(self.ttl_s))
+
+    @property
+    def exhausted(self) -> bool:
+        return self.max_uses is not None and self.uses >= int(self.max_uses)
+
+    def revoke(self) -> None:
+        with self._lock:
+            self.revoked = True
+
+    def _consume_use(self) -> bool:
+        with self._lock:
+            if self.revoked or self.expired or self.exhausted:
+                return False
+            self.uses += 1
+            return True
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "grant_id": self.grant_id, "job": self.job, "tool": self.tool,
+            "capability": self.capability,
+            "path_scope": list(self.path_scope),
+            "ttl_s": self.ttl_s, "max_uses": self.max_uses,
+            "uses": self.uses, "revoked": self.revoked,
+            "expired": self.expired,
+        }
+
 
 
 def ensure_policy_rules_schema(db: Any) -> None:
@@ -704,6 +824,8 @@ class Policy:
         audit_mode: str = "db",
         dropped_conditional_mode: str = "deny",
         override_mode: str = "structured",
+        routine_confirm_mode: str = "scoped",
+        routine_allowlist: Any = None,
     ) -> None:
         """Args:
             progression: optional zero-arg callable returning extra granted
@@ -752,6 +874,17 @@ class Policy:
         self.audit_mode = audit_mode
         self.dropped_conditional_mode = dropped_conditional_mode
         self.override_mode = override_mode
+        _rcm = str(routine_confirm_mode or "scoped").strip().lower()
+        self.routine_confirm_mode = (
+            _rcm if _rcm in ROUTINE_CONFIRM_MODES else "scoped")
+        if routine_allowlist is None:
+            self.routine_allowlist: tuple[str, ...] = DEFAULT_ROUTINE_ALLOWLIST
+        elif isinstance(routine_allowlist, str):
+            self.routine_allowlist = tuple(
+                x.strip() for x in routine_allowlist.split(",") if x.strip())
+        else:
+            self.routine_allowlist = tuple(
+                str(x) for x in routine_allowlist if str(x))
         self._audit_db = audit_db
         self._audit_log = PolicyAuditLog(audit_log_path) if audit_log_path else None
         self._audit_sink_warned = False
@@ -1017,6 +1150,8 @@ class Policy:
             "top_rules": top,
             "default_grant_size": grant_size,
             "counters": counts,
+            "routine_confirm_mode": self.routine_confirm_mode,
+            "routine_allowlist": list(self.routine_allowlist),
             "audit_records": audit_len,
             "summary": summary,
         }
@@ -1081,6 +1216,117 @@ class Policy:
                 return False
             del self._confirmations[token]
             return True
+
+    def _peek_confirmation(self, token: str, capability: str,
+                           args_digest: str | None = None,
+                           *, require_bound: bool = False) -> bool:
+        """Would ``_consume_confirmation`` accept this token? No consume
+        (dry-run simulation must never burn the owner's approval)."""
+        with self._lock:
+            entry = self._confirmations.get(token)
+            if entry is None:
+                return False
+            expiry, bound_capability, bound_digest = entry
+            if expiry < self._clock.now() or bound_capability != capability:
+                return False
+            if bound_digest is not None and bound_digest != args_digest:
+                return False
+            if require_bound and bound_digest != args_digest:
+                return False
+            return True
+
+    def mint_routine_grant(self, *, job: str = "", tool: str = "",
+                           capability: str = "",
+                           path_scope: Any = (),
+                           ttl_s: float | None = None,
+                           max_uses: int | None = None) -> RoutineGrant:
+        """Mint a per-job scoped routine grant (see :class:`RoutineGrant`)."""
+        grant = RoutineGrant(job=job, tool=tool, capability=capability,
+                             path_scope=tuple(path_scope or ()),
+                             ttl_s=ttl_s, max_uses=max_uses)
+        decision = PolicyDecision(
+            allowed=True, reason=f"routine grant issued for job {job!r}",
+            capability=capability, actor=f"scheduler:{job}" if job else "scheduler")
+        self._record(AUDIT_GRANT, decision,
+                     {"routine_grant_id": grant.grant_id, "tool": tool,
+                      "job": job, "routine_mode": self.routine_confirm_mode})
+        return grant
+
+    def mint_job_token(self, capability: str, *,
+                       args_digest: str | None = None,
+                       ttl: float | None = None) -> str:
+        """Policy-issued job token (``token`` routine mode): a single-use,
+        capability+args-bound confirmation token minted for one routine
+        firing, presented exactly like an operator token."""
+        return self.issue_confirmation(capability, ttl=ttl,
+                                       args_digest=args_digest)
+
+    def _routine_exemption(self, capability: str, ctx: dict[str, Any],
+                           routine_grant: Any, *,
+                           dry_run: bool = False) -> tuple[bool, str, str]:
+        """(exempt, mode, reason) for a routine/system-actor call.
+
+        Mode resolution: per-call ``ctx["routine_mode"]`` (per-job
+        payload override) wins over the policy's configured mode.
+        Oversight is never exempt; deny rules and the capability grant
+        are evaluated by the caller before/around this and still apply.
+        """
+        mode = str(ctx.get("routine_mode") or self.routine_confirm_mode
+                   or "scoped").strip().lower()
+        if mode not in ROUTINE_CONFIRM_MODES:
+            mode = "scoped"
+        if ctx.get("oversight"):
+            return False, mode, "oversight actions are never routine-exempt"
+        if mode == "confirm":
+            return False, mode, ("routine_confirm_mode=confirm: no exemption "
+                                 "(explicit opt-in to the old behaviour)")
+        if mode == "token":
+            return False, mode, ("routine_confirm_mode=token: a policy-issued "
+                                 "job token must be presented")
+        if not isinstance(routine_grant, RoutineGrant):
+            return False, mode, "no routine grant presented"
+        if routine_grant.revoked:
+            return False, mode, "routine grant revoked"
+        if routine_grant.expired:
+            return False, mode, "routine grant expired"
+        if routine_grant.exhausted:
+            return False, mode, "routine grant uses exhausted"
+        tool = str(ctx.get("tool") or "")
+        if mode == "scoped":
+            if routine_grant.tool and tool and routine_grant.tool != tool:
+                return False, mode, (
+                    f"routine grant is scoped to tool "
+                    f"{routine_grant.tool!r}, not {tool!r}")
+            if routine_grant.capability and routine_grant.capability != capability:
+                return False, mode, (
+                    f"routine grant is scoped to capability "
+                    f"{routine_grant.capability!r}, not {capability!r}")
+        if mode == "allowlist":
+            allow = ctx.get("routine_allowlist")
+            if allow is None:
+                allow = self.routine_allowlist
+            elif isinstance(allow, str):
+                allow = tuple(x.strip() for x in allow.split(",") if x.strip())
+            if not tool or not any(fnmatch.fnmatchcase(tool, pat)
+                                   for pat in allow):
+                return False, mode, (
+                    f"tool {tool!r} is not on the routine allowlist "
+                    f"{list(allow)}")
+        # path scope binds path-like arguments in scoped/allowlist modes
+        if mode in ("scoped", "allowlist") and routine_grant.path_scope:
+            for raw in (ctx.get("paths") or []):
+                path = str(raw)
+                if not any(path == scope or path.startswith(
+                        scope.rstrip("/") + "/")
+                        for scope in routine_grant.path_scope):
+                    return False, mode, (
+                        f"path {path!r} is outside the routine grant's "
+                        f"path scope {list(routine_grant.path_scope)}")
+        if not dry_run and not routine_grant._consume_use():
+            return False, mode, "routine grant no longer usable"
+        return True, mode, (
+            f"routine job {routine_grant.job!r} exempt under mode={mode} "
+            f"(grant {routine_grant.grant_id})")
 
     def pending_confirmations(self) -> int:
         with self._lock:
@@ -1195,6 +1441,7 @@ class Policy:
         confirmable: bool,
         oversight: bool,
         explicit_override_message: str | None = None,
+        dry_run: bool = False,
     ) -> tuple[bool, str | None, str]:
         """Validate an explicit-override claim for this check.
 
@@ -1225,8 +1472,9 @@ class Policy:
                 return False, None, (
                     "explicit override args_digest does not match the "
                     "arguments of this call")
-            with self._lock:
-                self._used_overrides.add(override.override_id)
+            if not dry_run:
+                with self._lock:
+                    self._used_overrides.add(override.override_id)
             _log.info("explicit override accepted: phrase=%r capability=%r",
                       override.matched_phrase, capability)
             return True, override.matched_phrase, ""
@@ -1272,6 +1520,8 @@ class Policy:
         explicit_override: Any = False,
         explicit_override_message: str | None = None,
         audit_kind: str | None = None,
+        routine_grant: Any = None,
+        dry_run: bool = False,
     ) -> PolicyDecision:
         """Evaluate whether ``actor`` may exercise ``capability``.
 
@@ -1300,6 +1550,14 @@ class Policy:
         to ``context["args_digest"]`` — the exact arguments approved.
         ``audit_kind``: optional audit-kind override for the allow record
         (used by the permission gradient's observe level).
+        ``routine_grant``: a :class:`RoutineGrant` for a scheduler/system
+        actor; under the routine-confirm modes (see
+        :data:`ROUTINE_CONFIRM_MODES`) it satisfies the confirmation gate
+        for its scoped job/tool/capability. Deny rules, the capability
+        grant, and the oversight gate still apply in every mode.
+        ``dry_run``: simulate — same verdict, but nothing is audit-
+        recorded and no confirmation token / override / routine use is
+        consumed (capability simulator / explain-why-denied).
         """
         effective = grant if grant is not None else self.default_grant
         reason = ""
@@ -1311,6 +1569,11 @@ class Policy:
         # audit record names it.
         override_claim = explicit_override
         explicit_override = bool(explicit_override)
+
+        def _rec(kind: str, decision: PolicyDecision) -> None:
+            decision.dry_run = dry_run
+            if not dry_run:
+                self._record(kind, decision, ctx)
 
         with self._lock:
             for rule in self._rules:
@@ -1336,7 +1599,7 @@ class Policy:
                             actor=actor,
                             explicit_override=False,
                         )
-                        self._record(AUDIT_DENY, decision, ctx)
+                        _rec(AUDIT_DENY, decision)
                         return decision
                     if not holds:
                         continue  # condition false: rule does not apply
@@ -1348,7 +1611,7 @@ class Policy:
                         actor=actor,
                         explicit_override=False,
                     )
-                    self._record(AUDIT_DENY, decision, ctx)
+                    _rec(AUDIT_DENY, decision)
                     return decision
                 if rule.effect == "biometric":
                     needs_confirm = True
@@ -1384,7 +1647,7 @@ class Policy:
                 actor=actor,
                 explicit_override=False,
             )
-            self._record(AUDIT_ALLOW, decision, ctx)
+            _rec(AUDIT_ALLOW, decision)
             return decision
 
         if not granted:
@@ -1395,7 +1658,7 @@ class Policy:
                 actor=actor,
                 explicit_override=False,
             )
-            self._record(AUDIT_DENY, decision, ctx)
+            _rec(AUDIT_DENY, decision)
             return decision
 
         # Validate the explicit-override claim (H-24) BEFORE it can skip
@@ -1408,7 +1671,8 @@ class Policy:
                 self._validate_explicit_override(
                     override_claim, capability, ctx,
                     confirmable=confirmable, oversight=oversight,
-                    explicit_override_message=explicit_override_message))
+                    explicit_override_message=explicit_override_message,
+                    dry_run=dry_run))
             if override_ok:
                 ctx["explicit_override"] = True
                 ctx["explicit_override_phrase"] = override_phrase
@@ -1424,9 +1688,9 @@ class Policy:
                     needs_biometric=biometric_required,
                     explicit_override=False,
                 )
-                self._record(
+                _rec(
                     AUDIT_BIOMETRIC if biometric_required else AUDIT_CONFIRM,
-                    decision, ctx)
+                    decision)
                 return decision
 
         # Explicit owner instructions bypass the confirmation-token gate
@@ -1438,14 +1702,36 @@ class Policy:
         skip_confirmation = (
             override_ok and not biometric_required and not oversight
         )
-        if confirmable and not skip_confirmation and (
-            not confirmation
-            or not self._consume_confirmation(
-                confirmation, capability,
-                args_digest=ctx.get("args_digest"),
-                require_bound=oversight,
-            )
-        ):
+        routine_exempt = False
+        routine_mode = str(ctx.get("routine_mode")
+                           or self.routine_confirm_mode or "scoped")
+        routine_reason = ""
+        if (confirmable or ctx.get("spec_confirm")) and not skip_confirmation and routine_grant is not None:
+            routine_exempt, routine_mode, routine_reason = \
+                self._routine_exemption(capability, ctx, routine_grant,
+                                        dry_run=dry_run)
+            if routine_exempt:
+                skip_confirmation = True
+                ctx["routine_exempt"] = True
+                ctx["routine_mode"] = routine_mode
+                ctx["routine_grant_id"] = getattr(
+                    routine_grant, "grant_id", "")
+                ctx["routine_job"] = getattr(routine_grant, "job", "")
+            elif routine_reason:
+                ctx["routine_denied_reason"] = routine_reason
+        _token_ok = False
+        if confirmable and not skip_confirmation and confirmation:
+            if dry_run:
+                _token_ok = self._peek_confirmation(
+                    confirmation, capability,
+                    args_digest=ctx.get("args_digest"),
+                    require_bound=oversight)
+            else:
+                _token_ok = self._consume_confirmation(
+                    confirmation, capability,
+                    args_digest=ctx.get("args_digest"),
+                    require_bound=oversight)
+        if confirmable and not skip_confirmation and not _token_ok:
             if oversight:
                 reason = (
                     "oversight-targeting action requires an operator "
@@ -1456,6 +1742,8 @@ class Policy:
                 reason = reason or (
                     f"capability {capability!r} requires an operator confirmation token"
                 )
+            if routine_reason and not oversight:
+                reason = f"{reason} ({routine_reason})"
             decision = PolicyDecision(
                 allowed=False,
                 reason=reason,
@@ -1464,24 +1752,26 @@ class Policy:
                 needs_confirmation=True,
                 needs_biometric=biometric_required,
                 explicit_override=False,
+                routine_mode=routine_mode if routine_grant is not None else "",
             )
-            self._record(
+            _rec(
                 AUDIT_BIOMETRIC if biometric_required else AUDIT_CONFIRM,
                 decision,
-                ctx,
             )
             return decision
 
         decision = PolicyDecision(
             allowed=True,
-            reason="granted (explicit owner instruction)"
-            if override_ok
-            else "granted",
+            reason=("granted (explicit owner instruction)" if override_ok
+                    else f"granted ({routine_reason})" if routine_exempt
+                    else "granted"),
             capability=capability,
             actor=actor,
             explicit_override=override_ok,
+            routine_mode=routine_mode if routine_grant is not None else "",
+            routine_exempt=routine_exempt,
         )
-        self._record(audit_kind or AUDIT_ALLOW, decision, ctx)
+        _rec(audit_kind or AUDIT_ALLOW, decision)
         return decision
 
     def require(

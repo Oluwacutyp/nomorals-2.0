@@ -102,8 +102,11 @@ def test_direct_import_surface_and_all_unchanged():
     # Doc 18 P6 (G7) deliberately extends it again with the
     # cancellation-mechanism and listing-group vocabularies the
     # ToolSpec fields and grouped listing are built from.
+    # Tool-registry routine work deliberately extends it again with
+    # current_call_frame — the nested-call frame Devon/tools inspect.
     assert reg_mod.__all__ == ["ToolRegistry", "ToolSpec", "ToolHealth",
-                              "OpResult", "sanitize_tool_description",
+                              "OpResult", "current_call_frame",
+                              "sanitize_tool_description",
                               "annotations_for_kind",
                               "CANCELLATION_MECHANISMS", "LISTING_GROUPS"]
 

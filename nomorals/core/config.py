@@ -345,6 +345,16 @@ class ToolSettings:
     registry_health_mode: str = "refuse"
     registry_lease_mode: str = "fail_closed"
     registry_lease_require_mode: str = "warn"
+    # Routine/system-actor confirmation modes (all options built in):
+    # "scoped" (default: per-job scoped RoutineGrant) | "allowlist" |
+    # "token" (policy-issued job token per firing) | "confirm" (no
+    # exemption) | "unlimited". Allowlist: comma-separated tool-name
+    # patterns for allowlist mode (empty = the two internal ticks that
+    # were un-runnable unattended). Nested grant: "inherit" (default)
+    # | "none" | "all".
+    registry_routine_confirm_mode: str = "scoped"
+    registry_routine_allowlist: str = ""
+    registry_nested_grant_mode: str = "inherit"
     shell_timeout: float = 120.0
     shell_max_output: int = 1_000_000
     allow_network: bool = True

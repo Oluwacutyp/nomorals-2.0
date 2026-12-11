@@ -13476,6 +13476,9 @@ class PartnerRuntime(
         if kind == "doctor":
             return self._control_doctor()
 
+        if kind == "registry":
+            return self._control_registry(command.tail or "")
+
         if kind == "model":
             return self._control_model(command.tail)
 
