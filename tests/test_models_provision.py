@@ -228,11 +228,18 @@ def test_bare_provisions_all_missing(monkeypatch):
     mp = _modelsprov()
     _mock_all_missing(monkeypatch, mp)
     result = mp.provision_models()
-    assert result["ok"] is True
     got = result["backends"]
     assert sorted(got) == sorted(mp.ALL_IDS)
-    assert all(rep["status"] in ("installed", "already-installed", "status")
+    # Everything installable on this box installed; hardware-gated
+    # items report unavailable/skipped honestly (ok=False then, with
+    # the verdict naming why) instead of fake success.
+    assert all(rep["status"] in ("installed", "already-installed", "status",
+                                 "unavailable", "skipped")
                for rep in got.values())
+    assert result["ok"] is all(
+        rep["status"] not in ("failed", "unavailable")
+        for rep in got.values())
+    assert "verdict:" in result["verdict"]
 
 
 def test_single_backend_install_only(monkeypatch):
