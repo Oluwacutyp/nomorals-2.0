@@ -397,7 +397,7 @@ def test_site_health_due_now_records_and_keeps_default():
                 return {"task_id": "t1", "at_ts": time.time()}
             return super().query_one(sql, params)
 
-    s = _sched(_RowDB("FROM cron_jobs WHERE next_run"))
+    s = _sched(_RowDB("FROM cron_jobs c JOIN"))
     out = s.health()
     assert out["due_now"] == 0
     assert "scheduler.health_due_now" in _sites()

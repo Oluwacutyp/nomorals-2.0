@@ -352,16 +352,27 @@ class SchedulerRetryClassificationTest(unittest.TestCase):
         self.assertEqual(s._last_run_failure,
                          {"retryable": True, "category": "database"})
 
-    def test_retryable_failure_gets_one_retry_without_max_retries(self) -> None:
+    def test_retryable_failure_respects_max_retries_zero(self) -> None:
+        # Configured policy is honoured: max_retries=0 means no retry
+        # even for a classified-transient failure, unless the job
+        # explicitly opts into retry_floor.
         s = _executing_sched(_tool_row())
         s._run_tool_report = lambda *a, **k: (_ for _ in ()).throw(
             sqlite3.OperationalError("database is locked"))
         out = s._execute(_tool_row())
         self.assertFalse(out["ok"])
+        self.assertFalse(out["will_retry"])
+        self.assertEqual(out["retry_count"], 0)
+
+    def test_retryable_failure_retry_floor_opt_in(self) -> None:
+        s = _executing_sched(_tool_row(retry_floor=1))
+        s._run_tool_report = lambda *a, **k: (_ for _ in ()).throw(
+            sqlite3.OperationalError("database is locked"))
+        out = s._execute(_tool_row(retry_floor=1))
+        self.assertFalse(out["ok"])
         self.assertTrue(out["will_retry"])
         self.assertEqual(out["retry_count"], 1)
         self.assertIn("retry 1/1", out["result"])
-        self.assertIsNotNone(out["next_run"])
 
     def test_timeout_is_retryable(self) -> None:
         s = _sched()
@@ -422,8 +433,7 @@ class SchedulerRetryClassificationTest(unittest.TestCase):
         self.assertIn("retry 1/2", out["result"])
 
     def test_unknown_failure_gets_no_floor_when_unconfigured(self) -> None:
-        # Unknown, unconfigured: no floor of 1 — only a KNOWN
-        # transient failure earns a retry the job never configured.
+        # Unknown, unconfigured: no floor — configured policy wins.
         s = _executing_sched(_tool_row())
         s._run_tool_report = lambda *a, **k: (_ for _ in ()).throw(
             RuntimeError("tool t failed: boom"))

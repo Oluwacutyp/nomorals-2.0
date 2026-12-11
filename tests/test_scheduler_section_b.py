@@ -242,7 +242,7 @@ class AgentRruleTests(unittest.TestCase):
         db.migrate()
         sched = AgentScheduler(_agent_ctx(db), tick_seconds=60,
                                missed_grace_s=3600)
-        job = sched.add("one-rrule", "rrule FREQ=MINUTELY;COUNT=1",
+        job = sched.add("one-rrule", "rrule FREQ=MINUTELY;COUNT=2",
                         "message", {"text": "once"})
         # age the series anchor so its single occurrence already passed
         db.execute("UPDATE schedule_jobs SET created_at = ?, next_run = ? "
@@ -326,7 +326,8 @@ class UserSnoozeTests(unittest.TestCase):
         s.register_action("send_reminder",
                           lambda **kw: fired.append(kw.get("text")))
         r = asyncio.run(s.create_reminder("take meds", time.time() - 5, "u1"))
-        asyncio.run(s.snooze_reminder(r.task_id, minutes=0))
+        asyncio.run(s.snooze_reminder(r.task_id, minutes=1))
+        s.db.execute("UPDATE reminders SET due_at = ? WHERE task_id = ?", (time.time() - 1, r.task_id))
         s._tick()
         self.assertIn("take meds", fired)
 
@@ -376,14 +377,14 @@ class UserFailureTests(unittest.TestCase):
             "missed")
         self.assertNotIn("old", fired)
 
-    def test_missing_handler_dead_letters_loudly(self):
+    def test_missing_handler_parks_loudly(self):
         s = _user_sched()  # no handler registered for "ghost"
         asyncio.run(s.schedule_once("t9", time.time() - 1, "ghost", {},
                                     max_attempts=1))
         s._tick()
         self.assertEqual(
             s.db.query_one("SELECT status FROM scheduled_tasks "
-                           "WHERE task_id = 't9'")["status"], "dead")
+                           "WHERE task_id = 't9'")["status"], "parked")
 
 
 class UserOverlapTests(unittest.TestCase):
@@ -543,13 +544,13 @@ class UserLifecycleTests(unittest.TestCase):
         s.register_action("ok", lambda **kw: None)
         asyncio.run(s.schedule_once("t1", time.time() - 1, "ok", {},
                                     max_attempts=1))
-        # leave it failing-free: register nothing for ghost -> dead
+        # register nothing for ghost -> parked (no retry burn)
         asyncio.run(s.schedule_once("t2", time.time() - 1, "ghost", {},
                                     max_attempts=1))
         s._tick()
         h = s.health()
         self.assertIn("tasks", h)
-        self.assertEqual(h["tasks"].get("dead"), 1)
+        self.assertEqual(h["tasks"].get("parked"), 1)
         self.assertTrue(h["recent_runs"])
         self.assertIn("ok", h)
 

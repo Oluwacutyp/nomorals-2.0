@@ -182,14 +182,14 @@ class OverlapTests(unittest.TestCase):
         job = self.sched.add("ov", "every 1h", "message", {"text": "ov"},
                              overlap_policy="skip")
         # fake an in-flight run
-        self.sched._active.add(job["id"])
+        self.sched._active_inc(job["id"])
         try:
             self.sched.db.execute(
                 "UPDATE schedule_jobs SET next_run = ? WHERE id = ?",
                 (time.time() - 1, job["id"]))
             outcomes = self.sched.tick()
         finally:
-            self.sched._active.discard(job["id"])
+            self.sched._active_dec(job["id"])
         self.assertEqual(len(outcomes), 0)
         runs = self.sched.recent_runs(job["id"])
         self.assertEqual(len(runs), 1)
@@ -198,14 +198,14 @@ class OverlapTests(unittest.TestCase):
     def test_overlap_queue_leaves_for_next_tick(self):
         job = self.sched.add("ov", "every 1h", "message", {"text": "ov"},
                              overlap_policy="queue")
-        self.sched._active.add(job["id"])
+        self.sched._active_inc(job["id"])
         try:
             self.sched.db.execute(
                 "UPDATE schedule_jobs SET next_run = ? WHERE id = ?",
                 (time.time() - 1, job["id"]))
             outcomes = self.sched.tick()
         finally:
-            self.sched._active.discard(job["id"])
+            self.sched._active_dec(job["id"])
         self.assertEqual(len(outcomes), 0)
         # still due — nothing consumed it
         row = self.sched._find(job["id"])
@@ -277,10 +277,14 @@ class DependsPolicyTests(unittest.TestCase):
                            depends_policy="latest_ok")
         self.sched.run_now(a["id"])
         time.sleep(0.02)
-        # b fails (tool registry stub always ok — force a failure via bad payload)
+        # b fails: record a real failed run (gate reads schedule_runs
+        # status, not the last_result string)
+        now = time.time()
         self.sched.db.execute(
-            "UPDATE schedule_jobs SET last_result = 'job failed: boom', "
-            "last_run = ? WHERE id = ?", (time.time(), b["id"]))
+            "INSERT INTO schedule_runs (job_id, started_at, finished_at, "
+            "seconds, ok, status, result, retry_attempt, trigger_source) "
+            "VALUES (?, ?, ?, 0, 0, 'failed', 'job failed: boom', 0, 'tick')",
+            (b["id"], now, now))
         row = self.sched._find(c["id"])
         # latest run (b) failed → gate shut
         self.assertFalse(self.sched._dependency_ok(dict(row)))
