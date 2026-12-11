@@ -61,9 +61,12 @@ def parse_schedule_spec(spec: str) -> Any:
     import re
 
     s = (spec or "").strip().lower()
-    m = re.fullmatch(r"every\s+(\d+)\s*(h|hour|hours|m|min|mins|minutes|s|sec|seconds|d|day|days)", s)
+    if s in ("@daily", "@hourly", "@weekly", "@monthly", "@yearly",
+             "@annually", "@midnight"):
+        return ("cron", {"spec": s})
+    m = re.fullmatch(r"every\s+(\d+(?:\.\d+)?)\s*(h|hour|hours|m|min|mins|minutes|s|sec|seconds|d|day|days)", s)
     if m:
-        n, unit = int(m.group(1)), m.group(2)
+        n, unit = float(m.group(1)), m.group(2)
         secs = n * (3600 if unit.startswith("h") else 60 if unit.startswith("m") else 1 if unit.startswith("s") else 86400)
         return ("interval", {"seconds": secs, "spec": spec})
     if s.startswith("cron") or len(s.split()) in (5, 6):
@@ -149,7 +152,8 @@ class SchedulerFacade:
             import time as _time
             at = now if now is not None else _time.time()
             return [j for j in self._agent_scheduler.list_jobs()
-                    if j.get("enabled") and (j.get("next_run") or 0) <= at]
+                    if j.get("enabled") and j.get("next_run")
+                    and 0 < float(j["next_run"]) <= at]
         if self.backend == "user" and self._user_scheduler is not None:
             getter = getattr(self._user_scheduler, "list_jobs", None)
             if callable(getter):
@@ -209,8 +213,29 @@ class SchedulerFacade:
     def remove_agent_job(self, ref: str) -> Any:
         return self.agent_scheduler.remove(ref)
 
-    def set_agent_enabled(self, ref: str, enabled: bool) -> Any:
-        return self.agent_scheduler.set_enabled(ref, enabled)
+    def set_agent_enabled(self, ref: str, enabled: bool,
+                          **kwargs: Any) -> Any:
+        return self.agent_scheduler.set_enabled(ref, enabled, **kwargs)
+
+    def agent_health(self) -> Any:
+        return self.agent_scheduler.health()
+
+    def agent_runs(self, ref: str, **kwargs: Any) -> Any:
+        return self.agent_scheduler.recent_runs(ref, **kwargs)
+
+    def run_agent_job(self, ref: str, *, consume: bool = False) -> Any:
+        return self.agent_scheduler.run_now(ref, consume=consume)
+
+    def set_agent_routine(self, ref: str, value: Any) -> Any:
+        return self.agent_scheduler.set_routine(ref, value)
+
+    def health(self) -> Any:
+        """Health of the selected backend (agent canonical)."""
+        if self.backend == "agent" and self._agent_scheduler is not None:
+            return self.agent_health()
+        if self.backend == "user" and self._user_scheduler is not None:
+            return self._user_scheduler.health()
+        return self.unified.health()
 
     # ── recurrence engine passthrough (schedule-time refusal) ──────────────
     def validate_cron(self, expr: str, timezone: str = "") -> Any:

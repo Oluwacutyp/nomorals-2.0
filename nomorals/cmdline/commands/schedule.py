@@ -13,7 +13,7 @@ the chat command writes to): at / every / daily, with
     nm schedule rm <name-or-id>
     nm schedule enable|disable <name-or-id>
     nm schedule routine <name-or-id> <on|off>
-    nm schedule run <name-or-id>
+    nm schedule run <name-or-id> [consume]
     nm schedule cron <minute hour day month weekday> [tz <IANA>] [n <1..10>] [--json]
 
 ``when``: 'at 2026-12-25 09:00' | 'every 30m' | 'daily 02:00' | '22:00' | '30m'
@@ -36,9 +36,28 @@ from typing import Any
 
 
 def _scheduler(context: Any):
-    from ...agents.scheduler import Scheduler
+    """The single access point: SchedulerFacade over the canonical
+    agent engine (context's facade when wired, else built here)."""
+    facade = getattr(context, "scheduler_facade", None)
+    if facade is not None:
+        return facade.agent_scheduler
+    from ...agents.scheduler import Scheduler, parse_schedule_spec
+    from ...scheduler.facade import SchedulerFacade
 
-    return Scheduler(context)
+    agent = Scheduler(context)
+    facade = SchedulerFacade(agent_scheduler=agent,
+                             spec_parser=parse_schedule_spec,
+                             backend="agent")
+    try:
+        context.scheduler_facade = facade
+    except Exception:  # noqa: BLE001 - frozen context stand-ins
+        pass
+    return facade.agent_scheduler
+
+
+def _facade(context: Any):
+    _scheduler(context)
+    return getattr(context, "scheduler_facade", None)
 
 
 def _usage() -> int:
@@ -56,7 +75,7 @@ def _usage() -> int:
           "       nm schedule rm <name-or-id>\n"
           "       nm schedule enable|disable <name-or-id>\n"
           "       nm schedule routine <name-or-id> <on|off>\n"
-          "       nm schedule run <name-or-id>\n"
+          "       nm schedule run <name-or-id> [consume]\n"
           "       nm schedule cron <minute hour day month weekday> "
           "[tz <IANA>] [n <1..10>] [--json]\n"
           "when: 'at 2026-12-25 09:00' | 'every 30m' | 'daily 02:00' | "
@@ -143,8 +162,7 @@ def _as_json(args: Any) -> bool:
 
 
 def _schedule_list(args: Any, context: Any) -> int:
-    sched = _scheduler(context)
-    jobs = sched.list_jobs()
+    jobs = _facade(context).list_agent_jobs()
     if _as_json(args):
         print(json.dumps(jobs, indent=2, default=str))
         return 0
@@ -168,9 +186,8 @@ def _schedule_list(args: Any, context: Any) -> int:
 
 def _schedule_health(args: Any, context: Any) -> int:
     """``nm schedule health`` — scheduler + delivery health snapshot."""
-    sched = _scheduler(context)
     try:
-        h = sched.health()
+        h = _facade(context).agent_health()
     except Exception as exc:  # noqa: BLE001 - health must never raise
         print(f"scheduler health check failed: {exc}", file=sys.stderr)
         return 1
@@ -354,9 +371,8 @@ def _schedule_add(context: Any, parts: list[str]) -> int:
                   file=sys.stderr)
             return 2
         payload = {"command": " ".join(payload_parts)}
-    sched = _scheduler(context)
     try:
-        job = sched.add(name, spec, payload_kind, payload,
+        job = _facade(context).add_agent_job(name, spec, payload_kind, payload,
                         timezone=timezone, depends_on=depends_on,
                         depends_policy=depends_policy,
                         max_retries=max_retries, retry_delay=retry_delay,
@@ -472,14 +488,29 @@ def _schedule_routine(context: Any, rest: list[str]) -> int:
 
 def _schedule_run(context: Any, rest: list[str]) -> int:
     if not rest:
-        print("usage: nm schedule run <name-or-id>", file=sys.stderr)
+        print("usage: nm schedule run <name-or-id> [consume]", file=sys.stderr)
         return 2
     from ...core.errors import AmbiguousRef
 
     ref = " ".join(rest)
-    sched = _scheduler(context)
+    consume = bool(rest) and rest[-1].lower() == "consume"
+    if consume and len(rest) > 1:
+        # Only treat trailing "consume" as the option when the
+        # remaining ref resolves; a job literally named "... consume"
+        # still wins.
+        sched_probe = _scheduler(context)
+        try:
+            sched_probe._find(" ".join(rest[:-1]))
+            ref = " ".join(rest[:-1])
+        except Exception:  # noqa: BLE001
+            consume = False
+    elif consume:
+        print("usage: nm schedule run <name-or-id> [consume] [consume]",
+              file=sys.stderr)
+        return 2
+    facade = _facade(context)
     try:
-        outcome = sched.run_now(ref)
+        outcome = facade.run_agent_job(ref, consume=consume)
     except (LookupError, AmbiguousRef) as exc:
         print(str(exc), file=sys.stderr)
         return 1

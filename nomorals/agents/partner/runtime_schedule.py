@@ -156,11 +156,20 @@ class RuntimeScheduleMixin:
                     f"{'on' if job['routine'] else 'off'} "
                     f"(next {job.get('next_run_iso') or '—'}).")
         if verb == "run":
-            ref = " ".join(parts[1:])
+            args = parts[1:]
+            consume = bool(args) and args[-1].lower() == "consume" \
+                and len(args) > 1
+            ref = " ".join(args[:-1] if consume else args)
             if not ref:
-                return "usage: /schedule run <name or id>"
+                return "usage: /schedule run <name or id> [consume]"
             try:
-                outcome = scheduler.run_now(ref)
+                if consume:
+                    try:
+                        scheduler._find(ref)
+                    except Exception:  # noqa: BLE001 - literal name wins
+                        consume = False
+                        ref = " ".join(args)
+                outcome = scheduler.run_now(ref, consume=consume)
             except (LookupError, AmbiguousRef) as exc:
                 return str(exc)
             return f"ran {outcome['name']}: {outcome['result'][:400]}"

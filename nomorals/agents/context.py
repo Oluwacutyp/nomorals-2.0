@@ -499,6 +499,29 @@ def build_context(
 
         _set_sched_factory(_Scheduler)
         _set_room_resolver(_resolve_room_ref)
+        # SchedulerFacade: the single access point over the canonical
+        # agent engine, exposed for tools/CLI.  Lazy agent instance:
+        # constructing Scheduler has DB side effects, so build it on
+        # first use through a tiny proxy-free factory attribute.
+        from ..scheduler.facade import SchedulerFacade as _Facade
+        from .scheduler import parse_schedule_spec as _parse_spec
+
+        class _LazyAgentScheduler:
+            def __init__(self, ctx: Any) -> None:
+                self._ctx = ctx
+                self._real: Any = None
+
+            def _build(self) -> Any:
+                if self._real is None:
+                    self._real = _Scheduler(self._ctx)
+                return self._real
+
+            def __getattr__(self, name: str) -> Any:
+                return getattr(self._build(), name)
+
+        context.scheduler_facade = _Facade(
+            agent_scheduler=_LazyAgentScheduler(context),
+            spec_parser=_parse_spec, backend="agent")
     except Exception as exc:  # noqa: BLE001 — tool factories are optional
         _log.debug("tool service factories not wired: %s", exc)
 

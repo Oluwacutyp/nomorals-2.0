@@ -52,6 +52,7 @@ clock.
 
 from __future__ import annotations
 
+import copy
 import json
 import math
 import os
@@ -103,19 +104,37 @@ _CRON_HORIZON_DAYS = 2930
 
 
 def decorrelated_jitter(period_s: float, jitter_frac: float,
-                        rng: random.Random | None = None) -> float:
-    """One decorrelated jitter draw, bounded by ``±jitter_frac*period``.
+                        rng: random.Random | None = None, *,
+                        allow_early: bool = False) -> float:
+    """One decorrelated jitter draw.
 
-    Uniform in ``[-frac*period, +frac*period]``. Pure function of
-    ``(period_s, jitter_frac, rng)`` — no wall clock, no hidden state,
-    so the bound is checkable: ``abs(result) <= jitter_frac*period``.
+    Default is delay-only, uniform in ``[0, frac*period]`` — a job
+    never fires before its nominal time.  ``allow_early=True``
+    restores the symmetric ``±frac*period`` draw.
     """
     frac = max(0.0, min(1.0, float(jitter_frac)))
     period = max(0.0, float(period_s))
     if frac == 0.0 or period == 0.0:
         return 0.0
     r = rng or random
-    return r.uniform(-frac * period, frac * period)
+    if allow_early:
+        return r.uniform(-frac * period, frac * period)
+    return r.uniform(0.0, frac * period)
+
+
+def _jitter_for(job: "UnifiedJob", nominal: float, at: float,
+                rng: random.Random | None = None) -> float:
+    """Stored next_run for a nominal occurrence, honouring the
+    one-shot / allow-early jitter rules."""
+    rtype = str(job.recurrence.get("type") or "").lower()
+    if rtype == "once" and not job.jitter_one_shot:
+        return nominal
+    period = recurrence_period(job.recurrence, at, tz=job.timezone)
+    value = nominal + decorrelated_jitter(
+        period, job.jitter_frac, rng, allow_early=job.allow_early)
+    if not job.allow_early and value < nominal:
+        value = nominal
+    return value
 
 
 def _cron_next(expr: str, after_ts: float, tz: str = "") -> float | None:
@@ -211,6 +230,10 @@ class UnifiedJob:
     plan: list[dict[str, Any]] = field(default_factory=list)
     # Organ-tick view: which organ this tick belongs to.
     organ: str = ""
+    #: Jitter may fire before nominal only when explicitly allowed.
+    allow_early: bool = False
+    #: One-shots get no jitter unless explicitly enabled.
+    jitter_one_shot: bool = False
 
     def __post_init__(self) -> None:
         if self.kind not in JOB_KINDS:
@@ -249,6 +272,7 @@ class UnifiedJob:
 
 def missed_firings(job: UnifiedJob, now: float,
                    *, cap: int = MAX_BACKFILL) -> list[float]:
+    # cap <= 0 means unlimited (user no-caps rule).
     """Nominal firing times in ``(last_run_or_creation, now]``.
 
     The missed set a ``backfill`` policy replays. For interval jobs
@@ -260,7 +284,7 @@ def missed_firings(job: UnifiedJob, now: float,
     # A firing exactly at creation is not "missed" — start strictly after.
     out: list[float] = []
     cursor = start
-    while len(out) < max(1, int(cap)):
+    while cap <= 0 or len(out) < int(cap):
         nxt = next_occurrence(job.recurrence, cursor, tz=job.timezone)
         if nxt is None or nxt > now:
             break
@@ -273,7 +297,8 @@ def missed_firings(job: UnifiedJob, now: float,
 
 
 def apply_missed_policy(job: UnifiedJob, now: float,
-                        *, cap: int = MAX_BACKFILL) -> dict[str, Any]:
+                        *, cap: int = MAX_BACKFILL,
+                        mutate: bool = True) -> dict[str, Any]:
     """Apply ``job.missed_policy`` to a stale ``job.next_run``.
 
     Returns ``{"action": ..., "fire": [...], "next_run": ...}`` where
@@ -294,6 +319,10 @@ def apply_missed_policy(job: UnifiedJob, now: float,
       then reschedule from ``now``.
     * Not stale (``next_run`` in the future) → ``on_time``, no change.
     """
+    if not mutate:
+        # Pure-read verdict on a copy: views/peeks never consume.
+        return apply_missed_policy(copy.deepcopy(job), now, cap=cap,
+                                   mutate=True)
     if job.next_run is not None and job.next_run > now:
         return {"action": "on_time", "fire": [], "next_run": job.next_run}
     missed = missed_firings(job, now, cap=cap)
@@ -315,8 +344,7 @@ def apply_missed_policy(job: UnifiedJob, now: float,
         job.next_run = None
         job.enabled = False
     else:
-        period = recurrence_period(job.recurrence, now, tz=job.timezone)
-        job.next_run = nominal + decorrelated_jitter(period, job.jitter_frac)
+        job.next_run = _jitter_for(job, nominal, now)
         if job.next_run <= now:
             job.next_run = now + 1.0
     if fire:
@@ -342,7 +370,9 @@ class UnifiedScheduler:
 
     def __init__(self, store_path: str | Path | None = None,
                  *, jobs: list[UnifiedJob] | None = None,
-                 persist_due_decisions: bool = True) -> None:
+                 persist_due_decisions: bool = True,
+                 backfill_cap: int = MAX_BACKFILL,
+                 on_duplicate: str = "error") -> None:
         # H-9, both options (new user rule): ``persist_due_decisions``
         # (default True) persists UnifiedScheduler decisions inside
         # ``due_jobs()`` via ``save()``; False keeps the old pure-
@@ -351,10 +381,27 @@ class UnifiedScheduler:
         # Scheduler (``nomorals/agents/scheduler.py``); this class is
         # the timing store + views that delegate to it via the facade.
         self.persist_due_decisions = bool(persist_due_decisions)
+        #: backfill cap; 0 = unlimited.
+        self.backfill_cap = int(backfill_cap)
+        if on_duplicate not in ("error", "keep_first", "keep_last"):
+            raise ValueError(
+                "on_duplicate must be error|keep_first|keep_last")
+        self.on_duplicate = on_duplicate
+        self.duplicate_ids: list[str] = []
+        self.invalid_jobs: list[dict[str, Any]] = []
+        self.load_error: str | None = None
+        self.quarantined_path: Path | None = None
         self.store_path = Path(store_path) if store_path else None
         self._jobs: dict[str, UnifiedJob] = {}
         if jobs:
             for job in jobs:
+                if job.job_id in self._jobs:
+                    self.duplicate_ids.append(job.job_id)
+                    if on_duplicate == "error":
+                        raise ValueError(
+                            f"duplicate job_id {job.job_id!r}")
+                    if on_duplicate == "keep_first":
+                        continue
                 self._jobs[job.job_id] = job
         if self.store_path is not None and self.store_path.exists():
             self.load()
@@ -362,15 +409,68 @@ class UnifiedScheduler:
     # ── store ────────────────────────────────────────────────────────
 
     def load(self) -> None:
-        """Load jobs from the JSON store (replaces in-memory state)."""
-        if self.store_path is None:
+        """Load jobs from the JSON store (replaces in-memory state).
+
+        A corrupt store never crashes construction: the file is
+        quarantined (renamed aside), valid rows still load, and the
+        damage is surfaced via ``load_error`` / ``quarantined_path``
+        / ``invalid_jobs`` / ``duplicate_ids`` and :meth:`health`.
+        """
+        if self.store_path is None or not self.store_path.exists():
             return
-        raw = json.loads(self.store_path.read_text(encoding="utf-8"))
-        if not isinstance(raw, dict) or not isinstance(
-                raw.get("jobs"), list):
-            raise ValueError(f"bad unified-scheduler store: {self.store_path}")
-        self._jobs = {j["job_id"]: UnifiedJob.from_dict(j)
-                      for j in raw["jobs"]}
+        try:
+            raw = json.loads(self.store_path.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict) or not isinstance(
+                    raw.get("jobs"), list):
+                raise ValueError("store is not {jobs: [...]}")
+        except Exception as exc:  # noqa: BLE001 - quarantine, don't crash
+            self.load_error = f"{type(exc).__name__}: {exc}"
+            record_failure("unified_scheduler.load", exc)
+            stamp = time.strftime("%Y%m%d%H%M%S")
+            target = self.store_path.with_name(
+                f"{self.store_path.name}.corrupt-{stamp}")
+            try:
+                os.replace(self.store_path, target)
+                self.quarantined_path = target
+            except OSError as exc2:  # noqa: BLE001
+                record_failure("unified_scheduler.quarantine", exc2)
+            self._jobs = {}
+            return
+        jobs: dict[str, UnifiedJob] = {}
+        for entry in raw["jobs"]:
+            try:
+                if not isinstance(entry, dict) or not entry.get("job_id"):
+                    raise ValueError("job row missing job_id")
+                job = UnifiedJob.from_dict(entry)
+            except Exception as exc:  # noqa: BLE001
+                self.invalid_jobs.append(
+                    {"job": entry, "error": f"{type(exc).__name__}: {exc}"})
+                continue
+            if job.job_id in jobs:
+                self.duplicate_ids.append(job.job_id)
+                if self.on_duplicate == "keep_last":
+                    jobs[job.job_id] = job
+                continue
+            jobs[job.job_id] = job
+        self._jobs = jobs
+
+    def health(self) -> dict[str, Any]:
+        """Store health: load damage and duplicates are visible."""
+        reasons = []
+        if self.load_error:
+            reasons.append(f"store quarantined: {self.load_error}")
+        if self.duplicate_ids:
+            reasons.append(
+                f"duplicate job ids: {sorted(set(self.duplicate_ids))}")
+        if self.invalid_jobs:
+            reasons.append(f"{len(self.invalid_jobs)} invalid job row(s)")
+        return {"ok": not reasons, "reasons": reasons,
+                "jobs": len(self._jobs),
+                "duplicate_ids": list(self.duplicate_ids),
+                "invalid_jobs": list(self.invalid_jobs),
+                "load_error": self.load_error,
+                "quarantined_path": (str(self.quarantined_path)
+                                     if self.quarantined_path else None)}
 
     def save(self) -> Path | None:
         """Persist jobs as JSON (atomic: temp + fsync + rename)."""
@@ -421,21 +521,31 @@ class UnifiedScheduler:
         if job.job_id in self._jobs:
             raise ValueError(f"job_id {job.job_id!r} already exists")
         at = now if now is not None else time.time()
-        nominal = next_occurrence(job.recurrence, at, tz=job.timezone)
-        if nominal is None:
-            job.next_run = None
-            job.enabled = False
-        else:
-            period = recurrence_period(job.recurrence, at, tz=job.timezone)
-            job.next_run = nominal + decorrelated_jitter(
-                period, job.jitter_frac, rng)
-            if job.next_run <= at:
-                job.next_run = at + 1.0
+        if job.next_run is None:
+            nominal = next_occurrence(job.recurrence, at, tz=job.timezone)
+            if nominal is None:
+                job.enabled = False
+            else:
+                job.next_run = _jitter_for(job, nominal, at, rng)
+                if job.next_run <= at and not job.allow_early:
+                    job.next_run = at + 1.0
         self._jobs[job.job_id] = job
+        self._save_best_effort("add_job")
         return job
 
+    def _save_best_effort(self, what: str) -> None:
+        if self.store_path is None:
+            return
+        try:
+            self.save()
+        except Exception as exc:  # noqa: BLE001
+            record_failure(f"unified_scheduler.{what}_save", exc)
+
     def remove_job(self, job_id: str) -> bool:
-        return self._jobs.pop(job_id, None) is not None
+        removed = self._jobs.pop(job_id, None) is not None
+        if removed:
+            self._save_best_effort("remove_job")
+        return removed
 
     def get_job(self, job_id: str) -> UnifiedJob | None:
         return self._jobs.get(job_id)
@@ -446,22 +556,27 @@ class UnifiedScheduler:
     # ── the one next_run ─────────────────────────────────────────────
 
     def next_run(self, job_id: str, *,
-                 now: float | None = None) -> float | None:
-        """The single source of truth for when ``job_id`` fires next.
+                 now: float | None = None,
+                 mode: str = "peek") -> float | None:
+        """When ``job_id`` fires next.
 
-        Returns the stored (jittered) ``next_run`` when it is still in
-        the future. When it is stale, the job's missed-run policy
-        decides (see :func:`apply_missed_policy`) and the stored value
-        is refreshed — so a stale read never returns a stale time, and
-        every view sees the same refreshed value afterwards.
+        ``mode="peek"`` (default) is a pure read: the stored value,
+        even when stale — views never consume a firing.
+        ``mode="claim"`` applies the missed-run policy, advances
+        the stored value and persists it.
         """
+        if mode not in ("peek", "claim"):
+            raise ValueError("mode must be peek|claim")
         job = self._jobs.get(job_id)
         if job is None:
             raise KeyError(f"unknown job: {job_id!r}")
+        if mode == "peek":
+            return job.next_run
         at = now if now is not None else time.time()
         if job.next_run is not None and job.next_run > at:
             return job.next_run
-        decision = apply_missed_policy(job, at)
+        decision = apply_missed_policy(job, at, cap=self.backfill_cap)
+        self._save_best_effort("next_run_claim")
         return decision["next_run"]
 
     # ── four views — filters over the one store, one next_run ────────
@@ -514,38 +629,55 @@ class UnifiedScheduler:
 
     # ── due / advance ────────────────────────────────────────────────
 
-    def due_jobs(self, *, now: float | None = None) -> list[dict[str, Any]]:
-        """Jobs whose firing is due at ``now``, with missed-policy verdicts.
+    def due_jobs(self, *, now: float | None = None,
+                 mode: str = "peek") -> list[dict[str, Any]]:
+        """Jobs due at ``now``, with missed-policy verdicts.
 
-        Each entry: ``{"job": ..., "action": ..., "fire": [...]}``.
-        ``fire`` is non-empty exactly when the caller should execute
-        (once for ``catch_up_once``, once per missed firing for
-        ``backfill``, never for ``skip``).
+        ``mode="peek"`` (default) is a pure read — verdicts are
+        computed on copies and nothing advances until the caller
+        executes and calls :meth:`mark_fired`.  ``mode="claim"``
+        is the old behaviour: apply the policy, advance and
+        persist before execution.
         """
+        if mode not in ("peek", "claim"):
+            raise ValueError("mode must be peek|claim")
         at = now if now is not None else time.time()
         out: list[dict[str, Any]] = []
         for job in list(self._jobs.values()):
             if not job.enabled or job.next_run is None:
                 continue
             if job.next_run <= at:
-                verdict = apply_missed_policy(job, at)
+                verdict = apply_missed_policy(
+                    job, at, cap=self.backfill_cap,
+                    mutate=(mode == "claim"))
                 out.append({"job": job, **verdict})
-        if out and self.persist_due_decisions and self.store_path is not None:
-            # H-9: due_jobs() decisions are persisted, not just
-            # computed — a restart after due_jobs() sees the same
-            # next_run the views saw. Best-effort: a failed save is
-            # recorded, never a crash (the in-memory decision stands).
+        if out and mode == "claim" and self.persist_due_decisions \
+                and self.store_path is not None:
             try:
                 self.save()
-            except Exception as exc:  # noqa: BLE001 - persist is best-effort
+            except Exception as exc:  # noqa: BLE001
                 record_failure("unified_scheduler.due_jobs_save", exc)
         return out
 
-    def mark_fired(self, job_id: str, *, now: float | None = None) -> None:
-        """Record a firing: bump ``last_run`` / ``run_count``."""
+    def mark_fired(self, job_id: str, *, now: float | None = None,
+                   advance: bool = True) -> None:
+        """Record a firing and (by default) advance the schedule to
+        the next occurrence after the firing; persists.  One-shots
+        disable.  ``advance=False`` only records last_run/count."""
         job = self._jobs.get(job_id)
         if job is None:
             raise KeyError(f"unknown job: {job_id!r}")
         at = now if now is not None else time.time()
         job.last_run = at
         job.run_count += 1
+        if advance:
+            nominal = next_occurrence(job.recurrence, at,
+                                      tz=job.timezone)
+            if nominal is None:
+                job.next_run = None
+                job.enabled = False
+            else:
+                job.next_run = _jitter_for(job, nominal, at)
+                if job.next_run <= at and not job.allow_early:
+                    job.next_run = at + 1.0
+        self._save_best_effort("mark_fired")
