@@ -541,8 +541,15 @@ def _piper_voice_path() -> Path:
     base = (os.environ.get("PIPER_VOICES_DIR", "") or "").strip()
     if base:
         return Path(base) / f"{_PIPER_DEFAULT_VOICE}.onnx"
-    return (Path(default_cache_dir("piper"))
-            / f"{_PIPER_DEFAULT_VOICE}.onnx")
+    from ..core.paths import nm_path
+    candidates = [
+        nm_path("models", "piper-voices", f"{_PIPER_DEFAULT_VOICE}.onnx"),
+        Path(default_cache_dir("piper")) / f"{_PIPER_DEFAULT_VOICE}.onnx",
+    ]
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    return candidates[0]
 
 
 def _detect_piper() -> bool:
@@ -666,14 +673,16 @@ _DETECTORS: dict[str, Any] = {
 def _cached_detect(name: str) -> bool:
     import time as _time
     ttl = float(os.environ.get("NM_PROVISION_DETECT_TTL_S") or _DETECT_TTL_S)
-    hit = _DETECT_CACHE.get(name)
+    detector = _detector(name)
+    key = f"{name}@{id(detector)}"
+    hit = _DETECT_CACHE.get(key)
     if hit and ttl > 0 and (_time.time() - hit[0]) < ttl:
         return hit[1]
     try:
-        result = bool(_detector(name)())
+        result = bool(detector())
     except Exception:  # noqa: BLE001
         result = False
-    _DETECT_CACHE[name] = (_time.time(), result)
+    _DETECT_CACHE[key] = (_time.time(), result)
     return result
 
 
@@ -681,7 +690,8 @@ def _invalidate_detect_cache(name: str | None = None) -> None:
     if name is None:
         _DETECT_CACHE.clear()
     else:
-        _DETECT_CACHE.pop(name, None)
+        for key in [k for k in _DETECT_CACHE if k == name or k.startswith(name + "@")]:
+            _DETECT_CACHE.pop(key, None)
 
 
 def _detector(name: str) -> Any:
@@ -1467,7 +1477,8 @@ def _failure_grades_path() -> Path:
     override = (os.environ.get("NM_FAILURE_GRADES") or "").strip()
     if override:
         return Path(os.path.expanduser(override))
-    return Path.home() / ".nomorals" / "failure_grades.jsonl"
+    from ..core.paths import nm_path
+    return nm_path("failure_grades.jsonl")
 
 
 def _npc_learn_dir() -> Path:
@@ -1478,7 +1489,8 @@ def _npc_learn_dir() -> Path:
     override = (os.environ.get("NM_NPC_LEARN_DIR") or "").strip()
     if override:
         return Path(os.path.expanduser(override))
-    return Path.home() / ".nomorals" / "npc_learn"
+    from ..core.paths import nm_path
+    return nm_path("npc_learn")
 
 
 def _tactics_dir() -> Path:
@@ -1489,7 +1501,8 @@ def _tactics_dir() -> Path:
     override = (os.environ.get("NM_TACTICS_DIR") or "").strip()
     if override:
         return Path(os.path.expanduser(override))
-    return Path.home() / ".nomorals" / "tactics"
+    from ..core.paths import nm_path
+    return nm_path("tactics")
 
 
 def _narration_learn_dir() -> Path:
@@ -1500,7 +1513,8 @@ def _narration_learn_dir() -> Path:
     override = (os.environ.get("NM_NARRATION_LEARN_DIR") or "").strip()
     if override:
         return Path(os.path.expanduser(override))
-    return Path.home() / ".nomorals" / "narration_learn"
+    from ..core.paths import nm_path
+    return nm_path("narration_learn")
 
 
 def _pumpdesk_dir() -> Path:
@@ -1511,7 +1525,8 @@ def _pumpdesk_dir() -> Path:
     override = (os.environ.get("NOMORALS_PUMPDESK_DIR", "") or "").strip()
     if override:
         return Path(override)
-    return Path.home() / ".config" / "nomorals" / "pumpdesk"
+    from ..core.paths import nm_path
+    return nm_path("pumpdesk")
 
 
 def _character_learn_dir() -> Path | None:
@@ -1928,7 +1943,9 @@ def plan_models(names: Any = None, *, box: dict[str, Any] | None = None,
                 to_install += 1
         rows.append({**row, "installed": installed, "action": action,
                      "reason": reason, "detail": detail})
-    return {"ok": not unknown, "box": box, "profile": profile,
+    return {"ok": not unknown and not any(
+                r["action"] == "unavailable" for r in rows),
+            "box": box, "profile": profile,
             "rows": rows, "unknown": unknown,
             "total_download_mb": total_mb, "to_install": to_install,
             "disk_left_gb": round(disk_left, 2),
@@ -2210,6 +2227,7 @@ _LEGACY_PURGE_PATHS = {
     "sd15": ("imggen",), "ace-step": ("ACE-Step-1.5", "models/acestep-1.5"),
     "trellis": ("trellis",), "unirig": ("unirig",),
     "madmom": ("dj/madmom-venv",),
+    "piper": ("models/piper-voices", "voice_models/piper"),
 }
 
 

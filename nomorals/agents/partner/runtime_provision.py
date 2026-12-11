@@ -84,6 +84,24 @@ _KEY_RUNG_LIVE = {
     "truecaller": "the caller-name rung",
     "leakcheck": "the leakcheck-pro breach rung (full records — "
                  "a record for a handle can carry a phone)",
+    "groq": "the Groq provider (router rebuilt live)",
+    "openrouter": "the OpenRouter provider (router rebuilt live)",
+    "venice": "the Venice provider (router rebuilt live)",
+    "anthropic": "the Anthropic provider (router rebuilt live)",
+    "deepseek": "the DeepSeek provider (router rebuilt live)",
+    "gemini": "the Gemini provider (router rebuilt live)",
+    "openai": "the OpenAI provider (router rebuilt live)",
+    "huggingface": "Hugging Face downloads + hf_serverless",
+    "hf_serverless": "the HF serverless provider (router rebuilt live)",
+}
+
+#: service id -> LLMSettings field the live router reads.
+_KEY_SETTINGS_FIELD = {
+    "groq": "groq_api_key", "openrouter": "openrouter_api_key",
+    "venice": "venice_api_key", "anthropic": "anthropic_api_key",
+    "deepseek": "deepseek_api_key", "gemini": "gemini_api_key",
+    "openai": "openai_api_key", "huggingface": "hf_token",
+    "hf_serverless": "hf_token",
 }
 
 
@@ -593,8 +611,17 @@ class RuntimeProvisionMixin:
         The handoff is the owner's explicit instruction, so it wins
         over any running value; the bridge then covers the rest.
         Returns the env keys now set. The value is never logged."""
-        from ...accounts.provisioning import bridge_vault_credentials
+        from ...accounts.provisioning import (
+            bridge_vault_credentials, validate_service_token)
 
+        # Validate BEFORE storing: a rejected key is never vaulted;
+        # inconclusive is reported as inconclusive, never success.
+        verdict = validate_service_token(svc, secret)
+        self._last_key_validation = verdict
+        if verdict.status == "rejected":
+            raise ValueError(
+                f"{svc.display} rejected that key ({verdict.detail}) "
+                "— nothing was stored")
         vault = self._provision_vault()
         extra_env: dict[str, str] = {}
         for key in svc.env_keys:
@@ -614,6 +641,28 @@ class RuntimeProvisionMixin:
             os.environ[key] = extra_env.get(key, secret)
             applied.append(key)
         bridge_vault_credentials(vault)
+        # Take effect LIVE: sync settings + rebuild the router so the
+        # provider registers now, not at next boot.
+        field_name = _KEY_SETTINGS_FIELD.get(svc.id)
+        if field_name:
+            try:
+                settings = getattr(self, "settings", None) or \
+                    getattr(getattr(self, "context", None), "settings", None)
+                if settings is not None:
+                    setattr(settings.llm, field_name, secret)
+                from ..context import build_router
+                context = getattr(self, "context", None)
+                new_router = build_router(
+                    settings, context.bus, db=getattr(context, "db", None),
+                    context=context)
+                context.router = new_router
+                brain = getattr(self, "brain", None)
+                if brain is not None and getattr(brain, "responder", None):
+                    brain.responder.router = new_router
+                applied.append("router rebuilt live")
+            except Exception as exc:  # noqa: BLE001 - key is stored; say so
+                _log.warning("key live-rebuild failed for %s: %s", svc.id, exc)
+                applied.append(f"router rebuild failed ({exc}); restart to apply")
         _log.info("provisioning: %s key handed over in chat "
                   "(value never logged)", svc.id)
         return applied
@@ -658,12 +707,18 @@ class RuntimeProvisionMixin:
                 f"the handoff didn't land: {exc} — nothing was stored. "
                 f"Arm it again with /keys set {svc.id} when ready.")
             return True
-        rung = _KEY_RUNG_LIVE.get(svc.id, "its lookup rung")
+        rung = _KEY_RUNG_LIVE.get(svc.id, "its rung")
+        verdict = getattr(self, "_last_key_validation", None)
+        validation = ""
+        if verdict is not None:
+            validation = (f" Validation: {verdict.status}"
+                          + (f" ({verdict.detail})" if verdict.detail else "")
+                          + ("." if verdict.status == "ok" else
+                             " — stored, but NOT proven live."))
         self._send_intake_reply(
             message,
             f"stored the {svc.display} key in the vault and wired it "
-            f"in ({', '.join(applied)} now set) — {rung} live. Re-run "
-            "the lookup and it answers instead of skipping.")
+            f"in ({', '.join(applied)}) — {rung} live.{validation}")
         return True
 
     def _consume_connector_intake(self, message: Any,
@@ -739,7 +794,7 @@ class RuntimeProvisionMixin:
             except Exception as exc:  # noqa: BLE001 - user-facing text
                 return str(exc)
             rows = {r["service"]: r for r in provisioned_status(vault)}
-            lines = ["lookup keys — which rungs have one:"]
+            lines = ["keys — which services have one (lookup + LLM providers):"]
             for svc in lookup_key_services():
                 row = rows.get(svc.id) or {}
                 if row.get("env_set"):
@@ -756,12 +811,13 @@ class RuntimeProvisionMixin:
                          "vault, never echoed or logged.")
             return "\n".join(lines)
         if parts[0].lower() != "set" or len(parts) < 2:
-            return ("usage: /keys set <service> — numverify, dehashed, "
-                    "intelx, truecaller.")
+            from ...accounts.provisioning import LOOKUP_KEY_SERVICE_IDS
+            return ("usage: `/keys set <service>` — "
+                    + ", ".join(LOOKUP_KEY_SERVICE_IDS) + ".")
         svc = get_provision_service(parts[1])
         if svc is None:
-            return (f"no lookup key service {parts[1]!r} — numverify, "
-                    "dehashed, intelx, truecaller.")
+            return (f"no key service {parts[1]!r} — "
+                    + ", ".join(LOOKUP_KEY_SERVICE_IDS) + ".")
         if svc.id not in LOOKUP_KEY_SERVICE_IDS:
             return (f"{svc.display} isn't a hand-over key — it provisions "
                     f"itself: /provision {svc.id}.")

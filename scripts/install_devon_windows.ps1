@@ -50,8 +50,8 @@
     .\scripts\install_devon_windows.ps1 -IncludeLocalWhisper
 
 .NOTES
-    After install, edit config with:  notepad .env
-    (or, if nano was installed:    nano .env)
+    After install, edit config with:  notepad $HOME\.nomorals\.env
+    (the file boot actually reads; repo-root .env is ignored)
     Then start Devon:  .\.venv\Scripts\python.exe -m nomorals
 #>
 [CmdletBinding()]
@@ -61,7 +61,8 @@ param(
     [switch]$SkipSystemDeps,
     [switch]$Force,
     [switch]$DryRun,
-    [string]$RepoPath = (Get-Location).Path
+    [string]$RepoPath = (Get-Location).Path,
+    [string]$NmHome = $(if ($env:NM_HOME) { $env:NM_HOME } else { Join-Path $HOME '.nomorals' })
 )
 
 $ErrorActionPreference = 'Stop'
@@ -207,10 +208,13 @@ function Install-WingetPackage {
 
 function New-EnvFile {
     param([string]$Repo, [switch]$ForceOverwrite)
-    $envPath = Join-Path $Repo '.env'
+    # Boot reads $NM_HOME/.env ONLY (cwd .env needs NM_LOAD_CWD_ENV=1),
+    # so the installer writes there - never the repo root.
+    if (-not (Test-Path $NmHome)) { New-Item -ItemType Directory -Path $NmHome | Out-Null }
+    $envPath = Join-Path $NmHome '.env'
     $examplePath = Join-Path $Repo '.env.example'
     if ((Test-Path $envPath) -and -not $ForceOverwrite) {
-        Write-Ok ".env already exists (kept). Use -Force to regenerate (backed up first)."
+        Write-Ok "$envPath already exists (kept). Use -Force to regenerate (backed up first)."
         return
     }
     if (Test-Path $envPath) {
@@ -327,23 +331,20 @@ function New-EnvFile {
     $content = $header + $body + $extra
     if ($DryRun) { Write-Host "  [dry-run] would write .env ($($content.Length) chars)"; return }
     Set-Content -Path $envPath -Value $content -Encoding UTF8
-    Write-Ok "Wrote .env (placeholders only). Edit with: notepad .env"
+    Write-Ok "Wrote $envPath (placeholders only). Edit with: notepad $envPath"
 }
 
 function New-ConfigTemplates {
     param([string]$Repo)
-    $cfgDir = Join-Path $Repo 'config'
-    if (-not (Test-Path $cfgDir)) { New-Item -ItemType Directory -Path $cfgDir | Out-Null }
-    $templates = @{
-        'models.yaml'  = "# API-FIRST (owner decision): NO local LLM, NO GGUF, till better hosting.`n# LLM / STT / TTS / diffusion all via API keys in .env.`n# Local fallbacks only: Piper TTS (always), Whisper-tiny (opt-in).`n# XTTS / diffusion / RVC: deferred - needs better hosting.`nllm:`n  provider: api  # groq | openrouter | openai | hf`n  local_llm: none  # deliberately none`nstt:`n  provider: api`n  local_fallback: whisper-tiny  # opt-in only`ntts:`n  provider: api`n  local_fallback: piper`ndiffusion:`n  provider: api  # local diffusion deferred`n"
-        'chat.yaml'    = "# Chat adapters. Enable one at a time; Telegram bot is the default.`ntelegram_bot:`n  enabled: true`n  partner_context: false`ntelegram_personal_bot:`n  enabled: false`n  partner_context: true`ndiscord:`n  enabled: false`n"
-        'trading.yaml' = "# Devon never trades live. Paper only, always.`n# Real trading lives in the GoldenSwing repo on the same host.`nenabled: false`nmode: paper`nallow_live: false  # NEVER set true from Devon`n"
-    }
-    foreach ($name in $templates.Keys) {
-        $p = Join-Path $cfgDir $name
-        if (-not (Test-Path $p)) { Set-Content $p $templates[$name] -Encoding UTF8; Write-Ok "Wrote config/$name" }
-        else { Write-Ok "config/$name already exists (kept)" }
-    }
+    # The old config/*.yaml templates had NO reader. Boot reads
+    # $NM_HOME/config.toml + $NM_HOME/.env, so write a commented
+    # config.toml there instead (never overwrite an existing one).
+    if (-not (Test-Path $NmHome)) { New-Item -ItemType Directory -Path $NmHome | Out-Null }
+    $p = Join-Path $NmHome 'config.toml'
+    if (-not (Test-Path $p)) {
+        Set-Content $p "# Devon config - read at boot from `$NM_HOME/config.toml.`n# Most settings live in .env next to this file; see docs/PROVISIONING.md.`n# [llm]`n# provider = 'groq'`n" -Encoding UTF8
+        Write-Ok "Wrote $p"
+    } else { Write-Ok "$p already exists (kept)" }
 }
 
 function Invoke-Verification {
@@ -447,7 +448,7 @@ else {
 # Local extras download (Piper always, Whisper-tiny opt-in)
 if (-not $SkipLocalExtras) {
     Write-Step 'Downloading local extras (Piper + opt-in Whisper-tiny)'
-    $extrasDir = Join-Path $RepoPath 'models'
+    $extrasDir = Join-Path $NmHome 'models\piper-voices'  # where the piper detector looks
     if (-not (Test-Path $extrasDir)) { if (-not $DryRun) { New-Item -ItemType Directory -Path $extrasDir | Out-Null } }
     $toFetch = @($script:LocalExtras['piper'])
     if ($IncludeLocalWhisper) { $toFetch += $script:LocalExtras['whisper'] }
@@ -469,14 +470,14 @@ if (-not $SkipLocalExtras) {
 }
 
 # Env + config templates
-Write-Step 'Config (.env + config/*.yaml)'
-if ($DryRun) { Write-Host '  [dry-run] would write .env + config templates' } else { New-EnvFile -Repo $RepoPath -ForceOverwrite:$Force; New-ConfigTemplates -Repo $RepoPath }
+Write-Step 'Config ($NM_HOME/.env + config.toml)'
+if ($DryRun) { Write-Host "  [dry-run] would write $NmHome\.env + config.toml" } else { New-EnvFile -Repo $RepoPath -ForceOverwrite:$Force; New-ConfigTemplates -Repo $RepoPath }
 
 if (-not $DryRun) { Invoke-Verification -Repo $RepoPath -Tier $tier }
 
 Write-Host ''
 Write-Host 'Done. Next steps:' -ForegroundColor Green
-Write-Host '  1. notepad .env        (or: nano .env)  - fill in only the keys you use.'
+Write-Host "  1. notepad $NmHome\.env  - fill in only the keys you use."
 Write-Host '  2. .\.venv\Scripts\python.exe -m nomorals --help'
 Write-Host '  3. .\.venv\Scripts\python.exe -m nomorals.cli doctor'
 Write-Host '  4. Start Devon: .\.venv\Scripts\python.exe -m nomorals'

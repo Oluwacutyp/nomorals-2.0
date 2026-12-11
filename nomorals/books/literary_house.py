@@ -702,6 +702,27 @@ class LiteraryHouse:
             from ..llm.base import Message, SamplingParams
             from ..llm.brain import brain_for
             route = self.resolve_model(persona)
+            # Persona model binding (default): a provisioned
+            # provider:model is called directly, not just tier-routed.
+            # NM_HOUSE_BINDING=tier restores pure tier routing.
+            import os as _os
+            binding = (_os.environ.get("NM_HOUSE_BINDING") or "binding").strip().lower()
+            bound = str(route.get("model") or "")
+            if binding == "binding" and ":" in bound:
+                provider_id, _, model_id = bound.partition(":")
+                try:
+                    from ..llm.providers import build_provider
+                    prov = build_provider(provider_id, model=model_id,
+                                          timeout=120.0, max_retries=1)
+                    msgs0 = [Message.system(persona.persona_block() +
+                                            "\nOutput only the work itself — no "
+                                            "preamble, no meta-commentary."),
+                             Message.user(instruction)]
+                    resp0 = prov.chat(msgs0, SamplingParams(max_tokens=max_tokens))
+                    if getattr(resp0, "ok", False) and (resp0.text or "").strip():
+                        return resp0.text.strip()
+                except Exception:  # noqa: BLE001 - fall through to tier routing
+                    pass
             msgs = [Message.system(persona.persona_block() +
                                    "\nOutput only the work itself — no "
                                    "preamble, no meta-commentary."),

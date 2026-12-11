@@ -505,17 +505,32 @@ def _cmd_setup_interactive(args: argparse.Namespace, context: Any) -> int:
     print("  2. Hugging Face (requires token, serverless inference)")
     print("  3. Local GGUF model (offline, requires download)")
     print("  4. OpenAI (requires paid API key)")
-    print("  5. Skip (keep mock provider)\n")
-    
-    choice = _ask("Select [1-5]: ").strip()
+    print("  5. Groq (fast, free tier)")
+    print("  6. Venice (private inference)")
+    print("  7. Anthropic / DeepSeek / Gemini (API key)")
+    print("  8. Skip (keep mock provider)\n")
 
-    if choice == "5" or not choice:
+    def _ask_secret(prompt: str) -> str:
+        """Masked key input on a real terminal; plain read when piped
+        (tests/automation feed stdin)."""
+        import sys as _sys
+        if _sys.stdin.isatty():
+            import getpass
+            try:
+                return getpass.getpass(prompt).strip()
+            except (EOFError, KeyboardInterrupt):
+                raise _SetupAborted from None
+        return _ask(prompt).strip()
+
+    choice = _ask("Select [1-8]: ").strip()
+
+    if choice == "8" or not choice:
         print("Skipping setup. You can run `nm setup` again later.")
         return 0
-    if choice not in ("1", "2", "3", "4"):
+    if choice not in ("1", "2", "3", "4", "5", "6", "7"):
         # Falling through with an empty env_vars used to print
         # "✅ Configuration written" over a write of nothing.
-        print(f"❌ Unknown selection {choice!r} — enter 1-5. "
+        print(f"❌ Unknown selection {choice!r} — enter 1-8. "
               "Nothing was written.")
         return 1
 
@@ -528,7 +543,7 @@ def _cmd_setup_interactive(args: argparse.Namespace, context: Any) -> int:
         # OpenRouter setup
         print("\n📡 OpenRouter Setup")
         print("Get your API key at: https://openrouter.ai/keys\n")
-        api_key = _ask("Enter your OpenRouter API key: ").strip()
+        api_key = _ask_secret("Enter your OpenRouter API key: ")
 
         if not api_key:
             print("❌ No API key entered — nothing was written. "
@@ -633,7 +648,7 @@ def _cmd_setup_interactive(args: argparse.Namespace, context: Any) -> int:
         # OpenAI setup
         print("\n🤖 OpenAI Setup")
         print("Get your API key at: https://platform.openai.com/api-keys\n")
-        api_key = _ask("Enter your OpenAI API key: ").strip()
+        api_key = _ask_secret("Enter your OpenAI API key: ")
 
         if not api_key:
             print("❌ No API key entered — nothing was written. "
@@ -653,6 +668,34 @@ def _cmd_setup_interactive(args: argparse.Namespace, context: Any) -> int:
         # "openai" provider sends the owner's OpenAI key to localhost
         # with an OpenAI model name, and every chat fails there.
         env_vars["NM_OPENAI_BASE_URL"] = "https://api.openai.com/v1"
+
+    elif choice in ("5", "6", "7"):
+        if choice == "5":
+            name, env_key, url = "groq", "NM_GROQ_API_KEY", "https://console.groq.com/keys"
+        elif choice == "6":
+            name, env_key, url = "venice", "NM_VENICE_API_KEY", "https://venice.ai/settings/api"
+        else:
+            sub = _ask("Provider [anthropic/deepseek/gemini]: ").strip().lower()
+            table = {
+                "anthropic": ("NM_ANTHROPIC_API_KEY",
+                              "https://console.anthropic.com/settings/keys"),
+                "deepseek": ("NM_DEEPSEEK_API_KEY",
+                             "https://platform.deepseek.com/api_keys"),
+                "gemini": ("NM_GEMINI_API_KEY",
+                           "https://aistudio.google.com/apikey"),
+            }
+            if sub not in table:
+                print(f"❌ Unknown provider {sub!r} — nothing was written.")
+                return 1
+            name = sub
+            env_key, url = table[sub]
+        print(f"\n📡 {name} Setup\nGet your API key at: {url}\n")
+        api_key = _ask_secret(f"Enter your {name} API key: ")
+        if not api_key:
+            print("❌ No API key entered — nothing was written.")
+            return 1
+        env_vars["NM_LLM_PROVIDER"] = name
+        env_vars[env_key] = api_key
 
     # Write to the .env the next boot reads, preserving the rest of
     # the operator's file (comments, commented-out keys, other settings).

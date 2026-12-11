@@ -372,7 +372,13 @@ class DevonHouseProvisioner:
             auth = getattr(spec, "auth", None)
             env_keys = tuple(getattr(auth, "env_keys", ()) or ())
             if env_keys and not any(self.environ.get(k) for k in env_keys):
-                if provider_id not in self.missing_keys:
+                # Only name providers /keys can actually serve.
+                try:
+                    from ...accounts.provisioning import LOOKUP_KEY_SERVICE_IDS
+                    keyable = provider_id in LOOKUP_KEY_SERVICE_IDS
+                except Exception:  # noqa: BLE001
+                    keyable = True
+                if keyable and provider_id not in self.missing_keys:
                     self.missing_keys.append(provider_id)
                 continue
             local = bool(getattr(spec, "local", False))
@@ -4899,49 +4905,118 @@ class RuntimeMetaMixin:
         return _render_house_provision(report, adapter)
 
     def _control_model(self, arg: str) -> str:
-        """Live model switch — no restart.
+        """Live model switch — validated BEFORE anything persists.
 
-        ``/model`` reports what is answering; ``/model <provider> [fallback …]``
-        rebuilds the router in place. The choice is persisted to the kv_store
-        (the same store ``nm models --set-provider`` writes), so it also
-        survives a restart. ``/model house`` (alias
-        ``/model provision-house``) provisions the literary house
-        instead — see :meth:`_control_model_house`.
+        ``/model`` reports answering + override vs env; ``/model
+        <provider> [fallback …]`` validates every chain name, checks
+        keys, builds the router, pings, and only then persists;
+        ``/model reset`` clears the stored override. ``/model house``
+        provisions the literary house.
         """
         parts = [p for p in (arg or "").split() if p]
         if not parts:
+            override_line = ""
+            try:
+                from ..context import read_provider_override
+                ov = read_provider_override(self.context.db)
+                env_provider = ""
+                import os as _os
+                env_provider = _os.environ.get("NM_LLM_PROVIDER", "")
+                override_line = (
+                    f"\noverride: {ov['provider'] or '(none)'}"
+                    + (f" chain {ov['chain']}" if ov["chain"] else "")
+                    + f" · env NM_LLM_PROVIDER={env_provider or '(unset)'}"
+                    + "\nreset: `/model reset`")
+            except Exception:  # noqa: BLE001
+                pass
             return (f"model: {self._model_status_line()}\n"
-                    f"{self._house_status_line()}")
+                    f"{self._house_status_line()}{override_line}")
         if parts[0].lower() in ("house", "provision-house"):
             return self._control_model_house(parts[1:])
+        if parts[0].lower() == "reset":
+            from ..context import build_router, clear_provider_override
+            try:
+                clear_provider_override(self.context.db)
+                # Rebuild from env/settings without the override: the
+                # in-memory settings may carry the override provider,
+                # so reload provider from env when present.
+                import os as _os
+                env_provider = (_os.environ.get("NM_LLM_PROVIDER") or "").strip()
+                if env_provider:
+                    self.settings.llm.provider = env_provider
+                new_router = build_router(self.settings, self.context.bus,
+                                          context=self.context)
+                self.brain.responder.router = new_router
+                self.context.router = new_router
+            except Exception as exc:  # noqa: BLE001
+                return f"could not reset the model override: {exc}"
+            return f"model override cleared — now: {self._model_status_line()}"
         provider = parts[0].lower()
         chain = [p.lower() for p in parts[1:]]
+        from ...llm.providers import build_provider, get_provider_spec
 
-        from ...llm.providers import build_provider
-
+        # 1. Validate every name in the chain.
+        for name in [provider, *chain]:
+            try:
+                build_provider(name, model="probe")
+            except Exception as exc:  # noqa: BLE001
+                return (f"can't use {name!r}: {exc} — nothing persisted. "
+                        "/model alone shows what's answering")
+        # 2. Key check: keyed providers need a key present (settings/env).
+        import os as _os
+        for name in [provider, *chain]:
+            spec = get_provider_spec(name)
+            if spec is None:
+                continue
+            env_keys = tuple(getattr(spec.auth, "env_keys", ()) or ())
+            if env_keys and getattr(spec.auth, "required", False) or (
+                    env_keys and name in ("groq", "openrouter", "venice",
+                                          "anthropic", "deepseek", "gemini")):
+                field_name = f"{name}_api_key"
+                have = bool(getattr(self.settings.llm, field_name, "")) or \
+                    any(_os.environ.get(k) for k in env_keys)
+                if not have:
+                    return (f"can't switch to {name}: no key configured — "
+                            f"nothing persisted. Add one: `/keys set {name}`")
+        # 3. Build the candidate router WITHOUT persisting, ping it.
+        from ..context import build_router, persist_provider_override
+        old_provider = self.settings.llm.provider
+        old_chain = list(self.settings.llm.fallback_chain or [])
         try:
-            build_provider(provider, model="probe")  # validates the name
+            self.settings.llm.provider = provider
+            self.settings.llm.fallback_chain = chain
+            new_router = build_router(self.settings, self.context.bus,
+                                      context=self.context)
+            names = list(new_router.providers())
+            if provider not in names and not names:
+                raise RuntimeError(
+                    f"router built empty for {provider} (keyless providers "
+                    "are skipped) — refusing to persist a model-less chain")
+            # Ping the primary when it registered.
+            if provider in names:
+                prov = new_router.get(provider)
+                health = getattr(prov, "health", None)
+                if callable(health) and not health():
+                    raise RuntimeError(
+                        f"{provider} did not answer its health ping — "
+                        "nothing persisted")
         except Exception as exc:  # noqa: BLE001
-            return (f"can't use {provider!r}: {exc} — /model alone shows "
-                    f"what's answering and the current fallbacks")
-
-        from ..context import _build_router, persist_provider_override
-
-        db = self.context.db
+            self.settings.llm.provider = old_provider
+            self.settings.llm.fallback_chain = old_chain
+            return f"could not switch to {provider}: {exc}"
+        # 4. Only now persist + swap live.
         try:
-            persist_provider_override(db, provider, chain or None)
+            persist_provider_override(self.context.db, provider, chain or None)
         except Exception as exc:  # noqa: BLE001
-            return f"could not persist the switch: {exc}"
-        try:
-            new_router = _build_router(self.settings, self.context.bus, db=db, context=self.context)
-        except Exception as exc:  # noqa: BLE001
-            return f"could not build the {provider} router: {exc}"
+            self.settings.llm.provider = old_provider
+            self.settings.llm.fallback_chain = old_chain
+            return f"could not persist the switch: {exc} — live router unchanged"
         self.brain.responder.router = new_router
         self.context.router = new_router
         try:
             from ...llm.power import invalidate as _invalidate_power
             _invalidate_power(self.context)
-        except Exception as exc:  # noqa: BLE001 - power cache is best-effort
+        except Exception as exc:  # noqa: BLE001
             record_failure("runtime_meta._control_model", exc)
         _log.info("model switched live: provider=%s chain=%s", provider, chain)
         return f"model switched — now: {self._model_status_line()}"

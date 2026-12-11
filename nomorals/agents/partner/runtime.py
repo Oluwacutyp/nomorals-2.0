@@ -4645,6 +4645,16 @@ class PartnerRuntime(
                 except Exception as exc:  # noqa: BLE001 - optional
                     _log.warning("download source health job not "
                                  "registered: %s", exc)
+                # Provisioning housekeeping: key validation / model
+                # drift / disk accounting beat (configurable interval,
+                # NM_PROVISION_HEALTH_INTERVAL_HOURS=0 disables).
+                try:
+                    from ...tools.models_provision import (
+                        ensure_provisioning_job)
+                    ensure_provisioning_job(self._scheduler)
+                except Exception as exc:  # noqa: BLE001 - optional
+                    _log.warning("provisioning health job not "
+                                 "registered: %s", exc)
                 # Story chapter discovery: one routine sweep job
                 # (every 30m; 1h on termux) that only ASKS whether
                 # followed stories gained chapters — the reading

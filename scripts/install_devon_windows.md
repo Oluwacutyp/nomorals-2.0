@@ -63,7 +63,7 @@ What the script does:
    Whisper-tiny (~0.1 GB, only with `-IncludeLocalWhisper`). XTTS /
    diffusion / RVC are skipped on RDP — API fallback / deferred.
    Failed downloads warn and continue; Devon runs on API fallback.
-5. **`.env` + `config/*.yaml`** — `.env` from `.env.example` plus
+5. **`$NM_HOME/.env` + `$NM_HOME/config.toml`** — `.env` from `.env.example` plus
    grouped keys, placeholders only, never real secrets. Existing
    `.env` is kept unless `-Force` (then backed up first).
 6. **Verification** — `python -m nomorals --help`, `nm doctor`, then a
@@ -95,13 +95,13 @@ On Windows, `nano` is not native. The installer installs it via
 winget (`GNU.Nano`). If you prefer the built-in editor:
 
 ```powershell
-notepad .env     # Windows built-in
-nano .env        # if nano installed (same as Termux)
+notepad $HOME\.nomorals\.env   # Windows built-in (the file boot reads)
+nano ~/.nomorals/.env           # if nano installed (same as Termux)
 ```
 
-On Termux: `nano .env` as usual.
+On Termux: `nano ~/.nomorals/.env` as usual.
 
-`.env` is gitignored. Never put real secrets in chat, screenshots,
+`$NM_HOME/.env` lives outside the repo. Never put real secrets in chat, screenshots,
 or git. Devon boots fully offline against the Mock provider with no
 keys at all — fill in only the keys you use:
 
@@ -111,8 +111,10 @@ keys at all — fill in only the keys you use:
   (primary on all tiers; there is no local LLM)
 - `HF_TOKEN` — Hugging Face downloads (public models work without it)
 
-Per-module templates live in `config/`: `models.yaml`, `chat.yaml`,
-`trading.yaml` (paper only, `allow_live: false` — never set true
+Config lives in `$NM_HOME` (`~/.nomorals` by default): `.env` +
+`config.toml`, the files boot actually reads (the old repo-root
+`config/*.yaml` templates had no reader and are gone; trading stays
+paper only, `allow_live: false` — never set true
 from Devon).
 
 ## Start Devon

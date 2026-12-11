@@ -3465,7 +3465,7 @@ class ToolRegistry:
             "economy",  # game + group economy/shop/quests/gems (dead-things revival C-1)
             "gameplayer",
             "goalclass",  # user goal classes (careers/finance/...) — L4, over goals
-            "autonomy", "registry_inspect",  # Devon inspects her own registry/policy
+            "autonomy", "registry_inspect", "models_provision",  # Devon provisions herself  # Devon inspects her own registry/policy
             # the agent bridge registers last: agent modules own the real
             # implementations, and thin tools/ wrappers of the same name
             # must never shadow them (last registration wins).

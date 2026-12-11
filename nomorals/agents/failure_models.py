@@ -42,8 +42,9 @@ FAILURE_FEATURES = ("site_depth", "exc_known", "message_len", "burst_1h",
 #: Floor for the error classifier (operator-graded rows).
 ERROR_MIN_ROWS = 30
 
-DEFAULT_GRADES_PATH = str(Path(os.path.expanduser("~")) / ".nomorals"
-                          / "failure_grades.jsonl")
+from ..core.paths import nm_path as _nm_path
+
+DEFAULT_GRADES_PATH = str(_nm_path("failure_grades.jsonl"))
 
 #: Exception types the desk has seen often enough to name. A feature,
 #: not a decision — the model learns the weights, not the list.

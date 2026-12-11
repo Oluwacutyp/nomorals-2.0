@@ -1,42 +1,76 @@
 """One general command that installs every missing model.
 
-``/models`` — bare installs everything missing, ``status`` shows what
-is installed or missing per model, ``learners`` shows the
-journal-trained learners' status, a single backend name installs just
-that one. Never raises.
+``/models`` bare/install installs everything missing in the unified
+registry; verbs status/plan/verify/repair/force/uninstall/purge/
+update/learners/help; named subsets; unknown names honest error.
+Commands individually copyable. Never raises.
 """
-
 from __future__ import annotations
 
 
-def control_models(tail: str = "") -> str:
-    """Chat entry: /models …  Never raises."""
-    try:
-        from ..tools import models_provision as _mp
+def _usage(mp):
+    return ("📦 models — unified provisioning registry\n"
+            "status: `/models status`\n"
+            "plan (dry-run): `/models plan`\n"
+            "install everything missing: `/models install`\n"
+            "install one: `/models install <name>`\n"
+            "force: `/models force <name>`\n"
+            "repair: `/models repair <name>`\n"
+            "verify: `/models verify`\n"
+            "purge bytes: `/models purge <name>`\n"
+            "drift: `/models update`\n"
+            "learners: `/models learners`\n"
+            "names: " + ", ".join(mp.ALL_IDS))
 
-        args = (tail or "").strip().lower().split()
-        if not args:
-            args = ["all"]
-        if args[0] == "status":
-            return _mp.status_text()
-        if args[0] == "learners":
-            lines = ["📦 models — learners (status only, they train "
-                     "from journals):"]
-            for row in _mp.learner_status():
-                lines.append(f"• {row['job']}: {row['status']} — "
-                             f"{row['detail']}")
-            lines.append("")
-            lines.append(_mp.OUT_OF_SCOPE_NOTE)
+
+def control_models(tail: str = "", *, context=None) -> str:
+    try:
+        from ..tools import models_provision as mp
+        args = (tail or "").strip().lower().split() or ["install"]
+        verb, rest = args[0], args[1:]
+        force = "--force" in rest or verb == "force"
+        rest = [a for a in rest if a != "--force"]
+        if verb == "help":
+            return _usage(mp)
+        if verb == "status":
+            return mp.full_status_text(rest or None)
+        if verb in ("plan", "dry-run"):
+            return mp.plan_text(mp.plan_models(rest or None, force_profile=force))
+        if verb == "learners":
+            lines = ["📦 models — learners (status only):"]
+            lines += [f"• {r['job']}: {r['status']} — {r['detail']}"
+                      for r in mp.learner_status()]
             return "\n".join(lines)
-        wanted = (list(_mp.BACKENDS) if args[0] == "all"
-                  else [a for a in args if a in _mp.BACKENDS])
-        if not wanted:
-            return ("📦 which model? /models "
-                    "[all|status|learners|<name>] — installs every "
-                    "missing model on this box.\n"
-                    f"unknown: {args[0]} — names are: "
-                    + ", ".join(_mp.BACKENDS))
-        result = _mp.provision_models(wanted)
-        return _mp.models_report_text(result)
-    except Exception as exc:  # noqa: BLE001 - the command never dies
+        if verb == "verify":
+            result = mp.verify_models(rest or None)
+            lines = ["📦 models — verify"]
+            lines += [f"• {n}: {r['status']} — {r['detail']}"
+                      for n, r in result["backends"].items()]
+            lines.append(result["verdict"])
+            return "\n".join(lines)
+        if verb in ("uninstall", "purge"):
+            if not rest:
+                return "purge what? `/models purge <name>` (explicit names only)"
+            result = mp.purge_models(rest)
+            lines = ["📦 models — purge"]
+            lines += [f"• {n}: {r['status']} — {r['detail']}"
+                      for n, r in result["backends"].items()]
+            if result.get("unknown"):
+                lines.append("unknown: " + ", ".join(result["unknown"]))
+            return "\n".join(lines)
+        if verb in ("update", "drift"):
+            report = mp.update_report(rest or None)
+            lines = ["📦 models — drift / update report",
+                     f"NM_HOME {report['nm_home']}; {report['disk_free_gb']} GB free"]
+            lines += [f"• {r['id']}: {r['drift']}" for r in report["rows"] if r["drift"]]
+            for svc in [k["service"] for k in report["keys"] if not k["present"]]:
+                lines.append(f"add key: `/keys set {svc}`")
+            return "\n".join(lines)
+        if verb in ("install", "force", "repair") or verb in mp.ALL_IDS or verb == "all":
+            names = rest if verb in ("install", "force", "repair") else args
+            result = mp.provision_models(names or None, force=force,
+                                         repair=verb == "repair", context=context)
+            return mp.models_report_text(result)
+        return _usage(mp) + f"\nunknown: {verb}"
+    except Exception as exc:  # noqa: BLE001
         return f"📦 /models failed: {exc}"

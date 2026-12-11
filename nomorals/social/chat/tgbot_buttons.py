@@ -921,6 +921,19 @@ def personal_buttons_for(text: str, last_command: str = "") -> Keyboard | None:
                     return rows
         return None
 
+    # ── /models — Install buttons for items shown missing ──
+    if kind == "models":
+        import re as _re
+        missing = []
+        for m in _re.finditer(r"^• ([\w.-]+): missing", body, _re.M):
+            if m.group(1) not in missing:
+                missing.append(m.group(1))
+        pairs = [("📦 Install " + n, f"models install {n}") for n in missing]
+        pairs += [("🗺 Plan", "models plan"), ("✅ Verify", "models verify")]
+        rows = [_personal_row(*pairs[i:i + 2]) for i in range(0, len(pairs), 2)]
+        rows = [r for r in rows if r]
+        return rows or None
+
     # ── /voice — Use buttons for the catalogue's listed voices ──
     # The catalogue exists to pick a voice: one Use button per
     # voice the list names (capped at four — the list is long and

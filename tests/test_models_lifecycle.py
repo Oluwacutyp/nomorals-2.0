@@ -160,6 +160,9 @@ class PromoteRollbackTests(unittest.TestCase):
             self.lc.add_gguf(gguf, model_id=name)
             self.lc.download(name)
             self.lc.verify(name)
+            # Promote requires load/warm (or explicit allow_verified).
+            self.lc.load(name)
+            self.lc.warm(name)
 
     def test_promote_and_rollback_restores_previous(self):
         self.lc.promote("alpha")
@@ -195,9 +198,7 @@ class PromoteRollbackTests(unittest.TestCase):
             self.lc.remove("alpha")
 
     def test_remove_unloads_and_forgets(self):
-        prov = self.lc.provisioner
-        self.lc.load("alpha")
-        self.lc.warm("alpha")
+        prov = self.lc.provisioner  # alpha already loaded+warm in setUp
         self.assertTrue(self.lc.remove("alpha"))
         with self.assertRaises(NotFound):
             self.lc.get("alpha")

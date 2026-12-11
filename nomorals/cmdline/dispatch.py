@@ -426,11 +426,28 @@ class _CommandSpec(NamedTuple):
     needs_context: bool = True
 
 
-def _dispatch_models(args: argparse.Namespace, context: Any) -> int:
-    """``nm models`` — registry/catalog verbs, or the broker actions."""
-    if getattr(args, "model_action", ""):
-        return _cmd_model_broker(args, context)
-    return _cmd_models(args, context)
+_PROVISIONING_MODEL_ACTIONS = {"provision", "status", "plan", "verify",
+                               "repair", "purge", "update", "force"}
+
+
+def _dispatch_models(args: argparse.Namespace, settings: Any) -> int:
+    """``nm models`` — provisioning verbs are settings-only (they must
+    not boot the whole brain/DB just to print a plan); broker/catalog/
+    setup verbs build the full context as before."""
+    action = str(getattr(args, "model_action", "") or
+                 getattr(args, "action", "") or "")
+    if action in _PROVISIONING_MODEL_ACTIONS:
+        from types import SimpleNamespace
+        light = SimpleNamespace(settings=settings, db=None, bus=None,
+                                router=None, tools=None)
+        return _cmd_model_broker(args, light)
+    from ..agents.context import build_context
+    with build_context(settings) as context:
+        _attach_cli_session(context)
+        _attach_timeline(context)
+        if getattr(args, "model_action", ""):
+            return _cmd_model_broker(args, context)
+        return _cmd_models(args, context)
 
 
 def _dispatch_skill(args: argparse.Namespace, context: Any) -> int:
@@ -467,7 +484,7 @@ _COMMANDS: dict[str, _CommandSpec] = {
     "organs": _CommandSpec(_cmd_organs, needs_context=False),
     # everything else runs inside build_context()
     "setup": _CommandSpec(_cmd_setup),
-    "models": _CommandSpec(_dispatch_models),
+    "models": _CommandSpec(_dispatch_models, needs_context=False),
     "data": _CommandSpec(_cmd_data),
     "brain": _CommandSpec(_cmd_brain),
     "datasci": _CommandSpec(_cmd_datasci),

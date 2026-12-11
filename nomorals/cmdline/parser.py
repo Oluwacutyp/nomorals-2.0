@@ -314,8 +314,9 @@ def _parser() -> argparse.ArgumentParser:
     # Broker actions (nomorals.cmdline.commands.models).  Positional and
     # optional so every pre-existing flag above keeps working unchanged.
     models.add_argument("model_action", nargs="?", default=None,
-                        choices=["list", "add", "remove", "benchmark", "use", "select"],
-                        help="broker action: list/add/remove/benchmark/use/select")
+                        choices=["list", "add", "remove", "benchmark", "use", "select", "setup",
+                               "provision", "status", "plan", "verify", "repair", "purge", "update", "force"],
+                        help="broker action or provisioning verb: provision/status/plan/verify/repair/purge/update/force/setup")
     models.add_argument("model_target", nargs="?", default="",
                         help="model id, HF repo id, or GGUF path for the action")
     models.add_argument("--capability", default="",
@@ -326,6 +327,18 @@ def _parser() -> argparse.ArgumentParser:
                         help="add: context length for the model card")
     models.add_argument("--task-kind", default="",
                         help="select: task specialisation hint (e.g. code, judge)")
+    models.add_argument("--gguf-file", default="",
+                        help="setup: specific GGUF file in the repo")
+    models.add_argument("--force", action="store_true",
+                        help="provision/force: override profile gate, reinstall")
+    models.add_argument("--allow-verified", action="store_true",
+                        help="use/setup: promote a verified (not loaded/warm) model")
+    models.add_argument("--purge-bytes", action="store_true",
+                        help="remove: also delete artifact bytes under NM_HOME")
+    models.add_argument("--depth", default="",
+                        help="verify: quick|smoke|full")
+    models.add_argument("--names", default="",
+                        help="provisioning verbs: comma-separated item names")
     models.add_argument("--rounds", type=int, default=5,
                         help="benchmark: probe rounds to measure (default: 5)")
 

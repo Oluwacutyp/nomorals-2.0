@@ -13,7 +13,7 @@ from .failures import record_failure
 
 def default_character_dir() -> Path:
     base = os.environ.get("NOMORALS_DATA_DIR") or str(
-        Path.home() / ".nomorals")
+        __import__("nomorals.core.paths", fromlist=["nm_home"]).nm_home())
     return Path(base) / "characters"
 
 

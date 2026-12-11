@@ -819,7 +819,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "connect": (0, None),    # /connect <name> — connect a service from chat (the token handoff when the connector takes one; owner only)
     "keys": (0, None),       # /keys [set <service>] — hand lookup API keys over in chat (owner only)
     "provision": (0, None),  # /provision [service] | login <service> <username> — Devon fetches missing API keys herself (owner only)
-    "models": (0, None),     # /models [all|status|learners|<name>] — install every missing model on this box (owner only)
+    "models": (0, None),     # /models [install|status|plan|verify|force|repair|purge|update|learners|<name>] (owner only)
     "mcp": (0, None),        # /mcp [status|list|tools [server]|call <server> <tool> [json]|close [server]] — the MCP client: call external MCP servers (owner only)
     "control": (0, None),    # /control [agents|describe <kind> <name>|route <goal> [execute]|mcp [call <server> <tool> [json]]|skills [name]|receipts] — the control plane: one discovery/routing surface over the organs that already exist (owner only)
     "a2a": (0, None),        # /a2a [status|list|card <agent>|send <agent> <text> [--wait N] [--skill id]|task <agent> <task-id>|cancel <agent> <task-id>|close [agent]] — the A2A client: delegate tasks to peer agents (owner only)
@@ -4056,7 +4056,7 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
             "usage": "/connect <name>",
             "example": "/connect github",
             "related": "/connectors /keys /provision"},
-    "keys": {"what": "hand lookup API keys over in chat: /keys shows which lookup rungs have a key; /keys set <service> arms a one-time silent handoff — your NEXT message is the key, consumed before the brain or any history/log sees it, vaulted and wired into the env the rungs read (numverify, dehashed, intelx, truecaller). Owner only; never offered on the public bot.",
+    "keys": {"what": "hand lookup API keys over in chat: /keys shows which lookup rungs have a key; /keys set <service> arms a one-time silent handoff — your NEXT message is the key, consumed before the brain or any history/log sees it, vaulted, validated, and wired in live (router rebuilt) for lookup + LLM services: numverify, dehashed, intelx, truecaller, leakcheck, groq, openrouter, venice, anthropic, deepseek, gemini, openai, huggingface, hf_serverless. Owner only; never offered on the public bot.",
             "usage": "/keys | /keys set <service>",
             "example": "/keys set numverify",
             "related": "/connect /connectors /provision /lookup"},
@@ -4064,8 +4064,7 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
             "usage": "/provision [service] | /provision login <service> <username>",
             "example": "/provision hf",
             "related": "/connectors /browser watch"},
-    "models": {"what": "one command that installs every missing model on this box: the character backends (XTTS / RVC / face swap), the DJ beat tracker (madmom), the voice STT/TTS engines, the image models (Stable Diffusion 1.5, ACE-Step 1.5) and the small-ML backends (scikit-learn, LightGBM, XGBoost, CatBoost). Bare installs everything missing that fits this box; the journal-trained learners are status only (they train from journal rows, not downloads). Owner only; never offered on the public bot.",
-            "usage": "/models | /models status | /models learners | /models <name>",
+    "models": {"what": "unified provisioning registry: every missing model/backend/binary (brain GGUFs, ffmpeg, embeddings, voice, image, house, fonts, kaggle). Bare/install installs all missing; plan is dry-run; verify smoke-tests; purge removes bytes; update reports drift. Owner only.", "usage": "/models [install|status|plan|verify|force|repair|purge|update|learners] [name...]",
             "example": "/models",
             "related": "/character provision /dj desk provision /provision"},
     "mcp": {"what": "the MCP client: call tools on external MCP servers — Context7 (library docs), GitHub (repos/issues/PRs), Playwright (browser control), Serena (semantic code search), Graphify (code graph), Blender (live Blender session), since-cutoff (stale Python APIs), bestax (Bulma component docs), Upload-Post (social publishing), Human Pages (hire real humans), Sato Hub (onchain-agent index + preflight), Ceki (real residential browsers) — through the same tool path as her own tools. Servers are opt-in in config (mcp.enabled + mcp.servers.<name>.enabled); nothing connects until enabled. Owner only.",
@@ -5912,7 +5911,7 @@ LIST_ONELINERS: dict[str, str] = {
     "platforms": "which chat platforms are running",
     "mood": "set or read her mood (label or dim=NN)",
     "stage": "relationship stage (committed|dating|…)",
-    "model": "switch the brain live: /model [provider [fallbacks]]",
+    "model": "switch the brain live (validated+pinged before persisting): /model [provider [fallbacks]|reset|house]",
     "providers": "probe every provider: live, cooling down, or why it fails",
     "say": "send as her (/say platform:chat text) · voice note (/say <voice> <text>) · rich voice (/say [direction] <text>)",
     "power": "power mode on/off/status (key-gated)",
@@ -6264,7 +6263,7 @@ LIST_ONELINERS: dict[str, str] = {
     "api": "external API connectors (weather, fx, github, …)",
     "connectors": "manage the service connectors: list, status, connect",
     "connect": "connect a service from chat: /connect github hands the token over silently",
-    "keys": "hand lookup API keys over in chat: /keys set numverify|dehashed|intelx|truecaller",
+    "keys": "hand API keys over in chat (validated, live): /keys set numverify|dehashed|intelx|truecaller|leakcheck|groq|openrouter|venice|anthropic|deepseek|gemini|openai|huggingface|hf_serverless",
     "shorts": "short-form content empire: make, queue, post vertical videos",
     "animato": "Animato Studio: spark an idea into a finished video, posted or exported",
     "clip": "trendclip: cut a trending video into a vertical clip (local transcribe + scored moments)",
@@ -6367,7 +6366,7 @@ LIST_ONELINERS: dict[str, str] = {
     "browser": "the browser tool in chat: /browser open|text|links|forms|headings <url> | start [url] — open the browser for you to drive, your own session (owner-only) | start [url] proxy <ref> browser <name> — with a pool proxy / engine (owner-only) | proxies — the active proxy pool (owner-only) | proxy <session> <proxy|direct> — switch proxy mid-session (owner-only) | browser <session> <name> — switch engine mid-session (owner-only) | sessions — your sessions + live tabs, who holds control (owner-only) | give <session> [goal] — hand a session to Devon (owner-only) | close <session> (owner-only) | takeover [url] | takeover <session> — take over a live session yourself, park the run and drive the tab (owner-only) | run <url> [goal] (owner-only, background job) | run status [job] | watch [session] — attach a live view to a running browser session (owner-only) | unwatch — detach the live view",
     "takeover": "take over Devon's live browser yourself — same as /browser takeover: bare lists active sessions, /takeover <url> opens a live tab, /takeover <session> drives a live session until you tap Done (owner-only)",
     "provision": "self-provisioning: /provision [service] — Devon fetches a missing API key herself (login or account creation; key validated + vaulted, request retried); /provision login <service> <username> hands her an existing login",
-    "models": "install every missing model: /models installs all of them (character voice/face, DJ madmom, voice STT/TTS, image, small-ML) that fit this box; /models status shows installed vs missing; /models learners shows the journal-trained learners' status (owner only)",
+    "models": "unified provisioning: /models install|status|plan|verify|force|repair|purge|update [name...] (owner only)",
     "mcp": "MCP both ways: /mcp status shows external servers enabled/connected; /mcp tools [server] lists tools with schemas; /mcp call <server> <tool> [json-args] calls one; /mcp resources/read/prompts reach the rest of the protocol; /mcp server shows Devon's own MCP server + client config for Claude Desktop/Cursor (opt-in in config, owner only)",
     "control": "the control plane: /control shows what Devon has (tools, MCP servers, A2A agents, skills, delegation roles, mesh nodes, jobs, approvals); /control describe <kind> <name> shows one agent's platform view; /control route <goal> [execute] ranks candidates for a goal and optionally runs the top allowed one; /control receipts verifies the hash-chained provenance chain (owner only)",
     "a2a": "the A2A client: /a2a status shows which peer agents are enabled and connected; /a2a card <agent> shows the agent's skills; /a2a send <agent> <text> [--wait N] [--skill id] delegates a task to a peer agent (opt-in in config, owner only; peer work — never a substitute for a skill Devon builds herself)",

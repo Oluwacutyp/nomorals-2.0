@@ -614,6 +614,26 @@ def persist_provider_override(db: Any, provider: str,
         kv.set(key, payload)
 
 
+def read_provider_override(db: Any) -> dict[str, Any]:
+    try:
+        kv = KVStore(db)
+        data = kv.get(PROVIDER_OVERRIDE_KEY) or {}
+        cdata = kv.get(FALLBACK_CHAIN_KEY) or {}
+        return {"provider": str(data.get("provider") or ""),
+                "chain": [str(c) for c in (cdata.get("chain") or [])]}
+    except Exception:  # noqa: BLE001
+        return {"provider": "", "chain": []}
+
+
+def clear_provider_override(db: Any) -> None:
+    kv = KVStore(db)
+    for key in (PROVIDER_OVERRIDE_KEY, FALLBACK_CHAIN_KEY):
+        try:
+            kv.delete(key)
+        except Exception:  # noqa: BLE001 - older KVStore: set empty
+            kv.set(key, {})
+
+
 def _apply_provider_override(db: Any, settings: Settings) -> None:
     """kv_store wins over the .env defaults for provider + fallback chain."""
     try:
@@ -744,6 +764,17 @@ def build_router(settings: Settings, bus: EventBus, *, db: Any | None = None,
                 kwargs["allow_mock"] = True
             return kwargs
         if kind in {"anthropic", "gemini", "deepseek"}:
+            # Settings fields first (live /keys set syncs them), env
+            # fallback inside each provider when unset.
+            _key = getattr(llm, f"{kind}_api_key", "")
+            _model = getattr(llm, f"{kind}_model", "")
+            _kw = {**common}
+            if _key:
+                _kw["api_key"] = _key
+            if _model:
+                _kw["model"] = _model
+            return _kw
+        if False:  # legacy comment anchor
             # These providers own their endpoint, default model and env
             # key fallback (ANTHROPIC_API_KEY / GEMINI_API_KEY /
             # DEEPSEEK_API_KEY, NM_-prefixed twins included).  Feeding

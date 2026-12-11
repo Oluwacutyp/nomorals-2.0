@@ -185,7 +185,8 @@ def _default_npc_dir() -> Path:
     override = (os.environ.get("NM_NPC_LEARN_DIR") or "").strip()
     if override:
         return Path(os.path.expanduser(override))
-    return Path(os.path.expanduser("~")) / ".nomorals" / "npc_learn"
+    from ..core.paths import nm_path
+    return nm_path("npc_learn")
 
 
 def _safe_id(value: str) -> str:
@@ -462,7 +463,8 @@ def _default_tactics_dir() -> Path:
     override = (os.environ.get("NM_TACTICS_DIR") or "").strip()
     if override:
         return Path(os.path.expanduser(override))
-    return Path(os.path.expanduser("~")) / ".nomorals" / "tactics"
+    from ..core.paths import nm_path
+    return nm_path("tactics")
 
 
 class TacticsJournal:
