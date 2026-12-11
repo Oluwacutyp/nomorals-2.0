@@ -186,6 +186,10 @@ class TakeoverGrant:
     #: loopback — the link is host-network-only until the operator
     #: configures a tunnel / port-forward.
     needs_public_base: bool = False
+    #: Goal the owner handed the tab to Devon with (``/give`` from
+    #: the takeover page or ``/browser give``). Empty = no handover
+    #: requested; the watcher hands the tab back idle instead.
+    handover_goal: str = ""
     tab: Any = None
     handoff: Any = None
 
@@ -308,8 +312,14 @@ class _ControlHandler(BaseHTTPRequestHandler):
 
     POST /validate {token} -> the grant verdict (valid, token-hash
     prefix, live tab URL, CDP endpoint, expiry). POST /done {token,
-    note} -> mark_done. GET /health -> liveness. Auth is a shared
-    secret header; the listener is loopback-only by construction.
+    note} -> mark_done. POST /handover {token, goal} -> record the
+    owner's hand-to-Devon goal and mark_done. POST /options {token}
+    -> the page switcher's choices (engines + pool proxies, via
+    the manager's options_handler). POST /switch {token, browser?,
+    proxy?, profile?} -> one-tap switch via the manager's
+    switch_handler, returning the NEW grant URL. GET /health ->
+    liveness. Auth is a shared secret header; the listener is
+    loopback-only by construction.
     """
 
     protocol_version = "HTTP/1.1"
@@ -376,6 +386,99 @@ class _ControlHandler(BaseHTTPRequestHandler):
                 return
             manager.mark_done(grant, note=str(body.get("note", "") or ""))
             self._json(200, {"ok": True})
+            return
+        if path == "/handover":
+            # The owner handed the tab to Devon from the takeover
+            # page ("🤖 Hand to Devon"): record the goal, close the
+            # live view. The watcher owns what happens next.
+            grant = manager.validate_token(
+                str(body.get("token", "") or ""))
+            if grant is None:
+                self._json(200, {"ok": False})
+                return
+            manager.record_handover(
+                grant, goal=str(body.get("goal", "") or ""))
+            self._json(200, {"ok": True})
+            return
+        if path == "/options":
+            # The takeover page's switcher asks what it may switch
+            # to: engines (with live availability) + healthy pool
+            # proxies. The runtime owns the answer (it knows the
+            # pool); without a handler there is nothing to offer.
+            grant = manager.validate_token(
+                str(body.get("token", "") or ""))
+            if grant is None:
+                self._json(200, {"ok": False})
+                return
+            handler = getattr(manager, "options_handler", None)
+            if not callable(handler):
+                self._json(200, {"ok": False,
+                                 "error": "switching is not wired"})
+                return
+            try:
+                self._json(200, handler(grant))
+            except Exception as exc:  # noqa: BLE001 - handler is data
+                self._json(200, {"ok": False, "error": str(exc)[:300]})
+            return
+        if path == "/switch":
+            # One-tap browser/proxy switch from the takeover page:
+            # the runtime relaunches the session's tab on the new
+            # choice and returns the NEW grant URL (the old link
+            # dies with the relaunch — the page redirects to it).
+            grant = manager.validate_token(
+                str(body.get("token", "") or ""))
+            if grant is None:
+                self._json(200, {"ok": False})
+                return
+            handler = getattr(manager, "switch_handler", None)
+            if not callable(handler):
+                self._json(200, {"ok": False,
+                                 "error": "switching is not wired"})
+                return
+            try:
+                self._json(200, handler(grant, body))
+            except Exception as exc:  # noqa: BLE001 - handler is data
+                self._json(200, {"ok": False, "error": str(exc)[:300]})
+            return
+        if path == "/downloads":
+            # The viewer downloads panel: what this session's
+            # browser has downloaded (names, sizes, times — never
+            # file contents; the Node server serves a file only by
+            # name from the dir this returns, with a traversal
+            # guard).
+            grant = manager.validate_token(
+                str(body.get("token", "") or ""))
+            if grant is None:
+                self._json(200, {"ok": False})
+                return
+            handler = getattr(manager, "downloads_handler", None)
+            if not callable(handler):
+                self._json(200, {"ok": False,
+                                 "error": "downloads are not wired"})
+                return
+            try:
+                self._json(200, handler(grant))
+            except Exception as exc:  # noqa: BLE001 - handler is data
+                self._json(200, {"ok": False, "error": str(exc)[:300]})
+            return
+        if path == "/flows":
+            # Session replay: list / save / replay named flows.
+            # ``body["action"]`` is "list" | "save" | "replay".
+            grant = manager.validate_token(
+                str(body.get("token", "") or ""))
+            if grant is None:
+                self._json(200, {"ok": False})
+                return
+            handler = getattr(manager, "flows_handler", None)
+            if not callable(handler):
+                self._json(200, {"ok": False,
+                                 "error": "flows are not wired"})
+                return
+            try:
+                self._json(200, handler(
+                    grant, str(body.get("action") or "list"), body))
+            except Exception as exc:  # noqa: BLE001 - handler is data
+                self._json(200, {"ok": False, "error": str(exc)[:300]})
             return
         self._json(404, {"ok": False})
 
@@ -457,6 +560,23 @@ class TakeoverManager:
         self._control_server: ThreadingHTTPServer | None = None
         self._control_port: int | None = None
         self._control_secret: str | None = None
+        #: Page-switcher hooks, set by the runtime that owns
+        #: user sessions (see /options + /switch above). The
+        #: manager never implements switching itself — it only
+        #: routes the validated token to the runtime's handler.
+        #: ``options_handler(grant) -> dict``,
+        #: ``switch_handler(grant, body) -> dict`` (with "ok"
+        #: + "url" on success). None = switching is not wired.
+        self.options_handler: Any = None
+        self.switch_handler: Any = None
+        #: Viewer-panel hooks, same shape as the switcher:
+        #: ``downloads_handler(grant) -> dict`` (the session's
+        #: downloads + the dir Node serves them from) and
+        #: ``flows_handler(grant, action, body) -> dict``
+        #: (action "list" | "save" | "replay"). None = the panel
+        #: reports itself unwired instead of faking content.
+        self.downloads_handler: Any = None
+        self.flows_handler: Any = None
 
     # -- config ---------------------------------------------------------------
     @property
@@ -467,6 +587,19 @@ class TakeoverManager:
     def data_dir(self) -> Path | None:
         """Where grants audit + handoff state live (None = in-memory)."""
         return self._data_dir
+
+    def grant_for_session(self, session_id: str) -> TakeoverGrant | None:
+        """The live grant for a session id, or None.
+
+        The object (not the ``active_grants`` dict) — callers that
+        need to close or hand a grant over need the real thing.
+        Superseded, done, closed and expired grants are None."""
+        grant = self._by_session.get((session_id or "").strip())
+        if grant is None or grant.closed or grant.done:
+            return None
+        if self._clock() >= grant.expires_at:
+            return None
+        return grant
 
     def active_grants(self) -> list[dict[str, Any]]:
         """Active (not closed, not expired) grants, for status displays.
@@ -660,6 +793,24 @@ class TakeoverManager:
         self._audit("owner_done", grant, {"note": grant.done_note})
         self._persist_grants()
 
+    def record_handover(self, grant: TakeoverGrant, *,
+                        goal: str = "") -> None:
+        """Owner handed the tab to Devon from the takeover page.
+
+        Records the goal the owner gave ("" = just drive it), then
+        marks the grant done so the live view closes — the watcher
+        that owns the grant (see :func:`watch_grant`) picks the
+        goal up and starts Devon on the tab. A handover is a
+        hand-back with a job attached, not a wall resolution: no
+        wall check runs here.
+        """
+        with self._lock:
+            grant.handover_goal = (goal or "").strip()
+        self._audit("handover", grant, {"goal": grant.handover_goal})
+        self.mark_done(grant, note=(
+            "owner handed to Devon"
+            + (f": {grant.handover_goal}" if grant.handover_goal else "")))
+
     # -- resolution ---------------------------------------------------------------
     def wait_for_resolution(self, grant: TakeoverGrant, *,
                             cleared_check: Callable[[], bool],
@@ -800,10 +951,43 @@ class TakeoverManager:
                                    else (getter or ""))
             except Exception:  # noqa: BLE001 - tab reads are data
                 cdp_http_url = ""
+        resume = grant.resume_state or {}
+        # Who holds the tab right now, from the handoff state machine
+        # (handoff.py): HANDED = the owner is driving; RESUMED/LIVE/
+        # PAUSED = Devon holds it; anything else = idle. The takeover
+        # page shows this in its session bar — control is explicit
+        # and visible, never guessed from the URL.
+        handoff = getattr(grant, "handoff", None)
+        handoff_state = (getattr(handoff, "state", "") or "").strip().lower()
+        if handoff_state == "handed":
+            control = "owner"
+        elif handoff_state in ("resumed", "live", "paused"):
+            control = "agent"
+        else:
+            control = "idle"
+        browser = str(resume.get("browser") or "chromium")
         return {"valid": True,
                 "token_hash_prefix": grant.token_hash[:8],
                 "tab_url": tab_url, "cdp_http_url": cdp_http_url,
-                "expires_at": grant.expires_at}
+                "expires_at": grant.expires_at,
+                "session_id": grant.session_id,
+                "task_label": grant.task_label,
+                "signal_kind": grant.signal_kind,
+                "control": control,
+                "started_by": str(resume.get("started_by") or ""),
+                "start_url": str(resume.get("url") or tab_url),
+                "created_at": grant.created_at,
+                "proxy": str(resume.get("proxy") or ""),
+                "proxy_label": str(resume.get("proxy_label") or ""),
+                "browser": browser,
+                # Whose browser this is: "devon" when the tab runs
+                # in Devon's own browser, "owner" otherwise. The
+                # viewer shows "Devon's browser" distinctly — her
+                # browser is never presented as the user's.
+                "browser_owner": ("devon" if browser == "devon"
+                                  else "owner"),
+                "profile_id": str(resume.get("profile_id") or ""),
+                "handover_goal": str(getattr(grant, "handover_goal", "") or "")}
 
     def ensure_server(self) -> _NodeTransport:
         """Start the Node frame server (once). Binds the configured
@@ -982,15 +1166,28 @@ class TakeoverManager:
 
 
 def watch_grant(manager: TakeoverManager, grant: TakeoverGrant,
-                *, resume: Any = None) -> None:
+                *, resume: Any = None, on_handback: Any = None) -> None:
     """Daemon watcher for an owner-initiated takeover grant.
 
     Waits for hand-back (owner taps Done) the way the wall flow
     does; on expiry it hands the grant back AND calls ``resume``
     (the parked run job's bound ``resume``), so a takeover can
-    never strand Devon paused forever. Never raises — a dead
-    watcher must not kill the command that started it."""
+    never strand Devon paused forever. ``on_handback`` (optional,
+    ``(grant) -> None``) runs after the grant resolves — cleared
+    or expired — so the caller can pick up what the owner left
+    behind: a user session goes idle, or a handover goal
+    (``grant.handover_goal``) starts Devon on the tab. Never
+    raises — a dead watcher must not kill the command that
+    started it."""
     import threading
+
+    def _handback() -> None:
+        if callable(on_handback):
+            try:
+                on_handback(grant)
+            except Exception:  # noqa: BLE001 - never gates
+                _log.debug("takeover watcher on_handback failed",
+                           exc_info=True)
 
     def _wait() -> None:
         try:
@@ -1005,6 +1202,7 @@ def watch_grant(manager: TakeoverManager, grant: TakeoverGrant,
                 except Exception:  # noqa: BLE001 - never gates
                     _log.debug("takeover watcher resume failed",
                                exc_info=True)
+            _handback()
             return
         try:
             manager.hand_back(
@@ -1016,6 +1214,7 @@ def watch_grant(manager: TakeoverManager, grant: TakeoverGrant,
                 resume()
             except Exception:  # noqa: BLE001 - resume never gates
                 _log.debug("takeover watcher resume failed", exc_info=True)
+        _handback()
 
     try:
         thread = threading.Thread(target=_wait, daemon=True,

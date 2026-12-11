@@ -13,7 +13,9 @@ chat can never be read from another chat or by another user.
 
 from __future__ import annotations
 
+import json
 import re
+import threading
 import time
 from typing import Any
 
@@ -21,6 +23,15 @@ from ...core.logging_setup import get_logger
 from .failures import record_failure
 
 _log = get_logger(__name__)
+
+#: Lazy-init guard for the runtime's cached singletons (session
+#: store, takeover manager, browser service, proxy pool). Several
+#: agents can spawn browsers concurrently — without this, two
+#: threads build two stores and the loser's sessions vanish
+#: (each instance saves only its own dict). Double-checked
+#: locking: the fast path reads the attribute, the slow path
+#: builds under the lock.
+_INIT_LOCK = threading.Lock()
 
 #: Temp-mail inboxes live at most a day; temp numbers a couple of hours.
 #: KV TTL expiry makes a stale inbox read as "none" — the honest answer
@@ -87,6 +98,39 @@ def _attach_approval_receipt(result: dict[str, Any],
             result["stopped_reason"] = (
                 f"{line}: {last.get('kind', '')} on "
                 f"{last.get('url', '')} — run stopped")
+
+
+#: Flow step kinds the session-replay driver can actually drive
+#: on a live tab (shared or attached). Anything else fails the
+#: save loudly — a replay never silently skips a step.
+_REPLAYABLE_STEP_KINDS = frozenset({
+    "navigate", "click", "click_at", "fill", "type", "key",
+    "select", "check", "submit", "wait", "wait_text", "scroll",
+    "back",
+})
+
+
+def _parse_kv(text: str) -> dict[str, str]:
+    """Parse ``key value`` pairs from a command tail.
+
+    ``goal`` swallows the rest of the string (a goal is free
+    text, not one token). Unknown keys are kept verbatim — the
+    caller decides what is an error.
+    """
+    kv: dict[str, str] = {}
+    tokens = (text or "").strip().split()
+    i = 0
+    while i < len(tokens):
+        key = tokens[i].lower()
+        if key == "goal":
+            kv["goal"] = " ".join(tokens[i + 1:])
+            break
+        if i + 1 < len(tokens):
+            kv[key] = tokens[i + 1]
+            i += 2
+        else:
+            i += 1
+    return kv
 
 
 class RuntimeReachMixin:
@@ -434,6 +478,37 @@ class RuntimeReachMixin:
             rest = parts[1].strip() if len(parts) > 1 else ""
             return self._control_browser_takeover(
                 rest, chat_key=chat_key, message=message)
+        if parts and parts[0].lower() == "start":
+            rest = parts[1].strip() if len(parts) > 1 else ""
+            return self._control_browser_start(
+                rest, chat_key=chat_key, message=message)
+        if parts and parts[0].lower() == "proxies":
+            rest = parts[1].strip() if len(parts) > 1 else ""
+            return self._control_browser_proxies(
+                rest, chat_key=chat_key, message=message)
+        if parts and parts[0].lower() == "proxy":
+            rest = parts[1].strip() if len(parts) > 1 else ""
+            return self._control_browser_proxy(
+                rest, chat_key=chat_key, message=message)
+        if parts and parts[0].lower() == "browser":
+            rest = parts[1].strip() if len(parts) > 1 else ""
+            return self._control_browser_browser(
+                rest, chat_key=chat_key, message=message)
+        if parts and parts[0].lower() == "sessions":
+            return self._control_browser_sessions(
+                chat_key=chat_key, message=message)
+        if parts and parts[0].lower() == "give":
+            rest = parts[1].strip() if len(parts) > 1 else ""
+            return self._control_browser_give(
+                rest, chat_key=chat_key, message=message)
+        if parts and parts[0].lower() == "devon":
+            rest = parts[1].strip() if len(parts) > 1 else ""
+            return self._control_browser_devon(
+                rest, chat_key=chat_key, message=message)
+        if parts and parts[0].lower() == "close":
+            rest = parts[1].strip() if len(parts) > 1 else ""
+            return self._control_browser_close(
+                rest, chat_key=chat_key, message=message)
         if parts and parts[0].lower() == "watch":
             rest = parts[1].strip() if len(parts) > 1 else ""
             return self._control_browser_watch(
@@ -459,6 +534,35 @@ class RuntimeReachMixin:
                     "       /browser text <url> — page text only\n"
                     "       /browser links <url> — outgoing links\n"
                     "       /browser forms <url> — forms + fields\n"
+                    "       /browser start [url] — open the browser "
+                    "for YOU to drive (owner-only)\n"
+                    "       /browser start [url] proxy <ref> browser "
+                    "<name> [profile <id>] — with a proxy / engine "
+                    "(owner-only)\n"
+                    "       /browser proxies — the active proxy pool "
+                    "(owner-only)\n"
+                    "       /browser proxies refresh — re-scrape + "
+                    "re-test the pool (owner-only)\n"
+                    "       /browser proxy <session> <proxy|direct> — "
+                    "switch proxy mid-session (owner-only)\n"
+                    "       /browser browser <session> <name> "
+                    "[profile <id>] — switch engine mid-session "
+                    "(owner-only)\n"
+                    "       /browser sessions — your sessions + live "
+                    "tabs, who holds control (owner-only)\n"
+                    "       /browser give <session> [goal] — hand a "
+                    "session to Devon, same tab (owner-only)\n"
+                    "       /browser devon — Devon's own browser: "
+                    "profiles, status (owner-only)\n"
+                    "       /browser devon start [url] [profile <name>] "
+                    "[proxy <ref>] [goal <…>] — she drives her browser "
+                    "(owner-only)\n"
+                    "       /browser devon profile create <name> "
+                    "[preset <p>] [proxy <ref>] [browser <engine>] | "
+                    "delete <name> | claim <engine> <id> | list "
+                    "<engine> (owner-only)\n"
+                    "       /browser close <session> — close a "
+                    "session's tab (owner-only)\n"
                     "       /browser takeover [url] — takeover sessions "
                     "(owner-only)\n"
                     "       /browser takeover <session> — take over a "
@@ -479,6 +583,15 @@ class RuntimeReachMixin:
         verb, url = parts[0].lower(), parts[1].strip()
         if verb not in ("open", "text", "links", "forms", "headings"):
             return ("usage: /browser open|text|links|forms|headings <url>\n"
+                    "       /browser start [url] — open the browser "
+                    "for you to drive (owner-only)\n"
+                    "       /browser proxies | proxy <session> "
+                    "<proxy|direct> | browser <session> <name> "
+                    "(owner-only)\n"
+                    "       /browser sessions | give <session> [goal] | "
+                    "close <session> (owner-only)\n"
+                    "       /browser devon [profiles | profile … | start "
+                    "…] — Devon's own browser (owner-only)\n"
                     "       /browser takeover [url] — takeover sessions "
                     "(owner-only)\n"
                     "       /browser takeover <session> — take over a "
@@ -587,30 +700,107 @@ class RuntimeReachMixin:
         """
         mgr = getattr(self, "_takeover_manager_inst", None)
         if mgr is None:
-            from ...browser.takeover import TakeoverConfig, shared_manager
+            with _INIT_LOCK:
+                mgr = getattr(self, "_takeover_manager_inst", None)
+                if mgr is None:
+                    from ...browser.takeover import (
+                        TakeoverConfig, shared_manager)
 
-            cfg = TakeoverConfig.from_settings(self.settings)
-            # One manager per data dir per process (shared_manager):
-            # the brain tool's browser_watch issues grants on this
-            # same manager, so its links are served and listed by
-            # the same server /browser takeover sees.
-            mgr = shared_manager(
-                cfg,
-                data_dir=self.settings.resolve("data/takeover"),
-                notifier=self._takeover_notifier())
-            self._takeover_manager_inst = mgr
+                    cfg = TakeoverConfig.from_settings(self.settings)
+                    # One manager per data dir per process
+                    # (shared_manager): the brain tool's browser_watch
+                    # issues grants on this same manager, so its links
+                    # are served and listed by the same server
+                    # /browser takeover sees.
+                    mgr = shared_manager(
+                        cfg,
+                        data_dir=self.settings.resolve("data/takeover"),
+                        notifier=self._takeover_notifier())
+                    self._takeover_manager_inst = mgr
+        # The takeover page's one-tap switcher routes through the
+        # manager's control endpoint — the runtime owns the switch
+        # (it knows sessions, the pool and the engines).
+        mgr.options_handler = self._takeover_page_options
+        mgr.switch_handler = self._takeover_page_switch
+        # The viewer panels (downloads, flows) route the same way.
+        mgr.downloads_handler = self._takeover_page_downloads
+        mgr.flows_handler = self._takeover_page_flows
         return mgr
 
     def _browser_service_for_takeover(self) -> Any:
         """The ONE browser service for takeover tabs (cached)."""
         svc = getattr(self, "_takeover_browser_service", None)
         if svc is None:
-            from ...browser.service import BrowserService
+            with _INIT_LOCK:
+                svc = getattr(self, "_takeover_browser_service", None)
+                if svc is None:
+                    from ...browser.service import BrowserService
 
-            svc = BrowserService(
-                data_dir=self.settings.resolve("data/browser-service"))
-            self._takeover_browser_service = svc
+                    svc = BrowserService(
+                        data_dir=self.settings.resolve(
+                            "data/browser-service"))
+                    self._takeover_browser_service = svc
         return svc
+
+    # ── same-tab hand-off (shared tabs) ─────────────────────────────
+    # A user session's tab lives on ONE dedicated owner thread for
+    # its whole life (browser/shared_tab.py): the owner drives it
+    # over CDP, Devon drives the SAME tab through the marshalled
+    # proxy — no second tab, no lost state. The runtime keeps one
+    # SharedTab per session id; opening, closing and relaunching
+    # all go through it.
+    def _shared_tabs(self) -> dict[str, Any]:
+        tabs = getattr(self, "_shared_tabs_inst", None)
+        if tabs is None:
+            tabs = {}
+            self._shared_tabs_inst = tabs
+        return tabs
+
+    def _shared_tab_for(self, session_id: str) -> Any | None:
+        return self._shared_tabs().get((session_id or "").strip())
+
+    def _open_shared_user_tab(self, service: Any, session_name: str,
+                              url: str, *, proxy: str = "",
+                              **open_kwargs: Any) -> Any:
+        """Open a user session's tab on its own owner thread."""
+        from ...browser.shared_tab import SharedTab
+
+        return SharedTab.open(service, session_name, url, proxy=proxy,
+                              **open_kwargs)
+
+    def _drop_shared_tab(self, session_id: str) -> None:
+        """Close a session's shared tab (owner thread) and forget
+        it. Best-effort — never raises."""
+        shared = self._shared_tabs().pop((session_id or "").strip(),
+                                         None)
+        if shared is None:
+            return
+        try:
+            shared.close()
+        except Exception:  # noqa: BLE001 - close never raises
+            _log.debug("shared tab close failed", exc_info=True)
+
+    def _devon_browser(self) -> Any:
+        """Devon's OWN browser (cached): her profiles, her
+        service, her estate — never the user's."""
+        browser = getattr(self, "_devon_browser_inst", None)
+        if browser is None:
+            from ...browser.devon_browser import DevonBrowser
+
+            browser = DevonBrowser(
+                self.settings.resolve("data/devon-browser"))
+            self._devon_browser_inst = browser
+        return browser
+
+    def _give_jobs(self) -> dict[str, Any]:
+        """Live same-tab give jobs, by user session id. A job is
+        removed when its runner finishes — the takeover path
+        consults this to park Devon before taking the tab back."""
+        jobs = getattr(self, "_give_jobs_inst", None)
+        if jobs is None:
+            jobs = {}
+            self._give_jobs_inst = jobs
+        return jobs
 
     def _control_browser_takeover(self, tail: str, *, chat_key: str = "",
                                   message: Any = None) -> str:
@@ -717,6 +907,15 @@ class RuntimeReachMixin:
         """
         if message is None or not self._is_operator(message):
             return "takeover is owner-only — run it from the owner's chat."
+        # User sessions first: the owner taking back a tab they
+        # handed to Devon. The give job is parked AND the shared
+        # lease moves back to the owner (one driver at a time);
+        # the grant is the session's own grant, re-issued.
+        want = (ref or "").strip()
+        store = self._user_session_store()
+        urec = store.find(want) if want else None
+        if urec is not None and getattr(urec, "status", "") == "live":
+            return self._takeover_user_session(urec, chat_key=chat_key)
         from ...browser.sessions import (
             describe_sessions,
             find_live_tab,
@@ -724,14 +923,15 @@ class RuntimeReachMixin:
             live_sessions,
         )
 
-        want = (ref or "").strip()
         rec = find_live_tab(want) if want else None
         if rec is None:
             sessions = live_sessions()
             if not sessions:
                 return ("no live browser session to take over — "
                         "sessions exist while a drive is running. "
-                        "Start one with /browser run <url> first.")
+                        "Start one with /browser start <url> (your "
+                        "own session) or /browser run <url> (an agent "
+                        "drive) first.")
             return (f"no live session {want!r}.\n"
                     + describe_sessions(sessions)
                     + "\n— say /browser takeover <name>.")
@@ -805,13 +1005,2325 @@ class RuntimeReachMixin:
         return "\n".join(lines)
 
     def _watch_takeover_grant(self, mgr: Any, grant: Any,
-                              *, resume: Any = None) -> None:
+                              *, resume: Any = None,
+                              on_handback: Any = None) -> None:
         """Daemon watcher for an owner-initiated takeover grant —
         delegates to :func:`browser.takeover.watch_grant`, which
-        resumes the parked run job on Done or expiry."""
+        resumes the parked run job on Done or expiry and then runs
+        ``on_handback(grant)`` (a user session goes idle there, or
+        a handover goal starts Devon on the tab)."""
         from ...browser.takeover import watch_grant
 
-        watch_grant(mgr, grant, resume=resume)
+        watch_grant(mgr, grant, resume=resume, on_handback=on_handback)
+
+    # ── user-initiated browser sessions ─────────────────────────────
+    # The reverse of the wall flow: the owner starts a browser
+    # session themselves (/browser start), drives it through the
+    # takeover live view, and hands it to Devon (/browser give, or
+    # the 🤖 Hand to Devon button in the page) or parks it (Done)
+    # at will. The session record lives in browser/user_sessions.py;
+    # the runtime owns the tab, the grant, and the run job.
+    def _user_session_store(self) -> Any:
+        """The ONE user-session store for this runtime (cached)."""
+        store = getattr(self, "_user_session_store_inst", None)
+        if store is None:
+            with _INIT_LOCK:
+                store = getattr(self, "_user_session_store_inst", None)
+                if store is None:
+                    from ...browser.user_sessions import UserSessionStore
+
+                    store = UserSessionStore(
+                        self.settings.resolve("data/browser-sessions"))
+                    self._user_session_store_inst = store
+        return store
+
+    def _takeover_user_session(self, rec: Any, *,
+                               chat_key: str = "") -> str:
+        """Owner takes back a user session's live tab.
+
+        Parks Devon's give job (if any) and moves the shared
+        lease to the owner, then issues the session's live-view
+        grant (the same grant the start issued — re-issued, so
+        the old link dies). The watcher's handback resumes her
+        paused job on Done when she was driving it, or parks the
+        session idle when she was not. External sessions attach
+        over CDP — the grant's tab is an ExternalTabAdapter
+        rebuilt from the recorded endpoint, never a faked drive.
+        """
+        from ...browser.jobs import (
+            STATUS_BLOCKED, STATUS_CANCELLED, STATUS_DONE,
+            STATUS_FAILED)
+
+        store = self._user_session_store()
+        parked = False
+        job = self._give_jobs().get(rec.session_id)
+        if job is not None and str(
+                getattr(job, "status", "")) not in (
+                STATUS_DONE, STATUS_BLOCKED, STATUS_FAILED,
+                STATUS_CANCELLED):
+            try:
+                parked = bool(job.pause())
+            except Exception:  # noqa: BLE001 - pause never gates
+                parked = False
+        browser = (rec.browser or "chromium")
+        if browser in ("chromium", "devon"):
+            shared = self._shared_tab_for(rec.session_id)
+            if shared is None:
+                return (f"{rec.name} has no live tab to take over — "
+                        "the tab was closed. /browser start a new one.")
+            shared.hand_back(by="owner", note="owner took over")
+            cur_url = str(getattr(shared, "url", "")
+                          or rec.url or "")
+            from ...browser.service import RenderedTabTakeoverAdapter
+
+            adapter = RenderedTabTakeoverAdapter(shared)
+        else:
+            http_base = (getattr(rec, "cdp_http_url", "") or "").strip()
+            if not http_base:
+                return (f"{rec.name} has no CDP endpoint recorded — "
+                        "re-attach it first (/browser browser "
+                        f"{rec.name} {browser}).")
+            from ...browser.engines import ExternalTabAdapter
+
+            cur_url = (rec.url or "").strip() or "about:blank"
+            adapter = ExternalTabAdapter(
+                http_base,
+                cur_url if cur_url != "about:blank" else "",
+                engine=browser,
+                profile_id=getattr(rec, "profile_id", "") or "")
+        grant, err = self._issue_user_grant(
+            rec, adapter, cur_url, proxy_ref=rec.proxy or "",
+            proxy_label=rec.proxy_label or "", browser_name=browser,
+            profile_id=getattr(rec, "profile_id", "") or "",
+            chat_key=chat_key)
+        if err:
+            if parked and job is not None:
+                try:
+                    job.resume()
+                except Exception:  # noqa: BLE001 - resume never gates
+                    _log.debug("session takeover resume failed",
+                               exc_info=True)
+            return err
+        store.set_control(rec.session_id, "owner", by="owner",
+                          note="owner took over")
+        who = ("Devon's browser" if browser == "devon"
+               else "your browser")
+        try:
+            self._takeover_notifier()(
+                f"You're driving {rec.name} — {cur_url} ({who}). "
+                "Devon is parked on it until you tap Done in the "
+                "page.",
+                grant.url)
+        except Exception:  # noqa: BLE001 - notify failure is reported
+            _log.warning("session takeover notify failed", exc_info=True)
+        lines = [f"takeover open: {grant.url}",
+                 "I also sent this link to your Telegram — drive the "
+                 "live page, then tap \"Done, take over\"."]
+        if parked:
+            lines.append("Devon parked the run at its next step — "
+                         "she resumes the same tab the moment you "
+                         "tap Done.")
+        else:
+            lines.append("Nothing is driving this tab right now — "
+                         "it's yours until you tap Done.")
+        return "\n".join(lines)
+
+    def _user_session_handback(self, session_id: str, mgr: Any) -> Any:
+        """``on_handback`` for a user session's takeover grant.
+
+        Runs on the watcher thread when the owner taps Done (park)
+        or Hands to Devon in the takeover page, or when the grant
+        expires. A handover goal starts Devon on the LIVE tab
+        (same-tab give — shared lease for chromium/devon, CDP
+        attach for external engines); a blank goal parks the
+        session idle, unless she was driving it — then Done hands
+        the tab back and her paused give job resumes on the same
+        tab. The owner's tab itself stays open either way.
+
+        Stale watchers stay out: when a proxy/browser switch
+        relaunches the tab, the old grant's watcher fires (its
+        grant was marked done) — but the manager already holds a
+        NEW live grant for the session, so this callback returns
+        without touching control. The live grant is the source of
+        truth; only the watcher whose grant is still current (or
+        when no grant is live at all) acts.
+        """
+        def _on_handback(grant: Any) -> None:
+            try:
+                current = mgr.grant_for_session(
+                    f"user-session-{session_id}")
+            except Exception:  # noqa: BLE001 - manager read is data
+                current = None
+            if current is not None and current is not grant:
+                return  # superseded by a newer grant — stale watcher
+            store = self._user_session_store()
+            rec = store.get(session_id)
+            if rec is None or getattr(rec, "status", "") != "live":
+                return
+            goal = (getattr(grant, "handover_goal", "") or "").strip()
+            if not goal:
+                # Owner tapped Done: hand the tab back to Devon if
+                # she was driving it (her paused give job resumes
+                # on the same tab), otherwise park it idle.
+                existing = self._give_jobs().get(session_id)
+                live = False
+                if existing is not None:
+                    from ...browser.jobs import (
+                        STATUS_BLOCKED, STATUS_CANCELLED, STATUS_DONE,
+                        STATUS_FAILED)
+                    live = str(getattr(existing, "status", "")) not in (
+                        STATUS_DONE, STATUS_BLOCKED, STATUS_FAILED,
+                        STATUS_CANCELLED)
+                if live:
+                    self._give_shared_or_attached(
+                        rec, "",
+                        chat_key=getattr(grant, "owner_chat", ""))
+                    return
+                store.set_control(session_id, "idle", by="owner",
+                                  note="parked — tab stays open")
+                shared = self._shared_tab_for(session_id)
+                if shared is not None:
+                    try:
+                        shared.park(by="owner", note="parked")
+                    except Exception:  # noqa: BLE001 - park never gates
+                        _log.debug("handback park failed", exc_info=True)
+                return
+            store.note_handover(session_id, goal)
+            url = (rec.url or "").strip()
+            if not url:
+                tab = getattr(grant, "tab", None)
+                url = str(getattr(tab, "url", "") or "").strip()
+            if not url or url == "about:blank":
+                store.set_control(session_id, "idle", by="owner",
+                                  note="handed to Devon with no URL "
+                                  "to drive — open a page first")
+                return
+            # Same-tab give: Devon drives THIS tab (shared lease
+            # for chromium/devon, CDP attach for external
+            # engines) — never a fresh tab on the same URL.
+            try:
+                self._give_shared_or_attached(
+                    rec, goal, chat_key=getattr(grant, "owner_chat", ""))
+            except Exception:  # noqa: BLE001 - handover never raises
+                _log.warning("user session handover run failed",
+                             exc_info=True)
+            if (store.get(session_id).control or "") != "agent":
+                store.set_control(session_id, "idle", by="owner",
+                                  note="handed to Devon but the run "
+                                  "would not start")
+
+        return _on_handback
+
+    # ── takeover page switcher (options / switch) ───────────────────
+    def _takeover_page_options(self, grant: Any) -> dict[str, Any]:
+        """Options the takeover page's switcher row shows for a grant.
+
+        Owner-safe: engine availability (probed live) + healthy
+        proxy rows from the active pool, no passwords. The grant
+        itself is the authorisation — the Node server only calls
+        this after the token validated against the control
+        endpoint. A grant that is not a user session (wall / run
+        takeovers) gets an error: its tab has no switchable
+        session behind it.
+        """
+        rec = self._user_session_for_grant(grant)
+        if rec is None:
+            return {"ok": False, "error": "this page's browser can't "
+                    "be switched from here — it belongs to a Devon "
+                    "run, not a user session."}
+        from ...browser.engines import (
+            ENGINE_NAMES, engine_registry, probe_engine)
+        from ...browser.proxy_picker import picker_rows
+
+        engines = []
+        for name in ENGINE_NAMES:
+            info = engine_registry()[name]
+            available, reason = probe_engine(name)
+            engines.append({"name": name, "display": info.display,
+                            "available": available, "reason": reason,
+                            "profile_hint": info.profile_hint,
+                            "proxy_repoint": info.proxy_repoint})
+        rows = picker_rows(self._proxy_pool())
+        proxies = []
+        for row in rows:
+            age_s = row["age_s"]
+            freshness = ("never checked" if age_s < 0
+                         else f"checked {int(age_s)}s ago"
+                         + (" (stale)" if row["stale"] else ""))
+            proxies.append({"ref": row["id"],
+                            "label": row["masked_url"],
+                            "country": row["country"] or "",
+                            "freshness": freshness,
+                            "latency_ms": row["latency_ms"],
+                            "score": row["score"]})
+        store = self._user_session_store()
+        return {"ok": True,
+                "session": {"id": rec.session_id, "name": rec.name,
+                            "browser": rec.browser or "chromium",
+                            "profile_id": getattr(rec, "profile_id", "")
+                            or "",
+                            "proxy": rec.proxy or "",
+                            "proxy_label": rec.proxy_label or "direct",
+                            "url": rec.url or ""},
+                "engines": engines, "proxies": proxies,
+                "last_used": store.last_used()}
+
+    def _takeover_page_switch(self, grant: Any,
+                              body: dict[str, Any]) -> dict[str, Any]:
+        """Apply a switch from the takeover page's switcher row.
+
+        Same rules as the chat commands, one tap: change the
+        browser and/or the proxy mid-session. ``body`` carries
+        ``browser`` (absent = unchanged), ``proxy`` (absent =
+        unchanged, "" = direct) and ``profile_id`` for external
+        engines. Browser first (it re-applies the session's
+        proxy to the new profile), then proxy on the new engine.
+        Returns the NEW grant URL on success — the page
+        redirects to it — or ``{"error": ...}`` with the
+        session untouched on failure.
+        """
+        rec = self._user_session_for_grant(grant)
+        if rec is None:
+            return {"ok": False, "error": "this page's browser can't "
+                    "be switched from here — it belongs to a Devon "
+                    "run, not a user session."}
+        body = body or {}
+        new_browser = str(body.get("browser") or "").strip().lower()
+        proxy_present = "proxy" in body and body.get("proxy") is not None
+        new_proxy = str(body.get("proxy") or "").strip() \
+            if proxy_present else None
+        profile_id = str(body.get("profile_id") or "").strip()
+        mgr = self._takeover_manager()
+        session_key = f"user-session-{rec.session_id}"
+        old_grant = mgr.grant_for_session(session_key)
+        errors: list[str] = []
+        if new_browser and new_browser != (rec.browser or "chromium"):
+            if new_browser == "chromium":
+                reply = self._switch_session_to_chromium(rec, "")
+            elif new_browser == "devon":
+                reply = self._switch_session_to_devon(
+                    rec, profile_id, chat_key="")
+            else:
+                reply = self._switch_session_to_external(
+                    rec, new_browser, profile_id, chat_key="")
+            after = mgr.grant_for_session(session_key)
+            if after is old_grant or after is None:
+                errors.append(reply)
+        if new_proxy is not None:
+            current_proxy = rec.proxy or ""
+            current_label = rec.proxy_label or ""
+            if (new_proxy != current_proxy
+                    or (not new_proxy
+                        and current_label == "stored profile proxy")):
+                proxy_url, proxy_label, err = self._resolve_proxy(
+                    new_proxy)
+                if err:
+                    errors.append(err)
+                elif (rec.browser or "chromium") == "chromium":
+                    url, err2 = self._switch_chromium_proxy(
+                        rec, proxy_url, new_proxy, proxy_label,
+                        chat_key="")
+                    if err2:
+                        errors.append(err2)
+                elif (rec.browser or "chromium") == "devon":
+                    url, err2 = self._switch_devon_proxy(
+                        rec, proxy_url, new_proxy, proxy_label,
+                        chat_key="")
+                    if err2:
+                        errors.append(err2)
+                else:
+                    reply = self._switch_external_proxy(
+                        rec, proxy_url, new_proxy, proxy_label,
+                        chat_key="")
+                    after = mgr.grant_for_session(session_key)
+                    if after is old_grant or after is None:
+                        errors.append(reply)
+        new_grant = mgr.grant_for_session(session_key)
+        if new_grant is None or new_grant is old_grant:
+            return {"ok": False,
+                    "error": "; ".join(errors) if errors else
+                    "nothing changed — the session is already on "
+                    "that browser and proxy."}
+        return {"ok": True, "url": new_grant.url,
+                "notes": [e for e in errors if e]}
+
+    def _takeover_page_downloads(self, grant: Any) -> dict[str, Any]:
+        """The viewer downloads panel: this session's downloads.
+
+        Names, sizes, categories and times from the service's
+        download registry — never file contents. The Node server
+        serves a file only by name from the dir returned here
+        (with a traversal guard), so the panel lists exactly what
+        the server can serve.
+        """
+        rec = self._user_session_for_grant(grant)
+        if rec is None:
+            return {"ok": False,
+                    "error": "this page's downloads can't be listed "
+                    "— it belongs to a Devon run, not a user session."}
+        browser = (rec.browser or "chromium")
+        if browser == "devon":
+            service = self._devon_browser().service
+            profile = (getattr(rec, "profile_id", "") or "").strip()
+            session_name = f"devon-{profile or 'main'}"
+        else:
+            service = self._browser_service_for_takeover()
+            session_name = f"user-{rec.session_id}"
+        try:
+            rows = service.list_downloads(session_name=session_name)
+        except Exception as exc:  # noqa: BLE001 - registry is data
+            return {"ok": False, "error": str(exc)[:300]}
+        downloads_dir = service.data_dir / "downloads" / session_name
+        return {"ok": True,
+                "downloads": [
+                    {"name": str(r.get("name") or r.get("filename") or ""),
+                     "filename": str(r.get("filename") or ""),
+                     "size": r.get("size"),
+                     "category": str(r.get("category") or ""),
+                     "started_at": r.get("started_at"),
+                     "url": str(r.get("url") or "")}
+                    for r in rows],
+                "downloads_dir": str(downloads_dir)}
+
+    def _browser_flows_dir(self) -> Any:
+        """Where named session-replay flows live (one JSON each)."""
+        return self.settings.resolve("data/browser-flows")
+
+    def _takeover_page_flows(self, grant: Any, action: str,
+                             body: dict[str, Any]) -> dict[str, Any]:
+        """Session replay: list / save / replay named flows.
+
+        A flow is a validated :class:`BrowserFlow` — the viewer
+        records what the owner did (navigate, click_at, type, key)
+        and saves it here; replay drives it on the session's live
+        tab in the background (the viewer polls ``list`` for the
+        ``last_run`` outcome). Steps the replay driver cannot
+        drive (extract, evaluate, download, …) fail the save
+        loudly instead of being silently skipped.
+        """
+        rec = self._user_session_for_grant(grant)
+        if rec is None:
+            return {"ok": False,
+                    "error": "flows can't be listed here — this page "
+                    "belongs to a Devon run, not a user session."}
+        action = (action or "list").strip().lower()
+        flows_dir = self._browser_flows_dir()
+        if action == "list":
+            from ...browser.flows import BrowserFlow
+
+            flows = []
+            if flows_dir.is_dir():
+                for path in sorted(flows_dir.glob("*.json")):
+                    try:
+                        raw = json.loads(path.read_text(
+                            encoding="utf-8"))
+                    except Exception:  # noqa: BLE001 - one bad file
+                        continue
+                    if not isinstance(raw, dict):
+                        continue
+                    flows.append({
+                        "name": str(raw.get("name") or path.stem),
+                        "steps": len(raw.get("steps") or []),
+                        "status": str(raw.get("status") or ""),
+                        "last_run": raw.get("last_run") or None})
+            return {"ok": True, "flows": flows}
+        if action == "save":
+            from ...browser.flows import BrowserFlow, FlowError
+
+            name = str(body.get("name") or "").strip()
+            steps = body.get("steps") or []
+            if not name or not re.match(
+                    r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$", name):
+                return {"ok": False,
+                        "error": "flow name: letters, digits, - and "
+                        "_ only, up to 64 chars"}
+            if not isinstance(steps, list) or not steps:
+                return {"ok": False,
+                        "error": "a flow needs at least one step"}
+            try:
+                flow = BrowserFlow(steps=steps, name=name)
+            except FlowError as exc:
+                return {"ok": False, "error": str(exc)[:300]}
+            undrivable = sorted(
+                {s.kind for s in flow.steps
+                 if s.kind not in _REPLAYABLE_STEP_KINDS})
+            if undrivable:
+                return {"ok": False,
+                        "error": "these steps can't be replayed: "
+                        + ", ".join(undrivable)
+                        + " — record a flow with navigate, click, "
+                        "click_at, fill, type, key, select, check, "
+                        "submit, scroll, wait, wait_text or back"}
+            flows_dir.mkdir(parents=True, exist_ok=True)
+            flow.save(flows_dir / f"{name}.json")
+            return {"ok": True, "flow": name,
+                    "steps": len(flow.steps)}
+        if action == "replay":
+            name = str(body.get("name") or "").strip()
+            path = flows_dir / f"{name}.json"
+            if not path.is_file():
+                return {"ok": False, "error": f"no flow {name!r}"}
+            threading.Thread(
+                target=self._replay_flow_on_session,
+                args=(rec.session_id, name, path),
+                name=f"flow-replay-{name}", daemon=True).start()
+            return {"ok": True, "flow": name,
+                    "note": f"replaying {name} on {rec.name} — watch "
+                    "the live view; /flows lists the outcome."}
+        return {"ok": False, "error": f"unknown flows action "
+                f"{action!r}"}
+
+    def _replay_flow_on_session(self, session_id: str, name: str,
+                                path: Any) -> None:
+        """Replay a named flow on a user session's live tab.
+
+        Background thread (the viewer polls ``/flows`` for the
+        outcome). Chromium / Devon: the SharedTab under the agent
+        lease (one driver at a time — the owner is told the tab
+        is busy when the lease refuses). External engines: a CDP
+        attach that disconnects when done, never stopping the
+        profile. The outcome lands in the flow file's
+        ``last_run``.
+        """
+        try:
+            from ...browser.flows import BrowserFlow
+
+            flow = BrowserFlow.load(path)
+        except Exception as exc:  # noqa: BLE001 - replay never raises
+            self._record_flow_run(path, "failed", str(exc)[:300])
+            return
+        store = self._user_session_store()
+        rec = store.find(session_id)
+        if rec is None:
+            self._record_flow_run(path, "failed", "session is gone")
+            return
+        browser = (rec.browser or "chromium")
+        try:
+            if browser in ("chromium", "devon"):
+                shared = self._shared_tab_for(session_id)
+                if shared is None:
+                    raise RuntimeError("no live tab to replay on")
+                if not shared.acquire_for_agent(
+                        by="owner", note=f"replaying flow {name}"):
+                    raise RuntimeError(
+                        "the tab is being driven by someone else — "
+                        "replay refused (one driver at a time)")
+                try:
+                    self._drive_flow_steps(shared, flow)
+                finally:
+                    shared.park(by="agent",
+                                note=f"flow {name} finished")
+            else:
+                http_base = (getattr(rec, "cdp_http_url", "")
+                             or "").strip()
+                if not http_base:
+                    raise RuntimeError("no CDP endpoint recorded")
+                from playwright.sync_api import sync_playwright
+
+                from ...browser.attached_page import AttachedPageTab
+                from ...browser.engines import (
+                    connect_attached, open_attached_page)
+
+                with sync_playwright() as pw:
+                    attached = connect_attached(pw, http_base)
+                    try:
+                        page = open_attached_page(
+                            attached, rec.url or "")
+                        tab = AttachedPageTab(page)
+                        tab.url = rec.url or ""
+                        self._drive_flow_steps(tab, flow)
+                    finally:
+                        try:
+                            attached.close()
+                        except Exception:  # noqa: BLE001 - disconnect
+                            _log.debug("flow replay disconnect failed",
+                                       exc_info=True)
+            self._record_flow_run(path, "done", "")
+        except Exception as exc:  # noqa: BLE001 - replay never raises
+            self._record_flow_run(path, "failed", str(exc)[:300])
+            _log.warning("flow replay %s failed: %s", name, exc)
+
+    @staticmethod
+    def _drive_flow_steps(tab: Any, flow: Any) -> None:
+        """Drive a validated flow's steps on a tab (any adapter).
+
+        ``wait`` steps carry milliseconds in ``value``; ``scroll``
+        targets are ``dx,dy`` (or a single downward distance);
+        ``click_at`` targets are normalised ``x,y``. Anything
+        outside :data:`_REPLAYABLE_STEP_KINDS` raises — a replay
+        never silently skips a step.
+        """
+        for step in flow.steps:
+            kind = (step.kind or "").strip().lower()
+            if kind == "navigate":
+                tab.navigate(step.target)
+            elif kind == "click":
+                tab.click(step.target)
+            elif kind == "click_at":
+                x, y = (float(p)
+                        for p in str(step.target).split(",", 1))
+                tab.click_norm(x, y)
+            elif kind == "fill":
+                tab.fill(step.target, step.value or "")
+            elif kind == "type":
+                tab.type_into_focused(step.value or "")
+            elif kind == "key":
+                tab.press_key(step.target)
+            elif kind == "select":
+                tab.select(step.target, step.value or "")
+            elif kind == "check":
+                tab.check(step.target)
+            elif kind == "submit":
+                tab.submit(step.target)
+            elif kind == "wait":
+                time.sleep(max(0.0, float(step.value or 0)) / 1000.0)
+            elif kind == "wait_text":
+                tab.wait_for_text(step.target)
+            elif kind == "scroll":
+                target = str(step.target or "0").strip()
+                if "," in target:
+                    dx, dy = (float(p)
+                              for p in target.split(",", 1))
+                else:
+                    dx, dy = 0.0, float(target)
+                tab.scroll_norm(dx, dy)
+            elif kind == "back":
+                tab.back()
+            else:
+                raise ValueError(
+                    f"flow step {kind!r} cannot be replayed")
+
+    @staticmethod
+    def _record_flow_run(path: Any, status: str, error: str) -> None:
+        """Stamp a flow file's ``last_run`` (best-effort)."""
+        try:
+            from pathlib import Path
+
+            p = Path(path)
+            raw = json.loads(p.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                return
+            raw["last_run"] = {"status": status, "error": error,
+                               "ts": time.time()}
+            p.write_text(json.dumps(raw, indent=2, sort_keys=True),
+                         encoding="utf-8")
+        except Exception:  # noqa: BLE001 - bookkeeping never gates
+            _log.debug("flow run record failed", exc_info=True)
+
+    def _user_session_for_grant(self, grant: Any) -> Any | None:
+        """The user session behind a takeover grant, or None.
+
+        User-session grants carry ``session_id``
+        ``user-session-<id>``; wall / run grants do not.
+        """
+        session_id = str(getattr(grant, "session_id", "") or "")
+        if not session_id.startswith("user-session-"):
+            return None
+        return self._user_session_store().get(
+            session_id[len("user-session-"):])
+
+    def _control_browser_start(self, tail: str, *, chat_key: str = "",
+                               message: Any = None) -> str:
+        """Owner-only: ``/browser start [url] [proxy <ref>] [browser <name>] [profile <id>]``.
+
+        Open the agent's browser for the OWNER to drive — no agent
+        task, no goal, no wall needed. A rendered tab opens on the
+        URL (or a blank tab with no URL — navigate from the
+        takeover page's address bar), a user session is recorded
+        (control: owner), and a takeover grant is issued at once
+        so the owner drives it through the live view. The link goes
+        to the owner's Telegram AND is returned here. The session
+        idles when the owner parks it and lives until
+        ``/browser close`` — it is never reaped by a timer.
+
+        ``proxy <ref>`` browses through one of the system's active
+        proxies (``/browser proxies`` lists them; ``direct`` = no
+        proxy). ``browser <name>`` picks the engine: ``chromium``
+        (Devon launches it herself) or an anti-detect app —
+        ``adspower`` / ``dolphin`` / ``octo`` / ``kameleo`` /
+        ``multilogin`` (``gologin`` is SDK-only, not wired yet).
+        An external engine needs ``profile <id>`` (the vendor
+        profile to start) and is refused honestly when the app is
+        not running on this box. Both choices are per-session and
+        switchable mid-session (``/browser proxy`` /
+        ``/browser browser``) — never a sticky binding. When
+        browser/proxy are omitted, the last-used pick is offered
+        as the default (a suggestion only — any explicit choice
+        overrides it).
+        """
+        if message is None or not self._is_operator(message):
+            return "browser start is owner-only — run it from the owner's chat."
+        url, proxy_ref, browser_name, profile_id, err = (
+            self._parse_browser_start(tail))
+        if err:
+            return err
+        store = self._user_session_store()
+        last = store.last_used()
+        used_last: list[str] = []
+        browser_explicit = bool(browser_name)
+        proxy_explicit = bool(proxy_ref)
+        if not browser_name:
+            browser_name = last.get("browser") or "chromium"
+            if last.get("browser"):
+                used_last.append(f"browser {browser_name}")
+        if not proxy_ref:
+            proxy_ref = last.get("proxy") or ""
+            if last.get("proxy"):
+                used_last.append(
+                    f"proxy {last.get('proxy_label') or proxy_ref}")
+        # A default is a suggestion, not an order: a last-used
+        # external browser without a named profile cannot start,
+        # so fall back to chromium and say so (instead of
+        # refusing a start the user asked for with no args).
+        # Devon's browser is exempt — it has a default profile
+        # (devon-main) and always starts without one named.
+        fallback_note = ""
+        if (browser_name not in ("chromium", "devon")
+                and not browser_explicit and not profile_id):
+            fallback_note = (
+                f"your last browser was {browser_name}, but no "
+                "profile was named — started on chromium instead; "
+                f"add browser {browser_name} profile <id> to use it.")
+            browser_name = "chromium"
+            used_last = [u for u in used_last
+                         if not u.startswith("browser ")]
+        from ...browser.engines import ENGINE_NAMES, describe_engines
+
+        if browser_name not in ENGINE_NAMES:
+            return (f"unknown browser {browser_name!r}.\n"
+                    + describe_engines())
+        if browser_name == "devon":
+            return self._control_browser_start_devon(
+                url, proxy_ref, profile_id, chat_key=chat_key,
+                message=message, used_last=used_last,
+                proxy_explicit=proxy_explicit)
+        if browser_name != "chromium":
+            return self._control_browser_start_external(
+                url, proxy_ref, browser_name, profile_id,
+                chat_key=chat_key, message=message,
+                used_last=used_last, proxy_explicit=proxy_explicit)
+        proxy_url, proxy_label, perr = self._resolve_proxy(proxy_ref)
+        if perr:
+            return perr
+        rec = store.start(url="" if url == "about:blank" else url,
+                          proxy=proxy_ref, proxy_label=proxy_label,
+                          browser=browser_name)
+        try:
+            service = self._browser_service_for_takeover()
+            # Same-tab hand-off: the tab opens on its own owner
+            # thread and stays there — Devon later drives THIS
+            # tab through the marshalled proxy, never a second
+            # tab (see _control_browser_give).
+            shared = self._open_shared_user_tab(
+                service, f"user-{rec.session_id}", url, proxy=proxy_url)
+            self._shared_tabs()[rec.session_id] = shared
+            tab = shared
+        except Exception as exc:  # noqa: BLE001 - playwright/config errors
+            store.close(rec.session_id, by="owner")
+            return f"browser start failed: could not open a live tab: {exc}"[:500]
+        store.set_tab(rec.session_id,
+                      str(getattr(tab, "tab_id", "") or ""))
+        store.set_cdp(rec.session_id, shared.cdp_http_url)
+        mgr = self._takeover_manager()
+        try:
+            from ...browser.service import RenderedTabTakeoverAdapter
+
+            grant = mgr.request_takeover(
+                session_id=f"user-session-{rec.session_id}",
+                url=str(getattr(tab, "url", "") or url),
+                task_label=f"user session {rec.name}",
+                signal_kind="user_session", attempts=[],
+                resume_state={"step": 0,
+                              "url": str(getattr(tab, "url", "") or url),
+                              "started_by": "owner",
+                              "user_session_id": rec.session_id,
+                              "proxy": proxy_ref,
+                              "proxy_label": proxy_label,
+                              "browser": browser_name},
+                tab=RenderedTabTakeoverAdapter(tab),
+                owner_chat=chat_key or "")
+        except RuntimeError as exc:
+            # H-28 fail: no public base URL configured. The tab IS
+            # open and the session IS recorded (idle) — only the
+            # link is missing. Say exactly what to set; do not
+            # present a dead link as working.
+            store.set_control(rec.session_id, "idle", by="owner",
+                              note="no takeover link issued")
+            return (f"your browser is open (session {rec.name} — "
+                    f"{url}), but I can't send you a link to drive "
+                    f"it yet: {exc}\nSet NM_TAKEOVER_BASE_URL to a "
+                    "public URL for this box, or "
+                    "NM_TAKEOVER_NO_PUBLIC_BASE=warn for a "
+                    "host-network-only link, then /browser take "
+                    f"{rec.name}.")
+        except Exception as exc:  # noqa: BLE001 - grant errors are data
+            return f"browser start failed: {exc}"[:500]
+        store.set_grant(rec.session_id, grant.token_hash[:8])
+        try:
+            self._takeover_notifier()(
+                f"Your browser is open — "
+                f"{getattr(tab, 'url', '') or url} "
+                f"(session {rec.name}). Drive it in the live view; "
+                "hand it to Devon from the page or with "
+                f"/browser give {rec.name}.",
+                grant.url)
+        except Exception:  # noqa: BLE001 - notify failure is reported
+            _log.warning("user session start notify failed", exc_info=True)
+        self._watch_takeover_grant(
+            mgr, grant, resume=None,
+            on_handback=self._user_session_handback(rec.session_id, mgr))
+        store.record_last_used(browser=browser_name,
+                               proxy=proxy_ref,
+                               proxy_label=proxy_label)
+        via = proxy_label or ("direct" if not proxy_ref else proxy_ref)
+        lines = [f"your browser is open: {grant.url}",
+                 f"session {rec.name} — {getattr(tab, 'url', '') or url} "
+                 f"({browser_name} via {via})",
+                 "Drive it in the live view — I also sent this link "
+                 "to your Telegram.",
+                 "Hand it to me any time: tap 🤖 Hand to Devon in "
+                 "the page, or /browser give "
+                 f"{rec.name} [goal]. Park it: ✅ Done in the page. "
+                 f"Switch proxy mid-session: /browser proxy "
+                 f"{rec.name} <proxy>. Switch browser: /browser "
+                 f"browser {rec.name} <name>. "
+                 f"Close the tab: /browser close {rec.name}."]
+        if used_last:
+            lines.append("using your last "
+                         + " + ".join(used_last)
+                         + " as the default — switch any time, "
+                           "nothing here is fixed.")
+        if fallback_note:
+            lines.append(fallback_note)
+        if getattr(grant, "needs_public_base", False):
+            from ...browser.takeover import public_base_warning
+            lines.insert(0, public_base_warning())
+        return "\n".join(lines)
+
+    # ── external engines (anti-detect apps) ───────────────────────
+    # The vendor app owns the profile; the takeover only needs
+    # its CDP endpoint. Start → ExternalTabAdapter (live URL +
+    # CDP base, read from the browser's /json/list) → grant →
+    # the Node frame server attaches exactly as it does for
+    # Chromium. No Playwright object is held here: the vendor
+    # browser is a separate process, and the adapter's reads are
+    # plain HTTP, so the control-endpoint thread can drive a
+    # switch without touching Playwright's thread.
+    def _control_browser_start_external(
+            self, url: str, proxy_ref: str, browser_name: str,
+            profile_id: str, *, chat_key: str = "",
+            message: Any = None,
+            used_last: list[str] | None = None,
+            proxy_explicit: bool = True) -> str:
+        """Start a user session on an external anti-detect engine.
+
+        The profile must exist in the app (this starts it, never
+        creates one). When a proxy is NAMED, the profile is
+        re-pointed at it BEFORE the start (the profile must be
+        stopped for that) — vendors without a verified re-point
+        call refuse the proxy+engine combination honestly instead
+        of starting on the wrong proxy; with no proxy named, the
+        profile's stored proxy applies untouched and the session
+        says so.
+        """
+        from ...browser.engines import (
+            EngineError, ExternalTabAdapter, engine_registry,
+            probe_engine, set_profile_proxy, start_profile,
+            stop_profile)
+
+        info = engine_registry()[browser_name]
+        available, reason = probe_engine(browser_name)
+        if not available:
+            return (f"can't start on {browser_name}: {reason}\n"
+                    "Start the app on this box first, or use "
+                    "chromium.")
+        if not profile_id:
+            return (f"{browser_name} needs a profile id: "
+                    f"{info.profile_hint}\n"
+                    "e.g. /browser start "
+                    f"{url if url != 'about:blank' else '<url>'} "
+                    f"browser {browser_name} profile <id>")
+        # Resolve the proxy first: a named proxy must be
+        # checkable before anything is started. A proxy that
+        # only arrived as the last-used default is the choice
+        # for this start too — except on a manual engine, where
+        # it cannot be applied: then it is dropped (the stored
+        # proxy applies) and the reply says so, instead of
+        # refusing a start the user asked for with no proxy arg.
+        proxy_url = ""
+        proxy_label = ""
+        dropped_proxy_note = ""
+        dropped_proxy_ref = ""
+        dropped_proxy_label = ""
+        if proxy_ref:
+            proxy_url, proxy_label, perr = self._resolve_proxy(proxy_ref)
+            if perr:
+                return perr
+        if proxy_ref and info.proxy_repoint == "manual":
+            if proxy_explicit:
+                return (f"{browser_name} profiles carry their own "
+                        "stored proxy — there is no verified API to "
+                        "re-point one. Change the proxy in the "
+                        f"{info.display} app, then start without a "
+                        "proxy (the stored proxy applies), or pick a "
+                        "profile already on that proxy.")
+            dropped_proxy_ref = proxy_ref
+            dropped_proxy_label = proxy_label
+            dropped_proxy_note = (
+                f"your last proxy ({proxy_label or proxy_ref}) "
+                f"could not be applied to {browser_name} — its "
+                "profiles carry their stored proxy. Started on "
+                "the stored proxy instead.")
+            proxy_ref = ""
+            proxy_url = ""
+            proxy_label = "stored profile proxy"
+            # The reply's "using your last …" line must not claim
+            # the dropped proxy was used — drop that entry.
+            used_last = [u for u in (used_last or [])
+                         if not u.startswith("proxy ")]
+        if proxy_ref:
+            # Re-point the STOPPED profile (it is stopped — it
+            # has not been started yet), then start it.
+            try:
+                note = set_profile_proxy(browser_name, profile_id,
+                                         proxy_url)
+            except EngineError as exc:
+                return str(exc)
+            _log.info("external profile proxy: %s", note)
+        else:
+            proxy_label = "stored profile proxy"
+        try:
+            profile = start_profile(browser_name, profile_id)
+        except EngineError as exc:
+            return f"can't start {browser_name} profile {profile_id}: {exc}"[:500]
+        adapter = ExternalTabAdapter(
+            profile.http_base, url if url != "about:blank" else "",
+            engine=browser_name, profile_id=profile.profile_id)
+        store = self._user_session_store()
+        rec = store.start(url="" if url == "about:blank" else url,
+                          proxy=proxy_ref, proxy_label=proxy_label,
+                          browser=browser_name,
+                          profile_id=profile.profile_id)
+        store.set_tab(rec.session_id, adapter.tab_id)
+        grant, err = self._issue_user_grant(
+            rec, adapter, url if url != "about:blank" else "about:blank",
+            proxy_ref=proxy_ref, proxy_label=proxy_label,
+            browser_name=browser_name,
+            profile_id=profile.profile_id, chat_key=chat_key)
+        if err:
+            # H-28 (or another grant failure): the profile stays
+            # running and the session stays recorded (idle) — the
+            # same shape as the chromium path. Stop nothing.
+            return err
+        # A dropped proxy stays the last-used suggestion: it was
+        # not applied to THIS engine, but it is still the user's
+        # preferred proxy — the next chromium start should offer
+        # it again instead of forgetting it.
+        store.record_last_used(browser=browser_name,
+                               proxy=dropped_proxy_ref or proxy_ref,
+                               proxy_label=dropped_proxy_label
+                               or proxy_label)
+        try:
+            self._takeover_notifier()(
+                f"Your browser is open on {browser_name} "
+                f"(profile {profile.profile_id}) — "
+                f"{url} (session {rec.name}). Drive it in the live "
+                "view; hand it to Devon from the page or with "
+                f"/browser give {rec.name}.",
+                grant.url)
+        except Exception:  # noqa: BLE001 - notify failure is reported
+            _log.warning("user session start notify failed", exc_info=True)
+        via = proxy_label or ("direct" if not proxy_ref else proxy_ref)
+        lines = [f"your browser is open: {grant.url}",
+                 f"session {rec.name} — {url} "
+                 f"({browser_name} profile {profile.profile_id} "
+                 f"via {via})",
+                 "Drive it in the live view — I also sent this link "
+                 "to your Telegram.",
+                 "Hand it to me any time: tap 🤖 Hand to Devon in "
+                 "the page, or /browser give "
+                 f"{rec.name} [goal]. Park it: ✅ Done in the page. "
+                 f"Switch proxy mid-session: /browser proxy "
+                 f"{rec.name} <proxy>. Switch browser: /browser "
+                 f"browser {rec.name} <name>. "
+                 f"Close the tab: /browser close {rec.name}.",
+                 "Cookies live in the vendor profile, not in "
+                 "Devon's cookie estate — a login earned here "
+                 "stays in this profile."]
+        if dropped_proxy_note:
+            lines.append(dropped_proxy_note)
+        if used_last:
+            lines.append("using your last "
+                         + " + ".join(used_last)
+                         + " as the default — switch any time, "
+                           "nothing here is fixed.")
+        if getattr(grant, "needs_public_base", False):
+            from ...browser.takeover import public_base_warning
+            lines.insert(0, public_base_warning())
+        return "\n".join(lines)
+
+    def _issue_user_grant(self, rec: Any, adapter: Any, url: str, *,
+                          proxy_ref: str, proxy_label: str,
+                          browser_name: str, profile_id: str = "",
+                          chat_key: str = "") -> tuple[Any, str]:
+        """Issue a fresh takeover grant for a user session's tab.
+
+        Returns ``(grant, error)`` — ``error`` is "" on success.
+        On H-28 (no public base URL) the session is parked idle
+        and ``error`` carries the instructions, exactly like the
+        chromium start path; the tab/profile itself stays open.
+        """
+        store = self._user_session_store()
+        mgr = self._takeover_manager()
+        try:
+            grant = mgr.request_takeover(
+                session_id=f"user-session-{rec.session_id}",
+                url=url, task_label=f"user session {rec.name}",
+                signal_kind="user_session", attempts=[],
+                resume_state={"step": 0, "url": url,
+                              "started_by": "owner",
+                              "user_session_id": rec.session_id,
+                              "proxy": proxy_ref,
+                              "proxy_label": proxy_label,
+                              "browser": browser_name,
+                              "profile_id": profile_id},
+                tab=adapter, owner_chat=chat_key or "")
+        except RuntimeError as exc:
+            store.set_control(rec.session_id, "idle", by="owner",
+                              note="no takeover link issued")
+            return None, (f"your browser is open (session "
+                          f"{rec.name} — {url}), but I can't send "
+                          f"you a link to drive it yet: {exc}\nSet "
+                          "NM_TAKEOVER_BASE_URL to a public URL for "
+                          "this box, or NM_TAKEOVER_NO_PUBLIC_BASE="
+                          "warn for a host-network-only link, then "
+                          f"/browser take {rec.name}.")
+        except Exception as exc:  # noqa: BLE001 - grant errors are data
+            return None, f"browser start failed: {exc}"[:500]
+        store.set_grant(rec.session_id, grant.token_hash[:8])
+        self._watch_takeover_grant(
+            mgr, grant, resume=None,
+            on_handback=self._user_session_handback(rec.session_id, mgr))
+        return grant, ""
+
+    def _stop_user_tab(self, rec: Any) -> None:
+        """Stop a user session's live tab. External engine: stop
+        the vendor profile (its state saves on stop). Chromium /
+        Devon's browser: close the rendered tab ON ITS OWNER
+        THREAD (Playwright is thread-bound — closing from the
+        command thread would fail the thread check) and drop the
+        shared tab. Best-effort — never raises."""
+        browser = (rec.browser or "chromium")
+        if browser not in ("chromium", "devon"):
+            if getattr(rec, "profile_id", ""):
+                try:
+                    from ...browser.engines import stop_profile
+
+                    stop_profile(browser, rec.profile_id)
+                except Exception:  # noqa: BLE001 - stop is best-effort
+                    _log.debug("external profile stop failed",
+                               exc_info=True)
+            return
+        shared = self._shared_tab_for(rec.session_id)
+        if shared is not None:
+            tab_id = str(getattr(shared, "tab_id", "") or "")
+            service = (self._devon_browser().service
+                       if browser == "devon"
+                       else self._browser_service_for_takeover())
+            if tab_id:
+                try:
+                    shared.call(service.close_rendered_tab, tab_id)
+                except Exception:  # noqa: BLE001 - tab may be gone
+                    _log.debug("session tab close failed", exc_info=True)
+            self._drop_shared_tab(rec.session_id)
+            return
+        if getattr(rec, "tab_id", ""):
+            try:
+                service = (self._devon_browser().service
+                           if browser == "devon"
+                           else self._browser_service_for_takeover())
+                service.close_rendered_tab(rec.tab_id)
+            except Exception:  # noqa: BLE001 - tab may be gone
+                _log.debug("session tab close failed", exc_info=True)
+
+    # ── per-session proxy + browser ─────────────────────────────────
+    # Proxy selection comes from the system's active proxy pool
+    # (the pool the proxy lab feeds with proven proxies); the
+    # browser choice is per-session and switchable mid-session.
+    # Neither is a constant/sticky binding: switching relaunches
+    # the tab (Playwright launch is where proxy + engine are set —
+    # a running Chromium cannot change them), cookies carry via
+    # the per-session storage state, and a fresh takeover grant
+    # (new link) is issued. The old tab is only closed AFTER the
+    # new one loads, so a failed switch never loses the session.
+    def _parse_browser_start(self, tail: str) -> tuple[str, str, str, str, str]:
+        """Parse ``/browser start`` args.
+
+        Returns ``(url, proxy_ref, browser_name, profile_id,
+        error)`` — ``error`` is "" on success. ``browser_name``
+        is "" when omitted (the caller applies the last-used
+        suggestion, else chromium); ``proxy_ref`` is "" when
+        omitted (same). ``proxy <ref>``, ``browser <name>`` and
+        ``profile <id>`` may come in any order, after the URL.
+        """
+        url = "about:blank"
+        proxy_ref = ""
+        browser_name = ""
+        profile_id = ""
+        tokens = (tail or "").strip().split()
+        i = 0
+        seen_url = False
+        while i < len(tokens):
+            low = tokens[i].lower()
+            if low == "proxy" and i + 1 < len(tokens):
+                proxy_ref = tokens[i + 1]
+                i += 2
+            elif low == "browser" and i + 1 < len(tokens):
+                browser_name = tokens[i + 1].lower()
+                i += 2
+            elif low == "profile" and i + 1 < len(tokens):
+                profile_id = tokens[i + 1]
+                i += 2
+            elif not seen_url and tokens[i].startswith(
+                    ("http://", "https://")):
+                url = tokens[i]
+                seen_url = True
+                i += 1
+            else:
+                return ("", "", "", "", "usage: /browser start [url] "
+                        "[proxy <ref>] [browser <name>] "
+                        "[profile <id>] — e.g. "
+                        "/browser start https://example.test/ "
+                        "proxy uk-1 browser octo profile "
+                        "<uuid>")
+        return url, proxy_ref, browser_name, profile_id, ""
+
+    def _proxy_pool(self) -> Any:
+        """The system's active proxy pool, or None.
+
+        Built from the context vault via the connector registry
+        (the proxylab bridge's own convention). None when the
+        context carries no vault or the pool cannot be built —
+        proxy commands then say so honestly instead of raising.
+        """
+        if getattr(self, "_proxy_pool_tried", False):
+            return getattr(self, "_proxy_pool_inst", None)
+        with _INIT_LOCK:
+            if getattr(self, "_proxy_pool_tried", False):
+                return getattr(self, "_proxy_pool_inst", None)
+            self._proxy_pool_tried = True
+            pool: Any = None
+            try:
+                vault = getattr(getattr(self, "context", None),
+                                "vault", None)
+                if vault is not None:
+                    import importlib
+
+                    registry_mod = importlib.import_module(
+                        "nomorals.connectors.registry")
+                    pool = registry_mod.create_connector(
+                        "proxypool", vault)
+            except Exception:  # noqa: BLE001 - pool is best-effort
+                _log.debug("proxy pool unavailable", exc_info=True)
+                pool = None
+            self._proxy_pool_inst = pool
+            return pool
+
+    @staticmethod
+    def _mask_proxy_url(proxy_url: str) -> str:
+        """``scheme://host:port`` — auth stripped for display/logs."""
+        try:
+            from urllib.parse import urlparse
+
+            parsed = urlparse(proxy_url)
+            host = parsed.hostname or ""
+            port = f":{parsed.port}" if parsed.port else ""
+            return f"{parsed.scheme or 'http'}://{host}{port}"
+        except Exception:  # noqa: BLE001 - display never raises
+            return "proxy"
+
+    def _resolve_proxy(self, ref: str) -> tuple[str, str, str]:
+        """Resolve a proxy ref to ``(proxy_url, label, error)``.
+
+        ``""``/``direct`` = no proxy. Otherwise the ref is matched
+        against the active pool (id or endpoint substring,
+        case-insensitive); a pool hit is checked on demand right
+        now (the picker contract — a proxy that passed 30 minutes
+        ago may already be dead) and, on failure, the next fresh
+        proxy is tried automatically (same country first) and the
+        label says so. A hit returns its authenticated URL
+        (secret — passed to the browser only, never displayed) and
+        its masked endpoint as the label. A ref that already looks
+        like a proxy URL (``scheme://host:port``) is the owner's
+        own proxy and is used as-is. Anything else is an honest
+        error naming the pool.
+        """
+        ref = (ref or "").strip()
+        if not ref or ref.lower() in ("direct", "none", "off"):
+            return "", "direct", ""
+        pool = self._proxy_pool()
+        if pool is not None:
+            try:
+                rows = pool.list_proxies() or []
+            except Exception:  # noqa: BLE001 - pool read is data
+                rows = []
+            low = ref.lower()
+            hit = None
+            for row in rows:
+                ident = str(row.get("id") or "")
+                endpoint = str(row.get("url") or "")
+                if ident.lower() == low or endpoint.lower() == low:
+                    hit = row
+                    break
+            if hit is None:
+                for row in rows:
+                    ident = str(row.get("id") or "")
+                    endpoint = str(row.get("url") or "")
+                    if low in ident.lower() or low in endpoint.lower():
+                        hit = row
+                        break
+            if hit is not None:
+                checked, label, url_with_auth = self._check_pool_proxy(
+                    pool, hit)
+                if checked:
+                    return url_with_auth, label, ""
+                # The named proxy failed its check-on-demand:
+                # auto-next from the fresh pool (same country
+                # first, then anywhere), never silently retry the
+                # dead entry.
+                try:
+                    from ...browser.proxy_picker import picker_rows
+
+                    country = str(hit.get("country") or "")
+                    tried = {str(hit.get("id") or "")}
+                    candidates: list[dict[str, Any]] = []
+                    if country:
+                        candidates.extend(
+                            picker_rows(pool, country=country))
+                    candidates.extend(picker_rows(pool))
+                    for row in candidates:
+                        if str(row.get("id") or "") in tried:
+                            continue
+                        tried.add(str(row.get("id") or ""))
+                        nxt = self._check_pool_proxy(pool, row)
+                        if nxt[0]:
+                            auto_label = (
+                                f"{nxt[1]} (auto: "
+                                f"{self._mask_proxy_url(str(hit.get('url') or ''))} "
+                                "failed its check)")
+                            return nxt[2], auto_label, ""
+                except Exception:  # noqa: BLE001 - picker is data
+                    pass
+                return "", "", (
+                    f"proxy {ref!r} failed its check and no fresh "
+                    "replacement was found — pick another from "
+                    "/browser proxies, or browse direct.")
+        if "://" in ref:
+            return ref, self._mask_proxy_url(ref), ""
+        if ":" in ref and "/" not in ref:
+            return f"http://{ref}", self._mask_proxy_url(
+                f"http://{ref}"), ""
+        pool_note = (" — /browser proxies lists the pool"
+                     if pool is not None else
+                     " (no proxy pool on this box)")
+        return "", "", (f"no proxy {ref!r} in the active pool"
+                        f"{pool_note}; use a pool id, an endpoint, "
+                        "or a full proxy URL.")
+
+    def _check_pool_proxy(
+            self, pool: Any, row: dict[str, Any]
+            ) -> tuple[bool, str, str]:
+        """Check one pool proxy on demand, right now.
+
+        Returns ``(ok, label, url_with_auth)``. ``row`` is a pool
+        public view (``url``) or a picker row (``masked_url``).
+        A failed check demotes the proxy via ``record_failure``
+        so the pool stops offering it. Pools without a
+        ``health_check`` are trusted as listed (the check is
+        best-effort, never a gate that breaks a pool without one).
+        """
+        proxy_id = str(row.get("id") or "")
+        endpoint = str(row.get("url") or row.get("masked_url") or "")
+        label = self._mask_proxy_url(endpoint) if endpoint else proxy_id
+        checker = getattr(pool, "health_check", None)
+        if callable(checker) and proxy_id:
+            try:
+                checker(proxy_id)
+            except Exception as exc:  # noqa: BLE001 - dead proxy
+                _log.info("proxy %s failed check-on-demand (%s)",
+                          label, exc)
+                recorder = getattr(pool, "record_failure", None)
+                if callable(recorder):
+                    try:
+                        recorder(proxy_id, str(exc))
+                    except Exception:  # noqa: BLE001 - best effort
+                        pass
+                return False, label, ""
+        try:
+            details = pool.get_proxy(proxy_id)
+            url_with_auth = str(details.get("url_with_auth") or "")
+        except Exception:  # noqa: BLE001 - pool read is data
+            url_with_auth = ""
+        if not url_with_auth:
+            return False, label, ""
+        return True, label, url_with_auth
+
+    def _relaunch_user_tab(self, rec: Any, *, proxy_url: str,
+                           proxy_ref: str, proxy_label: str,
+                           browser_name: str, chat_key: str = "",
+                           profile_id: str = "") -> tuple[Any, Any, str]:
+        """Relaunch a user session's tab through a new proxy/engine.
+
+        Opens the NEW tab first (same per-session service name, so
+        cookies/storage carry; current URL, so the owner lands back
+        where they were), then closes the old tab and issues a fresh
+        takeover grant. The new tab is a SharedTab on the right
+        service (the takeover service for chromium, Devon's own
+        service for devon — with her profile's fingerprint and
+        canvas script), and the old shared tab is closed on ITS
+        owner thread. Returns ``(tab, grant, error)`` — on error
+        the old tab is untouched and ``tab``/``grant`` are None.
+        """
+        store = self._user_session_store()
+        is_devon = (browser_name or "") == "devon"
+        if is_devon:
+            devon = self._devon_browser()
+            name = (profile_id or getattr(rec, "profile_id", "")
+                    or "").strip() or devon.store.ensure_default().name
+            if devon.store.get(name) is None:
+                return None, None, (f"no Devon profile {name!r}.\n"
+                                    + devon.store.describe())
+            service = devon.service
+        else:
+            service = self._browser_service_for_takeover()
+            name = ""
+        cur_url = (rec.url or "").strip()
+        if not cur_url:
+            from ...browser.sessions import find_live_tab
+
+            found = find_live_tab(rec.name)
+            if found is not None:
+                cur_url = str(found.get("url") or "").strip()
+        if not cur_url:
+            cur_url = "about:blank"
+        try:
+            if is_devon:
+                new_tab = devon.open_tab(name, cur_url,
+                                         proxy=proxy_url)
+            else:
+                new_tab = self._open_shared_user_tab(
+                    service, f"user-{rec.session_id}", cur_url,
+                    proxy=proxy_url)
+        except Exception as exc:  # noqa: BLE001 - relaunch is data
+            return None, None, (f"could not reopen {rec.name} "
+                                f"through {proxy_label}: {exc} — "
+                                "the old tab is untouched.")
+        old_tab_id = (rec.tab_id or "").strip()
+        new_tab_id = str(getattr(new_tab, "tab_id", "") or "")
+        old_shared = self._shared_tabs().get(rec.session_id)
+        if old_shared is not None and old_shared is not new_tab:
+            # Close the old tab on ITS owner thread, against ITS
+            # service (the old browser's — a switch changes the
+            # service too), then swap the cache.
+            if old_tab_id and old_tab_id != new_tab_id:
+                old_service = (
+                    self._devon_browser().service
+                    if (rec.browser or "") == "devon"
+                    else self._browser_service_for_takeover())
+                try:
+                    old_shared.call(old_service.close_rendered_tab,
+                                    old_tab_id)
+                except Exception:  # noqa: BLE001 - close is best-effort
+                    _log.debug("relaunch old tab close failed",
+                               exc_info=True)
+            self._drop_shared_tab(rec.session_id)
+        elif old_tab_id and old_tab_id != new_tab_id:
+            try:
+                service.close_rendered_tab(old_tab_id)
+            except Exception:  # noqa: BLE001 - close is best-effort
+                _log.debug("relaunch old tab close failed", exc_info=True)
+        self._shared_tabs()[rec.session_id] = new_tab
+        store.set_tab(rec.session_id, new_tab_id)
+        store.set_cdp(rec.session_id, new_tab.cdp_http_url)
+        if is_devon:
+            store.set_profile(rec.session_id, name)
+        mgr = self._takeover_manager()
+        old_grant = mgr.grant_for_session(f"user-session-{rec.session_id}")
+        if old_grant is not None:
+            try:
+                mgr.mark_done(old_grant, note="relaunched")
+            except Exception:  # noqa: BLE001 - best-effort
+                _log.debug("relaunch old grant close failed", exc_info=True)
+        try:
+            from ...browser.service import RenderedTabTakeoverAdapter
+
+            grant = mgr.request_takeover(
+                session_id=f"user-session-{rec.session_id}",
+                url=str(getattr(new_tab, "url", "") or cur_url),
+                task_label=f"user session {rec.name}",
+                signal_kind="user_session", attempts=[],
+                resume_state={"step": 0,
+                              "url": str(getattr(new_tab, "url", "")
+                                         or cur_url),
+                              "started_by": "owner",
+                              "user_session_id": rec.session_id,
+                              "proxy": proxy_ref,
+                              "proxy_label": proxy_label,
+                              "browser": browser_name},
+                tab=RenderedTabTakeoverAdapter(new_tab),
+                owner_chat=chat_key or "")
+        except Exception as exc:  # noqa: BLE001 - grant errors are data
+            return new_tab, None, (f"the tab reopened through "
+                                   f"{proxy_label}, but no takeover "
+                                   f"link could be issued: {exc}")
+        store.set_grant(rec.session_id, grant.token_hash[:8])
+        self._watch_takeover_grant(
+            mgr, grant, resume=None,
+            on_handback=self._user_session_handback(rec.session_id, mgr))
+        return new_tab, grant, ""
+
+    def _control_browser_start_devon(
+            self, url: str, proxy_ref: str, profile_id: str, *,
+            chat_key: str = "", message: Any = None,
+            used_last: list[str] | None = None,
+            proxy_explicit: bool = False) -> str:
+        """Owner-only: start a tab in DEVON'S OWN browser.
+
+        ``/browser start <url> browser devon [profile <name>]``.
+        Her profiles, her fingerprint, her storage state, her
+        estate — never the user's chromium tab. The tab is a
+        SharedTab on Devon's service, so the same live-view link
+        and the same-tab hand-off apply (see _control_browser_give).
+        """
+        if message is None or not self._is_operator(message):
+            return ("browser start is owner-only — run it from the "
+                    "owner's chat.")
+        store = self._user_session_store()
+        proxy_url, proxy_label, perr = self._resolve_proxy(proxy_ref)
+        if perr:
+            return perr
+        devon = self._devon_browser()
+        name = (profile_id or "").strip()
+        if not name:
+            name = devon.store.ensure_default().name
+        if devon.store.get(name) is None:
+            return (f"no Devon profile {name!r}.\n"
+                    + devon.store.describe())
+        rec = store.start(url="" if url == "about:blank" else url,
+                          proxy=proxy_ref, proxy_label=proxy_label,
+                          browser="devon", profile_id=name)
+        try:
+            shared = devon.open_tab(name, url, proxy=proxy_url)
+            self._shared_tabs()[rec.session_id] = shared
+        except Exception as exc:  # noqa: BLE001 - playwright/config errors
+            store.close(rec.session_id, by="owner")
+            return (f"browser start failed: could not open a live "
+                    f"tab in Devon's browser: {exc}")[:500]
+        store.set_tab(rec.session_id,
+                      str(getattr(shared, "tab_id", "") or ""))
+        store.set_cdp(rec.session_id, shared.cdp_http_url)
+        mgr = self._takeover_manager()
+        try:
+            from ...browser.service import RenderedTabTakeoverAdapter
+
+            grant = mgr.request_takeover(
+                session_id=f"user-session-{rec.session_id}",
+                url=str(getattr(shared, "url", "") or url),
+                task_label=f"user session {rec.name} (Devon's browser)",
+                signal_kind="user_session", attempts=[],
+                resume_state={"step": 0,
+                              "url": str(getattr(shared, "url", "") or url),
+                              "started_by": "owner",
+                              "user_session_id": rec.session_id,
+                              "proxy": proxy_ref,
+                              "proxy_label": proxy_label,
+                              "browser": "devon",
+                              "profile_id": name},
+                tab=RenderedTabTakeoverAdapter(shared),
+                owner_chat=chat_key or "")
+        except RuntimeError as exc:
+            # H-28 fail: no public base URL configured. The tab IS
+            # open in Devon's browser and the session IS recorded
+            # (idle) — only the link is missing.
+            store.set_control(rec.session_id, "idle", by="owner",
+                              note="no takeover link issued")
+            return (f"Devon's browser is open (session {rec.name} — "
+                    f"{url}, profile {name}), but I can't send you "
+                    f"a link to drive it yet: {exc}\nSet "
+                    "NM_TAKEOVER_BASE_URL to a public URL for this "
+                    "box, or NM_TAKEOVER_NO_PUBLIC_BASE=warn for a "
+                    "host-network-only link, then /browser take "
+                    f"{rec.name}.")
+        except Exception as exc:  # noqa: BLE001 - grant errors are data
+            return f"browser start failed: {exc}"[:500]
+        store.set_grant(rec.session_id, grant.token_hash[:8])
+        try:
+            self._takeover_notifier()(
+                f"Devon's browser is open — "
+                f"{getattr(shared, 'url', '') or url} "
+                f"(session {rec.name}, profile {name}). Drive it in "
+                "the live view; hand it to Devon from the page or "
+                f"with /browser give {rec.name}.",
+                grant.url)
+        except Exception:  # noqa: BLE001 - notify failure is reported
+            _log.warning("user session start notify failed", exc_info=True)
+        self._watch_takeover_grant(
+            mgr, grant, resume=None,
+            on_handback=self._user_session_handback(rec.session_id, mgr))
+        via = (proxy_label or ("direct" if not proxy_ref else proxy_ref))
+        lines = [f"Devon's browser is open: {grant.url}",
+                 f"session {rec.name} — {url} "
+                 f"(Devon's profile {name} via {via})",
+                 "This is HER browser, not yours — her profiles, "
+                 "her logins, her storage. Drive it in the live "
+                 "view — I also sent this link to your Telegram.",
+                 "Hand it to her any time: tap 🤖 Hand to Devon in "
+                 f"the page, or /browser give {rec.name} [goal]. "
+                 f"Park it: ✅ Done in the page. Switch proxy "
+                 f"mid-session: /browser proxy {rec.name} <proxy>. "
+                 f"Close the tab: /browser close {rec.name}.",
+                 "Cookies live in Devon's own estate — a login "
+                 "earned here stays in HER browser, never in yours."]
+        if used_last:
+            lines.append("using your last "
+                         + " + ".join(used_last)
+                         + " as the default — switch any time, "
+                           "nothing here is fixed.")
+        return "\n".join(lines)
+
+    def _control_browser_devon(self, tail: str, *, chat_key: str = "",
+                               message: Any = None) -> str:
+        """Owner-only: ``/browser devon …`` — Devon's OWN browser.
+
+        ``profiles`` — list her profiles; ``profile create <name>
+        [preset <p>] [proxy <ref>] [browser <engine>]`` — a new
+        profile in her built-in browser, or (browser <engine>) a
+        vendor profile created + claimed as hers; ``profile delete
+        <name>``; ``profile claim <engine> <profile-id>
+        [name <n>]`` — claim an existing vendor-app profile as
+        hers; ``profile list <engine>`` — the app's own profile
+        list; ``start [url] [profile <name>] [proxy <ref>]
+        [goal …]`` — she opens her browser and drives it; no
+        args — status (her browser, profiles, live tabs).
+        Secrets (proxy passwords, tokens) are never printed:
+        the store masks them on describe.
+        """
+        if message is None or not self._is_operator(message):
+            return ("Devon's browser is owner-managed — run it from "
+                    "the owner's chat.")
+        parts = (tail or "").strip().split()
+        devon = self._devon_browser()
+        if not parts:
+            return devon.describe()
+        verb = parts[0].lower()
+        if verb == "profiles":
+            return devon.store.describe()
+        if verb == "profile":
+            return self._control_browser_devon_profile(
+                parts[1:], chat_key=chat_key, message=message)
+        if verb == "start":
+            # She opens HER browser and drives it: open the tab
+            # on her service (owner grant issued, so the owner
+            # can watch), then hand the SAME tab to her.
+            rest = (tail or "").strip()[len("start"):].strip()
+            url = ""
+            goal = ""
+            profile = ""
+            proxy_ref = ""
+            tokens = rest.split()
+            if tokens and tokens[0].lower() not in (
+                    "profile", "proxy", "goal"):
+                url = tokens[0]
+                rest = " ".join(tokens[1:])
+            # key/value pairs: profile <name>, proxy <ref>, goal <…>
+            kv = _parse_kv(rest)
+            profile = kv.get("profile", "")
+            proxy_ref = kv.get("proxy", "")
+            goal = kv.get("goal", "")
+            url = url or "about:blank"
+            # Reuse the owner start (issues the live-view link),
+            # then give the same tab to Devon.
+            opened = self._control_browser_start_devon(
+                url, proxy_ref, profile, chat_key=chat_key,
+                message=message)
+            if not opened.startswith("Devon's browser is open:"):
+                return opened
+            store = self._user_session_store()
+            # The session name is in the open reply
+            # ("session <name> — <url>"); look it up rather than
+            # guessing the newest record.
+            match = re.search(r"session (\S+) —", opened)
+            rec = (store.find(match.group(1)) if match else None)
+            if rec is None:
+                return opened
+            if not goal:
+                goal = f"drive Devon's browser from {url}"
+            return self._control_browser_give(
+                f"{rec.name} {goal}", chat_key=chat_key,
+                message=message)
+        return ("usage: /browser devon [profiles | profile create "
+                "<name> [preset <p>] [proxy <ref>] [browser <engine>]"
+                " | profile delete <name> | profile claim <engine> "
+                "<profile-id> [name <n>] | profile list <engine> | "
+                "start [url] [profile <name>] [proxy <ref>] "
+                "[goal <…>]]")
+
+    def _control_browser_devon_profile(self, parts: list[str], *,
+                                       chat_key: str = "",
+                                       message: Any = None) -> str:
+        """``/browser devon profile …`` subcommands."""
+        devon = self._devon_browser()
+        if not parts:
+            return devon.store.describe()
+        verb = parts[0].lower()
+        if verb == "create":
+            if len(parts) < 2:
+                return ("usage: /browser devon profile create <name> "
+                        "[preset <p>] [proxy <ref>] "
+                        "[browser <engine>]")
+            name = parts[1]
+            kv = _parse_kv(" ".join(parts[2:]))
+            preset = kv.get("preset", "")
+            engine = kv.get("browser", "").lower()
+            proxy_ref = kv.get("proxy", "")
+            proxy_url, proxy_label, perr = ("", "", "")
+            if proxy_ref:
+                proxy_url, proxy_label, perr = (
+                    self._resolve_proxy(proxy_ref))
+                if perr:
+                    return perr
+            if engine and engine != "devon":
+                # A vendor profile, created + claimed as Devon's.
+                # Only AdsPower's create call is verified — the
+                # rest refuse honestly (see engines.create_profile).
+                from ...browser.engines import (
+                    EngineError, create_profile)
+                try:
+                    vendor_id = create_profile(
+                        engine, name, proxy_url=proxy_url)
+                except EngineError as exc:
+                    return str(exc)
+                try:
+                    rec = devon.store.claim_vendor_profile(
+                        engine, vendor_id, name=name,
+                        proxy=proxy_url, proxy_label=proxy_label)
+                except Exception as exc:  # noqa: BLE001 - store data
+                    return (f"the {engine} profile was created "
+                            f"({vendor_id}) but claiming it as "
+                            f"Devon's failed: {exc} — claim it with "
+                            f"/browser devon profile claim {engine} "
+                            f"{vendor_id} name {name}")
+                return (f"Devon's {engine} profile is ready: "
+                        f"{rec.name} (vendor profile {vendor_id}, "
+                        f"via {proxy_label or 'stored proxy'}).\n"
+                        f"Drive it with /browser start <url> "
+                        f"browser {engine} profile {vendor_id} — "
+                        "she drives HER profile, never yours.")
+            try:
+                rec = devon.store.create(
+                    name, preset=preset or "windows-chrome",
+                    proxy=proxy_url, proxy_label=proxy_label)
+            except Exception as exc:  # noqa: BLE001 - store data
+                return str(exc)
+            return (f"Devon's profile is ready: {rec.name} "
+                    f"({rec.preset}, {rec.viewport.get('width')}x"
+                    f"{rec.viewport.get('height')}, via "
+                    f"{proxy_label or 'direct'}).\nOpen it with "
+                    f"/browser start <url> browser devon profile "
+                    f"{rec.name}.")
+        if verb == "delete":
+            if len(parts) < 2:
+                return ("usage: /browser devon profile delete <name>")
+            name = parts[1]
+            if name in devon.live_profile_names():
+                return (f"Devon's profile {name!r} has a live tab — "
+                        "close it first (/browser close <session>).")
+            gone = devon.store.delete(name)
+            if gone is None:
+                return (f"no Devon profile {name!r}.\n"
+                        + devon.store.describe())
+            return f"Devon's profile {name!r} is deleted."
+        if verb == "claim":
+            if len(parts) < 3:
+                return ("usage: /browser devon profile claim <engine> "
+                        "<profile-id> [name <n>]")
+            engine, vendor_id = parts[1].lower(), parts[2]
+            kv = _parse_kv(" ".join(parts[3:]))
+            try:
+                rec = devon.store.claim_vendor_profile(
+                    engine, vendor_id, name=kv.get("name", ""))
+            except Exception as exc:  # noqa: BLE001 - store data
+                return str(exc)
+            return (f"claimed: {engine} profile {vendor_id} is now "
+                    f"Devon's (as {rec.name}). She drives it — "
+                    "your profiles stay yours.")
+        if verb == "list":
+            if len(parts) < 2:
+                return ("usage: /browser devon profile list <engine>")
+            from ...browser.engines import EngineError, list_profiles
+            try:
+                rows = list_profiles(parts[1].lower())
+            except EngineError as exc:
+                return str(exc)
+            if not rows:
+                return f"no profiles in {parts[1]}."
+            claimed = {r.vendor_profile_id
+                       for r in devon.store.list_profiles()
+                       if (r.vendor_engine or "") == parts[1].lower()}
+            lines = [f"{parts[1]} profiles:"]
+            for row in rows:
+                mark = " 🤖 Devon's" if row.get("id") in claimed else ""
+                lines.append(f"  {row.get('name') or row.get('id')} "
+                             f"({row.get('id')}){mark}")
+            return "\n".join(lines)
+        return ("usage: /browser devon profile create <name> "
+                "[preset <p>] [proxy <ref>] [browser <engine>] | "
+                "delete <name> | claim <engine> <profile-id> "
+                "[name <n>] | list <engine>")
+
+    def _control_browser_proxies(self, tail: str = "", *,
+                                 chat_key: str = "",
+                                 message: Any = None) -> str:
+        """Owner-only: ``/browser proxies`` — the active pool.
+
+        Rows come from the proxy picker
+        (``browser/proxy_picker.py``): healthy first, freshest
+        first, country/latency/score shown, passwords never
+        shown. When nothing is healthy, the raw pool list is
+        shown instead so an unhealthy pool reads as unhealthy,
+        not empty.
+
+        ``/browser proxies refresh`` runs the lab's full cycle
+        (re-scrape the sources, re-test every candidate, store
+        the working pool, bridge it into the pool — the
+        ``proxy_refresh`` job) and reports the fresh counts.
+        """
+        if message is None or not self._is_operator(message):
+            return "browser proxies is owner-only — run it from the owner's chat."
+        if (tail or "").strip().lower().startswith("refresh"):
+            return self._tool_reply("proxy_refresh", chat_key)
+        pool = self._proxy_pool()
+        if pool is None:
+            return ("no proxy pool on this box — the pool lives in "
+                    "the vault, and this context carries none. "
+                    "Proxies still work by full URL: /browser start "
+                    "<url> proxy http://host:port.")
+        try:
+            from ...browser.proxy_picker import (
+                describe_rows, picker_rows)
+
+            rows = picker_rows(pool)
+        except Exception:  # noqa: BLE001 - picker errors are data
+            rows = []
+        if rows:
+            return (describe_rows(rows)
+                    + "\nuse one with /browser start <url> proxy <id> "
+                    "or /browser proxy <session> <id>.")
+        try:
+            raw = pool.list_proxies() or []
+        except Exception as exc:  # noqa: BLE001 - pool read is data
+            return f"could not list the proxy pool: {exc}"[:500]
+        if not raw:
+            return ("the proxy pool is empty — no active proxies. "
+                    "The proxy lab scrapes and proves public lists "
+                    "into it; add one by hand with the pool's "
+                    "add_proxy, or browse direct.")
+        lines = [f"active proxies ({len(raw)}) — none healthy right now:"]
+        for row in raw:
+            health = (row.get("health") or {}).get("status", "unknown")
+            where = [row.get("country", ""), row.get("city", "")]
+            place = ", ".join(p for p in where if p)
+            lines.append(f"  {row.get('id')} [{row.get('tier')}] — "
+                         f"{health}" + (f" — {place}" if place else ""))
+        lines.append("run a health check first, or browse direct.")
+        return "\n".join(lines)
+
+    def _control_browser_proxy(self, tail: str, *, chat_key: str = "",
+                               message: Any = None) -> str:
+        """Owner-only: ``/browser proxy <session> <proxy|direct>``.
+
+        Switch a live session's proxy mid-session — one tap, no
+        lock-in. Chromium: the tab is relaunched through the new
+        proxy (same page, cookies carry) and a fresh takeover
+        link is issued; the old tab only closes once the new one
+        loads. External engine: the profile is stopped, its
+        stored proxy is re-pointed via the vendor API, and it is
+        started again (a vendor profile's proxy is bound at
+        process start — there is no live re-point); vendors
+        without a verified re-point call refuse honestly with
+        the manual steps instead of pretending. The switch is
+        recorded on the session — never a sticky binding.
+        """
+        if message is None or not self._is_operator(message):
+            return "browser proxy is owner-only — run it from the owner's chat."
+        parts = (tail or "").strip().split(None, 1)
+        if len(parts) < 2:
+            return ("usage: /browser proxy <session> <proxy|direct> — "
+                    "e.g. /browser proxy example.test uk-1")
+        ref, proxy_ref = parts[0], parts[1].strip()
+        store = self._user_session_store()
+        rec = store.find(ref)
+        if rec is None:
+            return (f"no user session {ref!r}.\n" + store.describe())
+        proxy_url, proxy_label, err = self._resolve_proxy(proxy_ref)
+        if err:
+            return err
+        if (not proxy_url and not (rec.proxy or "")
+                and (rec.proxy_label or "") != "stored profile proxy"):
+            return f"{rec.name} is already direct."
+        if (rec.browser or "chromium") == "devon":
+            url, err2 = self._switch_devon_proxy(
+                rec, proxy_url, proxy_ref, proxy_label, chat_key=chat_key)
+            if err2:
+                return err2
+            lines = [f"{rec.name} now browses via {proxy_label} in "
+                     "Devon's browser: "
+                     f"{url}",
+                     "New link — the old one died with the relaunch. I "
+                     "also sent it to your Telegram."]
+            return "\n".join(lines)
+        if (rec.browser or "chromium") != "chromium":
+            return self._switch_external_proxy(
+                rec, proxy_url, proxy_ref, proxy_label,
+                chat_key=chat_key)
+        url, err2 = self._switch_chromium_proxy(
+            rec, proxy_url, proxy_ref, proxy_label, chat_key=chat_key)
+        if err2:
+            return err2
+        lines = [f"{rec.name} now browses via {proxy_label}: {url}",
+                 "New link — the old one died with the relaunch. I "
+                 "also sent it to your Telegram."]
+        return "\n".join(lines)
+
+    def _switch_chromium_proxy(self, rec: Any, proxy_url: str,
+                               proxy_ref: str, proxy_label: str, *,
+                               chat_key: str = "") -> tuple[str, str]:
+        """Chromium proxy switch: relaunch + fresh grant.
+
+        Returns ``(grant_url, error)`` — the grant URL is ""
+        when no link could be issued (H-28 parks the session
+        idle; the tab still reopened on the new proxy). The
+        chat wrapper and the takeover-page switcher both use
+        this; neither re-implements the relaunch.
+        """
+        _tab, grant, rerr = self._relaunch_user_tab(
+            rec, proxy_url=proxy_url, proxy_ref=proxy_ref,
+            proxy_label=proxy_label, browser_name=rec.browser or "chromium",
+            chat_key=chat_key)
+        if rerr and grant is None:
+            return "", rerr
+        store = self._user_session_store()
+        store.set_proxy(rec.session_id, proxy_ref,
+                        proxy_label=proxy_label, by="owner")
+        store.record_last_used(browser=rec.browser or "chromium",
+                               proxy=proxy_ref,
+                               proxy_label=proxy_label)
+        if grant is None:
+            return "", rerr
+        try:
+            self._takeover_notifier()(
+                f"{rec.name} now browses via {proxy_label} — new "
+                "live-view link (the old one died with the relaunch).",
+                grant.url)
+        except Exception:  # noqa: BLE001 - notify failure is reported
+            _log.warning("proxy switch notify failed", exc_info=True)
+        return grant.url, ""
+
+    def _switch_external_proxy(self, rec: Any, proxy_url: str,
+                               proxy_ref: str, proxy_label: str, *,
+                               chat_key: str = "") -> str:
+        """Switch an external-engine session's proxy mid-session.
+
+        Stop → re-point the stored proxy via the vendor API →
+        start → fresh grant. A failed re-point restarts the
+        profile on its old (still stored) proxy and the session
+        stays put; a failed start leaves the new proxy stored
+        and says so plainly.
+        """
+        from ...browser.engines import (
+            EngineError, ExternalTabAdapter, engine_registry,
+            set_profile_proxy, start_profile, stop_profile)
+
+        name = (rec.browser or "chromium")
+        profile_id = getattr(rec, "profile_id", "") or ""
+        info = engine_registry()[name]
+        if info.proxy_repoint == "manual":
+            return (f"{name} profiles carry their own stored proxy "
+                    "— there is no verified API to re-point one. "
+                    "Change it in the "
+                    f"{info.display} app (tick the profile → "
+                    "Change Proxy, paid plans), then /browser "
+                    f"browser {rec.name} {name} to re-attach. "
+                    f"{rec.name} stays on its current proxy.")
+        stop_profile(name, profile_id)
+        try:
+            note = set_profile_proxy(name, profile_id, proxy_url)
+        except EngineError as exc:
+            try:
+                start_profile(name, profile_id)
+            except Exception:  # noqa: BLE001 - restore is best-effort
+                _log.debug("external proxy restore start failed",
+                           exc_info=True)
+            return (f"could not point the {name} profile at "
+                    f"{proxy_label}: {exc} — {rec.name} stays on "
+                    "its current proxy (profile restarted).")
+        _log.info("external proxy switch: %s", note)
+        try:
+            profile = start_profile(name, profile_id)
+        except EngineError as exc:
+            store = self._user_session_store()
+            store.set_proxy(rec.session_id, proxy_ref,
+                            proxy_label=proxy_label + " (stored — "
+                            "start failed)", by="owner")
+            return (f"the {name} profile now stores {proxy_label}, "
+                    f"but it would not start: {exc} — the profile "
+                    "is stopped with the new proxy stored. Retry, "
+                    "or switch back with /browser proxy "
+                    f"{rec.name} <old proxy>.")
+        cur_url = (rec.url or "").strip() or "about:blank"
+        adapter = ExternalTabAdapter(
+            profile.http_base,
+            cur_url if cur_url != "about:blank" else "",
+            engine=name, profile_id=profile.profile_id)
+        store = self._user_session_store()
+        grant, err = self._issue_user_grant(
+            rec, adapter, cur_url, proxy_ref=proxy_ref,
+            proxy_label=proxy_label, browser_name=name,
+            profile_id=profile.profile_id, chat_key=chat_key)
+        if err:
+            store.set_proxy(rec.session_id, proxy_ref,
+                            proxy_label=proxy_label, by="owner")
+            store.set_tab(rec.session_id, adapter.tab_id)
+            return err
+        store.set_proxy(rec.session_id, proxy_ref,
+                        proxy_label=proxy_label, by="owner")
+        store.set_tab(rec.session_id, adapter.tab_id)
+        store.record_last_used(browser=name, proxy=proxy_ref,
+                               proxy_label=proxy_label)
+        try:
+            self._takeover_notifier()(
+                f"{rec.name} now browses via {proxy_label} — new "
+                "live-view link (the old one died with the switch).",
+                grant.url)
+        except Exception:  # noqa: BLE001 - notify failure is reported
+            _log.warning("proxy switch notify failed", exc_info=True)
+        lines = [f"{rec.name} now browses via {proxy_label}: {grant.url}",
+                 "New link — the old one died with the switch. I "
+                 "also sent it to your Telegram."]
+        if getattr(grant, "needs_public_base", False):
+            from ...browser.takeover import public_base_warning
+            lines.insert(0, public_base_warning())
+        return "\n".join(lines)
+
+    def _control_browser_browser(self, tail: str, *, chat_key: str = "",
+                                 message: Any = None) -> str:
+        """Owner-only: ``/browser browser <session> <name> [profile <id>]``.
+
+        Switch a live session's engine mid-session — one tap, no
+        lock-in. Chromium is the engine Devon drives herself;
+        Octo / AdsPower / Dolphin / Kameleo / Multilogin are
+        external apps whose local API must be listening on this
+        box (probed live, never assumed) and whose profile must
+        be named (``profile <id>`` — there is no way to guess
+        which profile). The new engine starts FIRST; only then
+        does the old tab/profile stop, so a failed switch never
+        loses the session. The session's proxy is re-applied to
+        the new profile where the vendor's API allows it
+        (AdsPower / Octo / Kameleo); where it does not (Dolphin
+        / Multilogin), the switch still happens and the reply
+        says the new profile uses its stored proxy. Cookies do
+        NOT carry across browsers (cross-vendor portability is
+        unverified — assume absent), so the reply says the owner
+        will likely need to log in again.
+        """
+        if message is None or not self._is_operator(message):
+            return "browser browser is owner-only — run it from the owner's chat."
+        parts = (tail or "").strip().split()
+        if len(parts) < 2:
+            from ...browser.engines import describe_engines
+
+            return ("usage: /browser browser <session> <name> "
+                    "[profile <id>]\n" + describe_engines())
+        ref, name = parts[0], parts[1].strip().lower()
+        profile_id = ""
+        if len(parts) >= 4 and parts[2].lower() == "profile":
+            profile_id = parts[3]
+        store = self._user_session_store()
+        rec = store.find(ref)
+        if rec is None:
+            return (f"no user session {ref!r}.\n" + store.describe())
+        from ...browser.engines import (
+            ENGINE_NAMES, describe_engines, probe_engine)
+
+        if name not in ENGINE_NAMES:
+            return (f"unknown browser {name!r}.\n" + describe_engines())
+        if (rec.browser or "chromium") == name:
+            return f"{rec.name} is already on {name}."
+        available, reason = probe_engine(name)
+        if not available:
+            return (f"can't switch {rec.name} to {name}: {reason}")
+        if name == "chromium":
+            return self._switch_session_to_chromium(rec, chat_key)
+        if name == "devon":
+            return self._switch_session_to_devon(
+                rec, profile_id, chat_key)
+        return self._switch_session_to_external(
+            rec, name, profile_id, chat_key=chat_key)
+
+    def _switch_session_to_chromium(self, rec: Any,
+                                    chat_key: str = "") -> str:
+        """Switch a live session back to Devon's own Chromium."""
+        proxy_url, _label, err = self._resolve_proxy(rec.proxy or "")
+        if err:
+            return err
+        # Chromium has no stored profile proxy: a session that
+        # came from an external engine with no proxy is direct
+        # here, whatever its record still says.
+        proxy_label = ((rec.proxy_label or "direct")
+                       if (rec.proxy or "") else "direct")
+        _tab, grant, rerr = self._relaunch_user_tab(
+            rec, proxy_url=proxy_url, proxy_ref=rec.proxy or "",
+            proxy_label=proxy_label, browser_name="chromium",
+            chat_key=chat_key)
+        if rerr and grant is None:
+            return rerr
+        store = self._user_session_store()
+        store.set_browser(rec.session_id, "chromium", by="owner",
+                          profile_id="")
+        if not (rec.proxy or "") and (rec.proxy_label or "") == \
+                "stored profile proxy":
+            store.set_proxy(rec.session_id, "", proxy_label="direct",
+                            by="owner")
+        store.record_last_used(browser="chromium",
+                               proxy=rec.proxy or "",
+                               proxy_label=rec.proxy_label or "")
+        if grant is None:
+            return rerr
+        try:
+            self._takeover_notifier()(
+                f"{rec.name} is back on chromium — new live-view "
+                "link (the old one died with the relaunch).",
+                grant.url)
+        except Exception:  # noqa: BLE001 - notify failure is reported
+            _log.warning("browser switch notify failed", exc_info=True)
+        return (f"{rec.name} is on chromium now: {grant.url}\n"
+                "New link — the old one died with the relaunch. I "
+                "also sent it to your Telegram.")
+
+    def _switch_session_to_devon(self, rec: Any, profile_id: str,
+                                 chat_key: str = "") -> str:
+        """Switch a live session to DEVON'S OWN browser.
+
+        The tab relaunches on her service under the named profile
+        (default devon-main) — her fingerprint, her storage, her
+        estate. Cookies do not carry across browsers: a login the
+        owner earned in their browser stays there.
+        """
+        proxy_url, _label, err = self._resolve_proxy(rec.proxy or "")
+        if err:
+            return err
+        # Devon profiles carry their own stored proxy only when
+        # the session has none; a session that came from an
+        # external engine with no proxy is direct here, whatever
+        # its record still says.
+        proxy_label = ((rec.proxy_label or "direct")
+                       if (rec.proxy or "") else "direct")
+        devon = self._devon_browser()
+        name = (profile_id or "").strip()
+        if not name:
+            name = devon.store.ensure_default().name
+        if devon.store.get(name) is None:
+            return (f"no Devon profile {name!r}.\n"
+                    + devon.store.describe())
+        _tab, grant, rerr = self._relaunch_user_tab(
+            rec, proxy_url=proxy_url, proxy_ref=rec.proxy or "",
+            proxy_label=proxy_label, browser_name="devon",
+            chat_key=chat_key, profile_id=name)
+        if rerr and grant is None:
+            return rerr
+        store = self._user_session_store()
+        store.set_browser(rec.session_id, "devon", by="owner",
+                          profile_id=name)
+        store.record_last_used(browser="devon",
+                               proxy=rec.proxy or "",
+                               proxy_label=rec.proxy_label or "")
+        if grant is None:
+            return rerr
+        try:
+            self._takeover_notifier()(
+                f"{rec.name} is on Devon's browser now (profile "
+                f"{name}) — new live-view link (the old one died "
+                "with the relaunch).",
+                grant.url)
+        except Exception:  # noqa: BLE001 - notify failure is reported
+            _log.warning("browser switch notify failed", exc_info=True)
+        return (f"{rec.name} is on Devon's browser now (profile "
+                f"{name}): {grant.url}\n"
+                "New link — the old one died with the relaunch. I "
+                "also sent it to your Telegram.\n"
+                "This is HER browser — her logins, her storage. "
+                "Cookies don't carry across browsers.")
+
+    def _switch_devon_proxy(self, rec: Any, proxy_url: str,
+                            proxy_ref: str, proxy_label: str, *,
+                            chat_key: str = "") -> tuple[str, str]:
+        """Devon-browser proxy switch: relaunch + fresh grant.
+
+        Returns ``(grant_url, error)`` — the grant URL is ""
+        when no link could be issued (H-28 parks the session
+        idle; the tab still reopened on the new proxy).
+        """
+        _tab, grant, rerr = self._relaunch_user_tab(
+            rec, proxy_url=proxy_url, proxy_ref=proxy_ref,
+            proxy_label=proxy_label, browser_name="devon",
+            chat_key=chat_key)
+        if rerr and grant is None:
+            return "", rerr
+        store = self._user_session_store()
+        store.set_proxy(rec.session_id, proxy_ref,
+                        proxy_label=proxy_label, by="owner")
+        store.record_last_used(browser="devon", proxy=proxy_ref,
+                               proxy_label=proxy_label)
+        if grant is None:
+            return "", rerr
+        try:
+            self._takeover_notifier()(
+                f"{rec.name} now browses via {proxy_label} in "
+                "Devon's browser — new live-view link (the old one "
+                "died with the relaunch).",
+                grant.url)
+        except Exception:  # noqa: BLE001 - notify failure is reported
+            _log.warning("proxy switch notify failed", exc_info=True)
+        return grant.url, ""
+
+    def _switch_session_to_external(self, rec: Any, name: str,
+                                    profile_id: str, *,
+                                    chat_key: str = "") -> str:
+        """Switch a live session to an external anti-detect engine."""
+        from ...browser.engines import (
+            EngineError, ExternalTabAdapter, engine_registry,
+            set_profile_proxy, start_profile)
+
+        info = engine_registry()[name]
+        if not profile_id:
+            return (f"switching to {name} needs a profile id: "
+                    f"{info.profile_hint}\n"
+                    "e.g. /browser browser "
+                    f"{rec.name} {name} profile <id>")
+        cur_url = (rec.url or "").strip()
+        if not cur_url:
+            from ...browser.sessions import find_live_tab
+
+            found = find_live_tab(rec.name)
+            if found is not None:
+                cur_url = str(found.get("url") or "").strip()
+        if not cur_url:
+            cur_url = "about:blank"
+        # Re-apply the session's proxy to the new profile where
+        # the vendor allows it. Where it does not, the switch
+        # still happens — the reply says the new profile uses
+        # its stored proxy (warn, don't block: the user asked
+        # for the browser change; the proxy is secondary).
+        proxy_url = ""
+        proxy_label = rec.proxy_label or "direct"
+        proxy_warn = ""
+        if (rec.proxy or "").strip():
+            proxy_url, proxy_label, err = self._resolve_proxy(rec.proxy)
+            if err:
+                return err
+            if info.proxy_repoint == "manual":
+                proxy_warn = (
+                    f"{name} profiles carry their stored proxy — "
+                    "the switch keeps the new profile's stored "
+                    "proxy (re-point it in the app, or /browser "
+                    f"proxy {rec.name} <proxy> once a re-point "
+                    "call is verified).")
+                proxy_label = "stored profile proxy"
+            else:
+                try:
+                    set_profile_proxy(name, profile_id, proxy_url)
+                except EngineError as exc:
+                    return (f"could not point the {name} profile at "
+                            f"{proxy_label}: {exc} — {rec.name} "
+                            "stays put.")
+        else:
+            # No proxy named: the new profile's stored proxy
+            # applies untouched (it may be direct, it may not —
+            # the record says "stored", never "direct", unless
+            # the owner set it explicitly).
+            proxy_label = "stored profile proxy"
+        try:
+            profile = start_profile(name, profile_id)
+        except EngineError as exc:
+            return (f"can't start {name} profile {profile_id}: "
+                    f"{exc} — {rec.name} stays on {rec.browser}.")
+        adapter = ExternalTabAdapter(
+            profile.http_base,
+            cur_url if cur_url != "about:blank" else "",
+            engine=name, profile_id=profile.profile_id)
+        # The new engine is live — only now stop the old tab.
+        self._stop_user_tab(rec)
+        store = self._user_session_store()
+        grant, err = self._issue_user_grant(
+            rec, adapter, cur_url, proxy_ref=rec.proxy or "",
+            proxy_label=proxy_label, browser_name=name,
+            profile_id=profile.profile_id, chat_key=chat_key)
+        if err:
+            # The new profile is running but no link could be
+            # issued (H-28 parks the session idle). Record the
+            # switch anyway — the live browser IS the new one —
+            # so a retry / close works on the right engine.
+            store.set_browser(rec.session_id, name, by="owner",
+                              profile_id=profile.profile_id)
+            store.set_tab(rec.session_id, adapter.tab_id)
+            return err
+        store.set_browser(rec.session_id, name, by="owner",
+                          profile_id=profile.profile_id)
+        store.set_tab(rec.session_id, adapter.tab_id)
+        if proxy_label != (rec.proxy_label or ""):
+            store.set_proxy(rec.session_id, rec.proxy or "",
+                            proxy_label=proxy_label, by="owner")
+        store.record_last_used(browser=name, proxy=rec.proxy or "",
+                               proxy_label=proxy_label)
+        try:
+            self._takeover_notifier()(
+                f"{rec.name} is on {name} now (profile "
+                f"{profile.profile_id}) — new live-view link (the "
+                "old one died with the switch).",
+                grant.url)
+        except Exception:  # noqa: BLE001 - notify failure is reported
+            _log.warning("browser switch notify failed", exc_info=True)
+        lines = [f"{rec.name} is on {name} now: {grant.url}",
+                 "New link — the old one died with the switch. I "
+                 "also sent it to your Telegram.",
+                 "Cookies don't carry across browsers — you'll "
+                 "likely need to log in again in the new browser."]
+        if proxy_warn:
+            lines.append(proxy_warn)
+        if getattr(grant, "needs_public_base", False):
+            from ...browser.takeover import public_base_warning
+            lines.insert(0, public_base_warning())
+        return "\n".join(lines)
+
+    def _control_browser_sessions(self, *, chat_key: str = "",
+                                  message: Any = None) -> str:
+        """Owner-only: ``/browser sessions``.
+
+        Your browser sessions with who holds control now, plus
+        every other live tab in this process (agent run jobs show
+        up here too — take one over with /browser takeover
+        <name>).
+        """
+        if message is None or not self._is_operator(message):
+            return "browser sessions is owner-only — run it from the owner's chat."
+        from ...browser.sessions import describe_sessions, live_sessions
+
+        store = self._user_session_store()
+        lines = [store.describe()]
+        live = live_sessions()
+        user_names = {rec.name for rec in store.list_live()}
+        others = [rec for rec in live
+                  if rec.get("session") not in user_names]
+        if others:
+            lines.append("")
+            lines.append("other live tabs:")
+            for rec in others:
+                where = rec.get("url") or "(no page yet)"
+                lines.append(f"  {rec.get('display')} — {where} "
+                             f"({rec.get('kind')})")
+        elif not live:
+            lines.append("(no live tabs right now)")
+        return "\n".join(lines)
+
+    def _control_browser_give(self, tail: str, *, chat_key: str = "",
+                              message: Any = None) -> str:
+        """Owner-only: ``/browser give <session> [goal]``.
+
+        Hand a user session to Devon — on the LIVE tab. When its
+        takeover grant is still live, the grant is handed over
+        with the goal and the watcher starts her run on that same
+        tab; when the session is parked idle, the run starts
+        straight away on the same tab. Either way there is NO
+        second tab: chromium / Devon's browser drive the SharedTab
+        under the agent lease, external engines attach over CDP
+        (see _give_shared_or_attached). The owner's tab stays
+        open; take it back with /browser takeover <name>.
+        """
+        if message is None or not self._is_operator(message):
+            return "browser give is owner-only — run it from the owner's chat."
+        parts = (tail or "").strip().split(None, 1)
+        if not parts:
+            return ("usage: /browser give <session> [goal] — e.g. "
+                    "/browser give example.test find the cheapest "
+                    "flight to Lagos")
+        ref, goal = parts[0], (parts[1].strip() if len(parts) > 1
+                               else "browse")
+        store = self._user_session_store()
+        rec = store.find(ref)
+        if rec is None:
+            return (f"no user session {ref!r}.\n" + store.describe())
+        if rec.control == "agent":
+            return (f"Devon is already driving {rec.name} — "
+                    "/browser sessions shows the job.")
+        mgr = self._takeover_manager()
+        grant = mgr.grant_for_session(f"user-session-{rec.session_id}")
+        if grant is not None:
+            store.note_handover(rec.session_id, goal)
+            try:
+                mgr.record_handover(grant, goal=goal)
+            except Exception as exc:  # noqa: BLE001 - handover is data
+                return f"browser give failed: {exc}"[:500]
+            who = (" in Devon's browser"
+                   if (rec.browser or "") == "devon" else "")
+            return (f"handed {rec.name} to Devon (goal: {goal}) — "
+                    f"she drives the SAME tab now{who}, no second "
+                    "tab. Your tab stays open; /browser "
+                    f"takeover {rec.name} takes it back.")
+        url = (rec.url or "").strip()
+        if not url:
+            from ...browser.sessions import find_live_tab
+
+            found = find_live_tab(rec.name)
+            if found is not None:
+                url = str(found.get("url") or "").strip()
+        if not url or url == "about:blank":
+            return (f"{rec.name} is a blank tab — open a page in "
+                    "the live view first, then /browser give "
+                    f"{rec.name} [goal].")
+        return self._give_shared_or_attached(
+            rec, goal, chat_key=chat_key, message=message)
+
+    def _control_browser_close(self, tail: str, *, chat_key: str = "",
+                               message: Any = None) -> str:
+        """Owner-only: ``/browser close <session>``.
+
+        Close a user session's live tab and its record. A live
+        takeover grant on it dies with the session, so the link
+        stops working at once. For an external engine the
+        vendor profile is stopped too — a profile left running
+        would keep its browser open on the box.
+        """
+        if message is None or not self._is_operator(message):
+            return "browser close is owner-only — run it from the owner's chat."
+        ref = (tail or "").strip().split(None, 1)
+        if not ref:
+            return ("usage: /browser close <session> — /browser "
+                    "sessions lists them.")
+        store = self._user_session_store()
+        rec = store.find(ref[0])
+        if rec is None:
+            return (f"no user session {ref[0]!r}.\n" + store.describe())
+        mgr = self._takeover_manager()
+        grant = mgr.grant_for_session(f"user-session-{rec.session_id}")
+        if grant is not None:
+            try:
+                mgr.mark_done(grant, note="session closed")
+            except Exception:  # noqa: BLE001 - close never gates
+                _log.debug("session close mark_done failed", exc_info=True)
+        self._stop_user_tab(rec)
+        store.close(rec.session_id, by="owner")
+        return f"closed {rec.name}."
+
 
     def _browser_run_approver(self, *, task_label: str,
                               owner_chat: str) -> Any:
@@ -936,9 +3448,59 @@ class RuntimeReachMixin:
         if not tokens:
             return "usage: /browser run <url> [goal]"
         url = tokens[0]
-        goal = " ".join(tokens[1:]) or "browse"
+        goal_tokens = tokens[1:]
+        # Trailing engine pick: ``browser <name> [profile <id>]``
+        # — the run drives that engine's live tab (Devon's own
+        # browser, or an attached vendor profile) instead of a
+        # fresh chromium tab. Only a KNOWN engine name counts, so
+        # a goal that happens to contain the word "browser" is
+        # never mistaken for one.
+        browser_name = ""
+        profile_id = ""
+        from ...browser.engines import ENGINE_NAMES
+
+        lowered = [t.lower() for t in goal_tokens]
+        if "browser" in lowered:
+            idx = lowered.index("browser")
+            if (idx + 1 < len(goal_tokens)
+                    and goal_tokens[idx + 1].lower() in ENGINE_NAMES):
+                browser_name = goal_tokens[idx + 1].lower()
+                after = goal_tokens[idx + 2:]
+                if (after and after[0].lower() == "profile"
+                        and len(after) > 1):
+                    profile_id = after[1]
+                    after = after[2:]
+                if after:
+                    return ("usage: /browser run <url> [goal] "
+                            "[browser <name> [profile <id>]]")
+                goal_tokens = goal_tokens[:idx]
+        goal = " ".join(goal_tokens) or "browse"
         if not url.startswith(("http://", "https://")):
             return "give a full URL starting with http:// or https://"
+
+        if browser_name and browser_name != "chromium":
+            try:
+                job, duplicate = self._start_run_on_engine(
+                    url, goal, browser_name, profile_id,
+                    chat_key=chat_key, force=force)
+            except ValueError as exc:
+                return str(exc)
+            if duplicate:
+                return (f"browser run already running: job "
+                        f"{job.job_id} — {url} (goal: {goal}). "
+                        f"/browser run status {job.job_id} for "
+                        "progress. Add --new to start a fresh one.")
+            lines = [f"browser run started on {browser_name}: job "
+                     f"{job.job_id} — {url} (goal: {goal}). "
+                     f"/browser run status {job.job_id} for progress. "
+                     "I'll ping you on wall / cleared / blocked / done."]
+            if getattr(job, "recipe_name", ""):
+                lines.append(f"📋 replaying recipe {job.recipe_name} — "
+                             "compiled from an earlier drive on this "
+                             "site, no model time spent.")
+            if getattr(job, "recipe_offer", ""):
+                lines.append(str(job.recipe_offer))
+            return "\n".join(lines)
 
         try:
             job, duplicate = self.start_browser_run(
@@ -1068,6 +3630,82 @@ class RuntimeReachMixin:
         return ("usage: /browser recipe list|show <name>|replay <name> "
                 "[key=value ...]|delete <name>")
 
+    def _browser_run_brain(self) -> Any:
+        # The real brain, shared by the decider and the vision
+        # escalator; None when unavailable (the heuristic and the
+        # text path then cover the run, honestly degraded).
+        try:
+            from ...llm.brain import brain_for
+
+            return brain_for(self.context)
+        except Exception:  # noqa: BLE001 - heuristic covers us
+            _log.debug("browser run: brain unavailable; "
+                       "heuristic fallback", exc_info=True)
+            return None
+
+    def _browser_run_decider(self, goal: str) -> Any:
+        # The real brain, up front; the heuristic is the fallback
+        # when no LLM is available or it returns nothing usable.
+        # The decider is wrapped so a consequential proposal it
+        # drops is surfaced to the loop as a Decision: the run's
+        # approver then rules on it (see _browser_run_approver)
+        # instead of the proposal dying at the step.
+        brain = self._browser_run_brain()
+        if brain is None:
+            return None
+        try:
+            from ...browser.llm_decider import (
+                ApprovalSurfacingDecider,
+                build_llm_decider,
+            )
+
+            return ApprovalSurfacingDecider(
+                build_llm_decider(brain, goal=goal))
+        except Exception:  # noqa: BLE001 - heuristic covers us
+            _log.debug("browser run: LLM decider unavailable; "
+                       "heuristic fallback", exc_info=True)
+            return None
+
+    def _run_wired_loop(self, job: Any, tab: Any, service: Any,
+                        url: str, goal: str, *,
+                        chat_key: str = "") -> dict[str, Any]:
+        """Run the wired agent loop on an EXISTING tab + service.
+
+        The single loop builder every runner shares: the fresh-tab
+        runner (start_browser_run), the same-tab give runner and
+        the attached-profile runner all drive through here, so the
+        decider, the vision escalator, the challenge ladder and
+        the approver are identical however the tab was opened.
+        The caller owns the tab's lifetime and the lease — this
+        only runs the loop on it.
+        """
+        from ...browser.challenge_memory import ChallengeMemory
+        from ...browser.loop_wiring import build_wired_agent_loop
+
+        memory = ChallengeMemory(
+            self.settings.resolve("data/takeover")
+            / "challenge-memory.sqlite3")
+        approver = self._browser_run_approver(
+            task_label=f"browser run {url}",
+            owner_chat=chat_key or "")
+        loop = build_wired_agent_loop(
+            tab=tab, takeover_manager=self._takeover_manager(),
+            notifier=self._takeover_notifier(), memory=memory,
+            session_store=service.solved_session_store(),
+            owner_chat=chat_key or "",
+            task_label=f"browser run {url}",
+            resume_state={"url": url, "goal": goal},
+            max_steps=30, approve=approver,
+            decide_llm=self._browser_run_decider(goal),
+            vision_brain=self._browser_run_brain(),
+            on_progress=job.note_progress,
+            on_wall_outcome=job.wall_event,
+            cancel_requested=job.cancel_requested,
+            wait_while_paused=job.wait_while_paused)
+        result = loop.run(url, goal=goal)
+        _attach_approval_receipt(result, approver)
+        return result
+
     def start_browser_run(self, url: str, goal: str, *,
                           chat_key: str = "",
                           force: bool = False,
@@ -1132,50 +3770,11 @@ class RuntimeReachMixin:
                              f"recipe replay {candidate.name} to use "
                              "it.")
 
-        def _run_brain() -> Any:
-            # The real brain, shared by the decider and the vision
-            # escalator; None when unavailable (the heuristic and
-            # the text path then cover the run, honestly degraded).
-            try:
-                from ...llm.brain import brain_for
-
-                return brain_for(self.context)
-            except Exception:  # noqa: BLE001 - heuristic covers us
-                _log.debug("browser run: brain unavailable; "
-                           "heuristic fallback", exc_info=True)
-                return None
-
-        def _decider() -> Any:
-            # The real brain, up front; the heuristic is the fallback
-            # when no LLM is available or it returns nothing usable.
-            # The decider is wrapped so a consequential proposal it
-            # drops is surfaced to the loop as a Decision: the run's
-            # approver then rules on it (see _browser_run_approver)
-            # instead of the proposal dying at the step.
-            brain = _run_brain()
-            if brain is None:
-                return None
-            try:
-                from ...browser.llm_decider import (
-                    ApprovalSurfacingDecider,
-                    build_llm_decider,
-                )
-
-                return ApprovalSurfacingDecider(
-                    build_llm_decider(brain, goal=goal))
-            except Exception:  # noqa: BLE001 - heuristic covers us
-                _log.debug("browser run: LLM decider unavailable; "
-                           "heuristic fallback", exc_info=True)
-                return None
-
         def _runner(job: Any) -> dict[str, Any]:
             # Everything the loop touches is built HERE, on the job's
             # own thread: the Playwright tab and the sqlite-backed
             # challenge memory are both thread-bound. Building them
             # on the command thread and using them here would break.
-            from ...browser.challenge_memory import ChallengeMemory
-            from ...browser.loop_wiring import build_wired_agent_loop
-
             service = self._browser_service_for_run_job(job.job_id)
             # Attach this job's takeover hooks to the service record
             # BEFORE the tab opens: /browser watch and /browser
@@ -1189,29 +3788,8 @@ class RuntimeReachMixin:
                 pause=job.pause, resume=job.resume)
             tab = service.open_rendered_tab(
                 f"browser-run-{job.job_id}", url)
-            memory = ChallengeMemory(
-                self.settings.resolve("data/takeover")
-                / "challenge-memory.sqlite3")
-            approver = self._browser_run_approver(
-                task_label=f"browser run {url}",
-                owner_chat=chat_key or "")
-            loop = build_wired_agent_loop(
-                tab=tab, takeover_manager=self._takeover_manager(),
-                notifier=self._takeover_notifier(), memory=memory,
-                session_store=service.solved_session_store(),
-                owner_chat=chat_key or "",
-                task_label=f"browser run {url}",
-                resume_state={"url": url, "goal": goal},
-                max_steps=30, approve=approver,
-                decide_llm=_decider(),
-                vision_brain=_run_brain(),
-                on_progress=job.note_progress,
-                on_wall_outcome=job.wall_event,
-                cancel_requested=job.cancel_requested,
-                wait_while_paused=job.wait_while_paused)
-            result = loop.run(url, goal=goal)
-            _attach_approval_receipt(result, approver)
-            return result
+            return self._run_wired_loop(
+                job, tab, service, url, goal, chat_key=chat_key)
 
         if chosen is not None:
             runner = self._replay_runner_for(
@@ -1266,6 +3844,280 @@ class RuntimeReachMixin:
             return result
 
         return _replay
+
+    def _start_shared_tab_run(self, url: str, goal: str, *,
+                              shared_tab: Any, service: Any,
+                              session_id: str,
+                              chat_key: str = "") -> tuple[Any, bool]:
+        """Drive an EXISTING shared tab (same-tab hand-off).
+
+        The tab stays on its owner thread; Devon drives it through
+        the marshalled proxy under the agent lease — the lease is
+        taken here, before the job starts, and parked when the
+        runner finishes, so the tab is never left held by a dead
+        job. The job is tracked in ``_give_jobs[session_id]`` so
+        the takeover path can park it before the owner takes the
+        tab back. Raises RuntimeError when the lease is held by
+        someone else (the caller reports it, never acts anyway).
+        The run is model-driven (no recipe replay on a live tab
+        the owner was driving — a recipe assumes a fresh tab).
+        """
+        if (shared_tab.lease.holder != "agent"
+                and not shared_tab.acquire_for_agent(
+                    by="owner", note="handed to Devon")):
+            raise RuntimeError(
+                "the tab is being driven by someone else — hand it "
+                "over first (one driver at a time)")
+
+        def _runner(job: Any) -> dict[str, Any]:
+            try:
+                return self._run_wired_loop(
+                    job, shared_tab, service, url, goal,
+                    chat_key=chat_key)
+            finally:
+                self._give_jobs().pop(session_id, None)
+                try:
+                    shared_tab.park(by="agent", note="run finished")
+                except Exception:  # noqa: BLE001 - park never raises
+                    _log.debug("shared tab park failed", exc_info=True)
+                store = self._user_session_store()
+                rec = store.find(session_id)
+                if rec is not None and (rec.control or "") == "agent":
+                    store.set_control(rec.session_id, "idle", by="agent",
+                                      note="Devon finished driving")
+
+        job, duplicate = self._browser_run_jobs().start(
+            url, goal, _runner)
+        if duplicate:
+            # A live job for this tab+goal already exists (parked
+            # by a takeover) — resume it and move the lease back
+            # to agent; the fresh runner is discarded.
+            try:
+                if shared_tab.lease.holder != "agent":
+                    shared_tab.acquire_for_agent(
+                        by="owner", note="resumed after takeover")
+                job.resume()
+            except Exception:  # noqa: BLE001 - resume never gates
+                _log.debug("shared tab run resume failed", exc_info=True)
+        else:
+            self._give_jobs()[session_id] = job
+        return job, duplicate
+
+    def _start_attached_run(self, url: str, goal: str, *,
+                            http_base: str, engine: str,
+                            profile_id: str, session_id: str,
+                            chat_key: str = "") -> tuple[Any, bool]:
+        """Drive a vendor profile's tab over CDP (attached run).
+
+        The profile was started by the attach path; the runner
+        connects over CDP on the job's own thread, drives the
+        page through AttachedPageTab, and disconnects when done —
+        it NEVER stops the profile (the owner's browser stays
+        running for them). The job is tracked in
+        ``_give_jobs[session_id]`` like a shared-tab run.
+        """
+        def _runner(job: Any) -> dict[str, Any]:
+            from playwright.sync_api import sync_playwright
+
+            from ...browser.attached_page import AttachedPageTab
+            from ...browser.engines import (
+                connect_attached, open_attached_page)
+
+            service = self._browser_service_for_takeover()
+            try:
+                with sync_playwright() as pw:
+                    browser = connect_attached(pw, http_base)
+                    try:
+                        page = open_attached_page(browser, url)
+                        tab = AttachedPageTab(page)
+                        tab.url = url
+                        return self._run_wired_loop(
+                            job, tab, service, url, goal,
+                            chat_key=chat_key)
+                    finally:
+                        try:
+                            browser.close()
+                        except Exception:  # noqa: BLE001 - disconnect
+                            _log.debug("attached browser disconnect "
+                                       "failed", exc_info=True)
+            finally:
+                if session_id:
+                    self._give_jobs().pop(session_id, None)
+                    store = self._user_session_store()
+                    rec = store.find(session_id)
+                    if rec is not None and (rec.control or "") == "agent":
+                        store.set_control(
+                            rec.session_id, "idle", by="agent",
+                            note="Devon finished driving")
+
+        job, duplicate = self._browser_run_jobs().start(
+            url, goal, _runner)
+        if duplicate:
+            # A live job for this profile+goal already exists
+            # (parked by a takeover) — resume it; the fresh
+            # runner is discarded. No lease on an attached tab
+            # (control is record-level there).
+            try:
+                job.resume()
+            except Exception:  # noqa: BLE001 - resume never gates
+                _log.debug("attached run resume failed", exc_info=True)
+        elif session_id:
+            self._give_jobs()[session_id] = job
+        return job, duplicate
+
+    def _start_run_on_engine(self, url: str, goal: str, engine: str,
+                             profile_id: str, *, chat_key: str = "",
+                             force: bool = False) -> tuple[Any, bool]:
+        """Drive a run on a named engine instead of fresh chromium.
+
+        ``devon``: a new tab in Devon's own browser (her profile,
+        her service, her proxy) — opened on the job's thread,
+        closed and unregistered when the run ends. External
+        engines: the profile is started first (honest refusal
+        when the app is not running) and the run attaches over
+        CDP, disconnecting when done — the profile itself is left
+        running for the owner.
+        """
+        if engine == "devon":
+            devon = self._devon_browser()
+            name = (profile_id or "").strip()
+            if not name:
+                name = devon.store.ensure_default().name
+            if devon.store.get(name) is None:
+                raise ValueError(
+                    f"no Devon profile {name!r}.\n"
+                    + devon.store.describe())
+
+            def _runner(job: Any) -> dict[str, Any]:
+                shared = devon.open_tab(name, url)
+                tab_id = str(getattr(shared, "tab_id", "") or "")
+                try:
+                    if not shared.acquire_for_agent(
+                            by="owner", note="browser run"):
+                        raise RuntimeError(
+                            "could not take control of the tab")
+                    return self._run_wired_loop(
+                        job, shared, devon.service, url, goal,
+                        chat_key=chat_key)
+                finally:
+                    try:
+                        if tab_id:
+                            shared.call(
+                                devon.service.close_rendered_tab,
+                                tab_id)
+                    except Exception:  # noqa: BLE001 - close best-effort
+                        _log.debug("devon run tab close failed",
+                                   exc_info=True)
+                    try:
+                        shared.close()
+                    except Exception:  # noqa: BLE001 - close best-effort
+                        _log.debug("devon run tab close failed",
+                                   exc_info=True)
+
+            return self._browser_run_jobs().start(
+                url, goal, _runner, force=force)
+        from ...browser.engines import (
+            EngineError, engine_registry, start_profile)
+
+        info = engine_registry().get(engine)
+        if info is None or info.kind != "external":
+            raise ValueError(f"unknown browser {engine!r}")
+        if not (profile_id or "").strip():
+            raise ValueError(
+                f"browser {engine} needs a profile: /browser run "
+                f"{url} {goal} browser {engine} profile <id>")
+        try:
+            profile = start_profile(engine, profile_id)
+        except EngineError as exc:
+            raise ValueError(str(exc)) from exc
+        return self._start_attached_run(
+            url, goal, http_base=profile.http_base, engine=engine,
+            profile_id=profile.profile_id, session_id="",
+            chat_key=chat_key)
+
+    def _give_shared_or_attached(self, rec: Any, goal: str, *,
+                                 chat_key: str = "",
+                                 message: Any = None) -> str:
+        """Hand a user session's LIVE tab to Devon (same-tab).
+
+        Chromium / Devon's browser: the SharedTab under the agent
+        lease. External engines: a CDP-attached run on the running
+        profile. Either way she drives the tab the owner was
+        driving — no second tab, no lost state.
+        """
+        from ...browser.jobs import (
+            STATUS_BLOCKED, STATUS_CANCELLED, STATUS_DONE,
+            STATUS_FAILED)
+
+        store = self._user_session_store()
+        browser = (rec.browser or "chromium")
+        url = str(getattr(rec, "url", "") or "").strip() or "about:blank"
+        goal = (goal or "").strip() or f"take over {rec.name} and help"
+        # A live give job for this session: resume it (it was
+        # parked by a takeover) — never stack a second job on
+        # the same tab. The lease moves back to agent first, so
+        # her next Playwright call is legal.
+        existing = self._give_jobs().get(rec.session_id)
+        if existing is not None and str(
+                getattr(existing, "status", "")) not in (
+                STATUS_DONE, STATUS_BLOCKED, STATUS_FAILED,
+                STATUS_CANCELLED):
+            if browser in ("chromium", "devon"):
+                shared = self._shared_tab_for(rec.session_id)
+                if shared is not None:
+                    shared.acquire_for_agent(
+                        by="owner", note="resumed after takeover")
+            existing.resume()
+            store.set_control(rec.session_id, "agent", by="owner",
+                              note="resumed after owner takeover")
+            return (f"she's driving {rec.name} again — the same "
+                    "tab, resumed where she left off.")
+        if browser in ("chromium", "devon"):
+            shared = self._shared_tab_for(rec.session_id)
+            if shared is None:
+                return (f"{rec.name} has no live tab to hand over — "
+                        "the tab was closed. /browser start a new one.")
+            service = (self._devon_browser().service
+                       if browser == "devon"
+                       else self._browser_service_for_takeover())
+            try:
+                self._start_shared_tab_run(
+                    url, goal, shared_tab=shared, service=service,
+                    session_id=rec.session_id, chat_key=chat_key)
+            except Exception as exc:  # noqa: BLE001 - run start data
+                return (f"could not hand {rec.name} to Devon: "
+                        f"{exc}")[:500]
+            store.set_control(rec.session_id, "agent", by="owner",
+                              note=f"handed to Devon — {goal}")
+            who = ("Devon's browser" if browser == "devon"
+                   else "your browser")
+            return (f"she's driving {rec.name} now — the SAME tab "
+                    f"in {who}, no second tab. She keeps your "
+                    f"cookies and state; hand it back with "
+                    f"/browser takeover {rec.name} or ✅ Done in "
+                    f"the live view.\n"
+                    f"goal: {goal}")
+        # External engine: attach over CDP to the running profile.
+        http_base = (getattr(rec, "cdp_http_url", "") or "").strip()
+        if not http_base:
+            return (f"{rec.name} has no CDP endpoint recorded — "
+                    "re-attach it first (/browser browser "
+                    f"{rec.name} {browser}).")
+        try:
+            self._start_attached_run(
+                url, goal, http_base=http_base, engine=browser,
+                profile_id=getattr(rec, "profile_id", "") or "",
+                session_id=rec.session_id, chat_key=chat_key)
+        except Exception as exc:  # noqa: BLE001 - run start data
+            return (f"could not hand {rec.name} to Devon: "
+                    f"{exc}")[:500]
+        store.set_control(rec.session_id, "agent", by="owner",
+                          note=f"handed to Devon — {goal}")
+        return (f"she's driving {rec.name} now — attached to your "
+                f"{browser} profile's live tab over CDP, no second "
+                f"tab. Hand it back with /browser takeover "
+                f"{rec.name} or ✅ Done in the live view.\n"
+                f"goal: {goal}")
 
     def _browser_recipe_store(self) -> Any:
         """The durable recipe store for this runtime (cached; None

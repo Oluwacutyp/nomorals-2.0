@@ -83,8 +83,8 @@ class NoCdpTab(TakeoverTabAdapter):
 
 
 def _mgr(**cfg):
-    return TakeoverManager(TakeoverConfig(bind_host="127.0.0.1",
-                                          port=0, **cfg))
+    return TakeoverManager(TakeoverConfig(bind_host="127.0.0.1", port=0,
+                                          no_public_base="warn", **cfg))
 
 
 def _grant(mgr, tab=None, **kw):
@@ -214,7 +214,7 @@ def test_superseded_token_serves_nothing():
 def test_expired_token_serves_nothing():
     now = [time.time()]
     mgr = TakeoverManager(TakeoverConfig(bind_host="127.0.0.1", port=0,
-                                         link_ttl_s=60),
+                                         link_ttl_s=60, no_public_base="warn"),
                           clock=lambda: now[0])
     try:
         grant = _grant(mgr, NoCdpTab())

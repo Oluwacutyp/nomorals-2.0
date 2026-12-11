@@ -134,7 +134,7 @@ def test_solver_tries_strategies_in_order_then_takeover():
     def notifier(message: str, url: str) -> None:
         sent.append(message)
 
-    mgr = TakeoverManager(TakeoverConfig(), notifier=notifier)
+    mgr = TakeoverManager(TakeoverConfig(no_public_base="warn"), notifier=notifier)
     solver = ChallengeSolver(wait_s=0, takeover_manager=mgr, notifier=notifier)
     outcome = solver.solve(
         tab=tab,
@@ -181,7 +181,7 @@ def test_escalation_message_lists_attempts():
 # -- takeover links: owner-only / expiring / single-use ----------------------
 
 def test_takeover_link_requires_token():
-    mgr = TakeoverManager(TakeoverConfig())
+    mgr = TakeoverManager(TakeoverConfig(no_public_base="warn"))
     tab = FakeTab(CF_HTML)
     grant = mgr.request_takeover(
         session_id="s1", url=tab.url, task_label="t",
@@ -194,7 +194,7 @@ def test_takeover_link_requires_token():
 
 
 def test_takeover_token_expires_and_closes_on_done():
-    cfg = TakeoverConfig(link_ttl_s=60)
+    cfg = TakeoverConfig(link_ttl_s=60, no_public_base="warn")
     mgr = TakeoverManager(cfg)
     tab = FakeTab(CF_HTML)
     grant = mgr.request_takeover(
@@ -215,7 +215,7 @@ def test_takeover_token_expires_and_closes_on_done():
 
 
 def test_takeover_supersedes_prior_grant_for_session():
-    mgr = TakeoverManager(TakeoverConfig())
+    mgr = TakeoverManager(TakeoverConfig(no_public_base="warn"))
     tab = FakeTab(CF_HTML)
     g1 = mgr.request_takeover(
         session_id="s3", url=tab.url, task_label="t",
@@ -234,7 +234,7 @@ def test_takeover_supersedes_prior_grant_for_session():
 # -- hand-back + resume ------------------------------------------------------
 
 def test_explicit_done_resumes_at_saved_step():
-    mgr = TakeoverManager(TakeoverConfig())
+    mgr = TakeoverManager(TakeoverConfig(no_public_base="warn"))
     tab = FakeTab(CF_HTML)
     grant = mgr.request_takeover(
         session_id="s4", url=tab.url, task_label="t",
@@ -255,7 +255,7 @@ def test_explicit_done_resumes_at_saved_step():
 
 
 def test_auto_detect_resumes_even_without_done():
-    mgr = TakeoverManager(TakeoverConfig())
+    mgr = TakeoverManager(TakeoverConfig(no_public_base="warn"))
     tab = FakeTab(CF_HTML)
     grant = mgr.request_takeover(
         session_id="s5", url=tab.url, task_label="t",
@@ -273,7 +273,7 @@ def test_auto_detect_resumes_even_without_done():
 
 
 def test_still_blocked_is_honest_no_blind_continue():
-    mgr = TakeoverManager(TakeoverConfig())
+    mgr = TakeoverManager(TakeoverConfig(no_public_base="warn"))
     tab = FakeTab(CF_HTML)
     grant = mgr.request_takeover(
         session_id="s6", url=tab.url, task_label="t",
@@ -357,7 +357,7 @@ def test_solver_uses_memory_ordering(tmp_path):
 
 
 def test_audit_log_written(tmp_path):
-    mgr = TakeoverManager(TakeoverConfig(),
+    mgr = TakeoverManager(TakeoverConfig(no_public_base="warn"),
                           data_dir=tmp_path)
     tab = FakeTab(CF_HTML)
     grant = mgr.request_takeover(
@@ -375,7 +375,7 @@ def test_audit_log_written(tmp_path):
 
 
 def test_expired_grant_rejected(monkeypatch):
-    mgr = TakeoverManager(TakeoverConfig(link_ttl_s=60))
+    mgr = TakeoverManager(TakeoverConfig(link_ttl_s=60, no_public_base="warn"))
     tab = FakeTab(CF_HTML)
     grant = mgr.request_takeover(
         session_id="s9", url=tab.url, task_label="t",

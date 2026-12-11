@@ -104,6 +104,7 @@ def runtime():
         "partner.platforms": "telegram",
         "partner.owner_chats": "telegram:111",
         "partner.enabled": "false",
+        "takeover.no_public_base": "warn",
     })
     context = build_context(settings, with_executor=False,
                             with_tools=False)

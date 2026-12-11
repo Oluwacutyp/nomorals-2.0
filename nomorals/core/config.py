@@ -1286,9 +1286,15 @@ class TakeoverSettings:
     or ``http://host:PORT``. Empty = fall back to the bind address
     (host-network-only). No hostnames/IPs/ports are hardcoded: every
     value here is operator-configured.
+    ``no_public_base`` is the policy when no base URL is configured:
+    "fail" (default) refuses to issue a loopback link that cannot open
+    from the owner's phone; "warn" issues the host-network-only link
+    and says so loudly. The warn option is the local-dev / same-LAN
+    escape hatch — a takeover grant is useless without one of the two.
     Env: NM_TAKEOVER_ENABLED, NM_TAKEOVER_BASE_URL,
     NM_TAKEOVER_BIND_HOST, NM_TAKEOVER_PORT, NM_TAKEOVER_LINK_TTL_S,
-    NM_TAKEOVER_WAIT_TIMEOUT_S, NM_TAKEOVER_POLL_S.
+    NM_TAKEOVER_WAIT_TIMEOUT_S, NM_TAKEOVER_POLL_S,
+    NM_TAKEOVER_NO_PUBLIC_BASE.
     """
     enabled: bool = True
     base_url: str = ""
@@ -1297,6 +1303,7 @@ class TakeoverSettings:
     link_ttl_s: int = 900
     wait_timeout_s: int = 900
     poll_s: float = 2.0
+    no_public_base: str = "fail"
 
 
 @dataclass
@@ -1753,6 +1760,7 @@ _ENV_MAP: dict[str, str] = {
     "NM_TAKEOVER_LINK_TTL_S": "takeover.link_ttl_s",
     "NM_TAKEOVER_WAIT_TIMEOUT_S": "takeover.wait_timeout_s",
     "NM_TAKEOVER_POLL_S": "takeover.poll_s",
+    "NM_TAKEOVER_NO_PUBLIC_BASE": "takeover.no_public_base",
     "NM_DELEGATION_WORKER_TIMEOUT_S": "delegation.worker_timeout_s",
     "NM_CHAT_MEDIA_IN_GROUPS": "chat.media_in_groups",
     "NM_CHAT_MEDIA_MAX_MB": "chat.media_max_mb",

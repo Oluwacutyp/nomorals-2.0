@@ -743,6 +743,7 @@ class RenderedTab:
         shot_on_error: bool = True,
         retries: int = 2,
         cookie_estate: Any = None,
+        extra_init_scripts: list[str] | None = None,
     ) -> None:
         self.tab_id = tab_id
         self.session_name = session_name
@@ -792,6 +793,13 @@ class RenderedTab:
         self._browser: Any = None
         self._context: Any = None
         self._page: Any = None
+        #: Extra init scripts for the context (Devon's per-profile
+        #: canvas-noise script, ...). Shipped with the stealth
+        #: script below; [] = none. A script that throws never
+        #: breaks the launch — the join is best-effort.
+        self._extra_init_scripts = [
+            str(s) for s in (extra_init_scripts or []) if str(s).strip()
+        ]
         #: CDP port this tab's chromium listens on (loopback), or
         #: None before the browser is launched. The takeover
         #: transport attaches its screencast here; the port is
@@ -1051,6 +1059,7 @@ class RenderedTab:
                     ("Object.defineProperty(navigator, 'languages', "
                      f"{{ get: () => [{locale!r}, 'en'] }});"),
                     _PERMISSIONS_SPOOF_JS,
+                    *self._extra_init_scripts,
                 ])
                 try:
                     add_init(stealth_script)
@@ -3919,7 +3928,9 @@ class BrowserService:
                           proxy: str = "", *,
                           stealth: dict[str, Any] | None = None,
                           shot_on_error: bool = True,
-                          retries: int = 2) -> RenderedTab:
+                          retries: int = 2,
+                          extra_init_scripts: list[str] | None = None
+                          ) -> RenderedTab:
         """Open a playwright-backed tab in ``session_name``'s cookie space.
 
         For JavaScript/Cloudflare-guarded pages that plain-HTTP tabs cannot
@@ -3948,6 +3959,7 @@ class BrowserService:
             shot_on_error=shot_on_error,
             retries=retries,
             cookie_estate=self.cookie_estate,
+            extra_init_scripts=extra_init_scripts,
         )
         # Wire the tab into the service: shared pacing, the download
         # auto-capture sink, and the per-session active tab.

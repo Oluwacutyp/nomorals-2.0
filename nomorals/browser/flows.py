@@ -39,6 +39,10 @@ STEP_KINDS = frozenset({
     "navigate", "click", "fill", "select", "check", "submit", "extract",
     "wait", "wait_text", "download", "snapshot", "screenshot", "evaluate",
     "scroll", "back", "note",
+    # Viewer-recorded flows (the takeover page records what the
+    # owner did): a click at normalised page coordinates, typing
+    # into the focused field, and a key press.
+    "click_at", "type", "key",
 })
 
 
@@ -65,6 +69,21 @@ class FlowStep:
             errs.append("navigate step needs a target URL")
         if kind in {"click", "fill", "select", "check", "extract"} and not (self.target or "").strip():
             errs.append(f"{kind} step needs a target selector/field")
+        if kind == "click_at":
+            target = (self.target or "").strip()
+            if "," not in target:
+                errs.append("click_at step needs a target 'x,y' "
+                            "(normalised 0..1 coordinates)")
+            else:
+                try:
+                    x, y = (float(p) for p in target.split(",", 1))
+                    if not (0.0 <= x <= 1.0 and 0.0 <= y <= 1.0):
+                        raise ValueError
+                except ValueError:
+                    errs.append("click_at target must be 'x,y' with "
+                                "x and y in 0..1")
+        if kind == "key" and not (self.target or "").strip():
+            errs.append("key step needs a target key name")
         return errs
 
     def to_dict(self) -> dict[str, Any]:
