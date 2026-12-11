@@ -16,6 +16,7 @@ from .soundtrack import _cmd_soundtrack
 from .soundscape import _cmd_soundscape
 from .burn import _cmd_burn
 from .backup import _cmd_backup
+from .storage import _cmd_storage
 from .benchmark import _BuildersBuildBackend, _cmd_benchmark
 from .bet import _cmd_bet
 from .braineval import _cmd_braineval
@@ -159,6 +160,7 @@ __all__ = [
     "_cmd_autonomy",
     "_set_daily_call_cap",
     "_cmd_backup",
+    "_cmd_storage",
     "_BuildersBuildBackend",
     "_cmd_benchmark",
     "_cmd_bet",

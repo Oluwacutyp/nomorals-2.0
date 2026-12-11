@@ -92,10 +92,45 @@ class StorageSettings:
     # ``storage-shadow-parity`` scheduler job sweeps + parity-checks the
     # shadow pair). The beat is inert when shadow mode is off.
     shadow_parity_interval_seconds: float = 3600.0
+    # Retention housekeeping beat (storage/health.py): one durable
+    # ``storage-housekeeping`` job. 0 = off. Each sweep is individually
+    # switchable; deletion-by-age retentions are 0 = keep forever
+    # (unlimited, the default for trash/orphans/exports). Expired-TTL
+    # rows and finished queue rows purge by default — that is their
+    # already-designed semantics — and both can be switched off.
+    housekeeping_interval_seconds: float = 3600.0
+    housekeeping_kv_expired: bool = True
+    housekeeping_docstore_expired: bool = True
+    housekeeping_queue_finished: bool = True
+    # Finished (done/dead) queue rows older than this purge; 0 = keep
+    # forever. Default 7 days of queue history.
+    housekeeping_queue_retention_seconds: float = 7 * 86400.0
+    housekeeping_blob_trash: bool = True
+    housekeeping_blob_trash_retention_seconds: float = 0.0  # 0 = never empty
+    housekeeping_blob_orphans: bool = False  # opt-in: deletes unindexed files
+    housekeeping_blob_tmp: bool = True
+    housekeeping_blob_tmp_older_than_seconds: float = 3600.0
+    housekeeping_fts: bool = True  # drift report + optimize (no deletes)
+    housekeeping_analytics_exports: bool = True
+    housekeeping_analytics_exports_retention_seconds: float = 0.0  # 0 = never
+    housekeeping_db_optimize: bool = False
 
 
 @dataclass
 class BackupSettings:
+    """Two backup systems, two retention knobs — labelled, never conflated.
+
+    ``keep``/``interval_seconds``/``git_*`` govern the LOCAL snapshot
+    system (storage/backup.py ``BackupManager``: ``nm backup``,
+    ``/backup run local``, ``backup_now system=local``).
+    ``coordinator_*`` govern the ENCRYPTED OFFSITE coordinator
+    (backup/coordinator.py: daily generation + monthly drill,
+    ``/backup run``/``ship``, ``backup_now system=coordinator``).
+    ``keep <= 0`` = keep every local snapshot (unlimited);
+    ``interval_seconds = 0`` = no scheduled local snapshots;
+    a negative ``coordinator_keep_*`` = unlimited for that rule.
+    """
+
     dir: str = "backups"
     keep: int = 14
     compress: bool = True
@@ -104,6 +139,11 @@ class BackupSettings:
     git_author: str = "NoMorals Core <nm@localhost>"
     interval_seconds: int = 6 * 3600
     include_blobs: bool = True
+    coordinator_cron: str = "0 2 * * *"
+    coordinator_drill_cron: str = "0 3 1 * *"
+    coordinator_keep_last: int = 7
+    coordinator_keep_daily: int = 30
+    coordinator_keep_monthly: int = 12
 
 
 @dataclass
@@ -1629,6 +1669,32 @@ _ENV_MAP: dict[str, str] = {
     "NM_BACKUP_DIR": "backup.dir",
     "NM_BACKUP_KEEP": "backup.keep",
     "NM_BACKUP_GIT_REPO": "backup.git_repo",
+    "NM_BACKUP_GIT_BRANCH": "backup.git_branch",
+    "NM_BACKUP_GIT_AUTHOR": "backup.git_author",
+    "NM_BACKUP_INTERVAL_SECONDS": "backup.interval_seconds",
+    "NM_BACKUP_COMPRESS": "backup.compress",
+    "NM_BACKUP_INCLUDE_BLOBS": "backup.include_blobs",
+    "NM_BACKUP_COORDINATOR_CRON": "backup.coordinator_cron",
+    "NM_BACKUP_COORDINATOR_DRILL_CRON": "backup.coordinator_drill_cron",
+    "NM_BACKUP_COORDINATOR_KEEP_LAST": "backup.coordinator_keep_last",
+    "NM_BACKUP_COORDINATOR_KEEP_DAILY": "backup.coordinator_keep_daily",
+    "NM_BACKUP_COORDINATOR_KEEP_MONTHLY": "backup.coordinator_keep_monthly",
+    "NM_STORAGE_FTS": "storage.fts",
+    "NM_BLOB_DIR": "storage.blob_dir",
+    "NM_STORAGE_HOUSEKEEPING_INTERVAL_SECONDS": "storage.housekeeping_interval_seconds",
+    "NM_STORAGE_HOUSEKEEPING_KV_EXPIRED": "storage.housekeeping_kv_expired",
+    "NM_STORAGE_HOUSEKEEPING_DOCSTORE_EXPIRED": "storage.housekeeping_docstore_expired",
+    "NM_STORAGE_HOUSEKEEPING_QUEUE_FINISHED": "storage.housekeeping_queue_finished",
+    "NM_STORAGE_HOUSEKEEPING_QUEUE_RETENTION_SECONDS": "storage.housekeeping_queue_retention_seconds",
+    "NM_STORAGE_HOUSEKEEPING_BLOB_TRASH": "storage.housekeeping_blob_trash",
+    "NM_STORAGE_HOUSEKEEPING_BLOB_TRASH_RETENTION_SECONDS": "storage.housekeeping_blob_trash_retention_seconds",
+    "NM_STORAGE_HOUSEKEEPING_BLOB_ORPHANS": "storage.housekeeping_blob_orphans",
+    "NM_STORAGE_HOUSEKEEPING_BLOB_TMP": "storage.housekeeping_blob_tmp",
+    "NM_STORAGE_HOUSEKEEPING_BLOB_TMP_OLDER_THAN_SECONDS": "storage.housekeeping_blob_tmp_older_than_seconds",
+    "NM_STORAGE_HOUSEKEEPING_FTS": "storage.housekeeping_fts",
+    "NM_STORAGE_HOUSEKEEPING_ANALYTICS_EXPORTS": "storage.housekeeping_analytics_exports",
+    "NM_STORAGE_HOUSEKEEPING_ANALYTICS_EXPORTS_RETENTION_SECONDS": "storage.housekeeping_analytics_exports_retention_seconds",
+    "NM_STORAGE_HOUSEKEEPING_DB_OPTIMIZE": "storage.housekeeping_db_optimize",
     "NM_THREADS": "concurrency.threads",
     "NM_PROCESSES": "concurrency.processes",
     "NM_MAX_SUBAGENTS": "concurrency.max_subagents",
@@ -2485,8 +2551,7 @@ def _validate(settings: Settings) -> None:
     problems: list[str] = []
     if settings.storage.synchronous not in {"OFF", "NORMAL", "FULL", "EXTRA"}:
         problems.append(f"storage.synchronous must be OFF|NORMAL|FULL|EXTRA")
-    if settings.backup.keep < 1:
-        problems.append("backup.keep must be >= 1")
+    # keep <= 0 is unlimited (BackupManager.rotate no-ops), never delete-all.
     if settings.concurrency.threads < 1:
         problems.append("concurrency.threads must be >= 1")
     if settings.concurrency.max_subagents < 1:
@@ -2505,8 +2570,16 @@ def _validate(settings: Settings) -> None:
         problems.append("storage.busy_timeout_ms must be >= 0")
     if settings.storage.backend not in {"sqlite", "mongo"}:
         problems.append("storage.backend must be sqlite|mongo")
-    if settings.backup.interval_seconds < 60:
-        problems.append("backup.interval_seconds must be >= 60")
+    if settings.backup.interval_seconds != 0 and settings.backup.interval_seconds < 60:
+        problems.append("backup.interval_seconds must be 0 (off) or >= 60")
+    if settings.storage.housekeeping_interval_seconds < 0:
+        problems.append("storage.housekeeping_interval_seconds must be >= 0 (0 = off)")
+    for _field in ("housekeeping_queue_retention_seconds",
+                   "housekeeping_blob_trash_retention_seconds",
+                   "housekeeping_blob_tmp_older_than_seconds",
+                   "housekeeping_analytics_exports_retention_seconds"):
+        if getattr(settings.storage, _field) < 0:
+            problems.append(f"storage.{_field} must be >= 0 (0 = keep forever)")
     if settings.memory.recall_limit < 1:
         problems.append("memory.recall_limit must be >= 1")
     if settings.embedding.dimensions < 16:

@@ -851,7 +851,17 @@ class WorkQueue:
             """
         )
 
-    def purge(self, topic: str | None = None, *, only_finished: bool = True) -> int:
+    def purge(self, topic: str | None = None, *, only_finished: bool = True,
+              older_than_s: float | None = None,
+              dry_run: bool = False) -> int:
+        """Delete finished rows (done/dead), optionally only old ones.
+
+        ``older_than_s`` keeps rows finished within that window
+        (``updated_at`` is the finish stamp); ``None`` is the historic
+        purge-everything-finished. ``dry_run`` counts, deletes nothing.
+        """
+        cutoff = (time.time() - float(older_than_s)
+                  if older_than_s is not None else None)
         rows = self._queue_rows()
         if rows is not None:
             victims = rows.find(
@@ -859,6 +869,11 @@ class WorkQueue:
                 else None)
             if topic:
                 victims = [r for r in victims if r["topic"] == topic]
+            if cutoff is not None:
+                victims = [r for r in victims
+                           if float(r.get("updated_at") or 0) < cutoff]
+            if dry_run:
+                return len(victims)
             deleted = 0
             for row in victims:
                 if rows.delete(row["id"]):
@@ -866,9 +881,18 @@ class WorkQueue:
                     deleted += 1
             return deleted
         clause = "status IN ('done','dead')" if only_finished else "1=1"
+        params: list[Any] = []
         if topic:
-            return self.db.delete(self.TABLE, f"topic = ? AND {clause}", (topic,))
-        return self.db.delete(self.TABLE, clause)
+            clause = f"topic = ? AND {clause}"
+            params.append(topic)
+        if cutoff is not None:
+            clause = f"{clause} AND updated_at < ?"
+            params.append(cutoff)
+        if dry_run:
+            return int(self.db.scalar(
+                f"SELECT COUNT(*) FROM {self.TABLE} WHERE {clause}",
+                tuple(params), default=0) or 0)
+        return self.db.delete(self.TABLE, clause, tuple(params))
 
     def stats_snapshot(self) -> dict[str, Any]:
         return {**self.stats, "pending": self.pending()}

@@ -175,6 +175,7 @@ CLI_ALIASES: dict[str, list[str]] = {
     # R14 CLI mirrors of the /schedule and /db chat commands.
     "schedule": ["sched"],
     "db": ["database"],
+    "storage": [],
     "analytics": [],
 
     # Tier 0 wiring: CLI mirrors of the /learn and /legal chat commands.
@@ -218,6 +219,10 @@ def _parser() -> argparse.ArgumentParser:
     doctor.add_argument("--build-native", action="store_true",
                         help="compile the native C++ accelerators before "
                              "reporting (same as: nm native --build)")
+    doctor.add_argument("--migrate", action="store_true",
+                        help="apply pending DB migrations first "
+                             "(default: read-only — doctor reports "
+                             "migration status, never migrates)")
     doctor.add_argument("--live", action="store_true",
                         help="also run the live verifier (tokens, "
                              "binaries, bridges, network) — its failures "
@@ -545,9 +550,13 @@ def _parser() -> argparse.ArgumentParser:
     ask.add_argument("--model", default="", help="hot-swap to this provider for this call")
 
     backup = sub.add_parser("backup", aliases=CLI_ALIASES["backup"],
-                            help="create, list, verify, prune, or restore backups")
-    backup.add_argument("verb", nargs="?", choices=["list", "verify", "prune"], default=None,
-                        help="list backups, verify the latest, or prune old ones")
+                            help="both backup systems, labelled: local snapshots (list/verify/prune/restore) + coordinator encrypted offsite (ship/run/drill)")
+    backup.add_argument("verb", nargs="?",
+                        choices=["list", "verify", "prune", "ship", "run", "drill"],
+                        default=None,
+                        help="list/verify/prune = local snapshots; ship/run = coordinator generation now; drill = coordinator restore drill")
+    backup.add_argument("system", nargs="?", default="",
+                        help="local | coordinator (run/verify), or a backup id (drill)")
     backup.add_argument("--create", action="store_true")
     backup.add_argument("--list", action="store_true")
     backup.add_argument("--verify", action="store_true")
@@ -7556,13 +7565,29 @@ def _parser() -> argparse.ArgumentParser:
         description=("nm db tables [--json]\n"
                      "nm db schema <table> [--json]\n"
                      "nm db query <select sql>\n"
-                     "nm db counts [--top N]"),
+                     "nm db counts [--top N]\n"
+                     "nm db vacuum|check [full]|migrate-status|optimize"),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     db.add_argument("task", nargs="*", default=[], help="verb and arguments")
     db.add_argument("--top", type=int, default=12,
                     help="counts: number of largest tables to show")
     db.add_argument("--json", action="store_true", help="Output as JSON")
+
+    storage = sub.add_parser("storage", aliases=CLI_ALIASES["storage"],
+        help="storage dashboard: DB/WAL, migrations, both backups, blobs, disk; check/vacuum/prune",
+        description=("nm storage status [--json]   unified dashboard (read-only, never migrates)\n"
+                     "nm storage check [full]      integrity (+ foreign keys when full)\n"
+                     "nm storage vacuum|optimize   reclaim freelist / refresh planner stats\n"
+                     "nm storage migrations        current/latest/pending/problems\n"
+                     "nm storage backups           both backup systems, labelled\n"
+                     "nm storage prune [--dry-run] retention housekeeping sweep"),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    storage.add_argument("task", nargs="*", default=[], help="verb and arguments")
+    storage.add_argument("--dry-run", action="store_true",
+                         help="prune: count only, delete nothing")
+    storage.add_argument("--json", action="store_true", help="Output as JSON")
 
     # R3-59: analytical queries over the live store (storage/analytics.py:
     # DuckDB when installed, the SQLite passthrough otherwise).

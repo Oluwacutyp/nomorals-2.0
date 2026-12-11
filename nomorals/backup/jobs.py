@@ -50,14 +50,16 @@ _HANDLER_TO_TOOL = {
 }
 
 
-def ensure_backup_jobs(scheduler: Any) -> list[dict[str, Any]]:
+def ensure_backup_jobs(scheduler: Any,
+                       settings: Any = None) -> list[dict[str, Any]]:
     """Register the daily backup + monthly restore-drill jobs.
 
-    Idempotent by name. Returns one status dict per job.
+    Idempotent by name; a changed cadence in settings replaces the
+    stale job. Returns one status dict per job.
     """
     out: list[dict[str, Any]] = []
-    have = {j.get("name") for j in scheduler.list_jobs()}
-    for spec in schedule_specs():
+    existing = {j.get("name"): j for j in scheduler.list_jobs()}
+    for spec in schedule_specs(settings):
         name = spec["name"]
         handler = str((spec.get("payload") or {}).get("handler") or "")
         tool = _HANDLER_TO_TOOL.get(handler)
@@ -65,10 +67,17 @@ def ensure_backup_jobs(scheduler: Any) -> list[dict[str, Any]]:
             out.append({"name": name, "scheduled": False,
                         "error": f"unknown handler {handler!r}"})
             continue
-        if name in have:
-            out.append({"name": name, "already_scheduled": True})
-            continue
         cron_spec = str((spec.get("recurrence") or {}).get("spec") or "")
+        current = existing.get(name)
+        if current is not None:
+            if str(current.get("spec") or "") == f"cron {cron_spec}":
+                out.append({"name": name, "already_scheduled": True})
+                continue
+            # Cadence changed in settings — replace, never keep stale.
+            try:
+                scheduler.remove(current.get("id"))
+            except Exception:  # noqa: BLE001 - add below still attempted
+                pass
         # Heavy: a generation snapshots + encrypts + uploads; defer under
         # pressure, never drop. Skip-on-overlap: two generations must never
         # run at once (the outbox holds anything unshipped). Routine: the

@@ -4,6 +4,13 @@ One policy, two enforcement points: local staging dirs and GitHub
 Releases. The rule is a union — a generation survives if ANY rule keeps
 it — so the newest 7 are always safe even if the daily/monthly buckets
 would have dropped them.
+
+The numbers are defaults, not constants: ``BackupSettings``
+``coordinator_keep_last/daily/monthly`` override them per install
+(threaded through :class:`BackupCoordinator`), and a negative value
+means unlimited for that rule (keep everything it would select).
+This governs ONLY the coordinator generations; the local
+``BackupManager`` snapshots follow ``backup.keep``.
 """
 
 from __future__ import annotations
@@ -47,6 +54,10 @@ def select_keepers(
     now = time.time() if now is None else now
     if not entries:
         return set()
+    if keep_last < 0 or keep_daily < 0 or keep_monthly < 0:
+        # Unlimited for any rule keeps everything (union semantics).
+        return {str(e.get("backup_id") or e.get("tag") or e.get("id"))
+                for e in entries}
     ordered = sorted(entries, key=lambda e: float(e.get("created_at", 0)),
                      reverse=True)
     keepers: set[str] = set()
@@ -89,6 +100,9 @@ def prune_local(
     now: float | None = None,
     delete: Any | None = None,
     dry_run: bool = False,
+    keep_last: int = KEEP_LAST,
+    keep_daily: int = KEEP_DAILY,
+    keep_monthly: int = KEEP_MONTHLY,
 ) -> dict[str, Any]:
     """Prune local generations not selected by :func:`select_keepers`.
 
@@ -98,7 +112,9 @@ def prune_local(
     from pathlib import Path
     import shutil
 
-    keepers = select_keepers(entries, now=now)
+    keepers = select_keepers(entries, now=now, keep_last=keep_last,
+                             keep_daily=keep_daily,
+                             keep_monthly=keep_monthly)
     pruned: list[str] = []
     kept: list[str] = []
     for entry in entries:
@@ -129,6 +145,9 @@ def prune_github_releases(
     *,
     now: float | None = None,
     dry_run: bool = False,
+    keep_last: int = KEEP_LAST,
+    keep_daily: int = KEEP_DAILY,
+    keep_monthly: int = KEEP_MONTHLY,
 ) -> dict[str, Any]:
     """Enforce retention on GitHub Releases — same policy as local.
 
@@ -154,7 +173,9 @@ def prune_github_releases(
             created = 0.0
         entries.append({"backup_id": tag, "tag": tag, "created_at": created,
                         "release_id": release.get("id")})
-    keepers = select_keepers(entries, now=now)
+    keepers = select_keepers(entries, now=now, keep_last=keep_last,
+                             keep_daily=keep_daily,
+                             keep_monthly=keep_monthly)
     deleted: list[str] = []
     kept: list[str] = []
     for entry in entries:

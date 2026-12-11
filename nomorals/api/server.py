@@ -1208,9 +1208,11 @@ class APIServer:
             # destructive, so it needs sys.backup (not in DEFAULT_GRANT).
             _require_capability(server._current_principal(),
                                 Capability.SYS_BACKUP)
-            from ..storage.backup import BackupManager
+            from ..storage.health import local_backup_manager
 
-            manager = BackupManager(context.db, context.settings.backup_dir)
+            # LOCAL system, all backup.* knobs wired (keep/compress/
+            # git branch+author/include_blobs).
+            manager = local_backup_manager(context.db, context.settings)
             info = manager.create(label=str(body.get("label") or "api"))
             manager.rotate()
             return info.to_dict()

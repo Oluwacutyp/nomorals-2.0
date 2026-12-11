@@ -44,10 +44,19 @@ def _build_cli_coordinator(root: Path, work_dir: str) -> Any:
     github = GitHubConnector(vault)
     if github._load_credential() is not None:  # noqa: SLF001 - token via vault
         connector = github
+    retention: dict[str, Any] = {}
+    try:
+        from ..core.config import load_settings
+
+        retention = BackupCoordinator.retention_from_settings(
+            load_settings())
+    except Exception:  # noqa: BLE001 - defaults are the historic policy
+        retention = {}
     return BackupCoordinator(
         root=root, work_dir=work_dir, vault=vault,
         connector=connector, notifier=None,
         s3_store=open_s3_store(),
+        **retention,
     )
 
 

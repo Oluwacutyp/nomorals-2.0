@@ -24,11 +24,17 @@ Each Release carries its own copy, rendered from that generation's
    matches the manifest.
 6. Put files back at their `rel` paths relative to the project root.
    Vault files go back encrypted-only — never plaintext.
-7. Start Devon; run `nm backup verify` as a second opinion.
+7. Start Devon; verify THIS (coordinator) system as a second opinion:
+   `/backup verify` in chat, or `nm backup drill`. (`nm backup verify`
+   checks the LOCAL snapshot system — a different backup; it does not
+   verify this generation.)
 
 ## 3-2-1 reminder
 
-- Copy 1: live DB + continuous local replication.
+- Copy 1: the live DB itself. (The replicator in
+  `storage/replication.py` is an on-demand snapshot tool, not a
+  continuously running shipper — no copy is claimed for it unless you
+  run it on a schedule yourself.)
 - Copy 2: local / external archive (staging dir + outbox).
 - Copy 3: GitHub encrypted (this repo + Releases).
 - Optional copy 4: S3-compatible store (B2 / R2 / Wasabi).

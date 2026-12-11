@@ -13,9 +13,10 @@ The one entry point for a backup generation. Pipeline:
 5. :mod:`nomorals.backup.report` — outcome via the notifier organ.
 6. :mod:`nomorals.backup.policy` — retention, local + GitHub.
 
-3-2-1: copy 1 = live DB + continuous replication
-(:func:`snapshot_via_replicator`); copy 2 = local/external archive (the
-staging dir + outbox under ``work_dir``); copy 3 = GitHub encrypted.
+3-2-1: copy 1 = the live DB itself (the replicator in
+storage/replication.py is a snapshot tool, not a continuously running
+shipper — no copy is claimed for it); copy 2 = local/external archive
+(the staging dir + outbox under ``work_dir``); copy 3 = GitHub encrypted.
 Optional copy 4 = S3-compatible store (B2/R2/Wasabi) via
 ``ship_to_blob_store`` when ``s3_store`` is given.
 
@@ -69,26 +70,35 @@ DAILY_CRON = "0 2 * * *"
 MONTHLY_DRILL_CRON = "0 3 1 * *"
 
 
-def schedule_specs() -> list[dict[str, Any]]:
-    """The two scheduled jobs for this coordinator."""
+def schedule_specs(settings: Any = None) -> list[dict[str, Any]]:
+    """The two scheduled jobs for this coordinator.
+
+    Cadence comes from ``BackupSettings.coordinator_cron`` /
+    ``coordinator_drill_cron`` when settings are given; the module
+    constants are the defaults those settings ship with.
+    """
+    backup = getattr(settings, "backup", None)
+    daily = str(getattr(backup, "coordinator_cron", "") or DAILY_CRON)
+    drill = str(getattr(backup, "coordinator_drill_cron", "")
+                or MONTHLY_DRILL_CRON)
     return [
         {"job_id": "github-backup-daily", "kind": "cron",
-         "recurrence": {"type": "cron", "spec": DAILY_CRON},
+         "recurrence": {"type": "cron", "spec": daily},
          "payload": {"handler": "nomorals.backup.coordinator:run_scheduled_backup"},
          "name": "GitHub backup (daily)"},
         {"job_id": "github-backup-drill-monthly", "kind": "cron",
-         "recurrence": {"type": "cron", "spec": MONTHLY_DRILL_CRON},
+         "recurrence": {"type": "cron", "spec": drill},
          "payload": {"handler": "nomorals.backup.coordinator:run_scheduled_drill"},
          "name": "Restore drill (monthly)"},
     ]
 
 
-def register_jobs(facade: Any) -> list[dict[str, Any]]:
+def register_jobs(facade: Any, settings: Any = None) -> list[dict[str, Any]]:
     """Install the two jobs on a SchedulerFacade / UnifiedScheduler."""
     from ..scheduler.unified_scheduler import UnifiedJob
 
     installed: list[dict[str, Any]] = []
-    for spec in schedule_specs():
+    for spec in schedule_specs(settings):
         try:
             job = UnifiedJob(
                 job_id=spec["job_id"], kind="cron",
@@ -146,6 +156,21 @@ class BackupCoordinator:
     #: predates the wiring, and a caller that cannot name a
     #: workspace must not gain a guessed one.
     session_workspace_dir: str | Path | None = None
+    #: Retention (BackupSettings.coordinator_keep_*; negative =
+    #: unlimited). Defaults = the historic policy numbers.
+    keep_last: int = 7
+    keep_daily: int = 30
+    keep_monthly: int = 12
+
+    @classmethod
+    def retention_from_settings(cls, settings: Any) -> dict[str, int]:
+        backup = getattr(settings, "backup", None)
+        return {
+            "keep_last": int(getattr(backup, "coordinator_keep_last", 7)),
+            "keep_daily": int(getattr(backup, "coordinator_keep_daily", 30)),
+            "keep_monthly": int(getattr(
+                backup, "coordinator_keep_monthly", 12)),
+        }
 
     def _backup_whatsapp_session(self) -> dict[str, Any]:
         """Seal the linked WhatsApp session(s) for this generation.
@@ -352,7 +377,9 @@ class BackupCoordinator:
                           "generation(s) from prune: %s", spared)
             entries = [e for e in entries
                        if e["backup_id"] not in queued_ids]
-        pruned = prune_local(entries)
+        pruned = prune_local(entries, keep_last=self.keep_last,
+                             keep_daily=self.keep_daily,
+                             keep_monthly=self.keep_monthly)
         # Prune GitHub releases under the same policy (best effort: a
         # retention failure must not fail the backup that just shipped).
         if self.connector is not None:
@@ -364,7 +391,9 @@ class BackupCoordinator:
             except Exception as exc:  # noqa: BLE001
                 _log.warning("GitHub retention prune failed: %s", exc)
                 pruned["github_error"] = str(exc)[:300]
-        _ = select_keepers(entries)  # policy single source of truth
+        _ = select_keepers(entries, keep_last=self.keep_last,
+                           keep_daily=self.keep_daily,
+                           keep_monthly=self.keep_monthly)
         return pruned
 
     def run_drill(self, *, backup_id: str = "") -> Any:

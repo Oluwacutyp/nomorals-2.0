@@ -250,7 +250,9 @@ def render_restore_recipe(manifest: dict[str, Any]) -> str:
         "matches the manifest.",
         "6. Put files back at their `rel` paths relative to the project "
         "root. Vault files go back encrypted-only — never plaintext.",
-        "7. Start Devon; run `nm backup verify` as a second opinion.",
+        "7. Start Devon; verify THIS (coordinator) system: `/backup verify`",
+        "   in chat or `nm backup drill`. (`nm backup verify` checks the",
+        "   LOCAL snapshot system, not this generation.)",
         "",
         "## Files in this generation",
         "",

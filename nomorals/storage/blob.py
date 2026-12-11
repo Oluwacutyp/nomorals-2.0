@@ -743,6 +743,7 @@ class BlobStore:
     def sweep(
         self, *, delete_orphans: bool = True,
         tmp_older_than_s: float = 3600.0,
+        delete_tmp: bool | None = None,
     ) -> dict[str, int]:
         """Remove orphan blob files and stale atomic-write tmps.
 
@@ -750,7 +751,13 @@ class BlobStore:
         to a put in flight and is left alone; older ones are debris
         from a killed writer. ``tmp_older_than_s <= 0`` removes tmps
         of any age (only safe when no writer is running).
+        ``delete_tmp`` splits the two deletions (housekeeping sweeps
+        stale tmps by default but keeps orphans unless opted in);
+        ``None`` keeps the historic both-or-neither behaviour.
+        Counts report what was (or, when not deleting, would be) removed.
         """
+        if delete_tmp is None:
+            delete_tmp = delete_orphans
         removed = 0
         for path in self.orphans():
             if delete_orphans:
@@ -767,7 +774,7 @@ class BlobStore:
                     continue
             except OSError:
                 continue
-            if delete_orphans:
+            if delete_tmp:
                 path.unlink(missing_ok=True)
             tmp_removed += 1
         return {"orphans": removed, "tmp_removed": tmp_removed}

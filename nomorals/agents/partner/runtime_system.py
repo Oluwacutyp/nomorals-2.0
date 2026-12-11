@@ -1997,7 +1997,7 @@ class RuntimeSystemMixin:
             lines = [" ".join(cols)]
             for row in rows:
                 lines.append(" | ".join(str(row.get(c, ""))[:40] for c in cols))
-            more = "" if len(rows) == value["rows"] else f"\n… {value['rows'] - len(rows)} more (limit forced ≤ 200)"
+            more = "" if len(rows) == value["rows"] else f"\n… {value['rows'] - len(rows)} more (limit forced ≤ 5000)"
             return "\n".join(lines) + more
         if verb == "counts":
             outcome = tools.call("db_counts")

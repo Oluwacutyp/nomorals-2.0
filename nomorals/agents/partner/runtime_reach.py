@@ -6613,16 +6613,19 @@ class RuntimeReachMixin:
 
     # ── backups: /backup ──────────────────────────────────────────────
     def _control_backup(self, tail: str, *, chat_key: str = "") -> str:
-        """Backup health: /backup status | verify | key | key show.
+        """Both backup systems, labelled: /backup status | list |
+        run [local|coordinator] | ship | drill [id] |
+        verify [local|coordinator] [id] | key [show].
 
-        status/verify are read-only health.  ``key`` generates the
-        vault backup key the daily job needs and prints it ONCE for
-        the offline copy; ``key show`` prints the stored key for that
-        same copy.  The key is never stored anywhere but the vault and
-        the owner's offline copy — lose it and the backup is
-        unrecoverable, there is no reset.  A full backup run still
-        needs a vault-configured :class:`BackupCoordinator`, so runs
-        stay with the scheduled backup job.
+        ``coordinator`` (default for run/verify/drill) is the encrypted
+        offsite generation pipeline; ``local`` is the BackupManager
+        snapshot system. The system is named in every reply so a
+        verify can never silently target the wrong one. ``key``
+        generates the vault backup key the coordinator needs and
+        prints it ONCE for the offline copy; ``key show`` prints the
+        stored key. Restore is NOT a chat verb: it replaces live
+        data, so it stays with ``nm backup --restore`` (local, safety
+        copy) and the coordinator RESTORE.md recipe.
         """
         from ...backup.manifest import (
             MANIFEST_NAME,
@@ -6636,16 +6639,28 @@ class RuntimeReachMixin:
         rest = parts[1] if len(parts) > 1 else ""
         if verb == "key":
             return self._control_backup_key(rest)
+        if verb in ("run", "ship", "list", "drill"):
+            return self._control_backup_action(verb, rest)
+        if verb == "verify" and rest.strip().lower().startswith("local"):
+            return self._control_backup_action("verify", rest)
         if verb not in ("status", "verify"):
-            return ("usage: /backup status — generations + latest manifest + DB integrity\n"
-                    "       /backup verify — integrity check + manifest file check\n"
-                    "       /backup key — generate the vault backup key (shown ONCE, keep the offline copy)\n"
-                    "       /backup key show — print the stored key for the offline copy")
+            return ("usage: `/backup status` — both systems, labelled\n"
+                    "       `/backup list [local|coordinator]`\n"
+                    "       `/backup run` — coordinator generation now (encrypted offsite)\n"
+                    "       `/backup run local` — local snapshot now\n"
+                    "       `/backup drill [id]` — coordinator restore drill\n"
+                    "       `/backup verify [local|coordinator] [id]`\n"
+                    "       `/backup key` — generate the vault backup key (shown ONCE)\n"
+                    "       `/backup key show` — print the stored key")
         backup_dir = self.context.settings.backup_dir
         gens: list[str] = []
         if backup_dir.is_dir():
             gens = sorted(p.name for p in backup_dir.iterdir()
-                          if p.is_dir())
+                          if p.is_dir() and p.name.startswith("backup-"))
+            _named = rest.strip()
+            if verb == "verify" and _named and \
+                    _named.lower() != "coordinator":
+                gens = [g for g in gens if g == _named]
         latest_manifest: dict[str, Any] | None = None
         latest_error = ""
         if gens:
@@ -6661,7 +6676,8 @@ class RuntimeReachMixin:
             db = {"integrity": f"UNREADABLE ({exc})", "tables": -1,
                   "schema_version": -1, "row_counts": {}}
         if verb == "status":
-            lines = [f"backups in {backup_dir}: {len(gens)} generation(s)"]
+            lines = [f"backups in {backup_dir}: {len(gens)} generation(s) "
+                     "[coordinator = encrypted offsite]"]
             if gens:
                 lines.append(f"  latest: {gens[-1]}")
             if latest_manifest is not None:
@@ -6675,9 +6691,24 @@ class RuntimeReachMixin:
             lines.append(
                 f"database: integrity={db['integrity']} · "
                 f"{db['tables']} tables · schema v{db['schema_version']}")
+            try:
+                from ...storage.health import _local_backups
+                import time as _time
+
+                local = _local_backups(backup_dir, _time.time())
+                lines.append(
+                    f"local snapshots [BackupManager]: "
+                    f"{local['count']} generation(s)"
+                    + (f", latest {local['latest']}"
+                       if local.get("latest") else ""))
+            except Exception:  # noqa: BLE001 - status never crashes
+                pass
+            lines.append("copyable: `/backup list` · `/backup run` · "
+                         "`/backup run local` · `/backup verify` · "
+                         "`/backup verify local` · `/storage backups`")
             return "\n".join(lines)
         # verify
-        lines = [f"database {db_path}: integrity={db['integrity']} · "
+        lines = [f"[coordinator] database {db_path}: integrity={db['integrity']} · "
                  f"{db['tables']} tables · schema v{db['schema_version']}"]
         counts = db.get("row_counts") or {}
         if counts:
@@ -6751,3 +6782,109 @@ class RuntimeReachMixin:
                 "key (base64, shown ONCE — copy it now):\n"
                 f"{base64.b64encode(key).decode('ascii')}\n"
                 f"{KEY_LOSS_WARNING}")
+
+    def _control_backup_action(self, verb: str, rest: str) -> str:
+        """``/backup run|ship|list|drill|verify local`` — labelled systems.
+
+        ``run``/``ship``/``drill`` target the coordinator unless the
+        word ``local`` is present; ``list`` shows both unless narrowed.
+        Restore is intentionally absent (see _control_backup).
+        """
+        words = (rest or "").strip().split()
+        lowered = [w.lower() for w in words]
+        system = "local" if "local" in lowered else "coordinator"
+        named = next((w for w in words
+                      if w.lower() not in ("local", "coordinator")), "")
+        settings = self.context.settings
+        db = getattr(self.context, "db", None)
+        try:
+            if verb == "list":
+                from ...storage.health import storage_health
+
+                if db is None:
+                    return "backup list unavailable: no database here."
+                backups = storage_health(db, settings)["backups"]
+                lines = ["╭─ 💾 backups (both systems, labelled) ─────"]
+                for key in ("coordinator", "local"):
+                    if lowered and key not in lowered and \
+                            any(w in ("local", "coordinator")
+                                for w in lowered):
+                        continue
+                    info = backups[key]
+                    lines.append(
+                        f"│ [{key}] {info['count']} generation(s)")
+                    for gen in info["generations"][-5:]:
+                        lines.append(f"│   {gen['name']} "
+                                     f"({gen['size']:,} bytes)")
+                lines.append("├─ copyable commands ─────────────")
+                for cmd in ("/backup run", "/backup run local",
+                            "/backup verify", "/backup verify local",
+                            "/storage backups"):
+                    lines.append(f"│ `{cmd}`")
+                lines.append("╰─────────────────────────────────")
+                return "\n".join(lines)
+            if verb in ("run", "ship") and system == "local":
+                from ...storage.health import local_backup_manager
+
+                if db is None:
+                    return "local backup unavailable: no database here."
+                manager = local_backup_manager(db, settings)
+                info = manager.create(label="chat")
+                removed = manager.rotate()
+                return (f"[local] snapshot created: {info.name} "
+                        f"({info.size:,} bytes, schema "
+                        f"v{info.schema_version})"
+                        + (f"; rotated out {len(removed)}" if removed
+                           else "")
+                        + "\ncopyable: `/backup verify local` · "
+                          "`/backup list local`")
+            if verb == "verify" and system == "local":
+                from ...storage.health import local_backup_manager
+
+                if db is None:
+                    return "local verify unavailable: no database here."
+                manager = local_backup_manager(db, settings)
+                target = None
+                if named:
+                    target = next((b for b in manager.list()
+                                   if b.name == named
+                                   or b.snapshot_id == named), None)
+                    if target is None:
+                        return f"[local] no snapshot named {named!r}."
+                problems = manager.verify(target)
+                name = target.name if target else (
+                    manager.latest().name if manager.latest() else "none")
+                if problems:
+                    return (f"[local] verify {name}: PROBLEMS\n"
+                            + "\n".join(f"  - {p}" for p in problems))
+                return f"[local] verify {name}: OK (restore-checked)"
+            # coordinator run / ship / drill
+            from ...tools.backup import _build_coordinator
+
+            coordinator = _build_coordinator(self.context)
+            if verb == "drill":
+                report = coordinator.run_drill(backup_id=named)
+                mark = "✅" if report.ok else "⛔"
+                return (f"[coordinator] restore drill {mark} "
+                        f"{report.summary()}\n"
+                        "copyable: `/backup status` · `/backup run`")
+            result = coordinator.run_backup(label="chat")
+            state = ("shipped" if result.get("shipped") else
+                     "queued in outbox" if result.get("queued")
+                     else "done")
+            return (f"[coordinator] generation "
+                    f"{result.get('backup_id')}: {state} "
+                    f"({result.get('total_encrypted_bytes', 0):,} "
+                    f"encrypted bytes)"
+                    + (f" — {result['reason']}"
+                       if result.get("reason") else "")
+                    + "\ncopyable: `/backup verify` · `/backup drill` · "
+                      "`/backup list`")
+        except Exception as exc:  # noqa: BLE001 - report, never crash chat
+            hint = ""
+            if system == "coordinator" and verb in ("run", "ship", "drill"):
+                hint = (" (coordinator needs the vault backup key — "
+                        "`/backup key` sets it up; `/backup run local` "
+                        "needs no key)")
+            return f"[{'local' if system == 'local' else 'coordinator'}] " \
+                   f"backup {verb} failed: {exc}{hint}"

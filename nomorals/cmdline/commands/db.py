@@ -84,6 +84,10 @@ def _cmd_db(args: Any, context: Any) -> int:
             return _db_parity(args, context, words[1:])
         if verb == "cutover":
             return _db_cutover(args, context, words[1:])
+        if verb in ("vacuum", "check", "migrate-status", "optimize"):
+            from .storage import storage_verb
+
+            return storage_verb(args, context, verb, words[1:])
     except Exception as exc:  # noqa: BLE001 - fail fast with the real error
         print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1

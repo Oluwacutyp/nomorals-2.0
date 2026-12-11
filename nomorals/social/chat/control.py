@@ -523,7 +523,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "prefs": (0, None),      # /prefs list|show <domain>|like <domain> | axis:value ...|dislike <domain> | axis:value ...|rank <domain> | <label>=axis:value,... | ...|signals [domain] [n]|learn (owner-only, learned taste — audit gap R1-18)
     "presence": (0, None),   # /presence watch <contact> [status|online|join ...] | unwatch <contact> [status|online|join ...] | list | status (owner-only, presence watch — census §6 #4)
     "publicface": (0, None),  # /publicface list|draft <pack> | <title> | <content>|approve <id>|unpublish <id>|remove <id>|show <id> (owner-only, publishing gate)
-    "backup": (0, 2),        # /backup status | verify | key [show] — backup health + key setup (key verbs are owner-only via caller_may_run)
+    "backup": (0, 3),        # /backup status | list [local|coordinator] | run [local|coordinator] | ship | drill [id] | verify [local|coordinator] [id] | key [show] — BOTH backup systems, labelled (owner-only via caller_may_run)
     # expansion wave
     "game": (0, 12),         # /game [list|<name>|quit|leaderboard|stats|shop|balance]
     # math class — standalone game command (wired handler, not engine game)
@@ -813,6 +813,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "look": (1, None),       # /look <path|url> [focus] — screen-reader analysis
     "schedule": (0, None),   # /schedule add|list|rm|enable|disable|run|status|cron
     "db": (0, None),         # /db tables | schema <t> | query <sql> | counts
+    "storage": (0, None),    # /storage [status|check [full]|vacuum [yes]|optimize|migrations|backups|prune [dry-run|run yes]] — unified storage dashboard + housekeeping (owner-only)
     "artifact": (0, None),   # /artifact list | info <ref> | search <words> | send <ref> [as <fmt>] | export <ref|facet> — saved artifacts, sent to this chat
     "api": (0, None),        # /api list | <connector> [json params]
     "connectors": (0, 2),   # /connectors [list|status|connect] [name] — manage the service connectors
@@ -1293,7 +1294,8 @@ _HELP_TEXT = "\n".join(
         "  /ghealth [name] [refresh] — WhatsApp group health: churn, growth, topics, rhythm, silent members (admins)",
         "  /publicface list | draft <pack> | <title> | <content> | approve <id> | unpublish <id> | remove <id> | show <id>",
         "  /subscriptions [list | upcoming [days] | used <merchant> [YYYY-MM-DD] | cancel <merchant>]   detected subscriptions, renewals, unused flags, draft cancel notes",
-        "  /backup status | verify | key [show]  backup health; key generates the vault backup key (shown once, keep the offline copy) or shows the stored one",
+        "  /backup status | list | run [local] | drill | verify [local] | key [show]  both backup systems labelled: coordinator = encrypted offsite generations, local = snapshots; key generates the vault backup key (shown once, keep the offline copy)",
+        "  /storage [check [full]|vacuum|optimize|migrations|backups|prune]  storage dashboard: DB/WAL/freelist, migrations, both backups, blobs, disk (owner-only)",
         "  — expansion —",
         "  /game [list|<name>|quit]                45 games (DM + group): /game list",
         "  /hangman /mafia /rpg /trivia /spy /wordchain /duel\n"
@@ -3929,9 +3931,9 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
     "forget": {"what": "delete a memory by id or description.",
                "usage": "/forget <id or description>", "example": "/forget mom's birthday",
                "related": "/recall"},
-    "memories": {"what": "trust view + memory system: people tracked, memories held, dashboard, health, provenance, tombstones/restore, recall weights, maintenance. A name narrows to that person.",
-               "usage": "/memories [name|dashboard|health|explain <id>|provenance <id>|tombstones|restore <id>|weights|tune k=v|rehearse|maintain|consolidate|scopes]",
-               "example": "/memories dashboard",
+    "memories": {"what": "trust view + memory system: people tracked, memories held, dashboard, health, provenance, tombstones/restore, recall weights, maintenance, and /memories backup — snapshot the whole memory store now (manifest + files, verifiable). A name narrows to that person.",
+               "usage": "/memories [name|dashboard|health|explain <id>|provenance <id>|tombstones|restore <id>|weights|tune k=v|rehearse|maintain|consolidate|scopes|backup [dest]]",
+               "example": "/memories dashboard   ·   /memories backup",
                "related": "/recall /remember /forget"},
     "spend": {"what": "log a spend in Naira. Nigerian shorthand works: 5k, 2.5m.",
               "usage": "/spend <amount> [on <category>] [note...]",
@@ -3962,9 +3964,17 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                  "usage": "/schedule add <name> <when> <action> | list | rm | enable | disable | run | status | cron <minute hour day month weekday> [tz <IANA>] [n <1..10>]",
                  "example": "/schedule cron 0 9 * JAN MON",
                  "related": "/task"},
-    "db": {"what": "inspect the database: tables, schema, counts, or a query.",
+    "db": {"what": "inspect the database: tables, schema, counts, or a query (read-only SELECT, limit forced, max 5000 rows).",
            "usage": "/db tables | schema <t> | query <sql> | counts",
-           "example": "/db counts", "related": ""},
+           "example": "/db counts", "related": "/storage"},
+    "storage": {"what": "the unified storage dashboard (owner-only): DB size/WAL/freelist, integrity + foreign-key check, migration status (current/latest/pending/problems — read-only, never migrates), BOTH backup systems labelled distinctly (local snapshots vs encrypted coordinator generations, with ages), blob counts/orphans/trash, FTS indexes, backend/shadow state, disk free, largest tables. /storage check full runs the full integrity + FK check; /storage vacuum [yes] and /storage prune [dry-run|run yes] are confirm-gated; /storage optimize refreshes planner stats. Same core as nm storage and the storage_status brain tool; every command in the reply is individually copyable, buttons carry this command's own next actions + Home.",
+           "usage": "/storage [status|check [full]|vacuum [yes]|optimize|migrations|backups|prune [dry-run|run yes]]",
+           "example": "/storage   ·   /storage check full   ·   /storage prune dry-run",
+           "related": "/db /backup /doctor"},
+    "backup": {"what": "BOTH backup systems, always labelled (owner-only): coordinator = encrypted offsite generations (daily job; /backup run or /backup ship runs one now, /backup drill restore-checks the latest, /backup verify checks its manifest + DB integrity); local = BackupManager snapshots (/backup run local, /backup verify local, /backup list local). Bare /backup status shows both with ages. /backup key generates the vault backup key the coordinator needs (shown once, keep the offline copy) or /backup key show prints the stored one. Restore is deliberately not a chat verb — it replaces live data; use nm backup --restore (local, safety copy taken) or the RESTORE.md recipe (coordinator).",
+           "usage": "/backup [status|list [local|coordinator]|run [local|coordinator]|ship|drill [id]|verify [local|coordinator] [id]|key [show]]",
+           "example": "/backup status   ·   /backup run   ·   /backup run local   ·   /backup verify local",
+           "related": "/storage /doctor"},
     "artifact": {"what": "saved artifacts — agent outputs kept in the artifact store: list them, inspect one, full-text search their bodies, send one's actual file to this chat (optionally converted to another document format at send time — the stored original never changes), or export one or a filtered set as a bundle.",
                  "usage": "/artifact list | info <id|alias|uri> | search <words> | send <id|alias|uri> [as <format>] | export <id|alias|uri> | export type:<t> | creator:<c> | mission:<id> | task:<id>",
                  "example": "/artifact send latest-report as pdf",
@@ -5473,7 +5483,7 @@ _HELP_GROUPS: list[tuple[str, list[str]]] = [
                       "download", "tiktok", "ttdl", "instagram", "spotify", "aio", "shorts", "animato", "clip", "trend", "trendops", "caption", "imggen", "outfit", "poster", "trellis", "unirig", "blender", "mocap", "cloudcam", "live", "project", "facemcap", "facemesh", "g2p", "vtuber", "sham", "songrecon", "musicnote", "smarthome", "camwall", "robot",
                       "steal", "sticker", "convert", "gif", "emoji", "customemoji", "emojiart", "react"]),
     ("execution · archives · builders", ["exec", "zip", "apps", "fix", "deliver"]),
-    ("tools & automation", ["schedule", "db", "artifact", "api", "connectors", "connect", "keys", "provision", "models", "mcp", "control", "a2a", "llmguard", "prompt", "pair", "owner", "sudo", "massreact", "pollvote", "chfollow", "obroadcast", "relay", "notion",
+    ("tools & automation", ["schedule", "db", "storage", "artifact", "api", "connectors", "connect", "keys", "provision", "models", "mcp", "control", "a2a", "llmguard", "prompt", "pair", "owner", "sudo", "massreact", "pollvote", "chfollow", "obroadcast", "relay", "notion",
                             "gcal", "trello", "proxy", "workspace", "record",
                             "macro", "file", "files", "publish", "notify", "proactive", "mission",
                             "bet", "desk", "markets", "pattern", "apk", "re", "pump", "finance", "weather", "tz", "map", "email", "gmail", "mail", "inbox", "routine", "home", "store", "track", "untrack", "trip", "travelclient", "contract", "legal", "research", "contracts", "regwatch", "uprofile", "vnote", "match", "cgroup", "challenge", "room", "scamcheck", "passport", "truecost", "value", "valuepick", "watch", "send", "leads", "guardrails", "competitor", "cost", "panel",
@@ -5813,7 +5823,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "vision", "voices", "clonevoice", "sing", "translate", "tl",
       "sentence"]),
     ("tools & automation",
-     ["schedule", "db", "artifact", "api", "proxy", "tor", "onion", "combo", "enum", "recon", "subbrute", "chain", "disclose", "seed", "bin", "toolhub", "workspace", "record", "macro", "file", "files",
+     ["schedule", "db", "storage", "artifact", "api", "proxy", "tor", "onion", "combo", "enum", "recon", "subbrute", "chain", "disclose", "seed", "bin", "toolhub", "workspace", "record", "macro", "file", "files",
       "publish", "notify", "proactive", "mission", "features", "decode", "cookies", "cookielab", "cipher",
       "monitor", "watcher", "investigate", "breach", "bet", "desk", "markets", "pattern", "apk", "re", "pump", "finance", "weather", "tz", "map", "email", "gmail", "mail", "inbox", "routine", "home", "store", "track", "untrack", "trip", "travelclient", "contract", "legal", "contracts", "regwatch", "uprofile", "vnote", "match", "cgroup", "challenge", "room", "scamcheck", "passport", "truecost", "value", "valuepick", "watch", "send", "leads", "panel",
       "connectors", "connect", "keys", "provision", "models", "mcp", "control", "a2a", "llmguard", "prompt", "pair", "owner", "sudo", "massreact", "pollvote", "chfollow", "obroadcast", "relay", "notion", "gcal", "trello", "exness", "stripe", "sec",
@@ -6241,6 +6251,7 @@ LIST_ONELINERS: dict[str, str] = {
     "lens": "reverse image search",
     "schedule": "cron-style in-process jobs — add/list/run, or 'cron <expr>' to inspect an expression",
     "db": "inspect the database (tables|schema|query|counts)",
+    "storage": "storage dashboard — DB/WAL, migrations, both backups, blobs, disk; check/vacuum/prune (owner-only)",
     "artifact": "saved artifacts: list, info, search bodies, send (or convert) one, export bundles",
     "goals": "goal classes board: goals by domain class, measured vs self-reported progress, briefing/review/focus",
     "careers": "career pipeline: applications by stage, next actions with due dates, stale/overdue called out",
@@ -6395,7 +6406,7 @@ LIST_ONELINERS: dict[str, str] = {
     "ghealth": "WhatsApp group health (admins): /ghealth [name] [refresh] — churn, growth, topics, activity rhythm and silent members from the records already kept",
     "digest": "WhatsApp group digests (admins): /digest [group] [policy <always|only-when-mentioned|never>] — what needs you: mentions, decisions, resolved threads from the recorded log",
     "publicface": "public face — owner-approved publishing gate: /publicface list | draft <pack> | <title> | <content> | approve <id> | unpublish <id> | remove <id> | show <id>",
-    "backup": "backup health: /backup status | verify | key [show] — generations, manifest, DB integrity; key generates the vault backup key (shown once) or shows the stored one",
+    "backup": "both backup systems, labelled: /backup status | list | run [local|coordinator] | drill | verify [local|coordinator] | key [show] — coordinator = encrypted offsite, local = snapshots",
     "alert": "price/money alerts: /alert add|list|remove|check|snooze|sync-bills",
     "balances": "unified money view across rails: /balances [rail…]",
     "goal": "money goals: /goal add|list|done|snooze|remove",

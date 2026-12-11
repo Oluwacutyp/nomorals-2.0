@@ -157,6 +157,7 @@ from .commands.render import _cmd_render
 from .commands.trigger import _cmd_trigger
 from .commands.schedule import _cmd_schedule
 from .commands.db import _cmd_db
+from .commands.storage import _cmd_storage
 from .commands.tui import _cmd_tui
 from .commands.update import _cmd_update
 from .commands.vision import _cmd_vision
@@ -556,6 +557,7 @@ _COMMANDS: dict[str, _CommandSpec] = {
     "trigger": _CommandSpec(_cmd_trigger),
     "schedule": _CommandSpec(_cmd_schedule),
     "db": _CommandSpec(_cmd_db),
+    "storage": _CommandSpec(_cmd_storage),
     "analytics": _CommandSpec(_cmd_analytics),
     "search": _CommandSpec(_cmd_search),
     "browse": _CommandSpec(_cmd_browse),
