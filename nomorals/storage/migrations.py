@@ -3361,6 +3361,79 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_message_index_dedupe
     WHERE platform_message_id != '';
 """
 
+def _apply_scheduler_engine_root(db) -> None:
+    """v95: scheduler engine columns/indexes (additive, idempotent).
+
+    Moves the lazy ALTERs (blackout_dates, routine, firing_claim,
+    schedule_runs.status) plus the policy/attempt columns into the
+    migration chain.  Guarded per table/column so old DBs, fresh
+    DBs and DBs the lazy path already upgraded all converge.
+    ``routine`` keeps its -1 sentinel + legacy-name backfill.
+    """
+    ex = db.execute  # type: ignore[attr-defined]
+    tables = {str(r[0]) for r in ex(
+        "SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()}
+
+    def cols(table: str) -> set[str]:
+        return {str(r[1]) for r in ex(
+            f"PRAGMA table_info({table})").fetchall()}
+
+    def add(table: str, column: str, decl: str) -> bool:
+        if table not in tables or column in cols(table):
+            return False
+        ex(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+        return True
+
+    if "schedule_jobs" in tables:
+        add("schedule_jobs", "blackout_dates",
+            "TEXT NOT NULL DEFAULT '[]'")
+        if add("schedule_jobs", "routine",
+               "INTEGER NOT NULL DEFAULT -1"):
+            for row_id, name in ex(
+                    "SELECT id, name FROM schedule_jobs "
+                    "WHERE routine < 0").fetchall():
+                lowered = str(name or "").lower()
+                legacy = any(k in lowered for k in (
+                    "persona", "curate", "rebuild", "maintenance",
+                    "heartbeat", "cleanup", "digest"))
+                ex("UPDATE schedule_jobs SET routine = ? WHERE id = ?",
+                   (1 if legacy else 0, row_id))
+        add("schedule_jobs", "firing_claim", "TEXT")
+        for column, decl in (
+                ("alert_on", "TEXT NOT NULL DEFAULT 'exhaustion'"),
+                ("retry_floor", "INTEGER NOT NULL DEFAULT 0"),
+                ("detached_retry", "INTEGER NOT NULL DEFAULT 1"),
+                ("depends_freshness_s", "REAL NOT NULL DEFAULT 0"),
+                ("enable_missed", "TEXT NOT NULL DEFAULT 'recompute'"),
+                ("blackout_oneshot", "TEXT NOT NULL DEFAULT 'defer'"),
+                ("dst_gap", "TEXT NOT NULL DEFAULT 'skip'"),
+                ("rrule_month_end", "TEXT NOT NULL DEFAULT 'clamp'")):
+            add("schedule_jobs", column, decl)
+        ex("CREATE INDEX IF NOT EXISTS idx_schedule_enabled_next "
+           "ON schedule_jobs(enabled, next_run)")
+        ex("CREATE INDEX IF NOT EXISTS idx_schedule_dedupe "
+           "ON schedule_jobs(name, kind, spec, payload_kind, "
+           "timezone, enabled)")
+    if "schedule_runs" in tables:
+        add("schedule_runs", "status", "TEXT NOT NULL DEFAULT ''")
+        add("schedule_runs", "scheduled_for",
+            "REAL NOT NULL DEFAULT 0")
+        add("schedule_runs", "idempotency_key",
+            "TEXT NOT NULL DEFAULT ''")
+        ex("CREATE INDEX IF NOT EXISTS idx_schedule_runs_job_status "
+           "ON schedule_runs(job_id, status, started_at)")
+    if "scheduled_tasks" in tables:
+        for column, decl in (
+                ("fail_count", "INTEGER NOT NULL DEFAULT 0"),
+                ("claim_token", "TEXT NOT NULL DEFAULT ''"),
+                ("claimed_at", "REAL"),
+                ("last_error", "TEXT NOT NULL DEFAULT ''"),
+                ("paused_at", "REAL")):
+            add("scheduled_tasks", column, decl)
+        ex("CREATE INDEX IF NOT EXISTS idx_tasks_status_type "
+           "ON scheduled_tasks(status, task_type)")
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "core_state", sql=_V1),
     Migration(2, "agents_tasks_missions", sql=_V2),
@@ -3484,6 +3557,8 @@ MIGRATIONS: tuple[Migration, ...] = (
               sql=_V93_MEMORY_GOVERNANCE),
     Migration(94, "total_recall_message_index",
               sql=_V94_TOTAL_RECALL),
+    Migration(95, "scheduler_engine_root",
+              fn=_apply_scheduler_engine_root),
 )
 
 
