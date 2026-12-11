@@ -105,9 +105,15 @@ def _rig(tmp_path: Path, **adapter_kw):
     mixin._probe_bot_claim = lambda *a, **k: None  # type: ignore[method-assign]
     sent: list = []
 
-    def _send(chat, text, *, buttons=None, parse_mode=""):
+    def _send(chat, text, *, buttons=None, parse_mode="",
+              mentions=None, tag_user_id=""):
+        # The production _send takes mentions + tag_user_id
+        # (the welcome send after a captcha/joinq admit tags
+        # the admitted member); the stub must accept them too.
         sent.append({"chat": chat, "text": text,
-                     "buttons": buttons, "parse_mode": parse_mode})
+                     "buttons": buttons, "parse_mode": parse_mode,
+                     "mentions": mentions,
+                     "tag_user_id": tag_user_id})
         return SimpleNamespace(message_id="m123", ok=True)
 
     mixin._send = _send  # type: ignore[method-assign]
@@ -703,11 +709,12 @@ def test_registry_counts_include_join_pipeline():
         assert kind in COMMAND_DETAILS
         assert any(kind in kinds for _, kinds in _HELP_GROUPS)
         assert any(kind in kinds for _, kinds in LIST_GROUPS)
-    assert len(PUBLIC_COMMANDS) == 303
+    assert len(PUBLIC_COMMANDS) == 306  # 303 was already stale
+    # on pristine 7b4649f (measured 305 there); 306 = 305 + /fedsync.
     # 291 on pristine 2deb8285 + 11 Rose build-3 kinds (gapfix174):
     # tban, resetwarns, newfed, delfed, fban, funban, myfeds,
     # fedinfo, fedjoin, fedleave, fedadmin.
-    assert len(CONTROL_COMMANDS) == 711
-    # 705 was already stale on pristine 8fca24a0 (measured
-    # 710); 711 = 710 + /convtexts (the conversation version
-    # of /channeltexts): one real command added.
+    assert len(CONTROL_COMMANDS) == 713
+    # 711 was already stale on pristine 7b4649f (measured 712
+    # there); 713 = 712 + /fedsync, the one real command added
+    # here.

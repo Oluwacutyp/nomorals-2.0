@@ -87,6 +87,12 @@ def _seed_member(surface, user_id="777", username="loud"):
     surface.handle_message(KEY, user_id, username=username, text="hi")
 
 
+def _text(out):
+    """Unwrap an ActionableMessage (the _admin_reply return
+    since the inline-buttons work) to its plain text."""
+    return getattr(out, "text", out) or ""
+
+
 def _set_flood(surface, key, **over):
     mod = dict(surface.store.settings(key)["moderation"])
     mod.update(over)
@@ -259,7 +265,7 @@ def test_tban_command_records_expiry(tmp_path):
     _seed_member(surface)
     before = time.time()
     out = mixin._control_tban("@loud 1d spamming", _msg())
-    assert "1d" in out
+    assert "1d" in _text(out)
     assert ("ban", "777") in [(c[0], c[1][0]) for c in adapter.calls]
     ban = surface.bans.is_banned("777", KEY)
     assert ban is not None
@@ -326,7 +332,7 @@ def test_fed_lifecycle_commands(tmp_path):
     assert "subscribed" in out
     _seed_member(surface)
     out = mixin._control_fban(f"{fed_id} @loud spamming", _msg())
-    assert "fed" in out.lower() and "777" in str(adapter.calls)
+    assert "fed" in _text(out).lower() and "777" in str(adapter.calls)
     ban = surface.bans.is_banned(
         "777", KEY, fed_ids=surface.fed_ids_for_group(KEY))
     assert ban is not None and ban.fed_id == fed_id
@@ -336,7 +342,7 @@ def test_fed_lifecycle_commands(tmp_path):
     out = mixin._control_myfeds("", _msg())
     assert fed_id in out
     out = mixin._control_funban(f"{fed_id} @loud", _msg())
-    assert "unbanned" in out.lower()
+    assert "unbanned" in _text(out).lower()
     assert surface.bans.is_banned(
         "777", KEY, fed_ids=surface.fed_ids_for_group(KEY)) is None
     out = mixin._control_fedleave(fed_id, _msg())
@@ -353,7 +359,7 @@ def test_fban_requires_fed_admin(tmp_path):
     _seed_member(surface)
     # admin1 is the fed owner, so this lands.
     out = mixin._control_fban(f"{fed_id} @loud", _msg())
-    assert "banned" in out.lower()
+    assert "banned" in _text(out).lower()
     # A different group admin who is NOT a fed admin is refused.
     out = mixin._control_fban(
         f"{fed_id} @loud", _msg(sender_id="admin2"))
@@ -399,7 +405,7 @@ def test_fban_bans_in_every_subscribed_group(tmp_path):
     out = mixin._control_fban(f"{fed_id} @loud", _msg())
     bans = [c for c in adapter.calls if c[0] == "ban"]
     assert len(bans) == 2, f"fban banned in {len(bans)} groups, want 2: {out}"
-    assert "2 groups" in out or "both" in out.lower()
+    assert "2 groups" in _text(out) or "both" in _text(out).lower()
 
 
 def test_fed_ban_is_appealable(tmp_path):
@@ -484,15 +490,15 @@ def test_registration():
 
     for kind in ("tban", "resetwarns", "newfed", "delfed", "fban",
                  "funban", "myfeds", "fedinfo", "fedjoin", "fedleave",
-                 "fedadmin"):
+                 "fedadmin", "fedsync"):
         assert kind in PUBLIC_COMMANDS, kind
         assert kind in CONTROL_COMMANDS, kind
         assert kind in COMMAND_DETAILS, kind
         assert kind in LIST_ONELINERS, kind
         assert any(kind in kinds for _, kinds in _HELP_GROUPS), kind
         assert any(kind in kinds for _, kinds in LIST_GROUPS), kind
-    assert len(PUBLIC_COMMANDS) == 303
-    assert len(CONTROL_COMMANDS) == 711
-    # 705 was already stale on pristine 8fca24a0 (measured
-    # 710); 711 = 710 + /convtexts (the conversation version
-    # of /channeltexts): one real command added.
+    assert len(PUBLIC_COMMANDS) == 306
+    assert len(CONTROL_COMMANDS) == 713
+    # 303/711 were already stale on pristine 7b4649f (measured
+    # 305/712 there); 306/713 = those + /fedsync, the one real
+    # command added here.

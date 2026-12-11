@@ -127,6 +127,12 @@ def _seed_flag(surface, key, user_id, category="scam",
 
 # ── registration ─────────────────────────────────────────────
 
+
+def _text(out):
+    """Unwrap an ActionableMessage (the _admin_reply return
+    since the inline-buttons work) to its plain text."""
+    return getattr(out, "text", out) or ""
+
 def test_appeal_and_massreport_registered_everywhere():
     assert CONTROL_COMMANDS["appeal"] == (0, None)
     assert CONTROL_COMMANDS["massreport"] == (0, None)
@@ -360,7 +366,7 @@ def test_report_review_ban_records_banlist(tmp_path):
     mixin, surface, adapter = _rig(tmp_path)
     rid = _filed_report(mixin, surface)
     out = mixin._control_report(f"{rid} ban", _msg())
-    assert "report closed" in out
+    assert "report closed" in _text(out)
     assert ("ban", ("555",), {}) in adapter.calls
     assert surface.bans.is_banned("555", TG_KEY) is not None
     assert surface.open_reports(TG_KEY) == []
@@ -373,7 +379,7 @@ def test_report_review_mute_one_hour(tmp_path):
     mixin, surface, adapter = _rig(tmp_path)
     rid = _filed_report(mixin, surface)
     out = mixin._control_report(f"{rid} mute", _msg())
-    assert "report closed" in out
+    assert "report closed" in _text(out)
     assert ("restrict", ("555",), {"minutes": 60}) in adapter.calls
     assert surface.open_reports(TG_KEY) == []
 
@@ -382,8 +388,8 @@ def test_report_review_warn_records_strike(tmp_path):
     mixin, surface, _adapter = _rig(tmp_path)
     rid = _filed_report(mixin, surface)
     out = mixin._control_report(f"{rid} warn", _msg())
-    assert "warning 1/3" in out
-    assert "report closed" in out
+    assert "warning 1/3" in _text(out)
+    assert "report closed" in _text(out)
     assert surface.open_reports(TG_KEY) == []
 
 
@@ -412,11 +418,11 @@ def test_ban_records_banlist_and_unban_lifts(tmp_path):
     mixin, surface, _adapter = _rig(tmp_path)
     surface.handle_message(TG_KEY, "777", username="loud", text="hi")
     out = mixin._control_ban("@loud spamming", _msg())
-    assert "banned" in out
+    assert "banned" in _text(out)
     ban = surface.bans.is_banned("777", TG_KEY)
     assert ban is not None and ban.reason == "spamming"
     out = mixin._control_unban("@loud", _msg())
-    assert "unbanned" in out
+    assert "unbanned" in _text(out)
     assert surface.bans.is_banned("777", TG_KEY) is None
 
 
@@ -759,7 +765,7 @@ def test_console_report_ban(tmp_path):
     out = mixin._apply_report_appeal_console(
         surface, TG_KEY, _msg(), "admin1",
         ["report", "rp-0001", "ban"])
-    assert "banned" in out
+    assert "banned" in _text(out)
     assert ("ban", ("555",), {}) in adapter.calls
     assert surface.bans.is_banned("555", TG_KEY) is not None
     assert surface.open_reports(TG_KEY) == []

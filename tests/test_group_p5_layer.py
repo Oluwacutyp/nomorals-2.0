@@ -41,6 +41,12 @@ NOW = time.time()
 
 # ── pure organ ───────────────────────────────────────────────
 
+
+def _text(out):
+    """Unwrap an ActionableMessage (the _admin_reply return
+    since the inline-buttons work) to its plain text."""
+    return getattr(out, "text", out) or ""
+
 def test_validate_tag_law():
     from nomorals.social.chat.group_p5 import validate_tag
 
@@ -599,7 +605,7 @@ def test_reactwipe_command(tmp_path):
     _seed_member(surface)
     out = mixin._control_reactwipe("@ada", _msg())
     assert bot.calls == [("wipe", "42")]
-    assert "wiped" in out
+    assert "wiped" in _text(out)
 
 
 def test_boosters_board_and_member(tmp_path):

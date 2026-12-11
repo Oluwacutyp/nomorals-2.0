@@ -12912,6 +12912,9 @@ class PartnerRuntime(
         if kind == "fedadmin":
             return self._control_fedadmin(command.tail, message)
 
+        if kind == "fedsync":
+            return self._control_fedsync(command.tail, message)
+
         if kind == "pin":
             return self._control_pin(command.tail, message)
 

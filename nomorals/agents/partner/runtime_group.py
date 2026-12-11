@@ -15980,7 +15980,7 @@ class RuntimeGroupMixin:
         "rep", "mute", "unmute", "ban", "unban", "kick", "warn",
         "tban", "resetwarns",
         "newfed", "delfed", "fban", "funban", "myfeds", "fedinfo",
-        "fedjoin", "fedleave", "fedadmin",
+        "fedjoin", "fedleave", "fedadmin", "fedsync",
         "pin", "unpin", "purge", "report", "appeal", "massreport",
         "cleanup",
         "rmdeleted", "rminactive", "tag", "bansender",
@@ -18373,20 +18373,56 @@ class RuntimeGroupMixin:
         # The BanList record: the ban survives restarts now, and
         # carries the appeal path — a ban with no record had no
         # appeal at all.
+        actor = str(message.sender_id or message.sender or "")
         surface.bans.ban(user_id, reason=rest.strip(),
-                         group_id=key,
-                         banned_by=str(message.sender_id
-                                       or message.sender or ""))
+                         group_id=key, banned_by=actor)
+        # Federation propagation: a /ban in a group this fed
+        # subscribes to is a fed-ban too — but only where the
+        # actor runs the fed.  A group admin who is not a fed
+        # admin bans locally only; the reply says so, so a ban
+        # that did NOT travel is never mistaken for one that
+        # did.  The fed record is written once per fed (a
+        # repeat /ban does not stack records), then the platform
+        # ban fans out to the fed's other groups.
+        fed_lines = []
+        for fed in surface.feds.feds_for_group(key):
+            if not fed.is_admin(actor):
+                fed_lines.append(
+                    f"not fed-banned in {fed.name}: you're not "
+                    "a fed admin there — " + cmd("/fban") + " "
+                    f"{fed.id} @member bans across it.")
+                continue
+            live = [b for b in surface.bans.bans_for(user_id)
+                    if b.active and b.fed_id == fed.id]
+            if not live:
+                surface.bans.ban(
+                    user_id, reason=rest.strip(), scope="global",
+                    fed_id=fed.id, banned_by=actor)
+            outcomes = self._fed_platform(
+                surface, fed, user_id, actor, exclude={key},
+                via="ban", reason=rest.strip())
+            acted = [o for o in outcomes
+                     if o.status == "banned"]
+            problems = [o for o in outcomes if o.refused]
+            line = (f"fed-banned in {fed.name}: banned in "
+                    f"{1 + len(acted)} group"
+                    f"{'s' if 1 + len(acted) != 1 else ''}")
+            if problems:
+                line += (" — refused in " + ", ".join(
+                    f"{o.group_key} ({o.detail or o.status})"
+                    for o in problems))
+            fed_lines.append(line)
         # A TYPED ban lands with the same theatre the automod
         # path fires (§21) — until 2026-11-11 only sensor bans
         # reached the moment, and an admin's own /ban went out
         # bare.  One act, one voice, whichever path lands it:
         # the reply IS the moment's captioned animation.
-        return self._admin_reply(
-            message, "ban",
-            f"🔨 {label} is banned"
-            + (f" — {rest}" if rest.strip() else ""),
-            tag_user_id=user_id)
+        text = (f"🔨 {label} is banned"
+                + (f" — {rest}" if rest.strip() else ""))
+        if fed_lines:
+            text += " — " + " — ".join(fed_lines)
+        return self._admin_reply(message, "ban", text,
+                                   tag_user_id=user_id)
 
     def _control_unban(self, tail, message) -> str:  # type: ignore[no-untyped-def]
         key, err = self._mod_gate(message)
@@ -18412,16 +18448,63 @@ class RuntimeGroupMixin:
             return "the unban didn't go through — the platform refused it (it's in " + cmd("/glog") + ")."
         # Lift the matching BanList records, so the ban is gone
         # from the record the appeal path reads, not just from
-        # the platform.
+        # the platform.  Fed bans are different: only a fed
+        # admin of that fed lifts one, and the lift fans out to
+        # the fed's groups — a plain group admin's /unban must
+        # not silently lift a fed ban while the other groups
+        # still enforce it on the platform.  (The owner's own
+        # global bans, with no fed, keep the old rule: any group
+        # admin's /unban lifts them, as before.)
         actor = str(message.sender_id or message.sender or "")
+        fed_lines = []
+        fed_handled: set[str] = set()
         for ban in surface.bans.bans_for(user_id):
-            if ban.active and (ban.scope == "global"
-                               or ban.group_id == key):
+            if not ban.active:
+                continue
+            if ban.scope == "group" and ban.group_id == key:
                 surface.bans.lift(ban.id, by=actor)
-        return self._admin_reply(
-            message, "unban",
-            f"{label} is unbanned — they can rejoin.",
-            tag_user_id=user_id)
+                continue
+            if ban.scope == "global" and not ban.fed_id:
+                surface.bans.lift(ban.id, by=actor)
+                continue
+            if ban.scope == "global" and ban.fed_id:
+                fed = surface.feds.get(ban.fed_id)
+                if fed is None:
+                    continue
+                if not fed.is_admin(actor):
+                    if fed.id not in fed_handled:
+                        fed_handled.add(fed.id)
+                        fed_lines.append(
+                            f"the fed ban from {fed.name} stays: "
+                            "only a fed admin can lift it — "
+                            + cmd("/funban") + f" {fed.id} @member.")
+                    continue
+                # One fan-out per fed, not per record: a repeat
+                # /fban stacks records, but the platform unban
+                # runs once.  Every stacked record still lifts.
+                surface.bans.lift(ban.id, by=actor)
+                if fed.id in fed_handled:
+                    continue
+                fed_handled.add(fed.id)
+                outcomes = self._fed_platform(
+                    surface, fed, user_id, actor, unban=True,
+                    via="unban")
+                acted = [o for o in outcomes
+                         if o.status == "unbanned"]
+                problems = [o for o in outcomes if o.refused]
+                line = (f"also unbanned across {fed.name} "
+                        f"({len(acted)} group"
+                        f"{'s' if len(acted) != 1 else ''})")
+                if problems:
+                    line += (" — refused in " + ", ".join(
+                        f"{o.group_key} ({o.detail or o.status})"
+                        for o in problems))
+                fed_lines.append(line)
+        text = f"{label} is unbanned — they can rejoin."
+        if fed_lines:
+            text += " — " + " — ".join(fed_lines)
+        return self._admin_reply(message, "unban", text,
+                                   tag_user_id=user_id)
 
     def _control_kick(self, tail, message) -> str:  # type: ignore[no-untyped-def]
         key, err = self._mod_gate(message)
@@ -18750,34 +18833,56 @@ class RuntimeGroupMixin:
         return fed, None
 
     def _fed_platform(self, surface, fed, user_id, by, *,
-                      unban=False, exclude=frozenset()):
+                      unban=False, exclude=frozenset(),
+                      groups=None, via="", reason=""):
         """Ban (or unban) one member on the platform in every
-        group subscribed to the fed, except the excluded ones
-        (the caller already handled those through the mod
-        path).  Best-effort per group — each attempt is audited
-        in that group, and the refused groups come back named,
-        never hidden.  Returns (acted, refused) group keys."""
-        acted, refused = [], []
-        action = "unban" if unban else "ban"
-        for group_key in list(fed.groups):
-            if group_key in exclude:
-                continue
+        group subscribed to the fed (or in ``groups`` when the
+        caller names a subset, e.g. a backfill into one group),
+        except the excluded ones (the caller already handled
+        those through the mod path).  Best-effort per group —
+        each attempt is audited in that group — and every
+        group's answer comes back as a FedGroupOutcome with its
+        reason, never as a bare count: a group where Devon is
+        not an admin, or where the member is not present
+        (WhatsApp remove), is named with why.  Protected
+        targets (Devon's own accounts, the owner) are never
+        attempted.  Returns the outcomes in fed order; the
+        event is journaled on the fed record (``via`` names the
+        trigger: fban, funban, ban, unban, fedjoin, fedsync)."""
+        from ...community.fedban import fan_out
 
-            def call(adapter, chat, _unban=unban):  # type: ignore[no-untyped-def]
+        action = "unban" if unban else "ban"
+
+        def call(group_key, uid, _unban):  # type: ignore[no-untyped-def]
+            plat = str(group_key).split(":", 1)[0]
+            if self._is_protected_enforcement_target(
+                    surface, uid, platform=plat):
+                return False, ("protected target: one of Devon's "
+                               "own accounts")
+
+            def _call(adapter, chat, _unban=_unban):  # type: ignore[no-untyped-def]
                 fn = getattr(adapter, "admin_unban" if _unban
                              else "admin_ban", None)
                 if fn is None:
                     raise RuntimeError(
                         "this platform path cannot "
                         + ("unban" if _unban else "ban"))
-                return fn(chat, user_id)
+                return fn(chat, uid)
+            return self._console_mod_call_outcome(
+                surface, group_key, action, uid, by, _call)
 
-            if self._console_mod_call(surface, group_key, action,
-                                      user_id, by, call):
-                acted.append(group_key)
-            else:
-                refused.append(group_key)
-        return acted, refused
+        wanted = list(groups) if groups is not None \
+            else list(fed.groups)
+        outcomes = fan_out(call, wanted, user_id, unban=unban,
+                           exclude=exclude)
+        surface.feds.log_event(
+            fed.id, "funban" if unban else "fban", by=by,
+            user_id=user_id, via=via or action,
+            reason=str(reason or ""),
+            outcomes=[{"group": o.group_key, "status": o.status,
+                       "detail": o.detail} for o in outcomes])
+        surface.feds.save()
+        return outcomes
 
     def _control_newfed(self, tail, message) -> str:  # type: ignore[no-untyped-def]
         """ /newfed <name> — create a federation.  The caller
@@ -18849,8 +18954,38 @@ class RuntimeGroupMixin:
             return str(exc)
         surface._audit(key, "fed_subscribed", fed=fed.id, by=actor)
         surface.store.save()
-        return (f"subscribed this group to {fed.name} ({fed.id}) "
+        # Backfill: the fed's live bans land here now, not only
+        # when a banned member tries to join.  A member who is
+        # already in this group stays banned on the platform
+        # today — the join hook alone would never fire for
+        # them.  On WhatsApp a ban is a remove, so a banned
+        # member who is not in this group comes back as
+        # "not a member" and the record still blocks them at
+        # the join gate.
+        from ...community.fedban import live_fed_bans
+
+        live = live_fed_bans(surface.bans, fed.id)
+        text = (f"subscribed this group to {fed.name} ({fed.id}) "
                 "— fed bans reach this group now.")
+        if live:
+            applied = 0
+            refused: list[str] = []
+            for ban in live:
+                outcomes = self._fed_platform(
+                    surface, fed, ban.user_id, actor, groups=[key],
+                    via="fedjoin", reason=ban.reason)
+                for outcome in outcomes:
+                    if outcome.acted:
+                        applied += 1
+                    else:
+                        refused.append(
+                            f"{ban.user_id} here "
+                            f"({outcome.detail or outcome.status})")
+            text += (f" Applied {applied} live fed ban"
+                     f"{'s' if applied != 1 else ''} here.")
+            if refused:
+                text += " Could not apply: " + "; ".join(refused)
+        return text
 
     def _control_fedleave(self, tail, message) -> str:  # type: ignore[no-untyped-def]
         """ /fedleave <fed-id> — unsubscribe this group from a
@@ -18874,6 +19009,56 @@ class RuntimeGroupMixin:
         surface.store.save()
         return (f"unsubscribed this group from {fed.name} "
                 f"({fed.id}) — its bans stop reaching this group.")
+
+    def _control_fedsync(self, tail, message) -> str:  # type: ignore[no-untyped-def]
+        """ /fedsync <fed-id> — fed admin: re-apply every live
+        fed ban to every subscribed group.  This is the drift
+        repair: a group whose platform ban failed once, a group
+        that subscribed after the ban, or a record that
+        outlived its platform ban all get the ban applied
+        again.  Idempotent — a group that already enforces the
+        ban simply re-applies it.  Per-group refusals are
+        named with their reason, never hidden."""
+        key, err = self._mod_gate(message)
+        if err:
+            return err
+        surface = self._group_surface()
+        fed_id = str(tail or "").strip().split(None, 1)[0] \
+            if str(tail or "").strip() else ""
+        if not fed_id:
+            return "usage: " + cmd("/fedsync <fed-id>") + " — see " + cmd("/myfeds") + "."
+        fed, ferr = self._fed_resolve(surface, key, message, fed_id)
+        if ferr:
+            return ferr
+        actor = str(message.sender_id or message.sender or "")
+        from ...community.fedban import live_fed_bans
+
+        live = live_fed_bans(surface.bans, fed.id)
+        if not live:
+            return (f"{fed.name} has no live bans — nothing "
+                    "to sync.")
+        applied = 0
+        already = 0
+        refused: list[str] = []
+        for ban in live:
+            outcomes = self._fed_platform(
+                surface, fed, ban.user_id, actor, via="fedsync",
+                reason=ban.reason)
+            for outcome in outcomes:
+                if outcome.status == "banned":
+                    applied += 1
+                elif outcome.status == "already":
+                    already += 1
+                elif outcome.refused:
+                    refused.append(
+                        f"{ban.user_id} in {outcome.group_key} "
+                        f"({outcome.detail or outcome.status})")
+        text = (f"synced {fed.name}: {len(live)} live ban"
+                f"{'s' if len(live) != 1 else ''} re-applied — "
+                f"{applied} applied, {already} already in force")
+        if refused:
+            text += ("; refused: " + "; ".join(refused))
+        return text
 
     def _control_fban(self, tail, message) -> str:  # type: ignore[no-untyped-def]
         """ /fban <fed-id> @member [reason] — ban a member
@@ -18916,21 +19101,33 @@ class RuntimeGroupMixin:
             return ("the fed-ban didn't go through here — the "
                     + "platform refused it (it's in " + cmd("/glog") + "). The " +
                     "record is not written.")
-        surface.bans.ban(user_id, reason=reason.strip(),
-                         scope="global", fed_id=fed.id,
-                         banned_by=actor)
-        surface.feds.log_event(fed.id, "fban", by=actor,
-                               user_id=user_id,
-                               reason=reason.strip(), group=key)
-        surface.feds.save()
-        acted, refused = self._fed_platform(
-            surface, fed, user_id, actor, exclude={key})
+        # One live record per fed per user: a repeat /fban
+        # re-applies the platform ban everywhere, it does not
+        # stack records (a stacked record inflates /fedinfo
+        # and confuses /appeal).
+        live = [b for b in surface.bans.bans_for(user_id)
+                if b.active and b.fed_id == fed.id]
+        if not live:
+            surface.bans.ban(user_id, reason=reason.strip(),
+                             scope="global", fed_id=fed.id,
+                             banned_by=actor)
+        outcomes = self._fed_platform(
+            surface, fed, user_id, actor, exclude={key},
+            via="fban", reason=reason.strip())
+        acted = [o for o in outcomes if o.status == "banned"]
+        already = [o for o in outcomes if o.status == "already"]
+        problems = [o for o in outcomes if o.refused]
         total = 1 + len(acted)
         text = (f"🔨 {label} fed-banned from {fed.name} — "
                 f"banned in {total} group{'s' if total != 1 else ''}")
-        if refused:
-            text += (f" ({len(refused)} refused: "
-                     + ", ".join(refused) + ")")
+        if already:
+            text += (" (already banned in "
+                     + ", ".join(o.group_key for o in already)
+                     + ")")
+        if problems:
+            text += (" — refused in " + ", ".join(
+                f"{o.group_key} ({o.detail or o.status})"
+                for o in problems))
         text += " — appeal with " + cmd("/appeal") + ", the record carries it."
         return self._admin_reply(message, "ban", text,
                                    tag_user_id=user_id)
@@ -18965,17 +19162,17 @@ class RuntimeGroupMixin:
             return f"{label} has no live ban from {fed.name}."
         for ban in lifted:
             surface.bans.lift(ban.id, by=actor)
-        surface.feds.log_event(fed.id, "funban", by=actor,
-                               user_id=user_id, group=key)
-        surface.feds.save()
-        acted, refused = self._fed_platform(
-            surface, fed, user_id, actor, unban=True)
+        outcomes = self._fed_platform(
+            surface, fed, user_id, actor, unban=True, via="funban")
+        acted = [o for o in outcomes if o.status == "unbanned"]
+        problems = [o for o in outcomes if o.refused]
         total = len(acted)
         text = (f"{label} unbanned from {fed.name} — unbanned "
                 f"in {total} group{'s' if total != 1 else ''}")
-        if refused:
-            text += (f" ({len(refused)} refused: "
-                     + ", ".join(refused) + ")")
+        if problems:
+            text += (" — refused in " + ", ".join(
+                f"{o.group_key} ({o.detail or o.status})"
+                for o in problems))
         return self._admin_reply(message, "unban", text,
                                    tag_user_id=user_id)
 
@@ -19436,16 +19633,39 @@ class RuntimeGroupMixin:
                 and row.get("action") == verb)
             for row in surface.audit(key, limit=8)
             if str(row.get("user_id")) == user_id)
+
+        def _suffixed(result, suffix):  # type: ignore[no-untyped-def]
+            # The handler's reply is an ActionableMessage since
+            # the inline-buttons work (its text + buttons +
+            # mentions) — appending a string to it crashes, so
+            # the suffix rides a re-wrapped copy instead.
+            text = getattr(result, "text", result) or ""
+            if not text:
+                # " — the report stays open." -> "the report
+                # stays open." — the suffix alone is the reply.
+                return suffix.strip(" —")
+            if hasattr(result, "text"):
+                from ...social.chat.tgbot_buttons import actionable
+
+                return actionable(
+                    text + suffix, result.buttons,
+                    session=result.session,
+                    session_edit=result.session_edit,
+                    media=result.media, mentions=result.mentions)
+            return text + suffix
+
         if not landed:
-            return (out + " — the report stays open." if out
-                    else "the report stays open.")
+            if not out:
+                return "the report stays open."
+            return _suffixed(out, " — the report stays open.")
         if verb == "ban":
             surface.bans.ban(user_id, reason=reason, group_id=key,
                              banned_by=by)
         surface.decide_report(key, report_id, action="acted",
                               by=by, by_label=by_label)
-        return (out + " — report closed." if out
-                else "report closed.")
+        if not out:
+            return "report closed."
+        return _suffixed(out, " — report closed.")
 
     def _console_mod_call(self, surface, key, action, user_id, by,
                           call) -> bool:  # type: ignore[no-untyped-def]
@@ -19454,6 +19674,16 @@ class RuntimeGroupMixin:
         slow-mode console path's construction — and the audit rows
         are the same shapes _mod_run writes, so /glog reads one
         story whichever surface acted."""
+        return self._console_mod_call_outcome(
+            surface, key, action, user_id, by, call)[0]
+
+    def _console_mod_call_outcome(self, surface, key, action,
+                                  user_id, by,
+                                  call) -> tuple:  # type: ignore[no-untyped-def]
+        """(ok, reason): like _console_mod_call, but the refusal
+        reason comes back with the verdict — the fed-ban fan-out
+        reports per group *why* a group refused, instead of
+        counting it as a silent miss."""
         from ...social.chat.base import ChatKind, ChatRef
 
         plat = key.partition(":")[0].strip()
@@ -19464,7 +19694,7 @@ class RuntimeGroupMixin:
                            user_id=user_id, by=by,
                            reason="no adapter for this platform")
             surface.store.save()
-            return False
+            return False, "no adapter for this platform"
         chat = ChatRef(platform=plat, chat_id=chat_id,
                        kind=ChatKind.GROUP)
         try:
@@ -19474,15 +19704,15 @@ class RuntimeGroupMixin:
                 raise RuntimeError(str(result.get("error")
                                        or "platform refused"))
         except Exception as exc:  # noqa: BLE001 - audited, not raised
+            reason = f"{type(exc).__name__}: {exc}"
             surface._audit(key, "admin_action_failed", action=action,
-                           user_id=user_id, by=by,
-                           reason=f"{type(exc).__name__}: {exc}")
+                           user_id=user_id, by=by, reason=reason)
             surface.store.save()
-            return False
+            return False, reason
         surface._audit(key, "admin_action", action=action,
                        user_id=user_id, by=by)
         surface.store.save()
-        return True
+        return True, ""
 
     def _console_warn_step(self, surface, key, user_id, count,
                            by) -> str:  # type: ignore[no-untyped-def]

@@ -80,6 +80,12 @@ def _rig(tmp_path: Path, **adapter_kw):
     return mixin, surface, adapter
 
 
+
+def _text(out):
+    """Unwrap an ActionableMessage (the _admin_reply return
+    since the inline-buttons work) to its plain text."""
+    return getattr(out, "text", out) or ""
+
 def test_mute_by_reply_uses_replied_author(tmp_path):
     mixin, surface, adapter = _rig(tmp_path)
     msg = _msg(reply_sender={"id": "555", "username": "spammy",
@@ -88,7 +94,7 @@ def test_mute_by_reply_uses_replied_author(tmp_path):
     assert adapter.calls[0][0] == "restrict"
     assert adapter.calls[0][1][0] == "555"
     assert adapter.calls[0][2]["minutes"] == 120
-    assert "@spammy" in out and "2h" in out
+    assert "@spammy" in _text(out) and "2h" in _text(out)
     audit = surface.audit(KEY, limit=5)
     assert any(e["kind"] == "admin_action" and e["action"] == "mute"
                for e in audit)
@@ -100,7 +106,7 @@ def test_mute_by_username_from_ledger(tmp_path):
     out = mixin._control_mute("@loud 10m", _msg())
     assert adapter.calls[0][1][0] == "777"
     assert adapter.calls[0][2]["minutes"] == 10
-    assert "10m" in out
+    assert "10m" in _text(out)
 
 
 def test_non_admin_is_refused_without_adapter_calls(tmp_path):
@@ -114,10 +120,10 @@ def test_warn_ladder_mutes_at_threshold_and_resets(tmp_path):
     mixin, surface, adapter = _rig(tmp_path)
     surface.handle_message(KEY, "777", username="loud", text="hi")
     msg = _msg()
-    assert "1/3" in mixin._control_warn("@loud caps", msg)
-    assert "2/3" in mixin._control_warn("@loud caps", msg)
+    assert "1/3" in _text(mixin._control_warn("@loud caps", msg))
+    assert "2/3" in _text(mixin._control_warn("@loud caps", msg))
     out = mixin._control_warn("@loud caps", msg)
-    assert "muted for an hour" in out
+    assert "muted for an hour" in _text(out)
     assert any(c[0] == "restrict" for c in adapter.calls)
     member = surface.member(KEY, "777")
     assert member["warn_count"] == 0
@@ -129,7 +135,7 @@ def test_kick_is_ban_then_unban(tmp_path):
                              "name": "Spam"})
     out = mixin._control_kick("", msg)
     assert [c[0] for c in adapter.calls] == ["ban", "unban"]
-    assert "can rejoin" in out
+    assert "can rejoin" in _text(out)
 
 
 def test_purge_deletes_the_replied_message(tmp_path):

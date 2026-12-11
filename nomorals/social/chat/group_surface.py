@@ -1566,6 +1566,24 @@ class GroupSurface:
                 return None
         return None
 
+    def _fed_ban_reaching(self, group_key: str,
+                          user_id: str) -> Any | None:
+        """The live global-scope ban that reaches this group, or
+        None: a fed ban for a fed this group subscribes to, or
+        the owner's own global ban (no fed — everywhere).  A
+        group-scope ban never counts here — it stays under the
+        optional "banned" acceptance criterion."""
+        try:
+            ban = self.bans.is_banned(
+                user_id, group_key,
+                fed_ids=self.fed_ids_for(group_key))
+        except Exception:  # noqa: BLE001 - evidence path
+            return None
+        if ban is not None \
+                and str(getattr(ban, "scope", "")) == "global":
+            return ban
+        return None
+
     def _acceptance_facts(self, group_key: str,
                           facts: dict[str, Any]) -> dict[str, Any]:
         """Enrich caller-supplied identity facts with the facts
@@ -1637,8 +1655,37 @@ class GroupSurface:
             has_photo=has_photo, ts=now)
         judged = self._acceptance_facts(group_key, facts)
         judged["has_photo"] = has_photo
-        ev = evaluate(cfg, judged)
         grace = int(cfg.get("grace_minutes") or 60)
+        # Fed-ban hard gate: a live global-scope ban that reaches
+        # this group — a fed ban for a fed this group subscribes
+        # to, or the owner's own global ban — blocks the join
+        # outright.  It never reaches the optional acceptance
+        # criteria, which are all off by default: a fed-banned
+        # member must not walk in just because the group never
+        # switched the "banned" criterion on.  The action is a
+        # platform ban, so they cannot rejoin until the ban
+        # lifts; group-scope bans keep the optional criterion.
+        fed_ban = self._fed_ban_reaching(group_key, user_id)
+        if fed_ban is not None:
+            from .group_acceptance import FIX_LINES
+
+            reason = str(getattr(fed_ban, "reason", "") or "")
+            text = FIX_LINES["banned"] \
+                + (f" ({reason})" if reason else "")
+            self._audit(
+                group_key, "acceptance_fedban_block",
+                user_id=user_id, ban=fed_ban.id,
+                fed=str(getattr(fed_ban, "fed_id", "") or ""),
+                reason=reason)
+            self._clear_acceptance(entry, user_id)
+            self.store.save()
+            return {"verdict": "decline", "missing": ["banned"],
+                    "reasons": [text],
+                    "actions": [{"kind": "ban", "user_id": user_id,
+                                 "rule": "fedban"}],
+                    "welcome": False, "raid": raid,
+                    "grace_minutes": grace, "unverifiable": []}
+        ev = evaluate(cfg, judged)
         self._audit(group_key, "acceptance_eval", user_id=user_id,
                     via="join", verdict=ev.verdict,
                     missing=ev.missing, unknown=ev.unknown,
@@ -1824,6 +1871,22 @@ class GroupSurface:
         judged = self._acceptance_facts(group_key, facts)
         judged["has_photo"] = has_photo
         ev = evaluate(cfg, judged)
+        # Fed-ban hard gate (same rule as the join gate above):
+        # a live global-scope ban reaching this group declines
+        # the request outright, whatever the optional criteria
+        # say — a fed-banned member must not be approvable at
+        # the door.  Declining the request does not platform-ban
+        # them (they are not in yet); each re-request declines
+        # again, and a walk-in join is banned at the join gate.
+        fed_ban = self._fed_ban_reaching(group_key, user_id)
+        if fed_ban is not None:
+            from .group_acceptance import FIX_LINES
+
+            reason = str(getattr(fed_ban, "reason", "") or "")
+            ev.missing = ["banned"]
+            ev.reasons = [FIX_LINES["banned"]
+                          + (f" ({reason})" if reason else "")]
+            ev.verdict = "decline"
         self._audit(group_key, "acceptance_eval", user_id=user_id,
                     via="request", verdict=ev.verdict,
                     missing=ev.missing, unknown=ev.unknown,

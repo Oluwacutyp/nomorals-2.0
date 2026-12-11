@@ -85,6 +85,12 @@ def _adapter(bridge: FakeBridge) -> WhatsAppAdapter:
 
 # ── adapter verb contracts ──────────────────────────────────────
 
+
+def _text(out):
+    """Unwrap an ActionableMessage (the _admin_reply return
+    since the inline-buttons work) to its plain text."""
+    return getattr(out, "text", out) or ""
+
 def test_ban_is_a_checked_remove():
     bridge = FakeBridge()
     out = _adapter(bridge).admin_ban(CHAT, TARGET_JID)
@@ -213,7 +219,7 @@ def test_mod_run_ban_executes_on_whatsapp(tmp_path):
     mixin, surface = _rig(tmp_path, bridge)
     msg = _msg(reply_sender={"id": TARGET_JID, "name": "Spam"})
     out = mixin._control_ban("", msg)
-    assert "banned" in out
+    assert "banned" in _text(out)
     updates = bridge.by_cmd("group_members_update")
     assert updates and updates[0]["action"] == "remove"
     assert updates[0]["participants"] == [TARGET_JID]
@@ -227,7 +233,7 @@ def test_mod_run_kick_removes_without_readding(tmp_path):
     mixin, surface = _rig(tmp_path, bridge)
     msg = _msg(reply_sender={"id": TARGET_JID, "name": "Spam"})
     out = mixin._control_kick("", msg)
-    assert "is out" in out
+    assert "is out" in _text(out)
     updates = bridge.by_cmd("group_members_update")
     assert [u["action"] for u in updates] == ["remove"]
 
