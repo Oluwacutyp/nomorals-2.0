@@ -582,6 +582,116 @@ def _cmd_music(args: argparse.Namespace, context: Any) -> int:
                     f"({v.get('unique_tracks_played', 0)} unique) · "
                     f"queue: {v.get('queue', 0)}")
 
+    # ── universal music: search / download / variants / lyrics / video ──
+    if action in ("search", "download", "variant", "variants",
+                  "lyrics-write", "lyric-video"):
+        query = " ".join([t for t in [topic, *extra] if t]).strip()
+        if action == "search":
+            if not query:
+                print("music search needs a query", file=sys.stderr)
+                return 2
+            v = call("music_search", query=query)
+            if v is None:
+                return 1
+            lines = [f"{i}. {_fmt_track(t)}"
+                     for i, t in enumerate(v.get("tracks", []), 1)]
+            head = (f"{len(v.get('tracks', []))} tracks for {query!r} "
+                    f"({v.get('per_source', {})})")
+            return show(v, head + ("\n" + "\n".join(lines) if lines else ""))
+        if action == "download":
+            if not query:
+                print("music download needs a track, a Spotify playlist "
+                      "URL, or a URL", file=sys.stderr)
+                return 2
+            from ...media.spotify_meta import parse_spotify_ref
+            ref = parse_spotify_ref(query)
+            if ref and ref[0] == "playlist":
+                v = call("music_download", action="playlist",
+                         playlist=query)
+                if v is None:
+                    return 1
+                lines = [f"playlist: {len(v.get('downloaded', []))}"
+                         f"/{v.get('total', 0)} downloaded"]
+                lines += v.get("downloaded", [])
+                lines += [f"FAILED: {f}" for f in v.get("failed", [])]
+                return show(v, "\n".join(lines))
+            v = call("music_download", action="track", track=query,
+                     artist=getattr(args, "artist", "") or "",
+                     url=query if query.startswith("http") else "")
+            if v is None:
+                return 1
+            if not v.get("ok"):
+                return show(v, f"couldn't download: {v.get('reason', '?')}")
+            return show(v, f"downloaded {v.get('track')} → {v.get('path')}"
+                           f" (match {v.get('match_score', 0):.2f}"
+                           f"{', tagged' if v.get('tagged') else ''}"
+                           f"{', art' if v.get('art') else ''})")
+        if action in ("variant", "variants"):
+            if action == "variants":
+                # Pure data — no file access, so no tool call (the CLI
+                # actor holds no fs.read grant; the list needs none).
+                from ...music.variants import list_variants
+
+                vs = [{"key": v.key, "label": v.label,
+                       "description": v.description, "search": v.search}
+                      for v in list_variants()]
+                return show({"action": "list", "variants": vs}, "\n".join(
+                    f"  {x['key']:<16} {x['description']}"
+                    for x in vs) or "no variants")
+            if not topic or not extra:
+                print("music variant needs a file and a version — "
+                      "nm music variant song.mp3 reverb", file=sys.stderr)
+                return 2
+            v = call("music_variants", action="render", audio=topic,
+                     variant=extra[0])
+            if v is None:
+                return 1
+            if not v.get("ok"):
+                return show(v, f"couldn't render: {v.get('reason', '?')}")
+            return show(v, f"rendered {v.get('variant')} → {v.get('output')}"
+                           + (" (cached)" if v.get("cached") else ""))
+        if action == "lyrics-write":
+            if not query:
+                print("music lyrics-write needs a song title",
+                      file=sys.stderr)
+                return 2
+            v = call("music_lyrics", action="write", title=query,
+                     artist=getattr(args, "artist", "") or "",
+                     language=getattr(args, "lang", "") or "")
+            if v is None:
+                return 1
+            if not v.get("ok"):
+                return show(v, f"couldn't write lyrics: {v.get('reason', '?')}")
+            return show(v, f"✍️ lyrics for {query} "
+                           f"({v.get('language', '')}) — written, not the "
+                           f"artist's own:\n\n{v.get('text', '')}")
+        if action == "lyric-video":
+            if not topic:
+                print("music lyric-video needs an audio file — "
+                      "nm music lyric-video song.mp3 <title>",
+                      file=sys.stderr)
+                return 2
+            title = " ".join(extra).strip() or os.path.splitext(
+                os.path.basename(topic))[0]
+            v = call("music_lyric_video", audio=topic, title=title,
+                     artist=getattr(args, "artist", "") or "",
+                     quality=getattr(args, "quality", "standard") or "standard",
+                     lighting=getattr(args, "lighting", "neon") or "neon",
+                     performer=bool(getattr(args, "performer", False)),
+                     language=getattr(args, "lang", "") or "")
+            if v is None:
+                return 1
+            if not v.get("ok"):
+                return show(v, f"couldn't make the lyric video: "
+                               f"{v.get('reason', '?')}")
+            timings = v.get("timings", {})
+            return show(v, f"lyric video → {v.get('path')}\n"
+                           f"  quality {v.get('quality')} · "
+                           f"{v.get('backend')} render · "
+                           f"timing {v.get('timing')} · "
+                           f"QA {v.get('qa', {})}\n"
+                           f"  timings (s): {timings}")
+
     print(f"music: unknown action {action!r}", file=sys.stderr)
     return 2
 

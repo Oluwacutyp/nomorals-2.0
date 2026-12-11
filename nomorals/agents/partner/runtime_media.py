@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from ...core.logging_setup import get_logger
+from ...music import variants as _music_variants
 from ...search.adaptive import adaptive_result_limit
 from .failures import record_failure
 
@@ -820,6 +821,107 @@ class RuntimeMediaMixin:
             msg += f"\n{BOT_COOKIE_SHORT_HELP if chat is not None else BOT_COOKIE_HELP}"
         return msg
 
+    def _radio_manager(self) -> Any:
+        """The shared per-chat radio manager (one station per chat).
+
+        The same manager the listening party's auto-DJ uses — a
+        group hears ONE station whether it is driven by the party
+        or by ``/play radio``.
+        """
+        mgr = getattr(self, "_shared_radio", None)
+        if mgr is None:
+            from ...music.radio import shared_radio_manager
+            mgr = shared_radio_manager()
+            self._shared_radio = mgr
+        return mgr
+
+    def _radio_deliver(self, chat_key: str, track: Any) -> str:
+        """Download a radio Track and send it to this chat as audio.
+
+        Returns "" on success, or an honest reason line.  On CLI
+        (no chat_key) there is nowhere to send it, so the path is
+        reported instead.
+        """
+        from ...music.download import MusicDownloader
+        try:
+            out = MusicDownloader(context=self.context).download_track(track)
+        except Exception as exc:  # noqa: BLE001 — delivery never raises
+            return f"couldn't fetch {track.display}: {exc}"
+        if not out.ok or not out.path:
+            return (f"couldn't fetch {track.display}: "
+                    f"{out.reason or 'no file'}")
+        chat = self._ref_from_key(chat_key) if chat_key else None
+        if chat is None:
+            return f"🎵 {track.display} — audio: {out.path}"
+        try:
+            res = self.gateway.send_file(
+                chat.platform, f"{chat.platform}:{chat.chat_id}",
+                out.path, caption=f"🎵 {track.display} — listen",
+                kind="audio")
+            if res is not None and getattr(res, "ok", True) is False:
+                return (f"couldn't send {track.display}: "
+                        f"{getattr(res, 'error', '') or 'send failed'}")
+            return ""
+        except Exception as exc:  # noqa: BLE001 — delivery never raises
+            return f"couldn't send {track.display}: {exc}"
+
+    def _control_play_radio(self, tail: str, chat_key: str = "",
+                            owner_key: str = "") -> Any:
+        """``/play radio …`` — the shared radio station for this chat.
+
+        start | skip | like | different | stop | status.  Every
+        played track is delivered as audio to the chat, with the
+        station's own buttons (Skip / More like this / Different /
+        Stop radio) on the reply.
+        """
+        from ...music.radio import parse_radio_command
+        from ...social.chat.tgbot_buttons import actionable
+
+        chat_id = chat_key or owner_key or "dm"
+        station = self._radio_manager().station_for(chat_id)
+        cmd = parse_radio_command("radio " + (tail or "").strip())
+        if not cmd.ok:
+            return ("usage: /play radio <song> | skip | like | "
+                    "different | stop")
+        if cmd.action == "status":
+            return station.now_playing_text()
+        if cmd.action == "stop":
+            if not station.playing:
+                return "📻 radio is already off."
+            station.stop()
+            return "📻 radio stopped."
+        if cmd.action in ("like", "different"):
+            if not station.playing:
+                return "📻 radio is off — /play radio <song> starts it."
+            station.steer(cmd.action)
+            track = station.next_track()
+            if track is None:
+                return "📻 nothing more to play right now."
+            err = self._radio_deliver(chat_key, track)
+            text = f"📻 now playing: {track.display}"
+            if err:
+                text += f"\n{err}"
+            return actionable(text, [station.actions()])
+        if cmd.action == "skip":
+            if not station.playing:
+                return "📻 radio is off — /play radio <song> starts it."
+            track = station.skip()
+            if track is None:
+                return "📻 nothing more to play right now."
+            err = self._radio_deliver(chat_key, track)
+            text = f"📻 now playing: {track.display}"
+            if err:
+                text += f"\n{err}"
+            return actionable(text, [station.actions()])
+        track = station.start(cmd.seed)
+        if track is None:
+            return f"📻 couldn't find “{cmd.seed}” anywhere."
+        err = self._radio_deliver(chat_key, track)
+        text = f"📻 radio on — now playing: {track.display}"
+        if err:
+            text += f"\n{err}"
+        return actionable(text, [station.actions()])
+
     def _control_play(self, tail: str, chat_key: str = "", *,
                       owner_key: str = "") -> str:
         """Play transport.  <query> is ONE thing — a path, a URL, or a
@@ -840,6 +942,8 @@ class RuntimeMediaMixin:
         /play spotify:<query>  → force Spotify (honest when not linked)
         /play youtube:<query|url> → force YouTube (needs yt-dlp)
         /play queue|status|pause|…   (transport actions)
+        /play radio <seed>|skip|like|different|stop
+                              → endless radio on the shared station
         """
         # Pick-list owner binding (Living Chat P1): an explicit
         # owner wins; otherwise the dispatch's in-flight owner
@@ -908,6 +1012,16 @@ class RuntimeMediaMixin:
                     parts[1].strip() if len(parts) > 1 else "",
                     chat_key, owner_key=owner_key,
                     claim_key=claim_key)
+            except Exception as exc:  # noqa: BLE001
+                return f"play error: {exc}"
+        if first == "radio":
+            # /play radio <seed> | skip | like | different | stop —
+            # endless radio on the shared per-chat station (the same
+            # one the listening party's auto-DJ uses).
+            try:
+                return self._control_play_radio(
+                    parts[1].strip() if len(parts) > 1 else "",
+                    chat_key, owner_key=owner_key)
             except Exception as exc:  # noqa: BLE001
                 return f"play error: {exc}"
         # /play R <song> — the original plus its versions (reverb,
@@ -4215,10 +4329,12 @@ class RuntimeMediaMixin:
         captioned as the version, honestly. Returns (text, sent).
         Never raises."""
         spec = self._PLAY_VERSIONS[version]
-        from ...audio.edit import apply_fx
+        # Cache-aware render through the canonical variants registry:
+        # asking twice for the same version of the same file reuses
+        # the render instead of re-rendering it.
+        from ...music.variants import render_variant
         try:
-            rendered = apply_fx(path, spec["chain"],
-                                suffix=spec["slug"])
+            rendered = render_variant(path, version)
         except Exception as exc:  # noqa: BLE001 - render never dies
             rendered = {"ok": False, "reason": str(exc)}
         if not rendered.get("ok"):
@@ -4251,10 +4367,9 @@ class RuntimeMediaMixin:
         if not path:
             return (f"couldn't fetch {rest[:80]!r} to render the "
                     f"{spec['label']} version from —\n{why}")
-        from ...audio.edit import apply_fx
+        from ...music.variants import render_variant
         try:
-            rendered = apply_fx(path, spec["chain"],
-                                suffix=spec["slug"])
+            rendered = render_variant(path, version)
         except Exception as exc:  # noqa: BLE001 - render never dies
             rendered = {"ok": False, "reason": str(exc)}
         if not rendered.get("ok"):
@@ -4543,42 +4658,55 @@ class RuntimeMediaMixin:
             title=f"{title} ({label} version)", artist=artist,
             claim_key=claim_key, requester_id=owner_key)
 
-    def _play_lyrics_text(self, title: str, artist: str) -> str:
+    def _play_lyrics_text(self, title: str, artist: str,
+                          *, language: str = "") -> str:
         """The lyrics for a song, dressed in the text-art card.
 
-        lrclib first, then lyrics.ovh, Genius, Musixmatch, Vagalume,
-        notjustok — lyrics come only from real sources, never
-        generated. An instrumental track says so; a track no source
-        has heard of says so, naming what was tried and which keys
-        are missing; a dead network says so — never placeholder
-        lyrics, never silence. Returns the full dressed text (the
-        caller chunks it for chat). Never raises.
+        Fetched first (lrclib, lyrics.ovh, Genius, Musixmatch,
+        Vagalume, notjustok); when no source has the song, Devon
+        *writes* original lyrics for it in the requested language —
+        labelled as written, never passed off as the artist's own.
+        An instrumental track says so; a track no source has heard
+        of and the model cannot write for says so, naming what was
+        tried.  Returns the full dressed text (the caller chunks it
+        for chat). Never raises.
         """
-        from ...media.lyrics import fetch_lyrics
         from ...media.music_card import render_music_text_card
+        from ...music.lyrics_write import lyrics_for
 
         card = render_music_text_card(title, artist)
-        result = fetch_lyrics(title, artist)
-        if not result.ok:
+        try:
+            got = lyrics_for(title, artist, language=language,
+                             context=self.context)
+        except Exception as exc:  # noqa: BLE001 - lyrics never crash play
+            return f"{card}\n\ncouldn't fetch the lyrics: {exc}"
+        if not got.get("ok"):
             return (f"{card}\n\nno lyrics found for "
                     f"{title!r}" + (f" by {artist!r}" if artist else "")
-                    + f" — {result.reason}")
-        if result.instrumental:
+                    + f" — {got.get('reason', '')}")
+        if got.get("origin") == "instrumental":
             return (f"{card}\n\n{title!r} is instrumental — "
                     "there are no lyrics to show.")
-        body = result.plain_text
+        body = str(got.get("text") or "")
         if not body.strip():
             return (f"{card}\n\nno lyrics found for "
                     f"{title!r}" + (f" by {artist!r}" if artist else "")
-                    + f" — {result.source} has the track but no lyric text.")
+                    + f" — {got.get('source', '')} has the track but no "
+                      "lyric text.")
         head = f"{card}\n\n📜 Lyrics — {title}"
         if artist:
             head += f" — {artist}"
-        head += f" ({result.source}{', synced' if result.synced else ''})"
+        if got.get("origin") == "written":
+            lang = got.get("language") or "the requested language"
+            head += (f" (✍️ Devon wrote these in {lang} — original "
+                     "lyrics for the song, not the artist's own)")
+        else:
+            head += (f" ({got.get('source', '')}"
+                     f"{', synced' if got.get('synced') else ''})")
         return f"{head}\n\n{body}"
 
     def _play_send_lyrics(self, title: str, artist: str,
-                          chat: Any) -> str:
+                          chat: Any, *, language: str = "") -> str:
         """Send a song's lyrics to a chat, chunked when long.
 
         The first chunk comes back as the handler's reply; the rest
@@ -4588,7 +4716,7 @@ class RuntimeMediaMixin:
         from ...media.lyrics import chunk_lyrics
 
         try:
-            text = self._play_lyrics_text(title, artist)
+            text = self._play_lyrics_text(title, artist, language=language)
         except Exception as exc:  # noqa: BLE001 - lyrics never crash play
             return f"couldn't fetch the lyrics: {exc}"
         chunks = chunk_lyrics(text)
@@ -4623,6 +4751,7 @@ class RuntimeMediaMixin:
             return ("usage: tap the 📜 Lyrics button on a delivered "
                     "song, or type /play lyrics <song>.")
         record = self._play_version_record(parts[0])
+        language = ""
         if record is not None:
             title = str(record.get("title") or "")
             artist = str(record.get("artist") or "")
@@ -4636,12 +4765,17 @@ class RuntimeMediaMixin:
         else:
             title = (rest or "").strip()
             artist = ""
+            # A trailing "in <language>" asks for the lyrics written
+            # in that language when no source has the song.
+            from ...music.lyrics_write import split_language_suffix
+            title, language = split_language_suffix(title)
         if not title:
             return ("usage: tap the 📜 Lyrics button on a delivered "
                     "song, or type /play lyrics <song>.")
         if chat is None:
-            return self._play_lyrics_text(title, artist)
-        return self._play_send_lyrics(title, artist, chat)
+            return self._play_lyrics_text(title, artist, language=language)
+        return self._play_send_lyrics(title, artist, chat,
+                                      language=language)
 
     def _play_download_button(self, rest: str, chat_key: str = "",
                               *, claim_key: str = "") -> str:
@@ -4764,10 +4898,9 @@ class RuntimeMediaMixin:
 
         from ...core.jobs import current_job, report_progress
         from ...core.progress_events import emit_stage
-        from ...media.lyrics import (
-            LYRIC_RENDER_STALL_S,
-            build_lyric_video,
-        )
+        from ...media.lyrics import LYRIC_RENDER_STALL_S
+        from ...music.lyric_video import build_lyric_video
+        from ...music.settings import music_settings
 
         _progress_state: dict[str, float] = {"last_emit": 0.0,
                                              "last_pct": -1.0}
@@ -4796,11 +4929,17 @@ class RuntimeMediaMixin:
                 return False
 
         try:
-            # No explicit deadline: build_lyric_video scales it to
-            # the song (lyric_render_deadline_s) — a flat 1800s
-            # would kill a full song mid-render.
+            # The production-team pipeline (lyrics → timing →
+            # lighting → typography → render → QA gate).  No explicit
+            # deadline: the render is bounded inside the pipeline;
+            # quality comes from music settings (standard = 720p/24fps,
+            # a full song in minutes, under the Telegram send limit).
+            # Lyrics are fetched first and written by the model when
+            # no source has the song.
             video_path, record = build_lyric_video(
                 audio_path, title, artist,
+                quality=music_settings(self.context).lyric_video_quality,
+                context=self.context,
                 stall_s=LYRIC_RENDER_STALL_S,
                 progress_cb=_render_progress,
                 cancel_cb=_render_cancelled)
@@ -4815,9 +4954,14 @@ class RuntimeMediaMixin:
             title, artist,
             extra=(f"🎬 lyric video — {title}"
                    + (f" — {artist}" if artist else "")
-                   + (" (synced lyrics, lrclib)"
-                      if timing == "lrclib-synced"
-                      else " (lyrics on screen, timings estimated)")))
+                   + ((" (Devon wrote the lyrics — original lines, not "
+                       "the artist's own)")
+                      if record.get("written") else
+                      (" (synced lyrics, lrclib)"
+                       if timing == "lrclib-synced"
+                       else " (lyrics on screen, timings estimated)"))
+                   + f" · {record.get('quality', 'standard')} "
+                     f"({record.get('backend', 'auto')} render)"))
         try:
             res = self.gateway.send_file(
                 chat.platform, f"{chat.platform}:{chat.chat_id}",
@@ -5004,46 +5148,30 @@ class RuntimeMediaMixin:
     #: :func:`nomorals.audio.edit.apply_fx` spec; ``search`` is
     #: what the source-first search appends to the song query.
     #:
-    #: Versions a ``/play R <song>`` sends after the original (the
-    #: three the owner named most). Sped up is the same ×1.25
-    #: varispeed as nightcore, so it is a BUTTON only — it is not
-    #: auto-sent.
-    _PLAY_AUTO_VERSIONS = ("reverb", "nightcore", "slowed")
+    #: The version registry lives in :mod:`nomorals.music.variants`
+    #: (the one canonical registry — the CLI and the ``music_variants``
+    #: tool read the same table).  The five original versions keep
+    #: their exact chains/search phrases; the newer ones (daycore,
+    #: vaporwave, echo, bass boost, 8D) join them here, so the typed
+    #: path accepts them too.  ``/play R`` still auto-sends only the
+    #: three the owner named most; the button grid stays the four
+    #: most-used (see ``_play_version_keyboard``).
+    _PLAY_VERSIONS = {
+        key: {"label": v.label, "slug": v.slug, "chain": v.chain,
+              "search": v.search}
+        for key, v in _music_variants.VARIANTS.items()
+    }
+    _PLAY_AUTO_VERSIONS = _music_variants.PLAY_AUTO_VERSIONS
     #: How long a version-button token stays good (24h — the buttons
     #: ride a message the owner may tap much later; the record is
     #: in-memory, like PickCache, so a restart forgets it and the
     #: tap says so).
     _PLAY_VERSION_RECORD_TTL = 86400.0
-    _PLAY_VERSIONS = {
-        "reverb": {"label": "reverb", "slug": "reverb",
-                   "chain": "reverb wet=0.35, normalize",
-                   "search": "reverb version"},
-        "nightcore": {"label": "nightcore", "slug": "nightcore",
-                      "chain": "varispeed factor=1.25, normalize",
-                      "search": "nightcore"},
-        "slowed": {"label": "slowed", "slug": "slowed",
-                   "chain": "varispeed factor=0.8, normalize",
-                   "search": "slowed"},
-        "sped up": {"label": "sped up", "slug": "spedup",
-                    "chain": "varispeed factor=1.25, normalize",
-                    "search": "sped up"},
-        "slowed + reverb": {"label": "slowed + reverb",
-                            "slug": "slowedreverb",
-                            "chain": ("varispeed factor=0.8, "
-                                      "reverb wet=0.35, normalize"),
-                            "search": "slowed reverb version"},
-    }
 
     #: Version phrases as token tuples — longest first, so a combined
-    #: "slowed reverb" is never read as plain "slowed".
-    _PLAY_VERSION_PHRASES = (
-        (("slowed", "reverb"), "slowed + reverb"),
-        (("reverb", "slowed"), "slowed + reverb"),
-        (("reverb",), "reverb"),
-        (("nightcore",), "nightcore"),
-        (("slowed",), "slowed"),
-        (("sped", "up"), "sped up"),
-    )
+    #: "slowed reverb" is never read as plain "slowed".  Canonical
+    #: in :mod:`nomorals.music.variants`.
+    _PLAY_VERSION_PHRASES = _music_variants.VERSION_PHRASES
 
     @classmethod
     def _play_parse_version(cls, rest: str):
@@ -5163,6 +5291,12 @@ class RuntimeMediaMixin:
                 return ("sped" in tokens and "up" in tokens) \
                     or ("speed" in tokens and "up" in tokens) \
                     or "spedup" in tokens
+            if version == "bassboost":
+                # Uploads spell it "bass boost" / "bass boosted".
+                return ("bassboost" in tokens
+                        or (("bass" in tokens)
+                            and ("boost" in tokens
+                                 or "boosted" in tokens)))
             return version in tokens
         except Exception:  # noqa: BLE001 - no match on garbage
             return False

@@ -157,6 +157,13 @@ def _run_party(ctx, chat, title: str, *, trivia_win_by: str = "") -> str:
                          sender="Ada")
 
 
+def _party_text(result):
+    """A /party reply as text — now-playing replies carry buttons."""
+    if isinstance(result, str):
+        return result
+    return str(getattr(result, "text", result))
+
+
 def test_party_lifecycle_recap_and_lastnight():
     root = tempfile.mkdtemp()
     ctx, chat = _ctx(root), _chat()
@@ -167,7 +174,9 @@ def test_party_lifecycle_recap_and_lastnight():
                   sender="Bob")
     started = control_party("start", context=ctx, chat=chat,
                             sender_id="u1", sender="Ada")
-    assert "LIVE" in started
+    assert "LIVE" in _party_text(started)
+    # The start reply carries the party's own buttons (Skip / Queue).
+    assert hasattr(started, "buttons")
     queued = control_party("request Soso", context=ctx, chat=chat,
                            sender_id="u2", sender="Bob")
     track_id = _id_after(queued, "vote")
@@ -175,12 +184,16 @@ def test_party_lifecycle_recap_and_lastnight():
                   sender_id="u1", sender="Ada")
     now = control_party("next", context=ctx, chat=chat, sender_id="u1",
                         sender="Ada")
-    assert "Soso" in now
+    # The resolver names the real track it fetched (case may differ
+    # from the typed request — "Omah Lay - soso", not "Soso").
+    assert "soso" in _party_text(now).lower()
+    assert hasattr(now, "buttons")
     control_party("wall what a night", context=ctx, chat=chat,
                   sender_id="u2", sender="Bob")
     recap = control_party("end", context=ctx, chat=chat, sender_id="u1",
                           sender="Ada")
-    assert "that's a wrap" in recap and "Soso" in recap
+    # Recap lists the resolved real title, not the typed request.
+    assert "that's a wrap" in recap and "soso" in recap.lower()
     card = control_party("lastnight", context=ctx, chat=chat,
                          sender_id="u1", sender="Ada")
     assert "Last night" in card

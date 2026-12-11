@@ -3597,6 +3597,28 @@ class ToolRegistry:
                 "error": f"{type(exc).__name__}: {exc}",
             })
 
+        # The universal music system (nomorals.music): search, download,
+        # variants, lyrics, lyric video — one register() over the whole
+        # package, same deferred-import shape as the media block above.
+        try:
+            from ..music import tools as _music_tools
+            try:
+                _music_tools.register(self)
+            except Exception as exc:  # noqa: BLE001 — module-level opt-out
+                _log.warning("music tool module failed to register: %s: %s",
+                             type(exc).__name__, exc)
+                self._failed_modules.append({
+                    "module": "nomorals.music.tools",
+                    "error": f"{type(exc).__name__}: {exc}",
+                })
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("music tool package failed to import: %s: %s",
+                         type(exc).__name__, exc)
+            self._failed_modules.append({
+                "module": "music",
+                "error": f"{type(exc).__name__}: {exc}",
+            })
+
         # AA-27: the community tool family (mini-apps + fun tools)
         # joins the production registry. community/registry.py
         # statically imports THIS module, so the import must stay

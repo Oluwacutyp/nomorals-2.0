@@ -1612,6 +1612,15 @@ CREATE INDEX IF NOT EXISTS idx_memory_weight_audit_at
     ON memory_weight_audit (at DESC);
 """
 
+_V95_MEDIA_QUEUE_CHAT = """
+-- Per-chat playback queue scope (listening party, 2026-12-10):
+-- media_queue was one global queue, so Group A and Group B shared
+-- it.  chat_id scopes rows to the chat that queued them; '' keeps
+-- the old global meaning for rows written before this migration.
+ALTER TABLE media_queue ADD COLUMN chat_id TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS idx_media_queue_chat ON media_queue(chat_id);
+"""
+
 
 _V84_NOTIFICATION_DELIVERIES = """
 -- Per-channel delivery attempts: every Notifier._deliver pass records one
@@ -3484,6 +3493,8 @@ MIGRATIONS: tuple[Migration, ...] = (
               sql=_V93_MEMORY_GOVERNANCE),
     Migration(94, "total_recall_message_index",
               sql=_V94_TOTAL_RECALL),
+    Migration(95, "media_queue_chat_id",
+              sql=_V95_MEDIA_QUEUE_CHAT),
 )
 
 

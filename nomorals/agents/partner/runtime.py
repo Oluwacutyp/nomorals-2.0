@@ -14120,15 +14120,35 @@ class PartnerRuntime(
             # DM kind, so the branch rebinds from the message (miniapp
             # does the same) — without it every /party in a group met
             # control_party's "Parties live in group chats" refusal.
+            # The party's audio delivery rides the gateway (same
+            # send_file pattern as the registry play path): a resolved
+            # track file is SENT to the group as audio, not just named.
             from ...community.parties import control_party
             if message is not None:
                 chat = message.chat
+            _party_chat = chat
+            _party_deliver = None
+            if _party_chat is not None:
+                def _party_deliver(path: str, caption: str,
+                                   _chat: Any = _party_chat) -> bool:
+                    try:
+                        res = self.gateway.send_file(
+                            _chat.platform,
+                            f"{_chat.platform}:{_chat.chat_id}",
+                            path, caption=caption[:1024], kind="audio")
+                        if res is not None and getattr(
+                                res, "ok", True) is False:
+                            return False
+                        return True
+                    except Exception:  # noqa: BLE001 — delivery is best-effort
+                        return False
             return control_party(
                 command.tail or arg,
                 context=self.context,
                 chat=chat,
                 sender_id=getattr(message, "sender_id", "") if message else "",
                 sender=getattr(message, "sender", "") if message else "",
+                deliver_audio=_party_deliver,
             )
         if kind == "ajo":
             # Rotating savings circles (AA-22) — not owner-gated

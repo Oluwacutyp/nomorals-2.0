@@ -6963,7 +6963,9 @@ def _parser() -> argparse.ArgumentParser:
                                 "playlist-play", "history", "history-clear",
                                 "top", "like",
                                 "unlike", "liked", "search", "stats",
-                                "sources", "enrich", "health", "play-registry"],
+                                "sources", "enrich", "health", "play-registry",
+                                "download", "variant", "variants",
+                                "lyrics-write", "lyric-video"],
                        help=("styles | compose <topic> | songs [name] | "
                              "soundfont [status|install] | "
                              "rvc [status|install [name]] | play [n|files…] | "
@@ -6984,7 +6986,11 @@ def _parser() -> argparse.ArgumentParser:
                              "playlist-play <name> | history | history-clear | top | "
                              "like [target] | unlike [target] | liked | "
                              "search <query> | stats | sources [class <c> | pack <a> <v> | licence <t> | <id>] | "
-                             "enrich <file-or-query> | health [id] | play-registry <query> [--source <id>]"))
+                             "enrich <file-or-query> | health [id] | play-registry <query> [--source <id>] | "
+                             "download <track|spotify-playlist-url> | "
+                             "variant <file> <version> | variants | "
+                             "lyrics-write <song> [--artist A] [--lang L] | "
+                             "lyric-video <file> <title> [--quality draft|standard|hd] [--lighting NAME] [--performer]"))
     music.add_argument("topic", nargs="?", default="",
                        help="song topic (compose), lookup (songs), index/file "
                             "(play/add), playlist name, query (search), or a "
@@ -7016,6 +7022,17 @@ def _parser() -> argparse.ArgumentParser:
                        help="play: force YouTube — the target is a "
                             "youtube.com URL or a search query "
                             "(needs yt-dlp)")
+    music.add_argument("--artist", default="",
+                       help="download / lyrics-write: the artist name")
+    music.add_argument("--lang", default="",
+                       help="lyrics-write: the language to write in")
+    music.add_argument("--quality", default="standard",
+                       help="lyric-video: draft | standard | hd")
+    music.add_argument("--lighting", default="neon",
+                       help="lyric-video: neon | midnight | sunset | "
+                            "forest | mono")
+    music.add_argument("--performer", action="store_true",
+                       help="lyric-video: draw the parametric performer")
     music.add_argument("--json", action="store_true", help="Output as JSON")
 
     exec_cmd = sub.add_parser("exec", aliases=CLI_ALIASES["exec"], help="run code in the sandbox")

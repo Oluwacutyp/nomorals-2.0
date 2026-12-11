@@ -11,7 +11,16 @@ One party, end to end, driven by the bot inside the group:
   ``dj_opener`` callable; the default opener is an honest text opener,
   not a fake audio stream).
 * **MUSIC** — members request tracks and vote; the queue is
-  vote-ordered, ties break by earliest request.
+  vote-ordered, ties break by earliest request. A request is a
+  real track: ``next_track`` resolves it through the injected
+  ``audio_resolver`` (unified music search + download) and delivers
+  the audio file through the injected ``deliver_audio`` hook, so
+  the group hears the song, not just its title. When the queue
+  runs dry and the party radio is on, a :class:`RadioStation
+  <nomorals.music.radio.RadioStation>` — the same endless-radio
+  engine ``/play radio`` uses, shared per chat — keeps picking
+  similar songs as the auto-DJ. The party owns the session; the
+  radio is the engine inside it, never a second session class.
 * **GAMES** — trivia rounds between tracks via an injectable
   ``trivia_provider`` (any callable returning a question dict, or
   ``None``). Quiz points + streaks live here.
@@ -59,7 +68,8 @@ __all__ = [
     "Party", "PartyManager", "PartyStore", "PartyRecap",
     "PARTY_STATES", "REHEARSAL_COUNT", "TRIVIA_POINTS", "STREAK_BONUS_CAP",
     "format_recap", "format_last_night_card",
-    "control_party", "party_economy_hook",
+    "control_party", "party_economy_hook", "party_buttons",
+    "default_party_audio_resolver",
 ]
 
 #: First N parties per group run as rehearsals (dry-run economy).
@@ -72,6 +82,11 @@ STREAK_BONUS_CAP = 10
 
 PARTY_STATES = ("planned", "invited", "live", "paused", "ended")
 TRACK_REQUEST_LIMIT = 5  # per member per party — one person can't flood the queue
+
+#: Grace after a track's duration before auto-advance fires, so a
+#: track that is a few seconds longer than its metadata says does
+#: not get cut off mid-outro.
+_AUTO_ADVANCE_GRACE_S = 5.0
 
 _DATA_DIR = Path.home() / ".devon" / "community" / "parties"
 
@@ -138,6 +153,16 @@ class Party:
     queue: list[dict[str, Any]] = field(default_factory=list)  # track requests
     played: list[dict[str, Any]] = field(default_factory=list)  # played tracks
     current_track: dict[str, Any] | None = None
+    # -- audio state (listening-party layer) --
+    # ``playing_since`` is when the current track started being
+    # delivered; with its duration it drives auto-advance.  Radio
+    # state persists on the party (seed/direction/on) while the
+    # RadioStation itself lives in the manager — a restart re-seeds
+    # the station from these fields instead of losing the party.
+    playing_since: float = 0.0
+    radio_on: bool = False
+    radio_seed: str = ""
+    radio_direction: str = "like"
     votes: dict[str, list[str]] = field(default_factory=dict)  # track_id → voters
     trivia_scores: dict[str, int] = field(default_factory=dict)
     trivia_streaks: dict[str, int] = field(default_factory=dict)
@@ -170,6 +195,10 @@ class Party:
             queue=list(data.get("queue") or []),
             played=list(data.get("played") or []),
             current_track=data.get("current_track"),
+            playing_since=float(data.get("playing_since") or 0.0),
+            radio_on=bool(data.get("radio_on")),
+            radio_seed=str(data.get("radio_seed") or ""),
+            radio_direction=str(data.get("radio_direction") or "like"),
             votes={str(k): [str(v) for v in vs]
                    for k, vs in (data.get("votes") or {}).items()},
             trivia_scores={str(k): int(v)
@@ -210,10 +239,12 @@ class Party:
         return out
 
     def queue_ranked(self) -> list[dict[str, Any]]:
-        """Queue ordered by votes desc, earliest request first."""
+        """Queue ordered: priority (DJ Request) first, then votes
+        desc, ties by earliest request."""
 
-        def key(t: dict[str, Any]) -> tuple[int, float]:
-            return (-len(self.votes.get(str(t.get("id", "")), [])),
+        def key(t: dict[str, Any]) -> tuple[int, int, float]:
+            return (0 if t.get("priority") else 1,
+                    -len(self.votes.get(str(t.get("id", "")), [])),
                     float(t.get("requested_at") or 0.0))
 
         return sorted(self.queue, key=key)
@@ -355,6 +386,68 @@ class PartyStore:
                 return p
         return None
 
+    # ── DJ Request tokens (group shop, ``dj_request``) ──────────
+    # A bought DJ Request is banked here, per group — not on any
+    # one party — so a token bought between parties survives to the
+    # next one.  One token is spent by its owner's next request,
+    # which jumps the queue (see PartyManager.request_track).
+    def _tokens_path(self, group_id: str) -> Path:
+        safe = "".join(c if c.isalnum() or c in ("_", "-", ".") else "_"
+                       for c in str(group_id)).strip("_") or "group"
+        return self.data_dir / f"{safe}.dj_tokens.json"
+
+    def dj_token_count(self, group_id: str, member: str) -> int:
+        try:
+            raw = json.loads(self._tokens_path(group_id).read_text(
+                encoding="utf-8"))
+            return int((raw or {}).get(str(member), 0))
+        except (OSError, ValueError, TypeError, AttributeError):
+            return 0
+
+    def grant_dj_token(self, group_id: str, member: str) -> int:
+        """Bank one DJ Request token. Returns the member's balance."""
+        try:
+            path = self._tokens_path(group_id)
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                raw = {}
+            if not isinstance(raw, dict):
+                raw = {}
+            raw[str(member)] = int(raw.get(str(member), 0)) + 1
+            self.data_dir.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(raw, ensure_ascii=False),
+                           encoding="utf-8")
+            tmp.replace(path)
+            return int(raw[str(member)])
+        except OSError as exc:
+            _log.warning("dj token grant failed for %s: %s", group_id, exc)
+            return 0
+
+    def take_dj_token(self, group_id: str, member: str) -> bool:
+        """Spend one banked token. False = none banked."""
+        try:
+            path = self._tokens_path(group_id)
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return False
+            if not isinstance(raw, dict):
+                return False
+            have = int(raw.get(str(member), 0))
+            if have <= 0:
+                return False
+            raw[str(member)] = have - 1
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(raw, ensure_ascii=False),
+                           encoding="utf-8")
+            tmp.replace(path)
+            return True
+        except OSError as exc:
+            _log.warning("dj token spend failed for %s: %s", group_id, exc)
+            return False
+
 
 # ── manager ────────────────────────────────────────────────────────────────
 
@@ -370,6 +463,25 @@ class PartyManager:
     — credits group-economy points; its return is ignored on failure.
     ``emit``: ``Callable[[str], None]`` — delivers a message to the
     group. Default collects into ``party.outbox``.
+    ``audio_resolver``: ``Callable[[str], dict | None]`` — resolves a
+    track title/query to ``{path, title, artist, duration, source}``
+    (a downloaded audio file) or None when it cannot be found.  The
+    party never talks to the network itself; the production resolver
+    is the unified music search + downloader (see
+    :func:`default_party_audio_resolver`).  Without one, requests
+    stay title-only and ``next_track`` says so honestly.
+    ``deliver_audio``: ``Callable[[str, str], bool]`` — sends a
+    downloaded audio file to the group: ``(path, caption)`` → True
+    when the chat actually got it.  Without one, the track is
+    marked played with its path recorded and the group is told
+    the file could not be sent.
+    ``radio_search``: the search function for the party's radio
+    station (``fn(query, limit) -> [Track]``); defaults to the
+    shared radio manager's production search.  The radio station
+    is the shared per-chat :class:`RadioStation
+    <nomorals.music.radio.RadioStation>` — the party never owns a
+    second session class, and a group hears one station whether
+    it is driven by the party or by ``/play radio``.
     """
 
     def __init__(self, store: PartyStore | None = None,
@@ -378,7 +490,10 @@ class PartyManager:
                  trivia_provider: Callable[[Party], dict[str, Any] | None] | None = None,
                  economy_hook: Callable[[str, str, int, str], bool] | None = None,
                  emit: Callable[[str], None] | None = None,
-                 activity_hook: Callable[[str, str, str], Any] | None = None) -> None:
+                 activity_hook: Callable[[str, str, str], Any] | None = None,
+                 audio_resolver: Callable[[str], dict[str, Any] | None] | None = None,
+                 deliver_audio: Callable[[str, str], bool] | None = None,
+                 radio_search: Callable[[str, int], Any] | None = None) -> None:
         self.store = store or PartyStore()
         self.events = event_store or EventStore()
         self.dj_opener = dj_opener
@@ -390,6 +505,10 @@ class PartyManager:
         # trivia_win). Separate from economy_hook (token credits);
         # fail-soft like everything else here.
         self.activity_hook = activity_hook
+        self.audio_resolver = audio_resolver
+        self.deliver_audio = deliver_audio
+        self._radio_search = radio_search
+        self._radio_mgr: Any = None  # lazy, shared per chat
 
     def _activity(self, party: Party, member: str, kind: str) -> None:
         if party.rehearsal or self.activity_hook is None:
@@ -523,9 +642,18 @@ class PartyManager:
             return False
         return self.start_party(party)
 
-    # ── MUSIC ──
-    def request_track(self, party: Party, member: str, title: str) -> dict[str, Any] | None:
-        """MUSIC: queue a track request. Per-member flood cap enforced."""
+    # ── MUSIC (listening-party audio layer) ──
+    def request_track(self, party: Party, member: str, title: str,
+                      priority: bool = False) -> dict[str, Any] | None:
+        """MUSIC: queue a track request. Per-member flood cap enforced.
+
+        A request is a real track: the title is resolved to audio
+        when it comes up in :meth:`next_track`, not here, so
+        requesting stays instant.  ``priority`` (or one banked DJ
+        Request token, spent automatically) puts the track at the
+        front of the queue — that is what the group shop's
+        ``dj_request`` buys.
+        """
         if party.state != "live" or not (title or "").strip():
             return None
         mine = [t for t in party.queue if t.get("by") == member]
@@ -533,18 +661,29 @@ class PartyManager:
             self._say(party, f"@{member} — request cap reached ({TRACK_REQUEST_LIMIT}). "
                              "Vote on what's queued instead! 🗳️")
             return None
+        if not priority and self.store.take_dj_token(party.group_id, member):
+            priority = True
+            self._say(party, f"🎧 @{member}'s DJ Request jumps the queue!")
         track = {"id": "trk_" + new_short_id(),
                  "title": title.strip()[:160],
                  "by": member,
                  "requested_at": time.time(),
-                 "votes": 0}
+                 "votes": 0,
+                 "priority": bool(priority)}
         party.queue.append(track)
         party.votes.setdefault(track["id"], [])
         self.store.put(party)
         return track
 
     def vote_track(self, party: Party, member: str, track_id: str) -> bool:
-        """Vote for a queued track. One vote per member per track."""
+        """Vote for a queued track. One vote per member per track.
+
+        This is the LiveDJ vote-next behaviour, folded in here:
+        highest-voted queued track wins, ties break by earliest
+        request.  ``LiveDJ`` (``media/dj_long.py``) is dead — no
+        caller ever drove it — so the party is the one live
+        vote-next session; no third session class exists.
+        """
         if party.state != "live":
             return False
         for t in party.queue:
@@ -557,23 +696,276 @@ class PartyManager:
                 return True
         return False
 
-    def next_track(self, party: Party) -> dict[str, Any] | None:
-        """Advance the queue: highest-voted track plays next."""
-        if party.state != "live":
+    def resolve_track(self, party: Party,
+                      track: dict[str, Any]) -> dict[str, Any] | None:
+        """Resolve a queued title to a real audio file, in place.
+
+        Uses the injected ``audio_resolver``; returns the enriched
+        track dict (``audio_path``/``artist``/``duration_s``/
+        ``source`` filled in) or None when it cannot be found.
+        Never raises — an unresolvable track is a failure the
+        party records and moves past, never a crash.
+        """
+        if self.audio_resolver is None:
             return None
-        ranked = party.queue_ranked()
-        if not ranked:
+        title = str(track.get("title") or "").strip()
+        if not title:
             return None
-        nxt = ranked[0]
+        query = title
+        if track.get("artist"):
+            query = f"{track['artist']} {title}"
+        found = self._safe(party, "audio.resolve",
+                           lambda: self.audio_resolver(query))
+        if not isinstance(found, dict) or not found.get("path"):
+            return None
+        track["audio_path"] = str(found["path"])
+        if found.get("artist"):
+            track["artist"] = str(found["artist"])
+        if found.get("title"):
+            track["title"] = str(found["title"])
+        if found.get("duration"):
+            try:
+                track["duration_s"] = float(found["duration"])
+            except (TypeError, ValueError):
+                pass
+        if found.get("source"):
+            track["source"] = str(found["source"])
+        return track
+
+    def _play_track(self, party: Party, track: dict[str, Any],
+                    *, radio: bool = False) -> dict[str, Any]:
+        """Make ``track`` the current track: resolve + deliver.
+
+        Resolution failure does not stop the party — the caller
+        decides whether to try the next candidate.
+        """
         if party.current_track:
             party.played.append(party.current_track)
-        party.queue = [t for t in party.queue if t["id"] != nxt["id"]]
-        party.current_track = dict(nxt)
-        self._say(party, f"🎵 Now playing: **{nxt.get('title')}** "
-                         f"(requested by {nxt.get('by')}, "
-                         f"{len(party.votes.get(nxt['id'], []))} votes)")
+        party.current_track = dict(track)
+        party.playing_since = time.time()
+        resolved = self.resolve_track(party, party.current_track)
+        # Announce the ENRICHED track (resolver may have corrected
+        # the title/artist); ``track`` is the raw request.
+        cur = party.current_track
+        votes = len(party.votes.get(str(track.get("id", "")), []))
+        who = str(track.get("by") or "radio")
+        line = (f"🎵 Now playing: **{cur.get('title')}**"
+                + (f" — {cur.get('artist')}" if cur.get("artist") else "")
+                + f" (requested by {who}, {votes} vote(s))"
+                + (" · 📻 radio" if radio else ""))
+        if resolved is None:
+            if self.audio_resolver is None:
+                line += ("\n⚠ no audio resolver wired — the group hears "
+                         "the title, not the song.")
+            else:
+                line += ("\n⚠ couldn't fetch that one — the title is "
+                         "all we've got for it.")
+            party.failures.append(
+                f"audio.resolve: {track.get('title')}")
+        else:
+            # resolve_track enriched party.current_track in place;
+            # do NOT re-copy the raw ``track`` over it (that would
+            # drop audio_path).  ``track`` here is only read for
+            # display below.
+            if self.deliver_audio is not None:
+                # The audio lives on the ENRICHED current track, not
+                # the raw request dict.
+                path = str(party.current_track.get("audio_path") or "")
+                caption = (f"🎵 {cur.get('title')}"
+                           + (f" — {cur.get('artist')}"
+                              if cur.get("artist") else ""))
+                sent = self._safe(
+                    party, "audio.deliver",
+                    lambda: self.deliver_audio(path, caption))  # type: ignore[misc]
+                if sent is False:
+                    line += "\n⚠ the audio file couldn't be sent to the group."
+                    party.failures.append(
+                        f"audio.deliver: {cur.get('title')}")
+            else:
+                line += (f"\n🎧 audio ready: "
+                         f"{party.current_track.get('audio_path')} "
+                         "(no chat delivery wired here)")
+        self._say(party, line)
         self.store.put(party)
-        return dict(nxt)
+        return dict(party.current_track)
+
+    def next_track(self, party: Party) -> dict[str, Any] | None:
+        """Advance the queue: highest-voted track plays next.
+
+        Unresolvable tracks are skipped honestly (up to three in
+        one advance) rather than stalling the party on a title
+        nobody can hear.  When the queue is empty and the party
+        radio is on, the radio picks the next song instead — the
+        party never goes silent while the radio is running.
+        """
+        if party.state != "live":
+            return None
+        attempts = 0
+        while attempts < 3:
+            ranked = party.queue_ranked()
+            if not ranked:
+                break
+            attempts += 1
+            nxt = ranked[0]
+            party.queue = [t for t in party.queue if t["id"] != nxt["id"]]
+            played = self._play_track(party, nxt)
+            if played.get("audio_path") or self.audio_resolver is None:
+                return played
+            # Resolvable setup but this title fetched nothing:
+            # try the next candidate rather than playing silence.
+            self._say(party, f"⏭️ Skipping **{nxt.get('title')}** — "
+                             "couldn't fetch it. Next up…")
+            if party.current_track:
+                party.played.append(party.current_track)
+                party.current_track = None
+            self.store.put(party)
+        if party.radio_on:
+            return self._radio_next(party)
+        if not party.queue:
+            self._say(party, "Queue's empty — /party request a track"
+                             + (" or /party radio <song> to keep the "
+                                "music going" if not party.radio_on else ""))
+        self.store.put(party)
+        return None
+
+    def skip_track(self, party: Party, member: str = "") -> dict[str, Any] | None:
+        """Skip the current track — same as advancing.
+
+        A skip is a choice, not a failure: it is not recorded in
+        ``party.failures`` (which the recap reports).  The skipped
+        track still lands in ``party.played`` via ``next_track``.
+        """
+        if party.state != "live":
+            return None
+        return self.next_track(party)
+
+    def advance_if_due(self, party: Party,
+                       now: float | None = None) -> dict[str, Any] | None:
+        """Auto-advance when the current track has finished.
+
+        The chat client never reports playback finishing, so the
+        party advances on the track's own duration: once
+        ``playing_since + duration`` has passed, the next track
+        plays.  Returns the new track, or None when nothing was
+        due.  Called on every ``/party`` command while a party is
+        live, so the group sees the advance the moment anyone
+        looks — and the now-playing line always shows how long is
+        left.  Tracks with no known duration never auto-advance;
+        the group skips them by hand.
+        """
+        if party.state != "live" or not party.current_track:
+            return None
+        duration = float(party.current_track.get("duration_s") or 0.0)
+        if duration <= 0 or not party.playing_since:
+            return None
+        now = now if now is not None else time.time()
+        if now - party.playing_since >= duration + _AUTO_ADVANCE_GRACE_S:
+            return self.next_track(party)
+        return None
+
+    # ── RADIO (auto-DJ inside the party) ──
+    def _radio_manager(self) -> Any:
+        """The shared per-chat radio manager (one station per chat)."""
+        if self._radio_mgr is None:
+            if self._radio_search is not None:
+                from ..music.radio import RadioManager
+                self._radio_mgr = RadioManager(
+                    search=self._radio_search)
+            else:
+                from ..music.radio import shared_radio_manager
+                self._radio_mgr = shared_radio_manager()
+        return self._radio_mgr
+
+    def _radio_station(self, party: Party) -> Any:
+        """This group's station, seeded from the party's radio state."""
+        station = self._radio_manager().station_for(party.group_id)
+        if not station.playing and party.radio_seed:
+            station.start(party.radio_seed)
+        return station
+
+    def radio_start(self, party: Party, seed: str) -> dict[str, Any] | None:
+        """Turn the party radio on: seed it, and play now if the
+        queue is empty.  Returns the playing track (if any)."""
+        if party.state != "live" or not (seed or "").strip():
+            return None
+        seed = seed.strip()[:160]
+        party.radio_on = True
+        party.radio_seed = seed
+        party.radio_direction = "like"
+        station = self._radio_manager().station_for(party.group_id)
+        started = station.start(seed)
+        if started is None:
+            party.radio_on = False
+            party.radio_seed = ""
+            self._say(party, f"📻 Couldn't find “{seed}” to seed the radio.")
+            self.store.put(party)
+            return None
+        self._say(party, f"📻 Radio on — seeded with **{started.display}**. "
+                         "It keeps playing when the queue runs dry.")
+        self.store.put(party)
+        if not party.queue:
+            return self._radio_next(party)
+        return None
+
+    def radio_stop(self, party: Party) -> bool:
+        """Turn the party radio off. False = it was not on."""
+        if not party.radio_on:
+            return False
+        party.radio_on = False
+        self._radio_manager().stop(party.group_id)
+        self._say(party, "📻 Radio off — the queue carries the party now.")
+        self.store.put(party)
+        return True
+
+    def radio_steer(self, party: Party, direction: str) -> bool:
+        """Steer the radio: ``like`` (more of the same) or
+        ``different`` (discover).  False = radio is off / bad input."""
+        if not party.radio_on or direction not in ("like", "different"):
+            return False
+        party.radio_direction = direction
+        station = self._radio_manager().station_for(party.group_id)
+        station.steer(direction)
+        self._say(party, "📻 Radio steered: "
+                         + ("more like this 🎧" if direction == "like"
+                            else "something different 🔀"))
+        self.store.put(party)
+        return True
+
+    def radio_status(self, party: Party) -> str:
+        """One-line radio status for the group."""
+        if not party.radio_on:
+            return "📻 radio is off — /party radio <song> starts it"
+        station = self._radio_manager().station_for(party.group_id)
+        return station.now_playing_text()
+
+    def _radio_next(self, party: Party, _depth: int = 0) -> dict[str, Any] | None:
+        """Play the radio's next pick as the party's current track."""
+        if not party.radio_on or _depth >= 3:
+            return None
+        station = self._radio_station(party)
+        if not station.playing:
+            return None
+        pick = station.next_track()
+        if pick is None:
+            return None
+        track = {"id": "trk_radio_" + new_short_id(),
+                 "title": pick.title,
+                 "artist": pick.artist,
+                 "album": pick.album,
+                 "duration_s": float(pick.duration_s or 0),
+                 "by": "📻 radio",
+                 "requested_at": time.time(),
+                 "votes": 0,
+                 "radio": True}
+        if pick.path:
+            track["audio_path"] = pick.path
+        played = self._play_track(party, track, radio=True)
+        if not played.get("audio_path") and self.audio_resolver is not None:
+            # The radio pick resolved to nothing fetchable: try one
+            # more pick rather than announcing silence (depth-capped
+            # in _radio_next so a dead source cannot loop forever).
+            return self._radio_next(party, _depth + 1)
+        return played
 
     # ── GAMES ──
     def play_trivia_round(self, party: Party) -> dict[str, Any] | None:
@@ -628,8 +1020,11 @@ class PartyManager:
             msg = f"✅ {member} +{points} pts" + (f" 🔥 {streak} streak!" if streak >= 2 else "")
             self._say(party, msg)
             self._check_achievements(party, member, streak)
-            # a correct answer also earns the earn-table's trivia_win
-            self._activity(party, member, "trivia_win")
+            # No _activity("trivia_win") here: the economy_hook below
+            # already credits this win (streak-aware points) into the
+            # same shared ledger, and the earn-table's trivia_win
+            # would pay it a second time (main bug: balance 20 not
+            # 10). One win, one credit.
             if not party.rehearsal and self.economy_hook is not None:
                 credited = self._safe(party, "economy.credit", lambda: self.economy_hook(
                     party.group_id, member, points, f"party trivia: {party.title}"))
@@ -838,7 +1233,9 @@ _PARTY_HELP = (
     "/party show   •   /party rsvp yes|no|maybe   •   /party start\n"
     "/party pause   •   /party resume   •   /party end\n"
     "/party request <track title>   •   /party vote <track id>\n"
-    "/party next   •   /party trivia   •   /party answer <number>\n"
+    "/party next   •   /party skip   •   /party trivia\n"
+    "/party answer <number>\n"
+    "/party radio <song>   •   /party radio skip|like|different|off|status\n"
     "/party wall <text>   •   /party react <post id> <emoji>\n"
     "/party themes — theme votes for the next party\n"
     "/party lastnight\n"
@@ -929,6 +1326,41 @@ def live_party(context: Any = None,
         return None, None
 
 
+def default_party_audio_resolver(context: Any = None):
+    """The production audio resolver for PartyManager.
+
+    Unified music search finds the track; the music downloader
+    fetches it to a local file.  Returns ``{path, title, artist,
+    duration, source}`` or None when the song cannot be found or
+    fetched.  Never raises — a failed lookup is a missing song,
+    not an exception in the chat layer.
+    """
+
+    def resolve(query: str) -> dict[str, Any] | None:
+        try:
+            from ..music.download import MusicDownloader
+            from ..music.search import UnifiedSearch, default_sources
+
+            found = UnifiedSearch(default_sources(context)).search(
+                query, limit=5)
+            if not found.tracks:
+                return None
+            track = found.tracks[0]
+            out = MusicDownloader(context=context).download_track(track)
+            if not out.ok or not out.path:
+                return None
+            return {"path": out.path, "title": track.title,
+                    "artist": track.artist,
+                    "duration": float(track.duration_s or 0),
+                    "source": track.source}
+        except Exception as exc:  # noqa: BLE001 — resolver never raises
+            _log.debug("party audio resolve failed for %r: %s", query, exc)
+            return None
+
+    return resolve
+
+
+
 def _quiz_bank(context: Any, group_id: str) -> list[dict[str, Any]]:
     """The group's quiz mini-apps as a trivia bank (options + answer)."""
     try:
@@ -962,7 +1394,9 @@ def _quiz_question(bank: list[dict[str, Any]], party_id: str,
     return bank[int(digest[:8], 16) % len(bank)]
 
 
-def _party_manager(context: Any) -> PartyManager:
+def _party_manager(context: Any,
+                   deliver_audio: Callable[[str, str], bool] | None = None,
+                   ) -> PartyManager:
     root = _party_root(context)
     store = PartyStore(root / "parties") if root else PartyStore()
     events = EventStore(root / "events") if root else EventStore()
@@ -974,7 +1408,26 @@ def _party_manager(context: Any) -> PartyManager:
     return PartyManager(store=store, event_store=events,
                         trivia_provider=trivia,
                         economy_hook=party_economy_hook(context),
-                        activity_hook=party_activity_hook(context))
+                        activity_hook=party_activity_hook(context),
+                        audio_resolver=default_party_audio_resolver(context),
+                        deliver_audio=deliver_audio)
+
+
+def party_buttons(party: Party) -> list:
+    """Inline buttons for a party now-playing message.
+
+    Every button names the exact thing it does, on the thing
+    displayed: Skip advances this party's current track, Queue
+    shows this party's queue, and the radio row only appears
+    when the radio state it controls is real.
+    """
+    rows = [[("⏭ Skip", "party skip"), ("🎶 Queue", "party show")]]
+    if party.radio_on:
+        rows.append([("🔀 Different", "party radio different"),
+                     ("⏹ Stop radio", "party radio off")])
+    else:
+        rows.append([("📻 Radio status", "party radio status")])
+    return rows
 
 
 def _active_party(store: PartyStore, group_id: str) -> Party | None:
@@ -1004,14 +1457,27 @@ def _render_party(party: Party,
                          for v in theme_votes[:3])
         lines.append(f"🗳️ Next-party theme votes: {top}")
     if party.current_track:
-        lines.append(f"🎵 Now: {party.current_track.get('title')}")
+        now = f"🎵 Now: {party.current_track.get('title')}"
+        if party.current_track.get("artist"):
+            now += f" — {party.current_track['artist']}"
+        duration = float(party.current_track.get("duration_s") or 0.0)
+        if duration > 0 and party.playing_since:
+            left = max(0.0, duration - (time.time() - party.playing_since))
+            mins, secs = int(left // 60), int(left % 60)
+            now += f" · {mins}:{secs:02d} left"
+        lines.append(now)
+    if party.radio_on:
+        lines.append(f"📻 Radio on (seed: {party.radio_seed or '—'} · "
+                     f"{party.radio_direction}) — it plays when the "
+                     "queue runs dry.")
     ranked = party.queue_ranked()
     if ranked:
         lines.append("Queue:")
         for track in ranked[:6]:
             votes = len(party.votes.get(track["id"], []))
-            lines.append(f"• {track.get('title')} — {votes} vote(s) "
-                         f"· `{track['id']}`")
+            prio = " ⚡ DJ Request" if track.get("priority") else ""
+            lines.append(f"• {track.get('title')} — {votes} vote(s)"
+                         f"{prio} · `{track['id']}`")
     if party.trivia_scores:
         top = sorted(party.trivia_scores.items(), key=lambda kv: -kv[1])[:5]
         lines.append("🏆 Trivia: " + ", ".join(f"{m} {s}" for m, s in top))
@@ -1020,21 +1486,57 @@ def _render_party(party: Party,
 
 
 def control_party(tail: str = "", context: Any = None, chat: Any = None,
-                  sender_id: str = "", sender: str = "") -> str:
-    """`/party …` — the community party surface. Never raises."""
+                  sender_id: str = "", sender: str = "",
+                  deliver_audio: Callable[[str, str], bool] | None = None,
+                  ) -> Any:
+    """`/party …` — the community party surface. Never raises.
+
+    ``deliver_audio`` (``(path, caption) -> bool``) is wired by
+    the runtime: it sends a downloaded track file to this group
+    chat.  Without it the party still runs, but tracks are
+    title-only — the group is told so, never left guessing.
+    """
     if chat is None or getattr(chat, "kind", "dm") != "group":
         return "Parties live in group chats — run /party in a group. 🎉"
     try:
-        return _control_party((tail or "").strip(), context, chat,
-                              sender_id, sender)
+        # Auto-advance first: a track whose duration has passed
+        # advances before this command is answered, so the group
+        # sees the new song in the same reply.  The advance's own
+        # lines prepend the command's answer (on a buttoned reply,
+        # they prepend its text — the buttons stay the command's).
+        due_lines: list[str] = []
+        try:
+            from .miniapps import _group_key
+
+            manager = _party_manager(context, deliver_audio=deliver_audio)
+            party = _active_party(manager.store, _group_key(chat))
+            if party is not None and manager.advance_if_due(party):
+                due_lines = _drain(manager.store, party)
+        except Exception as exc:  # noqa: BLE001 — advance is best-effort
+            _log.debug("party auto-advance failed: %s", exc)
+        result = _control_party((tail or "").strip(), context, chat,
+                                sender_id, sender,
+                                deliver_audio=deliver_audio)
+        if not due_lines:
+            return result
+        prefix = "\n".join(due_lines)
+        if isinstance(result, str):
+            return prefix + "\n" + result
+        if hasattr(result, "text"):
+            result.text = prefix + "\n" + str(result.text)
+            return result
+        return prefix + "\n" + str(result)
     except Exception as exc:  # the surface never raises into chat
         _log.warning("party control failed: %s", exc)
         return "The party hit a snag — try again."
 
 
 def _control_party(tail: str, context: Any, chat: Any,
-                   sender_id: str, sender: str) -> str:
+                   sender_id: str, sender: str,
+                   deliver_audio: Callable[[str, str], bool] | None = None,
+                   ) -> Any:
     from .miniapps import _group_key
+    from ..social.chat.tgbot_buttons import actionable
 
     group_id = _group_key(chat)
     who = sender_id or sender or "anon"
@@ -1047,8 +1549,13 @@ def _control_party(tail: str, context: Any, chat: Any,
     if sub == "quick":
         return _control_party_quick(" ".join(rest), context, group_id, who)
 
-    manager = _party_manager(context)
+    manager = _party_manager(context, deliver_audio=deliver_audio)
     store = manager.store
+
+    def _now_playing_reply(party: Party, lines: list[str]) -> Any:
+        """A now-playing answer with the party's own buttons."""
+        text = "\n".join(lines) or "🎵"
+        return actionable(text, party_buttons(party))
 
     if sub == "new":
         body = " ".join(rest)
@@ -1127,7 +1634,7 @@ def _control_party(tail: str, context: Any, chat: Any,
     if sub == "start":
         if not manager.start_party(party):
             return f"Can't start from '{party.state}' — see /party show."
-        return "\n".join(_drain(store, party))
+        return _now_playing_reply(party, _drain(store, party))
     if sub == "pause":
         if not manager.pause_party(party):
             return "Only a live party can pause."
@@ -1144,7 +1651,9 @@ def _control_party(tail: str, context: Any, chat: Any,
         lines = _drain(store, party)
         if track is None:
             return "\n".join(lines) or "Requests open when the party is live."
-        return (f"🎶 Queued **{track['title']}** — vote with "
+        prio = " ⚡ jumps the queue (DJ Request)" \
+            if track.get("priority") else ""
+        return (f"🎶 Queued **{track['title']}**{prio} — vote with "
                 f"/party vote {track['id']}")
     if sub == "vote":
         if not rest:
@@ -1152,12 +1661,45 @@ def _control_party(tail: str, context: Any, chat: Any,
         if not manager.vote_track(party, who, rest[0]):
             return "No such queued track here — /party show lists them."
         return "🗳️ Vote counted."
-    if sub == "next":
-        track = manager.next_track(party)
+    if sub in ("next", "skip"):
+        track = manager.skip_track(party, who) if sub == "skip" \
+            else manager.next_track(party)
         lines = _drain(store, party)
         if track is None:
             return "\n".join(lines) or "Queue's empty — /party request a track."
-        return "\n".join(lines)
+        return _now_playing_reply(party, lines)
+    if sub == "radio":
+        verb = (rest[0].lower() if rest else "status")
+        if verb in ("off", "stop"):
+            if not manager.radio_stop(party):
+                return "📻 Radio is already off."
+            return "\n".join(_drain(store, party))
+        if verb in ("like", "more"):
+            if not manager.radio_steer(party, "like"):
+                return "📻 Radio is off — /party radio <song> starts it."
+            return "\n".join(_drain(store, party))
+        if verb in ("different", "other", "surprise"):
+            if not manager.radio_steer(party, "different"):
+                return "📻 Radio is off — /party radio <song> starts it."
+            return "\n".join(_drain(store, party))
+        if verb == "skip":
+            if not party.radio_on:
+                return "📻 Radio is off — /party radio <song> starts it."
+            track = manager.skip_track(party, who)
+            lines = _drain(store, party)
+            if track is None:
+                return "\n".join(lines) or "Nothing to skip to."
+            return _now_playing_reply(party, lines)
+        if verb == "status":
+            return manager.radio_status(party)
+        seed = " ".join(rest).strip()
+        track = manager.radio_start(party, seed)
+        lines = _drain(store, party)
+        if track is None and not party.radio_on:
+            return "\n".join(lines) or f"📻 Couldn't find “{seed}”."
+        if track is not None:
+            return _now_playing_reply(party, lines)
+        return "\n".join(lines) or manager.radio_status(party)
     if sub == "trivia":
         question = manager.play_trivia_round(party)
         lines = _drain(store, party)

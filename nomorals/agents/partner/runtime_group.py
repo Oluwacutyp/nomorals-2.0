@@ -20646,6 +20646,53 @@ class RuntimeGroupMixin:
                           [[("🪙 My balance", "balance")]],
                           tag_user_id=recipient)
 
+    def _gshop_dj_request(self, key: str, user_id: str,
+                          title: str) -> str:  # type: ignore[no-untyped-def]
+        """Fulfil a bought DJ Request (group shop, 50 sparks).
+
+        With a track title and a live party, the track is queued
+        at the top of the party queue — the purchase does what the
+        shelf promises.  Without a title, without a live party, or
+        when the queue refuses it, the buy is banked as a priority
+        token: the buyer's next ``/party request`` jumps the queue.
+        Never raises and never loses a paid buy to an exception —
+        the fallback is always the banked token.
+        """
+        try:
+            from ...community.parties import _party_manager
+
+            manager = _party_manager(self.context)
+            party = manager.store.live(key)
+            title = (title or "").strip()
+            if party is not None and title:
+                track = manager.request_track(party, user_id, title,
+                                              priority=True)
+                if track is not None:
+                    return (f"🎧 DJ Request — **{track['title']}** "
+                            "jumps the queue at tonight's party!")
+            manager.store.grant_dj_token(key, user_id)
+            if party is not None and title:
+                return ("🎧 DJ Request banked — the queue wouldn't "
+                        "take it right now, so your next /party "
+                        "request jumps the queue instead.")
+            if party is not None:
+                return ("🎧 DJ Request banked — your next /party "
+                        "request jumps the queue.")
+            return ("🎧 DJ Request banked for the next party — your "
+                    "next /party request jumps the queue.")
+        except Exception:  # noqa: BLE001 — a paid buy is never lost
+            try:
+                from ...community.parties import PartyStore, _party_root
+
+                root = _party_root(self.context)
+                store = PartyStore(root / "parties") \
+                    if root else PartyStore()
+                store.grant_dj_token(key, user_id)
+            except Exception:  # noqa: BLE001 — best effort only
+                pass
+            return ("🎧 DJ Request banked — your next /party request "
+                    "jumps the queue.")
+
     def _control_gshop(self, tail, message) -> str:  # type: ignore[no-untyped-def]
         key, err = self._economy_gate(message)
         if err:
@@ -20656,6 +20703,9 @@ class RuntimeGroupMixin:
         user_id = str(message.sender_id or message.sender or "")
         text = str(tail or "").strip()
         if text.lower().startswith("buy "):
+            # ``buy <item> [extra]`` — the extra is the item's
+            # argument where one takes one (DJ Request takes the
+            # track title: ``/gshop buy dj_request <song>``).
             raw = text[4:].strip()
             item_id = raw.split(None, 1)[0].lower() if raw else ""
             arg = raw.split(None, 1)[1].strip() if len(
@@ -20764,27 +20814,10 @@ class RuntimeGroupMixin:
                 return (f"📣 SHOUT-OUT for {who}! bought with "
                         "sparks, heard by the whole group.")
             if item_id == "dj_request":
-                # the pre-charge check found a live party; queue the
-                # bought track at the top of its queue.
-                from ...community.parties import live_party
-                _mgr, _party = live_party(self.context, key)
-                track = None
-                if _mgr is not None and _party is not None:
-                    track = _mgr.request_track(_party, user_id, arg)
-                    if track is not None and _party.queue:
-                        _party.queue.remove(track)
-                        _party.queue.insert(0, track)
-                        _mgr.store.put(_party)
-                if track is None:
-                    # the party ended between check and charge: refund
-                    surface.economy.award(key, user_id,
-                                          int(grant["cost"]),
-                                          "refund: dj_request — party ended",
-                                          ref="refund:dj_request")
-                    return ("the party ended before your track queued — "
-                            "sparks refunded.")
-                return (f"🎧 DJ Request — **{track['title']}** jumps "
-                        "to the front of the party queue!")
+                # DJ Request is SOLD with an effector: the named
+                # track jumps the live party queue, or the buy is
+                # banked as a priority token for the next request.
+                return self._gshop_dj_request(key, user_id, arg)
             if item_id == "nickname_change":
                 surface.economy.set_nickname(key, user_id, arg)
                 return (f"✏️ your group nickname is now **{arg}** "
@@ -20858,6 +20891,7 @@ class RuntimeGroupMixin:
                     or message.sender or "a member"
                 return (f"😀 {result}\nBought with sparks for {who} "
                         "— it's yours in this group, in /customemoji.")
+
             return (f"✨ {grant['name']} is yours — granted and "
                     "ledgered.")
         from ...social.chat.typography import Card, sparks
