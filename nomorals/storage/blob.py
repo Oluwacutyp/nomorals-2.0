@@ -21,10 +21,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO, Callable, Iterable, Iterator
 
-from ..core.errors import NotFound, StorageError
+from ..core.errors import ConstraintViolation, NotFound, StorageError
 from ..core.logging_setup import get_logger
 from ..core.style import active_theme, header, kv_lines, styled_table
-from .db import Database
+from .db import Database, atomic_write_bytes, fsync_dir
 from .failures import record_failure
 
 __all__ = ["BlobInfo", "BlobStore"]
@@ -85,13 +85,110 @@ class BlobStore:
         self.root.mkdir(parents=True, exist_ok=True)
         self.compress_above = compress_above
         self.compressible = compressible
-        self.stats = {"puts": 0, "dedup_hits": 0, "gets": 0, "bytes_written": 0}
+        self.stats = {"puts": 0, "dedup_hits": 0, "gets": 0,
+                      "bytes_written": 0, "repairs": 0}
 
     # ── paths ────────────────────────────────────────────────────────────────
     def path_for(self, sha256: str, compressed: bool = False) -> Path:
         """Two-level fan-out keeps any single directory small."""
         suffix = ".gz" if compressed else ""
         return self.root / sha256[:2] / sha256[2:4] / f"{sha256}{suffix}"
+
+    # ── atomic publish / dedup repair ──────────────────────────────────────
+    def _file_intact(self, info: BlobInfo) -> bool:
+        """The recorded file exists at its recorded stored size.
+
+        A dedup hit must prove this before trusting the index: the old
+        code bumped the refcount and returned success for a blob whose
+        file was truncated or deleted, and every later get failed.
+        """
+        path = self.path_for(info.sha256, info.compressed)
+        try:
+            return path.is_file() and path.stat().st_size == info.stored
+        except OSError:
+            return False
+
+    def _atomic_write(self, target: Path, write_fn: Callable[[Any], None]) -> int:
+        """Publish ``target`` atomically: unique tmp in the target
+        directory -> write -> fsync -> os.replace -> directory fsync.
+
+        Concurrent puts of the same content write distinct tmps and
+        replace identical bytes; readers only ever see the old file
+        or the complete new one. Returns the stored size.
+        """
+        import tempfile
+
+        target.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(
+            prefix=target.name + ".tmp-", dir=str(target.parent))
+        try:
+            with os.fdopen(fd, "wb") as raw:
+                write_fn(raw)
+                raw.flush()
+                os.fsync(raw.fileno())
+            os.replace(tmp, target)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
+        fsync_dir(target.parent)
+        return target.stat().st_size
+
+    def _write_payload(
+        self, target: Path, compressed: bool,
+        write_plain: Callable[[Any], None],
+    ) -> int:
+        """Atomically store a payload, gzipping when ``compressed``.
+        ``write_plain`` writes the *uncompressed* bytes to a binary
+        file object."""
+        if not compressed:
+            return self._atomic_write(target, write_plain)
+
+        def write_gz(raw: Any) -> None:
+            with gzip.GzipFile(filename="", mode="wb", fileobj=raw,
+                               compresslevel=6) as dst:
+                write_plain(dst)
+                dst.flush()
+
+        return self._atomic_write(target, write_gz)
+
+    def _dedup_hit(
+        self, existing: BlobInfo, refcount: int,
+        write_plain: Callable[[Any], None],
+    ) -> BlobInfo:
+        """Serve a dedup hit, repairing a missing/truncated file from
+        the bytes the caller just supplied (same content address, so
+        the rewrite is byte-identical by construction)."""
+        if not self._file_intact(existing):
+            target = self.path_for(existing.sha256, existing.compressed)
+            stored = self._write_payload(
+                target, existing.compressed, write_plain)
+            self.db.execute(
+                f"UPDATE {self.TABLE} SET stored = ? WHERE sha256 = ?",
+                (stored, existing.sha256))
+            self.stats["repairs"] += 1
+            _log.warning(
+                "blob %s recorded but file missing/truncated; repaired",
+                existing.sha256)
+        self._bump_refcount(existing.sha256, refcount)
+        self.stats["dedup_hits"] += 1
+        return self.info(existing.sha256) or existing
+
+    def _record_or_bump(
+        self, sha256: str, size: int, mime: str, compressed: bool,
+        stored: int, refcount: int,
+    ) -> None:
+        """Index a freshly written blob; a concurrent put of the same
+        content may have indexed it first — then this put is a dedup
+        hit (refcount bump), not a constraint error."""
+        try:
+            self._record(sha256, size, mime, compressed, stored, refcount)
+        except ConstraintViolation:
+            self.db.execute(
+                f"UPDATE {self.TABLE} SET size = ?, stored = ?, "
+                f"compressed = ? WHERE sha256 = ?",
+                (size, stored, 1 if compressed else 0, sha256))
+            self._bump_refcount(sha256, refcount)
+            self.stats["dedup_hits"] += 1
 
     # ── policy ───────────────────────────────────────────────────────────────
     def _is_compressible(self, mime: str) -> bool:
@@ -122,22 +219,17 @@ class BlobStore:
         sha256 = hashlib.sha256(data).hexdigest()
         existing = self.info(sha256)
         if existing is not None:
-            self._bump_refcount(sha256, refcount)
-            self.stats["dedup_hits"] += 1
-            return self.info(sha256) or existing
+            return self._dedup_hit(
+                existing, refcount, lambda fh: fh.write(data))
 
         guessed = mime or mimetypes.guess_type("f" + _ext_for(data))[0] or "application/octet-stream"
         should_compress = len(data) >= self.compress_above and self._is_compressible(guessed)
 
         target = self.path_for(sha256, should_compress)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if should_compress:
-            with gzip.open(target, "wb", compresslevel=6) as handle:
-                handle.write(data)
-        else:
-            target.write_bytes(data)
-        stored = target.stat().st_size
-        self._record(sha256, len(data), guessed, should_compress, stored, refcount)
+        stored = self._write_payload(
+            target, should_compress, lambda fh: fh.write(data))
+        self._record_or_bump(
+            sha256, len(data), guessed, should_compress, stored, refcount)
         self.stats["puts"] += 1
         self.stats["bytes_written"] += stored
         return self.info(sha256) or BlobInfo(sha256, len(data), guessed, should_compress, stored, refcount, time.time())
@@ -169,27 +261,25 @@ class BlobStore:
                     progress(size, total)
         sha256 = digest.hexdigest()
 
+        def write_plain(fh: Any) -> None:
+            with path.open("rb") as src:
+                shutil.copyfileobj(src, fh, CHUNK)
+
         existing = self.info(sha256)
         if existing is not None:
-            self._bump_refcount(sha256, refcount)
-            self.stats["dedup_hits"] += 1
+            result = self._dedup_hit(existing, refcount, write_plain)
             if move:
                 path.unlink()
-            return self.info(sha256) or existing
+            return result
 
         guessed = mime or mimetypes.guess_type(path.name)[0] or "application/octet-stream"
         should_compress = size >= self.compress_above and self._is_compressible(guessed)
         target = self.path_for(sha256, should_compress)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if should_compress:
-            with path.open("rb") as src, gzip.open(target, "wb", compresslevel=6) as dst:
-                shutil.copyfileobj(src, dst, CHUNK)
-        else:
-            shutil.copy2(path, target)
+        stored = self._write_payload(target, should_compress, write_plain)
         if move:
             path.unlink()
-        stored = target.stat().st_size
-        self._record(sha256, size, guessed, should_compress, stored, refcount)
+        self._record_or_bump(
+            sha256, size, guessed, should_compress, stored, refcount)
         self.stats["puts"] += 1
         self.stats["bytes_written"] += stored
         return self.info(sha256) or BlobInfo(sha256, size, guessed, should_compress, stored, refcount, time.time())
@@ -229,26 +319,37 @@ class BlobStore:
                 tmp.write(chunk)
                 if progress is not None:
                     progress(size, total)
+            tmp.flush()
+            os.fsync(tmp.fileno())
         try:
             sha256 = digest.hexdigest()
+
+            def write_plain(fh: Any) -> None:
+                with tmp_path.open("rb") as src:
+                    shutil.copyfileobj(src, fh, CHUNK)
+
             existing = self.info(sha256)
             if existing is not None:
+                result = self._dedup_hit(existing, refcount, write_plain)
                 tmp_path.unlink(missing_ok=True)
-                self._bump_refcount(sha256, refcount)
-                self.stats["dedup_hits"] += 1
-                return self.info(sha256) or existing
+                return result
             guessed = mime or mimetypes.guess_type(filename)[0] or "application/octet-stream"
             should_compress = size >= self.compress_above and self._is_compressible(guessed)
             target = self.path_for(sha256, should_compress)
-            target.parent.mkdir(parents=True, exist_ok=True)
             if should_compress:
-                with tmp_path.open("rb") as src, gzip.open(target, "wb", compresslevel=6) as dst:
-                    shutil.copyfileobj(src, dst, CHUNK)
-                tmp_path.unlink()
+                stored = self._write_payload(
+                    target, True, write_plain)
+                tmp_path.unlink(missing_ok=True)
             else:
-                shutil.move(str(tmp_path), target)
-            stored = target.stat().st_size
-            self._record(sha256, size, guessed, should_compress, stored, refcount)
+                # The spool is a unique, fsynced tmp on the same
+                # filesystem: publishing is one atomic replace into
+                # the target directory, then a directory fsync.
+                target.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(tmp_path, target)
+                fsync_dir(target.parent)
+                stored = target.stat().st_size
+            self._record_or_bump(
+                sha256, size, guessed, should_compress, stored, refcount)
             self.stats["puts"] += 1
             self.stats["bytes_written"] += stored
             return self.info(sha256) or BlobInfo(
@@ -275,9 +376,7 @@ class BlobStore:
         """Write the blob to ``destination``, decompressing if needed."""
         data = self.get_bytes(sha256)
         target = Path(destination).expanduser()
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data)
-        return target
+        return atomic_write_bytes(target, data)
 
     def open(self, sha256: str) -> BinaryIO:
         import io
@@ -346,9 +445,10 @@ class BlobStore:
         dst = self._trash_dir / src.name
         if src.is_file():
             shutil.move(str(src), dst)
-        self._trash_meta_path(sha256).write_text(
-            json.dumps({**info.to_dict(), "trashed_at": time.time()}),
-            encoding="utf-8",
+        atomic_write_bytes(
+            self._trash_meta_path(sha256),
+            json.dumps({**info.to_dict(), "trashed_at": time.time()}).encode(
+                "utf-8"),
         )
         self.db.delete(self.TABLE, "sha256 = ?", (sha256,))
         return True
@@ -605,7 +705,12 @@ class BlobStore:
             if not path.is_file():
                 problems.append(f"{info.sha256}: missing at {path}")
                 continue
-            data = self.get_bytes(info.sha256)
+            try:
+                data = self.get_bytes(info.sha256)
+            except Exception as exc:  # noqa: BLE001 - the finding, reported
+                problems.append(
+                    f"{info.sha256}: unreadable ({type(exc).__name__}: {exc})")
+                continue
             actual = hashlib.sha256(data).hexdigest()
             if actual != info.sha256:
                 problems.append(f"{info.sha256}: rehashed as {actual}")
@@ -635,13 +740,37 @@ class BlobStore:
                 found.append(str(path))
         return found
 
-    def sweep(self, *, delete_orphans: bool = True) -> dict[str, int]:
+    def sweep(
+        self, *, delete_orphans: bool = True,
+        tmp_older_than_s: float = 3600.0,
+    ) -> dict[str, int]:
+        """Remove orphan blob files and stale atomic-write tmps.
+
+        A ``.tmp-`` file younger than ``tmp_older_than_s`` may belong
+        to a put in flight and is left alone; older ones are debris
+        from a killed writer. ``tmp_older_than_s <= 0`` removes tmps
+        of any age (only safe when no writer is running).
+        """
         removed = 0
         for path in self.orphans():
             if delete_orphans:
                 Path(path).unlink(missing_ok=True)
             removed += 1
-        return {"orphans": removed}
+        tmp_removed = 0
+        now = time.time()
+        for path in self.root.rglob("*.tmp-*"):
+            if not path.is_file():
+                continue
+            try:
+                if (tmp_older_than_s > 0
+                        and now - path.stat().st_mtime < tmp_older_than_s):
+                    continue
+            except OSError:
+                continue
+            if delete_orphans:
+                path.unlink(missing_ok=True)
+            tmp_removed += 1
+        return {"orphans": removed, "tmp_removed": tmp_removed}
 
     def total_size(self) -> int:
         return int(self.db.scalar(f"SELECT COALESCE(SUM(stored), 0) FROM {self.TABLE}", default=0))

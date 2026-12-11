@@ -23,6 +23,7 @@ import sqlite3
 import subprocess
 import tarfile
 import tempfile
+import threading
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -32,7 +33,7 @@ from typing import Any
 from ..core.errors import StorageError
 from ..core.logging_setup import get_logger
 from ..core.style import active_theme, header, styled_table
-from .db import Database
+from .db import Database, atomic_write_bytes, connect_hardened, fsync_dir
 from .failures import record_failure
 
 __all__ = [
@@ -50,6 +51,11 @@ _log = get_logger(__name__)
 
 MANIFEST = "manifest.json"
 CHUNK = 1024 * 1024
+#: A manifest lock older than this (seconds) is treated as abandoned by
+#: a crashed writer and broken (see BackupManager.manifest_lock_stale_s;
+#: <= 0 disables stale breaking). A lock whose recorded pid is dead (on
+#: POSIX, where pid liveness can be probed safely) is broken at once.
+MANIFEST_LOCK_STALE_S = 120.0
 
 
 @dataclass
@@ -278,7 +284,17 @@ def load_document_dump(path: str | os.PathLike[str], store: Any,
 
 @dataclass
 class BackupManager:
-    """Creates, verifies, rotates, restores, and ships database backups."""
+    """Creates, verifies, rotates, restores, and ships database backups.
+
+    ``keep`` is the legacy rotation window: keep the last ``keep``
+    backups plus one per day. ``keep <= 0`` means **keep everything**
+    (unlimited — rotation deletes nothing), never "delete all".
+    ``retention_days`` bounds that legacy daily keeper: 0 (default)
+    keeps one backup per day forever, exactly the historic behavior;
+    a positive value only daily-keeps backups younger than that many
+    days. ``manifest_lock_stale_s`` is how old a manifest lockfile may
+    get before it is broken as abandoned (<= 0: never break by age).
+    """
 
     db: Database
     directory: str | os.PathLike[str]
@@ -293,6 +309,18 @@ class BackupManager:
     #: Optional blob store (S3-compatible or local) receiving every scheduled
     #: backup via :meth:`push_to_s3` — the offsite leg of the 3-2-1 story.
     offsite_store: Any = None
+    #: Legacy daily-keeper bound in days (0 = unlimited, historic).
+    retention_days: float = 0.0
+    #: Age after which an abandoned manifest lock is broken (<=0: never).
+    manifest_lock_stale_s: float = MANIFEST_LOCK_STALE_S
+    #: Manifest-lock ownership (re-entrancy for this process): the
+    #: corrupt-manifest rebuild runs under the lock, and _load_manifest
+    #: is also called by lock holders, so the lock must nest per-thread.
+    _manifest_lock_state: threading.Lock = field(
+        default_factory=threading.Lock, repr=False, compare=False)
+    _manifest_lock_owner: int | None = field(
+        default=None, repr=False, compare=False)
+    _manifest_lock_depth: int = field(default=0, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         self.directory = Path(self.directory).expanduser()
@@ -438,15 +466,25 @@ class BackupManager:
         with contextlib.suppress(StorageError):  # not in WAL mode; nothing to checkpoint
             self.db.checkpoint("TRUNCATE")
         source = self.db._connection()  # noqa: SLF001 - intentional: same-process snapshot
-        destination = sqlite3.connect(str(raw_path))
+        destination = connect_hardened(raw_path, isolation_level=None)
         try:
             source.backup(destination, pages=0)
         finally:
             destination.close()
 
-        pages = int(
-            sqlite3.connect(str(raw_path)).execute("PRAGMA page_count").fetchone()[0]
-        )
+        # Prove the snapshot before it is compressed/manifested: a
+        # backup that fails integrity_check must never enter the
+        # manifest as a restorable generation (create() removes the
+        # partial payload when this raises).
+        probe = connect_hardened(raw_path, readonly=True, isolation_level=None)
+        try:
+            result = probe.execute("PRAGMA integrity_check").fetchone()
+            if result is None or result[0] != "ok":
+                raise StorageError(
+                    f"backup snapshot failed integrity_check: {result}")
+            pages = int(probe.execute("PRAGMA page_count").fetchone()[0])
+        finally:
+            probe.close()
         schema_version = self._schema_version(raw_path)
 
         if self.compress:
@@ -483,7 +521,7 @@ class BackupManager:
 
     def _schema_version(self, path: Path) -> int:
         try:
-            conn = sqlite3.connect(str(path))
+            conn = connect_hardened(path, readonly=True, isolation_level=None)
             try:
                 row = conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()
                 return int(row[0] or 0)
@@ -598,14 +636,197 @@ class BackupManager:
         return self.directory / MANIFEST
 
     def _load_manifest(self) -> list[dict[str, Any]]:
+        """Manifest entries; a corrupt manifest is recovered, never
+        silently discarded.
+
+        The old behavior returned ``[]`` for unreadable JSON, so the
+        next append rewrote the manifest with only the new entry —
+        the entire backup history vanished while the snapshots sat on
+        disk unlisted. Now a corrupt/non-list manifest is quarantined
+        to ``manifest.json.corrupt-<stamp>-<rand>`` (preserved for
+        forensics) and the manifest is rebuilt by scanning the backup
+        directory, so history survives in both places.
+        """
         if not self.manifest_path.is_file():
             return []
         try:
             data = json.loads(self.manifest_path.read_text(encoding="utf-8"))
-            return data if isinstance(data, list) else []
-        except (json.JSONDecodeError, OSError):
-            _log.warning("backup manifest unreadable; starting fresh")
-            return []
+            if isinstance(data, list):
+                return data
+            raise ValueError(f"manifest is a {type(data).__name__}, not a list")
+        except (json.JSONDecodeError, OSError, ValueError) as exc:
+            _log.warning("backup manifest unreadable (%s); recovering", exc)
+            return self._recover_manifest()
+
+    def _recover_manifest(self) -> list[dict[str, Any]]:
+        """Quarantine a corrupt manifest and rebuild it from disk."""
+        with self._manifest_lock():
+            # Another writer may have repaired it while we waited.
+            try:
+                data = json.loads(
+                    self.manifest_path.read_text(encoding="utf-8"))
+                if isinstance(data, list):
+                    return data
+            except (json.JSONDecodeError, OSError, ValueError):
+                pass
+            stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+            quarantine = self.directory / (
+                f"{MANIFEST}.corrupt-{stamp}-{secrets.token_hex(2)}")
+            try:
+                os.replace(self.manifest_path, quarantine)
+                fsync_dir(self.directory)
+            except OSError as exc:
+                # Cannot move it aside: serve the scanned history
+                # without writing, rather than overwriting the only
+                # copy of whatever the corrupt file still holds.
+                _log.error(
+                    "cannot quarantine corrupt backup manifest %s: %s",
+                    self.manifest_path, exc)
+                return self._scan_backup_dir()
+            entries = self._scan_backup_dir()
+            self._write_manifest(entries)
+            _log.warning(
+                "backup manifest quarantined to %s; rebuilt %d entries "
+                "by scanning %s", quarantine.name, len(entries),
+                self.directory)
+            return entries
+
+    def _scan_backup_dir(self) -> list[dict[str, Any]]:
+        """Rebuild manifest entries from snapshot files on disk.
+
+        Recognizes this manager's own payload shapes
+        (``nomorals-*.db[.gz]`` / ``nomorals-*.docs.jsonl[.gz]`` plus
+        ``<id>-blobs.tar.gz`` sidecars). Checksums/sizes/timestamps are
+        recomputed from the files; page/schema metadata is probed
+        read-only where feasible. Zero-byte files are in-progress
+        reservations, never snapshots, and are skipped.
+        """
+        entries: list[dict[str, Any]] = []
+        try:
+            candidates = sorted(self.directory.iterdir())
+        except OSError:
+            return entries
+        for path in candidates:
+            name = path.name
+            if not path.is_file() or not name.startswith("nomorals-"):
+                continue
+            backend = ""
+            if name.endswith((".docs.jsonl", ".docs.jsonl.gz")):
+                backend = "mongo"
+                snapshot_id = name
+                for suffix in (".gz", ".docs.jsonl"):
+                    if snapshot_id.endswith(suffix):
+                        snapshot_id = snapshot_id[: -len(suffix)]
+            elif name.endswith((".db", ".db.gz")):
+                snapshot_id = _snapshot_id_from_name(name)
+            else:
+                continue
+            try:
+                stat = path.stat()
+            except OSError:
+                continue
+            if stat.st_size == 0:
+                continue
+            pages = 0
+            schema_version = 0
+            if not backend:
+                pages, schema_version = self._probe_snapshot_file(path)
+            blob_name = ""
+            blob_sha256 = ""
+            archive = self.directory / f"{snapshot_id}-blobs.tar.gz"
+            if archive.is_file():
+                blob_name = archive.name
+                with contextlib.suppress(OSError):
+                    blob_sha256 = _sha256_file(archive)
+            entries.append(BackupInfo(
+                name=name,
+                path=str(path),
+                size=stat.st_size,
+                sha256=_sha256_file(path),
+                pages=pages,
+                created_at=stat.st_mtime,
+                schema_version=schema_version,
+                snapshot_id=snapshot_id,
+                blob_name=blob_name,
+                blob_sha256=blob_sha256,
+                backend=backend,
+            ).to_dict())
+        return sorted(entries, key=lambda e: e["created_at"])
+
+    def _probe_snapshot_file(self, path: Path) -> tuple[int, int]:
+        """(pages, schema_version) for a snapshot file, read-only."""
+        probe_path = path
+        tmp_path: Path | None = None
+        try:
+            if path.name.endswith(".gz"):
+                fd, tmp = tempfile.mkstemp(prefix="nm-manifest-probe-")
+                tmp_path = Path(tmp)
+                with os.fdopen(fd, "wb") as dst, gzip.open(
+                        path, "rb") as src:
+                    shutil.copyfileobj(src, dst, CHUNK)
+                probe_path = tmp_path
+            conn = connect_hardened(
+                probe_path, readonly=True, isolation_level=None)
+            try:
+                pages = int(conn.execute(
+                    "PRAGMA page_count").fetchone()[0])
+            finally:
+                conn.close()
+            return pages, self._schema_version(probe_path)
+        except (OSError, sqlite3.Error, EOFError):
+            return 0, 0
+        finally:
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
+
+    def _write_manifest(self, entries: list[dict[str, Any]]) -> None:
+        """Atomically + durably replace the manifest (unique tmp,
+        fsync, os.replace, directory fsync) — a crash mid-write
+        leaves the old manifest or the new one, never a torn file."""
+        atomic_write_bytes(
+            self.manifest_path,
+            json.dumps(entries, indent=2, default=str).encode("utf-8"),
+        )
+
+    def _break_stale_manifest_lock(self, lock_path: Path) -> bool:
+        """Break an abandoned manifest lock; True if it was removed.
+
+        Abandoned = older than ``manifest_lock_stale_s`` (when > 0),
+        or — on POSIX, where ``os.kill(pid, 0)`` is a safe liveness
+        probe — recording a pid that no longer exists. (On Windows
+        os.kill is not a probe, so only the age rule applies there.)
+        A lock held by this process is never dead-pid-broken: another
+        thread may legitimately hold it.
+        """
+        try:
+            age = time.time() - lock_path.stat().st_mtime
+        except OSError:
+            return False
+        reason = ""
+        if self.manifest_lock_stale_s > 0 and age > self.manifest_lock_stale_s:
+            reason = f"age {age:.0f}s > {self.manifest_lock_stale_s:.0f}s"
+        elif os.name == "posix":
+            try:
+                pid = int(lock_path.read_text(
+                    encoding="utf-8").split()[0])
+            except (OSError, ValueError, IndexError):
+                pid = 0
+            if pid and pid != os.getpid():
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    reason = f"holder pid {pid} is dead"
+                except (PermissionError, OSError):
+                    pass  # alive (or unknowable): do not break
+        if not reason:
+            return False
+        _log.warning("breaking stale backup manifest lock %s (%s)",
+                     lock_path, reason)
+        try:
+            lock_path.unlink()
+        except OSError:
+            return False
+        return True
 
     @contextlib.contextmanager
     def _manifest_lock(self) -> Any:
@@ -615,23 +836,57 @@ class BackupManager:
         rotation; without a lock, two simultaneous creates can each read
         the old manifest and one entry is silently lost — the manifest
         then disagrees with the snapshots on disk (F07's consistency
-        half). The lock is the ``O_EXCL`` lockfile beside the manifest.
+        half). The lock is the ``O_EXCL`` lockfile beside the manifest,
+        recording holder pid + time so an abandoned lock (crashed
+        writer) is broken instead of wedging every later backup —
+        see :meth:`_break_stale_manifest_lock`. Re-entrant per thread:
+        corrupt-manifest recovery takes the lock from inside loads
+        that lock holders already perform.
         """
+        ident = threading.get_ident()
+        with self._manifest_lock_state:
+            if self._manifest_lock_owner == ident:
+                self._manifest_lock_depth += 1
+                nested = True
+            else:
+                nested = False
+        if nested:
+            try:
+                yield
+            finally:
+                with self._manifest_lock_state:
+                    self._manifest_lock_depth -= 1
+            return
         lock_path = self.directory / ".manifest.lock"
         fd: int | None = None
-        deadline = time.monotonic() + 30.0
+        # Wait long enough for a lock to cross the stale threshold
+        # while we wait, so it gets broken rather than erroring.
+        wait_s = 30.0
+        if self.manifest_lock_stale_s > 0:
+            wait_s = max(wait_s, self.manifest_lock_stale_s + 5.0)
+        deadline = time.monotonic() + wait_s
         while fd is None:
             try:
                 fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
             except FileExistsError:
+                if self._break_stale_manifest_lock(lock_path):
+                    continue
                 if time.monotonic() > deadline:
                     raise StorageError(
                         f"backup manifest is locked by another writer: {lock_path}"
                     ) from None
                 time.sleep(0.05)
         try:
+            with contextlib.suppress(OSError):
+                os.write(fd, f"{os.getpid()}\n{time.time()}\n".encode())
+            with self._manifest_lock_state:
+                self._manifest_lock_owner = ident
+                self._manifest_lock_depth = 1
             yield
         finally:
+            with self._manifest_lock_state:
+                self._manifest_lock_owner = None
+                self._manifest_lock_depth = 0
             os.close(fd)
             lock_path.unlink(missing_ok=True)
 
@@ -639,38 +894,51 @@ class BackupManager:
         with self._manifest_lock():
             entries = self._load_manifest()
             entries.append(info.to_dict())
-            self.manifest_path.write_text(
-                json.dumps(entries, indent=2, default=str), encoding="utf-8"
-            )
+            self._write_manifest(entries)
         self.history.append(info.to_dict())
 
     def list(self) -> list[BackupInfo]:
-        """Backups recorded in the manifest that still exist on disk."""
+        """Backups recorded in the manifest that still exist on disk.
+
+        Malformed entries (non-dict, missing name/path, uncoercible
+        numbers) are skipped with a warning, never fatal: one bad
+        entry must not hide every good backup.
+        """
         out: list[BackupInfo] = []
         for entry in self._load_manifest():
-            path = Path(entry["path"])
-            if not path.is_file():
-                continue
-            out.append(
-                BackupInfo(
-                    name=entry["name"],
+            try:
+                if not isinstance(entry, dict):
+                    raise ValueError("entry is not an object")
+                name = str(entry["name"])
+                path = Path(str(entry["path"]))
+                if not path.is_file():
+                    continue
+                blob_files = entry.get("blob_files") or {}
+                doc_collections = entry.get("doc_collections") or {}
+                out.append(BackupInfo(
+                    name=name,
                     path=str(path),
-                    size=entry.get("size", path.stat().st_size),
-                    sha256=entry.get("sha256", ""),
-                    pages=entry.get("pages", 0),
-                    created_at=entry.get("created_at", 0.0),
-                    schema_version=entry.get("schema_version", 0),
-                    label=entry.get("label", ""),
-                    snapshot_id=entry.get("snapshot_id")
-                    or _snapshot_id_from_name(entry["name"]),
-                    blob_name=entry.get("blob_name", ""),
-                    blob_sha256=entry.get("blob_sha256", ""),
-                    blob_count=entry.get("blob_count", 0),
-                    blob_files=entry.get("blob_files", {}) or {},
-                    backend=entry.get("backend", "") or "",
-                    doc_collections=entry.get("doc_collections", {}) or {},
-                )
-            )
+                    size=int(entry.get("size") or path.stat().st_size),
+                    sha256=str(entry.get("sha256") or ""),
+                    pages=int(entry.get("pages") or 0),
+                    created_at=float(entry.get("created_at") or 0.0),
+                    schema_version=int(entry.get("schema_version") or 0),
+                    label=str(entry.get("label") or ""),
+                    snapshot_id=str(entry.get("snapshot_id") or "")
+                    or _snapshot_id_from_name(name),
+                    blob_name=str(entry.get("blob_name") or ""),
+                    blob_sha256=str(entry.get("blob_sha256") or ""),
+                    blob_count=int(entry.get("blob_count") or 0),
+                    blob_files=blob_files if isinstance(blob_files, dict) else {},
+                    backend=str(entry.get("backend") or ""),
+                    doc_collections=(
+                        doc_collections
+                        if isinstance(doc_collections, dict) else {}),
+                ))
+            except (KeyError, TypeError, ValueError, OSError) as exc:
+                _log.warning("skipping malformed backup manifest "
+                             "entry %r: %s", entry, exc)
+                continue
         return sorted(out, key=lambda b: b.created_at)
 
     def latest(self) -> BackupInfo | None:
@@ -687,43 +955,60 @@ class BackupManager:
         """Delete backups outside the retention policy.
 
         Without ``policy`` this keeps the last ``self.keep`` plus one per day
-        (the legacy behavior). With a :class:`RetentionPolicy` the full
-        borg-style daily/weekly/monthly ladder applies. ``dry_run=True``
-        reports what *would* be deleted without touching disk.
+        (the legacy behavior; the daily keeper is bounded by
+        ``self.retention_days`` when that is positive, unlimited when
+        0). ``self.keep <= 0`` means keep **everything** — rotation is
+        a no-op, never a delete-all. With a :class:`RetentionPolicy`
+        the full borg-style daily/weekly/monthly ladder applies.
+        ``dry_run=True`` reports what *would* be deleted without
+        touching disk.
+
+        Deletion order is manifest-first under the manifest lock, then
+        files: a crash in between orphans files (recoverable, visible
+        to a scan) instead of leaving manifest entries pointing at
+        deleted snapshots. Entries rotation did not select — including
+        malformed ones and ones whose file is temporarily missing —
+        are preserved, never silently pruned.
         """
         backups = self.list()
         if policy is None:
+            if self.keep <= 0:
+                return []  # keep=0: keep all, explicitly
             if len(backups) <= self.keep:
                 return []
             keepers: set[str] = {b.path for b in backups[-self.keep:]}
             seen_days: set[str] = set()
+            cutoff = (
+                time.time() - self.retention_days * 86400.0
+                if self.retention_days > 0 else None)
             for backup in reversed(backups):
+                if cutoff is not None and backup.created_at < cutoff:
+                    continue  # daily keeper only inside retention_days
                 day = time.strftime("%Y-%m-%d", time.gmtime(backup.created_at))
                 if day not in seen_days:
                     seen_days.add(day)
                     keepers.add(backup.path)
         else:
             keepers = policy.select_keepers(backups)
-        removed: list[str] = []
-        for backup in backups:
-            if backup.path in keepers:
-                continue
-            removed.append(backup.name)
-            if dry_run:
-                continue
-            Path(backup.path).unlink(missing_ok=True)
-            # A pruned snapshot's blob sidecar goes with it, or disk leaks.
-            if backup.blob_name:
-                (self.directory / backup.blob_name).unlink(missing_ok=True)
+        doomed = [b for b in backups if b.path not in keepers]
+        removed = [b.name for b in doomed]
         if removed and not dry_run:
             removed_names = set(removed)
             with self._manifest_lock():
                 entries = [
                     e for e in self._load_manifest()
-                    if e["name"] not in removed_names and Path(e["path"]).is_file()
+                    if not (isinstance(e, dict)
+                            and e.get("name") in removed_names)
                 ]
-                self.manifest_path.write_text(
-                    json.dumps(entries, indent=2), encoding="utf-8")
+                self._write_manifest(entries)
+                for backup in doomed:
+                    Path(backup.path).unlink(missing_ok=True)
+                    # A pruned snapshot's blob sidecar goes with it,
+                    # or disk leaks.
+                    if backup.blob_name:
+                        (self.directory / backup.blob_name).unlink(
+                            missing_ok=True)
+                fsync_dir(self.directory)
             _log.info("rotated %d old backups", len(removed))
         return removed
 
@@ -783,7 +1068,8 @@ class BackupManager:
                 problems.append(f"cannot extract {target.name}: {type(exc).__name__}: {exc}")
                 return problems
             try:
-                conn = sqlite3.connect(str(probe))
+                conn = connect_hardened(
+                    probe, readonly=True, isolation_level=None)
                 try:
                     result = conn.execute("PRAGMA integrity_check").fetchone()
                     if result is None or result[0] != "ok":
@@ -1010,10 +1296,10 @@ class BackupManager:
         spare = destination.with_name(
             f"{destination.name}.pre-restore-{stamp}-{secrets.token_hex(3)}")
         try:
-            source = sqlite3.connect(
-                f"{destination.absolute().as_uri()}?mode=ro", uri=True)
+            source = connect_hardened(
+                destination, readonly=True, isolation_level=None)
             try:
-                out = sqlite3.connect(str(spare))
+                out = connect_hardened(spare, isolation_level=None)
                 try:
                     source.backup(out)
                 finally:
@@ -1105,20 +1391,44 @@ class BackupManager:
 
         run("config", "user.name", self.git_author.split(" <")[0], cwd=repo_dir)
         run("config", "user.email", self.git_author.split("<")[-1].rstrip(">"), cwd=repo_dir)
-        run("add", "-A", cwd=repo_dir)
+        add = run("add", "-A", cwd=repo_dir)
+        if add.returncode != 0:
+            shutil.rmtree(workdir, ignore_errors=True)
+            _log.error("backup git add failed: %s", add.stderr.strip()[:500])
+            return {
+                "pushed": False, "ok": False,
+                "reason": "git add failed", "backup": target.name,
+                "stdout": add.stdout[-2000:], "stderr": add.stderr[-2000:],
+            }
         commit_message = message or f"backup {target.name} ({target.size} bytes)"
         commit = run("commit", "-m", commit_message, cwd=repo_dir)
-        if commit.returncode != 0 and "nothing to commit" in (commit.stdout + commit.stderr):
-            return {"pushed": False, "reason": "nothing changed", "backup": target.name}
+        if commit.returncode != 0:
+            shutil.rmtree(workdir, ignore_errors=True)
+            if "nothing to commit" in (commit.stdout + commit.stderr):
+                return {"pushed": False, "ok": False,
+                        "reason": "nothing changed", "backup": target.name}
+            # A failed commit is NOT a push: the old code fell through
+            # to `git push` of whatever HEAD already was and reported
+            # pushed=True for a backup that never entered the repo.
+            _log.error("backup git commit failed: %s",
+                       (commit.stdout + commit.stderr).strip()[:500])
+            return {
+                "pushed": False, "ok": False,
+                "reason": "git commit failed", "backup": target.name,
+                "stdout": commit.stdout[-2000:],
+                "stderr": commit.stderr[-2000:],
+            }
         push = run("push", "origin", self.git_branch, cwd=repo_dir)
         result = {
             "pushed": push.returncode == 0,
+            "ok": push.returncode == 0,
             "backup": target.name,
             "sha256": target.sha256,
             "stdout": push.stdout[-2000:],
             "stderr": push.stderr[-2000:],
         }
         if push.returncode != 0:
+            result["reason"] = "git push failed"
             _log.error("backup push failed: %s", push.stderr.strip()[:500])
         shutil.rmtree(workdir, ignore_errors=True)
         return result
@@ -1134,6 +1444,11 @@ class BackupManager:
         second copy. The store's returned SHA-256 is checked against the
         manifest's — a mismatch fails fast instead of recording a phantom
         offsite copy. Returns a result dict mirroring :meth:`push_to_git`.
+
+        Honesty: a backup whose blob sidecar is missing on disk is a
+        **partial** push — the database object shipped, the blobs did
+        not — and reports ``pushed=False, ok=False, partial=True``
+        with the missing sidecar named, never plain success.
         """
         target = backup or self.latest()
         if target is None:
@@ -1142,7 +1457,7 @@ class BackupManager:
 
         def _ship(path: str | os.PathLike[str], name: str, mime: str, expected_sha: str) -> None:
             info = store.put_file(path, mime=mime)
-            if info.sha256 != expected_sha:
+            if expected_sha and info.sha256 != expected_sha:
                 raise StorageError(
                     f"offsite upload corrupted {name}: "
                     f"store sha256 {info.sha256} != manifest {expected_sha}"
@@ -1160,10 +1475,23 @@ class BackupManager:
             if sidecar.is_file():
                 _ship(sidecar, target.blob_name, "application/gzip", target.blob_sha256)
             else:
-                _log.warning("blob sidecar %s missing; shipping database only", target.blob_name)
+                _log.error(
+                    "blob sidecar %s missing; offsite push of %s is partial",
+                    target.blob_name, target.name)
+                return {
+                    "pushed": False,
+                    "ok": False,
+                    "partial": True,
+                    "reason": f"blob sidecar missing: {target.blob_name}",
+                    "backup": target.name,
+                    "sha256": target.sha256,
+                    "objects": objects,
+                }
         _log.info("backup pushed to blob store: %s (%d objects)", target.name, len(objects))
         return {
             "pushed": True,
+            "ok": True,
+            "partial": False,
             "backup": target.name,
             "sha256": target.sha256,
             "objects": objects,
@@ -1302,7 +1630,7 @@ def _database_file_problems(path: Path, *, expected_pages: int = 0) -> list[str]
     """
     problems: list[str] = []
     try:
-        conn = sqlite3.connect(str(path))
+        conn = connect_hardened(path, readonly=True, isolation_level=None)
         try:
             result = conn.execute("PRAGMA integrity_check").fetchone()
             if result is None or result[0] != "ok":

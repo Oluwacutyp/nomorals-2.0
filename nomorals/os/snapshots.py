@@ -44,6 +44,7 @@ from typing import Any
 
 from ..core.filelock import lock_exclusive_nb, unlock as _unlock_file
 from ..core.logging_setup import get_logger
+from ..storage.db import connect_hardened
 
 __all__ = [
     "Snapshot",
@@ -457,9 +458,9 @@ class SnapshotManager:
         if not self.db_path.exists():
             # No live database yet — an empty snapshot DB is still a valid
             # restore source; migrations will build the schema on boot.
-            sqlite3.connect(str(dest)).close()
+            connect_hardened(dest, isolation_level=None).close()
             return
-        conn = sqlite3.connect(src)
+        conn = connect_hardened(src, readonly=True, isolation_level=None)
         try:
             conn.execute("VACUUM INTO ?", (str(dest),))
         finally:
@@ -468,7 +469,7 @@ class SnapshotManager:
     @staticmethod
     def _schema_version(db_file: Path) -> int | None:
         try:
-            conn = sqlite3.connect(str(db_file))
+            conn = connect_hardened(db_file, readonly=True, isolation_level=None)
             try:
                 row = conn.execute(
                     "SELECT version FROM schema_migrations ORDER BY version DESC LIMIT 1"
@@ -790,7 +791,7 @@ class SnapshotManager:
         db_file = snap.path / DB_FILENAME
         if db_file.exists():
             try:
-                conn = sqlite3.connect(str(db_file))
+                conn = connect_hardened(db_file, readonly=True, isolation_level=None)
                 try:
                     result = conn.execute("PRAGMA integrity_check").fetchone()
                 finally:
@@ -938,7 +939,7 @@ class SnapshotManager:
                 shutil.copy2(src, dest)
         # Re-verify staged DB before it ever touches the live path.
         staged_db = stage / DB_FILENAME
-        conn = sqlite3.connect(str(staged_db))
+        conn = connect_hardened(staged_db, readonly=True, isolation_level=None)
         try:
             result = conn.execute("PRAGMA integrity_check").fetchone()
         finally:

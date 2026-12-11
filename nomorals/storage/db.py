@@ -41,6 +41,7 @@ import os
 import random
 import re
 import sqlite3
+import tempfile
 import threading
 import time
 from contextlib import contextmanager, suppress
@@ -67,7 +68,10 @@ def _observe_statement() -> None:
     with suppress(Exception):  # noqa: BLE001 - observation is best-effort
         _observe_progress_count("statements")
 
-__all__ = ["AsyncDatabase", "Database", "Row", "split_sql", "transaction", "open_database"]
+__all__ = [
+    "AsyncDatabase", "Database", "Row", "split_sql", "transaction",
+    "open_database", "connect_hardened", "fsync_dir", "atomic_write_bytes",
+]
 
 _log = get_logger(__name__)
 
@@ -183,6 +187,163 @@ def _lock_retry_delay(attempt: int) -> float:
 
 def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
     return {key: row[key] for key in row.keys()}
+
+
+#: Sentinel for connect_hardened's isolation_level: "sqlite3's own
+#: default" (implicit transactions), distinct from an explicit None
+#: (autocommit — the caller drives BEGIN/COMMIT itself).
+_ISOLATION_DEFAULT = object()
+
+
+def connect_hardened(
+    path: str | os.PathLike[str],
+    *,
+    readonly: bool = False,
+    timeout: float = 30.0,
+    busy_timeout_ms: int = 5000,
+    wal: bool = False,
+    foreign_keys: bool = True,
+    synchronous: str | None = None,
+    isolation_level: Any = _ISOLATION_DEFAULT,
+    row_factory: Any = None,
+    immutable: bool | None = None,
+) -> sqlite3.Connection:
+    """The one hardened way to open a raw SQLite connection (H-30).
+
+    Every bare ``sqlite3.connect`` outside :class:`Database` used to get
+    the 5s default busy timeout, no ``busy_timeout`` pragma, and
+    ``check_same_thread=True`` — so a probe or backup destination under
+    a busy writer failed with ``database is locked`` (or read torn
+    state) where the hardened :class:`Database` connections waited.
+    Route raw connections through here instead:
+
+    * ``busy_timeout`` pragma + connect ``timeout`` always set;
+    * ``check_same_thread=False`` (callers still own synchronization —
+      one connection, one logical user at a time);
+    * ``foreign_keys=ON`` on read-write connections (unless disabled);
+    * ``readonly=True`` opens ``mode=ro`` via a properly quoted
+      ``Path.as_uri()`` URI (spaces, ``?``, ``#`` in the path cannot
+      corrupt the query string): the file is never created, never
+      checkpointed, and a missing file raises instead of silently
+      becoming an empty database. When no WAL/journal content exists
+      to read, ``immutable=1`` is added so the probe does not even
+      leave ``-shm``/``-wal`` sidecars behind (a plain ``mode=ro``
+      open of a WAL database creates both, which read as a "dirty"
+      live system to snapshot/restore checks). ``immutable=False``
+      forces plain ``mode=ro`` for long-lived readers that must see
+      later WAL writes from another process; ``True`` forces
+      immutable. Use read-only for every probe/verify/read.
+    * ``wal=True`` (read-write only) requests WAL journal mode;
+      ``synchronous`` sets that pragma when given;
+    * ``isolation_level`` defaults to sqlite3's implicit-transaction
+      mode; pass ``None`` for autocommit when the caller drives
+      transactions (or only reads / receives a backup).
+
+    Read-write file paths get their parent directory created (fresh
+    backup destinations); read-only paths never create anything.
+    ``:memory:`` and ``file:...`` URIs pass through (``mode=ro`` is
+    appended for a read-only URI that does not already carry a mode).
+    """
+    text = str(path)
+    kwargs: dict[str, Any] = {
+        "timeout": timeout,
+        "check_same_thread": False,
+    }
+    if isolation_level is not _ISOLATION_DEFAULT:
+        kwargs["isolation_level"] = isolation_level
+    if text == ":memory:":
+        conn = sqlite3.connect(":memory:", **kwargs)
+    elif text.startswith("file:"):
+        uri = text
+        if readonly and "mode=" not in uri:
+            uri += ("&" if "?" in uri else "?") + "mode=ro"
+        conn = sqlite3.connect(uri, uri=True, **kwargs)
+    elif readonly:
+        target = Path(path).expanduser()
+        if not target.is_file():
+            # sqlite3 connects lazily and PRAGMA busy_timeout does not
+            # touch the file, so without this check a missing-file
+            # probe would "succeed" until its first real query.
+            raise sqlite3.OperationalError(
+                f"unable to open database file: {target} "
+                "(read-only probe of a missing file)")
+        uri = target.absolute().as_uri() + "?mode=ro"
+        wal_sidecar = Path(f"{target}-wal")
+        journal_sidecar = Path(f"{target}-journal")
+        try:
+            wal_bytes = wal_sidecar.stat().st_size
+        except OSError:
+            wal_bytes = 0
+        if immutable or (immutable is None and wal_bytes == 0
+                         and not journal_sidecar.exists()):
+            # Nothing outside the main file to read: immutable keeps
+            # the probe from creating -shm/-wal sidecars.
+            uri += "&immutable=1"
+        conn = sqlite3.connect(uri, uri=True, **kwargs)
+    else:
+        target = Path(path).expanduser()
+        if str(target.parent) not in ("", "."):
+            target.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(target), **kwargs)
+    if row_factory is not None:
+        conn.row_factory = row_factory
+    try:
+        conn.execute(f"PRAGMA busy_timeout={int(busy_timeout_ms)}")
+        if not readonly:
+            if foreign_keys:
+                conn.execute("PRAGMA foreign_keys=ON")
+            if wal:
+                conn.execute("PRAGMA journal_mode=WAL")
+            if synchronous:
+                conn.execute(f"PRAGMA synchronous={synchronous}")
+    except sqlite3.Error:
+        conn.close()
+        raise
+    return conn
+
+
+def fsync_dir(path: str | os.PathLike[str]) -> None:
+    """Fsync a directory so a rename inside it survives a crash.
+
+    Best-effort: platforms that cannot open/fsync a directory (Windows)
+    simply skip — the file fsync + atomic replace still apply there.
+    """
+    try:
+        fd = os.open(str(path), os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def atomic_write_bytes(path: str | os.PathLike[str], data: bytes) -> Path:
+    """Write ``data`` to ``path`` atomically and durably.
+
+    Unique tmp in the target directory -> write -> fsync -> os.replace
+    -> directory fsync. A crash leaves either the old file or the new
+    one, never a torn half-write; concurrent writers never share a tmp
+    name. Raises on failure (a swallowed error would lie about
+    durability) and removes its tmp.
+    """
+    target = Path(path).expanduser()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=target.name + ".tmp-", dir=str(target.parent))
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, target)
+    except BaseException:
+        with suppress(OSError):
+            os.unlink(tmp)
+        raise
+    fsync_dir(target.parent)
+    return target
 
 
 class _WriteTimeoutState:
@@ -328,21 +489,23 @@ class Database:
         if conn is not None:
             return conn
         target = self._memory_uri if self.path is None else str(self.path)
-        if self.readonly and self.path is not None:
-            uri = f"file:{target}?mode=ro"
-            conn = sqlite3.connect(uri, uri=True, timeout=self._timeout)
-        else:
-            # Ensure the parent directory exists (fresh installs).
-            if self.path is not None:
-                Path(target).parent.mkdir(parents=True, exist_ok=True)
-            conn = sqlite3.connect(
-                target,
-                uri=self.path is None,  # :memory: uses the shared-cache URI
-                timeout=self._timeout,
-                isolation_level=None,  # autocommit; we drive transactions ourselves
-                check_same_thread=False,
-            )
-        conn.row_factory = sqlite3.Row
+        # One hardened connect for every branch (H-30): the read-only
+        # branch used to skip check_same_thread=False and build its URI
+        # by string interpolation (a '?' or '#' in the path corrupted
+        # the mode=ro query). _configure below still applies the full
+        # pragma set (WAL, cache, mmap, ...).
+        conn = connect_hardened(
+            target,
+            readonly=self.readonly and self.path is not None,
+            timeout=self._timeout,
+            busy_timeout_ms=self.busy_timeout_ms,
+            foreign_keys=self.foreign_keys,
+            isolation_level=None,  # autocommit; we drive transactions ourselves
+            row_factory=sqlite3.Row,
+            # A read-only Database is a long-lived reader: plain
+            # mode=ro, so later WAL writes stay visible.
+            immutable=False,
+        )
         self._configure(conn)
         self._local.conn = conn
         with self._all_lock:
@@ -1485,7 +1648,7 @@ class Database:
         dest_path = Path(dest)
         dest_path.parent.mkdir(parents=True, exist_ok=True)
         source = self._connection()
-        target = sqlite3.connect(str(dest_path))
+        target = connect_hardened(dest_path, isolation_level=None)
         try:
             source.backup(target)
         finally:
