@@ -7464,6 +7464,13 @@ def _parser() -> argparse.ArgumentParser:
     search.add_argument("--limit", type=int, default=10, help="max hits")
     search.add_argument("--dir", default="",
                         help="docs: build an ad-hoc index from this directory")
+    search.add_argument("--fusion", default="",
+                        choices=["", "legacy", "rrf"],
+                        help="fusion: legacy|rrf (default NM_SEARCH_FUSION or legacy)")
+    search.add_argument("--parallel", action="store_true",
+                        help="fan sources out on a thread pool")
+    search.add_argument("--status", action="store_true",
+                        help="honest backend/source status, no search")
     search.add_argument("--json", action="store_true", help="Output as JSON")
 
 

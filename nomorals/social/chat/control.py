@@ -2593,9 +2593,10 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
               "related": "/mode /features"},
     "quit": {"what": "shut the whole system down (everything is already on disk).",
              "usage": "/quit", "example": "/quit"},
-    "search": {"what": "quick research: searches and replies with a cited summary.",
-               "usage": "/search <query>", "example": "/search llama 3.1 8b quant",
-               "related": "/searchdeep /searchhist"},
+    "search": {"what": "quick research with a cited summary; /search all <query> federated across memory/books/wisdom/docs/code/web, /search local <query> local only, /search status shows configured backends.",
+               "usage": "/search <query> | /search all <query> | /search local <query> | /search status",
+               "example": "/search all what did we decide about backups",
+               "related": "/searchdeep /searchhist /memories"},
     "alternatives": {"what": "Software alternatives to a named app, crowd-ranked "
                             "(AlternativeTo catalogue, grown by live fetch, seeded "
                             "so it answers offline) — Devon herself first where "

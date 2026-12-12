@@ -17,6 +17,16 @@ def _cmd_search(args: Any, context: Any) -> int:
         valid_types,
     )
 
+    if getattr(args, "status", False):
+        from ...search.status import render_search_status, search_status
+
+        status = search_status(context)
+        if getattr(args, "json", False):
+            print(json.dumps(status, indent=2, default=str,
+                             ensure_ascii=False))
+        else:
+            print(render_search_status(status))
+        return 0
     words = list(getattr(args, "task", None) or [])
     if not words:
         print(
@@ -42,12 +52,14 @@ def _cmd_search(args: Any, context: Any) -> int:
                 query,
                 context=context,
                 sources=getattr(args, "source", None) or None,
-                limit=getattr(args, "limit", 10) or 10,
+                limit=(getattr(args, "limit", 10) or 1_000_000),  # 0 = unlimited
                 types=getattr(args, "type", None) or None,
                 since=getattr(args, "since", None),
                 before=getattr(args, "before", None),
                 doc_dir=getattr(args, "dir", "") or None,
                 timeline=tl,
+                fusion=getattr(args, "fusion", "") or None,
+                parallel=bool(getattr(args, "parallel", False)),
             )
         except SearchError as exc:
             print(f"error: {exc}", file=sys.stderr)

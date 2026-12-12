@@ -3393,6 +3393,7 @@ class ToolRegistry:
             "sandbox_code", "scriptgen",
             "trace_view",
             "sceneintel", "scene_spawn", "scene_project", "directed", "seer", "shell", "show", "vtuber", "side_chats", "smarthome", "ssh_socks", "traindata", "translate", "vision", "visuals", "voice_live", "voicestudio", "web", "weather",
+            "federated_search",  # federated search + retrieval spine brain tools
             "security",
             "wisdom", "social", "whatsapp",
             "services",  # 28 service connectors bridged to the spine

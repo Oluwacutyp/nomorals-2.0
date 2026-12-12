@@ -125,6 +125,16 @@ def _env(*names: str, default: str = "") -> str:
     return default
 
 
+def _env_int(name: str, default: int) -> int:
+    raw = _env(name)
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        return default
+
+
 def _timeout(default: float = 10.0) -> float:
     raw = _env("NM_WEB_TIMEOUT", "WEB_TIMEOUT")
     try:
@@ -519,10 +529,14 @@ class WebSearchSource(SourceAdapter):
             provenance["engine"] = raw["engine"]
         if raw.get("source"):
             provenance["result_source"] = raw["source"]
+        # Truncation knobs: NM_SEARCH_TITLE_CHARS / _SNIPPET_CHARS,
+        # 0 = unlimited (defaults keep the historic 300/1200).
+        _tc = _env_int("NM_SEARCH_TITLE_CHARS", 300)
+        _sc = _env_int("NM_SEARCH_SNIPPET_CHARS", 1200)
         return SearchResult(
             query=query,
-            title=title[:300],
-            snippet=snippet[:1200],
+            title=title[:_tc] if _tc > 0 else title,
+            snippet=snippet[:_sc] if _sc > 0 else snippet,
             source=self.name,
             type=self.result_type,
             raw_score=native_score,

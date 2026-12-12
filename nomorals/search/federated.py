@@ -50,6 +50,7 @@ sources were searched and which failed.
 
 from __future__ import annotations
 
+import os
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
@@ -90,11 +91,23 @@ _log = get_logger(__name__)
 #: itself: it is skipped with a timeout note, never awaited. The
 #: 2026-11-11 "motivation morning" kill died at the 900s wall inside
 #: ``BooksAdapter.probe`` because one probe could block forever.
+def _env_float(name: str, default: float) -> float:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        return default
+
+
+#: NM_SEARCH_PROBE_TIMEOUT_S overrides (0 = no probe deadline).
 DEFAULT_PROBE_TIMEOUT_S = 10.0
 
 #: The probe phase as a whole never exceeds this: probes are a gate,
 #: not the work. Without an overall deadline the phase is still
 #: capped, so slow probes cannot eat the call.
+#: NM_SEARCH_PROBE_BUDGET_S overrides (0 = no phase budget).
 PROBE_PHASE_BUDGET_S = 30.0
 
 _T = TypeVar("_T")
@@ -305,7 +318,7 @@ def federated_search(
     doc_index_path: str | None = None,
     timeline: Any = None,
     adapters: dict[str, SourceAdapter] | None = None,
-    fusion: str = "legacy",
+    fusion: str | None = None,
     parallel: bool = False,
     source_weights: dict[str, float] | list[float] | None = None,
     deadline_s: float | None = None,
@@ -341,9 +354,12 @@ def federated_search(
     if not query:
         raise SearchError("search query must not be empty")
 
+    if fusion is None:
+        fusion = os.environ.get("NM_SEARCH_FUSION", "").strip() or "legacy"
     if fusion not in ("legacy", "rrf"):
         raise SearchError(
-            f"unknown fusion mode: {fusion!r}; valid: 'legacy', 'rrf'"
+            f"unknown fusion mode: {fusion!r}; valid: 'legacy', 'rrf' "
+            "(or NM_SEARCH_FUSION)"
         )
 
     names = list(sources) if sources else valid_source_names()
@@ -367,9 +383,14 @@ def federated_search(
 
     if deadline_s is not None and float(deadline_s) <= 0:
         raise SearchError(f"deadline_s must be positive, got {deadline_s}")
-    if float(probe_timeout_s) <= 0:
+    # Env knobs (0 = unlimited/no deadline): probe timeout/budget,
+    # parallel workers, per-source overfetch multiplier.
+    _env_probe = _env_float("NM_SEARCH_PROBE_TIMEOUT_S", -1.0)
+    if _env_probe >= 0:
+        probe_timeout_s = _env_probe
+    if float(probe_timeout_s) < 0:
         raise SearchError(
-            f"probe_timeout_s must be positive, got {probe_timeout_s}")
+            f"probe_timeout_s must be >= 0, got {probe_timeout_s}")
 
     if adapters is None:
         adapters = build_adapters(
@@ -398,7 +419,9 @@ def federated_search(
     names = _apply_web_ordering(names, adapters, context)
 
     response = SearchResponse(query=query)
-    per_source = max(limit * 2, 10)
+    _mult = _env_float("NM_SEARCH_PER_SOURCE_MULT", 2.0)
+    per_source = (max(int(limit * _mult), 10) if _mult > 0
+                  else max(limit, 1_000_000))
 
     # Probes run sequentially first: they are cheap, never touch the
     # network, and keep sources_skipped deterministic under parallel.
@@ -412,7 +435,9 @@ def federated_search(
     # caller's deadline. A probe that raises is likewise skipped with
     # its error — one bad source never kills the whole search.
     searchable: list[str] = []
-    probe_phase_deadline = t_start + PROBE_PHASE_BUDGET_S
+    _budget = _env_float("NM_SEARCH_PROBE_BUDGET_S", PROBE_PHASE_BUDGET_S)
+    probe_phase_deadline = (t_start + _budget if _budget > 0
+                            else float("inf"))
     if deadline_s is not None:
         probe_phase_deadline = min(
             probe_phase_deadline, t_start + deadline_s)
@@ -425,6 +450,8 @@ def federated_search(
             continue
         remaining_call = _remaining(deadline_s, t_start)
         timeout = min(per_probe_cap, remaining_phase)
+        if probe_timeout_s == 0:
+            timeout = remaining_phase  # no per-probe deadline
         if remaining_call is not None:
             timeout = min(timeout, remaining_call)
         if timeout <= 0:
@@ -453,8 +480,10 @@ def federated_search(
     per_source_hits: list[list[SearchResult]] = []
     hit_source_names: list[str] = []
     if parallel and searchable:
+        _workers = int(_env_float("NM_SEARCH_PARALLEL_WORKERS", 8))
         pool = ThreadPoolExecutor(
-            max_workers=min(len(searchable), 8),
+            max_workers=(len(searchable) if _workers <= 0
+                         else min(len(searchable), _workers)),
             thread_name_prefix="search",
         )
         try:
