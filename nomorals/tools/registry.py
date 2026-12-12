@@ -3414,6 +3414,7 @@ class ToolRegistry:
             "security",
             "wisdom", "social", "whatsapp",
             "services",  # 28 service connectors bridged to the spine
+            "integrations",  # integrations index + honest backend state
             "software",  # software alternatives (AlternativeTo catalogue)
             "compute",  # computational answers (WolframAlpha + CAS ladder)
             "breach",  # breach exposure (Pwned Passwords + HIBP watcher)

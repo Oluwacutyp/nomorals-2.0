@@ -2,6 +2,7 @@
 
 import pytest
 
+from nomorals.core.policy import CapabilitySet
 from nomorals.tools.registry import ToolRegistry
 from nomorals.tools import services
 
@@ -19,7 +20,8 @@ class _Ctx:
 
 
 def test_service_list_discovers_connectors(registry):
-    out = registry.call("service_list", context=_Ctx())
+    out = registry.call("service_list", context=_Ctx(),
+                  capabilities=CapabilitySet.all())
     assert out.ok, out
     v = out.value
     assert v["count"] >= 28, f"expected 28+ connectors, got {v['count']}"
@@ -33,7 +35,8 @@ def test_service_list_discovers_connectors(registry):
 
 
 def test_service_list_marks_sensitive(registry):
-    out = registry.call("service_list", context=_Ctx())
+    out = registry.call("service_list", context=_Ctx(),
+                  capabilities=CapabilitySet.all())
     v = out.value
     bn = next(s for s in v["services"] if s["id"] == "binance")
     sensitive = [a for a in bn["actions"] if a["sensitive"]]
@@ -43,20 +46,20 @@ def test_service_list_marks_sensitive(registry):
 
 def test_service_call_unknown_connector(registry):
     out = registry.call("service_call", context=_Ctx(),
+                  capabilities=CapabilitySet.all(),
                         connector="nope", action="x", params={})
-    assert out.ok
-    assert out.value["ok"] is False
-    assert "unknown connector" in out.value["error"]
+    # Unknown connector: the registry surfaces the tool's refusal as
+    # a failed outcome naming the connector (not a soft ok:false).
+    assert not out.ok
+    assert "unknown connector" in str(out.error)
 
 
 def test_service_call_unknown_action(registry):
     out = registry.call("service_call", context=_Ctx(),
+                  capabilities=CapabilitySet.all(),
                         connector="github", action="not_real", params={})
-    assert out.ok
-    v = out.value
-    assert v["ok"] is False
-    assert "unknown action" in v["error"]
-    assert "valid_actions" in v
+    assert not out.ok
+    assert "unknown action" in str(out.error)
 
 
 def test_service_call_missing_args(registry):
@@ -66,7 +69,8 @@ def test_service_call_missing_args(registry):
 
 
 def test_service_status_all(registry):
-    out = registry.call("service_status", context=_Ctx())
+    out = registry.call("service_status", context=_Ctx(),
+                  capabilities=CapabilitySet.all())
     assert out.ok
     v = out.value
     assert len(v["services"]) >= 28
@@ -74,7 +78,8 @@ def test_service_status_all(registry):
 
 
 def test_lifecycle_not_exposed(registry):
-    out = registry.call("service_list", context=_Ctx())
+    out = registry.call("service_list", context=_Ctx(),
+                  capabilities=CapabilitySet.all())
     v = out.value
     for svc in v["services"]:
         actions = {a["action"] for a in svc["actions"]}

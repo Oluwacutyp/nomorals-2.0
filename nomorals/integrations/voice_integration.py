@@ -457,10 +457,29 @@ class STTEngine:
         audio_path: str,
         language: str,
     ) -> str:
-        """Use OpenAI Whisper API."""
-        # Would need API key from credential vault
-        _log.warning("Whisper API not implemented yet")
-        return await self._stt_whisper_local(audio_path, language, "base")
+        """Use OpenAI Whisper API, via the canonical voice.stt backend.
+
+        No silent fallback: if the cloud path cannot run (no
+        ``OPENAI_API_KEY``, ``openai`` not installed), this raises an
+        honest error naming the missing piece instead of quietly
+        transcribing locally and pretending the API ran.
+        """
+        import asyncio
+        import os
+
+        if not os.environ.get("OPENAI_API_KEY", ""):
+            raise RuntimeError(
+                "whisper-api STT needs OPENAI_API_KEY set — refusing "
+                "to silently fall back to local whisper")
+        try:
+            from ..voice.stt import WhisperAPIBackend
+        except ImportError as exc:
+            raise RuntimeError(
+                "whisper-api STT needs: pip install openai") from exc
+        backend = WhisperAPIBackend()
+        result = await asyncio.to_thread(
+            backend.transcribe, audio_path, language=language)
+        return str(result.get("text", "") or "").strip()
     
     async def _stt_google(
         self,

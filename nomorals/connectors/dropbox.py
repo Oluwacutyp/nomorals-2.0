@@ -339,10 +339,11 @@ class DropboxConnector(Connector):
 
         ``mode``: ``add`` (fail if a file exists there — use with
         ``autorename=True``), ``overwrite``, or ``update`` (needs rev —
-        not supported here, use overwrite). The whole file is read into
-        memory; for files over ~150 MB use the Dropbox desktop client or
-        an upload session (documented gap: ``upload_session`` is not
-        implemented).
+        not supported here, use overwrite). Small files go in one shot;
+        files over the session threshold (150 MB by default,
+        ``NM_DROPBOX_SESSION_THRESHOLD_MB``) stream up through an
+        upload session (``upload_session/start`` → ``append_v2`` →
+        ``finish``) in ``NM_DROPBOX_SESSION_CHUNK_MB`` chunks.
 
         Uploading writes into the owner's Dropbox, so it never runs on
         implied consent: ``confirmed=True`` after the owner approved the
@@ -360,13 +361,12 @@ class DropboxConnector(Connector):
             raise ConnectorError(
                 f"dropbox path must start with '/': {dropbox_path!r}"
             )
-        data = src.read_bytes()
-        if len(data) > 150 * 1024 * 1024:
-            raise ConnectorError(
-                f"{src} is {len(data)} bytes — over the ~150 MB single-shot "
-                "limit; upload sessions are not implemented, use the "
-                "Dropbox desktop client for this file"
-            )
+        from .limits import (
+            dropbox_session_chunk_bytes,
+            dropbox_session_threshold_bytes,
+        )
+
+        size = src.stat().st_size
         confirm_or_checkpoint(
             self,
             confirmed=confirmed,
@@ -376,13 +376,13 @@ class DropboxConnector(Connector):
             title=f"Upload to Dropbox {dropbox_path}",
             instructions="\n".join([
                 "Devon wants to upload this file to your Dropbox.",
-                f"Local: {src} ({len(data)} bytes)",
+                f"Local: {src} ({size} bytes)",
                 f"Dropbox: {dropbox_path} (mode={mode}, "
                 f"autorename={autorename})",
             ]),
             resume_state={
                 "local": str(src), "path": dropbox_path, "mode": mode,
-                "size": len(data),
+                "size": size,
             },
         )
         arg = {
@@ -392,21 +392,89 @@ class DropboxConnector(Connector):
             "mute": False,
             "strict_conflict": False,
         }
-        resp = self._content("/2/files/upload", arg, data=data)
-        try:
-            result = json.loads(resp.headers.get("dropbox-api-result", "{}"))
-        except Exception as exc:  # noqa: BLE001 - header is best-effort
-            raise DropboxError(
-                "dropbox upload succeeded but the metadata header was "
-                f"unreadable: {exc}"
-            ) from exc
-        _log.info("dropbox upload ok: %s -> %s", src, dropbox_path)
+        if size <= dropbox_session_threshold_bytes():
+            resp = self._content("/2/files/upload", arg,
+                                 data=src.read_bytes())
+            result = self._result_header(resp, "dropbox upload")
+            _log.info("dropbox upload ok: %s -> %s", src, dropbox_path)
+            return {
+                "name": result.get("name", ""),
+                "path": result.get("path_lower", dropbox_path),
+                "size": result.get("size", size),
+                "id": result.get("id", ""),
+                "session": False,
+            }
+        result = self._upload_session(
+            src, size, arg,
+            chunk_bytes=dropbox_session_chunk_bytes())
+        _log.info("dropbox session upload ok: %s -> %s", src, dropbox_path)
         return {
             "name": result.get("name", ""),
             "path": result.get("path_lower", dropbox_path),
-            "size": result.get("size", len(data)),
+            "size": result.get("size", size),
             "id": result.get("id", ""),
+            "session": True,
         }
+
+    @staticmethod
+    def _result_header(resp: Any, op: str) -> dict[str, Any]:
+        """Metadata from a content call's ``Dropbox-API-Result`` header."""
+        try:
+            result = json.loads(
+                resp.headers.get("dropbox-api-result", "{}"))
+        except Exception as exc:  # noqa: BLE001 - header is best-effort
+            raise DropboxError(
+                f"{op} succeeded but the metadata header was "
+                f"unreadable: {exc}"
+            ) from exc
+        return result if isinstance(result, dict) else {}
+
+    def _upload_session(
+        self,
+        src: Path,
+        size: int,
+        arg: dict[str, Any],
+        *,
+        chunk_bytes: int,
+    ) -> dict[str, Any]:
+        """Stream a large file through a Dropbox upload session.
+
+        ``start`` opens the session, ``append_v2`` streams the middle
+        chunks, ``finish`` commits the last chunk with the file metadata.
+        """
+        started = self._content(
+            "/2/files/upload_session/start", {"close": False}, data=b"")
+        session_id = self._result_header(
+            started, "dropbox upload session start").get("session_id", "")
+        if not session_id:
+            raise DropboxError(
+                "dropbox did not return an upload session id")
+        offset = 0
+        with open(src, "rb") as fh:
+            while offset < size:
+                chunk = fh.read(chunk_bytes)
+                if not chunk:
+                    break
+                last = offset + len(chunk) >= size
+                if last:
+                    commit = dict(arg)
+                    resp = self._content(
+                        "/2/files/upload_session/finish",
+                        {"cursor": {"session_id": session_id,
+                                    "offset": offset},
+                         "commit": commit},
+                        data=chunk)
+                    return self._result_header(
+                        resp, "dropbox upload session finish")
+                self._content(
+                    "/2/files/upload_session/append_v2",
+                    {"cursor": {"session_id": session_id,
+                                "offset": offset},
+                     "close": False},
+                    data=chunk)
+                offset += len(chunk)
+        raise DropboxError(
+            "dropbox upload session ended with no committed file")
 
     def delete(
         self,

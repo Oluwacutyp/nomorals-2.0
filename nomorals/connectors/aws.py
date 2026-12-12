@@ -19,6 +19,7 @@ clear install hint instead of half-working.
 
 from __future__ import annotations
 
+import contextlib
 import time
 from pathlib import Path
 from typing import Any
@@ -48,10 +49,9 @@ INSTALL_HINT = "boto3 is required for the AWS connector: pip install boto3"
 
 DEFAULT_REGION = "us-east-1"
 
-#: Hard cap for single-put uploads. S3 ``put_object`` tops out at 5 GiB;
-#: past this the connector refuses rather than silently loading gigabytes
-#: into memory — multipart upload is the documented gap (see s3_upload).
-_PUT_OBJECT_MAX_BYTES = 5 * 1024 * 1024 * 1024
+#: S3's own object ceiling (5 TiB); the single-put/multipart switch is
+#: the env-configurable threshold in connectors.limits.
+_MULTIPART_MAX_BYTES = 5 * 1024 * 1024 * 1024 * 1024
 
 
 class AWSError(ConnectorError):
@@ -299,41 +299,51 @@ class AWSConnector(Connector):
         db: Any = None,
         context: Any = None,
     ) -> dict[str, Any]:
-        """Upload bytes to ``s3://bucket/key`` (``put_object``).
+        """Upload bytes to ``s3://bucket/key``.
 
         Uploading moves data into the owner's cloud account, so it never
         runs on implied consent: pass ``confirmed=True`` after the owner
         approved the exact source/destination, or ``db`` to park the exact
         payload on a human checkpoint.
 
-        Honest limit: this is a single ``put_object`` — files larger than
-        5 GiB are refused; multipart upload is not implemented yet (use the
-        AWS CLI for multi-gigabyte files).
+        Small files go by single ``put_object``; files over the
+        multipart threshold (100 MiB by default,
+        ``NM_AWS_MULTIPART_THRESHOLD_MB``) stream up in parts
+        (``NM_AWS_MULTIPART_PART_MB``, default 8) via
+        ``create_multipart_upload`` / ``upload_part`` /
+        ``complete_multipart_upload`` — a failed part aborts the upload
+        instead of leaving a partial object. The ceiling is S3's own
+        5 TiB object maximum.
         """
         bucket = (bucket or "").strip()
         key = (key or "").strip()
         if not bucket or not key:
             raise ConnectorError("bucket and key are both required")
+        from .limits import (
+            aws_multipart_part_bytes,
+            aws_multipart_threshold_bytes,
+        )
+
+        threshold = aws_multipart_threshold_bytes()
         if isinstance(source, (str, Path)):
             path = Path(source)
             if not path.is_file():
                 raise ConnectorError(f"no such file: {path}")
             size = path.stat().st_size
-            if size > _PUT_OBJECT_MAX_BYTES:
+            if size > _MULTIPART_MAX_BYTES:
                 raise ConnectorError(
-                    f"{path} is {size} bytes — over the 5 GiB single-put "
-                    "limit; multipart upload is not implemented, use the "
-                    "AWS CLI for this file"
+                    f"{path} is {size} bytes — over S3's 5 TiB object "
+                    "maximum"
                 )
-            data = path.read_bytes()
             label = str(path)
+            stream: Any = path
         elif isinstance(source, bytes):
-            if len(source) > _PUT_OBJECT_MAX_BYTES:
+            if len(source) > _MULTIPART_MAX_BYTES:
                 raise ConnectorError(
-                    "payload exceeds the 5 GiB single-put limit; "
-                    "multipart upload is not implemented"
+                    "payload exceeds S3's 5 TiB object maximum"
                 )
-            data, label, size = source, "<bytes>", len(source)
+            size, label = len(source), "<bytes>"
+            stream = source
         else:
             raise ConnectorError(
                 "source must be a file path or bytes, "
@@ -357,6 +367,29 @@ class AWSConnector(Connector):
                 "size": size,
             },
         )
+        if size <= threshold:
+            return self._s3_put(bucket, key, stream, size,
+                                content_type=content_type)
+        return self._s3_multipart(
+            bucket, key, stream, size,
+            part_bytes=aws_multipart_part_bytes(),
+            content_type=content_type,
+        )
+
+    def _s3_put(
+        self,
+        bucket: str,
+        key: str,
+        source: Any,
+        size: int,
+        *,
+        content_type: str = "",
+    ) -> dict[str, Any]:
+        """Single ``put_object`` upload (small files)."""
+        if isinstance(source, (str, Path)):
+            data = Path(source).read_bytes()
+        else:
+            data = source
         client = self._client("s3")
         kwargs: dict[str, Any] = {"Bucket": bucket, "Key": key, "Body": data}
         if content_type:
@@ -369,6 +402,81 @@ class AWSConnector(Connector):
             "key": key,
             "size": size,
             "etag": (resp.get("ETag") or "").strip('"'),
+            "multipart": False,
+        }
+
+    def _s3_multipart(
+        self,
+        bucket: str,
+        key: str,
+        source: Any,
+        size: int,
+        *,
+        part_bytes: int,
+        content_type: str = "",
+    ) -> dict[str, Any]:
+        """Multipart upload, streaming parts off disk (large files).
+
+        A failed part aborts the whole upload (no partial object left
+        behind). ``source`` is a file path or the raw bytes.
+        """
+        import io
+
+        client = self._client("s3")
+        create_kwargs: dict[str, Any] = {"Bucket": bucket, "Key": key}
+        if content_type:
+            create_kwargs["ContentType"] = content_type
+        created = self._wrap(
+            "create_multipart_upload",
+            client.create_multipart_upload, **create_kwargs)
+        upload_id = str(created.get("UploadId", ""))
+        if not upload_id:
+            raise AWSError("S3 did not return an upload id for the "
+                           "multipart upload")
+        parts: list[dict[str, Any]] = []
+        fh: Any = None
+        try:
+            fh = (open(source, "rb") if isinstance(source, (str, Path))
+                  else io.BytesIO(source))
+            part_no = 0
+            remaining = size
+            while remaining > 0:
+                part_no += 1
+                chunk = fh.read(min(part_bytes, remaining))
+                if not chunk:
+                    break
+                resp = self._wrap(
+                    "upload_part", client.upload_part,
+                    Bucket=bucket, Key=key, PartNumber=part_no,
+                    UploadId=upload_id, Body=chunk)
+                parts.append({"ETag": resp.get("ETag", ""),
+                              "PartNumber": part_no})
+                remaining -= len(chunk)
+            done = self._wrap(
+                "complete_multipart_upload",
+                client.complete_multipart_upload,
+                Bucket=bucket, Key=key, UploadId=upload_id,
+                MultipartUpload={"Parts": parts})
+        except Exception:
+            with contextlib.suppress(Exception):
+                self._wrap(
+                    "abort_multipart_upload",
+                    client.abort_multipart_upload,
+                    Bucket=bucket, Key=key, UploadId=upload_id)
+            raise
+        finally:
+            if fh is not None:
+                with contextlib.suppress(Exception):
+                    fh.close()
+        _log.info("aws s3 multipart upload ok: s3://%s/%s (%d bytes, "
+                  "%d parts)", bucket, key, size, len(parts))
+        return {
+            "bucket": bucket,
+            "key": key,
+            "size": size,
+            "etag": (done.get("ETag", "") or "").strip('"'),
+            "multipart": True,
+            "parts": len(parts),
         }
 
     def s3_download(

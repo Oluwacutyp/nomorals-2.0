@@ -12,14 +12,12 @@ costs 100 units out of the default 10,000/day; ``playlistItems.list`` and
 ``channels.list`` cost 1). ``list_videos`` therefore reads the channel's
 uploads playlist (1 unit) instead of searching.
 
-Uploads use the direct multipart path (``uploadType=multipart``): the file
-is read into memory and sent in one request. Honest limits of this path:
-
-* files over 256 MB are refused — use the resumable upload session flow
-  for anything bigger (documented gap: not implemented here);
-* the whole file sits in memory during the upload;
-* quota cost of ``videos.insert`` is ~1600 units, so roughly six uploads
-  fit in a fresh default daily quota.
+Uploads use the direct multipart path (``uploadType=multipart``) up to
+256 MB (``NM_YOUTUBE_MULTIPART_MAX_MB``), and the resumable session
+flow (``uploadType=resumable``) above it — chunked PUTs with
+``Content-Range``, resuming from the server's last acknowledged byte
+after a 308. ``videos.insert`` costs ~1600 quota units, so roughly six
+uploads fit in a fresh default daily quota.
 
 Uploading publishes to the owner's channel, so it is
 confirmation-gated: ``confirmed=True`` after the owner approved the exact
@@ -61,9 +59,25 @@ UPLOAD_BASE = "https://www.googleapis.com/upload/youtube/v3"
 _SCOPE_READONLY = "https://www.googleapis.com/auth/youtube.readonly"
 _SCOPE_UPLOAD = "https://www.googleapis.com/auth/youtube.upload"
 
-#: Direct multipart uploads are refused past this — resumable sessions are
-#: the right tool for bigger files (not implemented; documented gap).
-_MULTIPART_MAX_BYTES = 256 * 1024 * 1024
+#: Direct multipart uploads are refused past this — resumable sessions
+#: take over for bigger files. The threshold lives in
+#: connectors.limits.youtube_multipart_max_bytes (env
+#: ``NM_YOUTUBE_MULTIPART_MAX_MB``, default 256 MiB) so the old module
+#: constant here is retired, not duplicated.
+
+
+def _multipart_max_bytes() -> int:
+    """Effective direct-upload threshold (env-overridable)."""
+    from .limits import youtube_multipart_max_bytes
+
+    return youtube_multipart_max_bytes()
+
+
+def _upload_chunk_bytes() -> int:
+    """Effective resumable-upload chunk size (env-overridable)."""
+    from .limits import youtube_upload_chunk_bytes
+
+    return youtube_upload_chunk_bytes()
 
 _PRIVACY = ("private", "unlisted", "public")
 
@@ -87,7 +101,8 @@ class YouTubeConnector(Connector, GoogleOAuth):
     name = "YouTube"
     description = (
         "YouTube Data API: channel info, video listings, and video "
-        "uploads (direct multipart, 256 MB cap). OAuth 2.0 "
+        "uploads (direct multipart up to 256 MB, resumable sessions "
+        "beyond that). OAuth 2.0 "
         "(readonly + upload scopes); uploads require explicit owner "
         "confirmation."
     )
@@ -265,13 +280,16 @@ class YouTubeConnector(Connector, GoogleOAuth):
                 title, cid, tokens, account=title, scopes=scopes,
             )
             return {"connected": True, "account": title}
-        if stage == "upload_video":
+        if stage in ("upload_video", "upload_video_resumable"):
             payload = dict((checkpoint.resume_state or {}).get("payload", {}))
             if not payload.get("file"):
                 raise ConnectorError(
                     "the resolved checkpoint has no upload payload — "
                     "it cannot upload"
                 )
+            if (stage == "upload_video_resumable"
+                    or int(payload.get("size", 0)) > _multipart_max_bytes()):
+                return self._upload_resumable_now(payload)
             return self._upload_now(payload)
         raise ConnectorError(
             f"youtube cannot resume checkpoint stage {stage!r}"
@@ -395,17 +413,104 @@ class YouTubeConnector(Connector, GoogleOAuth):
         db: Any = None,
         context: Any = None,
     ) -> dict[str, Any]:
-        """Upload a video (direct multipart ``videos.insert``).
+        """Upload a video (``videos.insert``).
 
         Publishing to the owner's channel is consequential: pass
         ``confirmed=True`` only after the owner approved the exact file,
         title, description, and privacy — or ``db`` to park the payload on
         a human checkpoint.
 
-        Limits (honest): files over 256 MB are refused — resumable upload
-        sessions are not implemented yet. ``videos.insert`` costs ~1600
-        quota units.
+        Files up to the direct-upload threshold (256 MB by default,
+        ``NM_YOUTUBE_MULTIPART_MAX_MB``) go by multipart in one request;
+        larger files take the resumable session path automatically, or
+        call :meth:`upload_video_resumable` directly. ``videos.insert``
+        costs ~1600 quota units.
         """
+        payload = self._upload_payload(
+            file_path, title, description=description, tags=tags,
+            privacy=privacy, category_id=category_id,
+        )
+        confirm_or_checkpoint(
+            self,
+            confirmed=confirmed,
+            db=db,
+            context=context,
+            stage="upload_video",
+            title=f"Upload video '{title}' to YouTube",
+            instructions="\n".join([
+                "Devon wants to publish this video to your YouTube channel.",
+                f"File: {payload['file']} ({payload['size']} bytes)",
+                f"Title: {title}",
+                f"Privacy: {privacy}",
+                "Description:",
+                (description or "(none)")[:500],
+            ]),
+            resume_state={"payload": payload},
+        )
+        if payload["size"] > _multipart_max_bytes():
+            return self._upload_resumable_now(payload)
+        return self._upload_now(payload)
+
+    def upload_video_resumable(
+        self,
+        file_path: str | Path,
+        title: str,
+        *,
+        description: str = "",
+        tags: list[str] | None = None,
+        privacy: str = "private",
+        category_id: str = "22",
+        chunk_mb: int = 0,
+        confirmed: bool = False,
+        db: Any = None,
+        context: Any = None,
+    ) -> dict[str, Any]:
+        """Upload a video via a resumable session (any size).
+
+        Same confirmation gate as :meth:`upload_video`. The file is
+        streamed in ``chunk_mb``-MiB chunks (0 = the configured default,
+        ``NM_YOUTUBE_UPLOAD_CHUNK_MB``) with ``Content-Range``; a 308
+        response resumes from the server's last acknowledged byte
+        instead of restarting. Returns ``{\"video_id\", \"title\",
+        \"privacy\", \"chunks\", \"bytes\"}``.
+        """
+        payload = self._upload_payload(
+            file_path, title, description=description, tags=tags,
+            privacy=privacy, category_id=category_id,
+        )
+        confirm_or_checkpoint(
+            self,
+            confirmed=confirmed,
+            db=db,
+            context=context,
+            stage="upload_video_resumable",
+            title=f"Upload video '{title}' to YouTube (resumable)",
+            instructions="\n".join([
+                "Devon wants to publish this video to your YouTube channel.",
+                f"File: {payload['file']} ({payload['size']} bytes)",
+                f"Title: {title}",
+                f"Privacy: {privacy}",
+                "Description:",
+                (description or "(none)")[:500],
+            ]),
+            resume_state={"payload": payload},
+        )
+        return self._upload_resumable_now(
+            payload,
+            chunk_bytes=(chunk_mb * 1024 * 1024) if chunk_mb > 0 else 0,
+        )
+
+    @staticmethod
+    def _upload_payload(
+        file_path: str | Path,
+        title: str,
+        *,
+        description: str = "",
+        tags: list[str] | None = None,
+        privacy: str = "private",
+        category_id: str = "22",
+    ) -> dict[str, Any]:
+        """Validate an upload's inputs; the shared payload shape."""
         path = Path(file_path)
         if not path.is_file():
             raise ConnectorError(f"no such file: {path}")
@@ -417,45 +522,18 @@ class YouTubeConnector(Connector, GoogleOAuth):
                 f"invalid privacy {privacy!r}: use "
                 + ", ".join(_PRIVACY)
             )
-        size = path.stat().st_size
-        if size > _MULTIPART_MAX_BYTES:
-            raise ConnectorError(
-                f"{path} is {size} bytes — over the 256 MB direct-upload "
-                "limit; resumable upload sessions are not implemented, "
-                "upload this file from YouTube Studio instead"
-            )
-        payload = {
+        return {
             "file": str(path),
             "title": title,
             "description": description or "",
             "tags": list(tags or []),
             "privacy": privacy,
             "category_id": category_id,
-            "size": size,
+            "size": path.stat().st_size,
         }
-        confirm_or_checkpoint(
-            self,
-            confirmed=confirmed,
-            db=db,
-            context=context,
-            stage="upload_video",
-            title=f"Upload video '{title}' to YouTube",
-            instructions="\n".join([
-                "Devon wants to publish this video to your YouTube channel.",
-                f"File: {path} ({size} bytes)",
-                f"Title: {title}",
-                f"Privacy: {privacy}",
-                "Description:",
-                (description or "(none)")[:500],
-            ]),
-            resume_state={"payload": payload},
-        )
-        return self._upload_now(payload)
 
-    def _upload_now(self, payload: dict[str, Any]) -> dict[str, Any]:
-        path = Path(str(payload["file"]))
-        data = path.read_bytes()
-        metadata = {
+    def _upload_metadata(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return {
             "snippet": {
                 "title": payload["title"],
                 "description": payload.get("description", ""),
@@ -464,6 +542,132 @@ class YouTubeConnector(Connector, GoogleOAuth):
             },
             "status": {"privacyStatus": payload.get("privacy", "private")},
         }
+
+    def _upload_resumable_now(
+        self,
+        payload: dict[str, Any],
+        *,
+        chunk_bytes: int = 0,
+    ) -> dict[str, Any]:
+        """Run a resumable upload session for an already-confirmed payload."""
+        path = Path(str(payload["file"]))
+        size = int(payload["size"])
+        chunk = chunk_bytes or _upload_chunk_bytes()
+        metadata = self._upload_metadata(payload)
+        session_url = (
+            f"{UPLOAD_BASE}/videos?uploadType=resumable&part=snippet,status"
+        )
+        try:
+            resp = self.http.request(
+                "POST",
+                session_url,
+                data=json.dumps(metadata).encode("utf-8"),
+                headers={
+                    "Authorization":
+                        f"Bearer {self._google_access_token()}",
+                    "Content-Type": "application/json; charset=UTF-8",
+                    "X-Upload-Content-Length": str(size),
+                    "X-Upload-Content-Type": "application/octet-stream",
+                },
+            )
+        except Exception as exc:  # noqa: BLE001 - network layer is opaque
+            raise YouTubeError(
+                f"youtube resumable session failed: {exc}") from exc
+        headers = {str(k).lower(): v for k, v in
+                   (getattr(resp, "headers", None) or {}).items()}
+        location = headers.get("location", "")
+        if not resp.ok or not location:
+            raise YouTubeError(
+                "youtube resumable session failed "
+                f"({resp.status}): {resp.text[:300]}",
+                status_code=resp.status,
+                reason=self._api_reason(resp),
+            )
+        offset = 0
+        chunks = 0
+        with open(path, "rb") as fh:
+            while offset < size:
+                end = min(offset + chunk, size) - 1
+                fh.seek(offset)
+                data = fh.read(end - offset + 1)
+                try:
+                    put = self.http.request(
+                        "PUT",
+                        location,
+                        data=data,
+                        headers={
+                            "Authorization":
+                                f"Bearer {self._google_access_token()}",
+                            "Content-Length": str(len(data)),
+                            "Content-Range":
+                                f"bytes {offset}-{end}/{size}",
+                        },
+                    )
+                except Exception as exc:  # noqa: BLE001 - opaque
+                    raise YouTubeError(
+                        f"youtube resumable chunk failed: {exc}") from exc
+                chunks += 1
+                if put.status in (200, 201):
+                    return self._upload_result(put, payload, chunks)
+                if put.status == 308:
+                    received = self._resumed_offset(put)
+                    if received <= offset:
+                        raise YouTubeError(
+                            "youtube resumable upload stalled: server "
+                            f"acknowledged no new bytes at offset {offset}")
+                    offset = received
+                    continue
+                raise YouTubeError(
+                    "youtube resumable chunk failed "
+                    f"({put.status}): {put.text[:300]}",
+                    status_code=put.status,
+                    reason=self._api_reason(put),
+                )
+        raise YouTubeError("youtube resumable upload ended with no video")
+
+    @staticmethod
+    def _resumed_offset(resp: Any) -> int:
+        """Bytes the server has, from a 308's ``Range`` header."""
+        headers = {str(k).lower(): v for k, v in
+                   (getattr(resp, "headers", None) or {}).items()}
+        raw = str(headers.get("range", "") or "")
+        if raw.startswith("bytes=0-"):
+            try:
+                return int(raw[len("bytes=0-"):]) + 1
+            except ValueError:
+                return 0
+        return 0
+
+    def _upload_result(
+        self,
+        resp: Any,
+        payload: dict[str, Any],
+        chunks: int = 1,
+    ) -> dict[str, Any]:
+        """Parse a completed upload response into the public shape."""
+        try:
+            result = resp.json()
+        except Exception as exc:  # noqa: BLE001 - invalid JSON is an error
+            raise YouTubeError(
+                "youtube upload returned invalid JSON") from exc
+        if not isinstance(result, dict):
+            raise YouTubeError(
+                "youtube upload returned an unexpected response")
+        _log.info("youtube upload ok: %s (%s)",
+                  result.get("id", "?"), payload.get("title", "?"))
+        return {
+            "video_id": result.get("id", ""),
+            "title": ((result.get("snippet") or {}).get("title", "")),
+            "privacy": ((result.get("status") or {})
+                        .get("privacyStatus", "")),
+            "chunks": chunks,
+            "bytes": int(payload.get("size", 0)),
+        }
+
+    def _upload_now(self, payload: dict[str, Any]) -> dict[str, Any]:
+        path = Path(str(payload["file"]))
+        data = path.read_bytes()
+        metadata = self._upload_metadata(payload)
         boundary = f"----nm-yt-{int(time.time() * 1000)}"
         body = b"\r\n".join([
             f"--{boundary}".encode(),
@@ -501,22 +705,7 @@ class YouTubeConnector(Connector, GoogleOAuth):
                 status_code=resp.status,
                 reason=reason,
             )
-        try:
-            result = resp.json()
-        except Exception as exc:  # noqa: BLE001 - invalid JSON is an error
-            raise YouTubeError(
-                "youtube upload returned invalid JSON"
-            ) from exc
-        if not isinstance(result, dict):
-            raise YouTubeError("youtube upload returned an unexpected response")
-        _log.info("youtube upload ok: %s (%s)",
-                  result.get("id", "?"), payload.get("title", "?"))
-        return {
-            "video_id": result.get("id", ""),
-            "title": ((result.get("snippet") or {}).get("title", "")),
-            "privacy": ((result.get("status") or {})
-                        .get("privacyStatus", "")),
-        }
+        return self._upload_result(resp, payload)
 
     # ── HTTP plumbing ────────────────────────────────────────────
 

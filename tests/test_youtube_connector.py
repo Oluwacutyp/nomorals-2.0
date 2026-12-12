@@ -382,18 +382,30 @@ class UploadTests(unittest.TestCase):
                 conn.upload_video(src, "t", privacy="friends",
                                   confirmed=True)
 
-    def test_upload_too_big(self) -> None:
+    def test_upload_over_multipart_max_uses_resumable(self) -> None:
+        # Files over the multipart max no longer fail — they take the
+        # resumable session path (the old refusal is retired).
         import tempfile
-        conn, _http = _connected()
+        conn, http = _connected()
+        session = FakeResponse(200, {})
+        session.headers["location"] = "https://upload.example/session/1"
+        http.route("POST", "uploadType=resumable", session)
+        http.route("PUT", "https://upload.example/session/1",
+                   FakeResponse(200, {
+                       "id": "resumed-vid",
+                       "snippet": {"title": "t"},
+                       "status": {"privacyStatus": "private"},
+                   }))
         with tempfile.TemporaryDirectory() as tmp:
             src = f"{tmp}/v.mp4"
             with open(src, "wb") as fh:
                 fh.write(b"x" * 100)
-            with mock.patch("nomorals.connectors.youtube._MULTIPART_MAX_BYTES",
-                            10):
-                with self.assertRaises(ConnectorError) as ctx:
-                    conn.upload_video(src, "t", confirmed=True)
-                self.assertIn("resumable", str(ctx.exception))
+            with mock.patch.dict("os.environ",
+                                {"NM_YOUTUBE_MULTIPART_MAX_MB": "0"}):
+                result = conn.upload_video(src, "t", confirmed=True)
+        self.assertEqual(result["video_id"], "resumed-vid")
+        self.assertTrue(any("uploadType=resumable" in url
+                            for _m, url, _d, _h in http.calls))
 
     def test_upload_api_error(self) -> None:
         import tempfile

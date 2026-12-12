@@ -500,6 +500,12 @@ class CredentialVault:
                 ["database: no database is attached to this context"])
         shell = cls.__new__(cls)
         shell.db = db
+        # __new__ skips __init__: mirror its defaults so _audit_unlock
+        # (which reads self._inbox) works on the shell. Without this,
+        # every unlock raised AttributeError instead of opening the
+        # vault (found via the connectors chat surface, which opens the
+        # vault through open_vault/unlock).
+        shell._inbox = None
         shell._master_key = ""
         shell._ensure_schema()
         checks: list[str] = []
@@ -541,6 +547,7 @@ class CredentialVault:
         def _finish(master_hex: str, via: str) -> "CredentialVault":
             vault = cls.__new__(cls)
             vault.db = db
+            vault._inbox = None  # __new__ skips __init__; see above.
             vault._master_key = master_hex
             vault._ensure_schema()
             added = vault._ensure_wraps(available)

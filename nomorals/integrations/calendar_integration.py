@@ -1,9 +1,14 @@
 """Calendar integration with multiple backends.
 
 Supports:
-1. Google Calendar API (OAuth)
-2. CalDAV (works with iCloud, Nextcloud, etc.)
-3. Browser automation (fallback)
+1. Google Calendar API (OAuth) — the only backend with a code path.
+
+Not supported (older versions of this docstring named them; no code
+path exists, so they are not advertised — see
+``integrations.expose.describe_calendar_backends``):
+
+2. CalDAV (iCloud, Nextcloud, etc.) — advertised only, never implemented.
+3. Browser automation fallback — advertised only, never implemented.
 
 Usage:
     calendar = CalendarIntegration(account_manager, session_manager)

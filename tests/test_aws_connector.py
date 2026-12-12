@@ -113,6 +113,22 @@ class FakeS3:
         self.puts.append(kwargs)
         return {"ETag": '"def456"'}
 
+    # Multipart surface (used when a file exceeds the threshold).
+    def create_multipart_upload(self, **kwargs: Any) -> dict[str, Any]:
+        return {"UploadId": "up-1"}
+
+    def upload_part(self, **kwargs: Any) -> dict[str, Any]:
+        self.multiparts.append(kwargs)  # type: ignore[attr-defined]
+        return {"ETag": f'"part{kwargs["PartNumber"]}"'}
+
+    def complete_multipart_upload(self, **kwargs: Any) -> dict[str, Any]:
+        self.completed = True  # type: ignore[attr-defined]
+        return {"ETag": '"done"'}
+
+    def abort_multipart_upload(self, **kwargs: Any) -> dict[str, Any]:
+        self.aborted = True  # type: ignore[attr-defined]
+        return {}
+
     def get_object(self, **kwargs: Any) -> dict[str, Any]:
         assert kwargs["Bucket"] == "my-bucket"
         assert kwargs["Key"] == "a.txt"
@@ -384,13 +400,20 @@ class S3Tests(unittest.TestCase):
         with self.assertRaises(ConnectorError):
             conn.s3_upload("", "k", b"d", confirmed=True)
 
-    def test_s3_upload_too_big(self) -> None:
-        conn, _fake = _connected()
+    def test_s3_upload_over_threshold_uses_multipart(self) -> None:
+        # Files over the multipart threshold no longer fail — they
+        # upload in parts (the old "too big" refusal is retired).
+        conn, fake = _connected()
         self._conns = [conn]
-        with mock.patch("nomorals.connectors.aws._PUT_OBJECT_MAX_BYTES", 4):
-            with self.assertRaises(ConnectorError) as ctx:
-                conn.s3_upload("my-bucket", "big", b"12345", confirmed=True)
-            self.assertIn("multipart", str(ctx.exception))
+        fake.s3.multiparts = []  # type: ignore[attr-defined]
+        with mock.patch.dict("os.environ",
+                             {"NM_AWS_MULTIPART_THRESHOLD_MB": "0"}):
+            result = conn.s3_upload("my-bucket", "big", b"12345",
+                                    confirmed=True)
+        self.assertTrue(result["multipart"])
+        self.assertEqual(result["size"], 5)
+        self.assertEqual(len(fake.s3.multiparts), 1)  # type: ignore[attr-defined]
+        self.assertTrue(fake.s3.completed)  # type: ignore[attr-defined]
 
     def test_s3_upload_service_error(self) -> None:
         fake = FakeBoto3()

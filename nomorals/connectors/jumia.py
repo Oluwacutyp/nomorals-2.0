@@ -25,8 +25,9 @@ What does NOT exist (so this connector honestly cannot do):
   web/mobile-app only and intentionally undocumented.
 * The old per-country Seller Center API is deprecated (no technical
   support; old sellers only) — this connector targets the VC API.
-* Consignment management (GPM ``/consignment-order``) is FBJ-shop only
-  and is not implemented here yet.
+* Consignment management (GPM ``/consignment-order``) is FBJ-shop only —
+  see :meth:`create_consignment_order`, :meth:`update_consignment_order`
+  and :meth:`list_consignment_stock` (at most 2000 SKUs per order).
 
 Mutating endpoints (cancel, pack, ready-to-ship, print-labels, feeds)
 take their request payloads as caller-supplied dicts whose shapes are
@@ -334,6 +335,8 @@ class JumiaConnector(Connector):
                            "sets (GPM)",
                 "feeds": "submit product feeds (create/update/stock/price/"
                          "status) and check feed processing status",
+                "consignment": "create/update consignment orders and read "
+                               "consignment stock (GPM, FBJ shops only)",
             },
             "cannot": {
                 "buyer_product_search": "no buyer product-search API "
@@ -342,8 +345,6 @@ class JumiaConnector(Connector):
                 "buyer_checkout": "no cart or order-placement API — "
                                   "checkout is web/mobile-app only",
                 "price_tracking": "no price-history endpoint",
-                "consignment": "GPM /consignment-order is FBJ-shop only "
-                               "and is not implemented here",
                 "token_minting": "refresh tokens can only be generated in "
                                  "the Vendor Center UI, never via the API",
             },
@@ -574,6 +575,115 @@ class JumiaConnector(Connector):
             raise JumiaError("feed_status needs a feed id")
         return self._api("GET", f"/feeds/{feed_id}")
 
+    # ── consignment (GPM, FBJ shops only) ───────────────────────
+
+    def create_consignment_order(
+        self,
+        shop_id: str,
+        business_client_code: str,
+        shipping_date: str,
+        products: list[dict[str, Any]],
+        *,
+        comment: str = "",
+    ) -> dict[str, Any]:
+        """Create a consignment order (``POST /consignment-order``).
+
+        Stock the owner sends to a Jumia warehouse (FBJ shops only).
+        Per the GPM consignment docs: ``shop_id`` is the shop UUID,
+        ``business_client_code`` the country code (e.g. ``"NG"``),
+        ``shipping_date`` is ``"YYYY-MM-DD HH:MM:SS"``, and each product
+        needs ``sku`` + ``quantity`` (min 1; ``labelCode`` optional).
+        At most 2000 SKUs per order (a Jumia limit, enforced here so the
+        refusal names the limit instead of arriving as a 400).
+        Returns the created order, including ``purchaseOrderNumber``.
+        """
+        shop_id = (shop_id or "").strip()
+        code = (business_client_code or "").strip().upper()
+        shipping_date = (shipping_date or "").strip()
+        if not shop_id:
+            raise JumiaError("create_consignment_order needs a shop_id")
+        if not code:
+            raise JumiaError(
+                "create_consignment_order needs a business_client_code "
+                "(country code, e.g. 'NG')")
+        if not shipping_date:
+            raise JumiaError(
+                "create_consignment_order needs a shipping_date "
+                "('YYYY-MM-DD HH:MM:SS')")
+        if not products:
+            raise JumiaError(
+                "create_consignment_order needs at least one product "
+                "({'sku': ..., 'quantity': ...})")
+        if len(products) > 2000:
+            raise JumiaError(
+                f"consignment orders hold at most 2000 SKUs — got "
+                f"{len(products)}; split the order")
+        cleaned: list[dict[str, Any]] = []
+        for product in products:
+            sku = str((product or {}).get("sku", "")).strip()
+            try:
+                qty = int((product or {}).get("quantity", 0))
+            except (TypeError, ValueError):
+                qty = 0
+            if not sku or qty < 1:
+                raise JumiaError(
+                    "every consignment product needs a sku and a "
+                    f"quantity >= 1 — got {product!r}")
+            item: dict[str, Any] = {"sku": sku, "quantity": qty}
+            if (product or {}).get("labelCode"):
+                item["labelCode"] = str(product["labelCode"])
+            cleaned.append(item)
+        body: dict[str, Any] = {
+            "shopId": shop_id,
+            "businessClientCode": code,
+            "shippingDate": shipping_date,
+            "products": cleaned,
+        }
+        if comment:
+            body["comment"] = comment
+        return self._api("POST", "/consignment-order", payload=body)
+
+    def update_consignment_order(
+        self,
+        purchase_order_number: str,
+        **fields: Any,
+    ) -> dict[str, Any]:
+        """Update a consignment order (``PATCH /consignment-order/{po}``).
+
+        Shipping details: whether it shipped, tracking number,
+        departure/arrival dates, delivery-agent phone, logistics
+        company. ``fields`` are passed through as the PATCH body —
+        only the fields Jumia documents for the update; unknown fields
+        are refused by Jumia with an honest 400.
+        """
+        po = (purchase_order_number or "").strip()
+        if not po:
+            raise JumiaError(
+                "update_consignment_order needs a purchase_order_number")
+        if not fields:
+            raise JumiaError(
+                "update_consignment_order needs at least one field to "
+                "update (e.g. tracking_number, shipping_date)")
+        return self._api("PATCH", f"/consignment-order/{po}", payload=dict(fields))
+
+    def list_consignment_stock(
+        self,
+        *,
+        shop_id: str = "",
+        sku: str = "",
+    ) -> dict[str, Any]:
+        """Consignment stock (``GET /consignment-stock``).
+
+        Received / quarantined / defective / cancelled / returned /
+        failed counts per SKU. Filter by ``shop_id`` and/or ``sku``.
+        """
+        params: dict[str, Any] = {}
+        if shop_id:
+            params["shopId"] = shop_id.strip()
+        if sku:
+            params["sku"] = sku.strip()
+        return self._api("GET", "/consignment-stock", params=params or None)
+
     # ── HTTP plumbing ──────────────────────────────────────────
 
     def _require_credential(self):
@@ -739,6 +849,15 @@ class JumiaConnector(Connector):
                 }
                 resp = self.http.request(
                     "PUT", url, data=body, headers=put_headers
+                )
+            elif method == "PATCH":
+                body = json.dumps(payload or {}, default=str).encode("utf-8")
+                patch_headers = {
+                    "Content-Type": "application/json",
+                    **headers,
+                }
+                resp = self.http.request(
+                    "PATCH", url, data=body, headers=patch_headers
                 )
             else:
                 raise ConnectorError(f"unsupported method {method}")

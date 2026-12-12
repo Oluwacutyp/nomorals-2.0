@@ -353,13 +353,18 @@ class TestConnectorsCommand:
     def test_list_table(self, chat_env, monkeypatch):
         monkeypatch.setenv("NM_VAULT_PASSPHRASE", "test")
         out = _mixin("_control_connectors", FakeSelf(chat_env.db), "")
-        assert isinstance(out, str)
+        # Designed reply: an ActionableMessage with buttons + copyable
+        # commands; the table itself is its .text.
+        text = getattr(out, "text", out)
+        assert isinstance(text, str)
         from nomorals.connectors import list_connectors as _lc
         n = len(_lc())
-        assert f"connectors ({n}):" in out.splitlines()[0]
+        assert f"connectors ({n}):" in text.splitlines()[0]
         for cid in ("leonardo", "notion", "gcalendar", "trello", "wise",
                     "stability_ai", "nano_banana"):
-            assert cid in out, cid
+            assert cid in text, cid
+        assert "`/connectors status <name>`" in text  # copyable commands
+        assert getattr(out, "buttons", None)  # buttons ride along
 
     def test_unknown_name_suggests(self, chat_env, monkeypatch):
         monkeypatch.setenv("NM_VAULT_PASSPHRASE", "test")
@@ -392,7 +397,7 @@ class TestConnectorsCommand:
         monkeypatch.setenv("NM_VAULT_PASSPHRASE", "test")
         out = _mixin("_control_connectors", FakeSelf(chat_env.db),
                      "status trello")
-        assert "not connected" in out
+        assert "not connected" in getattr(out, "text", out)
 
     def test_vault_locked_message(self, monkeypatch):
         monkeypatch.delenv("NM_VAULT_PASSPHRASE", raising=False)
@@ -406,7 +411,8 @@ class TestConnectorsCommand:
         for tail in ["", "bogus", "status", "connect", "connect !!!",
                      "status " + "x" * 200, "list extra words here"]:
             out = _mixin("_control_connectors", FakeSelf(chat_env.db), tail)
-            assert isinstance(out, str) and out, tail
+            text = getattr(out, "text", out)
+            assert isinstance(text, str) and text, tail
 
     def test_chat_connector_not_connected_hint(self, chat_env, monkeypatch):
         monkeypatch.setenv("NM_VAULT_PASSPHRASE", "test")
@@ -697,7 +703,11 @@ class TestNeverRaises:
         monkeypatch.setenv("NM_VAULT_PASSPHRASE", "test")
         for tail in tails:
             out = _mixin(cmd, FakeSelf(chat_env.db), tail)
-            assert isinstance(out, str) and out.strip(), (cmd, tail)
+            # _control_connectors returns designed ActionableMessages
+            # for list/status/health; the text is what must never be
+            # empty — other commands still return plain str.
+            text = getattr(out, "text", out)
+            assert isinstance(text, str) and text.strip(), (cmd, tail)
 
 
 class _FakeExness:

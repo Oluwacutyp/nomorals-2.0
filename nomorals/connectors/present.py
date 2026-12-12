@@ -25,10 +25,12 @@ from typing import Any, Iterable, Sequence
 
 __all__ = [
     "render_capabilities",
+    "render_categories",
     "render_checkpoint_list",
     "render_connect_guide",
     "render_connector_table",
     "render_health_snapshot",
+    "render_limits",
     "render_status",
 ]
 
@@ -179,12 +181,15 @@ def render_health_snapshot(snapshot: dict[str, Any]) -> str:
     total = snapshot.get("total", 0)
     connected = snapshot.get("connected", 0)
     details = snapshot.get("details", [])
+    configured = sum(1 for d in details if d.get("configured"))
     pct = (100.0 * connected / total) if total else 0.0
     head = (
         f"{_st('Connector health', 'bold cyan')}  "
         f"{_st(f'{connected}/{total}', 'green' if connected == total else 'yellow')} "
         f"connected ({pct:.0f}%)"
     )
+    if "configured" in (details[0] if details else {}):
+        head += f"  · {_st(f'{configured}/{total}', 'cyan')} configured"
     lines = [head]
     failures = [d for d in details if not d.get("connected")]
     if failures:
@@ -247,6 +252,27 @@ def render_connect_guide(
     if note:
         lines.append("")
         lines.append(f"{_ic(_INFO)} {_st(note, 'dim')}")
+    return "\n".join(lines)
+
+
+def render_categories(groups: dict[str, list[str]]) -> str:
+    """Category → connector ids, one section per category."""
+    lines = [f"{_st('Connector categories', 'bold cyan')} "
+             f"({sum(len(v) for v in groups.values())})"]
+    for category in sorted(groups):
+        ids = groups[category]
+        lines.append("")
+        lines.append(f"{_st(category, 'bold')} ({len(ids)})")
+        lines.append("  " + ", ".join(ids))
+    return "\n".join(lines)
+
+
+def render_limits(rows: list[dict[str, str]]) -> str:
+    """The limits table: setting, effective value, scope."""
+    lines = [f"{_st('Connector limits', 'bold cyan')} — change with "
+             "environment variables; 0 = unlimited where shown"]
+    table_rows = [(r["setting"], r["value"], r["scope"]) for r in rows]
+    lines.append(_table(["setting", "value", "scope"], table_rows))
     return "\n".join(lines)
 
 

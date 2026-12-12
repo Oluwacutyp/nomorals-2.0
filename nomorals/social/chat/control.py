@@ -816,7 +816,8 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "db": (0, None),         # /db tables | schema <t> | query <sql> | counts
     "artifact": (0, None),   # /artifact list | info <ref> | search <words> | send <ref> [as <fmt>] | export <ref|facet> — saved artifacts, sent to this chat
     "api": (0, None),        # /api list | <connector> [json params]
-    "connectors": (0, 2),   # /connectors [list|status|connect] [name] — manage the service connectors
+    "connectors": (0, 2),   # /connectors [list|status|connect|disconnect|health|search|describe|categories|limits] [name] — manage the service connectors
+    "integrations": (0, 2), # /integrations [list|status|email|calendar|smarthome|twin|shopping|routines|voice|market|payments] — the integrations index, honest backend state
     "connect": (0, None),    # /connect <name> — connect a service from chat (the token handoff when the connector takes one; owner only)
     "keys": (0, None),       # /keys [set <service>] — hand lookup API keys over in chat (owner only)
     "provision": (0, None),  # /provision [service] | login <service> <username> — Devon fetches missing API keys herself (owner only)
@@ -4079,10 +4080,14 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
     "api": {"what": "external API connectors: weather, fx, github, …",
             "usage": "/api list | <connector> [json]", "example": "/api weather city=Lagos",
             "related": ""},
-    "connectors": {"what": "manage the service connectors (connect, status): the same adapters `nm connectors` manages, from chat.",
-            "usage": "/connectors [list] | /connectors status <name> | /connectors connect <name>",
+    "connectors": {"what": "manage the service connectors (list, status, connect, disconnect, health, search, describe, categories, limits): the same adapters `nm connectors` manages, from chat — designed replies with buttons and copyable commands.",
+            "usage": "/connectors [list] | /connectors status <name> | /connectors connect <name> | /connectors disconnect <name> confirm | /connectors health [name] | /connectors search <word> | /connectors describe <name> | /connectors categories | /connectors limits",
             "example": "/connectors connect leonardo",
-            "related": "/api /notion /gcal /trello"},
+            "related": "/integrations /api /notion /gcal /trello"},
+    "integrations": {"what": "the integrations index: email, calendar, smart home, digital twin, shopping, routines, voice, market data, payments — every integration with its honest backend state (a backend with no code path is shown unavailable, never advertised as working). Read-only; acting lives on /smarthome, /markets, /connectors and the brain tools.",
+            "usage": "/integrations [list] | /integrations status [name] | /integrations email | calendar | smarthome | twin | shopping | routines | voice | market | payments",
+            "example": "/integrations email",
+            "related": "/connectors /smarthome /markets"},
     "connect": {"what": "connect a service from chat: /connect github arms a one-time silent token handoff (your NEXT message is the token, consumed before the brain or any log sees it, vaulted after the connector validates it). Same guided flow as /connectors connect — a connector that takes a token asks for it here; anything else takes its key from the bot's environment. Owner only; never offered on the public bot.",
             "usage": "/connect <name>",
             "example": "/connect github",
@@ -5809,10 +5814,12 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
      ["schedule", "db", "artifact", "api", "proxy", "tor", "onion", "combo", "enum", "recon", "subbrute", "chain", "disclose", "seed", "bin", "toolhub", "workspace", "record", "macro", "file", "files",
       "publish", "notify", "proactive", "mission", "features", "decode", "cookies", "cookielab", "cipher",
       "monitor", "watcher", "investigate", "breach", "bet", "desk", "markets", "pattern", "apk", "re", "pump", "finance", "weather", "tz", "map", "email", "gmail", "mail", "inbox", "routine", "home", "store", "track", "untrack", "trip", "travelclient", "contract", "legal", "contracts", "regwatch", "uprofile", "vnote", "match", "cgroup", "challenge", "room", "scamcheck", "passport", "truecost", "value", "valuepick", "watch", "send", "leads", "panel",
-      "connectors", "connect", "keys", "provision", "models", "mcp", "control", "a2a", "llmguard", "prompt", "pair", "owner", "sudo", "massreact", "pollvote", "chfollow", "obroadcast", "relay", "notion", "gcal", "trello", "exness", "stripe", "sec",
-      "guardrails", "content", "drafts", "day", "calendar", "repurpose", "engage", "cases", "runs", "craft", "webgame", "worldmodel", "glossary", "read",
-      "tempmail", "checkmail", "vnumber", "checksms", "browser", "takeover", "paper", "backup", "env",
-      "mesh", "hubserver", "native", "offline", "devonos", "powerplan", "datasci"]),
+      "connectors", "connect", "keys", "provision", "models", "mcp", "control", "a2a", "llmguard", "prompt",
+      "pair", "owner", "sudo", "massreact", "pollvote", "chfollow", "obroadcast", "relay", "notion", "gcal",
+      "trello", "exness", "stripe", "sec", "guardrails", "content", "drafts", "day", "calendar", "repurpose",
+      "engage", "cases", "runs", "craft", "webgame", "worldmodel", "glossary", "read", "tempmail",
+      "checkmail", "vnumber", "checksms", "browser", "takeover", "paper", "backup", "env", "mesh",
+      "hubserver", "native", "offline", "devonos", "powerplan", "datasci", "integrations"]),
     ("platform control — updates & restarts",
      ["update", "pull", "deploy", "restart"]),
     ("groups & communities",
@@ -6285,7 +6292,8 @@ LIST_ONELINERS: dict[str, str] = {
     "glossary": "translation glossaries: every named glossary with per-scope counts, the entries, and add/replace/remove through the store",
     "read": "long outputs in the reader: page through them, contents, the HTML, PDF and EPUB editions and the raw download — nothing truncated",
     "api": "external API connectors (weather, fx, github, …)",
-    "connectors": "manage the service connectors: list, status, connect",
+    "connectors": "manage the service connectors: list, status, connect, disconnect, health, search, describe, categories, limits",
+    "integrations": "the integrations index: email, calendar, smart home, twin, shopping, routines, voice, market, payments — honest backend state",
     "connect": "connect a service from chat: /connect github hands the token over silently",
     "keys": "hand lookup API keys over in chat: /keys set numverify|dehashed|intelx|truecaller",
     "shorts": "short-form content empire: make, queue, post vertical videos",
