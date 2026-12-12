@@ -1200,17 +1200,32 @@ func (b *bridge) quoteContext(replyTo string) *waE2E.ContextInfo {
 //
 //   * rows of (label, command) pairs flatten in authored order;
 //   * the quick_reply form is an InteractiveMessage carrying a
-//     NativeFlow button set — at most three native buttons, the
-//     overflow rendered as "• label — /cmd" body lines, so no
-//     authored action is ever silently dropped;
+//     NativeFlow button set — at most three native buttons per
+//     message;
 //   * the list form (buttons_style == "list") is a ListMessage —
-//     sections of ten rows, row ids carrying the command, so taps
+//     at most ten rows TOTAL per message (Meta's cap, not ten
+//     per section), row ids carrying the command, so taps
 //     return through the same ListResponseMessage mapping as
 //     everything else;
-//   * a refused interactive send degrades the WHOLE keyboard to
-//     text lines, and the reply's buttons_form names what actually
-//     went out ("interactive" / "list" / "text") so the Python
-//     side journals the degradation instead of passing in silence.
+//   * a keyboard wider than its form's ceiling PAGINATES
+//     (button pagination, 2026-12-11): several messages, each
+//     inside the ceiling, titled "Actions i/n", the body on
+//     page one and "continued i/n" after — a 44-button shop is
+//     five ListMessages (10,10,10,10,4), never one 44-row
+//     ListMessage no client is obliged to render. The caller
+//     may ask for the old overflow instead
+//     (buttons_overflow == "text": first page tappable, the
+//     rest as "• label — /cmd" body lines) and may page more
+//     finely (buttons_page_size, clamped to the ceiling);
+//   * buttons_style == "text" degrades the WHOLE keyboard to
+//     copyable text lines on purpose — the evidence ladder's
+//     last rung when neither tappable form proves it renders;
+//   * a refused first page likewise degrades the WHOLE keyboard
+//     to text lines, and the reply names what actually went
+//     out: buttons_form, buttons_pages, message_ids (every
+//     page) and message_id (the first, for compatibility) —
+//     so the Python side journals the truth instead of passing
+//     in silence.
 
 type waButton struct{ label, cmd string }
 
@@ -1243,17 +1258,107 @@ func buttonLines(items []waButton) string {
 	return strings.Join(parts, "\n")
 }
 
+// The per-message ceilings WhatsApp imposes, mirrored from
+// nomorals/social/chat/button_pagination.py (the bridges cannot
+// import Python, so the constants live on both sides of the
+// wire and the tests pin them equal in effect).
+const (
+	listPageMax   = 10 // ListMessage rows TOTAL (Meta's cap)
+	nativePageMax = 3  // NativeFlow quick_reply buttons
+)
+
+// buttonPageSize is the effective page size for a form: the
+// caller's buttons_page_size clamped to the form's ceiling,
+// with absent/zero/negative meaning the ceiling itself.
+func buttonPageSize(form string, req request) int {
+	ceiling := nativePageMax
+	if form == "list" {
+		ceiling = listPageMax
+	}
+	size := req.num("buttons_page_size", 0)
+	if size <= 0 || size > ceiling {
+		return ceiling
+	}
+	return size
+}
+
+// buttonOverflow is the overflow mode: "text" only when the
+// caller explicitly asks for it, else "paginate" — every
+// button stays tappable across pages.
+func buttonOverflow(req request) string {
+	if req.str("buttons_overflow") == "text" {
+		return "text"
+	}
+	return "paginate"
+}
+
+// chunkButtons splits a flattened keyboard into pages of at
+// most size buttons, in authored order.
+func chunkButtons(flat []waButton, size int) [][]waButton {
+	if size <= 0 {
+		size = 1
+	}
+	var pages [][]waButton
+	for start := 0; start < len(flat); start += size {
+		end := start + size
+		if end > len(flat) {
+			end = len(flat)
+		}
+		pages = append(pages, flat[start:end])
+	}
+	return pages
+}
+
+// pageTitle heads page index (1-based) of total.
+func pageTitle(index, total int) string {
+	return "Actions " + strconv.Itoa(index) + "/" +
+		strconv.Itoa(total)
+}
+
+// continuedBody is the body/description a continuation page
+// carries; page one carries the message's own body instead.
+func continuedBody(index, total int) string {
+	return "continued " + strconv.Itoa(index) + "/" +
+		strconv.Itoa(total)
+}
+
+// buttonsReply is the reply shape for a button-carrying send:
+// the form that went out, how many pages it spread over, every
+// message id, and message_id as the first id for callers that
+// predate pagination.
+func buttonsReply(ids []string, form string, pages int) map[string]any {
+	first := ""
+	if len(ids) > 0 {
+		first = ids[0]
+	}
+	if ids == nil {
+		ids = []string{}
+	}
+	return map[string]any{
+		"ok": true, "message_id": first, "message_ids": ids,
+		"buttons_form": form, "buttons_pages": pages}
+}
+
 // splitNative caps the native button set at three (the quick_reply
 // ceiling current clients render) and folds the overflow into the
-// body as text lines.
+// body as text lines — the buttons_overflow == "text" shape.
 func splitNative(flat []waButton, body string) ([]waButton, string) {
-	if len(flat) <= 3 {
+	return splitNativeSize(flat, body, nativePageMax)
+}
+
+// splitNativeSize is splitNative at a configured page size.
+func splitNativeSize(flat []waButton, body string,
+	size int) ([]waButton, string) {
+	if size <= 0 || size > nativePageMax {
+		size = nativePageMax
+	}
+	if len(flat) <= size {
 		return flat, body
 	}
 	if body != "" {
 		body += "\n"
 	}
-	return flat[:3], body + buttonLines(flat[3:])
+	return flat[:size], body + buttonLines(flat[size:])
 }
 
 // interactiveMessage builds the NativeFlow quick_reply form. A
@@ -1292,40 +1397,43 @@ func interactiveMessage(body string, native []waButton,
 	}}
 }
 
-// buildListMessage builds the LIST form of a keyboard: a
-// ListMessage whose rows carry the commands as row ids. Row
-// titles truncate at 24 runes (the client's row title budget);
-// the body text rides as the list description.
+// buildListMessage builds ONE page of the LIST form: a
+// ListMessage whose rows carry the commands as row ids. The
+// caller chunks the keyboard first (chunkButtons at
+// listPageMax) — a ListMessage holds at most 10 rows TOTAL,
+// so this builder takes a single page and never sections an
+// over-cap keyboard into one message. Row titles truncate at
+// 24 runes (the client's row title budget); the body text
+// rides as the list description.
 func buildListMessage(body string, flat []waButton,
 	quote *waE2E.ContextInfo) *waE2E.Message {
-	var sections []*waE2E.ListMessage_Section
-	for start := 0; start < len(flat); start += 10 {
-		end := start + 10
-		if end > len(flat) {
-			end = len(flat)
+	return buildListMessagePage(body, flat, pageTitle(1, 1), quote)
+}
+
+// buildListMessagePage is buildListMessage with the page's
+// "Actions i/n" title.
+func buildListMessagePage(body string, flat []waButton,
+	title string, quote *waE2E.ContextInfo) *waE2E.Message {
+	rows := make([]*waE2E.ListMessage_Row, 0, len(flat))
+	for _, it := range flat {
+		rowTitle := it.label
+		if runes := []rune(rowTitle); len(runes) > 24 {
+			rowTitle = string(runes[:24])
 		}
-		rows := make([]*waE2E.ListMessage_Row, 0, end-start)
-		for _, it := range flat[start:end] {
-			title := it.label
-			if runes := []rune(title); len(runes) > 24 {
-				title = string(runes[:24])
-			}
-			rows = append(rows, &waE2E.ListMessage_Row{
-				RowID: proto.String(it.cmd),
-				Title: proto.String(title),
-			})
-		}
-		sections = append(sections, &waE2E.ListMessage_Section{
-			Title: proto.String("Actions"),
-			Rows:  rows,
+		rows = append(rows, &waE2E.ListMessage_Row{
+			RowID: proto.String(it.cmd),
+			Title: proto.String(rowTitle),
 		})
 	}
 	return &waE2E.Message{ListMessage: &waE2E.ListMessage{
-		Title:       proto.String("Actions"),
+		Title:       proto.String(title),
 		Description: proto.String(body),
 		ButtonText:  proto.String("Choose"),
 		ListType:    waE2E.ListMessage_SINGLE_SELECT.Enum(),
-		Sections:    sections,
+		Sections: []*waE2E.ListMessage_Section{{
+			Title: proto.String(title),
+			Rows:  rows,
+		}},
 		ContextInfo: quote,
 	}}
 }
@@ -1336,8 +1444,8 @@ func buttonsFormName(style string, flat []waButton) string {
 	if len(flat) == 0 {
 		return ""
 	}
-	if style == "list" {
-		return "list"
+	if style == "list" || style == "text" {
+		return style
 	}
 	return "interactive"
 }
@@ -1351,6 +1459,113 @@ func buttonsFormName(style string, flat []waButton) string {
 // decision, not a copy of it.
 func mediaTakesListForm(style string, flat []waButton) bool {
 	return style == "list" && len(flat) > 0
+}
+
+// mediaTakesTextForm is mediaTakesListForm's text twin: a
+// buttons_style == "text" keyboard never heads media — the
+// whole keyboard rides as copyable lines, by design.
+func mediaTakesTextForm(style string, flat []waButton) bool {
+	return style == "text" && len(flat) > 0
+}
+
+// sendPaginatedButtons sends one keyboard in its requested
+// form through send (the caller's own dispatch, so remembering
+// and caching stay the caller's), paging past the form's
+// ceiling: list pages of at most listPageMax rows, native
+// pages of at most nativePageMax buttons, body on page one
+// and "continued i/n" after, titles "Actions i/n". In
+// buttons_overflow == "text" mode the native form keeps the
+// old shape (first page tappable, overflow as body lines);
+// buttons_style == "text" sends the whole keyboard as lines.
+//
+// It returns every message id sent, the planned page count and
+// the form that went out. An error with NO ids means nothing
+// landed and the caller degrades the whole keyboard to text;
+// an error WITH ids means a later page failed after earlier
+// pages landed — the remaining buttons are then sent as text
+// lines (so no action is dropped and no retry can duplicate
+// the landed pages) and the error is reported beside the ids
+// for the caller to journal, not to fail the send on.
+func (b *bridge) sendPaginatedButtons(
+	send func(*waE2E.Message) (types.MessageID, error),
+	body string, flat []waButton, style, overflow string,
+	pageSize int, quote *waE2E.ContextInfo,
+) (ids []string, pages int, form string, err error) {
+	if style == "text" {
+		full := body
+		if full != "" {
+			full += "\n"
+		}
+		full += buttonLines(flat)
+		mid, serr := send(b.textMessage(full, quote))
+		if serr != nil {
+			return nil, 1, "text", serr
+		}
+		return []string{string(mid)}, 1, "text", nil
+	}
+	if style == "list" {
+		chunks := chunkButtons(flat, pageSize)
+		pages = len(chunks)
+		for i, chunk := range chunks {
+			pageBody := continuedBody(i+1, pages)
+			pageQuote := (*waE2E.ContextInfo)(nil)
+			if i == 0 {
+				pageBody = body
+				pageQuote = quote
+			}
+			mid, serr := send(buildListMessagePage(
+				pageBody, chunk, pageTitle(i+1, pages),
+				pageQuote))
+			if serr != nil {
+				if len(ids) == 0 {
+					return nil, pages, "list", serr
+				}
+				rest := flat[i*pageSize:]
+				if tmid, terr := send(b.textMessage(
+					buttonLines(rest), nil)); terr == nil {
+					ids = append(ids, string(tmid))
+				}
+				return ids, pages, "list", serr
+			}
+			ids = append(ids, string(mid))
+		}
+		return ids, pages, "list", nil
+	}
+	// Native quick_reply.
+	if overflow == "text" {
+		native, text := splitNativeSize(flat, body, pageSize)
+		mid, serr := send(interactiveMessage(
+			text, native, quote, nil))
+		if serr != nil {
+			return nil, 1, "interactive", serr
+		}
+		return []string{string(mid)}, 1, "interactive", nil
+	}
+	chunks := chunkButtons(flat, pageSize)
+	pages = len(chunks)
+	for i, chunk := range chunks {
+		pageBody := continuedBody(i+1, pages)
+		pageQuote := (*waE2E.ContextInfo)(nil)
+		if i == 0 {
+			pageBody = body
+			pageQuote = quote
+		}
+		mid, serr := send(interactiveMessage(
+			pageBody, chunk, pageQuote, nil))
+		if serr != nil {
+			if len(ids) == 0 {
+				return nil, pages, "interactive", serr
+			}
+			rest := flat[i*pageSize:]
+			if tmid, terr := send(b.textMessage(
+				buttonLines(rest), nil)); terr == nil {
+				ids = append(ids, string(tmid))
+			}
+			return ids, pages, "interactive", serr
+		}
+		ids = append(ids, string(mid))
+	}
+	return ids, pages, "interactive", nil
 }
 
 func (b *bridge) cmdSend(ctx context.Context, cc *clientConn, id string, req request) {
@@ -1419,28 +1634,39 @@ func (b *bridge) cmdSend(ctx context.Context, cc *clientConn, id string, req req
 				b.fail(cc, id, err)
 				return
 			}
-			b.reply(cc, id, map[string]any{
-				"ok": true, "message_id": string(mid),
-				"buttons_form": "text"})
+			b.reply(cc, id, buttonsReply(
+				[]string{string(mid)}, "text", 1))
 		}
-		if req.str("buttons_style") == "list" {
-			if mid, err := send(buildListMessage(text, flat, quote)); err == nil {
-				b.reply(cc, id, map[string]any{
-					"ok": true, "message_id": string(mid),
-					"buttons_form": "list"})
-				return
-			}
+		// The adapter may ask for the LIST form instead
+		// (buttons_style == "list") when this account's probe /
+		// degradation evidence says quick_reply does not render
+		// on its client — same commands, ListMessage shape,
+		// paginated at Meta's 10-row cap — or for the TEXT form
+		// when list evidence failed too. Native pages at three
+		// unless buttons_overflow == "text" keeps the old
+		// overflow-lines shape.
+		style := req.str("buttons_style")
+		form := "native"
+		if style == "list" {
+			form = "list"
+		}
+		ids, pages, sentForm, err := b.sendPaginatedButtons(
+			send, text, flat, style, buttonOverflow(req),
+			buttonPageSize(form, req), quote)
+		if err != nil && len(ids) == 0 {
+			// Nothing landed: the whole keyboard degrades.
+			// (A text-style send that failed has nothing to
+			// degrade to — degrade() is the same text shape,
+			// so it simply retries the one form there is and
+			// fails honestly if that fails too.)
 			degrade()
 			return
 		}
-		native, body := splitNative(flat, text)
-		if mid, err := send(interactiveMessage(body, native, quote, nil)); err == nil {
-			b.reply(cc, id, map[string]any{
-				"ok": true, "message_id": string(mid),
-				"buttons_form": "interactive"})
-			return
-		}
-		degrade()
+		// err with ids: a later page failed after earlier
+		// pages landed and the remainder went out as text
+		// lines — the send as a whole landed, and failing
+		// the reply would invite a duplicate retry.
+		b.reply(cc, id, buttonsReply(ids, sentForm, pages))
 		return
 	}
 
@@ -1537,16 +1763,49 @@ func (b *bridge) cmdEdit(ctx context.Context, cc *clientConn, id string, req req
 	if _, hasButtons := req["buttons"]; hasButtons {
 		flat := parseButtons(req)
 		style := req.str("buttons_style")
+		overflow := buttonOverflow(req)
+		// An edit replaces ONE message, so page one rides the
+		// edit and any further pages follow as new messages —
+		// the same pagination a fresh send gets, never one
+		// over-cap replacement. Text style (and native
+		// overflow == "text") folds everything into the
+		// edited body as before.
+		form := "native"
+		if style == "list" {
+			form = "list"
+		}
+		pageSize := buttonPageSize(form, req)
+		var chunks [][]waButton
+		if len(flat) > 0 && style != "text" &&
+			!(style != "list" && overflow == "text") {
+			chunks = chunkButtons(flat, pageSize)
+		}
+		pages := len(chunks)
+		if pages == 0 && len(flat) > 0 {
+			pages = 1
+		}
 		var content *waE2E.Message
 		switch {
 		case len(flat) == 0:
 			// Keyboard cleared: the settled render is plain text.
 			content = &waE2E.Message{Conversation: proto.String(text)}
+		case style == "text":
+			full := text
+			if full != "" {
+				full += "\n"
+			}
+			full += buttonLines(flat)
+			content = &waE2E.Message{
+				Conversation: proto.String(full)}
 		case style == "list":
-			content = buildListMessage(text, flat, nil)
-		default:
-			native, body := splitNative(flat, text)
+			content = buildListMessagePage(
+				text, chunks[0], pageTitle(1, pages), nil)
+		case overflow == "text":
+			native, body := splitNativeSize(flat, text, pageSize)
 			content = interactiveMessage(body, native, nil, nil)
+		default:
+			content = interactiveMessage(
+				text, chunks[0], nil, nil)
 		}
 		edit := b.cli.BuildEdit(chat, types.MessageID(mid), content)
 		if _, err := b.cli.SendMessage(ctx, chat, edit); err != nil {
@@ -1556,9 +1815,50 @@ func (b *bridge) cmdEdit(ctx context.Context, cc *clientConn, id string, req req
 		b.memMu.Lock()
 		target.text = text
 		b.memMu.Unlock()
+		ids := []string{mid}
+		// Continuation pages as fresh messages, remembered
+		// like any own send. A failed page degrades its
+		// remainder to text lines; the edit itself already
+		// landed, so the reply stays ok either way.
+		for i := 1; i < len(chunks); i++ {
+			var page *waE2E.Message
+			if style == "list" {
+				page = buildListMessagePage(
+					continuedBody(i+1, pages), chunks[i],
+					pageTitle(i+1, pages), nil)
+			} else {
+				page = interactiveMessage(
+					continuedBody(i+1, pages), chunks[i],
+					nil, nil)
+			}
+			resp, err := b.cli.SendMessage(ctx, chat, page)
+			if err != nil {
+				rest := flat[i*pageSize:]
+				if tresp, terr := b.cli.SendMessage(ctx, chat,
+					b.textMessage(buttonLines(rest),
+						nil)); terr == nil {
+					ids = append(ids, string(tresp.ID))
+				}
+				break
+			}
+			rec := &remembered{
+				incoming: false, text: textOf(page),
+				id: resp.ID, chatJID: chat,
+				tsMs: time.Now().UnixMilli(),
+			}
+			if b.cli.Store != nil && b.cli.Store.ID != nil {
+				rec.senderJID = b.cli.Store.ID.ToNonAD()
+				b.cacheMessage(string(resp.ID), page,
+					rec.senderJID)
+			}
+			b.remember(chat, rec)
+			ids = append(ids, string(resp.ID))
+		}
 		reply := map[string]any{"ok": true, "message_id": mid}
-		if form := buttonsFormName(style, flat); form != "" {
-			reply["buttons_form"] = form
+		if formName := buttonsFormName(style, flat); formName != "" {
+			reply["buttons_form"] = formName
+			reply["buttons_pages"] = pages
+			reply["message_ids"] = ids
 		}
 		b.reply(cc, id, reply)
 		return
@@ -1926,20 +2226,25 @@ func (b *bridge) cmdSendMedia(ctx context.Context, cc *clientConn, id string, re
 	}
 	// Buttons (buttons completion, 2026-11-08): an image / video /
 	// document heads an InteractiveMessage whose Header carries
-	// the uploaded media — the photo itself gets the buttons, in
-	// the same NativeFlow form as text sends (3 native, overflow
-	// as caption lines). Audio has no interactive header form, so
-	// its actions ride as a follow-up text message and the form
-	// reports "text" — degraded, never dropped. A refused
-	// interactive send likewise falls back to the plain media with
-	// every action as a caption line, buttons_form "text". When
-	// the caller asks for the LIST form (buttons_style == "list")
-	// the media likewise goes out bare and the keyboard follows
-	// as a ListMessage, buttons_form "list" — a ListMessage
-	// cannot head media, so the interactive header is never
-	// built for that send.
+	// the uploaded media — the photo itself gets page one of
+	// the buttons, in the same NativeFlow form as text sends,
+	// further pages following as interactive messages (or
+	// overflow caption lines when buttons_overflow == "text").
+	// Audio has no interactive header form, so its actions ride
+	// as a follow-up text message and the form reports "text"
+	// — degraded, never dropped. A refused interactive send
+	// likewise falls back to the plain media with every action
+	// as a caption line, buttons_form "text". When the caller
+	// asks for the LIST form (buttons_style == "list") the
+	// media likewise goes out bare and the keyboard follows as
+	// paginated ListMessages (≤10 rows each), buttons_form
+	// "list" — a ListMessage cannot head media, so the
+	// interactive header is never built for that send. The
+	// TEXT form (buttons_style == "text") likewise never heads
+	// media: the whole keyboard follows as copyable lines.
 	flat := parseButtons(req)
 	listForm := mediaTakesListForm(req.str("buttons_style"), flat)
+	textForm := mediaTakesTextForm(req.str("buttons_style"), flat)
 	rememberMedia := func(sent *waE2E.Message, mid types.MessageID) {
 		// Cache the payload like cmdSend does — the owner's own
 		// media sends are forwardable material (cmdForward).
@@ -1948,14 +2253,24 @@ func (b *bridge) cmdSendMedia(ctx context.Context, cc *clientConn, id string, re
 				b.cli.Store.ID.ToNonAD())
 		}
 	}
+	// sendFollow dispatches a keyboard follow-up page and
+	// caches it like the media itself.
+	sendFollow := func(sent *waE2E.Message) (types.MessageID, error) {
+		resp, err := b.cli.SendMessage(ctx, chat, sent)
+		if err != nil {
+			return "", err
+		}
+		rememberMedia(sent, resp.ID)
+		return resp.ID, nil
+	}
 	// A view-once or video-note send never takes the interactive
 	// header path (bundle #10): the wrap would replace the very
 	// form the caller asked for. Its buttons degrade to the
-	// follow-up text lines below, like audio's. A list-form
-	// request never takes it either: the keyboard rides the
-	// follow-up ListMessage instead (see below).
+	// follow-up text lines below, like audio's. A list- or
+	// text-form request never takes it either: the keyboard
+	// rides the follow-up instead (see below).
 	if len(flat) > 0 && mediaType != whatsmeow.MediaAudio &&
-		!viewOnce && !ptv && !listForm {
+		!viewOnce && !ptv && !listForm && !textForm {
 		var header *waE2E.InteractiveMessage_Header
 		switch m := msg; {
 		case m.ImageMessage != nil:
@@ -1975,13 +2290,52 @@ func (b *bridge) cmdSendMedia(ctx context.Context, cc *clientConn, id string, re
 					DocumentMessage: m.DocumentMessage}}
 		}
 		if header != nil {
-			native, body := splitNative(flat, caption)
-			wrapped := interactiveMessage(body, native, nil, header)
+			pageSize := buttonPageSize("native", req)
+			overflow := buttonOverflow(req)
+			var chunks [][]waButton
+			if overflow != "text" {
+				chunks = chunkButtons(flat, pageSize)
+			}
+			pages := len(chunks)
+			if pages == 0 {
+				pages = 1
+			}
+			var wrapped *waE2E.Message
+			if overflow == "text" {
+				native, body := splitNativeSize(
+					flat, caption, pageSize)
+				wrapped = interactiveMessage(
+					body, native, nil, header)
+			} else {
+				wrapped = interactiveMessage(
+					caption, chunks[0], nil, header)
+			}
 			if resp, err := b.cli.SendMessage(ctx, chat, wrapped); err == nil {
 				rememberMedia(wrapped, resp.ID)
-				b.reply(cc, id, map[string]any{
-					"ok": true, "message_id": string(resp.ID),
-					"buttons_form": "interactive"})
+				ids := []string{string(resp.ID)}
+				// Continuation pages follow the media; a
+				// failed page degrades its remainder to
+				// text lines (the media already landed).
+				for i := 1; i < len(chunks); i++ {
+					page := interactiveMessage(
+						continuedBody(i+1, pages),
+						chunks[i], nil, nil)
+					mid, ferr := sendFollow(page)
+					if ferr != nil {
+						rest := flat[i*pageSize:]
+						if tmid, terr := sendFollow(
+							b.textMessage(
+								buttonLines(rest),
+								nil)); terr == nil {
+							ids = append(ids,
+								string(tmid))
+						}
+						break
+					}
+					ids = append(ids, string(mid))
+				}
+				b.reply(cc, id, buttonsReply(
+					ids, "interactive", pages))
 				return
 			}
 			// Refused: plain media, actions as caption lines.
@@ -2004,9 +2358,8 @@ func (b *bridge) cmdSendMedia(ctx context.Context, cc *clientConn, id string, re
 				return
 			}
 			rememberMedia(msg, resp.ID)
-			b.reply(cc, id, map[string]any{
-				"ok": true, "message_id": string(resp.ID),
-				"buttons_form": "text"})
+			b.reply(cc, id, buttonsReply(
+				[]string{string(resp.ID)}, "text", 1))
 			return
 		}
 	}
@@ -2021,18 +2374,29 @@ func (b *bridge) cmdSendMedia(ctx context.Context, cc *clientConn, id string, re
 	}
 	rememberMedia(out, resp.ID)
 	if listForm {
-		// The media is out bare; the keyboard follows as a
-		// ListMessage (the caption as its description), and the
-		// reply names the list form — the interactive header
-		// was never built for this send.
-		if _, err := b.cli.SendMessage(ctx, chat,
-			buildListMessage(caption, flat, nil)); err != nil {
-			b.fail(cc, id, err)
+		// The media is out bare; the keyboard follows as
+		// paginated ListMessages (≤10 rows each, the caption
+		// as page one's description, "continued i/n" after),
+		// and the reply names the list form — the interactive
+		// header was never built for this send. The media
+		// already landed, so a failed first list page degrades
+		// the keyboard to text lines instead of failing the
+		// reply into a duplicate-media retry.
+		pageIDs, pages, _, err := b.sendPaginatedButtons(
+			sendFollow, caption, flat, "list",
+			buttonOverflow(req), buttonPageSize("list", req),
+			nil)
+		if err != nil && len(pageIDs) == 0 {
+			ids := []string{string(resp.ID)}
+			if mid, ferr := sendFollow(b.textMessage(
+				buttonLines(flat), nil)); ferr == nil {
+				ids = append(ids, string(mid))
+			}
+			b.reply(cc, id, buttonsReply(ids, "text", 1))
 			return
 		}
-		b.reply(cc, id, map[string]any{
-			"ok": true, "message_id": string(resp.ID),
-			"buttons_form": "list"})
+		ids := append([]string{string(resp.ID)}, pageIDs...)
+		b.reply(cc, id, buttonsReply(ids, "list", pages))
 		return
 	}
 	follow := ""
@@ -2046,17 +2410,19 @@ func (b *bridge) cmdSendMedia(ctx context.Context, cc *clientConn, id string, re
 		follow += buttonLines(flat)
 	}
 	if follow != "" {
-		// Audio (or a special form): the media is out; its
-		// caption/actions follow as text in the same command.
-		if _, err := b.cli.SendMessage(ctx, chat,
-			b.textMessage(follow, nil)); err != nil {
+		// Audio (or a special form, or the text form): the
+		// media is out; its caption/actions follow as text in
+		// the same command.
+		followResp, err := b.cli.SendMessage(ctx, chat,
+			b.textMessage(follow, nil))
+		if err != nil {
 			b.fail(cc, id, err)
 			return
 		}
 		if len(flat) > 0 {
-			b.reply(cc, id, map[string]any{
-				"ok": true, "message_id": string(resp.ID),
-				"buttons_form": "text"})
+			b.reply(cc, id, buttonsReply(
+				[]string{string(resp.ID),
+					string(followResp.ID)}, "text", 1))
 			return
 		}
 	}

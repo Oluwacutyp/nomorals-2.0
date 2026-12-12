@@ -41,13 +41,13 @@ owner's own distinction.
 
 ## Command surfaces — the whole registry
 
-735 registered commands (319 public), every one answering through
+741 registered commands (325 public), every one answering through
 the control-reply funnel above; help/catalogue/detail screens for
 each (`/help`, `/help <command>`, `/list`, `/menu`) ride the same
 funnel, so usage lines, examples, related-command lines, errors
 ("`/x` needs N argument(s) — `/help x`…") and refusals all carry
 copyable spans. Grouped by the registry's own `LIST_GROUPS`
-(the same table `/list` renders; counts sum to 735, unlisted: 0 — none, registered and runnable, not yet grouped; regenerated 2026-12-12 at 95452d6, re-derived by
+(the same table `/list` renders; counts sum to 741, unlisted: 0 — none, registered and runnable, not yet grouped; regenerated 2026-12-12 at 95452d6, re-derived by
 `tests/test_stale_numbers.py`):
 
 | Group | Count | Commands |
@@ -68,7 +68,7 @@ copyable spans. Grouped by the registry's own `LIST_GROUPS`
 | voice & vision | 14 | /tts, /speak, /stt, /voice, /look, /image, /lens, /vision, /voices, /clonevoice, /sing, /translate, /tl, /sentence |
 | tools & automation | 130 | /schedule, /db, /artifact, /api, /proxy, /tor, /onion, /combo, /enum, /recon, /subbrute, /chain, /disclose, /seed, /bin, /toolhub, /workspace, /record, /macro, /file, /files, /publish, /notify, /proactive, /mission, /features, /decode, /cookies, /cookielab, /cipher, /monitor, /watcher, /investigate, /breach, /bet, /desk, /markets, /pattern, /apk, /re, /pump, /finance, /weather, /tz, /map, /email, /gmail, /mail, /inbox, /routine, /home, /store, /track, /untrack, /trip, /travelclient, /contract, /legal, /contracts, /regwatch, /uprofile, /vnote, /match, /cgroup, /challenge, /room, /scamcheck, /passport, /truecost, /value, /valuepick, /watch, /send, /leads, /panel, /connectors, /connect, /keys, /provision, /models, /mcp, /control, /a2a, /llmguard, /prompt, /pair, /owner, /sudo, /massreact, /pollvote, /chfollow, /obroadcast, /relay, /notion, /gcal, /trello, /exness, /stripe, /sec, /guardrails, /content, /drafts, /day, /calendar, /repurpose, /engage, /cases, /runs, /craft, /webgame, /worldmodel, /glossary, /read, /tempmail, /checkmail, /vnumber, /checksms, /browser, /takeover, /paper, /backup, /env, /mesh, /hubserver, /native, /offline, /devonos, /powerplan, /datasci, /integrations |
 | platform control — updates & restarts | 4 | /update, /pull, /deploy, /restart |
-| groups & communities | 113 | /rules, /member, /lookup, /glog, /gsettings, /strikes, /setlog, /unsetlog, /log, /nolog, /lock, /unlock, /locks, /recheck, /joinq, /captcha, /raidtime, /raidactiontime, /autoantiraid, /console, /groups, /ghealth, /digest, /community, /gbackup, /undonotice, /flag, /rep, /repclear, /repdismiss, /balance, /mine, /work, /pay, /gshop, /quests, /treasury, /tokens, /deposit, /withdraw, /rob, /bail, /coinflip, /top, /tax, /grant, /drop, /claim, /property, /buyproperty, /sellproperty, /rent, /listproperty, /auctions, /mortgage, /insure, /gear, /heist, /bunker, /shoot, /kill, /assassinate, /sabotage, /gang, /war, /police, /bounty, /claimdrop, /poll, /vote, /milestones, /contributions, /boards, /webshot, /webrec, /mute, /unmute, /ban, /unban, /kick, /warn, /unwarn, /perms, /pin, /unpin, /purge, /slowmode, /report, /appeal, /massreport, /tban, /resetwarns, /newfed, /delfed, /fban, /funban, /myfeds, /fedinfo, /fedjoin, /fedleave, /fedadmin, /fedsync, /cleanup, /rmdeleted, /rminactive, /tag, /bansender, /unbansender, /reactwipe, /boosters, /party, /ajo, /thanks |
+| groups & communities | 119 | /rules, /member, /lookup, /glog, /gsettings, /strikes, /setlog, /unsetlog, /log, /nolog, /lock, /unlock, /locks, /recheck, /joinq, /captcha, /raidtime, /raidactiontime, /autoantiraid, /console, /groups, /ghealth, /digest, /community, /gbackup, /undonotice, /flag, /rep, /repclear, /repdismiss, /balance, /mine, /work, /pay, /gshop, /quests, /treasury, /tokens, /deposit, /withdraw, /rob, /bail, /coinflip, /top, /tax, /grant, /drop, /claim, /property, /buyproperty, /sellproperty, /rent, /listproperty, /auctions, /mortgage, /insure, /gear, /heist, /bunker, /shoot, /kill, /assassinate, /sabotage, /gang, /war, /police, /bounty, /claimdrop, /poll, /vote, /milestones, /contributions, /boards, /webshot, /webrec, /mute, /unmute, /ban, /unban, /kick, /warn, /unwarn, /perms, /pin, /unpin, /purge, /slowmode, /report, /appeal, /massreport, /tban, /resetwarns, /newfed, /delfed, /fban, /funban, /myfeds, /fedinfo, /fedjoin, /fedleave, /fedadmin, /fedsync, /cleanup, /rmdeleted, /rminactive, /tag, /bansender, /unbansender, /reactwipe, /boosters, /party, /ajo, /thanks, /addbot, /directory, /modsync, /motw, /referral, /welcomequests |
 | discovery | 5 | /list, /commands, /menu, /help, /pack |
 
 ## Pushed / autonomous surfaces (Notifier kinds)

@@ -6,6 +6,19 @@ uses): scan the code with the Discord mobile app, approve, and the
 token lands straight in ~/.devon-secrets.
 
 Needs: pip install cryptography websocket-client qrcode
+(+ pillow for a scannable PNG). Provisioning note: these are
+optional deps — importing this module must never require them
+(they load lazily inside run_qr_login), and they belong in the
+/models provisioning registry so the models command installs
+them with everything else (coordinator wiring: add registry
+entries for cryptography / websocket-client / qrcode / pillow
+tagged to this feature; until then the missing-dep message
+below names the pip line).
+
+Entry points: run_qr_login() is the callable a command surface
+wires to (coordinator: e.g. a /discord qr-login verb); main()
+is the standalone script form. Both return a process-style
+exit code: 0 saved, 1 missing dep / timed out / cancelled.
 
 The token is full account access — it goes straight to your secrets
 file, never printed, never sent anywhere.
@@ -26,12 +39,39 @@ from .failures import record_failure
 GATEWAY = "wss://remote-auth-gateway.discord.gg/?v=2"
 API = "https://discord.com/api/v9"
 
+#: Optional deps, named for the provisioning registry + the
+#: missing-dep message. Importing this module needs none of them.
+OPTIONAL_DEPS = ("cryptography", "websocket-client", "qrcode",
+                 "pillow")
+
+__all__ = ["run_qr_login", "main", "OPTIONAL_DEPS", "GATEWAY", "API"]
+
+
+def missing_deps() -> list[str]:
+    """Which optional deps are absent right now (import probe,
+    no side effects beyond the import itself)."""
+    import importlib.util
+
+    probes = {"cryptography": "cryptography",
+              "websocket-client": "websocket",
+              "qrcode": "qrcode", "pillow": "PIL"}
+    return [name for name, module in probes.items()
+            if importlib.util.find_spec(module) is None]
+
 
 def _b64url_nopad(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
 
 
-def main() -> int:
+def run_qr_login(*, timeout_s: float = 180.0,
+                 secrets_path: str | None = None) -> int:
+    """Run the QR login flow end to end. Returns 0 when the token
+    was saved, 1 on missing deps / timeout / cancellation.
+
+    ``secrets_path`` defaults to ~/.devon-secrets (the token is
+    written there as NM_CHAT_DISCORD_TOKEN, mode 0600, never
+    printed). Safe to call from a command handler on a worker
+    thread — it blocks until scan/approval or ``timeout_s``."""
     try:
         from cryptography.hazmat.primitives import hashes, serialization
         from cryptography.hazmat.primitives.asymmetric import padding, rsa
@@ -144,7 +184,7 @@ def main() -> int:
     wst = threading.Thread(target=ws.run_forever, daemon=True)
     wst.start()
 
-    deadline = time.time() + 180
+    deadline = time.time() + max(1.0, float(timeout_s))
     while not state["done"] and time.time() < deadline:
         time.sleep(1)
     ws.close()
@@ -154,7 +194,7 @@ def main() -> int:
         print("timed out or not approved — run again when ready", file=sys.stderr)
         return 1
 
-    secrets = os.path.expanduser("~/.devon-secrets")
+    secrets = os.path.expanduser(secrets_path or "~/.devon-secrets")
     lines = []
     if os.path.exists(secrets):
         with open(secrets) as f:
@@ -163,8 +203,13 @@ def main() -> int:
     with open(secrets, "w") as f:
         f.writelines(lines)
     os.chmod(secrets, 0o600)
-    print("saved to ~/.devon-secrets — restart the bot and you're in")
+    print(f"saved to {secrets} — restart the bot and you're in")
     return 0
+
+
+def main() -> int:
+    """Standalone form: python -m nomorals.social.chat.discord_qr_login"""
+    return run_qr_login()
 
 
 if __name__ == "__main__":

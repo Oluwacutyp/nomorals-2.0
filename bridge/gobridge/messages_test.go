@@ -368,8 +368,11 @@ func TestInteractiveMessageMediaHeader(t *testing.T) {
 }
 
 func TestBuildListMessageShape(t *testing.T) {
+	// One page in, one section out: the builder never sections
+	// an over-cap keyboard into a single ListMessage (Meta's
+	// cap is 10 rows TOTAL) — callers chunk first.
 	var flat []waButton
-	for i := 0; i < 12; i++ {
+	for i := 0; i < 10; i++ {
 		flat = append(flat, waButton{"L", "cmd"})
 	}
 	msg := buildListMessage("pick one", flat, nil)
@@ -383,13 +386,26 @@ func TestBuildListMessageShape(t *testing.T) {
 		t.Fatalf("list body wrong: %q / %q",
 			lm.GetDescription(), lm.GetButtonText())
 	}
-	if len(lm.GetSections()) != 2 ||
-		len(lm.GetSections()[0].GetRows()) != 10 ||
-		len(lm.GetSections()[1].GetRows()) != 2 {
-		t.Fatalf("sections = %+v, want 10 + 2 rows", lm.GetSections())
+	if len(lm.GetSections()) != 1 ||
+		len(lm.GetSections()[0].GetRows()) != 10 {
+		t.Fatalf("sections = %+v, want one section of 10 rows",
+			lm.GetSections())
+	}
+	if lm.GetTitle() != "Actions 1/1" ||
+		lm.GetSections()[0].GetTitle() != "Actions 1/1" {
+		t.Fatalf("titles = %q / %q, want Actions 1/1",
+			lm.GetTitle(), lm.GetSections()[0].GetTitle())
 	}
 	if lm.GetSections()[0].GetRows()[0].GetRowID() != "cmd" {
 		t.Fatalf("row id must carry the command")
+	}
+	// A continuation page carries its own title + body.
+	page := buildListMessagePage(continuedBody(2, 5),
+		flat[:4], pageTitle(2, 5), nil).GetListMessage()
+	if page.GetTitle() != "Actions 2/5" ||
+		page.GetDescription() != "continued 2/5" ||
+		len(page.GetSections()[0].GetRows()) != 4 {
+		t.Fatalf("continuation page wrong: %+v", page)
 	}
 }
 
@@ -397,8 +413,101 @@ func TestButtonsFormName(t *testing.T) {
 	flat := []waButton{{"A", "a"}}
 	if buttonsFormName("", flat) != "interactive" ||
 		buttonsFormName("list", flat) != "list" ||
+		buttonsFormName("text", flat) != "text" ||
 		buttonsFormName("list", nil) != "" {
 		t.Fatal("form names wrong")
+	}
+}
+
+// ── button pagination (2026-12-11) ──────────────────────────
+
+func TestChunkButtonsPagesAtTheCeilings(t *testing.T) {
+	// The 44-button shop: five list pages, never one 44-row
+	// ListMessage; native pages at three.
+	var flat []waButton
+	for i := 0; i < 44; i++ {
+		flat = append(flat, waButton{"L", "cmd"})
+	}
+	pages := chunkButtons(flat, listPageMax)
+	if len(pages) != 5 {
+		t.Fatalf("list pages = %d, want 5", len(pages))
+	}
+	for i, want := range []int{10, 10, 10, 10, 4} {
+		if len(pages[i]) != want {
+			t.Fatalf("list page %d = %d rows, want %d",
+				i+1, len(pages[i]), want)
+		}
+	}
+	native := chunkButtons(flat, nativePageMax)
+	if len(native) != 15 || len(native[14]) != 2 {
+		t.Fatalf("native pages = %d (last %d), want 15 (last 2)",
+			len(native), len(native[14]))
+	}
+	if got := chunkButtons(nil, listPageMax); len(got) != 0 {
+		t.Fatalf("empty keyboard chunked to %v", got)
+	}
+	// Authored order survives chunking.
+	ordered := []waButton{{"1", "a"}, {"2", "b"}, {"3", "c"},
+		{"4", "d"}}
+	chunks := chunkButtons(ordered, 3)
+	if chunks[0][2].cmd != "c" || chunks[1][0].cmd != "d" {
+		t.Fatalf("chunk order wrong: %+v", chunks)
+	}
+}
+
+func TestButtonPageSizeClampsToTheCeiling(t *testing.T) {
+	// Absent/zero/negative = platform maximum; above the
+	// ceiling clamps down; smaller pages more finely.
+	if buttonPageSize("list", request{}) != 10 ||
+		buttonPageSize("native", request{}) != 3 {
+		t.Fatal("default page sizes must be the ceilings")
+	}
+	if buttonPageSize("list", request{
+		"buttons_page_size": float64(44)}) != 10 {
+		t.Fatal("list page size must clamp to 10")
+	}
+	if buttonPageSize("native", request{
+		"buttons_page_size": float64(10)}) != 3 {
+		t.Fatal("native page size must clamp to 3")
+	}
+	if buttonPageSize("list", request{
+		"buttons_page_size": float64(4)}) != 4 {
+		t.Fatal("a smaller configured page size must be honoured")
+	}
+	if buttonPageSize("list", request{
+		"buttons_page_size": float64(0)}) != 10 {
+		t.Fatal("zero page size means the platform maximum")
+	}
+}
+
+func TestButtonOverflowDefaultsToPaginate(t *testing.T) {
+	if buttonOverflow(request{}) != "paginate" ||
+		buttonOverflow(request{
+			"buttons_overflow": "text"}) != "text" ||
+		buttonOverflow(request{
+			"buttons_overflow": "junk"}) != "paginate" {
+		t.Fatal("overflow mode wrong")
+	}
+}
+
+func TestButtonsReplyShape(t *testing.T) {
+	reply := buttonsReply([]string{"M1", "M2", "M3"}, "list", 3)
+	if reply["ok"] != true || reply["message_id"] != "M1" ||
+		reply["buttons_form"] != "list" ||
+		reply["buttons_pages"] != 3 {
+		t.Fatalf("reply wrong: %+v", reply)
+	}
+	ids, ok := reply["message_ids"].([]string)
+	if !ok || len(ids) != 3 || ids[2] != "M3" {
+		t.Fatalf("message_ids wrong: %+v", reply["message_ids"])
+	}
+}
+
+func TestSplitNativeSizeHonoursConfiguredPage(t *testing.T) {
+	flat := []waButton{{"1", "a"}, {"2", "b"}, {"3", "c"}}
+	native, body := splitNativeSize(flat, "pick", 2)
+	if len(native) != 2 || body != "pick\n• 3 — ```/c```" {
+		t.Fatalf("split at 2 wrong: %v %q", native, body)
 	}
 }
 
@@ -428,6 +537,12 @@ func TestMediaTakesListForm(t *testing.T) {
 	if lm.GetDescription() != "cap" ||
 		lm.GetSections()[0].GetRows()[0].GetRowID() != "a" {
 		t.Fatalf("list follow-up must carry the caption + commands: %+v", lm)
+	}
+	// The text form likewise never heads media.
+	if !mediaTakesTextForm("text", flat) ||
+		mediaTakesTextForm("list", flat) ||
+		mediaTakesTextForm("text", nil) {
+		t.Fatal("mediaTakesTextForm wrong")
 	}
 }
 

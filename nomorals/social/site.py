@@ -15,6 +15,10 @@ Three surfaces, one generator:
   time — a command Devon gains appears, one she loses
   disappears; nothing is hand-copied, so the page cannot go
   stale against the registry it describes.
+- ``GET /groups`` — the public group directory: claimed groups
+  whose growth settings list them (visibility ``public``), with
+  blurb/tags and a join link when the group provides one.
+  Unlisted/private claimed groups never appear.
 - ``GET /rules`` + ``GET /rules/<slug>`` — one page per CLAIMED
   group (§33), rendered from the same settings ``rules_text``
   publishes in chat.  Slugs are stable and carry NO internal
@@ -113,6 +117,10 @@ def economy_url(base_url: str, slug: str) -> str:
 
 def standings_url(base_url: str, slug: str) -> str:
     return f"{str(base_url or '').rstrip('/')}/standings/{slug}"
+
+
+def groups_url(base_url: str) -> str:
+    return f"{str(base_url or '').rstrip('/')}/groups"
 
 
 # ── the Devon page ──────────────────────────────────────────────────
@@ -275,6 +283,113 @@ def rules_index_html(surface: Any, *,
     return "".join(parts)
 
 
+# ── the group directory ─────────────────────────────────────────────
+
+def directory_entries(surface: Any, *,
+                      titles: dict[str, str] | None = None
+                      ) -> list[dict[str, Any]]:
+    """Directory entries for claimed + publicly-listed groups.
+
+    Claimed (§33, :func:`claimed_group_keys`) AND visibility
+    ``public`` in the group's growth settings — both gates, so a
+    foreign room never lists and a claimed room lists only when
+    its admins chose to. Blurb/tags/join link come from the same
+    growth settings; member count from the surface roster when it
+    offers one. Entries are the growth organ's directory shape."""
+    from ..community.group_growth import (
+        directory_entry, merge_growth_settings, search_directory)
+
+    titles = titles or {}
+    entries = []
+    for key in claimed_group_keys(surface):
+        # Growth settings live under settings["growth"]. Read the
+        # raw stored entry first: the surface's merged-settings
+        # view only carries keys its defaults table knows, and
+        # "growth" joins that table with the coordinator wiring —
+        # until then the raw read is what makes listing work.
+        raw_growth = None
+        try:
+            entry = (surface.store.data.get(key) or {})
+            raw_growth = (entry.get("settings") or {}).get("growth")
+        except Exception:  # noqa: BLE001 - a broken room hides
+            raw_growth = None
+        if raw_growth is None:
+            try:
+                settings = surface.store.peek_settings(key)
+                raw_growth = settings.get("growth") \
+                    if isinstance(settings, dict) else None
+            except Exception:  # noqa: BLE001
+                raw_growth = None
+        growth = merge_growth_settings(raw_growth)
+        members = 0
+        try:
+            members = len(surface.members(key) or {})
+        except Exception:  # noqa: BLE001 - count is decoration
+            members = 0
+        entries.append(directory_entry(
+            key,
+            title=titles.get(key, ""),
+            blurb=growth["directory_blurb"],
+            tags=growth["directory_tags"],
+            visibility=growth["visibility"],
+            join_link=growth["directory_join_link"],
+            members=members,
+            slug=group_slug(key, titles.get(key, ""))))
+    # search_directory applies the listed-only gate + ranking.
+    return search_directory(entries)
+
+
+def groups_index_html(surface: Any, *,
+                      titles: dict[str, str] | None = None,
+                      query: str = "", tag: str = "") -> str:
+    """The /groups directory page: every claimed group that chose
+    to be listed, searchable by the same ranking the organ uses."""
+    from ..community.group_growth import search_directory
+
+    entries = search_directory(
+        directory_entries(surface, titles=titles),
+        query, tag=tag)
+    parts = [
+        "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width,"
+        "initial-scale=1'>"
+        "<title>Devon — group directory</title></head><body>",
+        "<h1>📖 Group directory</h1>",
+        "<p>Groups Devon runs that chose to be listed. "
+        "Join one and say hello — the welcome quests will "
+        "show you around.</p>",
+    ]
+    if not entries:
+        parts.append(
+            "<p>No group has listed itself in the directory "
+            "yet.</p>")
+    else:
+        items = []
+        for entry in entries:
+            title = entry["title"] or "Group"
+            bits = [f"<li><b>{_esc(title)}</b>"]
+            if entry["members"]:
+                bits.append(f" · {_esc(entry['members'])} members")
+            if entry["blurb"]:
+                bits.append(f"<br>{_esc(entry['blurb'])}")
+            if entry["tags"]:
+                bits.append("<br>" + " ".join(
+                    f"#{_esc(t)}" for t in entry["tags"]))
+            if entry["join_link"]:
+                bits.append(
+                    f"<br><a href='{_esc(entry['join_link'])}'>"
+                    "Join this group</a>")
+            if entry["slug"]:
+                bits.append(
+                    f" · <a href='/rules/{_esc(entry['slug'])}'>"
+                    "rules</a>")
+            bits.append("</li>")
+            items.append("".join(bits))
+        parts.append("<ul>" + "".join(items) + "</ul>")
+    parts.append(_page_footer())
+    return "".join(parts)
+
+
 def economy_slug_map(surface: Any, *,
                      titles: dict[str, str] | None = None
                      ) -> dict[str, str]:
@@ -301,7 +416,9 @@ _EARN_LABELS = {
     "helpful_answer": "Helpful answer",
     "event_host": "Hosting a group event",
     "event_attend": "Showing up to an event",
-    "invite_joined": "Inviting someone who joins",
+    # Live again, signal-backed: pays when a referred member
+    # joins AND stays through vesting (group_growth referrals).
+    "invite_joined": "Inviting someone who joins and stays",
     "streak_day": "One more day on a daily streak",
     "trivia_win": "Winning party trivia",
     "quest": "Finishing a quest",
@@ -563,6 +680,7 @@ def write_bundle(out_dir: str | Path, surface: Any, *,
     standings/index.html, standings/<slug>.html.
     Returns the files written."""
     out = Path(out_dir)
+    (out / "groups").mkdir(parents=True, exist_ok=True)
     (out / "rules").mkdir(parents=True, exist_ok=True)
     (out / "economy").mkdir(parents=True, exist_ok=True)
     (out / "standings").mkdir(parents=True, exist_ok=True)
@@ -571,6 +689,10 @@ def write_bundle(out_dir: str | Path, surface: Any, *,
     index.write_text(devon_page_html(bot_username=bot_username),
                      encoding="utf-8")
     written.append(index)
+    gindex = out / "groups" / "index.html"
+    gindex.write_text(groups_index_html(surface, titles=titles),
+                      encoding="utf-8")
+    written.append(gindex)
     rindex = out / "rules" / "index.html"
     rindex.write_text(rules_index_html(surface, titles=titles),
                       encoding="utf-8")
@@ -837,14 +959,19 @@ def _titles_for_context(context: Any,
 
 def render_site_path(context: Any, path: str) -> str | None:
     """Resolve one public site path to its HTML, or None (the
-    server answers 404).  Paths: /devon, /rules, /rules/<slug>,
-    /economy, /economy/<slug>, /standings, /standings/<slug>."""
+    server answers 404).  Paths: /devon, /groups, /rules,
+    /rules/<slug>, /economy, /economy/<slug>, /standings,
+    /standings/<slug>."""
     settings = getattr(context, "settings", None)
     web = getattr(settings, "web", None)
     if path == "/devon":
         return devon_page_html(
             bot_username=getattr(web, "bot_username", "") or "")
     surface = _surface_for_context(context)
+    if path == "/groups":
+        titles = _titles_for_context(
+            context, claimed_group_keys(surface))
+        return groups_index_html(surface, titles=titles)
     if path == "/rules":
         titles = _titles_for_context(
             context, claimed_group_keys(surface))

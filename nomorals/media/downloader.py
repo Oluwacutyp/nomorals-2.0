@@ -4211,6 +4211,8 @@ class FetchMediaResult:
     stages: list[str] = field(default_factory=list)
     offered_formats: list[dict[str, Any]] = field(default_factory=list)
     gif_source: str = ""       # want=gif: the source video the GIF came from
+    format_spec: str = ""      # yt-dlp spec actually applied (quality_map)
+    platform: str = ""         # detected platform route, when known
 
     def to_dict(self) -> dict[str, Any]:
         """JSON-safe view for the brain tool and the chat reply."""
@@ -4421,7 +4423,22 @@ def _fetch_youtube_thumbnail(url: str, dl: MediaDownloader,
         from .video import video_details
 
         details = video_details(url)
-        thumb = str((details or {}).get("thumbnail_url") or "")
+        thumb = str((details or {}).get("thumbnail_url")
+                    or (details or {}).get("thumbnail") or "")
+        if not thumb:
+            # yt-dlp metadata rung: the probe summary now carries the
+            # extractor's own thumbnail fields.
+            try:
+                from ..tools import media as media_tools
+
+                probed = media_tools.probe(url, timeout=min(timeout, 60.0))
+                thumb = str((probed or {}).get("thumbnail") or "")
+                if not thumb:
+                    thumbs = (probed or {}).get("thumbnails") or []
+                    if thumbs and isinstance(thumbs[-1], dict):
+                        thumb = str(thumbs[-1].get("url") or "")
+            except Exception as e:  # noqa: BLE001 - named, not fatal
+                record_failure("_fetch_youtube_thumbnail.probe", e)
         if not thumb:
             return "", "no thumbnail on the video record"
         report = dl.download(thumb, dest_dir=dest_dir, timeout=timeout)
@@ -4443,7 +4460,9 @@ def fetch_media(url: str, want: str = "video", quality: str = "best",
                 gif_seconds: float = GIF_DEFAULT_SECONDS,
                 gif_width: int = GIF_DEFAULT_WIDTH,
                 swarm: bool = False,
-                swarm_min_bytes: int | None = None) -> FetchMediaResult:
+                swarm_min_bytes: int | None = None,
+                format_spec: str = "",
+                page_url: str = "") -> FetchMediaResult:
     """Fetch one pasted link as the requested format.  Never raises.
 
     The wrapper below is the guarantee: any unexpected failure
@@ -4456,7 +4475,8 @@ def fetch_media(url: str, want: str = "video", quality: str = "best",
             url, want=want, quality=quality, context=context,
             downloader=downloader, dest_dir=dest_dir, timeout=timeout,
             gif_seconds=gif_seconds, gif_width=gif_width, swarm=swarm,
-            swarm_min_bytes=swarm_min_bytes)
+            swarm_min_bytes=swarm_min_bytes, format_spec=format_spec,
+            page_url=page_url)
     except Exception as e:  # noqa: BLE001
         record_failure("fetch_media", e)
         result = FetchMediaResult(url=url or "", want=want or "video",
@@ -4477,7 +4497,9 @@ def _fetch_media_inner(url: str, want: str = "video",
                        gif_seconds: float = GIF_DEFAULT_SECONDS,
                        gif_width: int = GIF_DEFAULT_WIDTH,
                        swarm: bool = False,
-                       swarm_min_bytes: int | None = None
+                       swarm_min_bytes: int | None = None,
+                       format_spec: str = "",
+                       page_url: str = ""
                        ) -> FetchMediaResult:
     """The fetch itself — see :func:`fetch_media` for the contract.
 
@@ -4528,11 +4550,14 @@ def _fetch_media_inner(url: str, want: str = "video",
             FailureKind.SITE_ERROR,
             f"unknown format {result.want!r} — I can fetch "
             f"{', '.join(FETCH_WANTS)}")
-    if result.want != "audio" and result.quality not in FETCH_QUALITY_LABELS:
+    _height_label = bool(re.fullmatch(r"\d{3,4}p", result.quality or ""))
+    if result.want != "audio" and not format_spec and \
+            result.quality not in FETCH_QUALITY_LABELS and \
+            not _height_label:
         return _refuse(
             FailureKind.SITE_ERROR,
             f"unknown quality {result.quality!r} — I offer "
-            f"{', '.join(FETCH_QUALITY_LABELS)}")
+            f"{', '.join(FETCH_QUALITY_LABELS)}, or any <height>p")
     if not bool(offered.get("downloadable", True)):
         notes = str(offered.get("notes") or "does not serve downloads")
         return _refuse(
@@ -4564,9 +4589,15 @@ def _fetch_media_inner(url: str, want: str = "video",
     # Image want: a YouTube link's poster comes from the video's own
     # oEmbed record; anything else rides the chain and must land as
     # an image (checked below) or be refused naming the real kind.
-    if result.want == "image" and result.service == "youtube":
+    _host = (urllib.parse.urlparse(url).hostname or "").lower()
+    _is_youtube = result.service == "youtube" or _host in (
+        "youtube.com", "www.youtube.com", "m.youtube.com",
+        "music.youtube.com", "youtu.be", "www.youtu.be")
+    if result.want == "image" and _is_youtube:
         thumb_path, _reason = _fetch_youtube_thumbnail(
             url, dl, target_dir, timeout)
+        if _reason:
+            result.stages.append(f"youtube-thumbnail — {_reason}")
         if thumb_path:
             thumb_result = _fetch_finish(result, thumb_path, "image")
             if thumb_result.ok:
@@ -4574,12 +4605,30 @@ def _fetch_media_inner(url: str, want: str = "video",
             # The thumbnail path failed verification — fall through
             # to the general chain, which refuses naming the kind.
 
-    format_spec = ("bestaudio/best" if result.want == "audio"
-                   else _FETCH_QUALITY_FORMATS[result.quality])
+    # The descriptor quality_map is APPLIED here, not just advertised
+    # by formats_for: the offered row for this label carries the
+    # descriptor's own spec when it declares one.
+    _offered_spec = ""
+    for _row in result.offered_formats:
+        if str(_row.get("label") or "") == (
+                "audio" if result.want == "audio" else result.quality):
+            _offered_spec = str(_row.get("format_spec") or "")
+            break
+    if format_spec:
+        applied_spec = format_spec
+    elif _offered_spec and " " not in _offered_spec:
+        applied_spec = _offered_spec
+    elif result.want == "audio":
+        applied_spec = "bestaudio/best"
+    elif result.quality in _FETCH_QUALITY_FORMATS:
+        applied_spec = _FETCH_QUALITY_FORMATS[result.quality]
+    else:  # <height>p label
+        applied_spec = f"best[height<={result.quality[:-1]}]"
+    result.format_spec = applied_spec
     report = dl.download(
         url, dest_dir=dest_dir, audio_only=(result.want == "audio"),
-        format_spec=format_spec, timeout=timeout, swarm=swarm,
-        swarm_min_bytes=swarm_min_bytes)
+        format_spec=applied_spec, timeout=timeout, swarm=swarm,
+        swarm_min_bytes=swarm_min_bytes, page_url=page_url)
     # Defensive report mapping: the chain returns a DownloadReport,
     # but callers (and their fakes) may hand back a thinner shape —
     # a missing attribute is never a crash, it is an unknown field.

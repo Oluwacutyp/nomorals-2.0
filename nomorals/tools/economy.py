@@ -5,7 +5,12 @@ group sparks from plain language — "buy me a hint scroll",
 "claim my quest", "check my gems", "pay Ada 50 sparks" become
 real settlements on the existing organs, not a command menu.
 Actions: balance | shop | buy | use | quests | claim | pay |
-gems | convert | wallet.
+gems | convert | wallet | welcome | referral | directory |
+motw | addbot. The growth actions delegate to the pure organ
+(:mod:`nomorals.community.group_growth`) over the surface's
+economy state; persistence of referral records and minting
+invite links are surface/adapter duties reached defensively
+when the surface offers them.
 
 The tool is only a surface: every action is backed by the
 existing methods — :class:`GameEconomy` for coins/shop/gems,
@@ -174,6 +179,32 @@ def _find_group(surface: Any, group: str) -> str | None:
     return None
 
 
+def _growth_settings(surface: Any, group_key: str) -> dict[str, Any]:
+    """A group's merged growth settings, read defensively: the
+    raw stored ``settings["growth"]`` first (the surface's merged
+    view carries it once the coordinator adds "growth" to its
+    defaults table), then the merged view."""
+    from ..community.group_growth import merge_growth_settings
+
+    raw = None
+    try:
+        entry = surface.store.data.get(group_key) or {}
+        raw = (entry.get("settings") or {}).get("growth")
+    except Exception:  # noqa: BLE001 - settings are best-effort
+        raw = None
+    if raw is None:
+        try:
+            raw = surface.store.peek_settings(group_key).get("growth")
+        except Exception:  # noqa: BLE001
+            raw = None
+    return merge_growth_settings(raw)
+
+
+def _member_id(actor: Any) -> str:
+    return DEVON_MEMBER_ID if actor.key == DEVON_PLAYER_KEY \
+        else actor.key.split(":", 1)[-1]
+
+
 def _find_member(surface: Any, group_key: str, target: str) -> str | None:
     """Resolve a pay target (member id, @username, or display
     name) to a member id inside ``group_key``, or None."""
@@ -208,7 +239,13 @@ def register(registry: Any) -> None:
             "sparks to a member — refuses before spending when "
             "unaffordable), gems (both gem purses, distinctly "
             "labelled), convert (game gems ⇄ estate gems), wallet "
-            "(Devon's own wallet). player= names the actor: empty "
+            "(Devon's own wallet), welcome (the welcome quest "
+            "chain in a group; quest=<step> claims it), referral "
+            "(your referral code + standing in a group), "
+            "directory (public groups; item=<query> searches), "
+            "motw (member of the week in a group), addbot "
+            "(add-Devon-to-a-group links; item=<preset> "
+            "minimal|recommended|full). player= names the actor: empty "
             "or 'devon' acts as Devon herself; 'platform:sender' "
             "acts as that member. group= names the group for "
             "group actions."
@@ -226,6 +263,7 @@ def register(registry: Any) -> None:
         target: str = "",
         quest: str = "",
         direction: str = "",
+        bot: str = "",
     ) -> dict[str, Any]:
         """Run an economy action and return the result."""
         action = (action or "").strip().lower()
@@ -522,6 +560,173 @@ def register(registry: Any) -> None:
                              f"estate 💎 → {out.get('game_credited', '')} "
                              f"game 💎")}
 
+        if action in ("welcome", "referral", "motw"):
+            if not group:
+                return {"ok": False,
+                        "error": f"{action} needs group=<group>."}
+            key = _find_group(surface, group)
+            if key is None:
+                return {"ok": False,
+                        "error": f"no group matching {group!r}."}
+            member = _member_id(actor)
+            settings = _growth_settings(surface, key)
+            econ = surface.economy
+            if action == "welcome":
+                from ..community.group_growth import (
+                    evaluate_welcome_chain, welcome_quest_id)
+                prog = econ.quest_progress(key, member)
+                claimed = [qid for qid, q in prog.items()
+                           if q.get("period") == "welcome"
+                           and q.get("claimed")]
+                chain = evaluate_welcome_chain(
+                    econ.activities(key), member,
+                    joined_ts=econ.member_join_epoch(key, member),
+                    claimed=claimed, settings=settings)
+                if quest:
+                    step = quest.strip().lower().removeprefix(
+                        "welcome_")
+                    entry = econ.claim_quest(
+                        key, member, welcome_quest_id(step))
+                    if entry is None:
+                        return {"ok": False, "group": key,
+                                "chain": chain,
+                                "error": ("that welcome step isn't "
+                                          "claimable — unfinished, "
+                                          "locked behind an earlier "
+                                          "step, or already claimed.")}
+                    return {"ok": True, "group": key, "chain": chain,
+                            "amount": entry.amount,
+                            "note": (f"welcome step claimed: "
+                                     f"+{entry.amount} sparks.")}
+                lines = []
+                for row in chain:
+                    mark = ("✅ claimed" if row["claimed"] else
+                            "🎁 ready to claim" if row["claimable"] else
+                            "🔒 locked" if row["locked"] else
+                            f"{row['have']}/{row['need']}")
+                    lines.append(
+                        f"`{row['id']}` — {row['name']}: {mark} "
+                        f"(+{row['reward']} sparks)")
+                return {"ok": True, "group": key, "chain": chain,
+                        "note": "\n".join(lines)}
+            if action == "referral":
+                from ..community.group_growth import (
+                    make_referral_code, referral_link_name,
+                    referral_summary)
+                # Records persist on the surface when the
+                # coordinator wires them; until then the code +
+                # standing shape still answer honestly.
+                records: list[dict[str, Any]] = []
+                getter = getattr(surface, "referral_records", None)
+                if callable(getter):
+                    try:
+                        records = list(getter(key) or [])
+                    except Exception:  # noqa: BLE001
+                        records = []
+                summary = referral_summary(records, key, member)
+                code = make_referral_code(key, member)
+                out: dict[str, Any] = {
+                    "ok": True, "group": key, "code": code,
+                    "link_name": referral_link_name(code),
+                    "summary": summary,
+                    "settings": {
+                        k: settings[k] for k in (
+                            "referrals_enabled", "referral_reward",
+                            "referral_vest_days",
+                            "referral_min_activity")},
+                    "note": (f"your referral code in this group: "
+                             f"{code} — joins through your "
+                             f"referral link pay "
+                             f"{settings['referral_reward']} sparks "
+                             f"once the invitee stays "
+                             f"{settings['referral_vest_days']}d.")}
+                minter = getattr(surface, "referral_invite_link",
+                                 None)
+                if callable(minter):
+                    try:
+                        minted = minter(key, member)
+                        if isinstance(minted, dict) and minted.get(
+                                "invite"):
+                            out["invite_link"] = minted["invite"]
+                    except Exception:  # noqa: BLE001
+                        pass
+                return out
+            # motw
+            from ..community.group_growth import member_of_the_week
+            verdict = member_of_the_week(
+                econ.activities(key), econ.ledger_entries(key),
+                settings=settings)
+            winner = verdict["winner"]
+            if winner is None:
+                note = ("no member of the week yet — nobody scored "
+                        "in the window.")
+            else:
+                note = (f"🏆 member of the week: {winner['member']} "
+                        f"({winner['score']} pts, "
+                        f"{winner['activities']} activities, "
+                        f"{winner['earned']} sparks earned).")
+            return {"ok": True, "group": key, **verdict,
+                    "note": note}
+
+        if action == "directory":
+            from ..community.group_growth import search_directory
+            from ..social.site import directory_entries
+            titles = {}
+            try:
+                for k in list(surface.store.data):
+                    title = str(surface.store.group(k).get(
+                        "title") or "")
+                    if title:
+                        titles[k] = title
+            except Exception:  # noqa: BLE001 - titles decorate
+                titles = {}
+            entries = search_directory(
+                directory_entries(surface, titles=titles),
+                item or target)
+            lines = [
+                f"· {e['title'] or 'Group'}"
+                + (f" — {e['blurb']}" if e["blurb"] else "")
+                + (f" ({e['members']} members)" if e["members"]
+                   else "")
+                + (f" {e['join_link']}" if e["join_link"] else "")
+                for e in entries]
+            return {"ok": True, "entries": entries,
+                    "note": ("\n".join(lines) if lines else
+                             "no public groups in the directory "
+                             "yet.")}
+
+        if action == "addbot":
+            from ..community.group_growth import (
+                addbot_link, addbot_links, make_referral_code)
+            username = (bot or "").strip().lstrip("@")
+            if not username:
+                settings_obj = getattr(context, "settings", None)
+                web = getattr(settings_obj, "web", None)
+                username = str(getattr(web, "bot_username", "")
+                               or "").strip().lstrip("@")
+            if not username:
+                return {"ok": False,
+                        "error": ("no bot username configured — "
+                                  "pass bot=<username>.")}
+            ref = ""
+            if group:
+                key = _find_group(surface, group)
+                if key is not None:
+                    ref = make_referral_code(key, _member_id(actor))
+            preset = (item or "").strip().lower()
+            if preset:
+                link = addbot_link(username, preset=preset, ref=ref,
+                                   source="economy-tool")
+                return {"ok": True, "preset": preset, "link": link,
+                        "note": f"add Devon to a group: {link}"}
+            links = addbot_links(username, ref=ref,
+                                 source="economy-tool")
+            return {"ok": True, "links": links,
+                    "note": "\n".join(
+                        f"{name}: {link}"
+                        for name, link in links.items())}
+
         return {"ok": False,
                 "error": (f"unknown action {action!r} — balance/shop/buy/"
-                          "use/quests/claim/pay/gems/convert/wallet")}
+                          "use/quests/claim/pay/gems/convert/wallet/"
+                          "welcome/referral/directory/motw/addbot")}

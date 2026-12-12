@@ -2318,10 +2318,65 @@ class RuntimeMediaMixin:
             return f"Spotify couldn't play {query[:80]!r}: {exc}"
         return self._fmt_started(res, engine)
 
+    # ── video-delivery buttons ────────────────────────────────────
+    # A delivered video carries the variants of ITSELF: 720p / 480p /
+    # audio / gif / re-fetch the same URL. The URL travels in a
+    # PickCache record (callback budget is 47 bytes; a URL never
+    # fits) and the tap re-enters as /download <token> <variant>,
+    # which _control_download resolves back to the URL.
+
+    def _download_store_record(self, url: str, want: str,
+                               quality: str) -> str:
+        from ...media.picklist import PickCache
+
+        try:
+            return PickCache.store(
+                [{"download_record": True, "url": url, "want": want,
+                  "quality": quality}],
+                chat_key="", ttl=self._PLAY_VERSION_RECORD_TTL)
+        except Exception:  # noqa: BLE001 - buttons are garnish
+            return ""
+
+    def _download_record(self, token: str) -> dict[str, Any] | None:
+        from ...media.picklist import PickCache
+
+        try:
+            entry = PickCache.get(token or "")
+        except Exception:  # noqa: BLE001
+            return None
+        if entry is None or not entry.candidates:
+            return None
+        record = entry.candidates[0]
+        if not isinstance(record, dict) or \
+                not record.get("download_record"):
+            return None
+        return record
+
+    def _download_keyboard(self, token: str
+                           ) -> list[list[tuple[str, str]]]:
+        return [
+            [("🎬 720p", f"download {token} 720p"),
+             ("🎬 480p", f"download {token} 480p")],
+            [("🎵 Audio", f"download {token} audio"),
+             ("🎞 GIF", f"download {token} gif")],
+            [("🔄 Re-fetch", f"download {token} again")],
+        ]
+
+    def _video_delivery_buttons(self, url: str, want: str = "video",
+                                quality: str = "best"
+                                ) -> list[list[tuple[str, str]]] | None:
+        token = self._download_store_record(url, want, quality)
+        return self._download_keyboard(token) if token else None
+
     def _download_produce(self, url: str, audio_only: bool,
                           chat: Any, swarm: bool = False,
                           *, want: str = "video",
-                          quality: str = "best") -> tuple[str, bool]:
+                          quality: str = "best",
+                          size_policy: str = "",
+                          max_bytes: int | None = None,
+                          playlist: str = "single",
+                          playlist_cap: int | None = None,
+                          format_spec: str = "") -> tuple[str, bool]:
         """The /download download+send body — runs on the job worker
         thread in chat mode, synchronously on CLI.  Returns (reply
         text, sent): ``sent`` is True only when the file actually
@@ -2336,13 +2391,25 @@ class RuntimeMediaMixin:
         Cobalt labels (video only).
         """
         from ...core.jobs import report_progress
-        from ...media.downloader import fetch_media
+        from ...media.download_service import (
+            DownloadRequest,
+            download_media,
+        )
 
         if audio_only and want == "video":
             want = "audio"
         report_progress(f"downloading {url[:80]}")
-        result = fetch_media(url, want=want, quality=quality,
-                             context=self.context, swarm=swarm)
+        # Canonical download service: platform routing, quality
+        # vocabulary, descriptor quality_map and size policy — the
+        # same contract /video download, /aio, the brain tools and
+        # the CLI build.
+        result = download_media(DownloadRequest(
+            url=url, want=want, quality=quality,
+            format_spec=format_spec, swarm=swarm,
+            size_policy=size_policy or None, max_bytes=max_bytes,
+            playlist=playlist, playlist_cap=playlist_cap,
+            delivery="send" if chat is not None else "save",
+            context=self.context, source_door="/download"))
         if not result.ok:
             # The refusal is the canonical account: the service and
             # the reason, in plain words — never a bare "failed".
@@ -2352,6 +2419,8 @@ class RuntimeMediaMixin:
                 lines.append(f"  {result.hint}")
             if result.stages:
                 lines.append(f"  tried: {', '.join(result.stages)}")
+            if result.attempts:
+                lines.append(f"  tried: {'; '.join(result.attempts)}")
             return "\n".join(lines), False
 
         path = result.path
@@ -2368,6 +2437,14 @@ class RuntimeMediaMixin:
                 # Video/image/gif carry none of that.
                 send_kw: dict[str, Any] = {}
                 line = f"{emoji} {title}"
+                if result.watermarked is False:
+                    line += " — no watermark"
+                elif result.watermarked is True:
+                    line += " — carries the platform watermark"
+                _size_note = str(
+                    result.metadata.get("size_note") or "")
+                if _size_note:
+                    line += f"\n({_size_note})"
                 if kind == "audio":
                     from ...media.music_card import render_music_caption
 
@@ -2383,6 +2460,16 @@ class RuntimeMediaMixin:
                     line = render_music_caption(
                         title, "",
                         extra=self._play_version_hint(title).strip("\n"))
+                elif kind == "video":
+                    # The video's own variants ride the delivery —
+                    # never a random page, always this URL again.
+                    buttons = self._video_delivery_buttons(
+                        url, want, quality)
+                    if buttons:
+                        send_kw["buttons"] = buttons
+                    line += ("\n🎛 Tap below for 720p · 480p · audio "
+                             "· gif · re-fetch — or type "
+                             f"/download {url} 720p")
                 self.gateway.send_file(
                     chat.platform, f"{chat.platform}:{chat.chat_id}",
                     path, caption=line[:1024],
@@ -2464,35 +2551,43 @@ class RuntimeMediaMixin:
         if words and len(words) >= 2 and words[0].lower() == "swarm" \
                 and words[1].lower() == "cancel":
             return self._download_swarm_cancel(" ".join(words[2:]))
-        lowered = [w.lower() for w in words]
-        audio_only = any(w in ("audio", "--audio", "-a") for w in lowered)
-        swarm = any(w in ("swarm", "--swarm") for w in lowered)
-        want = "video"
-        if "gif" in lowered:
-            want = "gif"
-        elif any(w in ("image", "photo", "picture") for w in lowered):
-            want = "image"
-        elif audio_only:
-            want = "audio"
-        quality = "best"
-        for label in ("1080p", "720p", "480p", "360p"):
-            if label in lowered:
-                quality = label
-                break
-        if "best" in lowered:
-            quality = "best"
-        url = " ".join(w for w in words
-                       if w.lower() not in (
-                           "audio", "--audio", "-a", "video",
-                           "image", "photo", "picture", "gif",
-                           "best", "1080p", "720p", "480p", "360p",
-                           "swarm", "--swarm")).strip()
+        # A video-delivery button tap re-enters as
+        # /download <token> <variant>: resolve the token to its URL.
+        if words and not words[0].lower().startswith(
+                ("http://", "https://")):
+            record = self._download_record(words[0])
+            if record is not None:
+                rest = [w for w in words[1:] if w.lower() != "again"]
+                if not rest:
+                    rest = [str(record.get("want") or "video"),
+                            str(record.get("quality") or "best")]
+                tail = " ".join([str(record.get("url") or "")] + rest)
+                words = tail.split()
+        # Shared tail parser — /download, /video download, /aio and
+        # the CLI all read the same vocabulary (want, quality incl.
+        # <height>p, swarm, playlist, --max-mb, --size-policy).
+        from ...media.download_service import parse_download_tail
+
+        parsed = parse_download_tail(tail)
+        url = str(parsed.get("url") or "")
+        want = str(parsed.get("want") or "video")
+        quality = str(parsed.get("quality") or "best")
+        swarm = bool(parsed.get("swarm"))
+        audio_only = want == "audio"
+        size_policy = str(parsed.get("size_policy") or "")
+        max_bytes = parsed.get("max_bytes")
+        playlist = str(parsed.get("playlist") or "single")
+        format_spec = str(parsed.get("format_spec") or "")
         if not url:
+            rest = " ".join(parsed.get("rest") or []).strip()
+            if rest:
+                return (f"that doesn't look like a URL: {rest[:80]!r}\n"
+                        "paste the full link starting with https://")
             return ("usage: /download <url> [video|audio|image|gif] "
-                    "[best|1080p|720p|480p|360p]")
-        if not url.lower().startswith(("http://", "https://")):
-            return (f"that doesn't look like a URL: {url[:80]!r}\n"
-                    "paste the full link starting with https://")
+                    "[best|1080p|720p|480p|360p|<height>p] [--swarm] "
+                    "[--playlist all] [--max-mb N] "
+                    "[--size-policy none|platform|step_down|shrink|"
+                    "document|refuse]")
 
         # Platform routing (FEI gap wave A): one surface, the
         # platform-shaped route per link — Spotify identifies and
@@ -2508,7 +2603,9 @@ class RuntimeMediaMixin:
             return self._control_spotify(url, chat_key)
 
         plain_request = (want in ("video", "audio")
-                         and quality == "best")
+                         and quality == "best" and not swarm
+                         and not size_policy and not max_bytes
+                         and playlist == "single" and not format_spec)
         chat = self._ref_from_key(chat_key) if chat_key else None
         if chat is not None:
             # Every download ack carries the designed card, like
@@ -2521,8 +2618,8 @@ class RuntimeMediaMixin:
                         "TikTok", "", "⏳ fetching that TikTok…"),
                     lambda: self._tiktok_produce(url, audio_only, chat),
                     title=url[:80])
-            if _platform == "instagram" and want == "video" \
-                    and quality == "best":
+            if _platform == "instagram" and plain_request \
+                    and want == "video":
                 return self._play_download_bg(
                     chat, chat_key, render_music_stage(
                         "Instagram", "",
@@ -2532,20 +2629,24 @@ class RuntimeMediaMixin:
             return self._play_download_bg(
                 chat, chat_key, render_music_stage(
                     url[:60], "", "⏳ downloading…"),
-                lambda: self._download_produce(url, audio_only, chat,
-                                               swarm=swarm, want=want,
-                                               quality=quality),
+                lambda: self._download_produce(
+                    url, audio_only, chat, swarm=swarm, want=want,
+                    quality=quality, size_policy=size_policy,
+                    max_bytes=max_bytes, playlist=playlist,
+                    format_spec=format_spec),
                 title=url[:80])
         if _platform == "tiktok" and plain_request:
             text, _sent = self._tiktok_produce(url, audio_only, None)
             return text
-        if _platform == "instagram" and want == "video" \
-                and quality == "best":
+        if _platform == "instagram" and plain_request \
+                and want == "video":
             text, _sent = self._instagram_produce(url, None)
             return text
-        text, _sent = self._download_produce(url, audio_only, None,
-                                             swarm=swarm, want=want,
-                                             quality=quality)
+        text, _sent = self._download_produce(
+            url, audio_only, None, swarm=swarm, want=want,
+            quality=quality, size_policy=size_policy,
+            max_bytes=max_bytes, playlist=playlist,
+            format_spec=format_spec)
         return text
 
     def _download_swarm_status(self) -> str:
@@ -2872,9 +2973,13 @@ class RuntimeMediaMixin:
         if chat is None:
             return f"{label}\ndownloaded: {res.path}", False
         # A TikTok AUDIO delivery is a song — it carries the version
-        # buttons, like a /play or /download delivery. A video does
-        # not.
+        # buttons, like a /play delivery. A video carries its own
+        # variant buttons (720p/480p/audio/gif/re-fetch this URL).
         buttons = None
+        if not audio_only:
+            buttons = self._video_delivery_buttons(url, "video", "best")
+            label += ("\n🎛 Tap below for 720p · 480p · audio · gif "
+                      "· re-fetch")
         if audio_only:
             token = self._play_store_version_record(
                 title, "", title, "file", res.path, 0.0)
@@ -2935,8 +3040,13 @@ class RuntimeMediaMixin:
         label = f"📸 {title} — via {res.route}"
         if chat is None:
             return f"{label}\ndownloaded: {res.path}", False
+        buttons = None
+        if _send_kind_for(res.path) == "video":
+            buttons = self._video_delivery_buttons(url, "video", "best")
+            label += ("\n🎛 Tap below for 720p · 480p · audio · gif "
+                      "· re-fetch")
         note, sent = self._send_platform_file(
-            chat, res.path, label, res.size_bytes)
+            chat, res.path, label, res.size_bytes, buttons=buttons)
         if not sent:
             return note, False
         return (label + (f"\n{note}" if note else "")), True
@@ -3193,12 +3303,14 @@ class RuntimeMediaMixin:
     def _control_aio(self, tail: str, chat_key: str = "") -> str:
         """/aio <url> [audio] — all-in-one downloader.
 
-        Paste any supported link; the platform is detected from the
-        URL and routed to the same fetch /download uses (TikTok and
+        Paste any link; the platform is detected from the URL and
+        routed to the same fetch /download uses (TikTok and
         Instagram get their dedicated routes, Spotify gets
-        identify-and-match, everything else the universal chain).
-        A link no route reaches gets an honest refusal naming what
-        IS supported, up front — not a burned download chain.
+        identify-and-match, everything else — generic sites
+        included — the universal chain, whose yt-dlp generic
+        extractor routes ~1800 sites dynamically).
+        ``NM_AIO_STRICT=1`` restores the old up-front gate that
+        refused links outside the named platform list.
         """
         from ...media.platforms import (
             SUPPORTED_PLATFORMS,
@@ -3210,12 +3322,18 @@ class RuntimeMediaMixin:
         tail = (tail or "").strip()
         url = self._first_url(tail)
         if not url:
-            return ("usage: /aio <url> [audio]\n"
-                    "paste a link from: "
+            return ("usage: /aio <url> [audio|gif|image] [720p] "
+                    "[--swarm]\n"
+                    "paste any media link — "
                     + ", ".join(platform_label(p)
                                 for p in SUPPORTED_PLATFORMS)
-                    + " — or any direct media file link.")
-        if not detect_platform(url) and not is_media_file_url(url):
+                    + ", a direct media file, or any other site the "
+                    "universal chain can extract.")
+        import os as _os
+
+        if _os.environ.get("NM_AIO_STRICT", "").strip() in (
+                "1", "true", "yes") and not detect_platform(url) \
+                and not is_media_file_url(url):
             host = re.sub(r"^https?://", "", url).split("/")[0]
             return (f"I can't fetch from {host} — no download route "
                     "reaches that site.\nwhat I can fetch: "
@@ -8820,7 +8938,7 @@ class RuntimeMediaMixin:
         tail = (tail or "").strip()
         if not tail:
             return ("usage: /video <query> [platform]  |  "
-                    "/video download <url> [audio]  |  /video platforms\n"
+                    "/video download <url> [audio|gif] [720p] [--swarm]  |  /video platforms\n"
                     "studio: /video gen \"<prompt>\" | /video motion … | "
                     "/video capability | /video list\n"
                     "watch: /video watch <url|path> [question]\n"
@@ -8848,30 +8966,19 @@ class RuntimeMediaMixin:
         if words[0].lower() == "platforms":
             return "platforms: " + ", ".join(sorted(_PLATFORM_SITES))
         if words[0].lower() == "download":
-            rest = words[1:]
-            audio = any(w.lower() == "audio" for w in rest)
-            url = " ".join(w for w in rest if w.lower() != "audio").strip()
-            if not url:
-                return "usage: /video download <url> [audio]"
-            chat = self._ref_from_key(chat_key) if chat_key else None
-            if chat is not None:
-                # The file goes to the chat through the same
-                # background-job seam /download uses — the old path
-                # only returned the server path as text and the
-                # user never got the file.
-                from ...media.music_card import render_music_stage
-
-                return self._play_download_bg(
-                    chat, chat_key, render_music_stage(
-                        url[:60], "",
-                        "⏳ downloading that video…"),
-                    lambda: self._download_produce(
-                        url, audio, chat,
-                        want="audio" if audio else "video"),
-                    title=url[:80])
-            text, _sent = self._download_produce(
-                url, audio, None, want="audio" if audio else "video")
-            return text
+            rest = tail[len(words[0]):].strip()
+            if not self._first_url(rest):
+                return ("usage: /video download <url> "
+                        "[video|audio|image|gif] "
+                        "[best|1080p|720p|480p|360p|<height>p] "
+                        "[--swarm] [--playlist all] [--max-mb N] "
+                        "[--size-policy P]")
+            # Same door as /download — quality/want/swarm, platform
+            # routing (TikTok/Instagram/Spotify), size policy and
+            # video-delivery buttons all included, via the
+            # canonical download service. This door used to skip
+            # every one of those.
+            return self._control_download(rest, chat_key)
         query = tail
         platform = ""
         if words[-1].lower() in _PLATFORM_SITES and len(words) > 1:

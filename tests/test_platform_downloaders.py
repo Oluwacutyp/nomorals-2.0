@@ -457,7 +457,11 @@ def test_control_instagram_guards():
     assert "not an Instagram link" in out
 
 
-def test_control_aio_unsupported_is_honest_upfront():
+def test_control_aio_unsupported_is_honest_upfront(monkeypatch):
+    # Download unification: /aio now accepts generic sites through
+    # the unified service by default; NM_AIO_STRICT=1 restores the
+    # old supported-hosts-only refusal, honest upfront.
+    monkeypatch.setenv("NM_AIO_STRICT", "1")
     m = _mixin()
     out = m._control_aio("https://example.com/some/article")
     assert "can't fetch from example.com" in out

@@ -196,6 +196,7 @@ def probe(url: str, *, timeout: float = 60.0,
     if module is not None:
         try:
             opts = ytdlp_hardened_opts()
+            opts["noplaylist"] = True
             opts.update({"cookiefile": cookies_file} if cookies_file
                         else ytdlp_cookie_opts_for(url))
             with module.YoutubeDL(opts) as ydl:
@@ -205,7 +206,8 @@ def probe(url: str, *, timeout: float = 60.0,
             _log.debug("yt_dlp python API probe failed: %s", exc)
     if which("yt-dlp"):
         try:
-            argv = (["yt-dlp", "--dump-single-json", "--no-download"]
+            argv = (["yt-dlp", "--dump-single-json", "--no-download",
+                     "--no-playlist"]
                     + (["--cookies", cookies_file] if cookies_file
                        else ytdlp_cookie_args_for(url)) + [url])
             completed = subprocess.run(
@@ -227,6 +229,12 @@ def _summarize(info: dict[str, Any]) -> dict[str, Any]:
         "duration": float(info.get("duration") or 0),
         "extractor": info.get("extractor_key") or info.get("extractor") or "",
         "webpage_url": info.get("webpage_url", ""),
+        "thumbnail": info.get("thumbnail", "") or "",
+        "thumbnails": [
+            {"url": t.get("url", ""), "width": t.get("width"),
+             "height": t.get("height")}
+            for t in (info.get("thumbnails") or [])
+            if isinstance(t, dict) and t.get("url")],
         "formats": [
             {"format_id": f.get("format_id"), "ext": f.get("ext"),
              "resolution": f.get("resolution"), "filesize": f.get("filesize")}
@@ -313,7 +321,7 @@ def resolve_file_url(
     if module is not None:
         try:
             opts = ytdlp_hardened_opts()
-            opts.update({"format": format_spec})
+            opts.update({"format": format_spec, "noplaylist": True})
             opts.update({"cookiefile": cookies_file} if cookies_file
                         else ytdlp_cookie_opts_for(url))
             if proxy:
@@ -330,7 +338,7 @@ def resolve_file_url(
     if which("yt-dlp"):
         try:
             argv = (["yt-dlp", "--dump-single-json", "--no-download",
-                     "--format", format_spec]
+                     "--no-playlist", "--format", format_spec]
                     + (["--cookies", cookies_file] if cookies_file
                        else ytdlp_cookie_args_for(url))
                     + (["--proxy", proxy] if proxy else [])
@@ -370,8 +378,17 @@ def download(
     progress_event: Callable[[int, int | None], None] | None = None,
     progress_segments: Callable[[int, int], None] | None = None,
     proxy: str = "",
+    playlist: str = "single",
+    playlist_cap: int | None = None,
 ) -> dict[str, Any]:
     """Download media, preferring yt-dlp and falling back to direct HTTP.
+
+    ``playlist="single"`` (default) pins ``noplaylist`` on BOTH yt-dlp
+    backends — the python API used to omit it while the CLI passed
+    ``--no-playlist``, so a playlist link downloaded differently
+    depending on which backend the box had. ``playlist="all"`` fetches
+    the whole playlist (``playlist_cap`` items, None = unlimited) and
+    the result carries every landed file in ``paths``.
 
     ``cookies_file`` pins the Netscape cookies file yt-dlp should use;
     empty means per-URL discovery (user-provided file, then Devon's
@@ -404,9 +421,9 @@ def download(
 
     module = load_optional("yt_dlp")
     if module is not None:
-        return _download_python_api(module, url, target_dir, format_spec, audio_only, progress, started, cookies_file, progress_event, progress_segments, proxy=proxy)
+        return _download_python_api(module, url, target_dir, format_spec, audio_only, progress, started, cookies_file, progress_event, progress_segments, proxy=proxy, playlist=playlist, playlist_cap=playlist_cap)
     if which("yt-dlp"):
-        return _download_cli(url, target_dir, format_spec, audio_only, timeout, started, cookies_file, proxy=proxy)
+        return _download_cli(url, target_dir, format_spec, audio_only, timeout, started, cookies_file, proxy=proxy, playlist=playlist, playlist_cap=playlist_cap)
     return _download_direct(url, target_dir, progress, started, progress_event, proxy=proxy)
 
 
@@ -422,6 +439,8 @@ def _download_python_api(
     progress_event: Callable[[int, int | None], None] | None = None,
     progress_segments: Callable[[int, int], None] | None = None,
     proxy: str = "",
+    playlist: str = "single",
+    playlist_cap: int | None = None,
 ) -> dict[str, Any]:
     from ..media.cookies import (
         YT_DLP_SOCKET_TIMEOUT_S,
@@ -442,7 +461,11 @@ def _download_python_api(
         # socket fails fast and the retries above re-drive it, instead
         # of one hung read eating the job's whole wall.
         "socket_timeout": YT_DLP_SOCKET_TIMEOUT_S,
+        # noplaylist parity with the CLI backend's --no-playlist.
+        "noplaylist": playlist != "all",
     }
+    if playlist == "all" and playlist_cap:
+        options["playlistend"] = int(playlist_cap)
     _cookie_opts = ({"cookiefile": cookies_file} if cookies_file
                     else ytdlp_cookie_opts_for(url))
     if _cookie_opts:
@@ -605,10 +628,13 @@ def _download_python_api(
             path = max(fresh, key=lambda p: p.stat().st_size)
     if path is None:
         raise MediaError("download reported success but produced no file")
+    paths = [str(p) for p in _fresh_files(target_dir, before)] or [str(path)]
     return {
-        "url": url, "path": str(path), "bytes": path.stat().st_size,
+        "url": url, "path": str(path), "paths": paths,
+        "bytes": path.stat().st_size,
         "title": (info or {}).get("title", ""), "extractor": "yt_dlp",
         "seconds": round(time.perf_counter() - started, 2),
+        "playlist": playlist,
     }
 
 
@@ -621,16 +647,22 @@ def _download_cli(
     started: float,
     cookies_file: str = "",
     proxy: str = "",
+    playlist: str = "single",
+    playlist_cap: int | None = None,
 ) -> dict[str, Any]:
     from ..media.cookies import ytdlp_cookie_args_for
     _cookie_args = (["--cookies", cookies_file] if cookies_file
                     else ytdlp_cookie_args_for(url))
     if _cookie_args:
         _log.debug("yt-dlp: using cookies from %s", _cookie_args[-1])
+    playlist_args = (["--yes-playlist"]
+                     + (["--playlist-end", str(int(playlist_cap))]
+                        if playlist_cap else [])
+                     if playlist == "all" else ["--no-playlist"])
     argv = [
         "yt-dlp", "-f", format_spec, "-o", str(target_dir / "%(title).120B [%(id)s].%(ext)s"),
-        "--no-playlist", "--retries", "3", "--newline",
-    ] + _cookie_args + (["--proxy", proxy] if proxy else []) + [url]
+        "--retries", "3", "--newline",
+    ] + playlist_args + _cookie_args + (["--proxy", proxy] if proxy else []) + [url]
     if audio_only:
         # --embed-metadata: same reason as the FFmpegMetadata
         # postprocessor on the Python-API path — the file must carry
@@ -746,9 +778,12 @@ def _download_cli(
         path = max(fresh, key=lambda p: p.stat().st_size)
     if path is None:
         raise MediaError("yt-dlp produced no file")
+    paths = [str(p) for p in fresh] or [str(path)]
     return {
-        "url": url, "path": str(path), "bytes": path.stat().st_size,
+        "url": url, "path": str(path), "paths": paths,
+        "bytes": path.stat().st_size,
         "extractor": "yt-dlp-cli", "seconds": round(time.perf_counter() - started, 2),
+        "playlist": playlist,
     }
 
 
@@ -821,16 +856,30 @@ def register(registry: Any) -> None:
 
     @registry.register(
         "media_download",
-        description="Download video or audio from a URL (yt-dlp when available, direct HTTP otherwise).",
+        description=("Download video or audio from a URL via the canonical "
+                     "download service (full fallback chain + platform "
+                     "routing). Knobs: want=video|audio|image|gif|file, "
+                     "quality=best|1080p|720p|480p|360p|<height>p, "
+                     "size_policy=none|platform|step_down|shrink|document|"
+                     "refuse, max_mb (0=unlimited), playlist=single|all, "
+                     "swarm, format_spec (custom yt-dlp selector)."),
         capability=Capability.NET_DOWNLOAD,
     )
     def media_download(
         url: str,
         *,
         audio_only: bool = False,
-        format_spec: str = "bestvideo*+bestaudio/best",
+        format_spec: str = "",
         timeout: float = 1800.0,
         page_url: str = "",
+        want: str = "",
+        quality: str = "best",
+        size_policy: str = "",
+        max_mb: float = 0,
+        playlist: str = "single",
+        playlist_cap: int = 0,
+        swarm: bool = False,
+        dest_dir: str = "",
     ) -> dict[str, Any]:
         """Download with the full fallback chain: direct (yt-dlp, retry +
         backoff) → kit → connector streams (SoundCloud) → proxy lab →
@@ -841,19 +890,40 @@ def register(registry: Any) -> None:
         YouTube watch page or a download-blog post) when it differs from
         ``url`` itself.
         """
-        from ..media.downloader import MediaDownloader
+        from ..media.download_service import (
+            DownloadRequest,
+            download_media,
+        )
 
-        downloader = MediaDownloader(context)
-        report = downloader.download(
-            url, audio_only=audio_only, format_spec=format_spec,
-            page_url=page_url, timeout=timeout)
-        if not report.ok:
-            raise MediaError(report.summary())
+        # Canonical service, chain strategy: any-file semantics and
+        # the full fallback chain, with the unified knobs mapped.
+        # A caller-named format_spec is custom quality; the old
+        # default spec is just quality=best.
+        custom = format_spec if format_spec and format_spec != \
+            "bestvideo*+bestaudio/best" else ""
+        svc = download_media(DownloadRequest(
+            url=url, want=want or ("audio" if audio_only else "file"),
+            quality="custom" if custom else quality,
+            format_spec=custom, timeout=timeout, page_url=page_url,
+            size_policy=size_policy or None,
+            max_bytes=(int(max_mb * 1024 * 1024) if max_mb else None),
+            playlist=playlist,
+            playlist_cap=(playlist_cap or None), swarm=swarm,
+            dest_dir=dest_dir or None, context=context,
+            delivery="save", route="chain", source_door="media_download"))
+        if not svc.ok:
+            raise MediaError(
+                svc.likely_cause or svc.failure or "download failed")
         result = {
-            "url": url, "path": report.path, "bytes": report.size_bytes,
-            "title": report.title, "extractor": report.extractor,
-            "seconds": report.total_s,
-            "stages": report.tried(),
+            "url": url, "path": svc.path, "paths": svc.paths,
+            "bytes": svc.size_bytes,
+            "title": svc.title, "extractor": svc.service or svc.route,
+            "seconds": svc.seconds,
+            "stages": svc.stages,
+            "kind": svc.kind, "quality": svc.quality,
+            "format_spec": svc.format_spec, "route": svc.route,
+            "platform": svc.platform, "size_policy": svc.size_policy,
+            "over_cap": svc.over_cap, "delivery_hint": svc.delivery_hint,
         }
         db = getattr(context, "db", None) if context is not None else None
         if db is not None:
