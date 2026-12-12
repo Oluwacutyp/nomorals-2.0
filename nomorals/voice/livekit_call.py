@@ -183,9 +183,19 @@ VIDEO_DEFAULT_SIZE = (640, 360)
 VIDEO_DEFAULT_FPS = 15.0
 #: One snapshot PNG per publisher at most this often.
 VIDEO_SNAPSHOT_EVERY_S = 1.0
-#: Inbound video frames held at once; the pump drops the oldest when
-#: the session is slower than the room (video never blocks the pump).
-VIDEO_MAX_QUEUE_FRAMES = 8
+#: Inbound video frames held at once; 0 = unbounded (the default).
+#: ``NM_VOICE_LIVEKIT_VIDEO_QUEUE_FRAMES`` > 0 bounds it — the pump
+#: then drops the oldest when the session is slower than the room
+#: (video never blocks the pump). Read at transport construction.
+def video_max_queue_frames() -> int:
+    try:
+        return max(0, int(os.environ.get(
+            "NM_VOICE_LIVEKIT_VIDEO_QUEUE_FRAMES", "") or 0))
+    except ValueError:
+        return 0
+
+
+VIDEO_MAX_QUEUE_FRAMES = 0  # legacy name; see video_max_queue_frames()
 
 
 class LiveKitUnavailable(Exception):
@@ -543,7 +553,7 @@ class RtcTransport:
         self._video_height = video_height
         self._video_source: Any = None
         self._inbound_video: queue.Queue = queue.Queue(
-            maxsize=VIDEO_MAX_QUEUE_FRAMES)
+            maxsize=video_max_queue_frames())
         self._video_publishers: set[str] = set()
         self._video_publishers_lock = threading.Lock()
         self._video_streams: dict[str, Any] = {}

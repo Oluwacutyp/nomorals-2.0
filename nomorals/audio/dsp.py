@@ -33,6 +33,7 @@ from typing import Any, Sequence
 
 from ..core.logging_setup import get_logger
 from .fingerprint import has_numpy
+from .caps import cap_int
 from .failures import record_failure
 
 _log = logging.getLogger(__name__)
@@ -436,7 +437,10 @@ def phaser(samples: Sequence[float], sr: int, *,
         n = len(samples)
         if n == 0:
             return array("d")
-        st = max(1, min(8, int(stages)))
+        st = max(1, int(stages))
+        _cap = cap_int("phaser_max_stages")
+        if _cap:
+            st = min(_cap, st)
         d = max(0.0, min(1.0, float(depth)))
         rate = max(0.05, float(rate_hz))
         # per-stage allpass state with LFO-modulated coefficient
@@ -849,7 +853,10 @@ def echo(samples: Sequence[float], sr: int, *,
             return array("d")
         d = max(1, int(delay_ms / 1000.0 * sr))
         out = array("d", samples)
-        taps = min(repeats, 8)
+        taps = max(0, int(repeats))
+        _cap = cap_int("echo_max_taps")
+        if _cap:
+            taps = min(_cap, taps)
         for r in range(1, taps + 1):
             g = decay ** r
             off = d * r

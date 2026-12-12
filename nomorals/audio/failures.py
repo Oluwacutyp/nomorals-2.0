@@ -30,9 +30,16 @@ from nomorals.core import failure_store as _failure_store
 __all__ = ["Failure", "record_failure", "recent_failures",
            "failure_count", "clear_failures", "format_failures"]
 
-#: Ring size: enough to see a failing site's history, small enough to
-#: never grow. Oldest entries drop off silently by design.
+#: Legacy ring size. Effective size is NM_AUDIO_FAILURE_LEDGER_MAX
+#: via :mod:`nomorals.audio.caps` — 0/unlimited by default.
 _MAX_FAILURES = 200
+
+
+def _ledger_maxlen() -> int | None:
+    from .caps import cap_int
+
+    value = cap_int("failure_ledger_max")
+    return value if value > 0 else None
 
 
 @dataclass(frozen=True)
@@ -45,7 +52,7 @@ class Failure:
     message: str
 
 
-_ledger: deque[Failure] = deque(maxlen=_MAX_FAILURES)
+_ledger: deque[Failure] = deque(maxlen=_ledger_maxlen())
 _lock = threading.Lock()
 _total = 0
 
@@ -94,7 +101,8 @@ def recent_failures(limit: int = 20) -> list[Failure]:
     with _lock:
         _ensure_loaded()
         items = list(_ledger)
-    return items[::-1][:max(0, limit)]
+    items = items[::-1]
+    return items[:limit] if limit else items
 
 
 def failure_count() -> int:

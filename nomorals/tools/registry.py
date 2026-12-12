@@ -3385,7 +3385,8 @@ class ToolRegistry:
             "map", "macros", "mcp_client", "media", "media_edit", "media_gen", "media_director", "media_pipeline", "animato", "shorts", "trendclip", "metadata",
             "board",  # whiteboard organ (Excalidraw/Tldraw)
             "bgremove",  # one-shot background removal (Remove.bg core)
-            "music", "studio", "songrecon",
+            "music", "studio", "songrecon", "audio_standalone", "media_edit_standalone",
+            "visuals_standalone", "voice_standalone",
             "network", "osint", "osint_people", "parsers",
             "prompt_compiler",
             "skill_compiler",

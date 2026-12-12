@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.failure_store import home_dir as _devon_home_dir
+from .limits import env_float
 
 __all__ = [
     "DEFAULT_IDLE_SECONDS",
@@ -41,7 +42,8 @@ __all__ = [
     "run_visual_idle_tick_once",
 ]
 
-#: danpeg's threshold: 3.0 s of no input.
+#: danpeg's threshold: 3.0 s of no input, owner-overridable via
+#: NM_VISUALS_IDLE_SECONDS.
 DEFAULT_IDLE_SECONDS = 3.0
 
 IDLE_JOB = "visual idle tick"
@@ -56,9 +58,11 @@ _OPEN_PLAN_STATES = ("running",)
 class IdleTrigger:
     """A breakpoint detector with the acted-since-last-check gate."""
 
-    def __init__(self, *, threshold_seconds: float = DEFAULT_IDLE_SECONDS,
+    def __init__(self, *, threshold_seconds: float | None = None,
                  home: Path | str | None = None) -> None:
-        self.threshold_seconds = float(threshold_seconds)
+        self.threshold_seconds = float(
+            env_float("NM_VISUALS_IDLE_SECONDS", DEFAULT_IDLE_SECONDS)
+            if threshold_seconds is None else threshold_seconds)
         self._home = home
         self._last_activity: float | None = None
         self._acted = False

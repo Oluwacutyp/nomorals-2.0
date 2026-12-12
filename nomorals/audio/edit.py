@@ -57,6 +57,7 @@ from typing import Any, Callable, Sequence
 
 from ..core.logging_setup import get_logger
 from ..media_edit.captions import Word
+from .caps import cap, subprocess_timeout
 from .failures import record_failure
 
 _log = get_logger(__name__)
@@ -240,7 +241,7 @@ def enhance_audio(audio: str | os.PathLike[str], *,
                           ("highpass+lowpass", "highpass=f=60,lowpass=f=15000")):
             try:
                 run_ffmpeg(["-i", str(p), "-af", af, "-ar", "16000", "-ac", "1",
-                            str(out)], timeout=300.0)
+                            str(out)], timeout=subprocess_timeout(300.0))
                 if out.exists() and out.stat().st_size > 0:
                     return {"ok": True, "output": str(out), "filter": label,
                             "engine": "ffmpeg"}
@@ -266,7 +267,7 @@ def _enhance_native(p: Path, out: Path, profile: str = "voice") -> dict[str, Any
         from .dsp import enhance, write_mono_wav
         from .fingerprint import read_mono, AudioReadError
         try:
-            samples, sr = read_mono(p, target_sr=22050, max_seconds=1800.0)
+            samples, sr = read_mono(p, target_sr=22050, max_seconds=cap("edit_max_seconds"))
         except AudioReadError as exc:
             return {"ok": False, "reason": str(exc), "engine": "devon"}
         res = enhance(samples, sr, profile=profile)
@@ -313,7 +314,7 @@ def _splice(audio: str | os.PathLike[str],
                 norm = str(Path(part).with_name(
                     f"{Path(part).stem}-norm.wav"))
                 run_ffmpeg(["-i", part, "-ar", str(sample_rate), "-ac", "1",
-                            norm], timeout=300.0)
+                            norm], timeout=subprocess_timeout(300.0))
                 Path(part).unlink(missing_ok=True)
                 part = norm
             parts.append(part)
@@ -494,7 +495,7 @@ def find_silences(audio: str | os.PathLike[str], *,
     """
     try:
         from .fingerprint import read_mono
-        samples, sr = read_mono(audio, target_sr=16000, max_seconds=3600.0)
+        samples, sr = read_mono(audio, target_sr=16000, max_seconds=cap("edit_max_seconds"))
         n = len(samples)
         if n < sr:
             return []
@@ -636,7 +637,7 @@ def _silence_wav(duration_s: float, sample_rate: int,
                     f"anullsrc=r={sr}:cl=mono",
                     "-t", f"{max(0.01, duration_s):.3f}",
                     "-ar", str(sr), "-ac", "1", str(out)],
-                   timeout=120.0)
+                   timeout=subprocess_timeout(120.0))
         return str(out) if out.exists() else None
     except Exception:  # noqa: BLE001
         return None
@@ -718,7 +719,7 @@ def _normalize_wav(path: str | os.PathLike[str], sample_rate: int,
         p = Path(path)
         out = (Path(out_dir) if out_dir else p.parent) / f"{p.stem}-norm.wav"
         run_ffmpeg(["-i", str(p), "-ar", str(sample_rate), "-ac", "1",
-                    str(out)], timeout=300.0)
+                    str(out)], timeout=subprocess_timeout(300.0))
         return str(out) if out.exists() else None
     except Exception:  # noqa: BLE001
         return None
@@ -977,7 +978,7 @@ def apply_fx(audio: str | os.PathLike[str], chain_spec: str, *,
                               f"{known}" + (f" (unknown: {', '.join(unknown)})"
                                              if unknown else "")}
         try:
-            samples, sr = read_mono(p, target_sr=22050, max_seconds=1800.0)
+            samples, sr = read_mono(p, target_sr=22050, max_seconds=cap("edit_max_seconds"))
         except AudioReadError as exc:
             return {"ok": False, "reason": str(exc)}
         out_samples = chain.run(samples, sr)
@@ -1024,8 +1025,8 @@ def duck_audio(voice: str | os.PathLike[str], bed: str | os.PathLike[str], *,
         if not pb.exists():
             return {"ok": False, "reason": f"no such bed file: {bed}"}
         try:
-            vs, sr = read_mono(pv, target_sr=24000, max_seconds=3600.0)
-            bs, _ = read_mono(pb, target_sr=24000, max_seconds=3600.0)
+            vs, sr = read_mono(pv, target_sr=24000, max_seconds=cap("edit_max_seconds"))
+            bs, _ = read_mono(pb, target_sr=24000, max_seconds=cap("edit_max_seconds"))
         except AudioReadError as exc:
             return {"ok": False, "reason": str(exc)}
         ducked_bed = duck_under(bs, vs, sr, duck_db=duck_db)
@@ -1145,6 +1146,7 @@ def nl_audio_intent(text: str) -> dict[str, Any] | None:
 
 _USAGE = (
     "🎙️ /audio — transcript-as-timeline audio editing (owner only)\n"
+    "  /audio status — backends, engines, caps (honest)\n"
     "  /audio edit <file> [lang] — transcribe with word timings\n"
     "  /audio fillers <file> [lang] — cut filler words (um, uh, you know, ẹẹm…)\n"
     "  /audio silences <file> — tighten long silences, keep pacing human\n"
@@ -1179,6 +1181,9 @@ def control_audio(tail: str, *, context: Any = None,
         if not parts:
             return _USAGE
         verb = parts[0].lower()
+        if verb in ("status", "backends", "caps"):
+            from .standalone import format_audio_status
+            return format_audio_status()
         if verb == "edit" and len(parts) >= 2:
             t = transcript_edit(parts[1],
                                 language=parts[2] if len(parts) > 2 else "en")

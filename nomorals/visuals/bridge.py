@@ -7,7 +7,8 @@ constant-time compare, hot-reloadable), ``/health`` the only
 unauthenticated route, a "dangerous tier" that requires the token
 even when auth is disabled for read-only routes, Host-header
 validation against 127.0.0.1/localhost (DNS-rebinding defense), and
-600 req/60s per-IP rate limiting.
+per-IP rate limiting only when the owner sets
+NM_VISUALS_BRIDGE_RATE_REQUESTS (0/unset = unlimited).
 
 Devon's bridge is stdlib-only (``http.server``) and stricter in the
 ways that matter:
@@ -44,10 +45,15 @@ from ..core.failure_store import home_dir as _devon_home_dir
 from .annotations import get_board
 from .flight import flight_frames
 from .interactive import write_interactive_page
+from .limits import env_float, env_int
 from .tags import parse_tags, tags_to_annotations
 
 __all__ = [
     "DEFAULT_BRIDGE_PORT",
+    "bridge_status",
+    "max_body_bytes",
+    "rate_limit_requests",
+    "rate_limit_window_s",
     "SceneBridgeServer",
     "load_or_create_token",
     "start_bridge",
@@ -61,11 +67,28 @@ DEFAULT_BRIDGE_PORT = 18723
 TOKEN_FILENAME = "bridge_token"
 SERVICE_NAME = "devon-scene-bridge"
 
-#: Max request body: 1 MiB (a scene spec is kilobytes).
-_MAX_BODY_BYTES = 1024 * 1024
-#: Per-IP rate limit: 600 requests per 60 s (clickyX's numbers).
-_RATE_LIMIT_REQUESTS = 600
+#: No hard caps: body size and per-IP rate are owner knobs
+#: (NM_VISUALS_BRIDGE_MAX_BODY_BYTES / _RATE_REQUESTS; 0/unset =
+#: unlimited — clickyX hard-capped at 1 MiB and 600 req/60 s).
+#: The rate window defaults to 60 s
+#: (NM_VISUALS_BRIDGE_RATE_WINDOW_S; 0 = all-time window).
+_MAX_BODY_BYTES = 0
+_RATE_LIMIT_REQUESTS = 0
 _RATE_LIMIT_WINDOW_S = 60.0
+
+
+def max_body_bytes() -> int:
+    return env_int("NM_VISUALS_BRIDGE_MAX_BODY_BYTES", _MAX_BODY_BYTES)
+
+
+def rate_limit_requests() -> int:
+    return env_int("NM_VISUALS_BRIDGE_RATE_REQUESTS",
+                   _RATE_LIMIT_REQUESTS)
+
+
+def rate_limit_window_s() -> float:
+    return env_float("NM_VISUALS_BRIDGE_RATE_WINDOW_S",
+                     _RATE_LIMIT_WINDOW_S)
 
 #: Hosts the bridge answers for (DNS-rebinding defense).
 _ALLOWED_HOSTS = ("127.0.0.1", "localhost")
@@ -125,17 +148,21 @@ class SceneBridgeServer(ThreadingHTTPServer):
         self.home = home
         self.board = get_board(home)
         self.cursor: tuple[float, float, int] = self.board.cursor
-        self.rate_limit = _RATE_LIMIT_REQUESTS
-        self.rate_window_s = _RATE_LIMIT_WINDOW_S
+        self.rate_limit = rate_limit_requests()
+        self.rate_window_s = rate_limit_window_s()
+        self.max_body_bytes = max_body_bytes()
         self._hits: dict[str, list[float]] = {}
         self._hits_lock = threading.Lock()
         super().__init__(address, _SceneBridgeHandler)
 
     def rate_limited(self, ip: str) -> bool:
+        if not self.rate_limit or self.rate_limit <= 0:
+            return False  # 0 = unlimited, the default
         now = time.time()
         with self._hits_lock:
             hits = [t for t in self._hits.get(ip, [])
-                    if now - t < self.rate_window_s]
+                    if self.rate_window_s <= 0
+                    or now - t < self.rate_window_s]
             if len(hits) >= self.rate_limit:
                 self._hits[ip] = hits
                 return True
@@ -165,8 +192,11 @@ class _SceneBridgeHandler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             return None
-        if length <= 0 or length > _MAX_BODY_BYTES:
-            return {} if length == 0 else None
+        cap = getattr(self.server, "max_body_bytes", 0) or 0
+        if length < 0 or (cap > 0 and length > cap):
+            return None
+        if length == 0:
+            return {}
         raw = self.rfile.read(length)
         try:
             parsed = json.loads(raw.decode("utf-8"))
@@ -342,7 +372,7 @@ class _SceneBridgeHandler(BaseHTTPRequestHandler):
                 shape=str(body.get("shape", "")),
                 text=str(body.get("text", "")),
                 screen=int(body.get("screen", 1) or 1),
-                timeout_ms=int(body.get("timeout_ms", 5000) or 5000),
+                timeout_ms=int(body["timeout_ms"]) if body.get("timeout_ms") is not None else env_int("NM_VISUALS_ANNOTATION_TIMEOUT_MS", 5000),
             )
         except (TypeError, ValueError) as exc:
             self._json(400, {"ok": False, "error": str(exc)})
@@ -401,18 +431,44 @@ def _default_page_path(home: Path | str | None) -> str:
     return str(base / "visuals" / f"scene-{new_id()[:8]}.html")
 
 
+#: Bridges running in THIS process, by port — so status surfaces
+#: report a measured fact instead of guessing from a token file.
+_RUNNING: dict[int, SceneBridgeServer] = {}
+
+
+def bridge_status(home: Path | str | None = None) -> dict[str, Any]:
+    """Honest bridge state: running ports in this process, the
+    configured port/limits, and whether a token exists (fingerprint
+    only — the token itself is never returned)."""
+    return {
+        "running_ports": sorted(_RUNNING),
+        "running": bool(_RUNNING),
+        "configured_port": env_int("NM_VISUALS_BRIDGE_PORT",
+                                   DEFAULT_BRIDGE_PORT),
+        "host": "127.0.0.1",
+        "token_fingerprint": bridge_fingerprint(home),
+        "max_body_bytes": max_body_bytes(),
+        "rate_limit_requests": rate_limit_requests(),
+        "rate_limit_window_s": rate_limit_window_s(),
+        "auth": "bearer token required on every route except /health",
+    }
+
+
 def start_bridge(home: Path | str | None = None, *,
-                 port: int = DEFAULT_BRIDGE_PORT) -> SceneBridgeServer:
+                 port: int | None = None) -> SceneBridgeServer:
     """Start the bridge on 127.0.0.1:port (daemon thread).
 
     The token is created on first run. The server object is
     returned; :func:`stop_bridge` shuts it down.
     """
     load_or_create_token(home)
-    server = SceneBridgeServer(("127.0.0.1", port), home=home)
+    chosen = (port if port is not None else
+              env_int("NM_VISUALS_BRIDGE_PORT", DEFAULT_BRIDGE_PORT))
+    server = SceneBridgeServer(("127.0.0.1", chosen), home=home)
     thread = threading.Thread(target=server.serve_forever,
                               name="devon-scene-bridge", daemon=True)
     thread.start()
+    _RUNNING[int(server.server_address[1])] = server  # actual port (0 = ephemeral)
     return server
 
 
@@ -422,6 +478,9 @@ def stop_bridge(server: SceneBridgeServer) -> None:
         server.shutdown()
     finally:
         server.server_close()
+        for port, running in list(_RUNNING.items()):
+            if running is server:
+                del _RUNNING[port]
 
 
 def bridge_fingerprint(home: Path | str | None = None) -> str:

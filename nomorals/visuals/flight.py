@@ -25,18 +25,23 @@ from __future__ import annotations
 
 import math
 
+from .limits import env_float
+
 __all__ = ["flight_duration", "flight_frames"]
 
-#: Duration floor/ceiling in seconds (farzaa: clamp(dist/800, 0.6, 1.4)).
+#: farzaa's tuned numbers, now owner knobs (see .limits): duration
+#: floor 0.6 s (NM_VISUALS_FLIGHT_MIN_DURATION_S, 0 = no floor),
+#: NO duration ceiling by default (NM_VISUALS_FLIGHT_MAX_DURATION_S,
+#: 0 = unlimited; farzaa hard-clamped at 1.4), speed 800 px/s
+#: (NM_VISUALS_FLIGHT_SPEED_PX_PER_S), arc lift distance x 0.2 with
+#: NO ceiling by default (NM_VISUALS_FLIGHT_MAX_ARC_PX, 0 =
+#: unlimited; farzaa hard-clamped at 80 px), applied along the
+#: perpendicular so the arc works in any direction.
 _MIN_DURATION_S = 0.6
-_MAX_DURATION_S = 1.4
-#: Pixels per second of flight (farzaa: distance / 800).
+_MAX_DURATION_S = 0.0  # 0 = unlimited (the default)
 _SPEED_PX_PER_S = 800.0
-#: Arc lift: min(distance x 0.2, 80) px (farzaa), applied along the
-#: perpendicular so the arc works in any direction (clickyX's fix
-#: for the vertical-lift case, where "up" is along the flight).
 _ARC_FRACTION = 0.2
-_MAX_ARC_PX = 80.0
+_MAX_ARC_PX = 0.0  # 0 = unlimited (the default)
 #: Mid-flight scale pulse (farzaa: 1 + 0.3 * sin(pi * progress)).
 _PULSE = 0.3
 
@@ -49,12 +54,30 @@ def _px(start: tuple[float, float], end: tuple[float, float],
 
 def flight_duration(start: tuple[float, float],
                     end: tuple[float, float], *,
-                    width: int = 1280, height: int = 720) -> float:
-    """Seconds for a flight: distance-scaled, clamped to 0.6..1.4s."""
+                    width: int = 1280, height: int = 720,
+                    max_duration_s: float | None = None,
+                    min_duration_s: float | None = None,
+                    speed_px_per_s: float | None = None) -> float:
+    """Seconds for a flight: distance / speed, floored, and capped
+    only when the owner set a cap (explicit arg wins, then
+    NM_VISUALS_FLIGHT_MAX_DURATION_S; 0/unset = unlimited)."""
     x1, y1, x2, y2 = _px(start, end, width, height)
     distance = math.hypot(x2 - x1, y2 - y1)
-    return min(_MAX_DURATION_S,
-               max(_MIN_DURATION_S, distance / _SPEED_PX_PER_S))
+    speed = (speed_px_per_s if speed_px_per_s is not None else
+             env_float("NM_VISUALS_FLIGHT_SPEED_PX_PER_S",
+                       _SPEED_PX_PER_S))
+    floor = (min_duration_s if min_duration_s is not None else
+             env_float("NM_VISUALS_FLIGHT_MIN_DURATION_S",
+                       _MIN_DURATION_S))
+    cap = (max_duration_s if max_duration_s is not None else
+           env_float("NM_VISUALS_FLIGHT_MAX_DURATION_S",
+                     _MAX_DURATION_S))
+    duration = distance / speed if speed > 0 else 0.0
+    if floor > 0:
+        duration = max(floor, duration)
+    if cap > 0:
+        duration = min(cap, duration)
+    return duration
 
 
 def _smoothstep(t: float) -> float:
@@ -64,7 +87,10 @@ def _smoothstep(t: float) -> float:
 def flight_frames(start: tuple[float, float],
                   end: tuple[float, float], *,
                   width: int = 1280, height: int = 720,
-                  fps: int = 60) -> list[dict[str, float]]:
+                  fps: int = 60,
+                  max_duration_s: float | None = None,
+                  max_arc_px: float | None = None
+                  ) -> list[dict[str, float]]:
     """The whole flight as frames: ``t`` (seconds), ``x``/``y``
     (0..1), ``angle`` (degrees, tangent + 90deg — the glyph points
     up at 0deg), ``scale`` (1 at both ends, pulsing mid-flight).
@@ -75,8 +101,15 @@ def flight_frames(start: tuple[float, float],
     x1, y1, x2, y2 = _px(start, end, width, height)
     dx, dy = x2 - x1, y2 - y1
     distance = math.hypot(dx, dy)
-    duration = flight_duration(start, end, width=width, height=height)
-    lift = min(distance * _ARC_FRACTION, _MAX_ARC_PX)
+    duration = flight_duration(start, end, width=width, height=height,
+                               max_duration_s=max_duration_s)
+    arc_fraction = env_float("NM_VISUALS_FLIGHT_ARC_FRACTION",
+                             _ARC_FRACTION)
+    arc_cap = (max_arc_px if max_arc_px is not None else
+               env_float("NM_VISUALS_FLIGHT_MAX_ARC_PX", _MAX_ARC_PX))
+    lift = distance * arc_fraction
+    if arc_cap > 0:
+        lift = min(lift, arc_cap)
     # Perpendicular unit vector — (dy, -dx) lifts "up" on screen
     # for a left-to-right flight (screen y grows downward).
     perp = ((dy / distance, -dx / distance) if distance > 0

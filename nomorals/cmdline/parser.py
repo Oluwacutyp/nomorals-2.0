@@ -64,6 +64,7 @@ CLI_ALIASES: dict[str, list[str]] = {
     "fmt": [],
     "consensus": [],
     "papergraph": [],
+    "visuals": [],
     "scholar": [],
     "readpaper": [],
     "soundtrack": [],
@@ -5829,6 +5830,21 @@ def _parser() -> argparse.ArgumentParser:
                               help="deeper pool: 100 seed references, 50 citers, 60 nodes")
     papergraph_p.add_argument("--json", action="store_true",
                               help="Output as JSON")
+
+    visuals_p = sub.add_parser(
+        "visuals", aliases=CLI_ALIASES["visuals"],
+        help="visuals organ — scene render, codegraph, bridge, honest status",
+        description=("nm visuals status|probe|render|codegraph|bridge|profile [--json]\n"
+                     "The visuals organ standalone surface: measured backend/"
+                     "renderer status, a real render probe, codegraph scenes, "
+                     "and the localhost bridge. Caps are NM_VISUALS_* env, "
+                     "0=unlimited."),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    visuals_p.add_argument("visuals_query", nargs="*", default=[],
+                           help="status|probe|render|codegraph|bridge|profile …")
+    visuals_p.add_argument("--json", action="store_true",
+                           help="Output as JSON")
 
     scholar_p = sub.add_parser(
         "scholar", aliases=CLI_ALIASES["scholar"],

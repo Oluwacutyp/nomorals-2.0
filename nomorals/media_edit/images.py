@@ -39,7 +39,14 @@ def _require_pillow() -> Any:
 
 
 def load_image(path: str | os.PathLike[str]) -> Any:
-    """Load an image with EXIF auto-orientation applied (phone photos)."""
+    """Load an image with EXIF auto-orientation applied (phone photos).
+
+    No size cap by default; NM_MEDIA_EDIT_MAX_IMAGE_BYTES opts into one
+    (0/unset = unlimited, see :mod:`.limits`)."""
+    from .limits import check_file_size, max_image_bytes
+    if Path(path).exists():
+        check_file_size(path, max_image_bytes(), kind="image",
+                        env_name="NM_MEDIA_EDIT_MAX_IMAGE_BYTES")
     Image = _require_pillow()
     from PIL import ImageOps
     try:
@@ -198,42 +205,132 @@ def _parse_aspect(aspect: str) -> float:
             f"bad aspect ratio {aspect!r}; use e.g. '1:1' or '16:9'") from None
 
 
-def _smart_crop_box(img: Any, target_w: int, target_h: int) -> tuple[int, int, int, int]:
-    """Pick the crop window with the highest edge energy (simple saliency)."""
-    from PIL import ImageFilter
-    small = img.convert("L").resize((64, 64))
-    edges = small.filter(ImageFilter.FIND_EDGES)
-    px = edges.load()
-    # Map target window back onto the 64x64 energy map.
-    sx = img.width / 64
-    sy = img.height / 64
-    win_w = max(1, round(target_w / sx))
-    win_h = max(1, round(target_h / sy))
-    best, best_xy = -1.0, (0, 0)
-    step = 4
-    for y in range(0, 64 - win_h + 1, step):
-        row = 0.0
-        for x in range(0, 64 - win_w + 1, step):
-            # coarse energy: sum of edge brightness in the window
-            e = 0
-            for yy in range(y, min(y + win_h, 64), 2):
-                for xx in range(x, min(x + win_w, 64), 2):
-                    e += px[xx, yy]
-            if e > best:
-                best, best_xy = e, (x, y)
-    bx, by = best_xy
-    left = min(img.width - target_w, round(bx * sx))
-    top = min(img.height - target_h, round(by * sy))
-    return max(0, left), max(0, top), max(0, left) + target_w, max(0, top) + target_h
+# ---------------------------------------------------------------------------
+# smart crop: edge | saliency | center (NM_MEDIA_EDIT_SMART_CROP_MODE)
+# ---------------------------------------------------------------------------
+# "saliency" is a real visual-saliency signal, not edge density renamed:
+# OpenCV-contrib StaticSaliencySpectralResidual when cv2.saliency is
+# importable, else a Pillow center-surround map (local contrast vs a
+# heavily blurred surround + colour saturation + a light edge term) —
+# the classic Itti-style conspicuity combination, no ML model needed.
+# "edge" keeps the old FIND_EDGES energy for anyone who prefers it;
+# "center" is a centre-Gaussian prior.  smart_crop_info() reports
+# honestly which engine served a given box.
 
+_SALIENCY_GRID = 128  # analysis grid (long side); scoring is integral-image
+
+
+def _saliency_engine() -> str:
+    try:
+        import cv2
+        if hasattr(cv2, "saliency"):
+            return "opencv-spectral-residual"
+    except Exception:  # noqa: BLE001 - optional dep probe
+        pass
+    return "pillow-center-surround"
+
+
+def saliency_map(img: Any, mode: str | None = None) -> tuple[Any, str]:
+    """(grayscale saliency image on the analysis grid, engine name)."""
+    from PIL import Image, ImageChops, ImageEnhance, ImageFilter
+    from .limits import smart_crop_mode
+    mode = smart_crop_mode(mode)
+    w, h = img.width, img.height
+    scale = _SALIENCY_GRID / max(w, h)
+    gw, gh = max(8, round(w * scale)), max(8, round(h * scale))
+    small = img.convert("RGB").resize((gw, gh))
+    if mode == "center":
+        import math
+        grid = Image.new("L", (gw, gh))
+        px = grid.load()
+        for y in range(gh):
+            for x in range(gw):
+                d2 = ((x / gw - 0.5) ** 2 + (y / gh - 0.5) ** 2) / 0.08
+                px[x, y] = int(255 * math.exp(-d2))
+        return grid, "center-gaussian"
+    if mode == "edge":
+        return small.convert("L").filter(ImageFilter.FIND_EDGES), "edge-energy"
+    # saliency: prefer OpenCV-contrib spectral residual when present.
+    try:
+        import cv2
+        import numpy as np
+        if hasattr(cv2, "saliency"):
+            arr = cv2.cvtColor(np.asarray(small), cv2.COLOR_RGB2BGR)
+            sal = cv2.saliency.StaticSaliencySpectralResidual_create()
+            ok, smap = sal.computeSaliency(arr)
+            if ok:
+                norm = cv2.normalize(smap, None, 0, 255,
+                                     cv2.NORM_MINMAX).astype("uint8")
+                return Image.fromarray(norm), "opencv-spectral-residual"
+    except Exception as exc:  # noqa: BLE001 - fall back, honestly named
+        _log.debug("cv2 saliency unavailable (%s); Pillow map", exc)
+    gray = small.convert("L")
+    surround = gray.filter(ImageFilter.GaussianBlur(max(2.0, gw / 16.0)))
+    contrast = ImageChops.difference(gray, surround)  # center-surround
+    saturation = small.convert("HSV").split()[1]
+    edges = gray.filter(ImageFilter.FIND_EDGES)
+    # conspicuity blend: contrast dominates, saturation next, edges light
+    blend = ImageChops.add(
+        ImageChops.add(ImageEnhance.Brightness(contrast).enhance(1.6),
+                       ImageEnhance.Brightness(saturation).enhance(0.7)),
+        ImageEnhance.Brightness(edges).enhance(0.35))
+    return blend.filter(ImageFilter.GaussianBlur(1.5)), \
+        "pillow-center-surround"
+
+
+def _best_window(smap: Any, img_w: int, img_h: int,
+                 target_w: int, target_h: int) -> tuple[int, int, int, int]:
+    """Highest-saliency window of target size via an integral image."""
+    gw, gh = smap.width, smap.height
+    win_w = min(gw, max(1, round(target_w / img_w * gw)))
+    win_h = min(gh, max(1, round(target_h / img_h * gh)))
+    px = smap.load()
+    integral = [[0.0] * (gw + 1) for _ in range(gh + 1)]
+    for y in range(gh):
+        row_sum = 0.0
+        for x in range(gw):
+            row_sum += px[x, y]
+            integral[y + 1][x + 1] = integral[y][x + 1] + row_sum
+    best, best_xy = -1.0, (0, 0)
+    for y in range(gh - win_h + 1):
+        for x in range(gw - win_w + 1):
+            total = (integral[y + win_h][x + win_w] - integral[y][x + win_w]
+                     - integral[y + win_h][x] + integral[y][x])
+            # mean, not sum: equal windows, but keeps scores comparable
+            score = total / (win_w * win_h)
+            if score > best:
+                best, best_xy = score, (x, y)
+    bx, by = best_xy
+    left = min(img_w - target_w, max(0, round(bx / gw * img_w)))
+    top = min(img_h - target_h, max(0, round(by / gh * img_h)))
+    return left, top, left + target_w, top + target_h
+
+
+def smart_crop_info(img: Any, target_w: int, target_h: int,
+                    mode: str | None = None) -> dict[str, Any]:
+    """Crop box + which mode/engine actually produced it (honest)."""
+    from .limits import smart_crop_mode
+    resolved = smart_crop_mode(mode)
+    smap, engine = saliency_map(img, resolved)
+    box = _best_window(smap, img.width, img.height, target_w, target_h)
+    return {"box": box, "mode": resolved, "engine": engine}
+
+
+def _smart_crop_box(img: Any, target_w: int, target_h: int,
+                    mode: str | None = None) -> tuple[int, int, int, int]:
+    """Crop window by edge|saliency|center (default: env or saliency)."""
+    return smart_crop_info(img, target_w, target_h, mode)["box"]
 
 def op_crop(img: Any, *,
             box: tuple[int, int, int, int] | None = None,
             aspect: str | None = None,
-            anchor: str = "center") -> Any:
+            anchor: str = "center",
+            smart_mode: str | None = None) -> Any:
     """Crop to an explicit box, or to an aspect ratio with an anchor.
 
-    anchors: center, top, bottom, left, right, smart (edge-energy saliency).
+    anchors: center, top, bottom, left, right, smart.  ``smart_mode``
+    picks the smart signal: edge|saliency|center (default
+    NM_MEDIA_EDIT_SMART_CROP_MODE or saliency).
     """
     if box is not None:
         l, t, r, b = (int(v) for v in box)
@@ -264,7 +361,7 @@ def op_crop(img: Any, *,
     elif anchor == "right":
         left, top = img.width - target_w, (img.height - target_h) // 2
     elif anchor == "smart":
-        return img.crop(_smart_crop_box(img, target_w, target_h))
+        return img.crop(_smart_crop_box(img, target_w, target_h, smart_mode))
     else:
         raise MediaEditError(f"unknown crop anchor {anchor!r}")
     return img.crop((left, top, left + target_w, top + target_h))

@@ -573,6 +573,9 @@ class RuntimeVoiceMixin:
 
         # Unified voice pipeline (#108) subcommands — the architecture under
         # all of Phase 24. Kept under /voice so the chat surface stays one.
+        if verb in ("status", "backends", "caps"):
+            from ...voice.standalone import format_status
+            return format_status()
         if verb in ("pipeline", "engines", "keyterms"):
             from ...audio.pipeline import control_voice as _pipeline_control
             return _pipeline_control(tail or "", context=self.context,

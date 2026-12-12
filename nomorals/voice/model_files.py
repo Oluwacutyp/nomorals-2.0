@@ -82,11 +82,21 @@ class ModelFileError(NoMoralsError, ValueError):
         self.path = path
 
 
+def _env_bytes(name: str, default: int) -> int:
+    try:
+        return max(0, int(os.environ.get(name, "") or default))
+    except ValueError:
+        return default
+
+
 @dataclass(frozen=True)
 class IngestPolicy:
     """Ingest limits as data.
 
-    The byte ceilings are the gate's defaults. Duration bounds are
+    The byte ceilings are protective defaults for untrusted files
+    (a renamed video / zip-bomb guard at the trust boundary), fully
+    configurable: ``NM_VOICE_MAX_AUDIO_BYTES`` /
+    ``NM_VOICE_MAX_MODEL_BYTES``, 0 = unlimited. Duration bounds are
     opt-in (0 = unbounded): clip length is a *quality* axis in this
     codebase — ``probe_reference_audio`` warns and the voice-print
     scores it — while this gate is the *structural* boundary, so a
@@ -95,11 +105,21 @@ class IngestPolicy:
     """
 
     #: Reference clips (cloned voices) — generous but bounded.
-    max_audio_bytes: int = 256 * 1024 * 1024
+    max_audio_bytes: int = 0  # 0 -> env/default in __post_init__
     min_seconds: float = 0.0
     max_seconds: float = 0.0
     #: Model files (ONNX voice models).
-    max_model_bytes: int = 2 * 1024 * 1024 * 1024
+    max_model_bytes: int = 0  # 0 -> env/default in __post_init__
+
+    def __post_init__(self) -> None:
+        # Explicit 0 from a caller means "use env/default"; set the
+        # env to 0 explicitly via NM_VOICE_*_BYTES=0 for unlimited.
+        if not self.max_audio_bytes:
+            object.__setattr__(self, "max_audio_bytes", _env_bytes(
+                "NM_VOICE_MAX_AUDIO_BYTES", 256 * 1024 * 1024))
+        if not self.max_model_bytes:
+            object.__setattr__(self, "max_model_bytes", _env_bytes(
+                "NM_VOICE_MAX_MODEL_BYTES", 2 * 1024 * 1024 * 1024))
 
 
 @dataclass(frozen=True)
@@ -177,7 +197,7 @@ def _check_present_and_sized(path: str, max_bytes: int, *,
         raise ModelFileError(
             REASON_EMPTY_FILE,
             f"{kind} file is empty: {path!r}", path=path)
-    if size > max_bytes:
+    if max_bytes and size > max_bytes:
         raise ModelFileError(
             REASON_TOO_LARGE,
             f"{kind} file is {size} bytes, over the "

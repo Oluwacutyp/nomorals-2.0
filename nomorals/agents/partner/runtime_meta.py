@@ -2313,6 +2313,12 @@ class RuntimeMetaMixin:
             ("  bridge: token "
              + (f"set ({fingerprint})" if fingerprint else "not set")),
         ]
+        try:
+            from ...visuals.standalone import (format_status_text,
+                                                visuals_status)
+            lines.append(format_status_text(visuals_status(home)))
+        except Exception as exc:  # noqa: BLE001 - named, not silent
+            lines.append(f"visuals status unavailable: {exc}")
         return "\n".join(lines)
 
     def _control_board(self, tail: str, message: Any = None) -> str:

@@ -16,6 +16,7 @@ its callers would defeat the purpose.
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 from collections import deque
@@ -25,9 +26,16 @@ from nomorals.core import failure_store as _failure_store
 __all__ = ["Failure", "record_failure", "recent_failures",
            "failure_count", "clear_failures", "format_failures"]
 
-#: Ring size: enough to see a failing site's history, small enough to
-#: never grow. Oldest entries drop off silently by design.
-_MAX_FAILURES = 200
+#: Ledger bound: 0 = unlimited (the default — every failure stays
+#: readable). ``NM_VOICE_FAILURE_LEDGER_MAX`` > 0 keeps only that many
+#: newest entries (oldest drop off). Read at record time so the env
+#: can change without a restart.
+def _max_failures() -> int:
+    try:
+        return max(0, int(os.environ.get(
+            "NM_VOICE_FAILURE_LEDGER_MAX", "") or 0))
+    except ValueError:
+        return 0
 
 
 @dataclass(frozen=True)
@@ -40,7 +48,7 @@ class Failure:
     message: str
 
 
-_ledger: deque[Failure] = deque(maxlen=_MAX_FAILURES)
+_ledger: deque[Failure] = deque()
 _lock = threading.Lock()
 _total = 0
 
@@ -77,6 +85,9 @@ def record_failure(site: str, exc: BaseException) -> None:
     with _lock:
         _ensure_loaded()
         _ledger.append(entry)
+        cap = _max_failures()
+        while cap and len(_ledger) > cap:
+            _ledger.popleft()
         _total += 1
         _store.save(
             [{"ts": f.ts, "site": f.site, "exc_type": f.exc_type,
@@ -84,15 +95,16 @@ def record_failure(site: str, exc: BaseException) -> None:
 
 
 def recent_failures(limit: int = 20) -> list[Failure]:
-    """Newest-first slice of the ledger (oldest drops off at the cap)."""
+    """Newest-first slice of the ledger (``limit`` <= 0 = all kept)."""
     with _lock:
         _ensure_loaded()
         items = list(_ledger)
-    return items[::-1][:max(0, limit)]
+    items = items[::-1]
+    return items if limit <= 0 else items[:limit]
 
 
 def failure_count() -> int:
-    """Total failures ever recorded (ledger length is capped; this is not)."""
+    """Total failures ever recorded (may exceed the kept ledger)."""
     with _lock:
         _ensure_loaded()
         return _total

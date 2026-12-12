@@ -26,6 +26,9 @@ from .images import (
     OP_ALLOWLIST,
 )
 from .studio import EditStudio, build_template, list_templates, studio_presets
+from .standalone import media_edit_status
+from .limits import limits_status
+from .images import smart_crop_info, saliency_map
 from .layers import LayerStack
 # Registers the Pillow advanced image ops into the engine.
 try:
@@ -163,4 +166,8 @@ __all__ = [
     "denoise_video",
     "CV_FILTERS",
     "CV_FILTER_BACKENDS",
+    "media_edit_status",
+    "limits_status",
+    "smart_crop_info",
+    "saliency_map",
 ]

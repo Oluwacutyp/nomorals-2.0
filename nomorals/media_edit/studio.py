@@ -12,7 +12,7 @@ re-implements them; the studio adds the session layer top-tier editors have:
   temperature/tint, shadows/mids/highlights, vignette, grain), named
   filter presets, professional text (font discovery, stroke, shadow,
   letter-spacing, text boxes), collage templates, smart crop
-  (edge-saliency, rule-of-thirds, optional face-detector hook),
+  (edge/saliency/center, rule-of-thirds, face-aware),
   before/after compare exports;
 - **video**: multi-clip assembly with xfade/acrossfade transitions,
   title cards, lower thirds, per-clip and timeline speed changes, audio
@@ -439,7 +439,7 @@ def grade_video_lut(src: str | os.PathLike[str], cube: str | os.PathLike[str],
                     *, strength: float = 1.0,
                     out_dir: str | os.PathLike[str] | None = None,
                     suffix: str = "graded",
-                    timeout: float = 600.0) -> dict[str, Any]:
+                    timeout: float | None = None) -> dict[str, Any]:
     """Grade a video with a professional ``.cube`` 3D LUT via ffmpeg.
 
     Uses ``lut3d=interp=tetrahedral`` (the DaVinci-grade interpolation).
@@ -495,14 +495,14 @@ def op_letterbox(img: Any, aspect: str = "21:9",
 
 
 # ---------------------------------------------------------------------------
-# smart crop: saliency / rule-of-thirds / face-aware placeholder
+# smart crop: edge | saliency | center | thirds | faces
 # ---------------------------------------------------------------------------
 
 def _energy_map(img: Any) -> Any:
-    """64x64 edge-energy map (same saliency signal as images._smart_crop_box)."""
-    from PIL import ImageFilter
-    small = img.convert("L").resize((64, 64))
-    return small.filter(ImageFilter.FIND_EDGES)
+    """Real saliency map (images.saliency_map), resized to 64x64."""
+    from .images import saliency_map
+    smap, _engine = saliency_map(img, "saliency")
+    return smap.resize((64, 64))
 
 
 def _thirds_points() -> list[tuple[float, float]]:
@@ -547,15 +547,38 @@ def _smart_crop_thirds(img: Any, target_w: int, target_h: int) -> tuple[int, int
     return max(0, left), max(0, top), max(0, left) + target_w, max(0, top) + target_h
 
 
+def _haar_face_boxes(img: Any) -> list[tuple[int, int, int, int]] | None:
+    """OpenCV Haar face boxes when cv2 + its bundled cascade exist."""
+    try:
+        import cv2
+        import numpy as np
+        cascade = cv2.CascadeClassifier(
+            cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+        if cascade.empty():
+            return None
+        gray = cv2.cvtColor(np.asarray(img.convert("RGB")),
+                            cv2.COLOR_RGB2GRAY)
+        faces = cascade.detectMultiScale(gray, 1.1, 5)
+        boxes = [(int(x), int(y), int(x + w), int(y + h))
+                 for x, y, w, h in faces]
+        return boxes or None
+    except Exception as exc:  # noqa: BLE001 - optional detector
+        _log.debug("haar face detect unavailable: %s", exc)
+        return None
+
+
 def op_smart_crop(img: Any, aspect: str, *,
-                  mode: str = "saliency",
+                  mode: str | None = None,
                   face_detector: Callable[[Any], list[tuple[int, int, int, int]]] | None = None) -> Any:
     """Crop to ``aspect`` with a composition-aware anchor.
 
-    modes: center | saliency (edge-energy) | thirds (energy + rule-of-thirds)
-    | faces (uses ``face_detector`` when given — a callable taking the image
-    and returning [(l,t,r,b)] — otherwise falls back to saliency; no ML
-    detector is bundled, so edge density is the documented placeholder).
+    modes: edge (FIND_EDGES energy) | saliency (real visual saliency:
+    OpenCV-contrib spectral residual when present, else Pillow
+    center-surround+saturation — see images.saliency_map) | center
+    (centre-Gaussian prior) | thirds (saliency + rule-of-thirds) |
+    faces (``face_detector`` callable when given, else OpenCV Haar
+    cascade when cv2 is installed, else honest saliency fallback).
+    ``mode=None`` reads NM_MEDIA_EDIT_SMART_CROP_MODE (default saliency).
     """
     target_ratio = _parse_aspect(aspect)
     img_ratio = img.width / img.height
@@ -563,14 +586,17 @@ def op_smart_crop(img: Any, aspect: str, *,
         target_h, target_w = img.height, max(1, round(img.height * target_ratio))
     else:
         target_w, target_h = img.width, max(1, round(img.width / target_ratio))
-    if mode == "center":
-        return op_crop(img, aspect=aspect, anchor="center")
-    if mode == "saliency":
-        return img.crop(_smart_crop_box(img, target_w, target_h))
+    if mode is None:
+        from .limits import smart_crop_mode
+        mode = smart_crop_mode()
+    if mode in ("center", "edge", "saliency"):
+        return img.crop(_smart_crop_box(img, target_w, target_h, mode))
     if mode == "thirds":
         return img.crop(_smart_crop_thirds(img, target_w, target_h))
     if mode == "faces":
         boxes = None
+        if face_detector is None:
+            boxes = _haar_face_boxes(img)
         if face_detector is not None:
             try:
                 boxes = face_detector(img)
@@ -592,9 +618,9 @@ def op_smart_crop(img: Any, aspect: str, *,
             top = min(img.height - target_h, max(0, cy - target_h // 2))
             return img.crop((left, top, left + target_w, top + target_h))
         _log.info("op_smart_crop faces: no detector/boxes, using saliency")
-        return img.crop(_smart_crop_box(img, target_w, target_h))
+        return img.crop(_smart_crop_box(img, target_w, target_h, "saliency"))
     raise MediaEditError(f"unknown smart-crop mode {mode!r}; "
-                         "use center/saliency/thirds/faces")
+                         "use edge/saliency/center/thirds/faces")
 
 
 # ---------------------------------------------------------------------------
@@ -1543,10 +1569,10 @@ def compile_video(segments: list[dict[str, Any]], *,
 def render_video_compiled(compiled: dict[str, Any],
                           out_path: str | os.PathLike[str],
                           *,
-                          timeout: float = 600.0,
+                          timeout: float | None = None,
                           progress_cb: Any = None) -> dict[str, Any]:
     """Run ffmpeg for a compiled project. Writes a NEW file."""
-    from .videos import run_ffmpeg, FFMPEG_TIMEOUT
+    from .videos import run_ffmpeg
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     preset = compiled["preset_params"]
@@ -1597,7 +1623,8 @@ def _render_gif_preview(compiled: dict[str, Any], input_args: list[str],
           f"split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse[gout]")
     args = input_args + ["-filter_complex", vf,
                          "-map", "[gout]", str(out)]
-    run = run_ffmpeg(args, timeout=min(timeout, 300), progress_cb=progress_cb,
+    from .videos import _bounded
+    run = run_ffmpeg(args, timeout=_bounded(timeout, 300), progress_cb=progress_cb,
                      duration=compiled["duration"])
     return {"output": str(out), "bytes": out.stat().st_size,
             "seconds": run["seconds"], "duration": compiled["duration"],
@@ -1837,7 +1864,10 @@ class EditStudio:
                           f"collage:{template}")
 
     def smart_crop(self, aspect: str,
-                   mode: str = "saliency") -> "EditStudio":
+                   mode: str | None = None) -> "EditStudio":
+        if mode is None:
+            from .limits import smart_crop_mode
+            mode = smart_crop_mode()
         return self._push("smart_crop", {"aspect": aspect, "mode": mode},
                           f"smart_crop:{aspect}")
 
@@ -2139,7 +2169,7 @@ class EditStudio:
     def render(self, *, out_dir: str | os.PathLike[str] | None = None,
                suffix: str = "studio", fmt: str | None = None,
                quality: int = 90, wait: bool = False,
-               timeout: float = 600.0) -> dict[str, Any]:
+               timeout: float | None = None) -> dict[str, Any]:
         """Replay the op stack from scratch. Images render synchronously;
         video renders as a background job unless ``wait=True``."""
         kind = self._resolve_kind()
@@ -2233,7 +2263,7 @@ class EditStudio:
 
     def _render_video(self, *, out_dir: Any = None, suffix: str = "studio",
                       wait: bool = False,
-                      timeout: float = 600.0) -> dict[str, Any]:
+                      timeout: float | None = None) -> dict[str, Any]:
         """Render the session through the canonical Document (Wave 1.2).
 
         The renderer convergence: the session's Document — the same
@@ -2311,7 +2341,7 @@ class EditStudio:
     def _render_video_legacy(self, parts: dict[str, Any], *,
                              out_dir: Any = None, suffix: str = "studio",
                              wait: bool = False,
-                             timeout: float = 600.0) -> dict[str, Any]:
+                             timeout: float | None = None) -> dict[str, Any]:
         """The pre-convergence compile path (gif-preview's rung)."""
         from .jobs import get_manager
         import tempfile
@@ -2393,7 +2423,7 @@ class EditStudio:
               pattern: str = "*.jpg",
               out_dir: str | os.PathLike[str] | None = None,
               suffix: str = "studio", wait: bool = False,
-              timeout: float = 600.0) -> list[dict[str, Any]]:
+              timeout: float | None = None) -> list[dict[str, Any]]:
         """Apply a saved project across every file in ``src_dir``."""
         proto = (cls.load_project(project) if isinstance(project, (str, Path))
                  else project)

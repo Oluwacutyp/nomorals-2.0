@@ -1590,11 +1590,19 @@ class PiperBackend:
     supports_streaming = False  # RTF ~0.28 already — one-shot is fast
                                 # enough; the engine sentence-chunks it
 
-    #: Lifecycle policy for loaded voice sessions (Wave 3a): at
-    #: most 4 piper voices (~60MB each) resident at once; beyond
-    #: that the least-recently-used session is evicted. Policy is
-    #: data — read or override it, don't hunt constants.
-    LIFECYCLE_POLICY = LifecyclePolicy(max_loaded=4)
+    #: Lifecycle policy for loaded voice sessions: unlimited by
+    #: default (0); NM_VOICE_PIPER_MAX_LOADED > 0 bounds resident
+    #: voices (~60MB each) with LRU eviction. Policy is data.
+    LIFECYCLE_POLICY = LifecyclePolicy(max_loaded=0)
+
+    @classmethod
+    def lifecycle_policy(cls) -> LifecyclePolicy:
+        try:
+            cap = max(0, int(os.environ.get(
+                "NM_VOICE_PIPER_MAX_LOADED", "") or 0))
+        except ValueError:
+            cap = 0
+        return LifecyclePolicy(max_loaded=cap)
 
     def __init__(self, voice_path: str = "") -> None:
         try:
@@ -1606,7 +1614,7 @@ class PiperBackend:
         # Loaded sessions are governed by the lifecycle manager —
         # load/LRU-evict/failure state, visible via
         # lifecycle_status() — not an ad-hoc unbounded dict.
-        self._lifecycle = ModelLifecycleManager(self.LIFECYCLE_POLICY)
+        self._lifecycle = ModelLifecycleManager(self.lifecycle_policy())
         self.sample_rate = 22050
         self.voice_path = voice_path or self._find_default_voice()
         if self.voice_path:

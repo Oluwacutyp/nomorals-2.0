@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..storage.db import Database
+from .caps import subprocess_timeout
 
 _log = logging.getLogger("nomorals.audio.audiobook")
 
@@ -327,7 +328,7 @@ def _audio_duration(p: Path) -> float:
         out = subprocess.run(
             ["ffprobe", "-v", "error", "-show_entries", "format=duration",
              "-of", "default=noprint_wrappers=1:nokey=1", str(p)],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=subprocess_timeout(30))
         return float((out.stdout or "").strip() or 0.0)
     except Exception:  # noqa: BLE001
         return 0.0
@@ -359,7 +360,7 @@ def master_lufs(wav_path: str, *, target_lufs: float = -16.0,
         cmd = ["ffmpeg", "-y", "-v", "error", "-i", str(p),
                "-af", f"loudnorm=I={lufs}:TP={tp}:LRA={lra}",
                "-ar", str(sr), "-ac", "2", str(out)]
-        subprocess.run(cmd, capture_output=True, timeout=600)
+        subprocess.run(cmd, capture_output=True, timeout=subprocess_timeout(600))
         return str(out) if out.exists() else None
     except Exception as exc:  # noqa: BLE001
         _log.warning("master_lufs failed: %s", exc)
@@ -384,7 +385,7 @@ def measure_loudness(wav_path: str) -> dict[str, Any]:
         r = subprocess.run(
             ["ffmpeg", "-hide_banner", "-i", str(p), "-map", "0:a",
              "-af", "ebur128=peak=true:framelog=quiet", "-f", "null", "-"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=subprocess_timeout(300))
         txt = (r.stderr or "") + (r.stdout or "")
         m = re.search(r"Integrated loudness:\s*\n?\s*I:\s*([-\d.]+)\s*LUFS",
                       txt)
@@ -396,7 +397,7 @@ def measure_loudness(wav_path: str) -> dict[str, Any]:
         r = subprocess.run(
             ["ffmpeg", "-hide_banner", "-i", str(p), "-map", "0:a",
              "-af", "astats=metadata=1:reset=1", "-f", "null", "-"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=subprocess_timeout(300))
         txt = (r.stderr or "") + (r.stdout or "")
         m = re.search(r"RMS level dB:\s*([-\d.]+)", txt)
         if m:
@@ -483,7 +484,7 @@ def export_mp3(wav_path: str, *, bitrate: str = "192k",
         r = subprocess.run(
             ["ffmpeg", "-y", "-v", "error", "-i", str(p),
              "-codec:a", "libmp3lame", "-b:a", bitrate, str(out)],
-            capture_output=True, timeout=600)
+            capture_output=True, timeout=subprocess_timeout(600))
         return str(out) if r.returncode == 0 and out.exists() else None
     except Exception as exc:  # noqa: BLE001
         _log.warning("export_mp3 failed: %s", exc)
@@ -770,13 +771,13 @@ class AudiobookStore:
                                    r.get("created_at") or 0.0),
                     reverse=True)
                 return [{k: r.get(k) for k in _LIST_COLUMNS}
-                        for r in rows[: max(1, limit)]]
+                        for r in (rows[:limit] if limit else rows)]
             if self._db is None:
                 return []
             return self._db.query(
                 "SELECT book_id, title, author, master_path, duration_s,"
                 " target_stores, created_at FROM audiobooks"
-                " ORDER BY created_at DESC LIMIT ?", (max(1, limit),))
+                " ORDER BY created_at DESC LIMIT ?", (limit if limit else -1,))
         except Exception:  # noqa: BLE001
             return []
 

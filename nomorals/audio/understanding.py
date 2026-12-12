@@ -261,7 +261,7 @@ def understand_audio(path: str, *,
     result.mood, result.mood_evidence = infer_mood(acoustic)
     try:
         samples, sr = read_mono(path, target_sr=8000,
-                                max_seconds=max_seconds or 60.0)
+                                max_seconds=(max_seconds if max_seconds is not None else None))
         curve = energy_curve(samples, sr, window_s=1.0)
     except Exception as exc:  # noqa: BLE001 — no samples, no curve
         _log.debug("understanding: energy curve failed: %s", exc)

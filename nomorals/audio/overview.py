@@ -51,6 +51,7 @@ from typing import Any, Callable
 
 from ..core.logging_setup import get_logger
 from .edit import _LANG_ALIASES
+from .caps import subprocess_timeout
 
 _log = get_logger(__name__)
 
@@ -331,7 +332,7 @@ def _audio_duration(p: Path) -> float:
         out = subprocess.run(
             ["ffprobe", "-v", "error", "-show_entries", "format=duration",
              "-of", "default=noprint_wrappers=1:nokey=1", str(p)],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=subprocess_timeout(30))
         return float((out.stdout or "").strip() or 0.0)
     except Exception:  # noqa: BLE001
         return 0.0
@@ -486,7 +487,7 @@ class OverviewStore:
                                    r.get("created_at") or 0.0),
                     reverse=True)
                 out: list[AudioOverview] = []
-                for r in rows[: int(limit) or 20]:
+                for r in (rows[:int(limit)] if limit else rows):
                     try:
                         out.append(self._row_to_overview(r))
                     except Exception:  # noqa: BLE001 - get() skips bad rows
@@ -496,7 +497,7 @@ class OverviewStore:
                 return []
             rows = self._db.execute(
                 "SELECT id FROM overviews ORDER BY created_at DESC LIMIT ?",
-                (int(limit) or 20,)).fetchall()
+                (int(limit) if limit else -1,)).fetchall()
             return [o for o in (self.get(r["id"]) for r in rows) if o]
         except Exception:  # noqa: BLE001
             return []

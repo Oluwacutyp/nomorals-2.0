@@ -13,6 +13,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from .limits import env_int
 from .render import render_png
 from .spec import diagram_from_parts, validate_scene_spec
 
@@ -24,11 +25,15 @@ __all__ = [
 _DOSSIER_KINDS = ("prior_art", "constraint", "reframe")
 
 
-def _short(text: Any, limit: int = 48) -> str:
+def _short(text: Any, limit: int | None = None) -> str:
+    """Label text, truncated only when the owner set
+    NM_VISUALS_LABEL_MAX_CHARS (0/unset = unlimited; was hard 48)."""
     cleaned = " ".join(str(text or "").split())
-    if len(cleaned) <= limit:
+    cap = (env_int("NM_VISUALS_LABEL_MAX_CHARS", 0)
+           if limit is None else int(limit))
+    if cap <= 0 or len(cleaned) <= cap:
         return cleaned
-    return cleaned[: limit - 1].rstrip() + "…"
+    return cleaned[: cap - 1].rstrip() + "…"
 
 
 def _found_entries(results: dict[str, Any]) -> list[tuple[str, int]]:
@@ -48,7 +53,7 @@ def _found_entries(results: dict[str, Any]) -> list[tuple[str, int]]:
 def _prior_art_scene(dossier: dict[str, Any]) -> dict[str, Any]:
     formulation = dossier.get("formulation") or {}
     art = dossier.get("prior_art") or {}
-    problem = _short(formulation.get("raw") or "problem", 48)
+    problem = _short(formulation.get("raw") or "problem")
     nodes = [{"id": "problem", "label": problem, "shape": "circle"}]
     edges: list[dict[str, Any]] = []
     for name, hits in _found_entries(art.get("results") or {}):
@@ -75,13 +80,13 @@ def _prior_art_scene(dossier: dict[str, Any]) -> dict[str, Any]:
 def _constraint_scene(dossier: dict[str, Any]) -> dict[str, Any]:
     formulation = dossier.get("formulation") or {}
     goal = _short(formulation.get("goal_function")
-                  or formulation.get("raw") or "goal", 48)
+                  or formulation.get("raw") or "goal")
     nodes = [{"id": "goal", "label": goal, "shape": "circle"}]
     edges: list[dict[str, Any]] = []
     constraints = formulation.get("constraints") or []
     for i, constraint in enumerate(constraints):
         node_id = f"c{i}"
-        nodes.append({"id": node_id, "label": _short(constraint, 48)})
+        nodes.append({"id": node_id, "label": _short(constraint)})
         edges.append({"from": "goal", "to": node_id,
                       "label": "must satisfy"})
     return diagram_from_parts(f"constraints: {goal}", nodes, edges)
@@ -90,14 +95,14 @@ def _constraint_scene(dossier: dict[str, Any]) -> dict[str, Any]:
 def _reframe_scene(dossier: dict[str, Any]) -> dict[str, Any]:
     formulation = dossier.get("formulation") or {}
     reframed = dossier.get("reframed") or {}
-    before = _short(formulation.get("raw") or "problem", 48)
-    after = _short(reframed.get("reframed_goal") or "achievable", 48)
+    before = _short(formulation.get("raw") or "problem")
+    after = _short(reframed.get("reframed_goal") or "achievable")
     nodes = [
         {"id": "before", "label": before},
         {"id": "after", "label": after, "shape": "circle"},
     ]
     edges = [{"from": "before", "to": "after", "label": "reframe"}]
-    ache = _short(reframed.get("ache") or "", 48)
+    ache = _short(reframed.get("ache") or "")
     if ache:
         nodes.append({"id": "ache", "label": f"ache: {ache}"})
         edges.append({"from": "after", "to": "ache",
@@ -139,7 +144,7 @@ def render_dossier_png(dossier: dict[str, Any], *,
     spec = dossier_scene(dossier, kind=kind)
     claim = str(dossier.get("claim_id") or "dossier")
     safe = "".join(ch if ch.isalnum() or ch in "-_" else "-"
-                   for ch in claim)[:40] or "dossier"
+                   for ch in claim) or "dossier"
     target = Path(out_dir) / f"impossible-{kind}-{safe}.png"
     return render_png(spec, target, size=size)
 

@@ -32,11 +32,18 @@ to run the repo with — the repo's own ``.venv`` when deps live
 there), ``LATENTSYNC_UNET_CONFIG``, ``LATENTSYNC_CKPT``,
 ``LATENTSYNC_STEPS``, ``LATENTSYNC_GUIDANCE``, ``WAV2LIP_CKPT``.
 
+``backend="local"`` (alias ``"still"``) always works where ffmpeg
+does: an animated photo (slow zoom) muxed with the audio.  It is
+honestly NOT lip-synced — it is the floor that renders everywhere,
+never presented as a lip-sync.  ``backend="auto"`` picks LatentSync,
+else Wav2Lip, else local.
+
 Upgrade path: ``backend="echomimic"`` (EchoMimicV2, half-body gestures)
-is an honest stub — not implemented, no install path yet, never fake
-video.
+is an honest stub — not implemented, no install path wired yet, never
+fake video; its provisioning-ready spec is in
+:func:`avatar_backend_specs` / docs/_media_edit_standalone_notes.md.
 API fallback: ``backend="api"`` (PrunaAI P-Video) is an honest stub —
-not wired, no install path yet — the termux path.
+not wired, no install path wired yet — the termux path; same spec.
 
 Nothing here fakes a video: every unavailable path raises AvatarError
 with exact remediation.
@@ -263,7 +270,7 @@ def _run_latentsync(video: Path, audio: Path, out: Path) -> Path:
     try:
         proc = subprocess.run(
             cmd, cwd=str(repo), capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=3600)
+            timeout=_avatar_timeout())
     except OSError as exc:
         raise AvatarError(
             f"could not start LatentSync ({latentsync_python()}): {exc}"
@@ -363,7 +370,7 @@ def _run_wav2lip(video: Path, audio: Path, out: Path) -> Path:
     try:
         proc = subprocess.run(
             cmd, cwd=str(repo), capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=3600)
+            timeout=_avatar_timeout())
     except OSError as exc:
         raise AvatarError(
             f"could not start Wav2Lip ({wav2lip_python()}): {exc}"
@@ -377,6 +384,84 @@ def _run_wav2lip(video: Path, audio: Path, out: Path) -> Path:
             "Wav2Lip exited 0 but produced no video — "
             "check the repo's logs above for face-detection failures")
     return out
+
+
+def _avatar_timeout() -> float | None:
+    """NM_MEDIA_EDIT_AVATAR_TIMEOUT_S; 0/unset = no ceiling (default)."""
+    from .limits import avatar_timeout_s
+    return avatar_timeout_s() or None
+
+
+def _run_local(photo: Path, audio: Path, dest: Path,
+               duration_s: float) -> Path:
+    """Local floor backend: animated photo + audio via ffmpeg.
+
+    Slow zoom (Ken Burns) so the frame lives; the mouth does NOT move
+    with the speech — callers must not present this as lip-sync.
+    Knobs: NM_MEDIA_EDIT_AVATAR_LOCAL_SIZE (px, default 512),
+    _FPS (25), _ZOOM (end zoom, 1.12; 1.0 = static)."""
+    from .limits import env_float_limit, env_limit
+    from .videos import run_ffmpeg
+    if not photo.exists():
+        raise AvatarError(f"no such photo: {photo}")
+    size = env_limit("NM_MEDIA_EDIT_AVATAR_LOCAL_SIZE", 512) or 512
+    size -= size % 2
+    fps = env_limit("NM_MEDIA_EDIT_AVATAR_LOCAL_FPS", 25) or 25
+    zoom = env_float_limit("NM_MEDIA_EDIT_AVATAR_LOCAL_ZOOM", 1.12) or 1.0
+    frames = max(1, int(round(duration_s * fps)))
+    step = max(0.0, (zoom - 1.0)) / frames
+    vf = (f"scale={size * 2}:{size * 2}:force_original_aspect_ratio=increase,"
+          f"crop={size * 2}:{size * 2},"
+          f"zoompan=z='min(1+{step:.8f}*on,{zoom:.4f})':d={frames}:"
+          f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
+          f"s={size}x{size}:fps={fps},format=yuv420p")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    run_ffmpeg(["-loop", "1", "-i", str(photo), "-i", str(audio),
+                "-vf", vf, "-c:v", "libx264", "-c:a", "aac",
+                "-t", f"{duration_s:.2f}", "-shortest", str(dest)],
+               timeout=_avatar_timeout())
+    if not dest.exists() or dest.stat().st_size == 0:
+        raise AvatarError("local avatar render produced no video")
+    return dest
+
+
+def avatar_backend_specs() -> dict[str, dict[str, Any]]:
+    """Provisioning-ready spec for every backend, incl. the stubs.
+
+    The provisioner (tools/models_provision shape) can consume the
+    echomimic/api entries as-is once a driver is built; until then
+    they stay honestly unavailable and backend='local' renders."""
+    return {
+        "latentsync": {"kind": "local", "status": "implemented",
+                       "repo_url": LATENTSYNC_REPO_URL,
+                       "env": ["LATENTSYNC_REPO", "LATENTSYNC_PYTHON",
+                               "LATENTSYNC_CKPT"],
+                       "needs": "GPU host, 18GB+ VRAM"},
+        "wav2lip": {"kind": "local", "status": "implemented",
+                    "repo_url": WAV2LIP_REPO_URL,
+                    "env": ["WAV2LIP_REPO", "WAV2LIP_PYTHON", "WAV2LIP_CKPT"],
+                    "needs": "CPU ok; research-only weights"},
+        "local": {"kind": "local", "status": "implemented",
+                  "repo_url": None, "env": [
+                      "NM_MEDIA_EDIT_AVATAR_LOCAL_SIZE",
+                      "NM_MEDIA_EDIT_AVATAR_LOCAL_FPS",
+                      "NM_MEDIA_EDIT_AVATAR_LOCAL_ZOOM"],
+                  "needs": "ffmpeg only; NOT lip-synced (animated photo)"},
+        "echomimic": {"kind": "local", "status": "not_implemented",
+                      "repo_url": "https://github.com/antgroup/echomimic_v2",
+                      "env": ["ECHOMIMIC_REPO", "ECHOMIMIC_PYTHON",
+                              "ECHOMIMIC_CKPT_DIR"],
+                      "needs": "GPU host; driver + provision to build: "
+                               "clone to ~/EchoMimicV2 (ECHOMIMIC_REPO), "
+                               "venv, upstream requirements, checkpoints "
+                               "per upstream README, then drive its "
+                               "inference entry like _run_latentsync"},
+        "api": {"kind": "api", "status": "not_implemented",
+                "repo_url": None,
+                "env": ["NM_MEDIA_EDIT_PRUNA_API_KEY"],
+                "needs": "paid API connector to build (key via vault/"
+                         "keys surface, never chat); termux path"},
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -395,11 +480,34 @@ def talking_head(photo: str | os.PathLike[str],
     best quality).
     ``backend="wav2lip"``: local Wav2Lip — lighter/faster, static head,
     research-only license. Pick it when the GPU can't run LatentSync.
+    ``backend="local"``/``"still"``: ffmpeg animated photo + audio,
+    always available, honestly not lip-synced.
+    ``backend="auto"``: latentsync > wav2lip > local.
     ``backend="echomimic"``: EchoMimicV2 upgrade path — honest stub.
     ``backend="api"``: PrunaAI P-Video — honest stub.
     Returns the output mp4 Path. Never fakes a video.
     """
     backend = (backend or "latentsync").lower()
+    if backend == "auto":
+        if avatar_available()[0]:
+            backend = "latentsync"
+        elif wav2lip_available()[0]:
+            backend = "wav2lip"
+        else:
+            backend = "local"
+        _log.info("avatar: auto backend -> %s", backend)
+    if backend in ("local", "still"):
+        photo_p = Path(str(photo)).expanduser()
+        work = Path(workdir).expanduser() if workdir else Path(
+            tempfile.mkdtemp(prefix="avatar-"))
+        work.mkdir(parents=True, exist_ok=True)
+        audio_path, _synth = _resolve_audio(audio_or_text, voice=voice,
+                                            workdir=work)
+        duration = _audio_duration_s(audio_path)
+        dest = Path(str(out_path)).expanduser() if out_path else \
+            work / f"talking-head-local-{int(time.time())}.mp4"
+        _log.info("avatar: local render (animated photo, not lip-synced)")
+        return _run_local(photo_p, audio_path, dest, duration)
     if backend == "wav2lip":
         photo_p = Path(str(photo)).expanduser()
         work = Path(workdir).expanduser() if workdir else Path(
@@ -420,19 +528,22 @@ def talking_head(photo: str | os.PathLike[str],
     if backend == "echomimic":
         raise NotConfigured(
             "EchoMimicV2 is not available on this box (upgrade path for "
-            "half-body gestures). There is no install path for it yet — "
-            "Devon cannot provision it herself, so it stays unavailable "
-            "until a provision is built for it.")
+            "half-body gestures). There is no install path wired for it "
+            "yet — its provisioning spec is recorded "
+            "(avatar_backend_specs()); use backend='local' for a real "
+            "local render now (animated photo, not lip-synced), or "
+            "wav2lip/latentsync for lip-sync.")
     if backend == "api":
         raise NotConfigured(
             "PrunaAI P-Video API fallback is not available on this box "
-            "(cloud talking-head backend). There is no install path for "
-            "it yet — Devon cannot provision it herself, so it stays "
-            "unavailable until a provision is built for it.")
+            "(cloud talking-head backend). There is no install path "
+            "wired for it yet — its connector spec is recorded "
+            "(avatar_backend_specs()); use backend='local' for a real "
+            "local render now (animated photo, not lip-synced).")
     if backend != "latentsync":
         raise AvatarError(
             f"unknown avatar backend {backend!r}; "
-            "use latentsync|wav2lip|echomimic|api")
+            "use latentsync|wav2lip|local|auto|echomimic|api")
 
     photo_p = Path(str(photo)).expanduser()
     work = Path(workdir).expanduser() if workdir else Path(
@@ -1034,6 +1145,11 @@ def provision_report_text(result: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _local_available() -> bool:
+    import shutil
+    return shutil.which("ffmpeg") is not None
+
+
 def list_backends() -> list[dict[str, Any]]:
     """Introspection: what avatar backends exist and their state."""
     ok, reason = avatar_available()
@@ -1045,10 +1161,16 @@ def list_backends() -> list[dict[str, Any]]:
          "available": wok,
          "note": (wreason or "ready — lighter/faster, static head, "
                   "research-only license")},
+        {"name": "local", "kind": "local", "cost": "free",
+         "available": _local_available(),
+         "note": "ffmpeg animated photo + audio — always renders, "
+                 "honestly not lip-synced"},
         {"name": "echomimic", "kind": "local", "cost": "free",
          "available": False,
-         "note": "upgrade path (half-body) — not implemented"},
+         "note": "upgrade path (half-body) — not implemented; "
+                 "provisioning spec in avatar_backend_specs()"},
         {"name": "api", "kind": "api", "cost": "unknown",
          "available": False,
-         "note": "PrunaAI P-Video — not implemented"},
+         "note": "PrunaAI P-Video — not implemented; connector "
+                 "spec in avatar_backend_specs()"},
     ]

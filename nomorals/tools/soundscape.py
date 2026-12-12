@@ -42,7 +42,7 @@ def register(registry: Any) -> None:
             "and named mixes. action=<render|list|mixes|save|tune|"
             "calibrate|tone>; render takes query=<name, preset or "
             "natural words like 'rain sounds, more thunder'>, "
-            "duration_s=<seconds, max 300>, timer_min=<minutes>, "
+            "duration_s=<seconds, unlimited unless NM_AUDIO_SOUNDSCAPE_MAX_DURATION_S set>, timer_min=<minutes>, "
             "animate=<true|false>; list returns the generators, "
             "presets and saved mixes; save takes name=<mix name> and "
             "generator=<id> with sliders=<label: dB, ...>; tune takes "

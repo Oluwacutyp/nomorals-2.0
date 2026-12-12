@@ -23,8 +23,11 @@ from .images import MediaEditError, _unique_output
 
 _log = get_logger(__name__)
 
-FFMPEG_TIMEOUT = 600.0  # 10 minutes default per spec
-MAX_VIDEO_BYTES = 500 * 1024 * 1024  # 500 MB default cap
+# No hard caps (owner rule): size/time limits are env-configurable with
+# 0/unset = unlimited — see .limits.  Legacy names kept for importers;
+# they now mean "unlimited" and the live values come from limits.py.
+FFMPEG_TIMEOUT = 0.0
+MAX_VIDEO_BYTES = 0
 
 _FFMPEG_HINT = (
     "ffmpeg is not installed on this machine. Install it to enable video "
@@ -109,13 +112,31 @@ def parse_time(value: str | float | int) -> float:
         f"could not parse timestamp {value!r}; use seconds, 'MM:SS', or 'HH:MM:SS'")
 
 
+def _bounded(timeout: float | None, ceiling: float) -> float | None:
+    """min(timeout, ceiling) where None/0 = unlimited (no bound)."""
+    from .limits import ffmpeg_timeout_s
+    resolved = ffmpeg_timeout_s() if timeout is None else timeout
+    if not resolved:
+        return None
+    return min(resolved, ceiling)
+
+
 def run_ffmpeg(args: list[str], *,
-               timeout: float = FFMPEG_TIMEOUT,
+               timeout: float | None = None,
                progress_cb: Callable[[float], None] | None = None,
                duration: float | None = None,
                cwd: str | os.PathLike[str] | None = None) -> dict[str, Any]:
-    """Run ffmpeg, streaming machine-readable progress. Never hangs forever:
-    ``timeout`` kills the whole process tree."""
+    """Run ffmpeg, streaming machine-readable progress.
+
+    ``timeout=None`` (default) reads NM_MEDIA_EDIT_FFMPEG_TIMEOUT_S;
+    0/unset there means no timeout at all — a long render is never
+    killed by a hard cap.  An explicit positive timeout kills the
+    whole process tree when exceeded."""
+    from .limits import ffmpeg_timeout_s
+    if timeout is None:
+        timeout = ffmpeg_timeout_s() or None
+    elif timeout <= 0:
+        timeout = None
     cmd = [ffmpeg_path(), "-hide_banner", "-y", "-nostats",
            "-progress", "pipe:1"] + args
     _log.info("ffmpeg: %s", " ".join(cmd[1:5]) + " ...")
@@ -128,6 +149,18 @@ def run_ffmpeg(args: list[str], *,
     except OSError as exc:
         raise MediaEditError(f"could not start ffmpeg: {exc}") from exc
     progress_lines: list[str] = []
+    # Enforce the (owner-set) timeout during the run, not only after
+    # stdout drains — a hung ffmpeg producing no progress must still die.
+    timed_out = {"hit": False}
+    timer = None
+    if timeout:
+        import threading
+        def _expire() -> None:
+            timed_out["hit"] = True
+            _kill_tree(proc)
+        timer = threading.Timer(timeout, _expire)
+        timer.daemon = True
+        timer.start()
     try:
         assert proc.stdout is not None
         for line in proc.stdout:
@@ -147,6 +180,12 @@ def run_ffmpeg(args: list[str], *,
         _kill_tree(proc)
         raise MediaEditError(
             f"ffmpeg timed out after {timeout:.0f}s and was killed") from exc
+    finally:
+        if timer is not None:
+            timer.cancel()
+    if timed_out["hit"]:
+        raise MediaEditError(
+            f"ffmpeg timed out after {timeout:.0f}s and was killed")
     elapsed = time.perf_counter() - started
     if proc.returncode != 0:
         tail = (stderr or "")[-2000:]
@@ -277,11 +316,12 @@ def _probe_via_ffmpeg(p: Path) -> dict[str, Any]:
 # ops — every one writes a NEW file
 # ---------------------------------------------------------------------------
 
-def _check_size(p: Path, cap: int = MAX_VIDEO_BYTES) -> None:
-    size = p.stat().st_size
-    if size > cap:
-        raise MediaEditError(
-            f"{p.name} is {size / 1e6:.0f}MB, over the {cap / 1e6:.0f}MB cap")
+def _check_size(p: Path, cap: int | None = None) -> None:
+    """Refuse only over an owner-set cap (env, 0/unset = unlimited)."""
+    from .limits import check_file_size, max_video_bytes
+    check_file_size(p, max_video_bytes() if cap is None else cap,
+                    kind="video",
+                    env_name="NM_MEDIA_EDIT_MAX_VIDEO_BYTES")
 
 
 def _out(src: Path, out_dir: Path | None, suffix: str, ext: str) -> Path:
@@ -296,7 +336,7 @@ def trim(src: str | os.PathLike[str],
          out_dir: str | os.PathLike[str] | None = None,
          suffix: str = "trimmed",
          ext: str = ".mp4",
-         timeout: float = FFMPEG_TIMEOUT,
+         timeout: float | None = None,
          progress_cb: Callable[[float], None] | None = None) -> dict[str, Any]:
     """Cut [start, end). Stream-copies when the cut allows it (fast path);
     re-encodes only when stream copy fails."""
@@ -343,7 +383,7 @@ def speed(src: str | os.PathLike[str],
           out_dir: str | os.PathLike[str] | None = None,
           suffix: str = "sped",
           ext: str = ".mp4",
-          timeout: float = FFMPEG_TIMEOUT,
+          timeout: float | None = None,
           progress_cb: Callable[[float], None] | None = None) -> dict[str, Any]:
     """Change playback speed. factor > 1 = faster, 0 < factor < 1 = slower.
 
@@ -386,7 +426,7 @@ def fade(src: str | os.PathLike[str],
          out_dir: str | os.PathLike[str] | None = None,
          suffix: str = "faded",
          ext: str = ".mp4",
-         timeout: float = FFMPEG_TIMEOUT,
+         timeout: float | None = None,
          progress_cb: Callable[[float], None] | None = None) -> dict[str, Any]:
     """Fade video+audio in from black / out to black.
 
@@ -435,7 +475,7 @@ def overlay_text(src: str | os.PathLike[str],
                  out_dir: str | os.PathLike[str] | None = None,
                  suffix: str = "captioned",
                  ext: str = ".mp4",
-                 timeout: float = FFMPEG_TIMEOUT,
+                 timeout: float | None = None,
                  progress_cb: Callable[[float], None] | None = None
                  ) -> dict[str, Any]:
     """Burn text onto video with ffmpeg drawtext.
@@ -520,7 +560,7 @@ def transition(a: str | os.PathLike[str],
                transition: str = "fade",
                out_dir: str | os.PathLike[str] | None = None,
                suffix: str = "transitioned", ext: str = ".mp4",
-               timeout: float = FFMPEG_TIMEOUT,
+               timeout: float | None = None,
                progress_cb: Callable[[float], None] | None = None
                ) -> dict[str, Any]:
     """Join two clips with a real transition instead of a hard cut.
@@ -623,7 +663,7 @@ def effect(src: str | os.PathLike[str],
            out_dir: str | os.PathLike[str] | None = None,
            suffix: str | None = None,
            ext: str = ".mp4",
-           timeout: float = FFMPEG_TIMEOUT,
+           timeout: float | None = None,
            progress_cb: Callable[[float], None] | None = None
            ) -> dict[str, Any]:
     """Apply a one-click look: grayscale, sepia, vignette, sharpen,
@@ -654,7 +694,7 @@ def loudnorm(src: str | os.PathLike[str], *,
              target_lra: float = 11.0,
              out_dir: str | os.PathLike[str] | None = None,
              suffix: str = "loudnorm", ext: str = ".mp4",
-             timeout: float = FFMPEG_TIMEOUT,
+             timeout: float | None = None,
              progress_cb: Callable[[float], None] | None = None
              ) -> dict[str, Any]:
     """EBU R128 loudness normalization (the social-delivery standard).
@@ -688,7 +728,7 @@ def watermark(src: str | os.PathLike[str],
               scale: float | None = None,
               out_dir: str | os.PathLike[str] | None = None,
               suffix: str = "watermarked", ext: str = ".mp4",
-              timeout: float = FFMPEG_TIMEOUT,
+              timeout: float | None = None,
               progress_cb: Callable[[float], None] | None = None
               ) -> dict[str, Any]:
     """Burn a logo bug onto the video via the ``overlay`` filter.
@@ -743,7 +783,7 @@ def watermark(src: str | os.PathLike[str],
 def rotate_video(src: str | os.PathLike[str], angle: float, *,
                  out_dir: str | os.PathLike[str] | None = None,
                  suffix: str = "rotated", ext: str = ".mp4",
-                 timeout: float = FFMPEG_TIMEOUT,
+                 timeout: float | None = None,
                  progress_cb: Callable[[float], None] | None = None
                  ) -> dict[str, Any]:
     """Rotate video by 90° steps (transpose filter, lossless-ish).
@@ -777,7 +817,7 @@ def flip_video(src: str | os.PathLike[str], *,
                direction: str = "horizontal",
                out_dir: str | os.PathLike[str] | None = None,
                suffix: str = "flipped", ext: str = ".mp4",
-               timeout: float = FFMPEG_TIMEOUT,
+               timeout: float | None = None,
                progress_cb: Callable[[float], None] | None = None
                ) -> dict[str, Any]:
     """Mirror video horizontally or vertically (hflip/vflip)."""
@@ -805,7 +845,7 @@ def speed_ramp(src: str | os.PathLike[str],
                segments: list[tuple[str | float, str | float, float]], *,
                out_dir: str | os.PathLike[str] | None = None,
                suffix: str = "ramped", ext: str = ".mp4",
-               timeout: float = FFMPEG_TIMEOUT,
+               timeout: float | None = None,
                progress_cb: Callable[[float], None] | None = None
                ) -> dict[str, Any]:
     """Variable speed: segments=[(start, end, factor), ...] must tile the
@@ -893,7 +933,7 @@ def ducking(src: str | os.PathLike[str],
             music_db: float = -14.0,
             out_dir: str | os.PathLike[str] | None = None,
             suffix: str = "ducked", ext: str = ".mp4",
-            timeout: float = FFMPEG_TIMEOUT,
+            timeout: float | None = None,
             progress_cb: Callable[[float], None] | None = None
             ) -> dict[str, Any]:
     """Audio ducking: lay ``music`` under the video's audio and duck it
@@ -945,7 +985,7 @@ def mix_audio(src: str | os.PathLike[str],
               replace: bool = False,
               out_dir: str | os.PathLike[str] | None = None,
               suffix: str = "mixed", ext: str = ".mp4",
-              timeout: float = FFMPEG_TIMEOUT,
+              timeout: float | None = None,
               progress_cb: Callable[[float], None] | None = None
               ) -> dict[str, Any]:
     """Lay an audio track under the video.
@@ -989,7 +1029,7 @@ def mix_audio(src: str | os.PathLike[str],
 def concat(sources: list[str | os.PathLike[str]], *,
            out_dir: str | os.PathLike[str] | None = None,
            suffix: str = "joined", ext: str = ".mp4",
-           timeout: float = FFMPEG_TIMEOUT,
+           timeout: float | None = None,
            progress_cb: Callable[[float], None] | None = None) -> dict[str, Any]:
     """Join same-codec files with the concat demuxer (no re-encode)."""
     paths = [Path(s) for s in sources]
@@ -1019,7 +1059,7 @@ def concat_normalized(sources: list[str | os.PathLike[str]], *,
                       target_lufs: float = -16.0,
                       out_dir: str | os.PathLike[str] | None = None,
                       suffix: str = "joined", ext: str = ".mp4",
-                      timeout: float = FFMPEG_TIMEOUT,
+                      timeout: float | None = None,
                       progress_cb: Callable[[float], None] | None = None
                       ) -> dict[str, Any]:
     """Join clips of *different* sizes / loudness (re-encode, not -c copy).
@@ -1074,7 +1114,7 @@ def transcode(src: str | os.PathLike[str], *,
               width: int | None = None, height: int | None = None,
               video_codec: str | None = None, crf: int = 23,
               preset: str = "medium", audio_codec: str | None = None,
-              timeout: float = FFMPEG_TIMEOUT,
+              timeout: float | None = None,
               progress_cb: Callable[[float], None] | None = None) -> dict[str, Any]:
     """Resize + codec/CRF/preset control + container conversion.
 
@@ -1129,7 +1169,7 @@ def extract_frames(src: str | os.PathLike[str], *,
                    interval: str | float | None = None,
                    count: int | None = None,
                    width: int = 640,
-                   timeout: float = FFMPEG_TIMEOUT) -> dict[str, Any]:
+                   timeout: float | None = None) -> dict[str, Any]:
     """Pull thumbnails: at explicit timestamps, every ``interval``, or
     ``count`` evenly spaced frames."""
     p = Path(src)
@@ -1150,7 +1190,7 @@ def extract_frames(src: str | os.PathLike[str], *,
             out = target / f"frame-{i:03d}-t{int(t)}s.jpg"
             run_ffmpeg(["-ss", str(t), "-i", str(p), "-frames:v", "1",
                         "-vf", f"scale={width}:-2", str(out)],
-                       timeout=min(timeout, 120))
+                       timeout=_bounded(timeout, 120))
             files.append(str(out))
     else:
         if count is not None:
@@ -1176,7 +1216,7 @@ def extract_frames(src: str | os.PathLike[str], *,
 def extract_audio(src: str | os.PathLike[str], *,
                   out_dir: str | os.PathLike[str] | None = None,
                   suffix: str = "audio", ext: str = ".mp3",
-                  timeout: float = FFMPEG_TIMEOUT,
+                  timeout: float | None = None,
                   progress_cb: Callable[[float], None] | None = None) -> dict[str, Any]:
     """Pull the full audio track out of a video."""
     p = Path(src)
@@ -1198,7 +1238,7 @@ def make_gif(src: str | os.PathLike[str], *,
              out_dir: str | os.PathLike[str] | None = None,
              suffix: str = "clip", start: str | float | int = 0,
              duration: str | float | int = 3, fps: int = 10, width: int = 480,
-             timeout: float = FFMPEG_TIMEOUT) -> dict[str, Any]:
+             timeout: float | None = None) -> dict[str, Any]:
     """Animated GIF from a clip (fps + width capped for sanity)."""
     p = Path(src)
     if not p.exists():
@@ -1234,7 +1274,7 @@ def burn_subtitles(src: str | os.PathLike[str],
                    subtitles: str | os.PathLike[str], *,
                    out_dir: str | os.PathLike[str] | None = None,
                    suffix: str = "subtitled", ext: str = ".mp4",
-                   timeout: float = FFMPEG_TIMEOUT,
+                   timeout: float | None = None,
                    progress_cb: Callable[[float], None] | None = None) -> dict[str, Any]:
     """Hard-burn an .srt/.ass file. Needs libass in the ffmpeg build."""
     p = Path(src)
@@ -1307,7 +1347,7 @@ def frame_accurate_thumbnail(src: str | os.PathLike[str], *,
         out = _out(p, Path(out_dir) if out_dir else None, suffix, ext)
         run_ffmpeg(["-ss", str(t), "-i", str(p), "-frames:v", "1",
                     "-vf", f"scale={width}:-2", str(out)],
-                   timeout=min(FFMPEG_TIMEOUT, 120))
+                   timeout=_bounded(timeout, 120))
         return {"input": str(p), "output": str(out),
                 "requested_t": timestamp, "actual_t": round(t, 3),
                 "bytes": out.stat().st_size, "backend": "ffmpeg",
@@ -1357,7 +1397,7 @@ def make_preview_grid(src: str | os.PathLike[str], *,
                     f"fps={fps:.4f},scale={cell_width}:-2,"
                     f"tile={cols}x{rows}",
                     "-frames:v", "1", str(out)],
-                   timeout=FFMPEG_TIMEOUT, duration=duration or None)
+                   timeout=None, duration=duration or None)
         return {"input": str(p), "output": str(out), "cols": cols,
                 "rows": rows, "cells": n, "bytes": out.stat().st_size,
                 "backend": "ffmpeg", "labeled": False}

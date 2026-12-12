@@ -209,7 +209,11 @@ def page_for_board(board: Any, *, title: str = "",
         return None
     slug = "".join(ch.lower() if ch.isalnum() else "-"
                    for ch in (spec["title"] or ""))
-    slug = "-".join(part for part in slug.split("-") if part)[:40]
+    slug = "-".join(part for part in slug.split("-") if part)
+    from .limits import env_int as _env_int
+    _cap = _env_int("NM_VISUALS_SLUG_MAX_CHARS", 0)
+    if _cap > 0:
+        slug = slug[:_cap].strip("-")
     out = Path(out_dir) if out_dir is not None else default_output_dir()
     return write_interactive_page(
         spec, out / f"{slug or 'scene'}-{new_id()[:8]}.html",

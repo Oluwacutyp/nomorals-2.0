@@ -91,7 +91,14 @@ from .images import MediaEditError, _unique_output
 
 _log = get_logger(__name__)
 
-MAX_VIDEO_BYTES = 500 * 1024 * 1024  # 500 MB default cap, mirrors videos.py
+# No hard cap: NM_MEDIA_EDIT_MAX_VIDEO_BYTES opts in (0/unset=unlimited,
+# see .limits). Legacy name kept for importers; 0 means unlimited.
+MAX_VIDEO_BYTES = 0
+
+
+def _ffmpeg_timeout_or_none() -> float | None:
+    from .limits import ffmpeg_timeout_s
+    return ffmpeg_timeout_s() or None
 
 _FFMPEG_INSTALL = (
     "ffmpeg is not installed. Install it — Debian/Ubuntu: "
@@ -208,10 +215,11 @@ def _resolve_backend(requested: str, want: tuple[str, ...]) -> str:
     return "ffmpeg"
 
 
-def _check_size(p: Path, cap: int = MAX_VIDEO_BYTES) -> None:
-    if p.stat().st_size > cap:
-        raise MediaEditError(
-            f"video too large: {p.stat().st_size} bytes > {cap} byte cap")
+def _check_size(p: Path, cap: int | None = None) -> None:
+    from .limits import check_file_size, max_video_bytes
+    check_file_size(p, max_video_bytes() if cap is None else cap,
+                    kind="video",
+                    env_name="NM_MEDIA_EDIT_MAX_VIDEO_BYTES")
 
 
 # ---------------------------------------------------------------------------
@@ -774,7 +782,7 @@ def _apply_filter_opencv(src: Path, *, filter_name: str, strength: float,
 def _apply_filter_ffmpeg(src: Path, *, filter_name: str, strength: float,
                          out_dir, suffix: str | None,
                          progress_cb, duration: float) -> dict[str, Any]:
-    from .videos import run_ffmpeg, FFMPEG_TIMEOUT
+    from .videos import run_ffmpeg
     vf = _ffmpeg_filter_for(filter_name, strength)
     out = _unique_output(src, Path(out_dir) if out_dir else src.parent / "edited",
                          suffix or f"ff-{filter_name}", ".mp4")
@@ -782,7 +790,7 @@ def _apply_filter_ffmpeg(src: Path, *, filter_name: str, strength: float,
     run_ffmpeg(["-i", str(src), "-vf", vf,
                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
                 "-c:a", "aac", str(out)],
-               timeout=FFMPEG_TIMEOUT, progress_cb=progress_cb,
+               timeout=None, progress_cb=progress_cb,
                duration=duration or None)
     _log.info("apply_filter_to_video[ffmpeg]: %s -> %s (%.1fs)",
               filter_name, out, time.monotonic() - t0)
@@ -857,7 +865,7 @@ def _atempo_chain(factor: float) -> str:
 def _timelapse_ffmpeg(src: Path, *, factor: int, out_dir,
                       suffix: str | None, progress_cb,
                       duration: float, deflicker: bool) -> dict[str, Any]:
-    from .videos import run_ffmpeg, FFMPEG_TIMEOUT
+    from .videos import run_ffmpeg
     out = _unique_output(src, Path(out_dir) if out_dir else src.parent / "edited",
                          suffix or f"timelapse-{factor}x", ".mp4")
     t0 = time.monotonic()
@@ -870,7 +878,7 @@ def _timelapse_ffmpeg(src: Path, *, factor: int, out_dir,
          "-af", _atempo_chain(factor),
          "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
          "-c:a", "aac", str(out)],
-        timeout=FFMPEG_TIMEOUT, progress_cb=progress_cb,
+        timeout=None, progress_cb=progress_cb,
         duration=duration or None)
     new_duration = (duration / factor) if duration else 0.0
     _log.info("create_timelapse[ffmpeg]: %dx -> %s (%.1fs)",
@@ -978,7 +986,7 @@ def _stabilize_ffmpeg(src: Path, *, smoothing_radius: int, out_dir,
     built-in single-pass ``deshake`` filter (always available). Both keep
     audio.
     """
-    from .videos import run_ffmpeg, FFMPEG_TIMEOUT
+    from .videos import run_ffmpeg
     out = _unique_output(src, Path(out_dir) if out_dir else src.parent / "edited",
                          suffix, ".mp4")
     if _ffmpeg_has_filter("vidstabdetect", "vidstabtransform"):
@@ -990,14 +998,14 @@ def _stabilize_ffmpeg(src: Path, *, smoothing_radius: int, out_dir,
                         f"vidstabdetect=shakiness=5:accuracy=15:"
                         f"result={trf}:show=0",
                         "-an", "-f", "null", "-"],
-                       timeout=FFMPEG_TIMEOUT, duration=duration or None)
+                       timeout=None, duration=duration or None)
             run_ffmpeg(["-i", str(src), "-vf",
                         f"vidstabtransform=input={trf}:zoom=0:"
                         f"smoothing={max(1, smoothing_radius)}:"
                         f"optalgo=gauss:crop=keep",
                         "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
                         "-c:a", "aac", str(out)],
-                       timeout=FFMPEG_TIMEOUT, progress_cb=progress_cb,
+                       timeout=None, progress_cb=progress_cb,
                        duration=duration or None)
         finally:
             shutil.rmtree(work, ignore_errors=True)
@@ -1008,7 +1016,7 @@ def _stabilize_ffmpeg(src: Path, *, smoothing_radius: int, out_dir,
                     f"blocksize={max(8, min(64, smoothing_radius * 2))}",
                     "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
                     "-c:a", "aac", str(out)],
-                   timeout=FFMPEG_TIMEOUT, progress_cb=progress_cb,
+                   timeout=None, progress_cb=progress_cb,
                    duration=duration or None)
     else:  # pragma: no cover - defensive
         raise MediaEditError(
@@ -1342,7 +1350,7 @@ def _slowmo_atempo_chain(factor: float) -> str:
 def _slow_motion_ffmpeg(src: Path, *, factor: int, out_dir,
                         suffix: str | None, progress_cb,
                         fps: float, duration: float) -> dict[str, Any]:
-    from .videos import run_ffmpeg, FFMPEG_TIMEOUT
+    from .videos import run_ffmpeg
     if not _ffmpeg_has_filter("minterpolate"):
         raise MediaEditError(
             "this ffmpeg build lacks the minterpolate filter; "
@@ -1357,7 +1365,7 @@ def _slow_motion_ffmpeg(src: Path, *, factor: int, out_dir,
          "-af", _slowmo_atempo_chain(factor),
          "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
          "-c:a", "aac", str(out)],
-        timeout=FFMPEG_TIMEOUT, progress_cb=progress_cb,
+        timeout=None, progress_cb=progress_cb,
         duration=duration or None)
     return {"input": str(src), "output": str(out), "factor": factor,
             "method": "minterpolate-mci",
@@ -1569,14 +1577,14 @@ def reverse_video(src: str | os.PathLike[str], *,
     _check_size(p)
     chosen = _resolve_backend(backend, ("ffmpeg", "opencv"))
     if chosen == "ffmpeg":
-        from .videos import run_ffmpeg, FFMPEG_TIMEOUT
+        from .videos import run_ffmpeg
         quick = _probe_quick(src)
         out = _unique_output(p, Path(out_dir) if out_dir else p.parent / "edited",
                              suffix, ".mp4")
         run_ffmpeg(["-i", str(p), "-vf", "reverse", "-af", "areverse",
                     "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
                     "-c:a", "aac", str(out)],
-                   timeout=FFMPEG_TIMEOUT, progress_cb=progress_cb,
+                   timeout=None, progress_cb=progress_cb,
                    duration=quick["duration"] or None)
         return {"input": str(p), "output": str(out),
                 "bytes": out.stat().st_size, "audio_dropped": False,
@@ -1629,7 +1637,7 @@ def boomerang(src: str | os.PathLike[str], *,
     ``backend="opencv"`` fails with that explanation instead of a broken
     file.
     """
-    from .videos import parse_time, run_ffmpeg, FFMPEG_TIMEOUT, video_probe
+    from .videos import parse_time, run_ffmpeg, video_probe
     p = Path(src)
     if not p.exists():
         raise MediaEditError(f"no such video: {src}")
@@ -1663,7 +1671,7 @@ def boomerang(src: str | os.PathLike[str], *,
     run_ffmpeg(["-i", str(p), "-filter_complex", fc, *maps,
                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
                 str(out)],
-               timeout=FFMPEG_TIMEOUT, progress_cb=progress_cb,
+               timeout=None, progress_cb=progress_cb,
                duration=d * 2 or None)
     return {"input": str(p), "output": str(out), "start": s,
             "duration": d, "loops": 2, "bytes": out.stat().st_size,
@@ -1966,7 +1974,8 @@ def _scene_cuts_ffmpeg(src: Path, threshold: float) -> list[float]:
         [exe, "-hide_banner", "-i", str(src), "-vf",
          f"select='gt(scene,{threshold:.3f})',showinfo",
          "-f", "null", "-"],
-        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        timeout=_ffmpeg_timeout_or_none())
     cuts: list[float] = []
     import re
     # the select filter already dropped non-matching frames, so every
@@ -1999,7 +2008,7 @@ def split_on_scenes(src: str | os.PathLike[str], *,
         raise MediaEditError("threshold must be within (0, 1)")
     if min_scene < 0:
         raise MediaEditError("min_scene must be >= 0")
-    from .videos import run_ffmpeg, FFMPEG_TIMEOUT
+    from .videos import run_ffmpeg
     p = Path(src)
     if not p.exists():
         raise MediaEditError(f"no such video: {src}")
@@ -2032,7 +2041,7 @@ def split_on_scenes(src: str | os.PathLike[str], *,
                     "-i", str(p),
                     "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
                     "-c:a", "aac", str(out)],
-                   timeout=FFMPEG_TIMEOUT,
+                   timeout=None,
                    progress_cb=(lambda f, _n=n, _s=len(scenes):
                                 progress_cb((_n + f) / _s)
                                 if progress_cb else None),
@@ -2057,13 +2066,13 @@ def _ff_encode_video(args: list, out: Path, duration: float | None,
                      progress_cb, has_audio_input: bool = True,
                      audio_args: list | None = None,
                      timeout: float | None = None) -> None:
-    from .videos import run_ffmpeg, FFMPEG_TIMEOUT
+    from .videos import run_ffmpeg
     cmd = args + ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
                   "-pix_fmt", "yuv420p"]
     cmd += audio_args if audio_args is not None else (
         ["-c:a", "aac"] if has_audio_input else ["-an"])
     cmd.append(str(out))
-    run_ffmpeg(cmd, timeout=timeout or FFMPEG_TIMEOUT,
+    run_ffmpeg(cmd, timeout=timeout,
                progress_cb=progress_cb, duration=duration or None)
 
 
@@ -2360,10 +2369,10 @@ def freeze_frame(src: str | os.PathLike[str], *,
             if not cv2.imwrite(str(frame_png), frame):
                 raise MediaEditError("could not extract freeze frame")
         else:
-            from .videos import run_ffmpeg, FFMPEG_TIMEOUT
+            from .videos import run_ffmpeg
             t = parse_time(timestamp)
             run_ffmpeg(["-ss", str(t), "-i", str(p), "-frames:v", "1",
-                        str(frame_png)], timeout=min(FFMPEG_TIMEOUT, 120))
+                        str(frame_png)], timeout=None)
         out = _unique_output(p, Path(out_dir) if out_dir else p.parent / "edited",
                              suffix, ".mp4")
         _ff_encode_video(["-loop", "1", "-framerate", "30",

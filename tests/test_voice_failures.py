@@ -36,10 +36,16 @@ class VoiceFailuresTest(unittest.TestCase):
         self.assertEqual(recent[0].message, "second")
 
     def test_ledger_bounded_ring(self) -> None:
-        for i in range(250):
-            vf.record_failure("voice.test:loop", RuntimeError(str(i)))
+        # Unlimited by default (census #11); env cap bounds the ring.
+        import os
+        from unittest import mock
+        with mock.patch.dict(os.environ,
+                             {"NM_VOICE_FAILURE_LEDGER_MAX": "200"}):
+            for i in range(250):
+                vf.record_failure("voice.test:loop",
+                                  RuntimeError(str(i)))
+            self.assertEqual(len(vf.recent_failures(limit=1000)), 200)
         self.assertEqual(vf.failure_count(), 250)
-        self.assertEqual(len(vf.recent_failures(limit=1000)), 200)
         # Oldest dropped, newest kept.
         self.assertEqual(vf.recent_failures(limit=1)[0].message, "249")
 

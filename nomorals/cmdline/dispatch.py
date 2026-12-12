@@ -27,6 +27,7 @@ from .commands.fmt import _cmd_fmt
 from .commands.consensus import _cmd_consensus
 from .commands.scholar import _cmd_scholar
 from .commands.paper_graph import _cmd_paper_graph
+from .commands.visuals import _cmd_visuals
 from .commands.paper_reader import _cmd_readpaper
 from .commands.soundtrack import _cmd_soundtrack
 from .commands.soundscape import _cmd_soundscape
@@ -634,6 +635,7 @@ _COMMANDS: dict[str, _CommandSpec] = {
     "consensus": _CommandSpec(_cmd_consensus),
     "scholar": _CommandSpec(_cmd_scholar),
     "papergraph": _CommandSpec(_cmd_paper_graph),
+    "visuals": _CommandSpec(_cmd_visuals),
     "readpaper": _CommandSpec(_cmd_readpaper),
     "soundtrack": _CommandSpec(_cmd_soundtrack),
     "soundscape": _CommandSpec(_cmd_soundscape),

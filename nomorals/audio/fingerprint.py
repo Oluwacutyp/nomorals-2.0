@@ -49,6 +49,7 @@ from typing import Any, Sequence
 
 from ..core.logging_setup import get_logger
 
+from .caps import cap, cap_int, subprocess_timeout
 from .failures import record_failure
 
 _log = logging.getLogger(__name__)
@@ -78,10 +79,10 @@ __all__ = [
 
 #: How much audio the analysis stage listens to (seconds). Keeps the
 #: pure-Python FFT path usable and bounds memory on long files.
-ANALYSIS_WINDOW_SECONDS = 60.0
+ANALYSIS_WINDOW_SECONDS = 60.0  # legacy; effective: caps.analysis_window_s (unlimited default)
 #: How much audio gets fingerprinted per file (seconds). Fingerprints
 #: are a summary — 2 minutes covers verses + choruses for matching.
-FINGERPRINT_WINDOW_SECONDS = 120.0
+FINGERPRINT_WINDOW_SECONDS = 120.0  # legacy; effective: caps.fingerprint_window_s (unlimited default)
 #: Fingerprint analysis sample rate (mono). High enough for the
 #: musically interesting band, low enough to stay cheap.
 _FP_SR = 11025
@@ -97,7 +98,9 @@ _FMIN, _FMAX = 80.0, 8000.0
 _FANOUT = 15
 #: Max time delta between paired peaks (seconds).
 _MAX_DT = 3.0
-#: Cap on stored hashes per file.
+#: Legacy hash ceiling, kept for reference/back-compat imports.
+#: The effective cap is NM_AUDIO_FINGERPRINT_MAX_HASHES via
+#: :mod:`nomorals.audio.caps` — 0/unlimited by default.
 _MAX_HASHES = 4000
 #: Local-match acceptance threshold (coherent-offset fraction).
 MATCH_THRESHOLD = 0.12
@@ -415,7 +418,7 @@ def _resample_linear(samples: array, src_sr: int, dst_sr: int) -> array:
 
 def read_mono(path: str | os.PathLike[str], *,
               target_sr: int = _FP_SR,
-              max_seconds: float = FINGERPRINT_WINDOW_SECONDS) -> tuple[array, int]:
+              max_seconds: float | None = None) -> tuple[array, int]:
     """Decode ``path`` → (mono float samples, sample rate).
 
     Strategy chain: stdlib ``wave`` for WAV, ffmpeg decode for
@@ -444,7 +447,7 @@ def read_mono(path: str | os.PathLike[str], *,
         try:
             from ..media_edit.videos import run_ffmpeg
             run_ffmpeg(["-i", p, "-ac", "1", "-ar", str(target_sr), out],
-                       timeout=300.0)
+                       timeout=subprocess_timeout(300.0))
             samples, sr = _read_wav(out)
         except Exception as exc:
             raise AudioReadError(
@@ -459,10 +462,12 @@ def read_mono(path: str | os.PathLike[str], *,
                 os.rmdir(tmp)
             except OSError as exc:
                 record_failure("fingerprint.decode_tmp_cleanup", exc)
+    if max_seconds is None:
+        max_seconds = cap("fingerprint_window_s")
     if max_seconds and max_seconds > 0:
-        cap = int(max_seconds * sr)
-        if len(samples) > cap:
-            samples = samples[:cap]
+        limit = int(max_seconds * sr)
+        if len(samples) > limit:
+            samples = samples[:limit]
     samples = _resample_linear(samples, sr, target_sr)
     return samples, target_sr
 
@@ -660,7 +665,7 @@ def _hash_pair(f1: float, f2: float, dt: float) -> int:
 
 
 def _hashes_from_samples(samples: Sequence[float], sr: int, *,
-                         max_hashes: int = _MAX_HASHES,
+                         max_hashes: int | None = None,
                          peak_mode: str = "bands"
                          ) -> list[tuple[int, float]]:
     """Constellation hashes from decoded mono samples.
@@ -696,14 +701,14 @@ def _hashes_from_samples(samples: Sequence[float], sr: int, *,
             if dt <= 0 or dt > _MAX_DT:
                 continue
             hashes.append((_hash_pair(f1, f2, dt), t1))
-            if len(hashes) >= max_hashes:
+            if max_hashes and len(hashes) >= max_hashes:
                 return hashes
     return hashes
 
 
 def fingerprint(path: str | os.PathLike[str], *,
-                max_hashes: int = _MAX_HASHES,
-                max_seconds: float = FINGERPRINT_WINDOW_SECONDS,
+                max_hashes: int | None = None,
+                max_seconds: float | None = None,
                 peak_mode: str = "bands",
                 ) -> list[tuple[int, float]]:
     """Extract Shazam-style constellation hashes from ``path``.
@@ -719,6 +724,8 @@ def fingerprint(path: str | os.PathLike[str], *,
     """
     samples, sr = read_mono(path, target_sr=_FP_SR,
                             max_seconds=max_seconds)
+    if max_hashes is None:
+        max_hashes = cap_int("fingerprint_max_hashes")
     return _hashes_from_samples(samples, sr, max_hashes=max_hashes,
                                 peak_mode=peak_mode)
 
@@ -748,7 +755,7 @@ def _media_duration(path: str | os.PathLike[str]) -> float:
         out = subprocess.run(
             ["ffprobe", "-v", "error", "-show_entries", "format=duration",
              "-of", "default=noprint_wrappers=1:nokey=1", str(path)],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=subprocess_timeout(30))
         return float((out.stdout or "").strip() or 0.0)
     except Exception:  # noqa: BLE001
         return 0.0
@@ -756,7 +763,7 @@ def _media_duration(path: str | os.PathLike[str]) -> float:
 
 def export_constellation(path: str | os.PathLike[str], *,
                          peak_mode: str = "bands",
-                         max_peaks: int = 500) -> dict[str, Any]:
+                         max_peaks: int | None = None) -> dict[str, Any]:
     """Export the spectral constellation as JSON-able data: the peaks
     Devon hears when she fingerprints a track. Powers "show the work"
     displays (spectrogram + constellation + offset histogram).
@@ -764,8 +771,7 @@ def export_constellation(path: str | os.PathLike[str], *,
     Never raises; returns ``{"ok", "peaks": [(freq_hz, time_s), ...]}``.
     """
     try:
-        samples, sr = read_mono(path, target_sr=_FP_SR,
-                                max_seconds=FINGERPRINT_WINDOW_SECONDS)
+        samples, sr = read_mono(path, target_sr=_FP_SR)
         frames = _frames(samples, sr)
         if (peak_mode or "bands").lower() == "localmax":
             peaks = _localmax_peaks(frames, sr)
@@ -773,11 +779,14 @@ def export_constellation(path: str | os.PathLike[str], *,
                 peaks = _constellation_peaks(frames, sr)
         else:
             peaks = _constellation_peaks(frames, sr)
+        if max_peaks is None:
+            max_peaks = cap_int("constellation_max_peaks")
+        shown = peaks[:max_peaks] if max_peaks else peaks
         peaks = [(round(float(f), 1), round(float(t), 3))
-                 for f, t in peaks[:max(1, max_peaks)]]
+                 for f, t in shown]
         return {"ok": True, "peaks": peaks, "count": len(peaks),
                 "peak_mode": peak_mode,
-                "window_s": FINGERPRINT_WINDOW_SECONDS}
+                "window_s": cap("fingerprint_window_s") or None}
     except AudioReadError as exc:
         return {"ok": False, "reason": str(exc)}
     except Exception as exc:  # noqa: BLE001
@@ -2120,15 +2129,17 @@ def _quality_flags(samples: Sequence[float], sr: int,
 
 
 def analyze(path: str | os.PathLike[str], *,
-            max_seconds: float = ANALYSIS_WINDOW_SECONDS) -> AudioAnalysis:
+            max_seconds: float | None = None) -> AudioAnalysis:
     """Listen to ``path`` natively and describe what is in it.
 
     Never raises — failures land in ``AudioAnalysis.ok/reason``.
     """
     res = AudioAnalysis(path=str(path))
     try:
-        samples, sr = read_mono(path, target_sr=_FP_SR,
-                                max_seconds=max_seconds)
+        samples, sr = read_mono(
+            path, target_sr=_FP_SR,
+            max_seconds=(cap("analysis_window_s")
+                         if max_seconds is None else max_seconds))
     except AudioReadError as exc:
         res.reason = str(exc)
         return res

@@ -16,8 +16,11 @@ from ..core.policy import Capability
 
 _log = get_logger(__name__)
 
-MAX_IMAGE_BYTES = 50 * 1024 * 1024  # 50 MB default cap
-MAX_VIDEO_BYTES = 500 * 1024 * 1024  # 500 MB default cap
+# 0 = unlimited (default). Env: NM_MEDIA_EDIT_MAX_IMAGE_BYTES /
+# NM_MEDIA_EDIT_MAX_VIDEO_BYTES via media_edit.limits; a nonzero
+# module constant (tests patch it) wins over env.
+MAX_IMAGE_BYTES = 0
+MAX_VIDEO_BYTES = 0
 
 # Vision-locate hook: "circle the <thing>" needs a box for <thing>.
 # Signature: locator(image_path, description) -> (l, t, r, b) | None.
@@ -60,21 +63,27 @@ def _sandbox(context: Any, path: str, *, must_exist: bool = True) -> Path:
 
 
 def _check_image_size(p: Path) -> None:
+    from ..media_edit.limits import max_image_bytes
+    cap = MAX_IMAGE_BYTES or max_image_bytes()
     size = p.stat().st_size
-    if size > MAX_IMAGE_BYTES:
+    if cap and size > cap:
         from ..media_edit.images import MediaEditError
         raise MediaEditError(
             f"{p.name} is {size / 1e6:.1f}MB, over the "
-            f"{MAX_IMAGE_BYTES / 1e6:.0f}MB image cap")
+            f"{cap / 1e6:.0f}MB image cap "
+            "(NM_MEDIA_EDIT_MAX_IMAGE_BYTES, 0=unlimited)")
 
 
 def _check_video_size(p: Path) -> None:
+    from ..media_edit.limits import max_video_bytes
+    cap = MAX_VIDEO_BYTES or max_video_bytes()
     size = p.stat().st_size
-    if size > MAX_VIDEO_BYTES:
+    if cap and size > cap:
         from ..media_edit.images import MediaEditError
         raise MediaEditError(
             f"{p.name} is {size / 1e6:.0f}MB, over the "
-            f"{MAX_VIDEO_BYTES / 1e6:.0f}MB video cap")
+            f"{cap / 1e6:.0f}MB video cap "
+            "(NM_MEDIA_EDIT_MAX_VIDEO_BYTES, 0=unlimited)")
 
 
 def _resolve_watermark_logos(context: Any,

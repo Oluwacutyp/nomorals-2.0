@@ -27,20 +27,28 @@ from typing import Any
 
 from ..core.failure_store import home_dir as _devon_home_dir
 from ..core.ids import new_id
+from .limits import env_int
 from .spec import validate_scene_spec
 
 __all__ = [
     "Annotation",
     "AnnotationBoard",
     "AnnotationState",
+    "default_timeout_ms",
     "get_board",
 ]
 
 #: clickyX's lifecycle, verbatim: Armed -> Completed | Missed.
 ANNOTATION_STATES = ("armed", "completed", "missed")
 
-#: clickyX's cursor default timeout (overlay/mod.rs).
+#: clickyX's cursor default timeout (overlay/mod.rs), now an owner
+#: knob: NM_VISUALS_ANNOTATION_TIMEOUT_MS (0 = never expires).
 DEFAULT_TIMEOUT_MS = 5000
+
+
+def default_timeout_ms() -> int:
+    return env_int("NM_VISUALS_ANNOTATION_TIMEOUT_MS",
+                   DEFAULT_TIMEOUT_MS)
 
 AnnotationState = str
 
@@ -83,7 +91,7 @@ class Annotation:
         data.setdefault("screen", 1)
         data.setdefault("state", "armed")
         data.setdefault("created_at", 0.0)
-        data.setdefault("timeout_ms", DEFAULT_TIMEOUT_MS)
+        data.setdefault("timeout_ms", default_timeout_ms())
         return cls(**{k: data[k] for k in (
             "id", "kind", "x", "y", "w", "h", "points", "shape",
             "text", "screen", "state", "created_at", "timeout_ms")})
@@ -169,14 +177,15 @@ class AnnotationBoard:
                w: float = 0.0, h: float = 0.0,
                points: list[list[float]] | tuple = (),
                shape: str = "", text: str = "", screen: int = 1,
-               timeout_ms: int = DEFAULT_TIMEOUT_MS) -> Annotation:
+               timeout_ms: int | None = None) -> Annotation:
         ann = Annotation(
             id=new_id(), kind=kind, x=float(x), y=float(y),
             w=float(w), h=float(h),
             points=[[float(px), float(py)] for px, py in points],
             shape=shape, text=text, screen=int(screen),
             state="armed", created_at=time.time(),
-            timeout_ms=int(timeout_ms))
+            timeout_ms=(default_timeout_ms() if timeout_ms is None
+                            else int(timeout_ms)))
         self._items[ann.id] = ann
         self.save()
         return ann
@@ -259,6 +268,8 @@ class AnnotationBoard:
         for ann in self._items.values():
             if ann.state != "armed":
                 continue
+            if ann.timeout_ms <= 0:
+                continue  # 0 = never expires
             if (moment - ann.created_at) * 1000 >= ann.timeout_ms:
                 ann.state = "missed"
                 expired.append(ann)
