@@ -95,6 +95,7 @@ class VeniceProvider(OpenAICompatProvider):
     """Venice's chat models over their OpenAI-compatible endpoint."""
 
     name = "venice"
+    declared_capabilities = frozenset({"chat", "complete", "stream", "tools"})
 
     def __init__(
         self,
@@ -118,6 +119,12 @@ class VeniceProvider(OpenAICompatProvider):
         if healed != configured:
             _log.info("venice model healed: %r -> %r", model, healed)
         model = healed
+        kwargs.setdefault(
+            "embed_model",
+            os.environ.get("NM_VENICE_EMBED_MODEL", "text-embedding-bge-m3"))
+        kwargs.setdefault(
+            "vision_model",
+            os.environ.get("NM_VENICE_VISION_MODEL", "mistral-31-24b"))
         super().__init__(
             base_url=base_url or VENICE_BASE_URL,
             api_key=key,
@@ -161,6 +168,10 @@ class VeniceProvider(OpenAICompatProvider):
               **kw: Any) -> list[list[float]]:
         self._require_key()
         return super().embed(texts, model=model, **kw)
+
+    def chat_stream(self, messages, params=None, **kw):
+        self._require_key()
+        yield from super().chat_stream(messages, params, **kw)
 
     def describe_image(
         self, image: bytes, prompt: str = "",

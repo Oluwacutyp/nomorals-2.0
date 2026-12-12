@@ -23,6 +23,11 @@ class LlamaCppProvider(OpenAICompatProvider):
     """llama.cpp ``llama-server`` backend."""
 
     name = "llama_cpp"
+    # Vision/embed depend on the loaded GGUF + server flags; declared
+    # because a VLM/--embedding server serves both through this wire,
+    # and the walk fails honestly when it cannot.
+    declared_capabilities = frozenset(
+        {"chat", "complete", "stream", "tools", "embed", "vision", "grammar"})
 
     def __init__(
         self,
@@ -50,7 +55,7 @@ class LlamaCppProvider(OpenAICompatProvider):
         )
         self.grammar = grammar
         self.n_slots = n_slots
-        self.raw_base = base_url.rstrip("/")
+        self.raw_base = url[:-3] if url.endswith("/v1") else url
         # llama-server always runs on the user's own machine (loopback).
         # The SSRF guard would block 127.0.0.1 — allow it here only.
         # This is the user's own box talking to itself, not an SSRF attack.
@@ -63,9 +68,7 @@ class LlamaCppProvider(OpenAICompatProvider):
         # "no daily budget configured" block.
         return True
 
-    @property
-    def capabilities(self) -> set[str]:
-        return {"chat", "complete", "embed", "grammar"}
+    # capabilities: declared_capabilities above.
 
     def health(self) -> bool:
         try:

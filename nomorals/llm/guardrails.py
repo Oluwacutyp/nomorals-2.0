@@ -380,8 +380,9 @@ class Guardrails:
         self.rail_enabled: dict[str, bool] = {
             rail: bool(_get(rail, True)) for rail in RAIL_IDS
         }
-        self.max_output_chars: int = max(
-            1, int(_get("max_output_chars", DEFAULT_MAX_OUTPUT_CHARS)))
+        # 0/negative = unlimited (user-configurable, no hard floor).
+        self.max_output_chars: int = int(
+            _get("max_output_chars", DEFAULT_MAX_OUTPUT_CHARS))
         self.loop_repeats: int = max(
             2, int(_get("loop_repeats", DEFAULT_LOOP_REPEATS)))
 
@@ -590,7 +591,7 @@ class Guardrails:
             else:
                 self._count("output_tool_call", "allow")
         if self._on("output_length"):
-            if len(out) > self.max_output_chars:
+            if self.max_output_chars > 0 and len(out) > self.max_output_chars:
                 out = out[:self.max_output_chars] + TRUNCATION_NOTE
                 findings.append(RailFinding(
                     "output_length", "redact",

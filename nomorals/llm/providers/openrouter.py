@@ -50,6 +50,10 @@ class OpenRouterProvider(OpenAICompatProvider):
     """OpenRouter gateway with free-model discovery and quota introspection."""
 
     name = "openrouter"
+    # Free alias filters for image support; embeddings pin a real
+    # embeddings model (the chat alias to /embeddings always failed).
+    declared_capabilities = frozenset(
+        {"chat", "complete", "stream", "tools", "vision"})
 
     def __init__(
         self,
@@ -85,6 +89,10 @@ class OpenRouterProvider(OpenAICompatProvider):
         # X-Title is the long-standing name; X-OpenRouter-Title is the newer
         # one and both are honoured — send the classic one.
         headers.setdefault("X-Title", app_title)
+        kwargs.setdefault(
+            "embed_model",
+            os.environ.get("NM_OPENROUTER_EMBED_MODEL",
+                           "openai/text-embedding-3-small"))
         super().__init__(
             base_url=base_url or OPENROUTER_BASE_URL,
             api_key=key,

@@ -62,6 +62,17 @@ _log = get_logger(__name__)
 MAX_FEATURES = 64
 
 
+def max_features() -> int:
+    """Env-configurable (NM_SPECIALIST_MAX_FEATURES); 0 = unlimited."""
+    raw = os.environ.get("NM_SPECIALIST_MAX_FEATURES", "")
+    if raw.strip() == "":
+        return MAX_FEATURES
+    try:
+        return int(raw)
+    except ValueError:
+        return MAX_FEATURES
+
+
 class NotEnoughData(Exception):
     """Raised when a job's journal holds fewer rows than its floor."""
 
@@ -358,9 +369,11 @@ def train(rows: list[dict[str, Any]], spec: LearnerSpec, *,
         raise NotEnoughData(
             f"{spec.job}: {len(X)}/{spec.min_examples} rows — below the "
             f"floor, the model is not trusted")
-    if len(spec.features) > MAX_FEATURES:
+    cap = max_features()
+    if cap > 0 and len(spec.features) > cap:
         raise ValueError(f"{spec.job}: {len(spec.features)} features "
-                         f"exceeds the {MAX_FEATURES} cap")
+                         f"exceeds the {cap} cap "
+                         f"(NM_SPECIALIST_MAX_FEATURES=0 for unlimited)")
     estimator = _make_estimator(spec)
     X_train, X_test, y_train, y_test = _split(X, y, seed=seed)
     estimator.fit(X_train, y_train)

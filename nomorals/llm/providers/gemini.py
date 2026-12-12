@@ -35,6 +35,8 @@ class GeminiProvider(OpenAICompatProvider):
     """Gemini models over Google's OpenAI-compatible endpoint."""
 
     name = "gemini"
+    declared_capabilities = frozenset(
+        {"chat", "complete", "stream", "tools", "vision"})
 
     def __init__(
         self,
@@ -51,6 +53,11 @@ class GeminiProvider(OpenAICompatProvider):
             or os.environ.get("GEMINI_API_KEY", "")
             or os.environ.get("NM_GEMINI_API_KEY", "")
         )
+        # Embeddings need a dedicated model id on Google's endpoint;
+        # walking chat models to /embeddings always failed.
+        kwargs.setdefault(
+            "embed_model",
+            os.environ.get("NM_GEMINI_EMBED_MODEL", "gemini-embedding-001"))
         super().__init__(
             base_url=base_url or GEMINI_BASE_URL,
             api_key=key,
@@ -63,6 +70,4 @@ class GeminiProvider(OpenAICompatProvider):
     def _fallback_models(self) -> list[str]:
         return [m["id"] for m in GEMINI_MODELS]
 
-    @property
-    def capabilities(self) -> set[str]:
-        return {"chat", "complete", "vision", "embed"}
+    # "embed" is added by the base class from the pinned embed_model.

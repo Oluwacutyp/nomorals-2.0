@@ -3387,7 +3387,7 @@ class ToolRegistry:
             "bgremove",  # one-shot background removal (Remove.bg core)
             "music", "studio", "songrecon",
             "network", "osint", "osint_people", "parsers",
-            "prompt_compiler",
+            "prompt_compiler", "llm_control",
             "skill_compiler",
             "proxy", "proxy_rotation", "proxylab", "pytest_runner", "robot",
             "sandbox_code", "scriptgen",

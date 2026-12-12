@@ -29,7 +29,7 @@ from ..core.events import EventBus
 from ..core.logging_setup import get_logger
 from ..core.retry import CircuitBreaker, CircuitOpen
 from ..research.costs import COST_TABLE
-from .base import LLMProvider, LLMResponse, Message, SamplingParams
+from .base import LLMProvider, LLMResponse, Message, SamplingParams, StreamChunk
 from .cassette import (CassetteStore, canonical_key, message_key,
                        recording_enabled, replay_enabled,
                        response_from_record)
@@ -69,6 +69,12 @@ _TOKEN_PRICES: dict[str, tuple[float, float]] = {
     "hf_serverless": (0.50, 0.50),
     "openrouter": (1.50, 3.00),
     "openai_compat": (2.50, 10.00),
+    # Previously missing -> flat $0.0008/call regardless of tokens.
+    "anthropic": (3.00, 15.00),
+    "claude": (3.00, 15.00),
+    "deepseek": (0.27, 1.10),
+    "gemini": (0.30, 2.50),
+    "ollama": (0.0, 0.0),
     # Venice cheapest text rate (Inkling 2 Mini, $0.12/$0.5 per 1M,
     # Venice docs 2026-11-24) — per-model pricing varies.
     "venice": (0.12, 0.50),
@@ -101,6 +107,27 @@ def estimate_cost(
     is exactly why they must be counted.
     """
     try:
+        model_l = (model or "").lower()
+        provider_l = (provider_name or "").lower()
+        # Free routes cost nothing, whatever the provider table says.
+        if (model_l == "openrouter/free" or model_l.endswith(":free")
+                or provider_l in ("ollama", "mock", "llama_cpp", "ocr")):
+            return 0.0
+        # Operator price override: NM_LLM_PRICE_<PROVIDER>="in,out" per 1M.
+        override = os.environ.get(
+            "NM_LLM_PRICE_" + provider_l.upper().replace("-", "_"), "")
+        if override:
+            try:
+                pin, pout = override.split(",", 1)
+                price = (float(pin), float(pout))
+                fresh = max(0, prompt_tokens - max(0, cached_tokens))
+                return round(
+                    fresh / 1_000_000 * price[0]
+                    + max(0, cached_tokens) / 1_000_000 * price[0] * 0.1
+                    + max(0, completion_tokens + reasoning_tokens)
+                    / 1_000_000 * price[1], 9)
+            except ValueError:
+                pass
         price: tuple[float, float] | None = None
         for needle in ((provider_name or "").lower(), (model or "").lower()):
             if not needle:
@@ -1260,6 +1287,98 @@ class LLMRouter:
             response.adaptation_note = (verdict.note + fit_note).strip()
         self._cassette_record(key, response)
         return response
+
+    def chat_stream(self, messages: Sequence[Message],
+                    params: SamplingParams | None = None,
+                    tier: str | None = None, task_kind: str = "",
+                    route: dict[str, Any] | None = None, **kw: Any):
+        """Streaming chat with fallback-before-first-chunk.
+
+        Providers are tried in chain order; a provider that errors
+        before emitting any delta falls over to the next. Once deltas
+        have been emitted, a mid-stream error is surfaced as a final
+        error chunk (never silently restarted — the caller already
+        showed partial text). Budget/consent/health gates match
+        _dispatch. Cost + health recorded from the final response."""
+        chain = [p for p in self._chain()
+                 if "chat" in p.capabilities]
+        chain = self._apply_route(chain, route)
+        if not chain:
+            yield StreamChunk(error="no providers registered",
+                              provider="", model="")
+            return
+        blocked = self._budget_block("chat", chain)
+        if blocked is not None:
+            yield StreamChunk(error=blocked.error, provider="",
+                              model="", response=blocked)
+            return
+        allow_fallbacks = True if route is None else bool(
+            route.get("allow_fallbacks", True))
+        failed: list[str] = []
+        for provider in chain:
+            health = self._health.get(provider.name)
+            if health and not health.available(self._clock()):
+                failed.append(f"{provider.name} (cooling down)")
+                continue
+            if self._consent_ledger is not None:
+                denial = self._consent_denial(provider.name, "chat_history")
+                if denial:
+                    self._consent_skips += 1
+                    failed.append(f"{provider.name} (consent: {denial})")
+                    continue
+            emitted = False
+            started = self._clock()
+            try:
+                for chunk in provider.chat_stream(messages, params, **kw):
+                    if chunk.error and not emitted:
+                        failed.append(f"{provider.name} ({chunk.error})")
+                        self._note_failure(provider.name, chunk.error)
+                        break
+                    if chunk.text or chunk.tool_calls:
+                        emitted = True
+                    if chunk.response is not None:
+                        resp = chunk.response
+                        if resp.ok:
+                            self._note_success(
+                                provider.name,
+                                (self._clock() - started) * 1000.0)
+                            log_llm_call(
+                                provider.name,
+                                getattr(provider, "model_id", "") or "",
+                                resp, tier=tier or "", operation="chat",
+                                path=self._cost_log_path)
+                            if failed:
+                                resp.degraded = True
+                                resp.fallback_note = (
+                                    "; ".join(failed)
+                                    + f"; served by {provider.name}")
+                        else:
+                            self._note_failure(provider.name, resp.error)
+                    yield chunk
+                    if chunk.response is not None or chunk.error:
+                        return
+                else:
+                    if emitted:
+                        return
+                    failed.append(f"{provider.name} (empty stream)")
+                    continue
+                # error-before-emission: fall through to next provider
+                if not allow_fallbacks:
+                    break
+                continue
+            except Exception as exc:  # noqa: BLE001
+                err = classify(exc).message
+                self._note_failure(provider.name, err)
+                if emitted:
+                    yield StreamChunk(error=err, provider=provider.name,
+                                      model=getattr(provider, "model", ""))
+                    return
+                failed.append(f"{provider.name} ({err})")
+                if not allow_fallbacks:
+                    break
+        yield StreamChunk(
+            error="all providers failed to stream: " + "; ".join(failed),
+            provider="", model="")
 
     def complete(self, prompt: str, params: SamplingParams | None = None,
                  tier: str | None = None, task_kind: str = "",

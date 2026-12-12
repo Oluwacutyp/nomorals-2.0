@@ -9,10 +9,12 @@ with no network at all.
 from __future__ import annotations
 
 import abc
+import json
+import os
 import re
 import time
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Literal, Sequence
+from typing import Any, Iterable, Iterator, Literal, Sequence
 
 from ..core.errors import ModelError
 
@@ -23,6 +25,8 @@ __all__ = [
     "Message",
     "Role",
     "SamplingParams",
+    "StreamChunk",
+    "ToolCall",
     "Usage",
     "detect_template",
     "messages_to_text",
@@ -76,6 +80,61 @@ Role = Literal["system", "user", "assistant", "tool"]
 
 
 @dataclass
+class ToolCall:
+    """One native tool call requested by a model.
+
+    ``arguments`` is the parsed JSON object when the provider sent valid
+    JSON; ``raw_arguments`` always carries the exact wire string so a
+    malformed-JSON call is visible instead of silently dropped.
+    """
+
+    id: str = ""
+    name: str = ""
+    arguments: dict[str, Any] = field(default_factory=dict)
+    raw_arguments: str = ""
+
+    @classmethod
+    def from_wire(cls, raw: Any) -> "ToolCall":
+        """Parse an OpenAI-shaped tool_call dict (or pass through)."""
+        if isinstance(raw, cls):
+            return raw
+        data = raw if isinstance(raw, dict) else {}
+        fn = data.get("function") if isinstance(data.get("function"), dict) else {}
+        args_raw = fn.get("arguments", data.get("arguments", ""))
+        if isinstance(args_raw, dict):
+            parsed, raw_str = dict(args_raw), json.dumps(args_raw)
+        else:
+            raw_str = str(args_raw or "")
+            try:
+                parsed = json.loads(raw_str) if raw_str.strip() else {}
+            except (ValueError, TypeError):
+                parsed = {}
+            if not isinstance(parsed, dict):
+                parsed = {"value": parsed}
+        return cls(
+            id=str(data.get("id") or ""),
+            name=str(fn.get("name") or data.get("name") or ""),
+            arguments=parsed,
+            raw_arguments=raw_str,
+        )
+
+    def to_openai(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "type": "function",
+            "function": {
+                "name": self.name,
+                "arguments": self.raw_arguments or json.dumps(self.arguments),
+            },
+        }
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"id": self.id, "name": self.name,
+                "arguments": dict(self.arguments),
+                "raw_arguments": self.raw_arguments}
+
+
+@dataclass
 class Message:
     """One turn in a conversation."""
 
@@ -84,13 +143,30 @@ class Message:
     name: str = ""
     tool_call_id: str = ""
     images: list[str] = field(default_factory=list)
+    #: Native tool calls on an assistant turn (round-tripped to providers
+    #: that support them; text-protocol providers ignore the field).
+    tool_calls: list[ToolCall] = field(default_factory=list)
 
     def to_openai(self) -> dict[str, Any]:
-        payload: dict[str, Any] = {"role": self.role, "content": self.content}
+        if self.images:
+            parts: list[dict[str, Any]] = []
+            if self.content:
+                parts.append({"type": "text", "text": self.content})
+            for image in self.images:
+                url = image if image.startswith(("http://", "https://", "data:")) \
+                    else f"data:image/jpeg;base64,{image}"
+                parts.append({"type": "image_url", "image_url": {"url": url}})
+            payload: dict[str, Any] = {"role": self.role, "content": parts}
+        else:
+            payload = {"role": self.role, "content": self.content}
         if self.name:
             payload["name"] = self.name
         if self.tool_call_id:
             payload["tool_call_id"] = self.tool_call_id
+        if self.tool_calls:
+            payload["tool_calls"] = [tc.to_openai() for tc in self.tool_calls]
+            if not self.content and not self.images:
+                payload["content"] = None
         return payload
 
     @classmethod
@@ -337,14 +413,30 @@ class SamplingParams:
     frequency_penalty: float = 0.0
     presence_penalty: float = 0.0
     json_mode: bool = False
+    #: Native tool definitions (OpenAI function shape). Empty = no tools.
+    tools: tuple[dict[str, Any], ...] = ()
+    #: "auto" | "none" | "required" | {"type":"function","function":{"name":…}}
+    tool_choice: Any = None
 
     def clamped(self) -> "SamplingParams":
-        """Return a copy with values inside the range every backend accepts."""
+        """Return a copy with values inside the range every backend accepts.
+
+        The max_tokens ceiling is operator-configurable
+        (``NM_LLM_MAX_TOKENS_CAP``); 0/unset = unlimited (the default —
+        the provider's own limit is the only limit)."""
+        cap = 0
+        try:
+            cap = int(os.environ.get("NM_LLM_MAX_TOKENS_CAP", "0") or 0)
+        except ValueError:
+            cap = 0
+        max_tokens = max(1, self.max_tokens)
+        if cap > 0:
+            max_tokens = min(cap, max_tokens)
         return SamplingParams(
             temperature=max(0.0, min(2.0, self.temperature)),
             top_p=max(0.01, min(1.0, self.top_p)),
             top_k=max(0, self.top_k),
-            max_tokens=max(1, min(128_000, self.max_tokens)),
+            max_tokens=max_tokens,
             min_p=max(0.0, min(1.0, self.min_p)),
             repetition_penalty=max(0.5, min(2.0, self.repetition_penalty)),
             stop=self.stop,
@@ -352,6 +444,8 @@ class SamplingParams:
             frequency_penalty=max(-2.0, min(2.0, self.frequency_penalty)),
             presence_penalty=max(-2.0, min(2.0, self.presence_penalty)),
             json_mode=self.json_mode,
+            tools=self.tools,
+            tool_choice=self.tool_choice,
         )
 
     def to_openai(self) -> dict[str, Any]:
@@ -370,6 +464,10 @@ class SamplingParams:
             params["seed"] = self.seed
         if self.json_mode:
             params["response_format"] = {"type": "json_object"}
+        if self.tools:
+            params["tools"] = [dict(t) for t in self.tools]
+            if self.tool_choice is not None:
+                params["tool_choice"] = self.tool_choice
         return params
 
 
@@ -432,6 +530,8 @@ class LLMResponse:
     #: True when the call was deferred (not executed) by the adaptive
     #: budget because non-urgent work was over the defer threshold.
     deferred: bool = False
+    #: Native tool calls the model requested (empty for text answers).
+    tool_calls: list[ToolCall] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -454,7 +554,38 @@ class LLMResponse:
             "cost_usd": round(self.cost_usd, 9),
             "adaptation_note": self.adaptation_note,
             "deferred": self.deferred,
+            "tool_calls": [tc.to_dict() for tc in self.tool_calls],
         }
+
+
+@dataclass
+class StreamChunk:
+    """One increment of a streamed generation.
+
+    ``text`` is the delta (append it); ``response`` is set only on the
+    final chunk and carries the complete assembled LLMResponse (usage,
+    tool_calls, finish_reason, cost). ``error`` on a chunk means the
+    stream failed — before any text when the provider never started
+    (router may fail over), mid-stream otherwise (partial text stands).
+    """
+
+    text: str = ""
+    reasoning: str = ""
+    tool_calls: list[ToolCall] = field(default_factory=list)
+    finish_reason: str = ""
+    response: LLMResponse | None = None
+    error: str = ""
+    failure_class: str = ""
+    provider: str = ""
+    model: str = ""
+
+    @property
+    def delta(self) -> str:
+        return self.text
+
+    @property
+    def done(self) -> bool:
+        return self.response is not None or bool(self.error)
 
 
 class LLMProvider(abc.ABC):
@@ -488,6 +619,24 @@ class LLMProvider(abc.ABC):
     def complete(self, prompt: str, params: SamplingParams | None = None, **kw: Any) -> LLMResponse:
         """Raw completion. Defaults to a single-user-turn chat."""
         return self.chat([Message.user(prompt)], params, **kw)
+
+    def chat_stream(
+        self, messages: Sequence[Message], params: SamplingParams | None = None, **kw: Any
+    ) -> Iterator[StreamChunk]:
+        """Stream a reply incrementally.
+
+        Default: one chunk wrapping :meth:`chat` (honest non-streaming
+        fallback). Providers with a wire stream override and advertise
+        the ``stream`` capability; the router fails over only while no
+        text has been emitted yet.
+        """
+        response = self.chat(messages, params, **kw)
+        yield StreamChunk(
+            text=response.text, tool_calls=list(response.tool_calls),
+            finish_reason=response.finish_reason, response=response,
+            error=response.error, failure_class=response.failure_class,
+            provider=response.provider or self.name, model=response.model,
+        )
 
     def embed(self, texts: Sequence[str], **kw: Any) -> list[list[float]]:
         """Embed texts. Not every provider supports this."""

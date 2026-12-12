@@ -22,12 +22,16 @@ from __future__ import annotations
 import base64
 import os
 import time
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Iterator, Sequence
 
 from ...core.errors import ModelError, ProviderError, classify
 from ...core.http import HttpClient
 from ...core.retry import BackoffPolicy, retry_call
-from ..base import LLMProvider, LLMResponse, Message, SamplingParams, Usage, split_reasoning, validate_messages
+from ..base import (
+    LLMProvider, LLMResponse, Message, SamplingParams, StreamChunk,
+    ToolCall, Usage, short_error, split_reasoning, validate_messages,
+)
+from ..streaming import parse_ollama_ndjson, post_stream_lines
 
 __all__ = ["OllamaProvider", "OLLAMA_DEFAULT_HOST"]
 
@@ -87,14 +91,21 @@ class OllamaProvider(LLMProvider):
         super().__init__(timeout=timeout, max_retries=max_retries)
         # Tolerate a shim URL (http://host:11434/v1) handed over by the shared
         # provider wiring: the native API lives one level up.
-        base = (base_url or OLLAMA_DEFAULT_HOST).rstrip("/")
+        base = (base_url if base_url != OLLAMA_DEFAULT_HOST else
+                os.environ.get("OLLAMA_HOST", "") or base_url).rstrip("/")
         if base.endswith("/v1"):
             base = base[: -len("/v1")]
         self.base_url = base or OLLAMA_DEFAULT_HOST
         self.model = model or os.environ.get("OLLAMA_MODEL", "")
+        self.embed_model = os.environ.get("NM_OLLAMA_EMBED_MODEL", "")
+        self._resolved_model = "" 
         self.keep_alive = keep_alive
         self.options = dict(options or {})
-        self.http = HttpClient(timeout=timeout, headers=dict(headers or {}))
+        hdrs = dict(headers or {})
+        key = api_key or os.environ.get("OLLAMA_API_KEY", "")
+        if key:  # Ollama Cloud bearer; local ignores it
+            hdrs.setdefault("Authorization", f"Bearer {key}")
+        self.http = HttpClient(timeout=timeout, headers=hdrs)
         # Ollama always runs on the operator's own machine (loopback,
         # same as llama-server). The SSRF guard would block 127.0.0.1 —
         # allow it here only. This is the operator's own box talking to
@@ -116,7 +127,7 @@ class OllamaProvider(LLMProvider):
         # Vision is model-dependent (llava / llama3.2-vision serve it, a pure
         # chat model rejects images) — same "advertise, surface real errors"
         # convention as OpenAICompatProvider.
-        return {"chat", "complete", "embed", "vision"}
+        return {"chat", "complete", "embed", "vision", "stream", "tools"}
 
     def health(self) -> bool:
         try:
@@ -125,6 +136,26 @@ class OllamaProvider(LLMProvider):
             return response.ok
         except Exception:  # noqa: BLE001 - liveness probe
             return False
+
+    def _resolve_model(self) -> str:
+        """Configured model, else first installed chat-capable model.
+
+        Empty-model construction used to fail at call time with a
+        confusing upstream error; discovery makes a bare Ollama install
+        work out of the box. Cached after first resolution."""
+        if self.model:
+            return self.model
+        if self._resolved_model:
+            return self._resolved_model
+        try:
+            names = self.model_names()
+        except Exception:  # noqa: BLE001 - discovery is best-effort
+            names = []
+        embedish = ("embed", "bge", "minilm", "nomic")
+        chat_names = [n for n in names
+                      if not any(e in n.lower() for e in embedish)]
+        self._resolved_model = (chat_names or names or [""])[0]
+        return self._resolved_model
 
     # ── inference ────────────────────────────────────────────────────────────
     def chat(
@@ -136,31 +167,66 @@ class OllamaProvider(LLMProvider):
         # never a wire field in the payload.
         req_timeout = kw.pop("timeout", None)
         payload = self._chat_payload(messages, params, **kw)
-        data = self._post("/api/chat", payload, operation="chat",
-                          timeout=req_timeout)
+        try:
+            data = self._post("/api/chat", payload, operation="chat",
+                              timeout=req_timeout)
+        except Exception as exc:  # noqa: BLE001 - error-response contract
+            return self._record(
+                LLMResponse(text="", model=payload.get("model", self.model),
+                            error=f"{classify(exc).code}: {short_error(exc)}"),
+                started)
         message = data.get("message") or {}
+        tool_calls = [ToolCall.from_wire(tc)
+                      for tc in message.get("tool_calls") or []]
+        prompt_t = int(data.get("prompt_eval_count") or 0)
+        completion_t = int(data.get("eval_count") or 0)
         return self._record(
             LLMResponse(
-                # Ollama's dedicated ``thinking`` field is never read
-                # into the text; reasoning inlined into the content
-                # channel is split out (final-answer channel only).
                 text=split_reasoning(str(message.get("content") or ""))[0],
                 model=data.get("model", self.model),
-                usage=Usage(
-                    prompt_tokens=int(data.get("prompt_eval_count") or 0),
-                    completion_tokens=int(data.get("eval_count") or 0),
-                ),
-                finish_reason="stop" if data.get("done") else "length",
+                usage=Usage(prompt_tokens=prompt_t,
+                            completion_tokens=completion_t,
+                            total_tokens=prompt_t + completion_t),
+                finish_reason=("tool_calls" if tool_calls else
+                               "stop" if data.get("done") else "length"),
                 raw=data,
+                tool_calls=tool_calls,
             ),
             started,
         )
+
+    def chat_stream(
+        self, messages: Sequence[Message],
+        params: SamplingParams | None = None, **kw: Any,
+    ) -> Iterator[StreamChunk]:
+        started = time.perf_counter()
+        messages = validate_messages(messages, who="ollama.chat_stream")
+        req_timeout = kw.pop("timeout", None)
+        payload = self._chat_payload(messages, params, **kw)
+        payload["stream"] = True
+        headers = {}
+        auth = self.http._headers.get("Authorization") \
+            if hasattr(self.http, "_headers") else None
+        if auth:
+            headers["Authorization"] = auth
+        try:
+            lines = post_stream_lines(
+                f"{self.base_url}/api/chat", payload, headers=headers,
+                timeout=req_timeout if req_timeout is not None else self.timeout)
+            for chunk in parse_ollama_ndjson(
+                    lines, model=payload.get("model", self.model)):
+                if chunk.response is not None:
+                    self._record(chunk.response, started)
+                yield chunk
+        except Exception as exc:  # noqa: BLE001
+            yield StreamChunk(error=short_error(exc), provider=self.name,
+                              model=self.model)
 
     def complete(self, prompt: str, params: SamplingParams | None = None, **kw: Any) -> LLMResponse:
         started = time.perf_counter()
         req_timeout = kw.pop("timeout", None)
         payload: dict[str, Any] = {
-            "model": self.model,
+            "model": self._resolve_model(),
             "prompt": prompt,
             "stream": False,
             "keep_alive": self.keep_alive,
@@ -171,7 +237,7 @@ class OllamaProvider(LLMProvider):
                           timeout=req_timeout)
         return self._record(
             LLMResponse(
-                text=data.get("response") or "",
+                text=split_reasoning(str(data.get("response") or ""))[0],
                 model=data.get("model", self.model),
                 usage=Usage(
                     prompt_tokens=int(data.get("prompt_eval_count") or 0),
@@ -184,7 +250,8 @@ class OllamaProvider(LLMProvider):
         )
 
     def embed(self, texts: Sequence[str], *, model: str = "", **kw: Any) -> list[list[float]]:
-        payload = {"model": model or self.model, "input": list(texts)}
+        payload = {"model": model or self.embed_model or self._resolve_model(),
+                   "input": list(texts)}
         data = self._post("/api/embed", payload, operation="embed")
         vectors = data.get("embeddings") or []
         if len(vectors) != len(texts):
@@ -258,10 +325,22 @@ class OllamaProvider(LLMProvider):
         call either returns ``{"status": "success"}`` or raises.  ``progress``
         is accepted for API symmetry and currently unused with stream=False.
         """
-        payload: dict[str, Any] = {"name": name, "stream": False}
+        payload: dict[str, Any] = {"name": name, "stream": progress is not None}
         if insecure:
             payload["insecure"] = True
-        return self._post("/api/pull", payload, operation="pull", timeout=self.timeout)
+        if progress is None:
+            return self._post("/api/pull", payload, operation="pull",
+                              timeout=self.timeout)
+        last: dict[str, Any] = {}
+        for line in post_stream_lines(f"{self.base_url}/api/pull", payload,
+                                      timeout=self.timeout):
+            try:
+                import json as _json
+                last = _json.loads(line)
+            except ValueError:
+                continue
+            progress(last)
+        return last
 
     def delete_model(self, name: str) -> bool:
         """Remove a local model (``ollama rm``). Returns True when gone."""
@@ -291,10 +370,15 @@ class OllamaProvider(LLMProvider):
         for message in messages:
             entry: dict[str, Any] = {"role": message.role, "content": message.content}
             if message.images:
-                entry["images"] = list(message.images)
+                # Native API wants raw base64, not data URIs.
+                entry["images"] = [
+                    img.split(",", 1)[1] if img.startswith("data:") else img
+                    for img in message.images]
+            if message.tool_calls:
+                entry["tool_calls"] = [tc.to_openai() for tc in message.tool_calls]
             wire.append(entry)
         payload: dict[str, Any] = {
-            "model": self.model,
+            "model": self._resolve_model(),
             "messages": wire,
             "stream": False,
             "keep_alive": self.keep_alive,
@@ -302,6 +386,8 @@ class OllamaProvider(LLMProvider):
         }
         if sampling.json_mode:
             payload["format"] = "json"
+        if sampling.tools:
+            payload["tools"] = [dict(t) for t in sampling.tools]
         payload.update(kw)
         return payload
 

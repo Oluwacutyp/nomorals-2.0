@@ -59,6 +59,10 @@ class GroqProvider(OpenAICompatProvider):
     """Groq's free tier over the OpenAI-compatible endpoint."""
 
     name = "groq"
+    # Chat roster is text-only; vision rides a pinned multimodal model
+    # (llama-4-scout retired 2026-07; qwen3.8-27b is Groq's current
+    # multimodal id — env-overridable, docs-verified not live).
+    declared_capabilities = frozenset({"chat", "complete", "stream", "tools"})
 
     def __init__(
         self,
@@ -87,6 +91,9 @@ class GroqProvider(OpenAICompatProvider):
         if healed != (model or "").strip():
             _log.info("groq model healed: %r -> %r", model, healed)
         model = healed
+        kwargs.setdefault(
+            "vision_model",
+            os.environ.get("NM_GROQ_VISION_MODEL", "qwen/qwen3.8-27b"))
         super().__init__(
             base_url=base_url or GROQ_BASE_URL,
             api_key=key,
@@ -104,11 +111,8 @@ class GroqProvider(OpenAICompatProvider):
         """
         return [m["id"] for m in GROQ_FREE_MODELS]
 
-    @property
-    def capabilities(self) -> set[str]:
-        # Groq serves no /v1/embeddings — advertising "embed" would send
-        # embedding calls to a 404. chat/complete/vision ride the chat endpoint.
-        return {"chat", "complete", "vision"}
+    # No /v1/embeddings on Groq; vision only via the pinned model above
+    # (base class adds "vision" when vision_model is set).
 
     @property
     def is_free_tier(self) -> bool:

@@ -71,7 +71,7 @@ def ocr_bytes(
     if not exe:
         raise ProviderError(
             "tesseract is not installed — Termux: pkg install tesseract "
-            "(or point NM_VISION_OCR_BINARY at a tesseract build)"
+            "(or point NM_OCR_BINARY at a tesseract build)"
         )
     suffix = _MIME_SUFFIX.get((mime or "").lower(), ".png")
     tmp = tempfile.NamedTemporaryFile(prefix="nm-ocr-", suffix=suffix, delete=False)

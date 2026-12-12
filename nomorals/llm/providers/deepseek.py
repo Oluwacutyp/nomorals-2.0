@@ -32,6 +32,9 @@ class DeepSeekProvider(OpenAICompatProvider):
     """DeepSeek's chat models over their OpenAI-compatible endpoint."""
 
     name = "deepseek"
+    # deepseek-chat/reasoner are text-only and there is no embeddings
+    # endpoint: vision/embed claims were lies that burned roster walks.
+    declared_capabilities = frozenset({"chat", "complete", "stream", "tools"})
 
     def __init__(
         self,
@@ -60,7 +63,4 @@ class DeepSeekProvider(OpenAICompatProvider):
     def _fallback_models(self) -> list[str]:
         return [m["id"] for m in DEEPSEEK_MODELS]
 
-    @property
-    def capabilities(self) -> set[str]:
-        # No /v1/embeddings on DeepSeek — chat/complete/vision only.
-        return {"chat", "complete", "vision"}
+    # capabilities: declared_capabilities above (honest set).

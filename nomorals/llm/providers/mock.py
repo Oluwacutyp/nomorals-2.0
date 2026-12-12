@@ -20,7 +20,7 @@ import math
 import random
 import re
 import time
-from typing import Any, Sequence
+from typing import Any, Iterator, Sequence
 
 from ...core.text import approx_token_count, word_frequencies
 from ..base import (
@@ -28,6 +28,8 @@ from ..base import (
     LLMResponse,
     Message,
     SamplingParams,
+    StreamChunk,
+    ToolCall,
     Usage,
     validate_messages,
 )
@@ -79,7 +81,7 @@ class MockProvider(LLMProvider):
         # "vision" is deliberately absent: the mock's "[mock vision]" blurb is a
         # test fixture, not a real VLM description. Router vision failover must
         # never settle for it (tests/test_vision2.py).
-        return {"chat", "complete", "embed"}
+        return {"chat", "complete", "embed", "stream", "tools"}
 
     def health(self) -> bool:
         return True
@@ -104,17 +106,46 @@ class MockProvider(LLMProvider):
         text = self._respond(prompt, messages, params)
         text = self._apply_limits(text, params)
 
+        tool_calls: list[ToolCall] = []
+        if params.tools:
+            for tool in params.tools:
+                fn = (tool.get("function") or {}) if isinstance(tool, dict) else {}
+                tname = str(fn.get("name") or tool.get("name") or "")
+                if tname and tname in prompt:
+                    tool_calls.append(ToolCall(
+                        id=f"call_mock_{len(tool_calls)}", name=tname,
+                        arguments={}))
+                    break
+            if tool_calls and not text:
+                text = ""
         response = LLMResponse(
             text=text,
+            tool_calls=tool_calls,
             model=self.model,
             usage=Usage(
                 prompt_tokens=sum(approx_token_count(m.content) for m in messages),
                 completion_tokens=approx_token_count(text),
             ),
-            finish_reason="stop",
+            finish_reason="tool_calls" if tool_calls else "stop",
         )
         response.usage.total_tokens = response.usage.prompt_tokens + response.usage.completion_tokens
         return self._record(response, started)
+
+    def chat_stream(self, messages, params=None, **kw):
+        response = self.chat(messages, params, **kw)
+        if response.error:
+            yield StreamChunk(error=response.error, provider=self.name,
+                              model=self.model, response=response)
+            return
+        words = response.text.split(" ")
+        for i, word in enumerate(words):
+            piece = word if i == 0 else " " + word
+            if piece:
+                yield StreamChunk(text=piece, provider=self.name,
+                                  model=self.model)
+        yield StreamChunk(text="", provider=self.name, model=self.model,
+                          finish_reason=response.finish_reason,
+                          response=response)
 
     def embed(self, texts: Sequence[str], **kw: Any) -> list[list[float]]:
         return [self._hash_embedding(text) for text in texts]
