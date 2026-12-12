@@ -53,6 +53,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from .limits import env_limit
+
 __all__ = [
     "BarcodeCandidate",
     "analyze",
@@ -834,7 +836,7 @@ def luhn_check_digit(prefix: str) -> int:
 
 
 def recover_luhn(known: str,
-                 max_candidates: int = 10000) -> Dict[str, Any]:
+                 max_candidates: int | None = None) -> Dict[str, Any]:
     """Recover a partially-known Luhn number (bank / gift-card numbers).
 
     ``known`` is a 10-19 digit template with ``?``/``*`` holes, e.g.
@@ -858,14 +860,17 @@ def recover_luhn(known: str,
             "candidates": ([{"value": template, "luhn_ok": luhn_valid(template)}]
                            if luhn_valid(template) else []),
             "holes": 0,
+            "truncated": False,
             "note": ("valid Luhn number" if luhn_valid(template)
                      else "fails Luhn — re-check the digits or use ? holes"),
         }
     holes = [i for i, ch in enumerate(template) if ch in "?*"]
     total = 10 ** len(holes)
-    if total > max_candidates:
+    cap = _candidate_cap(max_candidates, 10000)
+    if cap > 0 and total > cap:
         raise ValueError(f"too many holes ({len(holes)}); {total} > "
-                         f"max_candidates {max_candidates}")
+                         f"max_candidates {cap} "
+                         "(0 = unlimited)")
     skeleton = list(template)
     candidates: List[Dict[str, Any]] = []
     for combo in itertools.product(range(10), repeat=len(holes)):
@@ -882,6 +887,7 @@ def recover_luhn(known: str,
         "recovered": candidates[0]["value"] if len(candidates) == 1 else "",
         "candidates": candidates,
         "holes": len(holes),
+        "truncated": False,
         "note": (f"{len(candidates)} of {total} combinations pass Luhn"),
     }
 
@@ -911,8 +917,18 @@ class BarcodeCandidate:
         }
 
 
+#: Enumeration bounds (protective: finite by default, env-tunable,
+#: 0 = unlimited): NM_CORE_BARCODE_MAX_EAN_ENUM /
+#: NM_CORE_BARCODE_MAX_C128_ENUM. Candidate caps:
+#: NM_CORE_BARCODE_MAX_CANDIDATES (per-call arg wins; 0 = unlimited).
 _MAX_EAN_ENUM = 1_000_000
 _MAX_C128_ENUM = 200_000
+
+
+def _candidate_cap(max_candidates: int | None, default: int) -> int:
+    if max_candidates is not None:
+        return max(0, int(max_candidates))
+    return env_limit("NM_CORE_BARCODE_MAX_CANDIDATES", default)
 
 
 def _score_card_number(value: str, symbology: str) -> Tuple[float, Optional[bool]]:
@@ -931,7 +947,7 @@ def _score_card_number(value: str, symbology: str) -> Tuple[float, Optional[bool
 
 
 def recover_ean(known: str,
-                max_candidates: int = 1000) -> Dict[str, Any]:
+                max_candidates: int | None = None) -> Dict[str, Any]:
     """Recover a partially-known EAN-13/UPC-A number.
 
     ``known`` is a 12- or 13-digit template with ``?`` (or ``*``) holes,
@@ -948,9 +964,14 @@ def recover_ean(known: str,
     check_part = template[12] if len(template) == 13 else "?"
     holes = [i for i, ch in enumerate(body) if ch in "?*"]
     total = 10 ** len(holes)
-    if total > _MAX_EAN_ENUM:
-        raise ValueError(f"too many holes ({len(holes)}); max 6 for bounded "
-                         "enumeration")
+    enum_cap = env_limit("NM_CORE_BARCODE_MAX_EAN_ENUM", _MAX_EAN_ENUM)
+    if enum_cap > 0 and total > enum_cap:
+        raise ValueError(
+            f"too many holes ({len(holes)}); {total} combinations > "
+            f"enumeration cap {enum_cap} "
+            "(NM_CORE_BARCODE_MAX_EAN_ENUM, 0 = unlimited)")
+    cap = _candidate_cap(max_candidates, 1000)
+    truncated = False
     candidates: List[BarcodeCandidate] = []
     body_digits = list(body)
     for combo in itertools.product(range(10), repeat=len(holes)):
@@ -973,7 +994,10 @@ def recover_ean(known: str,
             luhn_ok=luhn, score=score,
             note="check digit verified" + ("" if check_part in "?*"
                                             else " (printed check digit matches)")))
-        if len(candidates) >= max_candidates:
+        if cap > 0 and len(candidates) >= cap:
+            # Stopped before exhausting the space: partial result,
+            # flagged — never silently presented as complete.
+            truncated = True
             break
     candidates.sort(key=lambda c: -c.score)
     return {
@@ -982,13 +1006,14 @@ def recover_ean(known: str,
         "enumerated": total,
         "candidates": [c.as_dict() for c in candidates],
         "recovered": candidates[0].value if candidates else None,
+        "truncated": truncated,
     }
 
 
 def recover_code128(known: str,
                     alphabet: Optional[str] = None,
-                    max_holes: int = 3,
-                    max_candidates: int = 5000) -> Dict[str, Any]:
+                    max_holes: int | None = None,
+                    max_candidates: int | None = None) -> Dict[str, Any]:
     """Recover a partially-known Code 128 payload.
 
     ``known`` is the payload template with ``?`` holes (max ``max_holes``).
@@ -999,14 +1024,29 @@ def recover_code128(known: str,
     holes = [i for i, ch in enumerate(template) if ch in "?*"]
     if len(holes) == 0:
         raise ValueError("template has no holes")
-    if len(holes) > max_holes:
-        raise ValueError(f"too many holes ({len(holes)}); max {max_holes}")
+    # max_holes: arg, else NM_CORE_BARCODE_MAX_HOLES, else 3; 0 = no
+    # hole bound (the enumeration cap below still applies).
+    hole_cap = (env_limit("NM_CORE_BARCODE_MAX_HOLES", 3)
+                if max_holes is None else max(0, int(max_holes)))
+    if hole_cap > 0 and len(holes) > hole_cap:
+        raise ValueError(f"too many holes ({len(holes)}); max {hole_cap} "
+                         "(0 = unlimited)")
     if alphabet is None:
         alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-"
+    enum_total = len(alphabet) ** len(holes)
+    enum_cap = env_limit("NM_CORE_BARCODE_MAX_C128_ENUM", _MAX_C128_ENUM)
+    if enum_cap > 0 and enum_total > enum_cap:
+        raise ValueError(
+            f"enumeration too large ({enum_total} combinations > cap "
+            f"{enum_cap}; NM_CORE_BARCODE_MAX_C128_ENUM, "
+            "0 = unlimited)")
+    cap = _candidate_cap(max_candidates, 5000)
+    truncated = False
     candidates: List[BarcodeCandidate] = []
     chars = list(template)
     for combo in itertools.product(alphabet, repeat=len(holes)):
-        if len(candidates) >= max_candidates:
+        if cap > 0 and len(candidates) >= cap:
+            truncated = True
             break
         for pos, ch in zip(holes, combo):
             chars[pos] = ch
@@ -1027,6 +1067,7 @@ def recover_code128(known: str,
         "alphabet": alphabet,
         "candidates": [c.as_dict() for c in candidates],
         "recovered": candidates[0].value if candidates else None,
+        "truncated": truncated,
     }
 
 

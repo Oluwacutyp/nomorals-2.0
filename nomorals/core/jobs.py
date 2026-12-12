@@ -27,6 +27,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
+from .limits import clip_display, env_float, env_limit
+
 _log = logging.getLogger(__name__)
 
 #: How often a running job's heartbeat thread reports liveness.
@@ -34,10 +36,22 @@ HEARTBEAT_INTERVAL_S = 10.0
 #: Missed heartbeat intervals before a silent job is presumed dead.
 #: 5 × 10s = ~50s of silence — generous on purpose; this is a
 #: lost-visibility backstop, not a performance knob.
+#: NM_CORE_JOBS_MAX_MISSED_HEARTBEATS overrides at evaluation time;
+#: 0 = silence never presumes a job dead.
 MAX_MISSED_HEARTBEATS = 5
-#: Terminal jobs older than this are swept from the registry (debugging
-#: visibility without unbounded growth).
+#: Terminal jobs older than this are swept from the registry.
+#: NM_CORE_JOBS_TERMINAL_TTL_S overrides at sweep time; 0 = never
+#: sweep (terminal jobs stay visible).
 TERMINAL_JOB_TTL_S = 1800.0
+
+
+def max_missed_heartbeats() -> int:
+    return env_limit("NM_CORE_JOBS_MAX_MISSED_HEARTBEATS",
+                     MAX_MISSED_HEARTBEATS)
+
+
+def terminal_job_ttl_s() -> float:
+    return env_float("NM_CORE_JOBS_TERMINAL_TTL_S", TERMINAL_JOB_TTL_S)
 
 TERMINAL_STATUSES = frozenset({"done", "failed", "presumed-dead"})
 
@@ -58,7 +72,7 @@ def report_progress(note: str) -> None:
         return
     try:
         with job.lock:
-            job.last_progress = str(note)[:300]
+            job.last_progress = clip_display(str(note), 300)
             job.last_heartbeat_at = time.time()
     except Exception:  # noqa: BLE001 - progress is best-effort
         pass
@@ -95,7 +109,7 @@ class Job:
     #: the flag is reported as still running, never as cancelled.
     cancel_requested: bool = False
     #: Heartbeat cadence for this job; the dead-man's switch fires after
-    #: ``heartbeat_interval_s * MAX_MISSED_HEARTBEATS`` of silence.
+    #: ``heartbeat_interval_s * max_missed_heartbeats()`` of silence.
     heartbeat_interval_s: float = HEARTBEAT_INTERVAL_S
     #: Absolute bound (seconds) on a live job, opt-in per submit. A
     #: worker blocked inside one call keeps heartbeating (its thread
@@ -303,7 +317,11 @@ class JobRegistry:
             if job.status != "running":
                 return
             silent = now - job.last_heartbeat_at
-            limit = job.heartbeat_interval_s * MAX_MISSED_HEARTBEATS
+            missed = max_missed_heartbeats()
+            # missed=0 → silence alone never presumes death; only an
+            # explicit max_elapsed_s bound can still fire.
+            limit = (job.heartbeat_interval_s * missed
+                     if missed > 0 else float("inf"))
             if silent < limit:
                 if job.max_elapsed_s is None:
                     return
@@ -328,7 +346,7 @@ class JobRegistry:
             job.outcome_unknown = True
             job.error = (
                 f"no heartbeat for {silent:.0f}s "
-                f"({MAX_MISSED_HEARTBEATS} missed intervals) — outcome "
+                f"({missed} missed intervals) — outcome "
                 f"UNKNOWN (outcome_unknown): the job may still be running; "
                 f"check state before retrying, never re-issue blindly")
         _log.warning("job %s (%s) presumed dead after %.0fs without heartbeat",
@@ -422,7 +440,11 @@ class JobRegistry:
         return out
 
     def sweep(self) -> int:
-        """Drop terminal jobs older than TERMINAL_JOB_TTL_S. Returns count."""
+        """Drop terminal jobs older than the terminal TTL
+        (``terminal_job_ttl_s()``; 0 = never sweep). Returns count."""
+        ttl = terminal_job_ttl_s()
+        if ttl <= 0:
+            return 0
         now = time.time()
         dropped = 0
         with self._lock:
@@ -430,7 +452,7 @@ class JobRegistry:
                 with job.lock:
                     terminal = job.status in TERMINAL_STATUSES
                     age = now - (job.ended_at or job.started_at)
-                if terminal and age > TERMINAL_JOB_TTL_S:
+                if terminal and age > ttl:
                     del self._jobs[job_id]
                     self._threads.pop(job_id, None)
                     dropped += 1

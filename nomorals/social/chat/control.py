@@ -257,7 +257,7 @@ PUBLIC_COMMANDS: frozenset[str] = frozenset([
     "ffgirl",
     "removebg", "qr", "shorturl", "unshorten", "bible",
     "couplepp", "pp",
-    "balance", "mine", "work", "pay", "gshop", "quests", "treasury",
+    "balance", "mine", "work", "pay", "gshop", "thanks", "quests", "treasury",
     "tokens",
     "deposit", "withdraw", "rob", "bail", "coinflip",
     "top", "tax", "grant",
@@ -426,6 +426,9 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "computer": (0, None),  # /computer [status|open|close|view|watch|unwatch|takeover|handback|stop|resume] — Devon's own desktop: persistent sessions she drives herself; owner watch (live stream) + takeover; sticky owner stop. Owner-only.
     "doctor": (0, 0),  # /doctor — system health: registry + config + stores + adapters + providers (owner-only)
     "registry": (0, None),  # /registry [dashboard|audit|routine|explain <tool>|simulate <tool> [routine] [mode]|least <tool>] — tool registry + capability policy inspection: grant inspector, explain-why-denied, dry-run simulator, audit dashboard (owner-only)
+    "core": (0, None),  # /core [truth|explain <dotted.key>|env|audit] — config truth: what is in effect and why (provenance per key), env classification, command inventory audit (owner-only)
+    "context": (0, None),  # /context [budget|preview|waste|cache|compact] — token-budgeted context assembly inspection (owner-only)
+    "organs": (0, None),  # /organs [list|find <keyword>|verify] — meta self-description: organ catalogue with wired/dormant/partial status (owner-only)
     "museum": (0, None),  # /museum | /museum hall | /museum <shelf> | /museum shelf <name> | /museum open <n> | /museum page <n> | /museum send <n> | /museum send <id> | /museum all [shelf] | /museum search <words> | /museum zip <id> | /museum unzip <id> | /museum attach <slug> <id> [note] | /museum cite <slug> — the Museum as a browsable board over every system (audit R3-73, owner-only)
     "analytics": (0, None),  # /analytics [status | tables | query "<select sql>" | export <table> [csv|parquet] | export query "<select sql>" [csv|parquet]] — analytical queries + exports over the live store (R3-59; owner-only)
     "airports": (0, 1),  # /airports [status | refresh] — the airport→country table: rows, last refresh, next run, refresh on demand (airport refresh 0bd2bd1f; owner-only)
@@ -2502,6 +2505,26 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
              "usage": "/registry [dashboard|audit|routine|explain <tool>|simulate <tool> [routine] [scoped|allowlist|token|confirm|unlimited]|least <tool>]",
              "example": "/registry   ·   /registry explain __snapshot_prune_tick__   ·   /registry simulate __snapshot_prune_tick__ routine",
              "related": "/doctor /schedule /control"},
+    "mylist": {"what": "your personal song list — per user, unlimited, even when saved from a group: bare /mylist shows it; shuffle plays a no-repeat deck; play/preview/similar act on entries; remove drops one.",
+             "usage": "/mylist [shuffle|play|preview|similar|remove <n>]",
+             "example": "/mylist   ·   /mylist shuffle",
+             "related": "/save /play"},
+    "save": {"what": "reply to any song message with /save to add it to your personal list (preview first, unless you add now).",
+             "usage": "/save [now]  (as a reply to a song)",
+             "example": "/save   ·   /save now",
+             "related": "/mylist /play"},
+    "core": {"what": "config truth — what configuration is in effect and why: bare /core (or truth) lists every non-default key with its winning source (default, profile, toml, .env, env, override, stored kv override); /core explain <dotted.key> shows the winner and every shadowed layer under it; /core env classifies env keys mapped/direct/empty/ignored; /core audit validates settings, ignored env keys, and the CLI/chat command inventory. Secrets masked. Read-only. Owner-only.",
+             "usage": "/core [truth|explain <dotted.key>|env|audit]",
+             "example": "/core   ·   /core explain llm.provider   ·   /core audit",
+             "related": "/registry /doctor /env /model"},
+    "context": {"what": "the token-budgeted context assembly layer, inspected: bare /context (or budget) shows budget profiles and per-section allocations; /context preview assembles a sample context and reports tokens/dropped/truncated; /context waste, cache and compact analyse supplied text via the brain tool / CLI twins. Read-only. Owner-only.",
+             "usage": "/context [budget|preview|waste|cache|compact]",
+             "example": "/context   ·   /context preview",
+             "related": "/core /memories /registry"},
+    "organs": {"what": "meta self-description — the organ catalogue with honest wired/dormant/partial status and evidence entry points: bare /organs lists counts and the non-wired organs; /organs find <keyword> searches the catalogue; /organs verify checks every entry's file and symbols exist. Read-only. Owner-only.",
+             "usage": "/organs [list|find <keyword>|verify]",
+             "example": "/organs   ·   /organs find context   ·   /organs verify",
+             "related": "/core /registry /doctor"},
     "doctor": {"what": "system health — the Telegram twin of nm doctor: registry (every command dispatched + documented), config (ignored keys must be 0), stores (chat-modes + style-overrides + database), adapters (running state + real error), providers (LLM chain keys present). Each check passes or fails with the real cause. Owner-only.",
              "usage": "/doctor", "example": "/doctor",
              "related": "/status /chatmode"},
@@ -5482,7 +5505,7 @@ _HELP_GROUPS: list[tuple[str, list[str]]] = [
                            "tempmail", "checkmail", "vnumber", "checksms",
                            "browser", "takeover", "paper", "backup"]),
     ("platform control", ["start", "stop", "profile", "chatmode", "style",
-                          "doctor", "registry",
+                          "doctor", "registry", "core", "context", "organs",
                           "update", "pull", "deploy", "restart"]),
     ("groups & communities", ["rules", "member", "lookup", "glog", "gsettings",
                             "strikes", "setlog", "unsetlog", "log", "nolog",
@@ -5729,7 +5752,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
     ("her day — state & control",
      ["status", "ping", "platforms", "mood", "stage", "model", "providers", "say", "power",
       "proposals", "approve", "deny", "start", "stop", "quit",
-      "mode", "agent", "chatmode", "style", "stylepin", "doctor", "registry", "museum", "library", "analytics", "airports", "flight", "burn", "share", "arena-research", "profile", "mind",
+      "mode", "agent", "chatmode", "style", "stylepin", "doctor", "registry", "core", "context", "organs", "museum", "library", "analytics", "airports", "flight", "burn", "share", "arena-research", "profile", "mind",
       "spend", "budget", "spending", "mandate", "balances", "goal",
       "goals", "careers", "recruit", "ticket", "triage", "ideas", "insights", "subscriptions", "recurring", "trade", "import", "alert", "cost", "heal", "tour", "pulse", "motivation", "briefing"]),
     ("search & research",
@@ -5744,7 +5767,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "deliver", "checkpoint", "checkpoints", "rewind", "novel", "books",
       "skills", "delegate", "workflow", "plan", "grill-me", "computer"]),
     ("media system — music · playback · video · podcast",
-     ["music", "play", "video", "videocall", "map-route", "headline", "teardown", "movie", "explore", "director", "hub", "podcast", "zip", "audio", "overview", "character", "audiobook",
+     ["music", "play", "mylist", "save", "video", "videocall", "map-route", "headline", "teardown", "movie", "explore", "director", "hub", "podcast", "zip", "audio", "overview", "character", "audiobook",
       "distribute", "dj", "mix", "download", "tiktok", "ttdl", "instagram", "spotify", "aio", "produce", "like", "dislike",
       "shorts", "animato", "clip", "trend", "trendops", "caption", "imggen", "outfit", "poster", "trellis", "unirig", "blender", "mocap", "cloudcam", "live", "project", "facemcap", "facemesh", "g2p", "vtuber", "sham", "songrecon", "musicnote", "smarthome", "camwall", "robot",
       "steal", "sticker", "convert", "gif", "emoji", "customemoji",
@@ -5828,7 +5851,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "autoantiraid", "console", "groups", "ghealth", "digest", "community", "gbackup",
       "undonotice",
       "flag", "rep", "repclear", "repdismiss",
-      "balance", "mine", "work", "pay", "gshop", "quests",
+      "balance", "mine", "work", "pay", "gshop", "thanks", "quests",
       "treasury", "tokens", "deposit", "withdraw", "rob", "bail", "coinflip",
       "top", "tax", "grant", "drop", "claim",
       "property", "buyproperty", "sellproperty", "rent",
@@ -5930,6 +5953,11 @@ LIST_ONELINERS: dict[str, str] = {
     "pack": "experience packs — 25 journeys as living cards: /pack lists them, /pack open <id> launches one, /pack act <id> <verb> drives it",
     "doctor": "system health: registry + config + stores + adapters + providers",
     "registry": "tool registry + policy: dashboard | audit | explain <tool> | simulate <tool> routine | least <tool>",
+    "mylist": "your personal song list: shuffle | play | preview | similar | remove",
+    "save": "reply to a song to save it to your personal list",
+    "core": "config truth: truth | explain <key> | env | audit — what is in effect and why",
+    "context": "context assembly: budget | preview | waste | cache | compact",
+    "organs": "organ catalogue: list | find <keyword> | verify — wired/dormant/partial status",
     "profile": "profile-aware runtime: detected environment + every tuned knob",
     "update": "self-update from chat: gate + checkpoint + pull + restart",
     "pull": "git pull --ff-only, no restart",
@@ -6589,7 +6617,7 @@ def list_catalog(topic: str = "", *, public_only: bool = False) -> str:
         all_groups = " | ".join(dict.fromkeys(_LIST_GROUP_ALIASES.values()))
         return (f"no group '{t}' — available: {escape(all_groups)}")
     card.block_lines([
-        f"📦 <b>{_number('help', shown)} commands</b>",
+        f"📦 <b>{_number('help', shown)} commands</b> ({shown} commands)",
         f"  {cmd('/help')} &lt;command&gt; — full page  ·  {cmd('/help')} topics — subject guides",
         cta("try /game arena or /search to start"),
     ])

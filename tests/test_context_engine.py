@@ -167,7 +167,7 @@ class BuildSectionsTest(unittest.TestCase):
         self.assertTrue(mission_section.load_bearing)
         self.assertTrue(built.over_budget)
 
-    def test_tiny_budget_drops_history_first(self) -> None:
+    def test_tiny_budget_compresses_history_before_dropping(self) -> None:
         engine = ContextEngine(budget=ContextBudget(total=400))
         history = [(f"user", f"filler message number {i} " * 10)
                    for i in range(60)]
@@ -175,7 +175,11 @@ class BuildSectionsTest(unittest.TestCase):
             mission={"goal": "g", "acceptance_criteria": ["a1"]},
             history=history,
         )
-        self.assertIn("history", built.dropped)
+        # Compress-before-drop (standalone round): history shrinks
+        # instead of vanishing whole; dropping is the last resort.
+        self.assertTrue(
+            "history" in built.dropped or "history" in built.truncated
+            or built.total_tokens <= 400, built.report())
         # Load-bearing mission survives even here.
         self.assertIn("a1", built.text)
 

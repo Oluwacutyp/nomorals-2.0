@@ -52,6 +52,7 @@ from typing import Any, Callable, Iterable
 
 from .errors import NoMoralsError
 from .failures import record_failure
+from .limits import env_limit, trim_inplace
 
 __all__ = [
     "BusOverloaded",
@@ -210,6 +211,9 @@ class EventBus:
         journal_path: str | None = None,
         journal_max_bytes: int = 50_000_000,
     ) -> None:
+        # 0 (or negative) = unlimited for max_queue (queue.Queue
+        # maxsize<=0 is already unbounded), history,
+        # dead_letter_limit and journal_max_bytes (no rotation).
         if on_full not in ("drop", "block", "raise"):
             raise ValueError("on_full must be 'drop', 'block' or 'raise'")
         self._subs: list[Subscription] = []
@@ -397,8 +401,7 @@ class EventBus:
             self._note_seen(event.event_id)
             self._counts[event.topic] += 1
             self._history.append(event)
-            if len(self._history) > self._history_limit:
-                del self._history[: len(self._history) - self._history_limit]
+            trim_inplace(self._history, self._history_limit)
             targets = [s for s in self._subs if s.matches(event.topic)]
         self._journal_write(event)
         self._dispatch(event, targets)
@@ -445,8 +448,7 @@ class EventBus:
                 event.seq = self._seq
                 self._counts[event.topic] += 1
                 self._history.append(event)
-                if len(self._history) > self._history_limit:
-                    del self._history[: len(self._history) - self._history_limit]
+                trim_inplace(self._history, self._history_limit)
                 targets = [s for s in self._subs if s.matches(event.topic)]
             self._dispatch(event, targets)
             count += 1
@@ -563,7 +565,8 @@ class EventBus:
                 error=error, attempts=attempts,
                 first_failed_at=now, last_failed_at=now,
             ))
-            if len(self._dlq) > self._dead_letter_limit:
+            if self._dead_letter_limit > 0 \
+                    and len(self._dlq) > self._dead_letter_limit:
                 over = len(self._dlq) - self._dead_letter_limit
                 del self._dlq[:over]
                 self._dlq_evicted += over
@@ -744,7 +747,8 @@ class EventBus:
 
     def journal_replay(self, since_seq: int = 0, topic: str | None = None,
                        limit: int = 1000) -> list[Event]:
-        """Read journaled events back (oldest first). Never raises."""
+        """Read journaled events back (oldest first). Never raises.
+        ``limit <= 0`` = all journaled events."""
         events: list[Event] = []
         if not self._journal_path:
             return events
@@ -768,7 +772,7 @@ class EventBus:
                                 str(data.get("topic", "")), topic):
                             continue
                         events.append(Event.from_dict(data))
-                        if len(events) >= limit:
+                        if limit > 0 and len(events) >= limit:
                             return events
         except Exception:  # noqa: BLE001 - replay never raises
             _log.debug("eventbus: journal replay failed", exc_info=True)
@@ -776,11 +780,12 @@ class EventBus:
 
     # -- introspection -------------------------------------------------------
     def history(self, limit: int = 50, topic: str | None = None) -> list[Event]:
+        """Newest ``limit`` history events; ``limit <= 0`` = all kept."""
         with self._lock:
             items = list(self._history)
         if topic:
             items = [e for e in items if fnmatch.fnmatchcase(e.topic, topic)]
-        return items[-limit:]
+        return items if limit <= 0 else items[-limit:]
 
     def stats(self) -> dict[str, Any]:
         with self._lock:
@@ -825,5 +830,21 @@ class EventBus:
             return sorted(self._counts)
 
 
+def _global_bus_from_env() -> EventBus:
+    """Process-wide bus, env-configured at construction.
+
+    Defaults are unlimited (0) for queue/history/dead-letter/journal
+    so the shared bus never silently drops; the NM_CORE_EVENTS_*
+    knobs set finite bounds. (Direct ``EventBus()`` construction
+    keeps its historical finite parameter defaults.)
+    """
+    return EventBus(
+        max_queue=env_limit("NM_CORE_EVENTS_MAX_QUEUE", 0),
+        history=env_limit("NM_CORE_EVENTS_HISTORY", 0),
+        dead_letter_limit=env_limit("NM_CORE_EVENTS_DEAD_LETTER", 0),
+        journal_max_bytes=env_limit("NM_CORE_EVENTS_JOURNAL_BYTES", 0),
+    )
+
+
 #: Process-wide bus. Started lazily by the system context.
-global_bus = EventBus()
+global_bus = _global_bus_from_env()

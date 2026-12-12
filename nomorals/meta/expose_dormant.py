@@ -1,33 +1,64 @@
 """Expose dormant organs — a verified registry, NOT a rebuild.
 
 MORE_TO_ADD gap: expose-dormant. This module does not re-implement any
-organ. It is a registry of existing organs that work but have no
-command/client wired to them: each entry names the real module, says
-what it does (taken from that module's own docstring/header — verified
-by reading the file), and shows how to invoke it (import path + example).
+organ. It began as a registry of existing organs that worked but had
+no command/client wired to them; the census rounds since then wired
+most of them, so each entry now carries an honest ``status``:
+
+* ``"wired"``   — a production entry point reaches it; ``evidence``
+  names that entry-point handle.
+* ``"dormant"`` — still no production entry point; ``evidence`` says so.
+* ``"partial"`` — only a legacy/narrow path reaches it; the rich path
+  is unwired, and ``evidence`` says which part is missing.
+
+Current census: 48 entries — 44 wired, 2 dormant (integrations
+payments, integrations MQTT), 2 partial (context engine, context
+budget). Each entry names the real module, says what it does (taken
+from that module's own docstring/header — verified by reading the
+file), and shows how to invoke it (import path + example).
 
 Verification: :func:`verify_all` checks every entry's file exists on
-disk. Entries whose file is missing are NEVER listed — they land in
-:attr:`SKIPPED` with the reason. Lesson encoded here: always read the
-real tree, never trust screenshots alone.
+disk, that every named symbol is actually defined at that module's
+top level (AST check, no import), and that status/evidence are
+consistent. Entries whose file is missing are NEVER listed — they
+land in :attr:`SKIPPED` with the reason. Lesson encoded here: always
+read the real tree, never trust screenshots alone.
 
 This registry never imports the target modules (no side effects, no
-import cycles) — it only records paths and invocation strings.
+import cycles) — it only records paths and invocation strings. Note
+the flip side: because this catalogue contains every module's dotted
+name as a string literal, ``dormant_inventory`` deliberately excludes
+the whole ``nomorals.meta`` package from string-reference evidence —
+otherwise this file would make every entry look wired by itself.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import ast
+from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Any
 
-__all__ = ["Entry", "REGISTRY", "SKIPPED", "entries", "verify_all", "find"]
+__all__ = [
+    "Entry",
+    "REGISTRY",
+    "SKIPPED",
+    "STATUSES",
+    "entries",
+    "verify_all",
+    "find",
+    "status_counts",
+]
+
+#: The only legal values for :attr:`Entry.status`.
+STATUSES = ("wired", "dormant", "partial")
 
 _PACKAGE_ROOT = Path(__file__).resolve().parent.parent.parent  # repo root (nomorals/meta/ -> repo)
 
 
 @dataclass(frozen=True)
 class Entry:
-    """One dormant-but-working organ."""
+    """One catalogued organ with its honest wiring status."""
 
     name: str
     module: str  # dotted import path, e.g. "nomorals.health.coach"
@@ -35,6 +66,20 @@ class Entry:
     what: str  # from the module's own docstring/header
     invoke: str  # import path + minimal example
     symbols: tuple[str, ...] = ()
+    status: str = "dormant"  # one of STATUSES
+    evidence: str = ""  # entry-point handle (wired/partial) or why not
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "module": self.module,
+            "path": self.path,
+            "what": self.what,
+            "invoke": self.invoke,
+            "symbols": list(self.symbols),
+            "status": self.status,
+            "evidence": self.evidence,
+        }
 
 
 def _e(name: str, module: str, what: str, invoke: str, symbols: tuple[str, ...] = ()) -> Entry:
@@ -220,69 +265,254 @@ _REGISTRY_CANDIDATES: list[Entry] = [
        ("MeshTasks", "MeshTask")),
     _e("hub server", "nomorals.hub.server",
        "Hub HTTP server: mesh + sync over one stdlib listener, thread-per-connection.",
-       "from nomorals.hub.server import *  # serve(host, port)",
-       ()),
+       "from nomorals.hub.server import HubServer, serve  # serve(host, port)",
+       ("HubServer", "serve")),
     _e("native biometric", "nomorals.native.biometric",
        "Phone-native biometric approval (fingerprint) for sensitive actions via Termux:API.",
        "from nomorals.native.biometric import *  # approve_with_biometric(reason)",
        ("BiometricResult", "BiometricStatus")),
     _e("api server", "nomorals.api.server",
        "HTTP API — stdlib only, so the service runs anywhere Python does. Deliberately not FastAPI.",
-       "from nomorals.api.server import *  # serve(...)",
-       ("Principal",)),
+       "from nomorals.api.server import APIServer, Principal  # APIServer(...).serve()",
+       ("Principal", "APIServer")),
     _e("api MCP server", "nomorals.api.mcp_server",
        "Model Context Protocol (MCP) server — Devon as infrastructure: memory + tool registry to external agents.",
        "from nomorals.api.mcp_server import MCPServer  # MCPServer().serve()  (stdio; or python -m nomorals.api.mcp_server --stdio)",
        ("MCPServer",)),
     _e("api ACP", "nomorals.api.acp",
        "ACP (Agent Communication Protocol) surface for Devon.",
-       "from nomorals.api.acp import *  # ACP handlers",
-       ()),
+       "from nomorals.api.acp import ACPServer, register_acp  # register_acp(api_server, ACPServer(...))",
+       ("ACPServer", "register_acp")),
     _e("context engine", "nomorals.context.engine",
        "ContextEngine: token-budgeted assembly of model-call context (system, profile, project, mission, artifacts).",
        "from nomorals.context.engine import ContextEngine  # ContextEngine().build(...)",
        ("ContextEngine", "BuiltContext")),
     _e("context budget", "nomorals.context.budget",
        "Token budgets for context assembly — split a total budget across named sections, trim to fit.",
-       "from nomorals.context.budget import ContextBudget  # ContextBudget(total=8000).fit(section, text)",
+       "from nomorals.context.budget import ContextBudget  # ContextBudget(total=8000).fit(sections)  # sections: list[Section]",
        ("ContextBudget",)),
 ]
+
+# ── status / evidence census ────────────────────────────────────────────────
+# One row per catalogue entry, keyed by entry name. "wired" evidence is
+# the production entry-point handle that reaches the organ; "partial"
+# names the unwired rich path; "dormant" states there is no entry point.
+_HEALTH = "wired via the health.* runtime surfaces: runtime_memory, morning_briefing, games.film, tools.autonomy"
+_LEGAL = "wired via runtime.py and legal.chat"
+_LEARN = "wired via runtime_memory and learn.chat"
+_CHARACTERS = "wired via tools/characters"
+_MATCHING = "wired via matching.chat, tools and runtime"
+_MESH = "wired via `nm mesh` and the hub"
+
+_STATUS_EVIDENCE: dict[str, tuple[str, str]] = {
+    # health/* (11)
+    "health coach": ("wired", _HEALTH),
+    "health sleep-need": ("wired", _HEALTH),
+    "health readiness": ("wired", _HEALTH),
+    "health form": ("wired", _HEALTH),
+    "health training": ("wired", _HEALTH),
+    "health drift": ("wired", _HEALTH),
+    "health nutrition": ("wired", _HEALTH),
+    "health previsit": ("wired", _HEALTH),
+    "health patterns": ("wired", _HEALTH),
+    "health challenges": ("wired", _HEALTH),
+    "health timeline": ("wired", _HEALTH),
+    # legal/* (5)
+    "legal contracts": ("wired", _LEGAL),
+    "legal portfolio": ("wired", _LEGAL),
+    "legal regulatory": ("wired", _LEGAL),
+    "legal aid": ("wired", _LEGAL),
+    "legal research": ("wired", _LEGAL),
+    # learn/* (7)
+    "learn Socratic tutor": ("wired", _LEARN),
+    "learn BKT": ("wired", _LEARN),
+    "learn FSRS flashcards": ("wired", _LEARN),
+    "learn Ekiti tutor": ("wired", _LEARN),
+    "learn WAEC/JAMB": ("wired", _LEARN),
+    "learn course generation": ("wired", _LEARN),
+    "learn misconception bank": ("wired", _LEARN),
+    # integrations/* (5 wired, 2 dormant)
+    "integrations email": ("wired", "wired via agents/planner"),
+    "integrations calendar": ("wired", "wired via agents/planner"),
+    "integrations payments": (
+        "dormant",
+        "no production entry point: approval-gated payments library only, "
+        "nothing in runtime/tools/cmdline reaches it"),
+    "integrations smart home": ("wired", "wired via tools/smarthome"),
+    "integrations MQTT": (
+        "dormant",
+        "no production entry point: MQTT client library only, "
+        "nothing in runtime/tools/cmdline reaches it"),
+    "integrations Naija shopping": ("wired", "wired via tools/deals and finance"),
+    "integrations digital twin": ("wired", "wired via /home and runtime_memory"),
+    # audio / documents / characters / goals / matching
+    "audio fingerprinting": ("wired", "wired via tools/soundtrack and cmdline"),
+    "audio pipeline": ("wired", "wired via runtime_voice"),
+    "documents index": ("wired", "wired via runtime, MCP and the doc CLI"),
+    "documents summarize": ("wired", "wired via media/video_brief and research"),
+    "characters": ("wired", _CHARACTERS),
+    "characters ensemble": ("wired", _CHARACTERS),
+    "goals": ("wired", "wired via tools/goalclass, cmdline and runtime_system"),
+    "matching stable": ("wired", _MATCHING),
+    "matching chat": ("wired", _MATCHING),
+    # mesh / hub / native / api
+    "mesh node": ("wired", _MESH),
+    "mesh tasks": ("wired", _MESH),
+    "hub server": ("wired", "wired via `nm mesh serve`"),
+    "native biometric": ("wired", "wired via voice/money approval and the tool registry"),
+    "api server": ("wired", "wired via `nm serve`"),
+    "api MCP server": ("wired", "wired via `nm mcp`"),
+    "api ACP": ("wired", "wired via api/server register_acp"),
+    # context/* — legacy path only, rich path unwired
+    "context engine": (
+        "partial",
+        "legacy-only wiring: the rich ContextEngine assembly path is "
+        "not reached from the live model-call path"),
+    "context budget": (
+        "partial",
+        "legacy-only wiring: ContextBudget.fit(sections) is not reached "
+        "from the live model-call path; rich budget path unwired"),
+}
+
+
+def _with_status(candidate: Entry) -> Entry | None:
+    """Apply the census status/evidence row, or None if uncatalogued."""
+    row = _STATUS_EVIDENCE.get(candidate.name)
+    if row is None:
+        return None
+    status, evidence = row
+    return replace(candidate, status=status, evidence=evidence)
+
 
 #: Verified registry — entries whose file exists on disk. Built at import.
 REGISTRY: list[Entry] = []
 
-#: Entries whose file did NOT exist on disk — skipped, never listed as live.
+#: Entries whose file did NOT exist on disk (or lack a status row) —
+#: skipped, never listed as live.
 SKIPPED: list[tuple[Entry, str]] = []
 
 for _candidate in _REGISTRY_CANDIDATES:
-    _p = _PACKAGE_ROOT / _candidate.path
-    if _p.is_file():
-        REGISTRY.append(_candidate)
+    _entry = _with_status(_candidate)
+    if _entry is None:
+        SKIPPED.append((_candidate, "no status/evidence census row"))
+    elif (_PACKAGE_ROOT / _entry.path).is_file():
+        REGISTRY.append(_entry)
     else:
-        SKIPPED.append((_candidate, f"missing on disk: {_candidate.path}"))
+        SKIPPED.append((_entry, f"missing on disk: {_entry.path}"))
 
 
-def entries() -> list[Entry]:
-    """All verified dormant-organ entries."""
-    return list(REGISTRY)
+def entries(status: str | None = None) -> list[Entry]:
+    """All verified catalogue entries, optionally filtered by status."""
+    if status is None:
+        return list(REGISTRY)
+    if status not in STATUSES:
+        raise ValueError(f"status must be one of {STATUSES}, got {status!r}")
+    return [e for e in REGISTRY if e.status == status]
+
+
+def status_counts() -> dict[str, int]:
+    """Catalogue size per status, e.g. {"wired": 44, "dormant": 2, ...}."""
+    counts = {status: 0 for status in STATUSES}
+    for entry in REGISTRY:
+        if entry.status in counts:
+            counts[entry.status] += 1
+    return counts
+
+
+def _top_level_symbols(path: Path) -> set[str] | None:
+    """Names defined at a module's top level, via AST (no import).
+
+    Covers defs/classes, assignments, annotated assignments and
+    import bindings. Returns None when the file cannot be parsed.
+    """
+    try:
+        tree = ast.parse(path.read_bytes(), filename=path.name)
+    except (OSError, SyntaxError, ValueError, MemoryError, RecursionError):
+        return None
+    names: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(node.name)
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                for sub in ast.walk(target):
+                    if isinstance(sub, ast.Name):
+                        names.add(sub.id)
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            names.add(node.target.id)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                names.add(alias.asname or alias.name.split(".")[0])
+    return names
 
 
 def verify_all() -> tuple[list[Entry], list[tuple[Entry, str]]]:
-    """Re-check every entry against disk. Returns (ok, missing)."""
+    """Re-check every entry against disk. Returns (ok, problems).
+
+    Beyond file existence this verifies, without importing anything:
+    every named symbol is defined at the module's top level, the
+    status is one of :data:`STATUSES` with non-empty evidence, wired /
+    partial evidence names an entry point (it must not claim there is
+    none), entry names are unique, and the path matches the module.
+    """
     ok: list[Entry] = []
-    missing: list[tuple[Entry, str]] = []
-    for entry in _REGISTRY_CANDIDATES:
-        if (_PACKAGE_ROOT / entry.path).is_file():
-            ok.append(entry)
+    problems: list[tuple[Entry, str]] = []
+    seen_names: set[str] = set()
+    symbol_cache: dict[str, set[str] | None] = {}
+    for candidate in _REGISTRY_CANDIDATES:
+        entry = _with_status(candidate)
+        if entry is None:
+            problems.append((candidate, "no status/evidence census row"))
+            continue
+        reasons: list[str] = []
+        if entry.name in seen_names:
+            reasons.append(f"duplicate entry name: {entry.name}")
+        seen_names.add(entry.name)
+        expected_path = _e(entry.name, entry.module, "", "").path
+        if entry.path != expected_path:
+            reasons.append(
+                f"path {entry.path} does not match module {entry.module}")
+        if entry.status not in STATUSES:
+            reasons.append(f"invalid status: {entry.status!r}")
+        if not entry.evidence.strip():
+            reasons.append("empty evidence")
+        elif entry.status in ("wired", "partial") and (
+                "no production entry point" in entry.evidence):
+            reasons.append(
+                f"status {entry.status} but evidence claims no entry point")
+        if not entry.symbols:
+            reasons.append("no symbols recorded")
+        path = _PACKAGE_ROOT / entry.path
+        if not path.is_file():
+            reasons.append(f"missing on disk: {entry.path}")
         else:
-            missing.append((entry, f"missing on disk: {entry.path}"))
-    return ok, missing
+            if entry.path not in symbol_cache:
+                symbol_cache[entry.path] = _top_level_symbols(path)
+            defined = symbol_cache[entry.path]
+            if defined is None:
+                reasons.append(f"unparsable: {entry.path}")
+            else:
+                missing = [s for s in entry.symbols if s not in defined]
+                if missing:
+                    reasons.append(
+                        f"symbols not defined in {entry.path}: "
+                        + ", ".join(missing))
+        if reasons:
+            problems.append((entry, "; ".join(reasons)))
+        else:
+            ok.append(entry)
+    return ok, problems
 
 
-def find(keyword: str) -> list[Entry]:
-    """Case-insensitive search over name / module / description."""
+def find(keyword: str, status: str | None = None) -> list[Entry]:
+    """Case-insensitive search over name / module / description / evidence."""
     needle = keyword.strip().lower()
+    pool = entries(status)
+    if not needle:
+        return pool
     return [
-        e for e in REGISTRY
-        if needle in e.name.lower() or needle in e.module.lower() or needle in e.what.lower()
+        e for e in pool
+        if needle in e.name.lower() or needle in e.module.lower()
+        or needle in e.what.lower() or needle in e.evidence.lower()
+        or needle in e.status
     ]

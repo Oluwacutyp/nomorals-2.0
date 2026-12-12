@@ -17,6 +17,8 @@ CLI_ALIASES: dict[str, list[str]] = {
     "mind": ["m"],
     "doctor": ["dr"],
     "config": ["cfg"],
+    "core": [],
+    "context": ["ctx"],
     "models": ["mod"],
     "memory": ["mem"],
     "power": ["pw"],
@@ -207,7 +209,8 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--version", action="version", version=f"nomorals {__version__}")
     parser.add_argument("--config", help="path to a TOML config file")
-    parser.add_argument("--log-level", default="INFO")
+    parser.add_argument("--log-level", default=None,
+                        help="log level (default: log.level from config)")
     parser.add_argument("--json", action="store_true", help="emit JSON instead of prose")
     parser.add_argument("--no-color", action="store_true",
                         help="disable colored/styled output (also: NO_COLOR=1)")
@@ -269,6 +272,28 @@ def _parser() -> argparse.ArgumentParser:
                         help="Output as JSON")
     sub.add_parser("config", aliases=CLI_ALIASES["config"],
                    help="print the effective configuration")
+    core = sub.add_parser("core", aliases=CLI_ALIASES["core"],
+                          help="config truth: what is in effect and why "
+                               "(provenance), env classification, audit")
+    core.add_argument("action", nargs="?", default="truth",
+                      choices=["truth", "explain", "env", "audit"])
+    core.add_argument("key", nargs="?", default="",
+                      help="dotted config key for explain")
+    core.add_argument("--json", action="store_true", help="Output as JSON")
+    context = sub.add_parser("context", aliases=CLI_ALIASES["context"],
+                             help="context assembly inspection: budget "
+                                  "profiles, preview, waste, cache, compact")
+    context.add_argument("action", nargs="?", default="budget",
+                         choices=["budget", "preview", "build", "waste",
+                                  "cache", "compact"])
+    context.add_argument("text", nargs="?", default="",
+                         help="text/history to analyse")
+    context.add_argument("--budget", type=int, default=0,
+                         help="token budget (0 = default profile)")
+    context.add_argument("--ordering", default="priority",
+                         choices=["priority", "cache", "rot"])
+    context.add_argument("--json", action="store_true",
+                         help="Output as JSON")
     sub.add_parser("setup", aliases=CLI_ALIASES["setup"], help="guided model setup wizard")
 
     brain = sub.add_parser("brain", aliases=CLI_ALIASES["brain"],

@@ -47,6 +47,61 @@ def _style_overrides_for(chat_key: str) -> dict[str, Any]:
         return {}
 
 
+def apply_context_budget(lines, budget_tokens):
+    """Budget layer over brain context lines (context/ standalone round).
+
+    The tool-loop prompt used to take context lines unbounded. Now the
+    configured ``memory.context_budget_tokens`` (0 = unlimited, the
+    no-cap rule) bounds them: mode from ``NM_CONTEXT_BRAIN_BUDGET``
+    (compress|report|off, default compress). Compress mode shrinks the
+    longest lines first with the context engine's extractive summary,
+    keeps order, and appends an honest marker naming what shrank —
+    never silently drops a line. Report mode only logs. Never raises:
+    a budget failure must not cost the reply.
+    """
+    lines = [str(ln) for ln in (lines or [])]
+    try:
+        budget = int(budget_tokens or 0)
+        mode = os.environ.get("NM_CONTEXT_BRAIN_BUDGET", "compress").strip().lower()
+        if budget <= 0 or mode == "off" or not lines:
+            return lines
+        from ...context.compress import extractive_summary
+        from ...context.sections import token_count
+
+        total = sum(token_count(ln) for ln in lines)
+        if total <= budget:
+            return lines
+        if mode == "report":
+            _log.info("context budget: %d tokens over budget %d "
+                      "(report mode, lines unchanged)", total, budget)
+            return lines
+        out = list(lines)
+        shrank = 0
+        # Longest first; each pass at least halves its target line.
+        while sum(token_count(ln) for ln in out) > budget:
+            idx = max(range(len(out)), key=lambda i: token_count(out[i]))
+            cur = token_count(out[idx])
+            if cur <= 8:
+                break
+            over = sum(token_count(ln) for ln in out) - budget
+            target = max(8, cur - over)
+            new = extractive_summary(out[idx], target)
+            if token_count(new) >= cur:
+                new = out[idx][: max(32, len(out[idx]) // 2)]
+            if new == out[idx]:
+                break
+            out[idx] = new
+            shrank += 1
+        if shrank:
+            out.append(
+                f"[context budget: {shrank} background line(s) compressed "
+                f"to fit {budget} tokens; ask /context budget]")
+        return out
+    except Exception as e:  # noqa: BLE001 — never load-bearing
+        record_failure("brain.apply_context_budget", e)
+        return lines
+
+
 # ── calibrated abstention (owner phase: the gate's first consumer) ──
 # The abstention discipline lives in ``llm/abstention.py``; these
 # helpers measure the gate's inputs from one ordinary turn.  Nothing
@@ -1135,9 +1190,17 @@ class PartnerBrain:
             # evidence of intent (video-defects, 2026-11-19).
             "turn_text": message.text or "",
         }
+        _budget = 0
+        try:
+            _budget = int(getattr(
+                getattr(self.settings, "memory", None),
+                "context_budget_tokens", 0) or 0)
+        except Exception:  # noqa: BLE001
+            _budget = 0
         result = loop.run(
             goal,
-            context_lines=(list(context_lines) + notes),
+            context_lines=apply_context_budget(
+                list(context_lines) + notes, _budget),
             history=history,
             actor=actor,
             capabilities=capabilities,

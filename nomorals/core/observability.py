@@ -37,6 +37,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Deque, Iterator
 
 from .failures import record_failure
+from .limits import env_limit, tail
 
 __all__ = [
     "HealthCheck",
@@ -301,7 +302,12 @@ class _Histogram:
         self._count = 0
         self._max = 0.0
         self._min = math.inf
-        self._recent: Deque[float] = deque(maxlen=1024)
+        # Percentile window: default unlimited;
+        # NM_CORE_OBSERVABILITY_HISTOGRAM_WINDOW (0 = unlimited)
+        # bounds it to the most recent N observations.
+        window = env_limit("NM_CORE_OBSERVABILITY_HISTOGRAM_WINDOW", 0)
+        self._recent: Deque[float] = deque(
+            maxlen=window if window > 0 else None)
 
     def observe(self, value: float) -> None:
         self._sum += value
@@ -549,11 +555,18 @@ class Tracer:
     retained — the tail rule.
     """
 
-    def __init__(self, *, max_traces: int = 512, sample_rate: float = 1.0) -> None:
+    def __init__(self, *, max_traces: int | None = None,
+                 sample_rate: float = 1.0) -> None:
+        # Retained root spans: explicit arg, else
+        # NM_CORE_OBSERVABILITY_MAX_TRACES, else unlimited (0) —
+        # retained traces must not silently drop.
+        kept = (env_limit("NM_CORE_OBSERVABILITY_MAX_TRACES", 0)
+                if max_traces is None else max(0, int(max_traces)))
         self._token: contextvars.ContextVar[Span | None] = contextvars.ContextVar(
             "nm_current_span", default=None
         )
-        self._traces: Deque[Span] = deque(maxlen=max_traces)
+        self._traces: Deque[Span] = deque(
+            maxlen=kept if kept > 0 else None)
         self._lock = threading.Lock()
         self.sample_rate = min(1.0, max(0.0, sample_rate))
         self.dropped_spans = 0
@@ -637,8 +650,9 @@ class Tracer:
         return self.span("__continued__", traceparent=header)
 
     def traces(self, limit: int = 20) -> list[dict[str, Any]]:
+        """Newest ``limit`` retained traces; ``limit <= 0`` = all."""
         with self._lock:
-            items = list(self._traces)[-limit:]
+            items = tail(list(self._traces), limit)
         return [s.to_dict() for s in items]
 
     def drain_to_jsonl(self, path: str | os.PathLike[str], *, clear: bool = True) -> int:

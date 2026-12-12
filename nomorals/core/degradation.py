@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from .errors import NoMoralsError
+from .limits import env_limit, trim_inplace
 from .logging_setup import get_logger
 
 __all__ = [
@@ -140,7 +141,11 @@ class DegradationLadder:
                 "from_name": self.rungs[old].name, "to_name": self.rungs[idx].name,
                 "why": why,
             })
-            del self._transitions[:-50]  # bounded history
+            # History: default unlimited;
+            # NM_CORE_DEGRADATION_TRANSITIONS_KEPT bounds it.
+            trim_inplace(
+                self._transitions,
+                env_limit("NM_CORE_DEGRADATION_TRANSITIONS_KEPT", 0))
             hooks = list(self._on_transition)
         _log.info("ladder %s: rung %d (%s) → %d (%s) [%s]",
                   self.subsystem, old, self.rungs[old].name,
@@ -152,7 +157,7 @@ class DegradationLadder:
                 _log.exception("ladder on_transition hook failed")
 
     def transitions(self) -> list[dict[str, Any]]:
-        """Rung-change history, oldest first (bounded to the last 50)."""
+        """Rung-change history, oldest first (unlimited by default)."""
         with self._lock:
             return list(self._transitions)
 

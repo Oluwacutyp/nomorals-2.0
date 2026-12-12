@@ -39,10 +39,13 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
+from .limits import env_limit, trim_inplace
+
 __all__ = [
     "SEARCHING", "RESOLVING", "CONNECTING", "DOWNLOADING", "VERIFYING",
     "PROCESSING", "UPLOADING", "DELIVERED", "STAGES",
     "TERMINAL_DELIVERED", "TERMINAL_FAILED", "TERMINAL_CANCELLED",
+    "MAX_ATTEMPTS_PER_SOURCE", "max_attempts_per_source",
     "ProgressEvent", "ProgressTracker", "render_progress_text",
     "current_tracker", "bind_tracker", "set_current_tracker",
     "reset_current_tracker", "emit_stage", "emit_bytes", "emit_attempt",
@@ -76,6 +79,17 @@ TERMINAL_CANCELLED = "cancelled"
 #: it.  A route switch inside one download is NOT an attempt (see
 #: ``ProgressTracker.begin_route``) — only real retries count.
 MAX_ATTEMPTS_PER_SOURCE = 3
+
+
+def max_attempts_per_source() -> int:
+    """Attempts allowed per source, env-resolved at call time.
+
+    ``NM_CORE_PROGRESS_MAX_ATTEMPTS_PER_SOURCE`` overrides the
+    owner-ordered default of 3; ``0`` = unlimited attempts (the
+    enforcer must treat 0 as no bound, never as exhausted).
+    """
+    return env_limit("NM_CORE_PROGRESS_MAX_ATTEMPTS_PER_SOURCE",
+                     MAX_ATTEMPTS_PER_SOURCE)
 
 _STAGE_ICONS = {
     SEARCHING: "🔎",
@@ -358,8 +372,10 @@ class ProgressTracker:
             segments_done=self._seg_done, segments_total=self._seg_total,
             note=self._note, terminal=self._terminal, error=self._error)
         self.events.append(ev)
-        if len(self.events) > 500:
-            del self.events[:len(self.events) - 500]
+        # Kept events: default unlimited; NM_CORE_PROGRESS_EVENTS_KEPT
+        # (0 = unlimited) bounds the in-memory history.
+        trim_inplace(self.events,
+                     env_limit("NM_CORE_PROGRESS_EVENTS_KEPT", 0))
         self._last_event_mono = now
         key = (ev.stage, ev.attempt, ev.source_index, ev.terminal)
         due = force or key != self._rendered_key or (

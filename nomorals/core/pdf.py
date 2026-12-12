@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from typing import Iterable
 
 from .branding import BrandMark
+from .limits import env_limit
 
 __all__ = ["PdfError", "PdfPage", "render_pdf", "pdf_write", "read_pdf_text",
            "read_pdf_page_texts", "pdf_read", "render_pdf_embedded",
@@ -1207,7 +1208,15 @@ def _page_text(page_body: bytes, objects: dict[int, bytes]) -> str:
     return "\n".join(lines)
 
 
-def read_pdf_page_texts(data: bytes, *, max_pages: int = 100,
+def _resolve_max_pages(max_pages: int | None) -> int:
+    """Page cap: explicit arg, else NM_CORE_PDF_MAX_PAGES, else
+    unlimited (0)."""
+    if max_pages is not None:
+        return max(0, int(max_pages))
+    return env_limit("NM_CORE_PDF_MAX_PAGES", 0)
+
+
+def read_pdf_page_texts(data: bytes, *, max_pages: int | None = None,
                         skip_empty: bool = True) -> list[str]:
     """Extract readable text per page: one string per page, in document
     order.  Same engine as :func:`read_pdf_text` — FlateDecode streams,
@@ -1215,7 +1224,10 @@ def read_pdf_page_texts(data: bytes, *, max_pages: int = 100,
     ToUnicode maps, and broken-xref fallback to object scanning.
     Scanned/image-only pages contribute nothing (they need OCR).
     ``skip_empty=False`` keeps empty pages as ``""`` so the list stays
-    aligned with page numbers."""
+    aligned with page numbers. ``max_pages`` defaults to unlimited
+    (``NM_CORE_PDF_MAX_PAGES`` sets a finite cap; 0 = unlimited);
+    when a finite cap cuts pages, a final marker entry says how many
+    pages were not extracted — never a silent partial read."""
     if not data[:5].startswith(b"%PDF-"):
         raise PdfError("not a PDF file")
     objects = _parse_objects(data)
@@ -1233,15 +1245,21 @@ def read_pdf_page_texts(data: bytes, *, max_pages: int = 100,
         pages = [b for b in objects.values()
                  if re.search(rb"/Contents\b", b)
                  and not re.search(rb"/Kids\s*\[", b)]
+    cap = _resolve_max_pages(max_pages)
     texts: list[str] = []
-    for page in pages[:max_pages]:
+    for page in (pages[:cap] if cap > 0 else pages):
         t = _page_text(page, objects)
         if t.strip() or not skip_empty:
             texts.append(t)
+    if cap > 0 and len(pages) > cap:
+        texts.append(
+            f"[truncated: {len(pages) - cap} of {len(pages)} pages "
+            f"not extracted — max_pages={cap}; pass max_pages=0 or "
+            "raise NM_CORE_PDF_MAX_PAGES for the whole document]")
     return texts
 
 
-def read_pdf_text(data: bytes, *, max_pages: int = 100) -> str:
+def read_pdf_text(data: bytes, *, max_pages: int | None = None) -> str:
     """Extract readable text from a PDF.  Pure Python, no dependencies.
 
     Handles FlateDecode streams, TJ/Tj text operators, Tm/Td/TD/T* line
@@ -1253,7 +1271,7 @@ def read_pdf_text(data: bytes, *, max_pages: int = 100) -> str:
         read_pdf_page_texts(data, max_pages=max_pages)).strip()
 
 
-def pdf_read(path: str, *, max_pages: int = 100) -> str:
+def pdf_read(path: str, *, max_pages: int | None = None) -> str:
     """Read the text of the PDF at ``path``."""
     with open(path, "rb") as handle:
         return read_pdf_text(handle.read(), max_pages=max_pages)

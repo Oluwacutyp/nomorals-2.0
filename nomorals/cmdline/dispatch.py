@@ -147,6 +147,7 @@ from .commands.chat import _cmd_chat
 from .commands.completion import _cmd_completion
 from .commands.bench import _cmd_bench
 from .commands.consent import _cmd_consent
+from .commands.core_surfaces import _cmd_context, _cmd_core
 from .commands.organs import _cmd_organs
 from .commands.swarm import _cmd_swarm
 from .commands.timeline import _cmd_timeline
@@ -229,7 +230,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return e.code if isinstance(e.code, int) else 2
     if getattr(args, "no_color", False):
         _style.set_no_color(True)
-    setup_logging(args.log_level, force=True)
+    setup_logging(args.log_level or "INFO", force=True)
     # SIGTERM (supervisor stop, `kill`, Termux session end) must shut the
     # bot down the same way Ctrl-C does: context teardown, bus drain,
     # gateway stop, final status beacon. Without this the process died
@@ -465,6 +466,8 @@ _COMMANDS: dict[str, _CommandSpec] = {
     "consent": _CommandSpec(_cmd_consent, needs_context=False),
     "bench": _CommandSpec(_cmd_bench, needs_context=False),
     "organs": _CommandSpec(_cmd_organs, needs_context=False),
+    "core": _CommandSpec(_cmd_core, needs_context=False),
+    "context": _CommandSpec(_cmd_context, needs_context=False),
     # everything else runs inside build_context()
     "setup": _CommandSpec(_cmd_setup),
     "models": _CommandSpec(_dispatch_models),
@@ -743,10 +746,14 @@ def _configure_log_file(args: Any = None, settings: Any = None) -> None:
     import logging
     from logging.handlers import RotatingFileHandler
 
-    # Get log level from args or default
-    level = "INFO"
+    # CLI --log-level wins; otherwise the configured log.level.
+    level = None
     if args is not None:
-        level = getattr(args, "log_level", "INFO")
+        level = getattr(args, "log_level", None)
+    if not level and settings is not None:
+        level = getattr(getattr(settings, "log", None), "level", None)
+    level = level or "INFO"
+    log_cfg = getattr(settings, "log", None) if settings is not None else None
 
     # Get log file path from settings
     log_file = ""
@@ -777,15 +784,20 @@ def _configure_log_file(args: Any = None, settings: Any = None) -> None:
     # Add new rotating file handler
     handler = RotatingFileHandler(
         str(log_path),
-        maxBytes=10*1024*1024,  # 10MB
-        backupCount=5
+        maxBytes=int(getattr(log_cfg, "max_bytes", 10*1024*1024) or 0),
+        backupCount=int(getattr(log_cfg, "backup_count", 5) or 0),
     )
-    handler.addFilter(RedactionFilter())  # keep tokens/passwords out of the log file
+    if getattr(log_cfg, "redact", True):
+        handler.addFilter(RedactionFilter())
     log_level = getattr(logging, level.upper(), logging.INFO)
     handler.setLevel(log_level)
-    handler.setFormatter(logging.Formatter(
-        "%(asctime)s %(levelname)s %(name)s: %(message)s"
-    ))
+    if getattr(log_cfg, "json", False):
+        from ..core.logging_setup import JsonFormatter
+        handler.setFormatter(JsonFormatter())
+    else:
+        handler.setFormatter(logging.Formatter(
+            "%(asctime)s %(levelname)s %(name)s: %(message)s"
+        ))
     root_logger.addHandler(handler)
 
     # Ensure root logger level allows messages through

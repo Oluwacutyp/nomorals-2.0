@@ -1792,12 +1792,13 @@ class MediaDownloader:
         tracker = self._tracker()
         if tracker is not None:
             from ..core.progress_events import (
-                MAX_ATTEMPTS_PER_SOURCE,
                 RESOLVING,
+                max_attempts_per_source,
             )
+            MAX_ATTEMPTS_PER_SOURCE = max_attempts_per_source()
             if tracker.source_index == 0:
                 tracker.begin_source("")
-            if tracker.attempt >= MAX_ATTEMPTS_PER_SOURCE:
+            if MAX_ATTEMPTS_PER_SOURCE > 0 and tracker.attempt >= MAX_ATTEMPTS_PER_SOURCE:
                 # This source already used its tries on this
                 # operation (owner order 2026-11-15): refuse fast
                 # instead of running another full chain against it.
@@ -2173,9 +2174,10 @@ class MediaDownloader:
                     tracker = self._tracker()
                     if tracker is not None:
                         from ..core.progress_events import (
-                            MAX_ATTEMPTS_PER_SOURCE,
+                            max_attempts_per_source,
                         )
-                        if tracker.attempt >= MAX_ATTEMPTS_PER_SOURCE:
+                        _max_attempts = max_attempts_per_source()
+                        if _max_attempts > 0 and tracker.attempt >= _max_attempts:
                             return False
                     backoff = 2.0 ** (attempt - 1)
                     _log.info("direct: network failure, retrying in %.0fs "

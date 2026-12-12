@@ -25,14 +25,26 @@ package never imports above its own layer; shapes are structural, not nominal.
 
 from __future__ import annotations
 
+import os
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from .budget import ContextBudget
 from .cache import CachePlan, cache_plan, stable_fingerprint
-from .compress import Summarizer, compress_section, extractive_summary
-from .sections import Section, priority_for, set_token_counter, token_count, try_tiktoken_counter
+from .compress import (
+    Summarizer,
+    _truncate_to,
+    compress_section,
+    extractive_summary,
+)
+from .sections import (
+    Section,
+    priority_for,
+    scoped_token_counter,
+    token_count,
+    try_tiktoken_counter,
+)
 
 __all__ = [
     "BuiltContext",
@@ -59,6 +71,42 @@ def _get(obj: Any, name: str, default: Any = None) -> Any:
     return getattr(obj, name, default)
 
 
+def _env_cap(name: str, default: int) -> int:
+    """Read an ``NM_CONTEXT_*`` cap from the environment *at call time*.
+
+    Direct ``os.environ`` reads (no settings layer, no caching) so the
+    operator can change caps without restarting or rebuilding the engine.
+    Unparseable values fall back to ``default``.  For most caps ``0``
+    means unlimited; the exceptions are documented at their call sites.
+    """
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        return default
+
+
+def _resolve_cap(param: int | None, env_name: str, default: int) -> int:
+    """Explicit param wins; otherwise env at call time; else default."""
+    return param if param is not None else _env_cap(env_name, default)
+
+
+def _capped(items: list, cap: int) -> list:
+    """First ``cap`` items; ``cap == 0`` means unlimited, negative = none."""
+    if cap == 0:
+        return list(items)
+    return list(items[: max(0, cap)])
+
+
+def _capped_text(text: str, cap: int) -> str:
+    """``text`` truncated to ``cap`` chars; ``cap == 0`` means unlimited."""
+    if cap == 0:
+        return text
+    return text[: max(0, cap)]
+
+
 def _sparkbar(ratio: float, width: int = 16) -> str:
     filled = max(0, min(width, int(round(ratio * width))))
     return "█" * filled + "░" * (width - filled)
@@ -75,33 +123,51 @@ class BuiltContext:
     budget_total: int = 0
     dropped: list[str] = field(default_factory=list)
     truncated: list[str] = field(default_factory=list)
+    #: section name -> ``keep`` strings absent from the source content
+    #: (still pinned into the output, but reported — never silent).
+    missing_keep: dict[str, list[str]] = field(default_factory=dict)
+    #: sections whose pinned ``keep`` text alone exceeded their allocation.
+    over_allocation: list[str] = field(default_factory=list)
+    #: tokens by which load-bearing content alone exceeded the total
+    #: budget (0 when it fit).  Nonzero always implies ``over_budget``.
+    load_bearing_overrun: int = 0
+    #: the engine's instance token counter, so report/dashboard token
+    #: counts stay consistent with the build that produced this context.
+    token_counter: Callable[[str], int] | None = field(
+        default=None, repr=False, compare=False)
 
     #: Free-form build metadata: ordering mode, cache fingerprints,
     #: compaction boundary info, rot analysis, ...
     meta: dict[str, Any] = field(default_factory=dict)
 
     def report(self) -> dict[str, Any]:
-        return {
-            "total_tokens": self.total_tokens,
-            "budget_total": self.budget_total,
-            "over_budget": self.over_budget,
-            "sections": [
-                {
-                    "name": s.name,
-                    "tokens": s.tokens,
-                    "priority": s.priority,
-                    "load_bearing": s.load_bearing,
-                    "volatile": s.volatile,
-                    "truncated": s.truncated,
-                    "dropped": s.dropped,
-                    "fingerprint": s.fingerprint(),
-                }
-                for s in self.sections
-            ],
-            "dropped": self.dropped,
-            "truncated": self.truncated,
-            "meta": self.meta,
-        }
+        with scoped_token_counter(self.token_counter):
+            return {
+                "total_tokens": self.total_tokens,
+                "budget_total": self.budget_total,
+                "over_budget": self.over_budget,
+                "sections": [
+                    {
+                        "name": s.name,
+                        "tokens": s.tokens,
+                        "priority": s.priority,
+                        "load_bearing": s.load_bearing,
+                        "volatile": s.volatile,
+                        "truncated": s.truncated,
+                        "dropped": s.dropped,
+                        "missing_keep": list(s.missing_keep),
+                        "over_allocation": s.over_allocation,
+                        "fingerprint": s.fingerprint(),
+                    }
+                    for s in self.sections
+                ],
+                "dropped": self.dropped,
+                "truncated": self.truncated,
+                "missing_keep": self.missing_keep,
+                "over_allocation": self.over_allocation,
+                "load_bearing_overrun": self.load_bearing_overrun,
+                "meta": self.meta,
+            }
 
     def section(self, name: str) -> Section | None:
         for section in self.sections:
@@ -115,6 +181,10 @@ class BuiltContext:
         ``style`` is ``"plain"`` (ASCII) or ``"fancy"`` (unicode bars and
         markers; still no color codes, safe on any terminal).
         """
+        with scoped_token_counter(self.token_counter):
+            return self._render_dashboard(style=style)
+
+    def _render_dashboard(self, *, style: str = "plain") -> str:
         fancy = style == "fancy"
         lines = []
         title = "Context dashboard" if not fancy else "◆ Context dashboard"
@@ -143,6 +213,17 @@ class BuiltContext:
             )
         if self.dropped:
             lines.append(f"  dropped: {', '.join(self.dropped)}")
+        if self.over_allocation:
+            lines.append(
+                f"  over allocation (pinned keep): "
+                f"{', '.join(self.over_allocation)}")
+        if self.missing_keep:
+            lines.append(
+                f"  missing keep (absent from source, pinned in): "
+                f"{', '.join(sorted(self.missing_keep))}")
+        if self.load_bearing_overrun:
+            lines.append(
+                f"  load-bearing overrun: +{self.load_bearing_overrun} tokens")
         rot = self.meta.get("rot") or {}
         buried = rot.get("buried") or []
         if buried:
@@ -165,22 +246,83 @@ class ContextEngine:
         token_counter: Callable[[str], int] | None = None,
         use_tiktoken: bool = False,
         ordering: str = "priority",
+        include_skills: bool = False,
+        goals_max: int | None = None,
+        skills_route_limit: int | None = None,
+        outputs_kept: int | None = None,
+        output_chars: int | None = None,
+        artifact_summary_chars: int | None = None,
+        compact_keep_last_n: int | None = None,
+        cache_breakpoints: int | None = None,
+        echo_max_tokens: int | None = None,
     ) -> None:
+        """Caps: explicit params win; ``None`` reads the matching
+        ``NM_CONTEXT_*`` env var at call time (``0`` = unlimited where
+        sensible); defaults are the historical values.  See ``build``.
+
+        ``token_counter`` / ``use_tiktoken`` are instance-scoped: they are
+        applied via a contextvar for the duration of each engine call and
+        never mutate the module-global counter other engines rely on.
+
+        ``include_skills`` defaults to False: the skills section is opt-in
+        per engine or per ``build(include_skills=True)`` call, so plain
+        context assembly has no skill-routing/journaling side effects.
+        """
         self.budget = budget or ContextBudget.default()
         self.summarizer = summarizer
         self.system_preamble = system_preamble or DEFAULT_PREAMBLE
-        if token_counter is not None:
-            set_token_counter(token_counter)
-        elif use_tiktoken:
-            exact = try_tiktoken_counter()
-            if exact is not None:
-                set_token_counter(exact)
+        self._token_counter: Callable[[str], int] | None = token_counter
+        if self._token_counter is None and use_tiktoken:
+            self._token_counter = try_tiktoken_counter()
         if ordering not in ORDERING_MODES:
             raise ValueError(
                 f"unknown ordering {ordering!r} (modes: {', '.join(ORDERING_MODES)})")
         self.ordering = ordering
-        self._pending_skill_loads: list[str] = []
+        self.include_skills = include_skills
+        self._goals_max = goals_max
+        self._skills_route_limit = skills_route_limit
+        self._outputs_kept = outputs_kept
+        self._output_chars = output_chars
+        self._artifact_summary_chars = artifact_summary_chars
+        self._compact_keep_last_n = compact_keep_last_n
+        self._cache_breakpoints = cache_breakpoints
+        self._echo_max_tokens = echo_max_tokens
+        #: (library, loaded_ids, mission_id) awaiting journaling — written
+        #: only if the skills section actually survives the budget.
+        self._pending_skill_journal: tuple[Any, list[str], str] | None = None
         self._skillbook: Any = None
+
+    # ── cap resolution (param > NM_CONTEXT_* env at call time > default) ──
+    def _cap_goals_max(self, param: int | None = None) -> int:
+        return _resolve_cap(
+            param if param is not None else self._goals_max,
+            "NM_CONTEXT_GOALS_MAX", 8)
+
+    def _cap_skills_route_limit(self, param: int | None = None) -> int:
+        return _resolve_cap(
+            param if param is not None else self._skills_route_limit,
+            "NM_CONTEXT_SKILLS_ROUTE_LIMIT", 2)
+
+    def _cap_outputs_kept(self) -> int:
+        return _resolve_cap(self._outputs_kept,
+                            "NM_CONTEXT_OUTPUTS_KEPT", 3)
+
+    def _cap_output_chars(self) -> int:
+        return _resolve_cap(self._output_chars,
+                            "NM_CONTEXT_OUTPUT_CHARS", 200)
+
+    def _cap_artifact_summary_chars(self) -> int:
+        return _resolve_cap(self._artifact_summary_chars,
+                            "NM_CONTEXT_ARTIFACT_SUMMARY_CHARS", 240)
+
+    def _cap_cache_breakpoints(self) -> int | None:
+        if self._cache_breakpoints is not None:
+            return self._cache_breakpoints
+        return None  # cache_plan reads NM_CONTEXT_CACHE_BREAKPOINTS itself
+
+    def _cap_echo_max_tokens(self) -> int:
+        return _resolve_cap(self._echo_max_tokens,
+                            "NM_CONTEXT_ECHO_MAX_TOKENS", 200)
 
     # ── public API ──────────────────────────────────────────────────────────
     def build(
@@ -200,68 +342,225 @@ class ContextEngine:
         extra_sections: list[Section] | None = None,
         ordering: str | None = None,
         tagged: bool = False,
+        include_skills: bool | None = None,
+        goals_max: int | None = None,
+        skills_route_limit: int | None = None,
     ) -> BuiltContext:
-        """Assemble, budget, compress, and render every requested section."""
+        """Assemble, compress, budget, and render every requested section.
+
+        Order matters: each section is first compressed to its allocation
+        (slack from under-full or absent sections is redistributed to
+        over-full ones by priority), and only then does
+        :meth:`ContextBudget.fit` drop lowest-priority sections — and only
+        if the compressed total still exceeds the budget.  Dropping whole
+        sections on raw pre-compression sizes (the old order) threw away
+        sections that would have fit compressed.
+
+        ``include_skills`` (default: the engine's, itself default False)
+        opts into skill routing; loads are journaled only when the skills
+        section survives the budget.  ``goals_max`` /
+        ``skills_route_limit`` override the ``NM_CONTEXT_*`` caps for this
+        call (``0`` = unlimited).
+        """
         budget = budget or self.budget
         ordering = ordering or self.ordering
         if ordering not in ORDERING_MODES:
             raise ValueError(
                 f"unknown ordering {ordering!r} (modes: {', '.join(ORDERING_MODES)})")
+        if include_skills is None:
+            include_skills = self.include_skills
 
-        sections = self._assemble_sections(
-            system=system,
-            user_profile=user_profile,
-            project=project,
-            mission=mission,
-            artifacts=artifacts,
-            tools=tools,
-            goals=goals,
-            history=history,
-            memory=memory,
-            memory_query=memory_query,
-            extra_sections=extra_sections,
-        )
-        ordered = self._apply_ordering(sections, ordering)
+        with scoped_token_counter(self._token_counter):
+            self._pending_skill_journal = None
+            sections = self._assemble_sections(
+                system=system,
+                user_profile=user_profile,
+                project=project,
+                mission=mission,
+                artifacts=artifacts,
+                tools=tools,
+                goals=goals,
+                history=history,
+                memory=memory,
+                memory_query=memory_query,
+                extra_sections=extra_sections,
+                include_skills=include_skills,
+                goals_max=goals_max,
+                skills_route_limit=skills_route_limit,
+            )
+            ordered = self._apply_ordering(sections, ordering)
+            echo = self._echo_footer(ordered) if ordering == "rot" else ""
 
-        survivors = budget.fit(ordered)
-        for section in survivors:
-            cap = budget.allocation_for(section.name)
+            # 1. Compress to allocation (with slack redistribution).
+            self._compress_to_budget(ordered, budget, tagged=tagged,
+                                     echo_tokens=token_count(echo))
+            # 2. Only now drop, lowest priority first, if still over.
+            survivors = budget.fit(ordered)
+
+            dropped = [s.name for s in ordered if s.dropped]
+            truncated = [s.name for s in survivors if s.truncated]
+            missing_keep = {
+                s.name: list(s.missing_keep)
+                for s in ordered if s.missing_keep
+            }
+            over_allocation = [s.name for s in survivors if s.over_allocation]
+            dropped_keep = {
+                s.name: [k for k in s.keep if k]
+                for s in ordered if s.dropped and any(s.keep)
+            }
+            if tagged:
+                text = "\n\n".join(s.render_tagged() for s in survivors)
+            else:
+                text = "\n\n".join(s.render() for s in survivors)
+            if echo and any(s.load_bearing for s in survivors):
+                text += echo
+            total = token_count(text)
+            load_tokens = sum(s.tokens for s in survivors if s.load_bearing)
+            load_overrun = max(0, load_tokens - budget.total,
+                               budget.last_overrun)
+            built = BuiltContext(
+                text=text,
+                sections=survivors,
+                total_tokens=total,
+                # Honest: over budget iff the rendered text actually is,
+                # or load-bearing content alone exceeded the total.
+                over_budget=total > budget.total or load_overrun > 0,
+                budget_total=budget.total,
+                dropped=dropped,
+                truncated=truncated,
+                missing_keep=missing_keep,
+                over_allocation=over_allocation,
+                load_bearing_overrun=load_overrun,
+                token_counter=self._token_counter,
+            )
+            # Journal skill loads only for a skills section that survived:
+            # a dropped (or never-requested) section must not record usage
+            # the model never saw.
+            journal = self._pending_skill_journal
+            self._pending_skill_journal = None
+            if journal is not None and any(
+                    s.name == "skills" for s in survivors):
+                library, loaded, mission_id = journal
+                if mission_id:
+                    try:
+                        library.record_load(loaded, mission_id=mission_id)
+                    except Exception:  # noqa: BLE001 - journaling never gates
+                        pass
+                built.meta["skills_loaded"] = list(loaded)
+            built.meta["ordering"] = ordering
+            built.meta["tagged"] = tagged
+            built.meta["include_skills"] = include_skills
+            built.meta["missing_keep"] = missing_keep
+            built.meta["over_allocation"] = over_allocation
+            built.meta["load_bearing_overrun"] = load_overrun
+            if dropped_keep:
+                built.meta["dropped_keep"] = dropped_keep
+            built.meta["stable_fingerprint"] = stable_fingerprint(survivors)
+            built.meta["cache_plan"] = cache_plan(
+                survivors,
+                max_breakpoints=self._cap_cache_breakpoints()).to_dict()
+            built.meta["rot"] = self.rot_report_for(survivors, text)
+            return built
+
+    def _compress_to_budget(
+        self,
+        ordered: list[Section],
+        budget: ContextBudget,
+        *,
+        tagged: bool,
+        echo_tokens: int = 0,
+    ) -> None:
+        """Compress every section to its allocation, redistributing slack.
+
+        Render overhead (section titles, the rot echo) is reserved up
+        front so the rendered total — not just the content sum — fits.
+        Slack from under-full and absent sections flows to over-full
+        sections weighted by priority, so a lone oversized history can use
+        the whole budget instead of being cut to its nominal share while
+        the rest of the budget sits empty.  Load-bearing pinned ``keep``
+        text that exceeds its allocation is accommodated by shrinking
+        flexible caps first; if it still cannot fit, the section is
+        flagged ``over_allocation`` and ``fit``/the report say so.
+        """
+        if not ordered:
+            return
+        overhead = echo_tokens
+        for section in ordered:
+            title = section.name.replace("_", " ").title()
+            if tagged:
+                overhead += token_count(
+                    f'<section name="{section.name}">\n\n</section>')
+            else:
+                overhead += token_count(f"## {title}\n")
+            if not section.content:
+                overhead += token_count("(empty)")
+        content_budget = max(0, budget.total - overhead)
+
+        caps: dict[int, float] = {
+            id(s): float(budget.allocation_for(s.name)) for s in ordered
+        }
+        raw: dict[int, int] = {}
+        for section in ordered:
+            absent = sum(token_count(k) for k in section.keep
+                         if k and k not in section.content)
+            raw[id(section)] = section.tokens + absent
+
+        # If nominal caps already exceed the content budget (all sections
+        # present, title overhead, allocation floors), scale them down
+        # proportionally so compression alone can reach the budget.
+        cap_total = sum(caps.values())
+        if cap_total > content_budget and cap_total > 0:
+            scale = content_budget / cap_total
+            caps = {k: v * scale for k, v in caps.items()}
+
+        # Accommodate load-bearing pinned text: shrink flexible caps to
+        # free the excess before anyone gets dropped for it.
+        keep_excess = 0.0
+        for section in ordered:
+            if section.load_bearing and section.keep:
+                keep_tokens = token_count(section.keep_text())
+                keep_excess += max(0.0, keep_tokens - caps[id(section)])
+        if keep_excess > 0:
+            flexible = [s for s in ordered if not s.load_bearing]
+            flex_total = sum(caps[id(s)] for s in flexible)
+            if flex_total > 0:
+                shrink = min(keep_excess, flex_total)
+                for section in flexible:
+                    caps[id(section)] -= shrink * caps[id(section)] / flex_total
+
+        # Redistribute slack (under-full + absent sections) to over-full
+        # sections, weighted by priority, water-filling up to raw size.
+        for _ in range(len(ordered) + 1):
+            # Pinned keep text is a floor on actual usage even when it
+            # exceeds the cap — slack must not be redistributed twice.
+            used = sum(
+                max(min(raw[id(s)], caps[id(s)]),
+                    min(float(token_count(s.keep_text())), raw[id(s)]))
+                if s.keep else min(raw[id(s)], caps[id(s)])
+                for s in ordered)
+            slack = content_budget - used
+            hungry = [s for s in ordered if raw[id(s)] > caps[id(s)]]
+            if slack <= 0 or not hungry:
+                break
+            weight_total = sum(max(1.0, s.priority) for s in hungry)
+            progressed = False
+            for section in hungry:
+                share = slack * max(1.0, section.priority) / weight_total
+                new_cap = min(float(raw[id(section)]),
+                              caps[id(section)] + share)
+                if new_cap > caps[id(section)]:
+                    progressed = True
+                caps[id(section)] = new_cap
+            if not progressed:
+                break
+
+        for section in ordered:
             compress_section(
                 section,
-                cap,
+                max(0, int(caps[id(section)])),
                 summarizer=self.summarizer,
                 keep_tail=section.name == "history",
             )
-
-        dropped = [s.name for s in ordered if s.dropped]
-        truncated = [s.name for s in survivors if s.truncated]
-        if tagged:
-            text = "\n\n".join(s.render_tagged() for s in survivors)
-        else:
-            text = "\n\n".join(s.render() for s in survivors)
-        if ordering == "rot":
-            echo = self._echo_footer(survivors)
-            if echo:
-                text += echo
-        total = token_count(text)
-        built = BuiltContext(
-            text=text,
-            sections=survivors,
-            total_tokens=total,
-            over_budget=budget.last_overrun > 0,
-            budget_total=budget.total,
-            dropped=dropped,
-            truncated=truncated,
-        )
-        if self._pending_skill_loads:
-            built.meta["skills_loaded"] = list(self._pending_skill_loads)
-            self._pending_skill_loads = []
-        built.meta["ordering"] = ordering
-        built.meta["tagged"] = tagged
-        built.meta["stable_fingerprint"] = stable_fingerprint(survivors)
-        built.meta["cache_plan"] = cache_plan(survivors).to_dict()
-        built.meta["rot"] = self.rot_report_for(survivors, text)
-        return built
 
     def preview(
         self,
@@ -276,15 +575,29 @@ class ContextEngine:
         cache-safe, then calls :meth:`build` for real.
         """
         budget = budget or self.budget
-        sections = self._assemble_sections(**kwargs)
-        ordered = self._apply_ordering(sections, self.ordering)
-        parts = [budget.render_table(ordered, style="fancy"), "",
-                 cache_plan(ordered).render(style="fancy")]
-        return "\n".join(parts)
+        kwargs.setdefault("include_skills", self.include_skills)
+        with scoped_token_counter(self._token_counter):
+            self._pending_skill_journal = None
+            try:
+                sections = self._assemble_sections(**kwargs)
+            finally:
+                # Preview is side-effect free: never journal skill loads.
+                self._pending_skill_journal = None
+            ordered = self._apply_ordering(sections, self.ordering)
+            parts = [budget.render_table(ordered, style="fancy"), "",
+                     cache_plan(
+                         ordered,
+                         max_breakpoints=self._cap_cache_breakpoints(),
+                     ).render(style="fancy")]
+            return "\n".join(parts)
 
     def cache_plan_for(self, built: BuiltContext) -> CachePlan:
         """Compute the prompt-cache plan for an already-built context."""
-        return cache_plan(built.sections)
+        with scoped_token_counter(
+                built.token_counter or self._token_counter):
+            return cache_plan(
+                built.sections,
+                max_breakpoints=self._cap_cache_breakpoints())
 
     def rot_report_for(
         self, sections: list[Section], text: str | None = None
@@ -322,9 +635,10 @@ class ContextEngine:
         self,
         history: Any,
         *,
-        keep_last_n: int = 6,
+        keep_last_n: int | None = None,
         focus: str = "",
         boundary: dict[str, Any] | None = None,
+        summary_tokens: int | None = None,
     ) -> tuple[list[tuple[str, str]], dict[str, Any]]:
         """Incrementally compact a history list with a boundary marker.
 
@@ -343,7 +657,36 @@ class ContextEngine:
         marker and resumes after it, so an already-summarized span is never
         re-summarized.  ``boundary_info["end_index"]`` is the marker's
         position in the *returned* list.
+
+        ``keep_last_n=None`` resolves from the constructor param, then
+        ``NM_CONTEXT_COMPACT_KEEP_LAST_N`` at call time, then 6
+        (``0`` keeps nothing verbatim).  ``summary_tokens`` (or
+        ``NM_CONTEXT_COMPACT_SUMMARY_TOKENS``) bounds the summary; the
+        default room is a quarter of the older span, min 64.  The summary
+        is always enforced to its room — a summarizer that returns more
+        (or a single-paragraph span the old extractive summary returned
+        whole) is condensed further, never shipped oversized.
         """
+        if keep_last_n is None:
+            keep_last_n = _resolve_cap(
+                self._compact_keep_last_n,
+                "NM_CONTEXT_COMPACT_KEEP_LAST_N", 6)
+        if keep_last_n < 0:
+            raise ValueError("keep_last_n must be non-negative")
+        with scoped_token_counter(self._token_counter):
+            return self._compact_history(
+                history, keep_last_n=keep_last_n, focus=focus,
+                boundary=boundary, summary_tokens=summary_tokens)
+
+    def _compact_history(
+        self,
+        history: Any,
+        *,
+        keep_last_n: int,
+        focus: str,
+        boundary: dict[str, Any] | None,
+        summary_tokens: int | None,
+    ) -> tuple[list[tuple[str, str]], dict[str, Any]]:
         entries = self._normalize_history(history)
         start = int((boundary or {}).get("end_index", 0) or 0)
         # An embedded boundary marker is authoritative: resume after it.
@@ -360,15 +703,23 @@ class ContextEngine:
             }
             return entries, info
 
-        older = fresh[: len(fresh) - keep_last_n]
-        recent = fresh[len(fresh) - keep_last_n:]
+        older = fresh[: len(fresh) - keep_last_n] if keep_last_n else fresh
+        recent = fresh[len(fresh) - keep_last_n:] if keep_last_n else []
         older_text = "\n".join(f"[{role}] {text}" for role, text in older)
-        room = max(64, sum(token_count(t) for _, t in older) // 4)
+        room = _resolve_cap(summary_tokens,
+                            "NM_CONTEXT_COMPACT_SUMMARY_TOKENS", 0)
+        if room <= 0:
+            room = max(64, sum(token_count(t) for _, t in older) // 4)
         summarizer = self.summarizer or extractive_summary
         try:
             summary = summarizer(older_text, room)
         except Exception:  # noqa: BLE001 - summarizer must never break this
             summary = extractive_summary(older_text, room)
+        if token_count(summary) > room:
+            # Enforce the room even if the summarizer overshot it.
+            summary = extractive_summary(summary, room)
+        if token_count(summary) > room:  # pragma: no cover - belt & braces
+            summary = _truncate_to(summary, room)
 
         header = (
             f"[compact boundary] {len(older)} older entr"
@@ -383,6 +734,7 @@ class ContextEngine:
             "end_index": len(compacted) - len(recent),
             "compacted": True,
             "summary_tokens": token_count(summary),
+            "summary_room": room,
             "entries_summarized": len(older),
             "focus": focus,
             "at": time.time(),
@@ -428,20 +780,25 @@ class ContextEngine:
         memory: Any = None,
         memory_query: str = "",
         extra_sections: list[Section] | None = None,
+        include_skills: bool = False,
+        goals_max: int | None = None,
+        skills_route_limit: int | None = None,
     ) -> list[Section]:
         sections: list[Section] = [self._system_section(system)]
         if mission is not None:
             sections.append(self._mission_section(mission))
-        skills_section = self._skills_section(mission, memory_query)
-        if skills_section is not None:
-            sections.append(skills_section)
+        if include_skills:
+            skills_section = self._skills_section(
+                mission, memory_query, route_limit=skills_route_limit)
+            if skills_section is not None:
+                sections.append(skills_section)
         if memory is not None:
             sections.append(self._memory_section(memory, memory_query))
         if artifacts:
             sections.append(self._artifacts_section(artifacts))
         if tools is not None:
             sections.append(self._tools_section(tools))
-        goals_section = self._goals_section(goals)
+        goals_section = self._goals_section(goals, goals_max=goals_max)
         if goals_section is not None:
             sections.append(goals_section)
         if project is not None:
@@ -490,10 +847,11 @@ class ContextEngine:
         if not pins:
             return ""
         echo = "\n".join(pins)
-        # Keep the echo cheap: cap at ~200 tokens.
-        words = echo.split()
-        if token_count(echo) > 200:
-            echo = " ".join(words[:150]) + " …"
+        # Keep the echo cheap: NM_CONTEXT_ECHO_MAX_TOKENS (default 200,
+        # 0 = unlimited).
+        cap = self._cap_echo_max_tokens()
+        if cap > 0 and token_count(echo) > cap:
+            echo = _truncate_to(echo, cap)
         return "\n\n## Key facts (echo — do not lose sight of these)\n" + echo
 
     @staticmethod
@@ -532,16 +890,17 @@ class ContextEngine:
             self._skillbook = default_library()
         return self._skillbook
 
-    def _skills_section(self, mission: Any, memory_query: str = ""
+    def _skills_section(self, mission: Any, memory_query: str = "",
+                        *, route_limit: int | None = None
                         ) -> Section | None:
         """Route the task text through the skill index and load the
         matching skill files on demand (the SKILLS router seam).
 
-        Fires when a mission is being assembled (or an explicit query
-        is given).  Loads are journaled to the skill usage log against
-        the mission id, so the terminal settle/promote loop can see
-        which skills a mission actually used.  Any failure returns
-        ``None`` — skills enrich context, they never gate it.
+        Only called when the caller opted in (``include_skills=True``).
+        Journaling is deferred: the load is recorded by :meth:`build`
+        only if the skills section survives the budget, so a dropped
+        section never records usage the model never saw.  Any failure
+        returns ``None`` — skills enrich context, they never gate it.
 
         Routed docs load WHOLE: there is no local char ceiling here
         (power mode, owner directive 2026-11-10 — a hardcoded pool
@@ -557,7 +916,11 @@ class ContextEngine:
             return None
         try:
             library = self._skillbook_lazy()
-            routed = library.route(query, limit=2)
+            limit = self._cap_skills_route_limit(route_limit)
+            # 0 = unlimited: route() slices [:max(0, limit)], so pass a
+            # bound larger than any library instead of 0 (which is none).
+            routed = library.route(
+                query, limit=limit if limit > 0 else 1_000_000)
             if not routed:
                 return None
             mission_id = str(_get(mission, "id") or "") \
@@ -572,13 +935,13 @@ class ContextEngine:
                 loaded.append(doc.id)
             if not loaded:
                 return None
-            if mission_id:
-                library.record_load(loaded, mission_id=mission_id)
-            self._pending_skill_loads = loaded
+            # Deferred: build() journals this only if the section survives.
+            self._pending_skill_journal = (library, loaded, mission_id)
             return Section(
                 name="skills",
                 content="\n\n".join(parts),
                 priority=priority_for("skills"),
+                meta={"skill_ids": list(loaded)},
             )
         except Exception:  # noqa: BLE001 - enrichment, never a gate
             return None
@@ -616,9 +979,17 @@ class ContextEngine:
             lines.append(f"Plan: {len(plan)} steps, {done} done")
         if outputs:
             lines.append(f"Prior outputs: {len(outputs)} produced")
-            last = list(outputs.items())[-3:]
+            # NM_CONTEXT_OUTPUTS_KEPT / NM_CONTEXT_OUTPUT_CHARS
+            # (defaults 3 / 200; 0 = unlimited).  The legacy step prompt
+            # keeps its own historical caps byte-for-byte.
+            kept_cap = self._cap_outputs_kept()
+            items = list(outputs.items())
+            last = items if kept_cap == 0 else items[-max(0, kept_cap):] \
+                if kept_cap > 0 else []
+            chars_cap = self._cap_output_chars()
             for name, value in last:
-                lines.append(f"- {name}: {str(value)[:200]}")
+                lines.append(
+                    f"- {name}: {_capped_text(str(value), chars_cap)}")
         return Section(
             name="mission",
             content="\n".join(lines),
@@ -660,7 +1031,9 @@ class ContextEngine:
             )
             line = f"- {uri} ({atype}) by {creator or 'unknown'}"
             if summary:
-                line += f": {str(summary)[:240]}"
+                # NM_CONTEXT_ARTIFACT_SUMMARY_CHARS (default 240, 0 = all).
+                line += ": " + _capped_text(
+                    str(summary), self._cap_artifact_summary_chars())
             prov = _get(art, "provenance")
             derived = _get(prov, "derived_from") if prov is not None else None
             if derived:
@@ -719,12 +1092,14 @@ class ContextEngine:
             priority=priority_for("tools"),
         )
 
-    #: Hard cap on goal lines in the goals section — the snapshot
+    #: Default cap on goal lines in the goals section — the snapshot
     #: supplier (goals.surface.goals_context_snapshot) already bounds
     #: by focus score; this cap keeps a hand-built snapshot honest.
+    #: Overridable per engine/call or via NM_CONTEXT_GOALS_MAX (0 = all).
     _GOALS_SECTION_MAX = 8
 
-    def _goals_section(self, goals: Any) -> Section | None:
+    def _goals_section(self, goals: Any, *,
+                       goals_max: int | None = None) -> Section | None:
         """The owner's user goals, grouped by class (WS2).
 
         ``goals`` is a snapshot: an iterable of entries (mappings or
@@ -750,7 +1125,7 @@ class ContextEngine:
             if not entries:
                 return None
             total = len(entries)
-            shown = entries[: self._GOALS_SECTION_MAX]
+            shown = _capped(entries, self._cap_goals_max(goals_max))
             grouped: dict[str, list[str]] = {}
             order: list[str] = []
             for entry in shown:
@@ -807,8 +1182,11 @@ class ContextEngine:
                      f"{project.get('goal', '')}".strip()]
             state = project.get("state") or {}
             if isinstance(state, dict):
-                for key, value in list(state.items())[:8]:
-                    lines.append(f"- {key}: {str(value)[:160]}")
+                entries_cap = _env_cap("NM_CONTEXT_PROJECT_ENTRIES_MAX", 8)
+                chars_cap = _env_cap("NM_CONTEXT_PROJECT_VALUE_CHARS", 160)
+                for key, value in _capped(list(state.items()), entries_cap):
+                    lines.append(
+                        f"- {key}: {_capped_text(str(value), chars_cap)}")
             content = "\n".join(lines)
         else:
             name = _get(project, "name") or ""

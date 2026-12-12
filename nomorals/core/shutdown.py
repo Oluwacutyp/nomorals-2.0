@@ -38,6 +38,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from .limits import env_float
 from .logging_setup import get_logger
 
 __all__ = [
@@ -239,8 +240,9 @@ class ShutdownHook:
     def __post_init__(self) -> None:
         if self.phase not in ("startup", "shutdown"):
             raise ValueError(f"phase must be 'startup'|'shutdown', got {self.phase!r}")
-        if self.timeout_s <= 0:
-            raise ValueError("timeout_s must be > 0")
+        # timeout_s=0 = wait forever for this hook; negative is invalid.
+        if self.timeout_s < 0:
+            raise ValueError("timeout_s must be >= 0 (0 = wait forever)")
         try:
             params = inspect.signature(self.fn).parameters
             kinds = [p.kind for p in params.values()]
@@ -265,9 +267,14 @@ class ShutdownCoordinator:
     """
 
     def __init__(self, *, name: str = "nomorals",
-                 default_hook_timeout_s: float = 10.0) -> None:
+                 default_hook_timeout_s: float | None = None) -> None:
         self.name = name
-        self.default_hook_timeout_s = default_hook_timeout_s
+        # Explicit arg, else NM_CORE_SHUTDOWN_HOOK_TIMEOUT_S, else
+        # 10s. 0 = hooks wait forever by default.
+        self.default_hook_timeout_s = (
+            env_float("NM_CORE_SHUTDOWN_HOOK_TIMEOUT_S", 10.0)
+            if default_hook_timeout_s is None
+            else max(0.0, float(default_hook_timeout_s)))
         self._hooks: list[ShutdownHook] = []
         self._lock = threading.RLock()
         self._shutdown_requested = False
@@ -478,7 +485,8 @@ class ShutdownCoordinator:
         thread = threading.Thread(target=target, daemon=True,
                                   name=f"shutdown-{hook.name}")
         thread.start()
-        thread.join(hook.timeout_s)
+        # timeout_s=0 → join() with no timeout: wait forever.
+        thread.join(hook.timeout_s if hook.timeout_s > 0 else None)
         outcome["duration_s"] = round(time.perf_counter() - started, 3)
         if thread.is_alive():
             outcome["status"] = "timeout"

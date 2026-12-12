@@ -12,70 +12,60 @@ the same context mix.
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 from .sections import Section, priority_for
 
-__all__ = ["ContextBudget", "DEFAULT_ALLOCATIONS", "BUDGET_PROFILES"]
+__all__ = ["ContextBudget", "DEFAULT_ALLOCATIONS", "BUDGET_PROFILES",
+           "SECTION_NAMES"]
 
 
-#: Default per-section shares of the total budget.  History is the swing
-#: section: it is large but the first thing the budget sacrifices.
-DEFAULT_ALLOCATIONS: dict[str, float] = {
-    "system": 0.10,
-    "mission": 0.225,
-    "artifacts": 0.175,
-    "tools": 0.15,
-    "project": 0.075,
-    "user_profile": 0.05,
-    "history": 0.175,
-}
+#: Every canonical section name, in assembly order.  Allocations and
+#: profiles cover all of them — a section with no allocation used to fall
+#: back to an unaccounted 5% floor, so shares summed past the budget.
+SECTION_NAMES = (
+    "system", "mission", "skills", "memory", "artifacts", "tools",
+    "goals", "project", "user_profile", "history",
+)
 
 
-#: Task-specific allocation profiles.  Each maps section name -> share of
-#: the total budget.  ``default`` matches :data:`DEFAULT_ALLOCATIONS`.
+def _profile(**shares: float) -> dict[str, float]:
+    """A complete allocation profile: every section, shares summing to 1."""
+    missing = [n for n in SECTION_NAMES if n not in shares]
+    if missing:
+        raise ValueError(f"profile missing sections: {missing}")
+    total = sum(shares.values())
+    if abs(total - 1.0) > 1e-9:
+        raise ValueError(f"profile shares sum to {total}, not 1.0")
+    return {name: shares[name] for name in SECTION_NAMES}
+
+
+#: Default per-section shares of the total budget (sum: 1.0).  History is
+#: the swing section: it is large but the first thing the budget sacrifices.
+DEFAULT_ALLOCATIONS: dict[str, float] = _profile(
+    system=0.08, mission=0.20, skills=0.07, memory=0.07, artifacts=0.15,
+    tools=0.13, goals=0.05, project=0.05, user_profile=0.05, history=0.15,
+)
+
+
+#: Task-specific allocation profiles.  Each maps every section name to a
+#: share of the total budget, summing to 1.0.  ``default`` matches
+#: :data:`DEFAULT_ALLOCATIONS`.
 BUDGET_PROFILES: dict[str, dict[str, float]] = {
     "default": dict(DEFAULT_ALLOCATIONS),
-    "chat": {
-        "system": 0.08,
-        "mission": 0.12,
-        "artifacts": 0.10,
-        "tools": 0.12,
-        "project": 0.05,
-        "user_profile": 0.10,
-        "memory": 0.12,
-        "history": 0.31,
-    },
-    "coding": {
-        "system": 0.06,
-        "mission": 0.20,
-        "artifacts": 0.22,
-        "tools": 0.18,
-        "project": 0.08,
-        "user_profile": 0.02,
-        "memory": 0.06,
-        "history": 0.18,
-    },
-    "research": {
-        "system": 0.06,
-        "mission": 0.15,
-        "artifacts": 0.25,
-        "tools": 0.12,
-        "project": 0.08,
-        "user_profile": 0.02,
-        "memory": 0.12,
-        "history": 0.20,
-    },
-    "minimal": {
-        "system": 0.20,
-        "mission": 0.30,
-        "artifacts": 0.10,
-        "tools": 0.20,
-        "project": 0.05,
-        "user_profile": 0.05,
-        "memory": 0.05,
-        "history": 0.05,
-    },
+    "chat": _profile(
+        system=0.06, mission=0.10, skills=0.05, memory=0.10, artifacts=0.08,
+        tools=0.10, goals=0.05, project=0.04, user_profile=0.10, history=0.32),
+    "coding": _profile(
+        system=0.05, mission=0.18, skills=0.08, memory=0.05, artifacts=0.20,
+        tools=0.18, goals=0.03, project=0.07, user_profile=0.02, history=0.14),
+    "research": _profile(
+        system=0.05, mission=0.13, skills=0.06, memory=0.11, artifacts=0.23,
+        tools=0.10, goals=0.03, project=0.07, user_profile=0.02, history=0.20),
+    "minimal": _profile(
+        system=0.18, mission=0.27, skills=0.05, memory=0.05, artifacts=0.09,
+        tools=0.18, goals=0.03, project=0.04, user_profile=0.04, history=0.07),
 }
 
 
@@ -122,20 +112,40 @@ class ContextBudget:
     def allocation_for(self, name: str) -> int:
         """Token allocation for a section name.
 
-        Named allocations come from the configured shares; unknown names
-        split the unclaimed remainder evenly-ish by falling back to a flat
-        5% floor.
+        Named allocations come from the configured shares (an explicit
+        ``0`` share means zero tokens — it is honoured, not floored).
+        Unknown names fall back to a flat 5% share.  A minimum floor
+        (``NM_CONTEXT_ALLOCATION_FLOOR``, read at call time, default 16,
+        ``0`` disables it) keeps tiny budgets from allocating a section
+        less than its own truncation marker.
         """
+        if name in self.allocations and self.allocations[name] <= 0:
+            return 0
         share = self.allocations.get(name, 0.05)
-        return max(16, int(self.total * share))
+        try:
+            floor = int(os.environ.get("NM_CONTEXT_ALLOCATION_FLOOR", "16"))
+        except ValueError:
+            floor = 16
+        return max(max(0, floor), int(self.total * share))
 
     def fit(self, sections: list[Section]) -> list[Section]:
-        """Trim ``sections`` to the budget, returning the survivors.
+        """Drop sections until the survivors fit, returning the survivors.
 
-        Drops lowest-priority non-load-bearing sections first.  Load-bearing
-        sections are never dropped; if they alone exceed the budget the
-        overrun is recorded in :attr:`last_overrun` and every section is
-        kept (the engine surfaces the overrun instead of deleting truth).
+        Signature: ``fit(sections: list[Section]) -> list[Section]`` — one
+        positional argument, no compression parameters.  ``fit`` does NOT
+        compress: it judges sections by their *current* token counts, so
+        callers must compress first (the engine compresses each section to
+        its allocation, redistributing slack, and only then calls ``fit``;
+        dropping whole sections on raw pre-compression sizes was the
+        drop-before-compress defect).
+
+        Drops lowest-priority non-load-bearing sections first (zero-token
+        sections are never dropped).  Load-bearing sections are never
+        dropped; if they alone exceed the budget the excess is recorded in
+        :attr:`last_overrun` and every load-bearing section is kept (the
+        engine surfaces the overrun instead of deleting truth).  Dropped
+        sections are flagged ``section.dropped = True`` in place and are
+        absent from the returned list, which preserves input order.
         """
         self.last_overrun = 0
         for section in sections:

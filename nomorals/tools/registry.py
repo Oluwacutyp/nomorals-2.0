@@ -3429,6 +3429,7 @@ class ToolRegistry:
             "union_catalog",  # union catalogue over many libraries — one record per work, merged with provenance (Anna's Archive core)
             "research",
             "memory",  # spine-native granular memory tools (remember/recall/forget/...)
+            "core_surfaces",  # core config truth + context engine + organs meta (read-only)
             "representation",  # "what did you tell X for me?" over the representation ledger
             "group_health",  # churn / growth / topic clusters for WhatsApp group health
             "group_cleanup",  # Telegram member cleanup: scan / rmdeleted / rminactive

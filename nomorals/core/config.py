@@ -5,9 +5,19 @@ Precedence, lowest to highest:
 1. Built-in defaults (``DEFAULTS`` below)
 2. Profile preset (``workstation`` / ``laptop`` / ``termux``)
 3. TOML config file (``$NM_HOME/config.toml`` or ``--config``)
-4. ``.env`` file in the working directory
-5. Environment variables (``NM_<SECTION>_<KEY>``)
-6. Explicit overrides passed to :func:`Settings.load`
+4. ``.env`` file in ``$NM_HOME`` (working-directory ``.env`` only with
+   the explicit ``NM_LOAD_CWD_ENV=1`` opt-in)
+5. Environment variables (``NM_<SECTION>_<KEY>``) — real environment
+   beats the ``.env`` file
+6. Explicit overrides passed to :func:`load_settings`
+7. Stored runtime overrides (kv_store, e.g. the ``/model`` provider
+   switch) — applied above Settings at router build, recorded in
+   provenance as ``stored:kv``
+
+Every layer that touches a key is recorded in
+``Settings.provenance`` (winner + shadowed history, secrets masked),
+so :func:`explain_config` can always answer "what is in effect and
+why" instead of a status surface guessing.
 
 The result is an immutable-ish, typed dataclass tree. Reads are attribute access;
 nothing reaches for ``os.environ`` after construction.
@@ -47,6 +57,9 @@ __all__ = [
     "start_global_watcher",
     "redacted_dict",
     "validate_settings",
+    "explain_config",
+    "config_truth",
+    "record_provenance",
 ]
 
 T = TypeVar("T")
@@ -1468,6 +1481,14 @@ class Settings:
         default_factory=lambda: TranslateSettings())
     web: "WebSettings" = field(default_factory=lambda: WebSettings())
 
+    #: Per-key provenance history: dotted path -> [{"source", "value"}]
+    #: in layer-apply order (last entry wins). Recorded by
+    #: load_settings and by stored-override appliers; never serialised
+    #: into to_dict/redacted_dict (it is metadata about config, and its
+    #: values are already secret-masked at record time).
+    provenance: dict[str, list[dict[str, Any]]] = field(
+        default_factory=dict, repr=False, compare=False)
+
     # -- path helpers --------------------------------------------------------
     @property
     def home_path(self) -> Path:
@@ -1843,6 +1864,70 @@ _ENV_MAP: dict[str, str] = {
     # they exist so the doctor's config audit can account for the key
     # instead of reporting it as ignored.
     "NM_CAPTCHA_SOLVER": "direct:nomorals/tools/captcha.py",
+    "NM_DECODER_MATERIALIZE_BYTES": "direct:nomorals/core/decoder.py",
+    # template-documented keys read outside Settings (config truth:
+    # classified direct, never silently ignored)
+    "NM_MASTODON_TOKEN": "direct:nomorals/social/__init__.py",
+    "NM_TOR_CONTROL_PASSWORD": "direct:nomorals/security/onion.py",
+    "NM_TOR_COOKIE": "direct:nomorals/security/onion.py",
+    "NM_TOR_SOCKS": "direct:nomorals/security/onion.py",
+    # core/context standalone round: cap knobs read directly by
+    # their modules (0 = unlimited); registered so /core env
+    # classifies them instead of calling them ignored.
+    "NM_CONTEXT_ALLOCATION_FLOOR": "direct:nomorals/context/budget.py",
+    "NM_CONTEXT_ARTIFACT_SUMMARY_CHARS": "direct:nomorals/context/engine.py",
+    "NM_CONTEXT_BRAIN_BUDGET": "direct:nomorals/agents/partner/brain.py",
+    "NM_CONTEXT_CACHE_BREAKPOINTS": "direct:nomorals/context/cache.py",
+    "NM_CONTEXT_COMPACT_KEEP_LAST_N": "direct:nomorals/context/engine.py",
+    "NM_CONTEXT_COMPACT_SUMMARY_TOKENS": "direct:nomorals/context/engine.py",
+    "NM_CONTEXT_ECHO_MAX_TOKENS": "direct:nomorals/context/engine.py",
+    "NM_CONTEXT_GOALS_MAX": "direct:nomorals/context/engine.py",
+    "NM_CONTEXT_OUTPUTS_KEPT": "direct:nomorals/context/engine.py",
+    "NM_CONTEXT_OUTPUT_CHARS": "direct:nomorals/context/engine.py",
+    "NM_CONTEXT_PROJECT_ENTRIES_MAX": "direct:nomorals/context/engine.py",
+    "NM_CONTEXT_PROJECT_VALUE_CHARS": "direct:nomorals/context/engine.py",
+    "NM_CONTEXT_SKILLS_ROUTE_LIMIT": "direct:nomorals/context/engine.py",
+    "NM_CONTEXT_SNAPSHOT_KEEP": "direct:nomorals/context/snapshots.py",
+    "NM_CORE_ANTIVIRUS_MAX_FILES": "direct:nomorals/core/antivirus.py",
+    "NM_CORE_BARCODE_MAX_C": "direct:nomorals/core/barcode.py",
+    "NM_CORE_BARCODE_MAX_CANDIDATES": "direct:nomorals/core/barcode.py",
+    "NM_CORE_BARCODE_MAX_EAN_ENUM": "direct:nomorals/core/barcode.py",
+    "NM_CORE_BARCODE_MAX_HOLES": "direct:nomorals/core/barcode.py",
+    "NM_CORE_DEGRADATION_TRANSITIONS_KEPT": "direct:nomorals/core/degradation.py",
+    "NM_CORE_DISPLAY_MAX_CHARS": "direct:nomorals/core/limits.py",
+    "NM_CORE_EGRESS_MAX_BYTES": "direct:nomorals/core/egress.py",
+    "NM_CORE_EGRESS_MAX_REDIRECTS": "direct:nomorals/core/egress.py",
+    "NM_CORE_EGRESS_MAX_REQUESTS": "direct:nomorals/core/egress.py",
+    "NM_CORE_ERROR_INTELLIGENCE_BREADCRUMBS_KEPT": "direct:nomorals/core/error_intelligence.py",
+    "NM_CORE_ERROR_INTELLIGENCE_MAX_GROUPS": "direct:nomorals/core/error_intelligence.py",
+    "NM_CORE_EVENTS_DEAD_LETTER": "direct:nomorals/core/events.py",
+    "NM_CORE_EVENTS_HISTORY": "direct:nomorals/core/events.py",
+    "NM_CORE_EVENTS_JOURNAL_BYTES": "direct:nomorals/core/events.py",
+    "NM_CORE_EVENTS_MAX_QUEUE": "direct:nomorals/core/events.py",
+    "NM_CORE_FAILURES_MAX_ENTRIES": "direct:nomorals/core/failure_store.py",
+    "NM_CORE_GRANTS_MAX_EVENTS": "direct:nomorals/core/grant_registry.py",
+    "NM_CORE_GRANTS_MAX_LIVE": "direct:nomorals/core/grant_registry.py",
+    "NM_CORE_INFERENCE_BILLS_KEPT": "direct:nomorals/core/inference_jobs.py",
+    "NM_CORE_INFLIGHT_EVENTS_KEPT": "direct:nomorals/core/inflight.py",
+    "NM_CORE_JOBS_MAX_MISSED_HEARTBEATS": "direct:nomorals/core/jobs.py",
+    "NM_CORE_JOBS_TERMINAL_TTL_S": "direct:nomorals/core/jobs.py",
+    "NM_CORE_OBSERVABILITY_HISTOGRAM_WINDOW": "direct:nomorals/core/observability.py",
+    "NM_CORE_OBSERVABILITY_MAX_TRACES": "direct:nomorals/core/observability.py",
+    "NM_CORE_OPERATIONS_MAX_SLOTS": "direct:nomorals/core/operations.py",
+    "NM_CORE_OPERATIONS_TTL_S": "direct:nomorals/core/operations.py",
+    "NM_CORE_OWN_PROCESSES_MAX_ENDED_ROWS": "direct:nomorals/core/own_processes.py",
+    "NM_CORE_OWN_PROCESSES_MAX_EVENTS": "direct:nomorals/core/own_processes.py",
+    "NM_CORE_PDF_MAX_PAGES": "direct:nomorals/core/pdf.py",
+    "NM_CORE_POLICY_AUDIT_LIMIT": "direct:nomorals/core/policy.py",
+    "NM_CORE_PROGRESS_EVENTS_KEPT": "direct:nomorals/core/progress_events.py",
+    "NM_CORE_PROGRESS_MAX_ATTEMPTS_PER_SOURCE": "direct:nomorals/core/progress_events.py",
+    "NM_CORE_SHUTDOWN_HOOK_TIMEOUT_S": "direct:nomorals/core/shutdown.py",
+    "NM_CORE_TOOL_RENDER_MAX_DEPTH": "direct:nomorals/core/tool_render.py",
+    "NM_CORE_TOOL_RENDER_MAX_FALLBACK_CHARS": "direct:nomorals/core/tool_render.py",
+    "NM_CORE_TOOL_RENDER_MAX_ITEMS": "direct:nomorals/core/tool_render.py",
+    "NM_CORE_TOOL_RENDER_MAX_LINES": "direct:nomorals/core/tool_render.py",
+    "NM_CORE_TOOL_RENDER_MAX_LINE_CHARS": "direct:nomorals/core/tool_render.py",
+    "NM_CORE_TRUST_MAX_HOSTS": "direct:nomorals/core/trust.py",
     # ── Explicit entries for keys that previously resolved only
     # via the generic field search (same target load_settings
     # already applied — registering them makes the mapping
@@ -2088,7 +2173,13 @@ def _coerce(value: str, target: type) -> Any:
     if target is not str and not value.strip():
         return _EMPTY
     if target is bool:
-        return value.strip().lower() in {"1", "true", "yes", "on", "y"}
+        lowered = value.strip().lower()
+        if lowered in {"1", "true", "yes", "on", "y"}:
+            return True
+        if lowered in {"0", "false", "no", "off", "n"}:
+            return False
+        raise ValueError(f"not a boolean: {value!r} "
+                         "(expected 1/0, true/false, yes/no, on/off)")
     if target is int:
         return int(value)
     if target is float:
@@ -2143,6 +2234,8 @@ def _asdict(obj: Any, *, redact: bool = True) -> Any:
     if is_dataclass(obj):
         out: dict[str, Any] = {}
         for f in fields(obj):
+            if f.name == "provenance":
+                continue
             value = getattr(obj, f.name)
             if redact and _looks_secret(f.name) and isinstance(value, str) and value:
                 out[f.name] = _mask(value)
@@ -2211,9 +2304,14 @@ def _build(cls: type[T], data: Mapping[str, Any], path: str = "") -> T:
         elif isinstance(value, str) and origin not in (dict, list):
             target = declared if isinstance(declared, type) else str
             try:
-                kwargs[key] = _coerce(value, target)
+                coerced = _coerce(value, target)
             except (ValueError, TypeError) as exc:
                 raise ConfigError(f"invalid value for {path}{key!r}: {value!r} ({exc})") from exc
+            if coerced is _EMPTY:
+                # Empty string for a non-string field = not set; the
+                # dataclass default applies. Never store the sentinel.
+                continue
+            kwargs[key] = coerced
         else:
             kwargs[key] = value
     return cls(**kwargs)  # type: ignore[call-arg]
@@ -2222,7 +2320,9 @@ def _build(cls: type[T], data: Mapping[str, Any], path: str = "") -> T:
 def _settings_to_dict(settings: Settings) -> dict[str, Any]:
     from dataclasses import asdict
 
-    return asdict(settings)
+    data = asdict(settings)
+    data.pop("provenance", None)
+    return data
 
 
 # ── LLM provider fallback warning ──────────────────────────────────────────
@@ -2260,6 +2360,66 @@ def _warn_no_provider_mock() -> None:
     print(_NO_PROVIDER_MOCK_WARNING, file=sys.stderr, flush=True)
 
 
+def _flatten_leaves(node: Mapping[str, Any], prefix: str = "") -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, value in node.items():
+        dotted = f"{prefix}{key}"
+        if isinstance(value, Mapping):
+            out.update(_flatten_leaves(value, prefix=f"{dotted}."))
+        else:
+            out[dotted] = value
+    return out
+
+
+def _masked_value(dotted: str, value: Any) -> Any:
+    leaf = dotted.rsplit(".", 1)[-1]
+    if isinstance(value, str) and value and _is_secret_key(leaf):
+        return _mask(value)
+    return value
+
+
+def record_provenance(settings: "Settings", dotted: str, source: str,
+                      value: Any) -> None:
+    """Append one provenance entry (winner = last). Secrets masked."""
+    settings.provenance.setdefault(dotted, []).append(
+        {"source": source, "value": _masked_value(dotted, value)})
+
+
+def explain_config(settings: "Settings", dotted: str) -> dict[str, Any]:
+    """What is in effect for ``dotted`` and why: value, winning source,
+    and every shadowed layer underneath it."""
+    history = list(settings.provenance.get(dotted, []))
+    value = settings.get(dotted, None)
+    return {
+        "key": dotted,
+        "value": _masked_value(dotted, value),
+        "source": history[-1]["source"] if history else "default (unrecorded)",
+        "shadowed": history[:-1],
+        "history": history,
+    }
+
+
+def config_truth(settings: "Settings | None" = None, *,
+                 only_non_default: bool = True) -> dict[str, Any]:
+    """The config-truth report: every key whose effective value came
+    from somewhere other than the built-in default (or all keys),
+    with provenance. Secrets masked."""
+    root = settings or get_settings()
+    keys: dict[str, Any] = {}
+    for dotted in sorted(root.provenance):
+        info = explain_config(root, dotted)
+        if only_non_default and info["source"].startswith("default"):
+            continue
+        keys[dotted] = info
+    return {
+        "profile": root.profile,
+        "home": root.home,
+        "config_file": root.config_file or None,
+        "keys": keys,
+        "count": len(keys),
+    }
+
+
 def load_settings(
     config_file: str | os.PathLike[str] | None = None,
     *,
@@ -2267,107 +2427,138 @@ def load_settings(
     overrides: Mapping[str, Any] | None = None,
     use_env_file: bool = True,
 ) -> Settings:
-    """Build a :class:`Settings` following the documented precedence."""
+    """Build a :class:`Settings` following the documented precedence.
+
+    Every layer that sets a key is recorded in ``Settings.provenance``
+    so status surfaces can tell the truth about what is in effect.
+    """
     environ = dict(os.environ if env is None else env)
+    provenance: dict[str, list[dict[str, Any]]] = {}
+
+    def _record(dotted: str, source: str, value: Any) -> None:
+        provenance.setdefault(dotted, []).append(
+            {"source": source, "value": _masked_value(dotted, value)})
+
+    def _record_layer(layer: Mapping[str, Any], source: str) -> None:
+        for dotted, value in _flatten_leaves(layer).items():
+            _record(dotted, source, value)
 
     # 1. defaults
     merged: dict[str, Any] = _settings_to_dict(Settings())
+    _record_layer(merged, "default")
 
     # 2. .env file — parsed FIRST so NM_PROFILE from an env file can select
-    # the profile preset. The values themselves merge at step 4 (below) with
-    # setdefault semantics: real environment wins over the file.
+    # the profile preset. Values merge at step 5 with setdefault semantics:
+    # real environment wins over the file. Track which keys came from the
+    # file so provenance can say ".env:KEY" vs "env:KEY" truthfully.
+    env_file_keys: set[str] = set()
+    env_file_shadowed: dict[str, str] = {}
+    env_file_path: Path | None = None
     if use_env_file:
-        for key, value in _read_env_file(environ, merged["home"]).items():
-            environ.setdefault(key, value)
+        for candidate in _env_file_candidates(environ, merged["home"]):
+            if candidate.is_file():
+                env_file_path = candidate
+                for key, value in _parse_env_file(candidate).items():
+                    if key not in environ:
+                        environ[key] = value
+                        env_file_keys.add(key)
+                    elif environ[key] != value:
+                        # Real env wins, but provenance must still show
+                        # the .env value it shadowed.
+                        env_file_shadowed[key] = value
+                break
 
-    # 3. profile preset — layered over the defaults and UNDER the TOML file,
-    # exactly as the module docstring promises. (A previous revision resolved
-    # the profile after the TOML, letting the preset silently win over the
-    # config file — the precedence lie the docstring always denied.)
-    # Empty string = not set (fresh template placeholder) → default.
+    # 3. profile preset — layered over the defaults and UNDER the TOML file.
     profile = environ.get("NM_PROFILE") or merged.get("profile", "workstation")
     if profile not in PROFILES:
         raise ConfigError(
             f"unknown profile {profile!r}; expected one of {sorted(PROFILES)}"
         )
     merged = _deep_merge(merged, PROFILES[profile])
+    _record_layer(PROFILES[profile], f"profile:{profile}")
     merged["profile"] = profile
+    _record("profile",
+            ".env:NM_PROFILE" if "NM_PROFILE" in env_file_keys
+            else "env:NM_PROFILE" if environ.get("NM_PROFILE")
+            else "default", profile)
 
-    # 4. TOML config file
+    # 4. TOML config file. An explicitly named file that does not exist
+    # is an error, not a silent ignore — the operator asked for it.
     candidates: list[Path] = []
     if config_file:
-        candidates.append(Path(os.path.expanduser(str(config_file))))
+        explicit = Path(os.path.expanduser(str(config_file)))
+        if not explicit.is_file():
+            raise ConfigError(f"config file not found: {explicit}")
+        candidates.append(explicit)
     else:
         home = Path(os.path.expanduser(environ.get("NM_HOME", merged["home"])))
         candidates += [home / "config.toml", Path.cwd() / "nomorals.toml"]
     for candidate in candidates:
         if candidate.is_file():
-            merged = _deep_merge(merged, _load_toml(candidate))
+            toml_data = _load_toml(candidate)
+            merged = _deep_merge(merged, toml_data)
+            _record_layer(toml_data, f"toml:{candidate}")
             merged["config_file"] = str(candidate)
+            _record("config_file", f"toml:{candidate}", str(candidate))
             break
 
-    # 5. environment variables (NM_PROFILE already resolved; skip it here)
+    # 5. environment variables (NM_PROFILE already resolved; skip it here).
+    # An empty value means "not set" for EVERY field type — a template
+    # placeholder like NM_LLM_PROVIDER= must not erase a TOML value.
     for key, value in environ.items():
         if key == "NM_PROFILE":
             continue
         if key in _ENV_MAP:
             dotted = _ENV_MAP[key]
             if dotted.startswith("direct:"):
-                # Consumed directly by the named module at runtime; the
-                # settings tree has no field for it. Applying it as a
-                # dotted path would inject a bogus key and fail the build.
                 continue
-            # Empty path fields = not set (template placeholder).
-            if _is_path_field(dotted) and not value.strip():
-                continue
-            # Coerce value to proper type based on field definition
-            field_type = _find_field_type(Settings, dotted)
-            if field_type is not None:
-                value = _coerce(value, field_type)
-                if value is _EMPTY:
-                    continue  # empty env var = not set, keep default
-            _apply_dotted(merged, dotted, value)
+        elif key.startswith(_ENV_PREFIX):
+            dotted = key[len(_ENV_PREFIX):].lower()
+            if "." not in dotted:
+                target = _find_field_path(Settings, dotted)
+                if target is None:
+                    continue
+                dotted = target
+        else:
             continue
-        if not key.startswith(_ENV_PREFIX):
-            continue
-        dotted = key[len(_ENV_PREFIX) :].lower()
-        if "." not in dotted:
-            # NM_THREADS style without an explicit map entry: search sections.
-            target = _find_field_path(Settings, dotted)
-            if target is None:
-                continue
-            dotted = target
-        # Empty path fields = not set (template placeholder).
-        if _is_path_field(dotted) and not value.strip():
-            continue
-        # Coerce value to proper type based on field definition
+        if not str(value).strip():
+            continue  # empty env var = not set, keep lower layers
         field_type = _find_field_type(Settings, dotted)
+        coerced: Any = value
         if field_type is not None:
-            value = _coerce(value, field_type)
-            if value is _EMPTY:
-                continue  # empty env var = not set, keep default
-        _apply_dotted(merged, dotted, value)
+            try:
+                coerced = _coerce(value, field_type)
+            except (ValueError, TypeError) as exc:
+                raise ConfigError(
+                    f"invalid value for {key} ({dotted}): {value!r} ({exc})"
+                ) from exc
+            if coerced is _EMPTY:
+                continue
+        _apply_dotted(merged, dotted, coerced)
+        if key in env_file_shadowed:
+            _record(dotted, f".env:{key} (shadowed by env)",
+                    env_file_shadowed[key])
+        source = (f".env:{key}" if key in env_file_keys else f"env:{key}")
+        _record(dotted, source, coerced)
 
     # 6. explicit overrides
     if overrides:
         for key, value in overrides.items():
             _apply_dotted(merged, key, value)
+            _record(key, "override", value)
 
     # 6b. Belt-and-suspenders: home must never be empty (would resolve to cwd).
     if not merged.get("home", "").strip():
         merged["home"] = "~/.nomorals"
+        _record("home", "runtime:home-fixup", merged["home"])
 
     settings = _build(Settings, merged)
+    settings.provenance = provenance
+    before_url = settings.llm.hf_base_url
     _heal_retired_urls(settings)
-    # Startup regression fix (post-audit H-16): an empty provider used to
-    # boot on the scripted mock; the H-16 fix made it a hard ConfigError
-    # instead, so a setup with no NM_LLM_PROVIDER / .env provider could
-    # not start at all. Restore bootability, loudly: fall back to the
-    # scripted mock with a prominent warning. Strict opt-in
-    # (llm.require_provider / NM_LLM_REQUIRE_PROVIDER=1) keeps the hard
-    # fail for operators who want it. The fallback is recorded in
-    # mock_fallback_active (not allow_mock_fallback, which keeps meaning
-    # "the operator opted into the mock" and stays False by default).
+    if settings.llm.hf_base_url != before_url:
+        record_provenance(settings, "llm.hf_base_url",
+                          "runtime:retired-url-heal", settings.llm.hf_base_url)
     if not (settings.llm.provider or "").strip():
         if not settings.llm.require_provider:
             settings = replace(
@@ -2375,12 +2566,10 @@ def load_settings(
                 llm=replace(
                     settings.llm, provider="mock", mock_fallback_active=True),
             )
+            record_provenance(settings, "llm.provider",
+                              "runtime:mock-fallback", "mock")
             _warn_no_provider_mock()
     elif (settings.llm.provider or "").strip().lower() in {"mock", "offline", "test"}:
-        # Setting provider=mock explicitly IS opting into the mock — the
-        # registry gate (allow_mock=True / NM_ALLOW_MOCK_PROVIDER=1) would
-        # otherwise refuse to build it and the chain would boot model-less
-        # despite an explicit choice.
         settings = replace(
             settings,
             llm=replace(settings.llm, allow_mock_fallback=True),
@@ -2485,18 +2674,18 @@ def _validate(settings: Settings) -> None:
     problems: list[str] = []
     if settings.storage.synchronous not in {"OFF", "NORMAL", "FULL", "EXTRA"}:
         problems.append(f"storage.synchronous must be OFF|NORMAL|FULL|EXTRA")
-    if settings.backup.keep < 1:
-        problems.append("backup.keep must be >= 1")
+    if settings.backup.keep < 0:
+        problems.append("backup.keep must be >= 0 (0 = keep all)")
     if settings.concurrency.threads < 1:
         problems.append("concurrency.threads must be >= 1")
-    if settings.concurrency.max_subagents < 1:
-        problems.append("concurrency.max_subagents must be >= 1")
+    if settings.concurrency.max_subagents < 0:
+        problems.append("concurrency.max_subagents must be >= 0 (0 = unlimited)")
     if settings.concurrency.network_permits < 1:
         problems.append("concurrency.network_permits must be >= 1")
     if settings.concurrency.disk_permits < 1:
         problems.append("concurrency.disk_permits must be >= 1")
-    if settings.budget.wall_seconds <= 0:
-        problems.append("budget.wall_seconds must be > 0")
+    if settings.budget.wall_seconds < 0:
+        problems.append("budget.wall_seconds must be >= 0 (0 = unlimited)")
     if settings.budget.tokens < 0:
         problems.append("budget.tokens must be >= 0")
     if settings.budget.retries < 0:
@@ -2505,14 +2694,14 @@ def _validate(settings: Settings) -> None:
         problems.append("storage.busy_timeout_ms must be >= 0")
     if settings.storage.backend not in {"sqlite", "mongo"}:
         problems.append("storage.backend must be sqlite|mongo")
-    if settings.backup.interval_seconds < 60:
-        problems.append("backup.interval_seconds must be >= 60")
-    if settings.memory.recall_limit < 1:
-        problems.append("memory.recall_limit must be >= 1")
+    if settings.backup.interval_seconds < 0:
+        problems.append("backup.interval_seconds must be >= 0 (0 = no scheduled backup)")
+    if settings.memory.recall_limit < 0:
+        problems.append("memory.recall_limit must be >= 0 (0 = unlimited)")
     if settings.embedding.dimensions < 16:
         problems.append("embedding.dimensions must be >= 16")
-    if settings.memory.context_budget_tokens < 256:
-        problems.append("memory.context_budget_tokens must be >= 256")
+    if settings.memory.context_budget_tokens < 0:
+        problems.append("memory.context_budget_tokens must be >= 0 (0 = unlimited)")
     if settings.api.port < 1 or settings.api.port > 65535:
         problems.append("api.port out of range")
     # CR-3: a non-loopback bind with no auth token is a startup failure,
@@ -3201,7 +3390,13 @@ def config_env_status(
     set_mapped: list[str] = []
     set_direct: list[str] = []
     ignored: list[str] = []
+    set_empty: list[str] = []
     for key in sorted(effective):
+        if not str(effective[key]).strip():
+            # Empty = not set at load time; never report it as mapped.
+            if key in _ENV_MAP or key.startswith(_ENV_PREFIX):
+                set_empty.append(key)
+            continue
         if key not in _ENV_MAP and not key.startswith(_ENV_PREFIX):
             continue
         target = _ENV_MAP.get(key)
@@ -3216,7 +3411,8 @@ def config_env_status(
             ignored.append(key)
     unset_mapped = sorted(k for k in _ENV_MAP if k not in effective)
     return {"set_mapped": set_mapped, "set_direct": set_direct,
-            "unset_mapped": unset_mapped, "ignored": ignored}
+            "unset_mapped": unset_mapped, "ignored": ignored,
+            "set_empty": set_empty}
 
 
 # ── redaction + validation ───────────────────────────────────────────────────
@@ -3264,9 +3460,11 @@ def validate_settings(settings: "Settings | None" = None) -> list[str]:
         if not is_dataclass(node):
             return
         for f in fields(node):
+            if f.name == "provenance":
+                continue
             val = getattr(node, f.name)
             p = f"{path}.{f.name}" if path else f.name
-            ftype = f.type
+            ftype = _resolved_types(type(node)).get(f.name, f.type)
             # unwrap Optional[X] / X | None
             optional = False
             origin = getattr(ftype, "__origin__", None)
@@ -3282,12 +3480,14 @@ def validate_settings(settings: "Settings | None" = None) -> list[str]:
                 check(val, p)
                 continue
             want = ftype if isinstance(ftype, type) else None
-            if want is not None and not isinstance(val, want):
-                # bool is an int subclass; int where bool declared is wrong
-                if not (want is int and isinstance(val, bool) is False):
-                    problems.append(
-                        f"{p}: expected {want.__name__}, "
-                        f"got {type(val).__name__}")
+            if want is float and isinstance(val, int) and not isinstance(val, bool):
+                pass  # int is a valid float value
+            elif want is not None and not isinstance(val, want):
+                problems.append(
+                    f"{p}: expected {want.__name__}, "
+                    f"got {type(val).__name__}")
+            elif want is int and isinstance(val, bool):
+                problems.append(f"{p}: expected int, got bool")
             if isinstance(val, (int, float)) and not isinstance(val, bool):
                 if "budget" in f.name or f.name in (
                         "tokens", "max_tokens", "context_budget_tokens",

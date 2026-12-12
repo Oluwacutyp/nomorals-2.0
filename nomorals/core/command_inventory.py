@@ -6,9 +6,11 @@ intentionally different namespaces — a CLI verb drives the operator's
 machine, a chat command drives a conversation — but a name that exists
 on BOTH surfaces must resolve on both, and every name must be
 classified. :func:`inventory` returns that classification; the
-``unclassified`` bucket is empty by construction today, and any future
-command that lands in neither known set fails the inventory test
-instead of silently diverging.
+``unclassified`` bucket names registered commands the caller's
+classification (chat catalogue groups / CLI groups) does not cover,
+so a command that lands without classification fails loudly instead
+of silently diverging. Production caller: ``/core audit`` and
+``nm core audit``.
 
 Layering: this module lives in core (L1, the kernel) and therefore
 imports NOTHING from any other subpackage — not even lazily. The
@@ -26,7 +28,9 @@ __all__ = ["inventory"]
 
 
 def inventory(*, cli_commands: Iterable[str],
-              chat_commands: Iterable[str]) -> dict[str, Any]:
+              chat_commands: Iterable[str],
+              classified_chat: Iterable[str] | None = None,
+              classified_cli: Iterable[str] | None = None) -> dict[str, Any]:
     """Classify every command on both surfaces.
 
     Args:
@@ -41,11 +45,20 @@ def inventory(*, cli_commands: Iterable[str],
     cli = set(cli_commands)
     chat = set(chat_commands)
     overlap = cli & chat
+    # Unclassified = registered names the caller's classification
+    # (e.g. the chat LIST_GROUPS catalogue) does not cover. Without a
+    # classification set there is nothing to drift from, so the bucket
+    # is empty — with one, drift is real and named.
+    unclassified: set[str] = set()
+    if classified_chat is not None:
+        unclassified |= chat - set(classified_chat)
+    if classified_cli is not None:
+        unclassified |= cli - set(classified_cli)
     return {
         "cli_commands": sorted(cli),
         "chat_commands": sorted(chat),
         "overlap": sorted(overlap),
         "cli_only": sorted(cli - chat),
         "chat_only": sorted(chat - cli),
-        "unclassified": [],
+        "unclassified": sorted(unclassified),
     }

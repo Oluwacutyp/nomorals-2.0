@@ -4360,6 +4360,92 @@ class RuntimeMetaMixin:
                 f"/chatmode status shows them.)")
 
 
+
+    def _control_core(self, tail: str):
+        """``/core`` — config truth (owner-only): what is in effect
+        and why, env classification, command inventory audit."""
+        from ...social.chat.tgbot_buttons import actionable
+        from ...tools.core_surfaces import core_data, format_core_reply
+
+        parts = (tail or "").strip().split()
+        verb = parts[0].lower() if parts else "truth"
+        settings = getattr(self.context, "settings", None)
+        if verb == "audit":
+            data = core_data("audit", settings=settings)
+            try:
+                from ...cmdline.dispatch import _COMMANDS
+                from ...core.command_inventory import inventory
+                from ...social.chat.control import (
+                    CONTROL_COMMANDS, GAME_COMMANDS, LIST_GROUPS,
+                    PUBLIC_COMMANDS)
+                classified = {name for _group, names in LIST_GROUPS
+                              for name in names}
+                inv = inventory(
+                    cli_commands=set(_COMMANDS),
+                    chat_commands=(set(PUBLIC_COMMANDS)
+                                   | set(GAME_COMMANDS)
+                                   | set(CONTROL_COMMANDS)),
+                    classified_chat=classified)
+                data.update({
+                    "cli_count": len(inv["cli_commands"]),
+                    "chat_count": len(inv["chat_commands"]),
+                    "overlap_count": len(inv["overlap"]),
+                    "unclassified": inv["unclassified"],
+                })
+                if inv["unclassified"]:
+                    data["ok"] = False
+            except Exception as exc:  # noqa: BLE001
+                data.setdefault("problems", []).append(
+                    f"command inventory failed: {exc}")
+                data["ok"] = False
+        elif verb == "explain":
+            data = core_data("explain", parts[1] if len(parts) > 1 else "",
+                             settings=settings)
+        elif verb in ("truth", "status", "dashboard", "env"):
+            data = core_data(verb, settings=settings)
+        else:
+            data = {"ok": False,
+                    "error": f"unknown /core verb {verb!r} "
+                             "(truth|explain <key>|env|audit)",
+                    "commands": ["/core", "/core explain llm.provider",
+                                 "/core audit"]}
+        text = format_core_reply(data, title=f"core {verb}")
+        return actionable(text, [[("🧬 Truth", "core truth"),
+                                  ("🔍 Explain provider",
+                                   "core explain llm.provider")],
+                                 [("🌍 Env", "core env"),
+                                  ("🧪 Audit", "core audit")],
+                                 [("🏠 Home", "menu")]])
+
+    def _control_context(self, tail: str):
+        """``/context`` — context assembly inspection (owner-only)."""
+        from ...social.chat.tgbot_buttons import actionable
+        from ...tools.core_surfaces import (context_data,
+                                            format_context_reply)
+
+        parts = (tail or "").strip().split(None, 1)
+        verb = parts[0].lower() if parts else "budget"
+        text_arg = parts[1] if len(parts) > 1 else ""
+        data = context_data(verb, text_arg)
+        text = format_context_reply(data, title=f"context {verb}")
+        return actionable(text, [[("🪟 Budget", "context budget"),
+                                  ("👁 Preview", "context preview")],
+                                 [("🏠 Home", "menu")]])
+
+    def _control_organs(self, tail: str):
+        """``/organs`` — meta self-description (owner-only)."""
+        from ...social.chat.tgbot_buttons import actionable
+        from ...tools.core_surfaces import format_organs_reply, organs_data
+
+        parts = (tail or "").strip().split(None, 1)
+        verb = parts[0].lower() if parts else "list"
+        keyword = parts[1] if len(parts) > 1 else ""
+        data = organs_data(verb, keyword)
+        text = format_organs_reply(data, title=f"organs {verb}")
+        return actionable(text, [[("🫀 Organs", "organs list"),
+                                  ("✅ Verify", "organs verify")],
+                                 [("🏠 Home", "menu")]])
+
     def _control_registry(self, tail: str) -> str:
         """``/registry`` — tool-registry + policy inspection (owner-only).
 

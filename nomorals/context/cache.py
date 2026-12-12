@@ -16,6 +16,7 @@ prompt "looks" stable.
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -163,14 +164,23 @@ def audit_prefix_stability(sections: list[Section]) -> list[StabilityWarning]:
 def cache_plan(
     sections: list[Section],
     *,
-    max_breakpoints: int = 4,
+    max_breakpoints: int | None = None,
 ) -> CachePlan:
     """Plan cache breakpoints for an assembled section list.
 
     The stable prefix is every non-volatile, non-dropped section in order;
     the volatile tail is the rest.  Breakpoints land at the end of the
-    largest stable blocks (never more than ``max_breakpoints``).
+    largest stable blocks.  ``max_breakpoints=None`` reads
+    ``NM_CONTEXT_CACHE_BREAKPOINTS`` at call time (default 4, matching
+    provider limits); ``0`` means unlimited (a breakpoint after every
+    stable block); a negative value means no breakpoints.
     """
+    if max_breakpoints is None:
+        try:
+            max_breakpoints = int(
+                os.environ.get("NM_CONTEXT_CACHE_BREAKPOINTS", "4"))
+        except ValueError:
+            max_breakpoints = 4
     survivors = [s for s in sections if not s.dropped]
     stable = [s for s in survivors if not s.volatile]
     volatile = [s for s in survivors if s.volatile]
@@ -179,9 +189,13 @@ def cache_plan(
     total = sum(s.tokens for s in survivors)
 
     # Breakpoints after the largest stable blocks, in section order.
-    largest = sorted(stable, key=lambda s: s.tokens, reverse=True)
-    chosen = {s.name for s in largest[: max(0, max_breakpoints)]}
-    breakpoints = [s.name for s in stable if s.name in chosen]
+    # Chosen by position, not name: duplicate section names must not
+    # smuggle in extra breakpoints.
+    limit = len(stable) if max_breakpoints == 0 else max(0, max_breakpoints)
+    largest = sorted(range(len(stable)),
+                     key=lambda i: stable[i].tokens, reverse=True)
+    chosen = set(largest[:limit])
+    breakpoints = [s.name for i, s in enumerate(stable) if i in chosen]
 
     return CachePlan(
         stable_prefix=[s.name for s in stable],

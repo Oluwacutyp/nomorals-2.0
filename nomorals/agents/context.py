@@ -615,7 +615,15 @@ def persist_provider_override(db: Any, provider: str,
 
 
 def _apply_provider_override(db: Any, settings: Settings) -> None:
-    """kv_store wins over the .env defaults for provider + fallback chain."""
+    """kv_store wins over the .env defaults for provider + fallback chain.
+
+    Recorded in Settings.provenance as ``stored:kv`` so /core explain
+    tells the truth about why this provider is in effect. An explicitly
+    stored empty chain means "cleared" and is applied as empty — it
+    must not resurrect the env fallback chain.
+    """
+    from ..core.config import record_provenance
+
     try:
         kv = KVStore(db)
         data = kv.get(PROVIDER_OVERRIDE_KEY)
@@ -623,14 +631,17 @@ def _apply_provider_override(db: Any, settings: Settings) -> None:
             provider = str(data.get("provider") or "").strip().lower()
             if provider:
                 settings.llm.provider = provider
+                record_provenance(settings, "llm.provider",
+                                  "stored:kv llm.provider_override", provider)
         cdata = kv.get(FALLBACK_CHAIN_KEY)
-        if cdata:
+        if cdata is not None and "chain" in cdata:
             chain = [str(c).strip().lower() for c in
                      (cdata.get("chain") or []) if str(c).strip()]
-            if chain:
-                settings.llm.fallback_chain = chain
+            settings.llm.fallback_chain = chain
+            record_provenance(settings, "llm.fallback_chain",
+                              "stored:kv llm.fallback_chain", chain)
     except Exception as exc:  # noqa: BLE001 — a broken override must not stop the boot
-        _log.debug("provider override lookup failed; using .env defaults: %s", exc)
+        _log.warning("provider override lookup failed; using .env defaults: %s", exc)
 
 
 def _split_models(raw: Any) -> list[str]:

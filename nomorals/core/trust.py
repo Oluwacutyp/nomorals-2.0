@@ -28,6 +28,7 @@ import time
 from typing import Any
 from urllib.parse import urlparse
 
+from .limits import env_limit
 from .logging_setup import get_logger
 from .storeguard import read_kv_json
 
@@ -196,9 +197,14 @@ class SourceTrust:
         entry["ok"] = int(entry.get("ok", 0)) + (1 if ok else 0)
         entry["fail"] = int(entry.get("fail", 0)) + (0 if ok else 1)
         entry["last"] = time.time()
-        # prune to the 400 most-touched hosts
-        if len(data) > 400:
-            keep = sorted(data.items(), key=lambda kv: -float(kv[1].get("last", 0)))[:400]
+        # Prune learned hosts only past a configured cap
+        # (NM_CORE_TRUST_MAX_HOSTS, 0 = unlimited, the default —
+        # learned trust must not silently forget hosts).
+        max_hosts = env_limit("NM_CORE_TRUST_MAX_HOSTS", 0)
+        if max_hosts > 0 and len(data) > max_hosts:
+            keep = sorted(data.items(),
+                          key=lambda kv: -float(kv[1].get("last", 0))
+                          )[:max_hosts]
             data = dict(keep)
         data[host] = entry
         self._save(data)

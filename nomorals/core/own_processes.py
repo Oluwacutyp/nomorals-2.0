@@ -54,6 +54,7 @@ from typing import Any
 
 from .failures import record_failure
 from .ids import new_short_id
+from .limits import env_limit, tail
 from .logging_setup import get_logger
 
 _log = get_logger(__name__)
@@ -72,8 +73,11 @@ __all__ = [
 ]
 
 _FORMAT = "core.own_processes.v1"
-_MAX_EVENTS = 1000
-_MAX_ENDED_ROWS = 300
+#: Defaults 0 = unlimited; env knobs (read at call time) set finite
+#: caps: NM_CORE_OWN_PROCESSES_MAX_EVENTS /
+#: NM_CORE_OWN_PROCESSES_MAX_ENDED_ROWS.
+_MAX_EVENTS = 0
+_MAX_ENDED_ROWS = 0
 _TERM_GRACE_S = 2.0
 _KILL_GRACE_S = 2.0
 
@@ -246,7 +250,9 @@ class OwnProcessRegistry:
             return
         with self._lock:
             rows = self._processes
-            if len(rows) > _MAX_ENDED_ROWS + 50:
+            max_ended = env_limit(
+                "NM_CORE_OWN_PROCESSES_MAX_ENDED_ROWS", _MAX_ENDED_ROWS)
+            if max_ended > 0 and len(rows) > max_ended + 50:
                 running = {k: v for k, v in rows.items()
                            if v.get("state") == "running"}
                 ended = sorted(
@@ -255,13 +261,16 @@ class OwnProcessRegistry:
                     key=lambda v: float(v.get("ended_at")
                                         or v.get("spawned_at") or 0))
                 kept = {v["proc_id"]: v
-                        for v in ended[-_MAX_ENDED_ROWS:]}
+                        for v in tail(ended, max_ended)}
                 self._processes = {**kept, **running}
             payload = {
                 "format": _FORMAT,
                 "saved_ts": time.time(),
                 "processes": self._processes,
-                "events": self._events[-_MAX_EVENTS:],
+                "events": tail(
+                    self._events,
+                    env_limit("NM_CORE_OWN_PROCESSES_MAX_EVENTS",
+                              _MAX_EVENTS)),
             }
             tmp = self.path.with_suffix(self.path.suffix + ".tmp")
             tmp.parent.mkdir(parents=True, exist_ok=True)

@@ -35,6 +35,7 @@ from typing import Any, Callable, Protocol, runtime_checkable
 
 from .clock import Clock, FakeClock, SystemClock
 from .failures import record_failure
+from .limits import env_limit, tail, trim_inplace
 from .logging_setup import get_logger
 
 _log = get_logger(__name__)
@@ -826,6 +827,7 @@ class Policy:
         override_mode: str = "structured",
         routine_confirm_mode: str = "scoped",
         routine_allowlist: Any = None,
+        audit_limit: int | None = None,
     ) -> None:
         """Args:
             progression: optional zero-arg callable returning extra granted
@@ -894,7 +896,12 @@ class Policy:
         # token -> (expiry_ts, capability it was minted for, args digest or None)
         self._confirmations: dict[str, tuple[float, str, str | None]] = {}
         self._audit: list[dict[str, Any]] = []
-        self._audit_limit = 2000
+        # In-memory audit ring: default 0 = unlimited (the durable
+        # sink is the record; the ring must not silently drop).
+        # NM_CORE_POLICY_AUDIT_LIMIT (read at record time unless an
+        # explicit audit_limit was given; 0 = unlimited) bounds it.
+        self._audit_limit_arg = (
+            None if audit_limit is None else max(0, int(audit_limit)))
         self._lock = threading.RLock()
         self._clock = clock if clock is not None else SystemClock()
         self._counts = {
@@ -1945,18 +1952,25 @@ class Policy:
         with self._lock:
             self._counts[kind] = self._counts.get(kind, 0) + 1
             self._audit.append(entry)
-            if len(self._audit) > self._audit_limit:
-                del self._audit[: len(self._audit) - self._audit_limit]
+            trim_inplace(self._audit, self._audit_limit)
         # Durable write happens outside the ring lock: the ring is the
         # cache, the DB table / hash-chained log is the record (H-20).
         self._persist_audit(entry)
 
+    @property
+    def _audit_limit(self) -> int:
+        if self._audit_limit_arg is not None:
+            return self._audit_limit_arg
+        return env_limit("NM_CORE_POLICY_AUDIT_LIMIT", 0)
+
     def audit_log(self, limit: int = 100, kind: str | None = None) -> list[dict[str, Any]]:
+        """Newest ``limit`` audit entries. ``limit <= 0`` = all kept
+        (explicitly — not the accidental ``items[-0:]`` slice)."""
         with self._lock:
             items = list(self._audit)
         if kind:
             items = [i for i in items if i["kind"] == kind]
-        return items[-limit:]
+        return tail(items, limit)
 
     def stats(self) -> dict[str, Any]:
         with self._lock:

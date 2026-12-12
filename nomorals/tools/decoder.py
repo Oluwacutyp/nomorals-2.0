@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.decoder import (DECODERS, MATERIALIZE_LIMIT, StagedOutput,
+                                materialize_limit,
                             analyze, analyze_path, decode_any,
                             identify_hash, identify_magic,
                             known_hash_lookup, known_hash_lookup_chained,
@@ -103,7 +104,7 @@ def decoder_limits() -> dict[str, Any]:
         "binary_storage": "artifact-quarantine",
         "scanned": False,
         "verification_state": "unverified",
-        "max_materialized_input_bytes": MATERIALIZE_LIMIT,
+        "max_materialized_input_bytes": materialize_limit(),
         "file_input_bytes": None,
         "max_chain_depth": 6,
         "max_decompressed_bytes": ceiling,
@@ -369,11 +370,11 @@ def register(registry: Any) -> None:
             with open(target, "rb") as fh:
                 input_text = fh.read(2_000_000).decode("utf-8", "ignore")
         else:
-            if isinstance(data, str) and len(data) > MATERIALIZE_LIMIT:
+            if isinstance(data, str) and materialize_limit() > 0 and len(data) > materialize_limit():
                 raise ToolError(
                     f"decoder data= input is {len(data):,} bytes — "
                     f"pasted text is materialized in memory up to "
-                    f"{MATERIALIZE_LIMIT:,} bytes; pass the content "
+                    f"{materialize_limit():,} bytes; pass the content "
                     "as a file via path= instead (files stream "
                     "without a byte cap)")
             report = analyze(data, max_depth=max_depth)

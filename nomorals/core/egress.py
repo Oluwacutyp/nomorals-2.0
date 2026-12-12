@@ -55,6 +55,7 @@ from typing import Any
 from .cassette import GenericCassetteStore, canonical_key
 from .errors import NoMoralsError
 from .failures import record_failure
+from .limits import env_limit
 from .logging_setup import get_logger
 from .policy import Policy, TimedGrant
 
@@ -200,12 +201,17 @@ class EgressToken:
         *,
         domains: tuple[str, ...] | list[str],
         path_prefixes: tuple[str, ...] | list[str] = ("/",),
-        max_requests: int = 100,
-        max_bytes: int = 10_000_000,
-        max_redirects: int = 5,
+        max_requests: int | None = None,
+        max_bytes: int | None = None,
+        max_redirects: int | None = None,
         timeout: float = 30.0,
         allow_private_ips: bool = False,
     ) -> None:
+        # Budgets: explicit arg wins; else NM_CORE_EGRESS_* env;
+        # else the finite per-token defaults (100 requests / 10 MB /
+        # 5 redirects). max_requests=0 / max_bytes=0 = UNLIMITED
+        # (previously 0 denied everything — the inversion).
+        # max_redirects=0 keeps its literal meaning: no redirects.
         if not domains:
             raise ValueError("EgressToken needs at least one allowed domain")
         self.task_id = task_id
@@ -213,9 +219,15 @@ class EgressToken:
         self.token_id = grant.grant_id
         self.domains = tuple(d.lower() for d in domains)
         self.path_prefixes = tuple(path_prefixes)
-        self.max_requests = max(0, int(max_requests))
-        self.max_bytes = max(0, int(max_bytes))
-        self.max_redirects = max(0, int(max_redirects))
+        self.max_requests = (
+            env_limit("NM_CORE_EGRESS_MAX_REQUESTS", 100)
+            if max_requests is None else max(0, int(max_requests)))
+        self.max_bytes = (
+            env_limit("NM_CORE_EGRESS_MAX_BYTES", 10_000_000)
+            if max_bytes is None else max(0, int(max_bytes)))
+        self.max_redirects = (
+            env_limit("NM_CORE_EGRESS_MAX_REDIRECTS", 5)
+            if max_redirects is None else max(0, int(max_redirects)))
         self.timeout = max(0.1, float(timeout))
         self.allow_private_ips = bool(allow_private_ips)
         # RLock: check_url / consume_bytes hold the lock while raising
@@ -234,9 +246,9 @@ class EgressToken:
         domains: tuple[str, ...] | list[str],
         ttl_s: float = 600.0,
         path_prefixes: tuple[str, ...] | list[str] = ("/",),
-        max_requests: int = 100,
-        max_bytes: int = 10_000_000,
-        max_redirects: int = 5,
+        max_requests: int | None = None,
+        max_bytes: int | None = None,
+        max_redirects: int | None = None,
         timeout: float = 30.0,
         allow_private_ips: bool = False,
         policy: Policy | None = None,
@@ -350,7 +362,8 @@ class EgressToken:
                     f"path {path!r} not under allowed prefixes "
                     f"{list(self.path_prefixes)}")
             with self._lock:
-                if self._requests_used >= self.max_requests:
+                if self.max_requests > 0 \
+                        and self._requests_used >= self.max_requests:
                     raise self._deny(
                         f"request budget exhausted "
                         f"({self._requests_used}/{self.max_requests})")
@@ -367,7 +380,7 @@ class EgressToken:
     def consume_bytes(self, n: int) -> None:
         with self._lock:
             self._bytes_used += max(0, int(n))
-            if self._bytes_used > self.max_bytes:
+            if self.max_bytes > 0 and self._bytes_used > self.max_bytes:
                 raise self._deny(
                     f"byte budget exceeded "
                     f"({self._bytes_used}/{self.max_bytes})")
@@ -768,7 +781,7 @@ class EgressClient:
                     if not chunk:
                         break
                     total += len(chunk)
-                    if total > token.max_bytes:
+                    if token.max_bytes > 0 and total > token.max_bytes:
                         raise token._deny(
                             f"byte budget exceeded during read "
                             f"({total}/{token.max_bytes})")

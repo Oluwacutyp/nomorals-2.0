@@ -27,7 +27,8 @@ looking at:
   out-of-range number leaves it intact — a typo must not burn
   the card's other actions.
 
-In-memory and bounded, like the pick stores it generalizes: a
+In-memory (slot count unlimited by default, env-configurable), like
+the pick stores it generalizes: a
 restart forgets open cards, which then answer as missing rather
 than acting on phantom state. This module never raises.
 """
@@ -41,6 +42,8 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from enum import Enum
 
+from .limits import env_float, env_limit
+
 __all__ = [
     "Operation",
     "OperationStore",
@@ -51,9 +54,13 @@ __all__ = [
 ]
 
 #: How long an offered operation stays actionable.
+#: ``NM_CORE_OPERATIONS_TTL_S`` overrides at store construction;
+#: 0 = operations never expire.
 DEFAULT_TTL_S = 600.0
 #: Upper bound on live slots + tombstones, LRU-evicted.
-MAX_SLOTS = 512
+#: Default 0 = unlimited; ``NM_CORE_OPERATIONS_MAX_SLOTS`` (read at
+#: store construction) sets a finite bound.
+MAX_SLOTS = 0
 
 
 class PickStatus(Enum):
@@ -83,6 +90,8 @@ class Operation:
     remember_until: float = 0.0
 
     def expired(self, now: float | None = None) -> bool:
+        if self.expires_at <= 0:
+            return False  # ttl 0 = never expires
         ts = time.time() if now is None else float(now)
         return ts >= self.expires_at
 
@@ -109,12 +118,19 @@ class _Slot:
 
 
 class OperationStore:
-    """Bounded, thread-safe (chat, owner) → operation store."""
+    """Thread-safe (chat, owner) → operation store."""
 
-    def __init__(self, *, ttl_s: float = DEFAULT_TTL_S,
-                 max_slots: int = MAX_SLOTS) -> None:
-        self._ttl_s = float(ttl_s)
-        self._max_slots = int(max_slots)
+    def __init__(self, *, ttl_s: float | None = None,
+                 max_slots: int | None = None) -> None:
+        # None = env/default resolution; explicit values win.
+        # ttl_s=0 → never expires; max_slots=0 → unlimited slots
+        # (previously 0 evicted even the just-opened slot).
+        self._ttl_s = (env_float("NM_CORE_OPERATIONS_TTL_S",
+                                 DEFAULT_TTL_S)
+                       if ttl_s is None else max(0.0, float(ttl_s)))
+        self._max_slots = (
+            env_limit("NM_CORE_OPERATIONS_MAX_SLOTS", MAX_SLOTS)
+            if max_slots is None else max(0, int(max_slots)))
         self._lock = threading.Lock()
         self._slots: OrderedDict[tuple[str, str], _Slot] = OrderedDict()
 
@@ -142,14 +158,15 @@ class OperationStore:
         if not key[0] or not acts:
             return None
         ts = time.time() if now is None else float(now)
-        ttl = self._ttl_s if ttl_s is None else float(ttl_s)
+        ttl = self._ttl_s if ttl_s is None else max(0.0, float(ttl_s))
         with self._lock:
             slot = self._slots.get(key)
             if slot is None:
                 slot = _Slot()
                 self._slots[key] = slot
             if slot.current is not None:
-                slot.current.remember_until = ts + self._ttl_s
+                slot.current.remember_until = (
+                    ts + self._ttl_s if self._ttl_s > 0 else float("inf"))
                 slot.tombstone = slot.current
             slot.revision += 1
             named = str(operation_id or "").strip()
@@ -160,11 +177,13 @@ class OperationStore:
                 operation_id=named,
                 chat_key=key[0], owner_key=key[1], kind=str(kind or ""),
                 actions=acts, revision=slot.revision,
-                opened_at=ts, expires_at=ts + ttl)
+                opened_at=ts,
+                expires_at=ts + ttl if ttl > 0 else 0.0)
             slot.current = op
             self._slots.move_to_end(key)
-            while len(self._slots) > self._max_slots:
-                self._slots.popitem(last=False)
+            if self._max_slots > 0:
+                while len(self._slots) > self._max_slots:
+                    self._slots.popitem(last=False)
             return op
 
     # ── reading ────────────────────────────────────────────────
@@ -244,7 +263,8 @@ class OperationStore:
         """Move an expired current operation to the tombstone."""
         if slot.current is not None:
             ts = time.time() if now is None else float(now)
-            slot.current.remember_until = ts + self._ttl_s
+            slot.current.remember_until = (
+                ts + self._ttl_s if self._ttl_s > 0 else float("inf"))
             slot.tombstone = slot.current
             slot.current = None
 
@@ -255,7 +275,8 @@ class OperationStore:
             return PickResult(PickStatus.OUT_OF_RANGE,
                               operation_id=op.operation_id, kind=op.kind)
         ts = time.time() if now is None else float(now)
-        op.remember_until = ts + self._ttl_s
+        op.remember_until = (
+            ts + self._ttl_s if self._ttl_s > 0 else float("inf"))
         slot.current = None
         slot.tombstone = op
         return PickResult(PickStatus.OK, command=op.actions[n - 1],

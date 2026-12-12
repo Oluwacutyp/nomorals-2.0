@@ -14,17 +14,21 @@ hits.
 
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import re
+from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Callable
+from typing import Callable, Iterator
 
 from ..core.text import approx_token_count
 
 __all__ = [
     "Section",
     "SECTION_PRIORITIES",
+    "get_token_counter",
     "priority_for",
+    "scoped_token_counter",
     "set_token_counter",
     "token_count",
     "try_tiktoken_counter",
@@ -54,7 +58,17 @@ def priority_for(name: str, default: float = 50.0) -> float:
 
 #: Module-level token counter hook.  The default is the cheap estimator;
 #: install an exact counter (tiktoken) with :func:`set_token_counter`.
+#: This is an explicit process-wide opt-in: constructing a
+#: ``ContextEngine(token_counter=...)`` does NOT touch it — the engine
+#: scopes its counter with :func:`scoped_token_counter` for the duration
+#: of each call, so one engine can never silently re-price every other
+#: engine (or module) in the process.
 _token_counter: Callable[[str], int] | None = None
+
+#: Call-scoped counter (contextvar): wins over the module global while set.
+_scoped_counter: contextvars.ContextVar[Callable[[str], int] | None] = (
+    contextvars.ContextVar("nm_context_token_counter", default=None)
+)
 
 
 def set_token_counter(fn: Callable[[str], int] | None) -> None:
@@ -63,11 +77,36 @@ def set_token_counter(fn: Callable[[str], int] | None) -> None:
     _token_counter = fn
 
 
+def get_token_counter() -> Callable[[str], int] | None:
+    """The module-wide counter installed via :func:`set_token_counter`."""
+    return _token_counter
+
+
+@contextmanager
+def scoped_token_counter(
+    fn: Callable[[str], int] | None,
+) -> Iterator[None]:
+    """Use ``fn`` as the token counter for this call only.
+
+    Restores the previous counter on exit (including on error) and never
+    mutates the module global.  ``None`` is a no-op scope.
+    """
+    if fn is None:
+        yield
+        return
+    token = _scoped_counter.set(fn)
+    try:
+        yield
+    finally:
+        _scoped_counter.reset(token)
+
+
 def token_count(text: str) -> int:
-    """Token count via the installed counter, falling back to the estimator."""
-    if _token_counter is not None:
+    """Token count via the scoped/installed counter, else the estimator."""
+    counter = _scoped_counter.get() or _token_counter
+    if counter is not None:
         try:
-            return int(_token_counter(text))
+            return max(0, int(counter(text)))
         except Exception:  # noqa: BLE001 - counter must never break assembly
             pass
     return approx_token_count(text)
@@ -118,6 +157,15 @@ class Section:
     #: free-form provenance for this section (artifact ids, tool names, ...).
     meta: dict = field(default_factory=dict)
 
+    #: ``keep`` strings that were absent from the source content.  They are
+    #: still pinned into the output by the compressor, but recorded here so
+    #: the absence is reported, never silently papered over.
+    missing_keep: tuple[str, ...] = ()
+    #: True when the compressed section still exceeds its allocation
+    #: (only possible when pinned ``keep`` text alone does not fit).
+    #: The overage is flagged honestly instead of cutting pinned text.
+    over_allocation: bool = False
+
     @property
     def tokens(self) -> int:
         return token_count(self.content)
@@ -163,5 +211,9 @@ class Section:
             flags.append("dropped")
         if self.volatile:
             flags.append("volatile")
+        if self.over_allocation:
+            flags.append("over-allocation")
+        if self.missing_keep:
+            flags.append("missing-keep")
         flag_text = f" [{', '.join(flags)}]" if flags else ""
         return f"{self.name}: ~{self.tokens} tokens{flag_text}"

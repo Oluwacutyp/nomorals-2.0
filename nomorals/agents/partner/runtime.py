@@ -13615,6 +13615,15 @@ class PartnerRuntime(
         if kind == "registry":
             return self._control_registry(command.tail or "")
 
+        if kind == "core":
+            return self._control_core(command.tail or "")
+
+        if kind == "context":
+            return self._control_context(command.tail or "")
+
+        if kind == "organs":
+            return self._control_organs(command.tail or "")
+
         if kind == "model":
             return self._control_model(command.tail)
 

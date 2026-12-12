@@ -560,12 +560,17 @@ def parse_env_file(path: str | Path) -> dict[str, str]:
 def env_file_candidates(home: str | None = None) -> list[Path]:
     """The ``.env`` files a boot consults, in order. First existing wins.
 
-    The working directory's ``.env``, then ``$NM_HOME/.env`` — the
-    same order ``core.config.load_settings`` uses.
+    ``$NM_HOME/.env`` first — the same order
+    ``core.config.load_settings`` uses. The working directory's
+    ``.env`` is consulted only with the explicit ``NM_LOAD_CWD_ENV=1``
+    opt-in (running inside an untrusted directory must not load its
+    ``.env``).
     """
     env_home = os.environ.get("NM_HOME") or home or "~/.nomorals"
-    return [Path.cwd() / ".env",
-            Path(os.path.expanduser(env_home)) / ".env"]
+    candidates = [Path(os.path.expanduser(env_home)) / ".env"]
+    if os.environ.get("NM_LOAD_CWD_ENV", "") in {"1", "true", "yes"}:
+        candidates.append(Path.cwd() / ".env")
+    return candidates
 
 
 def init_dotenv(path: str | Path | None = None, *,
@@ -583,9 +588,11 @@ def init_dotenv(path: str | Path | None = None, *,
     candidates = ([Path(path)] if path is not None
                   else env_file_candidates())
     loaded: dict[str, str] = {}
+    loaded_from: Path | None = None
     for candidate in candidates:
         if not candidate.is_file():
             continue
+        loaded_from = candidate
         for key, value in parse_env_file(candidate).items():
             if overwrite or key not in os.environ:
                 os.environ[key] = value
@@ -593,7 +600,7 @@ def init_dotenv(path: str | Path | None = None, *,
         break
     if loaded:
         _log.info("dotenv configs initialized from %s (%d keys)",
-                  candidates[0] if path is None else path, len(loaded))
+                  loaded_from, len(loaded))
     else:
         _log.info("Could not initialize dotenv: no .env file found")
     return loaded

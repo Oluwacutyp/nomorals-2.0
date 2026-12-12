@@ -84,6 +84,7 @@ __all__ = [
     "identify_magic",
     "MAGIC_EXTENSIONS",
     "extension_for_magic",
+    "materialize_limit",
     "min_free_disk_bytes",
     "owner_ceiling_bytes",
     "quarantine_budget_bytes",
@@ -1472,6 +1473,33 @@ def _positive_env(name: str) -> int | None:
     return value if value > 0 else None
 
 
+def _nonnegative_env(name: str) -> int | None:
+    """A non-negative-integer env setting, or None (unset/unparsable/
+    negative). Explicit ``0`` is preserved — it is the owner's
+    "disabled / unlimited" word, not a missing value."""
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return None
+    try:
+        value = int(raw)
+    except ValueError:
+        return None
+    return value if value >= 0 else None
+
+
+def materialize_limit() -> int:
+    """Bytes materialized in RAM before spooling, in force now.
+
+    ``NM_DECODER_MATERIALIZE_BYTES`` overrides ``MATERIALIZE_LIMIT``
+    at call time; explicit ``0`` = unlimited (never spool for size;
+    output stays in RAM). Unset/unparsable/negative → the constant
+    (module-global lookup, so tests patching ``MATERIALIZE_LIMIT``
+    keep working).
+    """
+    value = _nonnegative_env("NM_DECODER_MATERIALIZE_BYTES")
+    return MATERIALIZE_LIMIT if value is None else value
+
+
 def owner_ceiling_bytes() -> int | None:
     """The owner's decompressed-bytes ceiling, when he has set one.
 
@@ -1489,22 +1517,34 @@ def min_free_disk_bytes() -> int:
     """The staging volume's free-disk reserve floor in force.
 
     ``MIN_FREE_DISK_BYTES`` unless the owner's
-    ``NM_DECODER_MIN_FREE_DISK_BYTES`` overrides it with a positive
-    integer.
+    ``NM_DECODER_MIN_FREE_DISK_BYTES`` overrides it. Explicit ``0``
+    disables the reserve (output may use the volume down to empty;
+    the write itself still cannot exceed free space).
     """
-    return _positive_env("NM_DECODER_MIN_FREE_DISK_BYTES") \
-        or MIN_FREE_DISK_BYTES
+    value = _nonnegative_env("NM_DECODER_MIN_FREE_DISK_BYTES")
+    return MIN_FREE_DISK_BYTES if value is None else value
+
+
+#: Returned for an explicit ``NM_DECODER_QUARANTINE_BUDGET_BYTES=0``
+#: (unlimited budget). A literal 0 would invert in the reclamation
+#: sweep (``total <= budget`` never true → evict everything), so the
+#: unlimited word is carried as an effectively-infinite budget until
+#: every consumer treats 0 as unlimited natively.
+_UNLIMITED_BUDGET_BYTES = 0
 
 
 def quarantine_budget_bytes() -> int:
     """The decoded-untrusted quarantine size budget in force.
 
     ``QUARANTINE_BUDGET_BYTES`` unless the owner's
-    ``NM_DECODER_QUARANTINE_BUDGET_BYTES`` overrides it with a
-    positive integer.
+    ``NM_DECODER_QUARANTINE_BUDGET_BYTES`` overrides it. Explicit
+    ``0`` = unlimited budget (no reclamation evictions); see
+    ``_UNLIMITED_BUDGET_BYTES`` for how that is carried safely.
     """
-    return _positive_env("NM_DECODER_QUARANTINE_BUDGET_BYTES") \
-        or QUARANTINE_BUDGET_BYTES
+    value = _nonnegative_env("NM_DECODER_QUARANTINE_BUDGET_BYTES")
+    if value is None:
+        return QUARANTINE_BUDGET_BYTES
+    return _UNLIMITED_BUDGET_BYTES if value == 0 else value
 
 
 def staging_dir() -> Path:
@@ -1820,8 +1860,9 @@ class _StreamOutput:
         self._sample = bytearray()
 
     def append(self, fmt: str, chunk: bytes) -> None:
-        spooling = self._fh is None and \
-            self.size + len(chunk) > MATERIALIZE_LIMIT
+        limit = materialize_limit()
+        spooling = self._fh is None and limit > 0 and \
+            self.size + len(chunk) > limit
         if self._fh is not None:
             self.run.check_disk(fmt, new_bytes=len(chunk),
                                 write_bytes=len(chunk))
@@ -2673,7 +2714,8 @@ def analyze_path(path: str | Path, *, max_depth: int = 3) -> DecodeReport:
     """
     target = Path(path)
     size = target.stat().st_size
-    if size <= MATERIALIZE_LIMIT:
+    limit = materialize_limit()
+    if limit == 0 or size <= limit:
         buf = bytearray()
         with open(target, "rb") as fh:
             while chunk := fh.read(_FEED_CHUNK):

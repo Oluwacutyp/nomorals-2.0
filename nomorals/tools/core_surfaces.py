@@ -1,0 +1,365 @@
+"""Core / context / meta surfaces — Devon inspects her own foundations.
+
+Three read-only brain tools, each with chat + CLI twins rendering the
+same dicts:
+
+- ``core_config`` — config truth: what is in effect and *why*
+  (provenance per key: default / profile / toml / .env / env /
+  override / stored:kv), env classification, validation. Chat twin
+  ``/core``, CLI twin ``nm core``. Capability ``sys.config``.
+- ``context_engine`` — the token-budgeted context assembly layer:
+  budget profiles, preview/build over supplied sections, waste and
+  cache-stability analysis, history compaction. Chat twin
+  ``/context``, CLI twin ``nm context``. Capability ``db.read``
+  (structural inspection; content is supplied by the caller).
+- ``organs`` — meta self-description: the dormant-organ catalogue
+  with honest wired/dormant/partial status, find, verify. Chat twin
+  ``/organs``, CLI twin ``nm organs``. Capability ``db.read``.
+
+Nothing here writes, executes, or mints tokens. Secrets are masked in
+every rendering (provenance values are masked at record time).
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+
+# ── data builders (shared by chat / CLI / brain) ─────────────────────
+
+def core_data(action: str = "truth", key: str = "", *,
+              settings: Any = None) -> dict[str, Any]:
+    from ..core.config import (config_env_status, config_truth,
+                               explain_config, get_settings,
+                               validate_settings)
+
+    root = settings or get_settings()
+    action = (action or "truth").strip().lower()
+    if action in ("truth", "status", "dashboard"):
+        truth = config_truth(root)
+        return {"ok": True, "action": "truth", **truth,
+                "commands": ["/core", "/core explain llm.provider",
+                             "/core env", "/core audit", "nm core truth"]}
+    if action == "explain":
+        if not key:
+            return {"ok": False,
+                    "error": "usage: explain <dotted.key> e.g. llm.provider",
+                    "commands": ["/core explain llm.provider"]}
+        return {"ok": True, "action": "explain",
+                **explain_config(root, key),
+                "commands": ["/core", f"/core explain {key}", "nm core truth"]}
+    if action == "env":
+        status = config_env_status()
+        return {"ok": True, "action": "env",
+                "set_mapped": status["set_mapped"],
+                "set_direct": status["set_direct"],
+                "set_empty": status.get("set_empty", []),
+                "ignored": status["ignored"],
+                "commands": ["/core env", "/env status", "nm env status"]}
+    if action in ("audit", "validate"):
+        problems = validate_settings(root)
+        status = config_env_status()
+        return {"ok": not problems and not status["ignored"],
+                "action": "audit", "problems": problems,
+                "ignored_env_keys": status["ignored"],
+                "empty_env_keys": status.get("set_empty", []),
+                "non_default_keys": config_truth(root)["count"],
+                "commands": ["/core audit", "/doctor", "nm core audit"]}
+    return {"ok": False, "error": f"unknown action {action!r} "
+            "(truth|explain|env|audit)",
+            "commands": ["/core", "/core explain llm.provider"]}
+
+
+def context_data(action: str = "budget", text: str = "", *,
+                 budget: int = 0, ordering: str = "priority") -> dict[str, Any]:
+    from ..context import (BUDGET_PROFILES, ContextBudget, ContextEngine,
+                          WasteDetector, audit_prefix_stability)
+
+    action = (action or "budget").strip().lower()
+    if action in ("budget", "profiles", "status"):
+        return {"ok": True, "action": "budget",
+                "profiles": {name: dict(alloc)
+                             for name, alloc in BUDGET_PROFILES.items()},
+                "default_total": ContextBudget().total,
+                "allocations": dict(ContextBudget().allocations),
+                "commands": ["/context", "/context preview",
+                             "nm context budget"]}
+    if action in ("preview", "build"):
+        engine = ContextEngine(
+            budget=ContextBudget(total=budget) if budget > 0 else None,
+            ordering=ordering if ordering in ("priority", "cache", "rot")
+            else "priority")
+        built = engine.build(
+            system="You are Devon.",
+            history=[{"role": "user", "content": text}] if text else [])
+        return {"ok": True, "action": action,
+                "total_tokens": built.total_tokens,
+                "budget": built.budget_total,
+                "over_budget": built.over_budget,
+                "dropped": list(built.dropped),
+                "truncated": list(built.truncated),
+                "sections": [s.name for s in built.sections],
+                "commands": ["/context preview", "/context waste",
+                             "nm context preview"]}
+    if action == "waste":
+        from ..context.sections import Section
+        from ..context.engine import BuiltContext
+        section = Section(name="input", content=text or "")
+        built = BuiltContext(text=text or "", sections=[section],
+                             total_tokens=section.tokens)
+        report = WasteDetector().analyze(built)
+        return {"ok": True, "action": "waste",
+                "total_tokens": built.total_tokens,
+                "reclaimable_tokens": report.total_reclaimable,
+                "findings": [f"{f.kind}: {f.detail}"
+                             for f in report.findings],
+                "commands": ["/context waste", "nm context waste"]}
+    if action == "cache":
+        from ..context.sections import Section
+        warnings = audit_prefix_stability(
+            [Section(name="system", content=text or "")])
+        return {"ok": True, "action": "cache",
+                "stable": not warnings,
+                "warnings": [str(w) for w in warnings],
+                "commands": ["/context cache", "nm context cache"]}
+    if action == "compact":
+        engine = ContextEngine()
+        history = [{"role": "user", "content": line}
+                   for line in (text or "").splitlines() if line.strip()]
+        compacted = engine.compact_history(history)
+        return {"ok": True, "action": "compact",
+                "entries_before": len(history),
+                "entries_after": len(compacted),
+                "commands": ["/context compact", "nm context compact"]}
+    return {"ok": False, "error": f"unknown action {action!r} "
+            "(budget|preview|build|waste|cache|compact)",
+            "commands": ["/context", "nm context budget"]}
+
+
+def organs_data(action: str = "list", keyword: str = "") -> dict[str, Any]:
+    from ..meta.expose_dormant import entries, find, verify_all
+
+    action = (action or "list").strip().lower()
+    if action in ("list", "status", "dashboard"):
+        all_entries = entries()
+        counts: dict[str, int] = {}
+        for entry in all_entries:
+            counts[entry.status] = counts.get(entry.status, 0) + 1
+        shown = [e for e in all_entries if e.status != "wired"] \
+            if not keyword else find(keyword)
+        return {"ok": True, "action": "list", "counts": counts,
+                "total": len(all_entries),
+                "entries": [{"name": e.name, "module": e.module,
+                             "status": e.status, "what": e.what,
+                             "evidence": e.evidence} for e in shown],
+                "commands": ["/organs", "/organs find context",
+                             "/organs verify", "nm organs list"]}
+    if action == "find":
+        if not keyword:
+            return {"ok": False, "error": "usage: find <keyword>",
+                    "commands": ["/organs find context"]}
+        return {"ok": True, "action": "find",
+                "entries": [{"name": e.name, "module": e.module,
+                             "status": e.status, "what": e.what,
+                             "invoke": e.invoke, "evidence": e.evidence}
+                            for e in find(keyword)],
+                "commands": ["/organs", f"/organs find {keyword}",
+                             f"nm organs find {keyword}"]}
+    if action == "verify":
+        result = verify_all()
+        return {"ok": result["ok"], "action": "verify", **result,
+                "commands": ["/organs verify", "nm organs list"]}
+    return {"ok": False, "error": f"unknown action {action!r} "
+            "(list|find|verify)",
+            "commands": ["/organs", "nm organs list"]}
+
+
+# ── rendering ─────────────────────────────────────────────────────────
+
+def format_core_reply(data: dict[str, Any], *, title: str = "core") -> str:
+    lines = [f"╭─ 🧬 {title} ─────────────────────────"]
+    if not data.get("ok", True) and data.get("action") not in ("audit",):
+        lines.append(f"│ ✗ {data.get('error', 'unknown error')}")
+    elif data.get("action") == "truth":
+        lines.append(f"│ profile: {data.get('profile')} · "
+                     f"home: {data.get('home')}")
+        lines.append(f"│ config file: {data.get('config_file') or '(none)'}")
+        lines.append(f"│ non-default keys: {data.get('count', 0)}")
+        for dotted, info in list((data.get("keys") or {}).items())[:25]:
+            lines.append(f"│  {dotted} = {info['value']!r} "
+                         f"← {info['source']}")
+        if data.get("count", 0) > 25:
+            lines.append(f"│  … +{data['count'] - 25} more "
+                         "(nm core truth for all)")
+    elif data.get("action") == "explain":
+        lines.append(f"│ {data.get('key')} = {data.get('value')!r}")
+        lines.append(f"│ in effect from: {data.get('source')}")
+        for shadow in data.get("shadowed") or []:
+            lines.append(f"│  shadowed: {shadow['value']!r} "
+                         f"← {shadow['source']}")
+    elif data.get("action") == "env":
+        lines.append(f"│ mapped set: {len(data.get('set_mapped', []))} · "
+                     f"direct set: {len(data.get('set_direct', []))} · "
+                     f"empty (not set): {len(data.get('set_empty', []))} · "
+                     f"ignored: {len(data.get('ignored', []))}")
+        for key in data.get("ignored", [])[:15]:
+            lines.append(f"│  ⚠ ignored: {key}")
+        for key in data.get("set_empty", [])[:15]:
+            lines.append(f"│  ○ empty: {key}")
+    elif data.get("action") == "audit":
+        problems = data.get("problems") or []
+        lines.append(f"│ {'✅ clean' if data.get('ok') else '⛔ problems'} · "
+                     f"non-default keys: {data.get('non_default_keys', 0)}")
+        for problem in problems:
+            lines.append(f"│  ✗ {problem}")
+        for key in data.get("ignored_env_keys", [])[:15]:
+            lines.append(f"│  ⚠ ignored env: {key}")
+        if "unclassified" in data:
+            lines.append(f"│ commands: cli {data.get('cli_count')} · "
+                         f"chat {data.get('chat_count')} · "
+                         f"overlap {data.get('overlap_count')} · "
+                         f"unclassified {len(data['unclassified'])}")
+            for name in data["unclassified"][:15]:
+                lines.append(f"│  ⚠ unclassified: /{name}")
+    else:
+        for key, value in data.items():
+            if key in ("ok", "commands", "action"):
+                continue
+            lines.append(f"│ {key}: {str(value)[:160]}")
+    lines.append("├─ copyable commands ─────────────")
+    for command in data.get("commands") or ["/core"]:
+        lines.append(f"│ `{command}`")
+    lines.append("╰─────────────────────────────────")
+    return "\n".join(lines)
+
+
+def format_context_reply(data: dict[str, Any], *,
+                         title: str = "context") -> str:
+    lines = [f"╭─ 🪟 {title} ─────────────────────────"]
+    if not data.get("ok", True):
+        lines.append(f"│ ✗ {data.get('error', 'unknown error')}")
+    elif data.get("action") == "budget":
+        lines.append(f"│ default budget: {data.get('default_total')} tokens")
+        for name, alloc in (data.get("profiles") or {}).items():
+            lines.append(f"│  {name}: " + ", ".join(
+                f"{k} {v:.0%}" for k, v in alloc.items()))
+        alloc = data.get("allocations") or {}
+        lines.append("│ allocations: " + ", ".join(
+            f"{k} {v:.0%}" for k, v in alloc.items()))
+    else:
+        for key, value in data.items():
+            if key in ("ok", "commands", "action"):
+                continue
+            lines.append(f"│ {key}: {str(value)[:200]}")
+    lines.append("├─ copyable commands ─────────────")
+    for command in data.get("commands") or ["/context"]:
+        lines.append(f"│ `{command}`")
+    lines.append("╰─────────────────────────────────")
+    return "\n".join(lines)
+
+
+def format_organs_reply(data: dict[str, Any], *,
+                        title: str = "organs") -> str:
+    lines = [f"╭─ 🫀 {title} ─────────────────────────"]
+    if not data.get("ok", True) and data.get("action") != "verify":
+        lines.append(f"│ ✗ {data.get('error', 'unknown error')}")
+    elif data.get("action") == "verify":
+        lines.append(f"│ {'✅' if data.get('ok') else '⛔'} "
+                     f"{data.get('verified', 0)} verified · "
+                     f"{len(data.get('skipped') or [])} skipped")
+        for item in (data.get("skipped") or [])[:10]:
+            lines.append(f"│  ✗ {item}")
+    else:
+        counts = data.get("counts") or {}
+        if counts:
+            lines.append("│ " + " · ".join(
+                f"{k}: {v}" for k, v in sorted(counts.items()))
+                + f" · total {data.get('total', 0)}")
+        for entry in (data.get("entries") or [])[:20]:
+            lines.append(f"│  [{entry['status']}] {entry['name']} "
+                         f"({entry['module']})")
+            if entry.get("evidence"):
+                lines.append(f"│      ↳ {entry['evidence']}")
+    lines.append("├─ copyable commands ─────────────")
+    for command in data.get("commands") or ["/organs"]:
+        lines.append(f"│ `{command}`")
+    lines.append("╰─────────────────────────────────")
+    return "\n".join(lines)
+
+
+# ── brain tools ───────────────────────────────────────────────────────
+
+def register(registry: Any) -> None:
+    from ..core.policy import Capability
+
+    @registry.register(
+        "core_config",
+        description=(
+            "Config truth for your own foundations: what configuration "
+            "is in effect and why (provenance per key — default, "
+            "profile, toml, .env, env, override, stored kv). Actions: "
+            "truth (non-default keys), explain <dotted.key>, env "
+            "(mapped/direct/empty/ignored env keys), audit. Read-only; "
+            "secrets masked."),
+        capability=Capability.SYS_CONFIG,
+        parameters={
+            "action": "str (optional) — truth|explain|env|audit",
+            "key": "str (optional) — dotted config key for explain, "
+                   "e.g. llm.provider",
+        },
+        kind="query", confirm=False, needs_brain=False,
+        result_protocol="dict_ok",
+        examples=["core_config action=truth",
+                  "core_config action=explain key=llm.provider"],
+    )
+    def _core_config(action: str = "truth", key: str = "") -> dict[str, Any]:
+        settings = getattr(getattr(registry, "context", None),
+                           "settings", None)
+        data = core_data(action, key, settings=settings)
+        return {**data, "text": format_core_reply(data)}
+
+    @registry.register(
+        "context_engine",
+        description=(
+            "Token-budgeted context assembly inspection: budget "
+            "profiles/allocations, preview/build over supplied text, "
+            "waste analysis, cache-prefix stability audit, history "
+            "compaction. Read-only over caller-supplied text."),
+        capability=Capability.DB_READ,
+        parameters={
+            "action": "str (optional) — budget|preview|build|waste|cache|compact",
+            "text": "str (optional) — text/history to analyse",
+            "budget": "int (optional) — token budget, 0 = default profile",
+            "ordering": "str (optional) — priority|cache|rot",
+        },
+        kind="query", confirm=False, needs_brain=False,
+        result_protocol="dict_ok",
+        examples=["context_engine action=budget",
+                  "context_engine action=waste text=<prompt>"],
+    )
+    def _context_engine(action: str = "budget", text: str = "",
+                        budget: int = 0,
+                        ordering: str = "priority") -> dict[str, Any]:
+        data = context_data(action, text, budget=int(budget or 0),
+                            ordering=ordering)
+        return {**data, "text": format_context_reply(data)}
+
+    @registry.register(
+        "organs",
+        description=(
+            "Meta self-description: the organ catalogue with honest "
+            "wired/dormant/partial status and evidence entry points. "
+            "Actions: list (non-wired first), find <keyword>, verify "
+            "(files+symbols exist). Read-only."),
+        capability=Capability.DB_READ,
+        parameters={
+            "action": "str (optional) — list|find|verify",
+            "keyword": "str (optional) — search term for find",
+        },
+        kind="query", confirm=False, needs_brain=False,
+        result_protocol="dict_ok",
+        examples=["organs action=list", "organs action=find keyword=context"],
+    )
+    def _organs(action: str = "list", keyword: str = "") -> dict[str, Any]:
+        data = organs_data(action, keyword)
+        return {**data, "text": format_organs_reply(data)}

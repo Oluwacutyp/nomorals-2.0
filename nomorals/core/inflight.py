@@ -48,6 +48,7 @@ from collections import deque
 from collections.abc import Callable
 from typing import Any, TypeVar
 
+from .limits import env_limit
 from .logging_setup import get_logger
 
 _log = get_logger(__name__)
@@ -57,8 +58,10 @@ T = TypeVar("T")
 #: How long an attacher sleeps between leader-liveness checks.
 _WAIT_SLICE_S = 0.05
 
-#: Registry events kept for inspection (oldest drop off).
-_EVENTS_KEPT = 200
+#: Registry events kept for inspection. Default 0 = unlimited;
+#: NM_CORE_INFLIGHT_EVENTS_KEPT (read at registry construction)
+#: sets a finite ring.
+_EVENTS_KEPT = 0
 
 #: Returned by _attach when the flight it waited on was orphaned
 #: and this caller should contend to lead the fresh run.
@@ -93,13 +96,15 @@ class InflightRegistry:
     is shared per process (see :data:`default_registry`); tests
     build their own for isolation."""
 
-    def __init__(self) -> None:
+    def __init__(self, events_kept: int | None = None) -> None:
         self._lock = threading.Lock()
         self._flights: dict[str, Flight] = {}
+        kept = (env_limit("NM_CORE_INFLIGHT_EVENTS_KEPT", _EVENTS_KEPT)
+                if events_kept is None else max(0, int(events_kept)))
         #: Recent registry history — leader completions, attaches,
         #: failures, orphan takeovers — newest last.
         self.events: deque[dict[str, Any]] = deque(
-            maxlen=_EVENTS_KEPT)
+            maxlen=kept if kept > 0 else None)
 
     # ── inspection ───────────────────────────────────────────────
 

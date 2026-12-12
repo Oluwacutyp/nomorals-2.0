@@ -486,6 +486,16 @@ def main() -> int:
         from nomorals.core.config import set_settings
 
         set_settings(settings)
+        # Log settings from config (level/file/rotation/json/redact)
+        # actually take effect — previously only NM_LOG_LEVEL was read
+        # and no file handler was ever installed on this boot path.
+        setup_logging(
+            level=settings.log.level, color=True, force=True,
+            file=settings.log_path if settings.log.file else None,
+            max_bytes=settings.log.max_bytes,
+            backup_count=settings.log.backup_count,
+            as_json=settings.log.json,
+            redact_secrets=settings.log.redact)
         progress.stage("config loaded")
         # Ping FIRST — the owner DM hears "starting" before the heavy
         # context build, never after minutes of silence.
