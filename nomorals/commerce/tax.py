@@ -13,6 +13,7 @@ of trusting a stale constant. ``compute_tax`` uses integer math only
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from typing import Any
 
@@ -70,7 +71,17 @@ def jurisdictions(overrides: dict[str, int] | None = None) -> dict[str, Jurisdic
     for a code update: ``jurisdictions({"NG": 750})``.
     """
     table = dict(JURISDICTIONS)
-    for code, bps in (overrides or {}).items():
+    # Env overrides: NM_COMMERCE_TAX_<CODE>_BPS (explicit overrides win).
+    env_overrides: dict[str, int] = {}
+    for key, value in os.environ.items():
+        if key.startswith("NM_COMMERCE_TAX_") and key.endswith("_BPS"):
+            code = key[len("NM_COMMERCE_TAX_"):-len("_BPS")]
+            try:
+                env_overrides[code] = int(value)
+            except (TypeError, ValueError):
+                continue
+    merged = {**env_overrides, **(overrides or {})}
+    for code, bps in merged.items():
         key = (code or "").strip().upper()
         if key in table and isinstance(bps, int) and bps >= 0:
             old = table[key]

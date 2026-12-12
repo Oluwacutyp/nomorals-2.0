@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import time
 import uuid
+import os
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -73,7 +74,15 @@ class Ticket:
     replies: list[dict[str, Any]] = field(default_factory=list)
 
     def sla_deadline(self) -> float:
-        return self.created_at + SLA_TARGETS_S.get(self.priority, 24 * 3600)
+        # NM_COMMERCE_SLA_<PRIORITY>_S overrides the table per priority.
+        raw = os.environ.get(
+            f"NM_COMMERCE_SLA_{self.priority.upper()}_S", "").strip()
+        try:
+            target = int(raw) if raw else SLA_TARGETS_S.get(
+                self.priority, 24 * 3600)
+        except ValueError:
+            target = SLA_TARGETS_S.get(self.priority, 24 * 3600)
+        return self.created_at + target
 
     def sla_breached(self, now: float | None = None) -> bool:
         """True when first response missed the SLA (or is still missing past it)."""

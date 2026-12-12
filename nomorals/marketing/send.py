@@ -41,6 +41,7 @@ from typing import Any
 
 from ..core.logging_setup import get_logger
 from .failures import record_failure
+from .limits import env_float, env_int
 
 _log = get_logger(__name__)
 
@@ -100,11 +101,81 @@ COST_PER_MSG_KOBO = {
     "mock": 0,
 }
 
-#: Max attempts before a queued send is declared dead.
+#: Legacy constant, kept for importers: the live cap is
+#: ``max_attempts()`` (NM_MARKETING_SEND_MAX_ATTEMPTS, 0/unset =
+#: unlimited — a queued send is never declared dead by default).
 MAX_ATTEMPTS = 5
 
-#: Base backoff between attempts (seconds); exponential: base * 2**attempt.
+#: Legacy constant: live base is ``backoff_base_s()``
+#: (NM_MARKETING_SEND_BACKOFF_BASE_S, unset = 60, 0 = no delay).
 BACKOFF_BASE_S = 60.0
+
+
+def max_attempts() -> int:
+    """Attempts before dead; 0 = unlimited (the default)."""
+    return max(0, env_int("NM_MARKETING_SEND_MAX_ATTEMPTS", 0))
+
+
+def backoff_base_s() -> float:
+    return max(0.0, env_float("NM_MARKETING_SEND_BACKOFF_BASE_S", 60.0))
+
+
+def batch_limit(profile: str = "") -> int:
+    """Rows per process() drain; 0 = all due rows.
+
+    NM_MARKETING_SEND_BATCH unset -> the protective profile envelope
+    (PROFILE_BATCH); explicit 0 -> unlimited; N -> N.
+    """
+    import os
+    if (os.environ.get("NM_MARKETING_SEND_BATCH") or "").strip():
+        return max(0, env_int("NM_MARKETING_SEND_BATCH", 0))
+    kind = _profile_kind(profile)
+    return PROFILE_BATCH.get(kind, PROFILE_BATCH["pc"])
+
+
+def default_rate_per_minute() -> int:
+    """Rate for a newly registered provider; 0 = unlimited.
+
+    Unset keeps the protective 30/min deliverability default.
+    """
+    return max(0, env_int("NM_MARKETING_SEND_RATE_PER_MINUTE", 30))
+
+
+#: Env names each built-in kind needs before it can really send.
+#: Names only — values are never read here beyond presence.
+BACKEND_ENV: dict[str, tuple[str, ...]] = {
+    "smtp": ("DEVON_SMTP_HOST",),
+    "ses": ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "DEVON_SES_FROM"),
+    "twilio": ("TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_FROM"),
+}
+
+
+def backend_status(kind: str) -> dict:
+    """Honest configured-ness of a provider kind. Never raises.
+
+    ``mock`` is a test double, never a configured backend;
+    ``whatsapp``/``telegram`` have no built-in sender in this module
+    (an injected callable is the only way they send).
+    """
+    import os
+    kind = (kind or "").strip().lower()
+    if kind == "mock":
+        return {"kind": kind, "configured": False, "missing_env": [],
+                "reason": "mock is a test double — it does not deliver"}
+    if kind not in BACKEND_ENV:
+        return {"kind": kind, "configured": False, "missing_env": [],
+                "reason": f"no built-in sender for kind {kind!r} "
+                          "(inject a sender callable)"}
+    missing = [n for n in BACKEND_ENV[kind]
+               if not (os.environ.get(n) or "").strip()]
+    if kind == "smtp" and not missing and not (
+            (os.environ.get("DEVON_SMTP_FROM") or "").strip()
+            or (os.environ.get("DEVON_SMTP_USER") or "").strip()):
+        missing = ["DEVON_SMTP_FROM (or DEVON_SMTP_USER)"]
+    return {"kind": kind, "configured": not missing,
+            "missing_env": missing,
+            "reason": "" if not missing else
+            "missing env: " + ", ".join(missing)}
 
 
 # ── template renderer ─────────────────────────────────────────────────────
@@ -177,12 +248,14 @@ def render_template(body: str, vars_: dict | None) -> str:
 class Provider:
     name: str
     kind: str = "smtp"  # smtp | ses | twilio | whatsapp | telegram | mock
-    rate_per_minute: int = 30
+    rate_per_minute: int | None = None  # None -> env/protective default; 0 = unlimited
     cost_kobo: int = 0
     enabled: bool = True
 
     def __post_init__(self) -> None:
         self.kind = (self.kind or "smtp").lower()
+        if self.rate_per_minute is None:
+            self.rate_per_minute = default_rate_per_minute()
         if self.cost_kobo <= 0:
             self.cost_kobo = COST_PER_MSG_KOBO.get(self.kind, 0)
 
@@ -295,6 +368,13 @@ def _ses_send(to: str, subject: str, body: str) -> bool:
     return True
 
 
+def _sms_body(body: str) -> str:
+    """Whole body by default (Twilio segments); NM_MARKETING_SMS_MAX_CHARS
+    = N truncates to N chars."""
+    cap = max(0, env_int("NM_MARKETING_SMS_MAX_CHARS", 0))
+    return body[:cap] if cap else body
+
+
 def _twilio_send(to: str, subject: str, body: str) -> bool:
     """Twilio SMS via stdlib urllib. Raises on failure."""
     import os
@@ -308,7 +388,7 @@ def _twilio_send(to: str, subject: str, body: str) -> bool:
         raise RuntimeError("Twilio not configured (TWILIO_* env)")
     creds = base64.b64encode(f"{sid}:{token}".encode()).decode()
     data = urllib.parse.urlencode(
-        {"From": sender, "To": to, "Body": body[:1600]}).encode()
+        {"From": sender, "To": to, "Body": _sms_body(body)}).encode()
     req = urllib.request.Request(
         f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Messages.json",
         data=data,
@@ -528,14 +608,15 @@ def spam_score(subject: str, body: str) -> dict:
         return {"score": 0, "verdict": "unknown", "issues": []}
 
 
-def warmup_plan(daily_target: int, days: int = 21) -> list[dict]:
+def warmup_plan(daily_target: int, days: int | None = None) -> list[dict]:
     """Gradual warmup ramp: start small, ~1.35x/day, cap at target.
 
     Deliverability canon: never blast a fresh domain. Never raises.
     """
     try:
         target = max(10, int(daily_target or 100))
-        days = max(3, min(60, int(days or 21)))
+        days = max(1, int(days)) if days else max(1, env_int(
+            "NM_MARKETING_WARMUP_DAYS", 21))
         start = min(25, target // 4 or 10)
         plan, cap = [], float(start)
         for d in range(1, days + 1):
@@ -759,7 +840,7 @@ class SendEngine:
             self._port = None
         kind = _profile_kind(profile)
         self.profile = kind
-        self.batch_size = PROFILE_BATCH.get(kind, PROFILE_BATCH["pc"])
+        self.batch_size = batch_limit(kind)  # 0 = drain all due
         self._callables: dict[str, object] = {}
         self._tracker = None
         try:
@@ -878,7 +959,7 @@ class SendEngine:
     # ── providers ──
 
     def register_provider(self, name: str, *, kind: str = "smtp",
-                          rate_per_minute: int = 30,
+                          rate_per_minute: int | None = None,
                           sender=None, enabled: bool = True) -> bool:
         """Register a provider. ``sender`` overrides the built-in callable.
 
@@ -893,7 +974,9 @@ class SendEngine:
             if self._port is not None:
                 self._qt("send_providers").put({
                     "name": name, "kind": kind,
-                    "rate_per_minute": max(1, int(rate_per_minute or 30)),
+                    "rate_per_minute": (default_rate_per_minute()
+                                    if rate_per_minute is None
+                                    else max(0, int(rate_per_minute))),
                     "cost_kobo": cost, "enabled": 1 if enabled else 0})
             else:
                 self._db.execute(
@@ -902,12 +985,19 @@ class SendEngine:
                     " ON CONFLICT(name) DO UPDATE SET kind=excluded.kind,"
                     " rate_per_minute=excluded.rate_per_minute,"
                     " cost_kobo=excluded.cost_kobo, enabled=excluded.enabled",
-                    (name, kind, max(1, int(rate_per_minute or 30)),
+                    (name, kind, (default_rate_per_minute()
+                              if rate_per_minute is None
+                              else max(0, int(rate_per_minute))),
                      cost, 1 if enabled else 0))
                 self._db.commit()
             if sender is not None:
                 self._callables[name] = sender
-            elif kind in BUILTIN_PROVIDERS:
+            elif kind == "mock":
+                # Explicit test-double registration. Real kinds do
+                # NOT populate _callables: _resolve_sender resolves
+                # the built-in only when its backend env is present,
+                # so an unconfigured provider can never fake-send
+                # and a configured one survives restarts.
                 self._callables[name] = BUILTIN_PROVIDERS[kind]
             return True
         except Exception as e:  # noqa: BLE001
@@ -1000,8 +1090,11 @@ class SendEngine:
     # ── rate limiting ──
 
     def _rate_ok(self, provider: str, limit: int) -> bool:
-        """Sliding-window: < limit sends in the last 60s for this provider."""
+        """Sliding-window: < limit sends in the last 60s for this provider.
+        limit <= 0 = unlimited."""
         try:
+            if int(limit or 0) <= 0:
+                return True
             if self._db is None and self._port is None:
                 return True
             cutoff = time.time() - 60.0
@@ -1010,12 +1103,12 @@ class SendEngine:
                     1 for r in self._qt("send_log").find(
                         {"provider": provider, "event": "sent"})
                     if float(r["at"]) >= cutoff)
-                return sent < max(1, limit)
+                return sent < limit
             row = self._db.execute(
                 "SELECT COUNT(*) c FROM send_log"
                 " WHERE provider = ? AND event = 'sent' AND at >= ?",
                 (provider, cutoff)).fetchone()
-            return int(row["c"]) < max(1, limit)
+            return int(row["c"]) < limit
         except Exception as e:  # noqa: BLE001
             record_failure("send.SendEngine._rate_ok", e)
             return True
@@ -1033,12 +1126,14 @@ class SendEngine:
         try:
             if self._db is None:
                 return stats
-            n = max(1, int(limit or self.batch_size))
+            n = int(limit) if limit else int(self.batch_size)
             now = time.time()
-            rows = self._db.execute(
-                "SELECT * FROM send_queue WHERE status = 'queued'"
-                " AND next_attempt_at <= ? ORDER BY created_at LIMIT ?",
-                (now, n)).fetchall()
+            q = ("SELECT * FROM send_queue WHERE status = 'queued'"
+                 " AND next_attempt_at <= ? ORDER BY created_at")
+            if n > 0:
+                rows = self._db.execute(q + " LIMIT ?", (now, n)).fetchall()
+            else:  # unlimited batch
+                rows = self._db.execute(q, (now,)).fetchall()
             for r in rows:
                 outcome = self._attempt(dict(r))
                 stats[outcome] = stats.get(outcome, 0) + 1
@@ -1059,7 +1154,7 @@ class SendEngine:
         row — another engine owns it. Never raises."""
         stats = {"sent": 0, "failed": 0, "deferred": 0, "blocked": 0}
         try:
-            n = max(1, int(limit or self.batch_size))
+            n = int(limit) if limit else int(self.batch_size)
             now = time.time()
             queue = self._qt("send_queue")
             rows = [r for r in queue.find({"status": "queued"})
@@ -1067,7 +1162,7 @@ class SendEngine:
                     and (not (r.get("claim_token") or "")
                          or float(r.get("claim_until") or 0) <= now)]
             rows.sort(key=lambda r: (float(r["created_at"]), r["send_id"]))
-            for row in rows[:n]:
+            for row in (rows[:n] if n > 0 else rows):
                 token = "clm_" + uuid.uuid4().hex[:16]
                 new_row = {**row, "claim_token": token,
                            "claim_until": time.time() + CLAIM_TTL}
@@ -1083,6 +1178,40 @@ class SendEngine:
         except Exception:  # noqa: BLE001
             _log.debug("send process failed", exc_info=True)
             return stats
+
+    def _resolve_sender(self, provider: str, prov: Any):
+        """The callable that may really send for ``provider``, or None.
+
+        An injected callable always wins. A built-in kind resolves
+        from BUILTIN_PROVIDERS even after a restart (providers persist
+        in the DB; callables do not) — but only when its backend env
+        is actually configured. ``mock`` never resolves here: it is a
+        test double, and resolving it in production would fake-send.
+        (Tests that want the mock inject it or register in-process,
+        which populates ``_callables`` explicitly.)"""
+        injected = self._callables.get(provider)
+        if injected is not None:
+            return injected
+        kind = str(prov["kind"] or "").lower() if prov is not None else ""
+        if kind in BUILTIN_PROVIDERS and backend_status(kind)["configured"]:
+            return BUILTIN_PROVIDERS[kind]
+        return None
+
+    def provider_backend_status(self) -> list[dict]:
+        """Per registered provider: can it really send right now?"""
+        out = []
+        for p in self.list_providers():
+            st = backend_status(p.get("kind", ""))
+            if (p.get("name") in self._callables
+                    and (p.get("kind") or "").lower() != "mock"):
+                st = {**st, "configured": True,
+                      "reason": "injected sender callable"}
+            out.append({"name": p.get("name"), "kind": p.get("kind"),
+                        "enabled": bool(p.get("enabled")),
+                        "rate_per_minute": p.get("rate_per_minute"),
+                        **{k: st[k] for k in
+                           ("configured", "missing_env", "reason")}})
+        return out
 
     def _attempt_seam(self, row: dict, token: str) -> str:
         """One claimed send attempt → 'sent' | 'failed' | 'deferred'
@@ -1138,11 +1267,13 @@ class SendEngine:
                 vars_ = {}
             body = render_template(tpl["body"], vars_)
             subject = row["subject"] or render_template(tpl["subject"], vars_)
-            sender = self._callables.get(row["provider"])
+            sender = self._resolve_sender(row["provider"], prov)
             if sender is None:
-                self._set_status_seam(row, token, "failed",
-                                      "no sender for provider")
-                return "failed"
+                # No real backend (unconfigured env / mock / kind with
+                # no built-in): defer, never fake-send, never burn an
+                # attempt — the row waits for configuration.
+                self._release_claim_seam(row, token)
+                return "deferred"
             try:
                 ok = bool(sender(row["recipient"], subject, body))
             except Exception as exc:  # provider raised → retry path
@@ -1216,20 +1347,21 @@ class SendEngine:
 
     def _retry_or_dead_seam(self, row: dict, token: str,
                             error: str) -> str:
-        """Exponential backoff; dead after MAX_ATTEMPTS. The seam
+        """Exponential backoff; dead after max_attempts() if finite. The seam
         mirror of :meth:`_retry_or_dead`: the retry write and the
         dead write are both fenced on this attempt's claim, and a
         lost fence fails closed (returns 'failed', journaled).
         Returns a stat key."""
         try:
             attempts = int(row.get("attempts", 0)) + 1
-            if attempts >= MAX_ATTEMPTS:
+            cap = max_attempts()
+            if cap and attempts >= cap:
                 if self._set_status_seam(row, token, "dead", error[:300],
                                          attempts=attempts):
                     self._log(row["send_id"], row["provider"], "dead",
                               error[:200])
                 return "failed"
-            backoff = BACKOFF_BASE_S * (2 ** (attempts - 1))
+            backoff = backoff_base_s() * (2 ** (attempts - 1))
             new_row = {**row, "attempts": attempts,
                        "next_attempt_at": time.time() + backoff,
                        "last_error": error[:300]}
@@ -1290,10 +1422,9 @@ class SendEngine:
                 vars_ = {}
             body = render_template(tpl["body"], vars_)
             subject = row["subject"] or render_template(tpl["subject"], vars_)
-            sender = self._callables.get(row["provider"])
+            sender = self._resolve_sender(row["provider"], prov)
             if sender is None:
-                self._set_status(send_id, "failed", "no sender for provider")
-                return "failed"
+                return "deferred"  # unconfigured backend: wait, don't burn
             try:
                 ok = bool(sender(row["recipient"], subject, body))
             except Exception as exc:  # provider raised → retry path
@@ -1308,15 +1439,16 @@ class SendEngine:
             return self._retry_or_dead(row, f"attempt error: {exc}")
 
     def _retry_or_dead(self, row: dict, error: str) -> str:
-        """Exponential backoff; dead after MAX_ATTEMPTS. Returns a stat key."""
+        """Exponential backoff; dead after max_attempts() if finite."""
         try:
             attempts = int(row.get("attempts", 0)) + 1
-            if attempts >= MAX_ATTEMPTS:
+            cap = max_attempts()
+            if cap and attempts >= cap:
                 self._set_status(row["send_id"], "dead", error[:300],
                                  attempts=attempts)
                 self._log(row["send_id"], row["provider"], "dead", error[:200])
                 return "failed"
-            backoff = BACKOFF_BASE_S * (2 ** (attempts - 1))
+            backoff = backoff_base_s() * (2 ** (attempts - 1))
             self._db.execute(
                 "UPDATE send_queue SET attempts = ?,"
                 " next_attempt_at = ?, last_error = ? WHERE send_id = ?",
@@ -1811,7 +1943,7 @@ class SendEngine:
             if not row:
                 return {}
             day = int((time.time() - float(row["day0"])) / 86400.0) + 1
-            plan = warmup_plan(int(row["daily_target"]), 21)
+            plan = warmup_plan(int(row["daily_target"]))
             cap = plan[min(day, len(plan)) - 1]["cap"] if plan else int(row["daily_target"])
             if self._port is not None:
                 used = sum(
@@ -2024,10 +2156,17 @@ def control_send(tail: str, context=None, chat=None, **kwargs) -> str:
                 if len(parts) < 2:
                     return "usage: /send provider add <name> <kind> [rate/min]"
                 pname, pkind = parts[0], parts[1]
-                rate = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 30
+                rate = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else None
                 ok = eng.register_provider(pname, kind=pkind, rate_per_minute=rate)
-                return (f"provider '{pname}' ({pkind}, {rate}/min) registered."
-                        if ok else "couldn't register that provider.")
+                if not ok:
+                    return "couldn't register that provider."
+                shown = rate if rate is not None else default_rate_per_minute()
+                rate_txt = "unlimited" if not shown else f"{shown}/min"
+                st = backend_status(pkind)
+                warn = ("" if st["configured"] else
+                        f"\n⚠️ backend not configured: {st['reason']} — "
+                        "queued sends will wait, not fake-send.")
+                return f"provider '{pname}' ({pkind}, {rate_txt}) registered.{warn}"
             return _usage()
 
         if low.startswith("campaign"):
@@ -2054,9 +2193,22 @@ def control_send(tail: str, context=None, chat=None, **kwargs) -> str:
                     f"/send process to start sending.")
 
         if low.startswith("process"):
+            _mock_dry_run = any(
+                (b["kind"] or "").lower() == "mock" and b["enabled"]
+                for b in eng.provider_backend_status())
+            if eng.queue_depth() and not _mock_dry_run and not any(
+                    b["configured"] and b["enabled"]
+                    for b in eng.provider_backend_status()):
+                return ("⛔ no send backend configured — queued sends are "
+                        "waiting, nothing was fake-sent. Configure "
+                        "DEVON_SMTP_HOST / AWS+DEVON_SES_FROM / TWILIO_* "
+                        "and register a provider (/send status shows "
+                        "what's missing).")
             stats = eng.process()
+            note = (" (mock provider — dry run, nothing delivered)"
+                    if _mock_dry_run else "")
             return (f"📨 processed — sent {stats['sent']}, failed {stats['failed']}, "
-                    f"deferred {stats['deferred']}, blocked {stats['blocked']}.")
+                    f"deferred {stats['deferred']}, blocked {stats['blocked']}.{note}")
 
         if low.startswith("queue"):
             n = eng.queue_depth()
@@ -2068,9 +2220,16 @@ def control_send(tail: str, context=None, chat=None, **kwargs) -> str:
                      f"failed {st['failed']} · dead {st['dead']} · "
                      f"blocklisted {st['blocklisted']} · suppressed {st['suppressed']} · "
                      f"spent(24h) ₦{st['spent_24h_kobo']/100:,.0f}"]
+            backends = {b["name"]: b
+                        for b in eng.provider_backend_status()}
             for p in st["providers"]:
-                lines.append(f"• {p['name']} ({p['kind']}, {p['rate_per_minute']}/min, "
-                             f"{'on' if p['enabled'] else 'off'})")
+                rate = p["rate_per_minute"]
+                rate_txt = "unlimited" if not rate else f"{rate}/min"
+                b = backends.get(p["name"], {})
+                state = ("backend ready" if b.get("configured")
+                         else f"backend NOT configured ({b.get('reason', '?')})")
+                lines.append(f"• {p['name']} ({p['kind']}, {rate_txt}, "
+                             f"{'on' if p['enabled'] else 'off'}, {state})")
             return "\n".join(lines)
 
         if low.startswith("bounce"):
@@ -2149,8 +2308,9 @@ def control_send(tail: str, context=None, chat=None, **kwargs) -> str:
                 return "usage: /send seed <template> to <a@b.com> via <provider>"
             recips = [r.strip() for r in m.group("recips").split(",") if r.strip()]
             res = eng.send_seed(m.group("tpl"), recips, m.group("prov"))
-            return (f"🌱 seed test sent to {res['seeded']}/{res['of']} — "
-                    f"check the inbox, then launch the campaign.")
+            return (f"🌱 seed test queued for {res['seeded']}/{res['of']} — "
+                    f"/send process to deliver, check the inbox, "
+                    f"then launch the campaign.")
 
         if low.startswith("spamcheck"):
             name = rest[9:].strip()
@@ -2190,7 +2350,7 @@ def control_send(tail: str, context=None, chat=None, **kwargs) -> str:
                 return "couldn't start that warmup."
             plan = warmup_plan(target)
             preview = ", ".join(f"d{p['day']}:{p['cap']}" for p in plan[:5])
-            return (f"🔥 warmup started for {parts[0]} → {target}/day over 21 days.\n"
+            return (f"🔥 warmup started for {parts[0]} → {target}/day over {len(plan)} days.\n"
                     f"ramp: {preview} …\n"
                     f"the engine caps daily sends until the ramp completes.")
 

@@ -41,6 +41,7 @@ from typing import Any
 
 _log = logging.getLogger("nomorals.property.value")
 
+from .limits import cap as _env_cap, clip as _clip, take as _take  # noqa: E402
 from .scam import AREA_NORMS  # noqa: E402  (same #93 area-norm data)
 
 __all__ = [
@@ -86,8 +87,8 @@ class Comp:
         self.price_kobo = max(0, int(price_kobo or 0))
         self.area = (area or "").strip()
         self.bedrooms = (bedrooms or "").strip()
-        self.title = (title or "").strip()[:160]
-        self.source = (source or "").strip()[:80]
+        self.title = _clip((title or "").strip())
+        self.source = _clip((source or "").strip())
         try:
             self.similarity = max(0.0, min(1.0, float(similarity)))
         except (TypeError, ValueError):
@@ -177,7 +178,7 @@ class ValueEstimate:
             lines.append("   ⚠️ thin market — few comparables, band is "
                          "wide on purpose.")
         lines.append(f"   Based on {len(self.comps)} comparable(s):")
-        for i, c in enumerate(self.comps[:8], 1):
+        for i, c in enumerate(_take(self.comps, "NM_PROPERTY_MAX_COMPS_SHOWN"), 1):
             kept = " ✓ kept" if c.id in self.kept_ids else ""
             trust = (" [seeded]" if c.source_trust < 0.9 else "")
             lines.append(f"   {i}. {naira(c.price_kobo)} — {c.title or c.area}"
@@ -413,12 +414,17 @@ class ValueStore:
 
 
     def history(self, area: str = "", bedrooms: str = "",
-                limit: int = 20) -> list[ValueEstimate]:
-        """Past estimates for an area/bedroom class, newest first."""
+                limit: int | None = None) -> list[ValueEstimate]:
+        """Past estimates for an area/bedroom class, newest first.
+
+        ``limit=None`` (the default) reads NM_PROPERTY_HISTORY_LIMIT,
+        itself unlimited unless the owner sets it. An explicit int
+        still caps, for callers that ask for a window."""
         try:
             if self._db is None and self._port is None:
                 return []
-            cap = max(1, int(limit or 20))
+            cap = (max(1, int(limit)) if limit
+                   else _env_cap("NM_PROPERTY_HISTORY_LIMIT"))
             if self._port is not None:
                 filt: dict[str, Any] = {}
                 if area:
@@ -429,7 +435,8 @@ class ValueStore:
                     filt or None)
                 docs.sort(key=lambda r: r["created_at"] or 0.0,
                           reverse=True)
-                return [self._row_to_estimate(r) for r in docs[:cap]]
+                return [self._row_to_estimate(r)
+                        for r in (docs if cap is None else docs[:cap])]
             q = ("SELECT * FROM value_estimates WHERE 1=1")
             params: list = []
             if area:
@@ -438,8 +445,10 @@ class ValueStore:
             if bedrooms:
                 q += " AND bedrooms = ?"
                 params.append(bedrooms)
-            q += " ORDER BY created_at DESC LIMIT ?"
-            params.append(cap)
+            q += " ORDER BY created_at DESC"
+            if cap is not None:
+                q += " LIMIT ?"
+                params.append(cap)
             return [self._row_to_estimate(row)
                     for row in self._db.execute(q, params)]
         except Exception:  # noqa: BLE001
@@ -449,7 +458,7 @@ class ValueStore:
         """Direction of value over time (Zillow: watch the direction of
         your equity). Needs ≥2 stored estimates. Never raises."""
         try:
-            hist = self.history(area, bedrooms, limit=20)
+            hist = self.history(area, bedrooms)
             pts = [(e.created_at, e.point_kobo) for e in hist
                    if e.point_kobo > 0]
             if len(pts) < 2:
@@ -587,12 +596,10 @@ def control_valuepick(tail: str, context=None, chat=None, **kwargs) -> str:
 
 
 def register(registry) -> None:
-    """Tool-registry hook."""
-    try:
-        registry.register("value", control_value,
-                          "DIY property valuation — value range with "
-                          "confidence band + comp-picker.")
-        registry.register("valuepick", control_valuepick,
-                          "Refine a value estimate from picked comparables.")
-    except Exception:  # noqa: BLE001
-        _log.debug("value register failed", exc_info=True)
+    """Tool-registry hook — delegates to the single ``property``
+    brain tool (census #14). The old body registered with a
+    positional description and no capability, which the current
+    registry rejects, and nothing called it."""
+    from .tools import register as _register_property_tool
+
+    _register_property_tool(registry)

@@ -31,6 +31,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from .cross_listing import PropertyPassport, PropertyPassportStore
+from .limits import clip as _clip, take as _take
 from .failures import record_failure
 
 _log = logging.getLogger(__name__)
@@ -347,8 +348,8 @@ class PassportStore:
                     ).strip().lower()
             if band and band not in INCOME_BANDS:
                 band = ""
-            kyc = (kyc_summary or str(mem.get("kyc_summary", "") or "")
-                   ).strip()[:500]
+            kyc = _clip((kyc_summary
+                         or str(mem.get("kyc_summary", "") or "")).strip())
             p = RentalPassport(
                 passport_id="pp_" + uuid.uuid4().hex[:8],
                 owner_name=name or "owner",
@@ -356,13 +357,14 @@ class PassportStore:
                 income_band=band,
                 created_at=time.time(), updated_at=time.time(),
                 attested_at=time.time())
-            for h in (mem.get("rental_history") or [])[:10]:
+            for h in _take(mem.get("rental_history") or [],
+                           "NM_PROPERTY_MAX_HISTORY_IMPORT"):
                 if isinstance(h, dict):
                     p.history.append(RentalHistory(
-                        address=str(h.get("address", ""))[:200],
-                        landlord=str(h.get("landlord", ""))[:120],
-                        years=str(h.get("years", ""))[:40],
-                        note=str(h.get("note", ""))[:200]))
+                        address=_clip(str(h.get("address", ""))),
+                        landlord=_clip(str(h.get("landlord", ""))),
+                        years=_clip(str(h.get("years", ""))),
+                        note=_clip(str(h.get("note", "")))))
             if self._port is not None:
                 self._port.tables["passports"].put({
                     "id": p.passport_id, "owner_name": p.owner_name,
@@ -527,14 +529,14 @@ class PassportStore:
             if self._port is not None:
                 self._port.tables["passports"].update(
                     passport_id,
-                    {"kyc_summary": (summary or "").strip()[:500]})
+                    {"kyc_summary": _clip((summary or "").strip())})
                 self._touch(passport_id)
                 return True
             if self._db is None:
                 return False
             self._db.execute(
                 "UPDATE passports SET kyc_summary = ? WHERE id = ?",
-                ((summary or "").strip()[:500], passport_id))
+                (_clip((summary or "").strip()), passport_id))
             self._touch(passport_id)
             return True
         except Exception as exc:  # noqa: BLE001
@@ -550,10 +552,10 @@ class PassportStore:
                 self._port.tables["history"].put({
                     "id": "h_" + uuid.uuid4().hex[:8],
                     "passport_id": passport_id,
-                    "address": (address or "").strip()[:200],
-                    "landlord": (landlord or "").strip()[:120],
-                    "years": (years or "").strip()[:40],
-                    "note": (note or "").strip()[:200]})
+                    "address": _clip((address or "").strip()),
+                    "landlord": _clip((landlord or "").strip()),
+                    "years": _clip((years or "").strip()),
+                    "note": _clip((note or "").strip())})
                 self._touch(passport_id)
                 return True
             if self._db is None or not self.get(passport_id):
@@ -561,8 +563,8 @@ class PassportStore:
             self._db.execute(
                 "INSERT INTO history VALUES (?, ?, ?, ?, ?, ?)",
                 ("h_" + uuid.uuid4().hex[:8], passport_id,
-                 (address or "").strip()[:200], (landlord or "").strip()[:120],
-                 (years or "").strip()[:40], (note or "").strip()[:200]))
+                 _clip((address or "").strip()), _clip((landlord or "").strip()),
+                 _clip((years or "").strip()), _clip((note or "").strip())))
             self._touch(passport_id)
             return True
         except Exception as exc:  # noqa: BLE001
@@ -579,9 +581,9 @@ class PassportStore:
                 self._port.tables["refs"].put({
                     "id": "r_" + uuid.uuid4().hex[:8],
                     "passport_id": passport_id,
-                    "name": (name or "").strip()[:120],
-                    "relationship": (relationship or "").strip()[:80],
-                    "contact_ref": (contact_ref or "").strip()[:120]})
+                    "name": _clip((name or "").strip()),
+                    "relationship": _clip((relationship or "").strip()),
+                    "contact_ref": _clip((contact_ref or "").strip())})
                 self._touch(passport_id)
                 return True
             if self._db is None or not self.get(passport_id):
@@ -589,9 +591,9 @@ class PassportStore:
             self._db.execute(
                 "INSERT INTO refs VALUES (?, ?, ?, ?, ?)",
                 ("r_" + uuid.uuid4().hex[:8], passport_id,
-                 (name or "").strip()[:120],
-                 (relationship or "").strip()[:80],
-                 (contact_ref or "").strip()[:120]))
+                 _clip((name or "").strip()),
+                 _clip((relationship or "").strip()),
+                 _clip((contact_ref or "").strip())))
             self._touch(passport_id)
             return True
         except Exception as exc:  # noqa: BLE001
@@ -608,8 +610,8 @@ class PassportStore:
                 self._port.tables["doc_refs"].put({
                     "id": "d_" + uuid.uuid4().hex[:8],
                     "passport_id": passport_id,
-                    "vault_id": (vault_id or "").strip()[:160],
-                    "label": (label or "").strip()[:120]})
+                    "vault_id": _clip((vault_id or "").strip()),
+                    "label": _clip((label or "").strip())})
                 self._touch(passport_id)
                 return True
             if self._db is None or not self.get(passport_id):
@@ -617,8 +619,8 @@ class PassportStore:
             self._db.execute(
                 "INSERT INTO doc_refs VALUES (?, ?, ?, ?)",
                 ("d_" + uuid.uuid4().hex[:8], passport_id,
-                 (vault_id or "").strip()[:160],
-                 (label or "").strip()[:120]))
+                 _clip((vault_id or "").strip()),
+                 _clip((label or "").strip())))
             self._touch(passport_id)
             return True
         except Exception as exc:  # noqa: BLE001
@@ -1254,14 +1256,10 @@ def control_truecost(tail: str, context=None, chat=None, **kwargs) -> str:
 
 
 def register(registry) -> None:
-    """Tool-registry hook."""
-    try:
-        registry.register("passport", control_passport,
-                          "Verify-once rental passport — reusable tenant "
-                          "profile (KYC summary, income band, rental history, "
-                          "references, vault doc references).")
-        registry.register("truecost", control_truecost,
-                          "True rental move-in cost — parses listing fees, "
-                          "fills gaps with Lagos norms.")
-    except Exception:  # noqa: BLE001
-        _log.debug("passport register failed", exc_info=True)
+    """Tool-registry hook — delegates to the single ``property``
+    brain tool (census #14). The old body registered with a
+    positional description and no capability, which the current
+    registry rejects, and nothing called it."""
+    from .tools import register as _register_property_tool
+
+    _register_property_tool(registry)

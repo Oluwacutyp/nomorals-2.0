@@ -52,6 +52,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from ..core.logging_setup import get_logger
+from . import limits
 
 _log = get_logger(__name__)
 
@@ -171,8 +172,10 @@ export const config: SubscriberConfig = {{ event: {json.dumps(event)} }}
 class _UrllibHttp:
     """Minimal real HTTP client (stdlib). Used when no client is injected."""
 
-    def __init__(self, timeout: float = 15.0) -> None:
-        self.timeout = timeout
+    def __init__(self, timeout: float | None = None) -> None:
+        # None = NM_COMMERCE_MEDUSA_HTTP_TIMEOUT_S (default 15s).
+        self.timeout = (limits.medusa_http_timeout_s()
+                        if timeout is None else timeout)
 
     def request(self, method: str, url: str, *,
                 headers: dict[str, str] | None = None,
@@ -458,7 +461,10 @@ class StoreManager:
         status, payload = self._http.request(
             method, url, headers=headers, json_body=body)
         if not (200 <= status < 300):
-            raise MedusaError(f"{method} {path} → HTTP {status}: {payload!r}"[:200])
+            raise MedusaError(limits.truncate(
+                f"{method} {path} → HTTP {status}: {payload!r}",
+                limits.error_payload_chars(),
+                label="store API error"))
         return payload
 
     def _provision_medusa(self, store: Store,
@@ -667,9 +673,10 @@ class StoreManager:
                 "secret": webhook_secret,
             })
         if not (200 <= status < 300):
-            raise MedusaError(
+            raise MedusaError(limits.truncate(
                 f"WooCommerce webhook registration → HTTP {status}: "
-                f"{payload!r}"[:200])
+                f"{payload!r}", limits.error_payload_chars(),
+                label="store API error"))
         store.webhook_note = (
             "webhook registered: action.woocommerce_add_to_cart → "
             "/commerce/cart (HMAC-SHA256 signed with the vault secret)")
@@ -864,7 +871,10 @@ class StoreManager:
                 "message": ("I can do: 'add N% discount ...', "
                             "'mark <product> out of stock', "
                             "'mark <product> in stock'. "
-                            f"Didn't understand: '{text[:60]}'")}
+                            "Didn't understand: '"
+                            + limits.truncate(
+                                text, limits.ticket_preview_chars(),
+                                label="instruction") + "'")}
 
     def _set_stock(self, store: Store, product_name: str, in_stock: bool, *,
                    token: str = "") -> dict[str, Any]:

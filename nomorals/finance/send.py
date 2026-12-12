@@ -17,7 +17,8 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .budgets import finance_paths
+from .budgets import finance_paths, finance_store_path
+from .limits import env_max, truncate_detail
 from .guard import Warning, check_outgoing
 from .ledger import Ledger, format_naira, parse_amount
 from .mandate import (
@@ -46,6 +47,15 @@ MONEY_CAPABILITY = "money_transfer"
 STAGED_TTL_SECONDS = 15 * 60
 
 
+def staged_ttl_seconds() -> float | None:
+    """Staged-transfer TTL seconds.  NM_FINANCE_STAGED_TTL_SECONDS
+    (positive) overrides the 15-minute default; unset/0 keeps it.
+    This is a safety expiry, not a data cap, so 0 does not mean
+    "never expires" here — set a large value for a long window."""
+    override = env_max("NM_FINANCE_STAGED_TTL_SECONDS")
+    return override if override is not None else float(STAGED_TTL_SECONDS)
+
+
 class RecipientStore:
     """Named transfer recipients with bank details.
 
@@ -54,10 +64,10 @@ class RecipientStore:
                 "bank_name": "GTBank", "added_at": ...}}
     """
 
-    def __init__(self, path: str | Path | None = None) -> None:
+    def __init__(self, path: str | Path | None = None,
+                 settings: Any = None) -> None:
         if path is None:
-            _, budgets_path = finance_paths(None)
-            path = Path(budgets_path).parent / "recipients.json"
+            path = finance_store_path(settings, "recipients.json")
         self.path = Path(path)
         self._data: dict[str, dict[str, Any]] | None = None
 
@@ -156,12 +166,13 @@ def parse_send_request(text: str) -> dict[str, Any] | None:
 def resolve_recipient(
     name: str,
     store: RecipientStore | None = None,
+    settings: Any = None,
 ) -> dict[str, Any]:
     """Resolve a recipient name → {"ok", "recipient"} or {"ok": False, "ask"}.
 
     Unknown recipients are asked about — never guessed.
     """
-    store = store or RecipientStore()
+    store = store or RecipientStore(finance_store_path(settings, "recipients.json"))
     if not (name or "").strip():
         # No name at all: ask WHO, never probe for bank details
         # of an unnamed person.
@@ -228,7 +239,7 @@ def send_money(
     """
     settings = getattr(context, "settings", None)
     ledger = ledger or Ledger(finance_paths(settings)[0])
-    recipients = recipients or RecipientStore()
+    recipients = recipients or RecipientStore(finance_store_path(settings, "recipients.json"))
 
     # 1. amount
     kobo = parse_amount(str(amount)) if not isinstance(amount, int) else int(amount) * 100
@@ -236,7 +247,7 @@ def send_money(
         return {"ok": False, "error": f"couldn't parse amount {amount!r}"}
 
     # 2. recipient — asked about, never guessed (no mandate needed to ask)
-    resolved = resolve_recipient(to, recipients)
+    resolved = resolve_recipient(to, recipients, settings=settings)
     if not resolved["ok"]:
         return resolved
     recipient = resolved["recipient"]
@@ -244,10 +255,10 @@ def send_money(
     # 2b. mandate — fail fast before staging (#69: structural, not advisory)
     try:
         require_mandate(mandate_store, principal, SCOPE_TRANSFER, kobo,
-                        ledger=ledger)
+                        ledger=ledger, settings=settings)
     except MandateError as exc:
         _audit(ledger, kobo, recipient["name"], "mandate_blocked",
-               note=str(exc)[:120])
+               note=truncate_detail(exc))
         return {"ok": False, "error": f"mandate blocked: {exc}"}
 
     # 3. guard — advisory, not blocking
@@ -311,7 +322,7 @@ def confirm_send(
         return {"ok": False, "error": "transfer already executed"}
     # Staged transfers expire — re-stage instead of confirming a stale one.
     age = time.time() - (rec.ts or 0)
-    if age > STAGED_TTL_SECONDS:
+    if age > staged_ttl_seconds():
         staging.mark(staged_id, "expired")
         _audit(ledger, rec.amount_kobo, rec.recipient, "staged_expired")
         return {"ok": False,
@@ -324,16 +335,17 @@ def confirm_send(
     # mandate may have been revoked or the daily cap hit since staging.
     try:
         require_mandate(mandate_store, principal, SCOPE_TRANSFER,
-                        rec.amount_kobo, ledger=ledger)
+                        rec.amount_kobo, ledger=ledger, settings=settings)
     except MandateError as exc:
         _audit(ledger, rec.amount_kobo, rec.recipient, "mandate_blocked",
-               note=str(exc)[:120])
+               note=truncate_detail(exc))
         return {"ok": False,
                 "error": f"mandate blocked: {exc} — money did not move"}
 
     # Execute through the connector. Paystack Transfer API is the real path;
     # anything else fails closed — never fake success.
-    result = _execute_via_paystack(rec, paystack, recipients)
+    result = _execute_via_paystack(rec, paystack, recipients,
+                                   settings=settings)
     if result["ok"]:
         staging.mark(staged_id, "executed")
         ledger.log(rec.amount_kobo, category="transfer",
@@ -374,7 +386,7 @@ def confirm_send_otp(
         data = paystack.finalize_transfer(transfer_code, otp)
     except Exception as exc:  # noqa: BLE001 - connector errors are results
         _audit(ledger, rec.amount_kobo, rec.recipient, "otp_failed",
-               note=str(exc)[:120])
+               note=truncate_detail(exc))
         return {"ok": False, "error": f"OTP finalization failed: {exc}"}
     staging.mark(staged_id, "executed")
     ledger.log(rec.amount_kobo, category="transfer",
@@ -387,7 +399,8 @@ def confirm_send_otp(
 
 
 def _execute_via_paystack(rec: Any, paystack: Any,
-                          recipients: RecipientStore | None = None) -> dict[str, Any]:
+                          recipients: RecipientStore | None = None,
+                          settings: Any = None) -> dict[str, Any]:
     """Real Paystack transfer through the connector. Fail-closed.
 
     Uses ``PaystackConnector.create_transfer_recipient`` /
@@ -400,7 +413,7 @@ def _execute_via_paystack(rec: Any, paystack: Any,
         return {"ok": False, "error":
                 "no transfer connector configured — money did not move. "
                 "Connect Paystack (transfer API) to enable sends."}
-    store = recipients or RecipientStore()
+    store = recipients or RecipientStore(finance_store_path(settings, "recipients.json"))
     details = store.get(rec.recipient)
     if details is None:
         return {"ok": False, "error":
@@ -414,7 +427,7 @@ def _execute_via_paystack(rec: Any, paystack: Any,
         code = (created or {}).get("recipient_code")
         if not code:
             return {"ok": False, "error":
-                    f"Paystack recipient creation failed: {str(created)[:200]}"}
+                    f"Paystack recipient creation failed: {truncate_detail(created)}"}
         sent = paystack.initiate_transfer(
             rec.amount_kobo,
             code,

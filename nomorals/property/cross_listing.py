@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..core.logging_setup import get_logger
+from .limits import clip as _clip
 
 _log = get_logger(__name__)
 
@@ -404,8 +405,8 @@ class PropertyPassportStore:
             if passport is None or not (kind or "").strip():
                 return False
             passport.history.append(PassportEvent(
-                kind=kind.strip()[:60], detail=(detail or "").strip()[:500],
-                timestamp=time.time(), source=(source or "").strip()[:120]))
+                kind=_clip(kind.strip()), detail=_clip((detail or "").strip()),
+                timestamp=time.time(), source=_clip((source or "").strip())))
             self._bump(passport)
             return True
         except Exception:  # noqa: BLE001
@@ -419,7 +420,7 @@ class PropertyPassportStore:
             if passport is None or not (ref_id or "").strip():
                 return False
             passport.documents.append(DocRef(
-                ref_id=ref_id.strip()[:200], label=(label or "").strip()[:200]))
+                ref_id=_clip(ref_id.strip()), label=_clip((label or "").strip())))
             self._bump(passport)
             return True
         except Exception:  # noqa: BLE001
@@ -433,8 +434,8 @@ class PropertyPassportStore:
             if passport is None:
                 return False
             passport.viewings.append(Viewing(
-                when=float(when or 0.0), outcome=(outcome or "").strip()[:60],
-                note=(note or "").strip()[:500]))
+                when=float(when or 0.0), outcome=_clip((outcome or "").strip()),
+                note=_clip((note or "").strip())))
             self._bump(passport)
             return True
         except Exception:  # noqa: BLE001

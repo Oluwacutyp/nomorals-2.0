@@ -24,7 +24,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from .budgets import finance_paths
+from .budgets import finance_paths, finance_store_path
 from .ledger import Ledger, format_naira
 
 _log = logging.getLogger(__name__)
@@ -153,10 +153,10 @@ class MandateStore:
     JSON at ``~/.nomorals/finance/mandates.json`` (mirrors RecipientStore).
     """
 
-    def __init__(self, path: str | Path | None = None) -> None:
+    def __init__(self, path: str | Path | None = None,
+                 settings: Any = None) -> None:
         if path is None:
-            _, budgets_path = finance_paths(None)
-            path = Path(budgets_path).parent / "mandates.json"
+            path = finance_store_path(settings, "mandates.json")
         self.path = Path(path)
         self._data: dict[str, dict[str, Any]] | None = None
 
@@ -416,13 +416,14 @@ def require_mandate(
     amount_kobo: int,
     *,
     ledger: Ledger | None = None,
+    settings: Any = None,
 ) -> PaymentMandate:
     """Dispatch-path gate. Raises MandateError when money must not move.
 
     Call this at the top of every money-moving dispatch — it is structural,
     not advisory. ``store=None`` resolves the default store.
     """
-    store = store or MandateStore()
+    store = store or MandateStore(finance_store_path(settings, "mandates.json"))
     result = check_mandate(store, principal, scope, amount_kobo, ledger=ledger)
     if not result.ok:
         raise MandateError(result.reason)
@@ -442,9 +443,10 @@ def issue_mandate(
     credential_ref: str = "",
     cap_per_week: int | None = None,
     cap_per_month: int | None = None,
+    settings: Any = None,
 ) -> PaymentMandate:
     """Convenience wrapper over ``MandateStore.issue``."""
-    return (store or MandateStore()).issue(
+    return (store or MandateStore(finance_store_path(settings, "mandates.json"))).issue(
         principal=principal, scope=scope, cap_per_txn=cap_per_txn,
         cap_per_day=cap_per_day, ttl_days=ttl_days, agent_id=agent_id,
         credential_ref=credential_ref, cap_per_week=cap_per_week,

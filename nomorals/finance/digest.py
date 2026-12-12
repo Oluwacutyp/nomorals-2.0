@@ -37,6 +37,7 @@ from .budgets import (
     BudgetStore,
     budget_status,
     finance_paths,
+    finance_store_path,
     month_key,
     overspend_alerts,
     weekly_digest,
@@ -99,7 +100,7 @@ def compose_weekly_digest(context: Any) -> dict[str, Any]:
                      f"{format_naira(b.amount_kobo)}")
     # Savings-goal pace flags ride along with the digest.
     off_pace = []
-    for g in GoalStore().list():
+    for g in GoalStore(finance_store_path(settings, "goals.json")).list():
         if g.snoozed:
             continue
         p = goal_progress(g, ledger)

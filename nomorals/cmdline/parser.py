@@ -182,6 +182,10 @@ CLI_ALIASES: dict[str, list[str]] = {
     "legal": [],
     "file": [],
     "matching": [],
+    "ledger": [],
+    "commerce": [],
+    "marketing": [],
+    "property": [],
     "immune": [],
     "impossible": [],
     "repair": [],
@@ -7654,6 +7658,29 @@ def _parser() -> argparse.ArgumentParser:
     )
     matching.add_argument("task", nargs="*", default=[], help="surface and/or verb and arguments")
     matching.add_argument("--json", action="store_true", help="Output as JSON")
+
+    # Census #14 CLI parity: ledger/commerce/marketing/property delegate
+    # to the same package surfaces as chat + brain tools.
+    for _verb, _help, _desc in (
+        ("ledger", "personal finance ledger (nm finance is bank linking)",
+         "nm ledger status|log|income|summary|search|budget|insights|"
+         "recurring|alerts|goals|digest|import|help"),
+        ("commerce", "commerce status, cart recovery, dunning",
+         "nm commerce status|cart_stats|cart_funnel|cart_expire|dunning_tick"),
+        ("marketing", "marketing: AEO, send engine, briefs, guardrails",
+         "nm marketing status|aeo|send|send-queue|brief|content|"
+         "guardrails|competitor [tail ...]"),
+        ("property", "property: scamcheck, passport, true cost, valuation",
+         "nm property status|scamcheck|passport|truecost|value|valuepick "
+         "[tail ...]"),
+    ):
+        _p = sub.add_parser(_verb, aliases=CLI_ALIASES[_verb], help=_help,
+                            description=_desc,
+                            formatter_class=argparse.RawDescriptionHelpFormatter)
+        _p.add_argument("task", nargs="*", default=[],
+                        help="verb and arguments")
+        _p.add_argument("--json", action="store_true",
+                        help="Output as JSON")
 
     # Immune wiring: CLI mirror of the /immune chat command.
     immune = sub.add_parser("immune", aliases=CLI_ALIASES["immune"],

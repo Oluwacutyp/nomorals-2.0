@@ -1,5 +1,10 @@
 """Commerce: cart recovery, storefronts, checkout, payments, logistics."""
 
+from . import limits
+from .commands import COMMERCE_VERBS, handle_store_commerce
+from .dunning import DUNNING_JOB, ensure_dunning_job, run_dunning_tick_once
+from .store import CommerceStore, default_commerce_path
+
 from .cart_recovery import CartRecovery, Cart, RecoveryStep, STEPS, normalize_webhook
 from .medusa import (
     MedusaError, Store, StoreManager,
@@ -25,6 +30,9 @@ from .price_history import (
 )
 
 __all__ = [
+    "limits", "COMMERCE_VERBS", "handle_store_commerce",
+    "DUNNING_JOB", "ensure_dunning_job", "run_dunning_tick_once",
+    "CommerceStore", "default_commerce_path",
     "CartRecovery", "Cart", "RecoveryStep", "STEPS", "normalize_webhook",
     "MedusaError", "Store", "StoreManager",
     "provision_store", "provision_woocommerce", "generate_catalog",

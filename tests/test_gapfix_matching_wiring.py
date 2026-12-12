@@ -267,7 +267,8 @@ class ToolReachabilityTests(unittest.TestCase):
         # this lane (audit N4) added build_swarm; 806 after gapfix119
         # added matching.
         self.assertIn("matching", self.registry._tools)
-        self.assertEqual(len(self.registry._tools), 810)
+        # census #14 measured 890 (marketing+property+finance_status+3 ticks; pin was stale at 810)
+        self.assertEqual(len(self.registry._tools), 890)
 
     def test_tool_daily_per_surface(self):
         import tempfile

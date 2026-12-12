@@ -4227,6 +4227,15 @@ class PartnerRuntime(
                     ensure_dunning_job(self._scheduler)
                 except Exception as exc:  # noqa: BLE001 - optional
                     _log.warning("dunning job not registered: %s", exc)
+                # Marketing (census #14): weekly AEO tracking, daily
+                # guardrail evaluation over recorded metrics, 15m send
+                # queue drain. These registrars existed but nothing
+                # called them; ticks refuse honestly when unconfigured.
+                try:
+                    from ...marketing.jobs import ensure_marketing_jobs
+                    ensure_marketing_jobs(self._scheduler)
+                except Exception as exc:  # noqa: BLE001 - optional
+                    _log.warning("marketing jobs not registered: %s", exc)
                 # Ticket relay sync (discord-github-ticket-relay
                 # port): one durable "ticket relay sync" job (hourly)
                 # polling every open ticket's GitHub issue and posting

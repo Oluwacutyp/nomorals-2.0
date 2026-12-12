@@ -17,6 +17,7 @@ from typing import Any
 from ..core.logging_setup import get_logger
 from .budgets import month_key
 from .ledger import Ledger, extract_merchant, format_naira
+from .limits import apply_max, env_window_days
 from .style import current_theme, sparkline
 
 _log = get_logger("nomorals.finance")
@@ -84,6 +85,8 @@ class Insights:
 def _window(ledger: Ledger, days: int, now: float,
             offset_days: int = 0) -> list[Any]:
     end = now - offset_days * 86400
+    if days <= 0:  # 0 = all history up to ``end``
+        return ledger.transactions(until=end)
     start = end - days * 86400
     return ledger.transactions(since=start, until=end)
 
@@ -172,7 +175,8 @@ def upcoming_bills(ledger: Ledger, *, days: int = 14,
                    now: float | None = None) -> list[RecurringCharge]:
     """Recurring charges due within ``days``. Rocket Money's core view."""
     now = time.time() if now is None else now
-    txns = _window(ledger, 120, now)
+    txns = _window(ledger, env_window_days(
+        "NM_FINANCE_RECURRING_WINDOW_DAYS", 120), now)
     return [r for r in detect_recurring(txns, now=now)
             if 0 < r.next_due_ts - now <= days * 86400]
 
@@ -286,10 +290,12 @@ def compute_insights(
         burn_rate_kobo_per_day=int(burn),
         savings_rate=round(savings_rate, 3),
         runway_days=round(runway, 1) if runway is not None else None,
-        top_categories=sorted(by_cat.items(), key=lambda kv: kv[1],
-                              reverse=True)[:6],
-        top_merchants=sorted(by_merchant.items(), key=lambda kv: kv[1],
-                             reverse=True)[:6],
+        top_categories=apply_max(
+            sorted(by_cat.items(), key=lambda kv: kv[1], reverse=True),
+            "NM_FINANCE_TOP_N"),
+        top_merchants=apply_max(
+            sorted(by_merchant.items(), key=lambda kv: kv[1], reverse=True),
+            "NM_FINANCE_TOP_N"),
         recurring=detect_recurring(cur),
         trend_pct=round(trend, 3) if trend is not None else None,
     )

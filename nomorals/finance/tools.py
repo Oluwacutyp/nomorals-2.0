@@ -9,10 +9,12 @@ from .budgets import (
     BudgetStore,
     budget_status,
     finance_paths,
+    finance_store_path,
     month_key,
     weekly_digest,
 )
 from .ledger import Ledger, format_naira, parse_amount
+from .limits import clamp_window, env_window_days
 
 _log = get_logger(__name__)
 
@@ -129,18 +131,19 @@ def register(registry: Any) -> None:
         "finance_search",
         description=(
             "Full-text search over the ledger (notes, merchants, categories). "
-            "Args: query (text), limit (default 20)."
+            "Args: query (text), limit (default 20; 0 = every match, "
+            "no ceiling unless NM_FINANCE_SEARCH_MAX is set)."
         ),
         capability="finance",
         parameters={
             "query": "str — search text, e.g. 'netflix' or 'mama put'",
-            "limit": "int — max results (default 20)",
+            "limit": "int — max results (default 20; 0 = all)",
         },
     )
     def finance_search(context: Any, query: str = "",
                        limit: int = 20) -> dict[str, Any]:
         ledger, _ = _ledger_budgets(context)
-        hits = ledger.search(query, limit=max(1, min(100, int(limit or 20))))
+        hits = ledger.search(query, limit=int(limit) if limit else 0)
         return {"ok": True, "count": len(hits), "query": query,
                 "transactions": [
                     {"id": t.id, "amount": format_naira(t.amount_kobo),
@@ -217,12 +220,17 @@ def register(registry: Any) -> None:
                         for b in bills]}
         if action == "sync_alerts":
             from .alerts import AlertStore, sync_bill_alerts
-            result = sync_bill_alerts(AlertStore(), ledger, now=now)
+            result = sync_bill_alerts(
+                AlertStore(finance_store_path(getattr(context, "settings", None), "alerts.json")),
+                ledger, now=now,
+                settings=getattr(context, "settings", None))
             return {"ok": True, **result,
                     "text": f"watching {result['total']} recurring "
                             f"charge(s): {result['created']} new bill "
                             f"alert(s), {result['refreshed']} refreshed"}
-        txns = ledger.transactions(since=now - 120 * 86400)
+        _win = env_window_days("NM_FINANCE_RECURRING_WINDOW_DAYS", 120)
+        txns = ledger.transactions(
+            since=now - _win * 86400 if _win > 0 else None)
         recurring = detect_recurring(txns)
         return {"ok": True, "count": len(recurring),
                 "text": render_recurring(recurring),
@@ -276,9 +284,12 @@ def register(registry: Any) -> None:
         )
         ledger, _ = _ledger_budgets(context)
         store = UsageStore(ledger.path.parent / "subscription_usage.json")
-        window_days = 365
-        txns = ledger.transactions(kind="spend",
-                                   since=_t.time() - window_days * 86400)
+        window_days = env_window_days(
+            "NM_FINANCE_SUBSCRIPTIONS_WINDOW_DAYS", 365)
+        txns = ledger.transactions(
+            kind="spend",
+            since=(_t.time() - window_days * 86400
+                   if window_days > 0 else None))
         action = (action or "list").lower()
         if action == "used":
             merchant = (merchant or "").strip()
@@ -425,7 +436,8 @@ def register(registry: Any) -> None:
         paystack = getattr(context, "paystack", None)
         return confirm_send(staged_id, biometric_token or None,
                             context=context, paystack=paystack,
-                            recipients=RecipientStore())
+                            recipients=RecipientStore(
+                                settings=getattr(context, "settings", None)))
 
     @registry.register(
         "finance_balances",
@@ -458,7 +470,8 @@ def register(registry: Any) -> None:
             except Exception as _exc:
                 _log.debug("tools.finance_balances failed", exc_info=True)
         ov = cache.get(vault, rails=wanted)
-        snapshot_net_worth(ov)
+        snapshot_net_worth(ov,
+                           settings=getattr(context, "settings", None))
         return {
             "ok": True,
             "text": render_overview(ov),
@@ -502,10 +515,11 @@ def register(registry: Any) -> None:
     ) -> dict[str, Any]:
         from .alerts import AlertStore, add_alert, evaluate_alerts, render_alerts, sync_bill_alerts
         action = (action or "list").lower()
-        store = AlertStore()
+        store = AlertStore(finance_store_path(getattr(context, "settings", None), "alerts.json"))
         if action == "add":
             try:
-                a = add_alert(kind, target, threshold, market=market)
+                a = add_alert(kind, target, threshold, market=market,
+                              store=store)
             except ValueError as exc:
                 return {"ok": False, "error": str(exc)}
             return {"ok": True, "alert_id": a.id,
@@ -519,7 +533,9 @@ def register(registry: Any) -> None:
                     "snoozed_days": float(snooze_days or 7.0)}
         if action == "sync_bills":
             ledger, _ = _ledger_budgets(context)
-            result = sync_bill_alerts(store, ledger)
+            result = sync_bill_alerts(
+                store, ledger,
+                settings=getattr(context, "settings", None))
             return {"ok": True, **result}
         if action == "check":
             fired_msgs: list[str] = []
@@ -534,7 +550,9 @@ def register(registry: Any) -> None:
                     except Exception as exc:
                         _log.debug("tools._notify failed", exc_info=True)
 
-            result = evaluate_alerts(notify=_notify)
+            result = evaluate_alerts(
+                notify=_notify,
+                settings=getattr(context, "settings", None))
             return {"ok": True, "delivered": bool(deliver),
                     "messages": fired_msgs, **result}
         alerts = store.list()
@@ -561,7 +579,7 @@ def register(registry: Any) -> None:
     def finance_insights(context: Any, days: int = 30) -> dict[str, Any]:
         from .insights import compute_insights, render_insights, safe_to_spend
         ledger, _ = _ledger_budgets(context)
-        days = max(7, min(365, int(days or 30)))
+        days = clamp_window(int(days or 30))
         ins = compute_insights(ledger, window_days=days)
         safe = safe_to_spend(ledger)
         return {
@@ -610,7 +628,7 @@ def register(registry: Any) -> None:
     ) -> dict[str, Any]:
         from .goals import GoalStore, create_goal, goal_progress, render_goals
         ledger, _ = _ledger_budgets(context)
-        store = GoalStore()
+        store = GoalStore(finance_store_path(getattr(context, "settings", None), "goals.json"))
         action = (action or "list").lower()
         if action == "add":
             kobo = (parse_amount(str(amount))
@@ -620,7 +638,7 @@ def register(registry: Any) -> None:
                         "error": f"couldn't parse amount {amount!r}"}
             try:
                 g = create_goal(name, kobo, deadline=deadline,
-                                goal_type=goal_type)
+                                goal_type=goal_type, store=store)
             except ValueError as exc:
                 return {"ok": False, "error": str(exc)}
             return {"ok": True, "goal_id": g.id, "name": g.name,
@@ -694,7 +712,7 @@ def register(registry: Any) -> None:
                 else int(v) * 100
             return k if k and k > 0 else None
 
-        store = MandateStore()
+        store = MandateStore(finance_store_path(getattr(context, "settings", None), "mandates.json"))
         action = (action or "list").lower()
         if action == "issue":
             txn_kobo = _kobo(per_txn)
@@ -736,6 +754,27 @@ def register(registry: Any) -> None:
         mandates = store.list("owner")
         return {"ok": True, "count": len(mandates),
                 "mandates": [m.to_dict() for m in mandates]}
+
+    @registry.register(
+        "finance_status",
+        description=(
+            "Honest standalone status for the finance package: ledger "
+            "state, store counts, expected jobs (presence checked only "
+            "when a scheduler handle is on the context), price/FX/rail "
+            "backends (unprobed reads unknown, never zero), and every "
+            "NM_FINANCE_* cap/window knob with its effective value. "
+            "No args; never touches the network."
+        ),
+        capability="finance",
+        parameters={},
+    )
+    def finance_status(context: Any) -> dict[str, Any]:
+        from .standalone import finance_status as _status
+        from .standalone import render_finance_status
+
+        status = _status(context)
+        return {"ok": True, "text": render_finance_status(status),
+                **status}
 
     @registry.register(
         "finance_trade",
@@ -781,7 +820,8 @@ def register(registry: Any) -> None:
             if connector is None:
                 return {"ok": False,
                         "error": "no Exness connector available"}
-        desk = TradingDesk(connector, mode="paper")
+        desk = TradingDesk(connector, mode="paper",
+                           settings=getattr(context, "settings", None))
         action = (action or "stats").lower()
         try:
             if action == "size":

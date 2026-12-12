@@ -911,7 +911,8 @@ class AEOTracker:
                     key=lambda r: (r.get("created_at") is not None,
                                    r.get("created_at") or 0.0),
                     reverse=True)
-                rows = rows[: max(1, int(limit or 12))]
+                if limit and int(limit) > 0:
+                    rows = rows[:int(limit)]
                 keys = ("report_id", "brand", "share", "pairs",
                         "confirmed", "created_at")
                 return [{k: r.get(k) for k in keys} for r in rows]
@@ -922,8 +923,11 @@ class AEOTracker:
             if (brand or "").strip():
                 q += " WHERE brand = ?"
                 args.append(brand.strip())
-            q += " ORDER BY created_at DESC LIMIT ?"
-            args.append(max(1, int(limit or 12)))
+            if limit and int(limit) > 0:
+                q += " ORDER BY created_at DESC LIMIT ?"
+                args.append(int(limit))
+            else:  # limit <= 0 = unlimited
+                q += " ORDER BY created_at DESC"
             return [dict(r) for r in self._db.execute(q, args).fetchall()]
         except Exception as exc:  # noqa: BLE001
             record_failure("aeo.AEOTracker.history", exc)
@@ -1005,41 +1009,17 @@ AEO_WEEKLY_ACTION = "aeo_weekly_check"
 
 
 def ensure_weekly(scheduler) -> bool:
-    """Register the Monday-morning AEO check. Idempotent-ish. Never raises.
+    """Register the Monday-morning AEO check. Never raises.
 
-    Mirrors the ``saved_search`` seam: checks existing jobs by action,
-    then ``schedule_cron(task_id=..., cron_expr=..., action=...)``.
+    Delegates to ``marketing.jobs`` — the one registrar that speaks
+    both the durable scheduler (``add``/``list_jobs``, what the
+    partner runtime holds) and the legacy async ``schedule_cron``
+    scheduler. Churn-free: an identical job is left untouched, a
+    stale one is replaced exactly once.
     """
     try:
-        import asyncio
-
-        async def _ensure() -> bool:
-            try:
-                jobs = []
-                try:
-                    jobs = scheduler.list_jobs()  # type: ignore[attr-defined]
-                except Exception as exc:  # noqa: BLE001
-                    record_failure("aeo.ensure_weekly._ensure.list_jobs", exc)
-                for j in jobs or []:
-                    if getattr(j, "action", "") == AEO_WEEKLY_ACTION:
-                        return True
-                await scheduler.schedule_cron(  # type: ignore[attr-defined]
-                    task_id="aeo-weekly",
-                    cron_expr=AEO_CRON,
-                    action=AEO_WEEKLY_ACTION,
-                    parameters={},
-                )
-                return True
-            except Exception as exc:  # noqa: BLE001
-                record_failure("aeo.ensure_weekly._ensure", exc)
-                return False
-
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            return asyncio.run(_ensure())
-        _log.warning("aeo ensure_weekly inside a running loop")
-        return False
+        from .jobs import ensure_aeo_job
+        return bool(ensure_aeo_job(scheduler).get("ok"))
     except Exception:  # noqa: BLE001
         _log.debug("aeo ensure_weekly failed", exc_info=True)
         return False

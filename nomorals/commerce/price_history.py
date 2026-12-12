@@ -49,6 +49,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..core.logging_setup import get_logger
+from . import limits
 from ..storage.db import Database
 
 _log = get_logger(__name__)
@@ -1018,11 +1019,17 @@ class PriceHistoryStore:
                 "DELETE FROM price_points WHERE watch_id = ?"
                 " AND ts < ?", (watch_id, point.ts - 120 * 86400))
 
-    def history(self, watch_id: str, *, days: int = 60
+    def history(self, watch_id: str, *, days: int | None = None
                 ) -> list[PricePoint]:
-        """Price points for a watch, oldest first. Never raises."""
+        """Price points for a watch, oldest first. Never raises.
+
+        ``days=None`` resolves NM_COMMERCE_PRICE_HISTORY_DAYS
+        (default 60); ``days=0`` (or env 0) = all history."""
         try:
-            cutoff = self._now() - days * 86400
+            window = limits.price_history_days() if days is None \
+                else (days if days > 0 else None)
+            cutoff = (float("-inf") if window is None
+                      else self._now() - window * 86400)
             if self._port is not None:
                 docs = [d for d in self._child_docs("price_points",
                                                     watch_id)
@@ -1047,7 +1054,7 @@ class PriceHistoryStore:
             price_minor=r["price_minor"], currency=r["currency"] or "",
             in_stock=bool(r["in_stock"])) for r in rows]
 
-    def chart_for(self, watch_id: str, *, days: int = 60
+    def chart_for(self, watch_id: str, *, days: int | None = None
                   ) -> ChartResult | None:
         """Chart artifact from the watch's own journal, or None."""
         w = self.get(watch_id)

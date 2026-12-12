@@ -69,10 +69,18 @@ def ensure_trading_jobs(scheduler: Any) -> list[dict[str, Any]]:
          {"tool": "trading", "args": {"action": "pipeline_audit"}}),
     )
     out: list[dict[str, Any]] = []
-    have = {j.get("name") for j in scheduler.list_jobs()}
+    live = scheduler.list_jobs()
+    have = {j.get("name") for j in live}
     for name, spec, payload in jobs:
         if name in have:
-            out.append({"name": name, "already_scheduled": True})
+            # Idempotent by name ONLY: report copies/enabled so a
+            # disabled or duplicated job is visible, not silently
+            # counted as healthy.  Spec drift is not repaired here.
+            matches = [j for j in live if j.get("name") == name]
+            out.append({"name": name, "already_scheduled": True,
+                        "copies": len(matches),
+                        "enabled": [bool(m.get("enabled", True))
+                                    for m in matches]})
             continue
         job = scheduler.add(name, spec, "tool", payload, routine=True,
                             overlap_policy="skip")

@@ -98,6 +98,8 @@ from .commands.learn import _cmd_learn
 from .commands.legal import _cmd_legal
 from .commands.file import _cmd_file
 from .commands.matching import _cmd_matching
+from .commands.finance_commerce import (
+    _cmd_commerce, _cmd_ledger, _cmd_marketing, _cmd_property)
 from .commands.immune import _cmd_immune
 from .commands.impossible import _cmd_impossible
 from .commands.media import _cmd_media, _cmd_studio, _cmd_trendops
@@ -614,6 +616,10 @@ _COMMANDS: dict[str, _CommandSpec] = {
     "learn": _CommandSpec(_cmd_learn),
     "legal": _CommandSpec(_cmd_legal),
     "matching": _CommandSpec(_cmd_matching),
+    "ledger": _CommandSpec(_cmd_ledger),
+    "commerce": _CommandSpec(_cmd_commerce),
+    "marketing": _CommandSpec(_cmd_marketing),
+    "property": _CommandSpec(_cmd_property),
     "immune": _CommandSpec(_cmd_immune),
     "impossible": _CommandSpec(_cmd_impossible),
     "audio": _CommandSpec(_cmd_audio),

@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from .failures import record_failure
+from .limits import env_int
 
 
 # ── constants ─────────────────────────────────────────────────────────────
@@ -66,7 +67,9 @@ class Rule:
     action_param: float = 0.0    # scale percent (20 → +20%)
     action_text: str = ""        # label action: custom label text to apply
     max_delta_kobo: int = 0      # spend delta cap when budget unknown
-    cooldown_s: int = 86400      # min seconds between firings (default 24h)
+    cooldown_s: int = -1         # min s between firings; -1 = env default
+                                 # (NM_MARKETING_GUARDRAIL_COOLDOWN_S,
+                                 # unset 86400 protective, 0 = none)
     streak: int = 0              # consecutive evaluations where condition held
     last_fired_at: float = 0.0
     active: bool = True
@@ -75,6 +78,11 @@ class Rule:
     conditions: list = field(default_factory=list)  # [{metric, op, threshold, threshold_raw}]
     cond_op: str = "and"         # how conditions combine: and | or
     min_spend_kobo: int = 0      # don't judge before this spend (learning window)
+
+    def __post_init__(self) -> None:
+        if self.cooldown_s is None or int(self.cooldown_s) < 0:
+            self.cooldown_s = max(0, env_int(
+                "NM_MARKETING_GUARDRAIL_COOLDOWN_S", 86400))
 
 
 @dataclass
@@ -456,18 +464,26 @@ class GuardrailStore:
             return False
 
     def audit_log(self, limit: int = 20) -> list[dict[str, Any]]:
+        """Newest-first audit rows; limit <= 0 = all."""
         try:
             if self._port is not None:
                 docs = self._port.find_raw("audit")
                 docs.sort(key=lambda d: (d.get("ts") or 0,
                                          d.get("id") or 0),
                           reverse=True)
+                if limit and int(limit) > 0:
+                    docs = docs[:int(limit)]
                 return [{k: v for k, v in d.items() if k != "_id"}
-                        for d in docs[:limit]]
+                        for d in docs]
             if self._db is None:
                 return []
-            rows = self._db.execute(
-                "SELECT * FROM audit ORDER BY ts DESC LIMIT ?", (limit,)).fetchall()
+            if limit and int(limit) > 0:
+                rows = self._db.execute(
+                    "SELECT * FROM audit ORDER BY ts DESC LIMIT ?",
+                    (int(limit),)).fetchall()
+            else:
+                rows = self._db.execute(
+                    "SELECT * FROM audit ORDER BY ts DESC").fetchall()
             return [dict(r) for r in rows]
         except Exception as e:
             record_failure("guardrails.GuardrailStore.audit_log", e)
@@ -476,8 +492,9 @@ class GuardrailStore:
     # — metric history (the seam the module-level fatigue readers use) —
     def add_metric_snapshot(self, adset_id: str,
                             metrics_json: str) -> bool:
-        """Append one metric snapshot + prune rows older than 60
-        days, on whichever rung serves. Never raises."""
+        """Append one metric snapshot; prune only when
+        NM_MARKETING_METRIC_HISTORY_DAYS is set finite (unset/0 =
+        keep forever). Never raises."""
         try:
             if self._port is not None:
                 seq = self._port.next_id("metric_history")
@@ -485,11 +502,14 @@ class GuardrailStore:
                     "metric_history", f"{adset_id}:{seq}", {
                         "adset_id": adset_id, "ts": _now(),
                         "metrics_json": metrics_json})
-                cutoff = _now() - 60 * 86400.0
-                collection = f"{self._port.store_name}__metric_history"
-                for doc in self._port.find_raw("metric_history"):
-                    if (doc.get("ts") or 0) < cutoff:
-                        self._port.store.delete(collection, doc["_id"])
+                keep_days = max(0, env_int(
+                    "NM_MARKETING_METRIC_HISTORY_DAYS", 0))
+                if keep_days:
+                    cutoff = _now() - keep_days * 86400.0
+                    collection = f"{self._port.store_name}__metric_history"
+                    for doc in self._port.find_raw("metric_history"):
+                        if (doc.get("ts") or 0) < cutoff:
+                            self._port.store.delete(collection, doc["_id"])
                 return True
             if self._db is None:
                 return False
@@ -497,8 +517,12 @@ class GuardrailStore:
                 "INSERT INTO metric_history (adset_id, ts, metrics_json)"
                 " VALUES (?, ?, ?)",
                 (adset_id, _now(), metrics_json))
-            self._db.execute("DELETE FROM metric_history WHERE ts < ?",
-                             (_now() - 60 * 86400.0,))
+            keep_days = max(0, env_int(
+                "NM_MARKETING_METRIC_HISTORY_DAYS", 0))
+            if keep_days:
+                self._db.execute(
+                    "DELETE FROM metric_history WHERE ts < ?",
+                    (_now() - keep_days * 86400.0,))
             self._db.commit()
             return True
         except Exception as e:
@@ -566,7 +590,8 @@ def _row_to_rule(row: sqlite3.Row) -> Rule:
             action_param=float(row["action_param"] or 0),
             action_text=_col(row, "action_text"),
             max_delta_kobo=int(row["max_delta_kobo"] or 0),
-            cooldown_s=int(row["cooldown_s"] or 86400),
+            cooldown_s=(86400 if row["cooldown_s"] is None
+                            else int(row["cooldown_s"])),
             streak=int(row["streak"] or 0),
             last_fired_at=float(row["last_fired_at"] or 0),
             active=bool(row["active"]),
@@ -1055,7 +1080,9 @@ def _evaluate_rule(store: GuardrailStore, rule: Rule,
 
         # Alert actions notify only — no money moves, no mandate needed.
         if rule.action == "alert":
-            executed = True
+            # No executor = no alert channel wired: say so, don't
+            # report a delivered alert that never left the building.
+            executed = executor_fn is not None
             if executor_fn is not None:
                 try:
                     executed = bool(executor_fn(
@@ -1100,8 +1127,9 @@ def _evaluate_rule(store: GuardrailStore, rule: Rule,
                 store.mark_fired(rule.rule_id, label + " [mandate-blocked]")
                 return fa
 
-        # Execute.
-        executed = True
+        # Execute. No executor = no ad-platform backend wired: the
+        # action is recorded as NOT executed, never fake-fired.
+        executed = executor_fn is not None
         if executor_fn is not None:
             first = conds[0]
             params: dict[str, Any] = {"metric": first.get("metric"),
@@ -1120,9 +1148,14 @@ def _evaluate_rule(store: GuardrailStore, rule: Rule,
                 store.mark_fired(rule.rule_id, label + " [executor-failed]")
                 return fa
 
-        store.mark_fired(rule.rule_id, label)
-        return FiredAction(rule.rule_id, rule.adset_id, rule.action, detail,
-                           executed, ts=now)
+        store.mark_fired(
+            rule.rule_id,
+            label if executed else label + " [no executor configured]")
+        return FiredAction(
+            rule.rule_id, rule.adset_id, rule.action, detail, executed,
+            reason="" if executed else
+            "no ad-platform executor configured — action not executed",
+            ts=now)
     except Exception as e:
         record_failure("guardrails._evaluate_rule", e)
         return None
@@ -1175,7 +1208,7 @@ def execute_override(store: GuardrailStore, adset_id: str, action: str,
                 return fa
             detail += f" (+{pct:g}%)"
 
-        executed = True
+        executed = executor_fn is not None
         if executor_fn is not None:
             try:
                 executed = bool(executor_fn(action, adset_id, {"pct": pct, "override": True}))
@@ -1186,7 +1219,11 @@ def execute_override(store: GuardrailStore, adset_id: str, action: str,
                     store.log_audit(fa)
                 return fa
 
-        fa = FiredAction("", adset_id, action, detail, executed, override=True, ts=now)
+        fa = FiredAction(
+            "", adset_id, action, detail, executed,
+            reason="" if executed else
+            "no ad-platform executor configured — override not executed",
+            override=True, ts=now)
         if store is not None:
             store.log_audit(fa)
         return fa
@@ -1195,33 +1232,42 @@ def execute_override(store: GuardrailStore, adset_id: str, action: str,
                            reason=str(e), override=True, ts=now)
 
 
-def ensure_schedule(scheduler: Any) -> bool:
-    """Register the daily guardrail evaluation cron. Never raises."""
-    try:
-        import asyncio
+def recorded_metrics_fn(store: GuardrailStore):
+    """metrics_fn over the latest recorded snapshot per ad set.
 
-        async def _ensure() -> bool:
-            jobs = []
-            try:
-                jobs = scheduler.list_jobs()  # type: ignore[attr-defined]
-            except Exception as e:
-                record_failure("guardrails.ensure_schedule._ensure", e)
-                jobs = []
-            ids = {getattr(j, "task_id", getattr(j, "id", "")) for j in (jobs or [])}
-            if "guardrails_daily" not in ids:
-                await scheduler.schedule_cron(  # type: ignore[attr-defined]
-                    "guardrails_daily", "0 6 * * *", "guardrails.run", {})
-            return True
+    This is the production metric source that exists today: snapshots
+    recorded via ``record_metrics`` / ``add_metric_snapshot``. An ad
+    set with no snapshot yields {} (rule holds, streak resets) —
+    honestly no data, never invented numbers.
+    """
+    import json as _json
 
+    def _metrics(adset_id: str) -> dict:
         try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            loop = None
-        if loop is not None:
-            loop.create_task(_ensure())
-            return True
-        return bool(asyncio.run(_ensure()))
-    except Exception as e:
+            rows = store.metric_history_json(adset_id, 0.0)
+            if not rows:
+                return {}
+            data = _json.loads(rows[-1])
+            return data if isinstance(data, dict) else {}
+        except Exception as e:  # noqa: BLE001
+            record_failure("guardrails.recorded_metrics_fn", e)
+            return {}
+
+    return _metrics
+
+
+def ensure_schedule(scheduler: Any) -> bool:
+    """Register the daily guardrail evaluation job. Never raises.
+
+    Delegates to ``marketing.jobs`` — the one registrar that speaks
+    both the durable scheduler (``add``/``list_jobs``, what the
+    partner runtime holds) and the legacy async ``schedule_cron``
+    scheduler. Churn-free: an identical job is left untouched.
+    """
+    try:
+        from .jobs import ensure_guardrails_job
+        return bool(ensure_guardrails_job(scheduler).get("ok"))
+    except Exception as e:  # noqa: BLE001
         record_failure("guardrails.ensure_schedule", e)
         return False
 
@@ -1335,7 +1381,7 @@ def control_guardrails(tail: str, context=None, chat=None, **kwargs: Any) -> str
                     "\nspend actions still need an active adspend mandate to fire.")
 
         if low.startswith("preview"):
-            rows = preview(store)
+            rows = preview(store, recorded_metrics_fn(store))
             if not rows:
                 return "no active rules to preview."
             lines = ["🔍 guardrail dry run — what would fire right now:"]
@@ -1358,10 +1404,15 @@ def control_guardrails(tail: str, context=None, chat=None, **kwargs: Any) -> str
                     f"{sig['reason']}")
 
         if low.startswith("run"):
-            fired = evaluate(store)
+            if not store.list_rules(active_only=True):
+                return ("🛡️ guardrails checked — nothing fired (no active rules; "
+                        "/guardrails add … to arm one).")
+            fired = evaluate(store, recorded_metrics_fn(store))
             if not fired:
-                return "🛡️ guardrails checked — nothing fired."
-            return "🛡️ guardrails fired:\n" + "\n".join(format_fired(f) for f in fired)
+                return ("🛡️ guardrails checked against recorded metrics "
+                        "— nothing fired.")
+            return ("🛡️ guardrails evaluated:\n"
+                    + "\n".join(format_fired(f) for f in fired))
 
         if low.startswith("override"):
             body = rest[len("override"):].strip().split()

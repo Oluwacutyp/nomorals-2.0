@@ -16,6 +16,7 @@ from typing import Any
 
 from ..core.logging_setup import get_logger
 from .ledger import CATEGORIES, Ledger, format_naira
+from .limits import apply_max
 from .style import bar, current_theme, pct_color, status_dot
 
 _log = get_logger("nomorals.finance")
@@ -341,7 +342,8 @@ def weekly_digest(
     by_cat: dict[str, int] = {}
     for t in ledger.transactions(since=week_ago, until=now, kind="spend"):
         by_cat[t.category] = by_cat.get(t.category, 0) + t.amount_kobo
-    top = sorted(by_cat.items(), key=lambda kv: kv[1], reverse=True)[:5]
+    top = apply_max(sorted(by_cat.items(), key=lambda kv: kv[1],
+                           reverse=True), "NM_FINANCE_TOP_N")
     if top:
         lines.append("top categories:")
         for cat, amt in top:
@@ -371,12 +373,29 @@ def weekly_digest(
     return "\n".join(lines)
 
 
-def finance_paths(settings: Any = None) -> tuple[Path, Path]:
-    """(ledger_path, budgets_path) honoring the runtime settings home."""
+def finance_dir(settings: Any = None) -> Path:
+    """The one finance data directory, honoring the settings home.
+
+    Every store (ledger, budgets, alerts, goals, mandates,
+    recipients, journals, ...) lives here.  Callers that hold a
+    context/settings must derive store paths from this — a store
+    constructed with no path falls back to ``~/.nomorals/finance``,
+    which is a different directory when the runtime home differs
+    (the pre-census split-brain).
+    """
     if settings is not None:
         home = getattr(settings, "home_path", None)
         if home is not None:
-            base = Path(home) / "finance"
-            return base / "ledger.jsonl", base / "budgets.json"
-    base = Path.home() / ".nomorals" / "finance"
+            return Path(home) / "finance"
+    return Path.home() / ".nomorals" / "finance"
+
+
+def finance_store_path(settings: Any, filename: str) -> Path:
+    """Path of one finance store file inside :func:`finance_dir`."""
+    return finance_dir(settings) / filename
+
+
+def finance_paths(settings: Any = None) -> tuple[Path, Path]:
+    """(ledger_path, budgets_path) honoring the runtime settings home."""
+    base = finance_dir(settings)
     return base / "ledger.jsonl", base / "budgets.json"

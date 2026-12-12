@@ -31,7 +31,9 @@ from typing import Any, Callable
 
 from ..core.logging_setup import get_logger
 from ..core.storeguard import StoreUnreadableError, read_json_file
-from .budgets import BudgetStore, budget_status, finance_paths, month_key
+from .budgets import (BudgetStore, budget_status, finance_paths,
+                      finance_store_path, month_key)
+from .limits import env_cap_or_default, env_window_days
 from .ledger import Ledger
 
 _log = get_logger("nomorals.finance")
@@ -149,10 +151,10 @@ class AlertStore:
     the scheduler is the only writer; chat adds go through the same
     process."""
 
-    def __init__(self, path: str | Path | None = None) -> None:
+    def __init__(self, path: str | Path | None = None,
+                 settings: Any = None) -> None:
         if path is None:
-            _, budgets_path = finance_paths(None)
-            path = Path(budgets_path).parent / "alerts.json"
+            path = finance_store_path(settings, "alerts.json")
         self.path = Path(path)
         #: Set when the last _load found the file unreadable; while
         #: set, _save refuses rather than overwriting the quarantined
@@ -262,9 +264,14 @@ def add_alert(
         raise ValueError(f"threshold must be a number: {exc}") from exc
     if threshold <= 0:
         raise ValueError("threshold must be positive")
-    if kind == KIND_BUDGET_PCT and not 0 < threshold <= 5:
+    pct_max = env_cap_or_default("NM_FINANCE_ALERT_BUDGET_PCT_MAX", 5.0)
+    if kind == KIND_BUDGET_PCT and pct_max is not None \
+            and not 0 < threshold <= pct_max:
         raise ValueError("budget_pct threshold is a fraction (e.g. 0.8 = 80%)")
-    if kind == KIND_BILL_DUE and not 0 < threshold <= 90:
+    bill_max = env_cap_or_default(
+        "NM_FINANCE_ALERT_BILL_DUE_MAX_DAYS", 90.0)
+    if kind == KIND_BILL_DUE and bill_max is not None \
+            and not 0 < threshold <= bill_max:
         raise ValueError("bill_due threshold is days ahead (e.g. 3 = 3 days)")
     if kind == KIND_BILL_DUE:
         # Bills recur — a one-shot bill alert would die after the first
@@ -308,6 +315,7 @@ def evaluate_alerts(
     fx_fn: Callable[[str], float | None] | None = None,
     notify: Callable[[str, str], None] | None = None,
     now: float | None = None,
+    settings: Any = None,
 ) -> dict[str, Any]:
     """Check every enabled alert once. Returns {"checked", "fired", "details"}.
 
@@ -318,7 +326,7 @@ def evaluate_alerts(
     Never raises — a broken source marks the alert unchecked, not dead.
     """
     now = time.time() if now is None else now
-    store = store or AlertStore()
+    store = store or AlertStore(finance_store_path(settings, "alerts.json"))
     price_fn = price_fn or _default_price_fn
     fx_fn = fx_fn or _default_fx_fn
     fired: list[dict[str, Any]] = []
@@ -331,7 +339,6 @@ def evaluate_alerts(
         a.kind == KIND_BUDGET_PCT for a in store.list(enabled_only=True))
     if need_budgets:
         try:
-            settings = None
             ledger_path, budgets_path = finance_paths(settings)
             ledger = ledger or Ledger(ledger_path)
             budgets = budgets or BudgetStore(budgets_path)
@@ -347,9 +354,11 @@ def evaluate_alerts(
     if need_bills:
         try:
             from .insights import _window, detect_recurring
-            ledger_path, _ = finance_paths(None)
+            ledger_path, _ = finance_paths(settings)
             ledger = ledger or Ledger(ledger_path)
-            recurring = detect_recurring(_window(ledger, 120, now), now=now)
+            recurring = detect_recurring(_window(
+                ledger, env_window_days(
+                    "NM_FINANCE_RECURRING_WINDOW_DAYS", 120), now), now=now)
         except Exception:  # noqa: BLE001
             _log.debug("recurring snapshot failed", exc_info=True)
 
@@ -470,7 +479,8 @@ def _check_one(
 def sync_bill_alerts(store: AlertStore | None = None,
                      ledger: Ledger | None = None,
                      *, days_ahead: float = 7.0,
-                     now: float | None = None) -> dict[str, int]:
+                     now: float | None = None,
+                     settings: Any = None) -> dict[str, int]:
     """Auto-watch detected recurring bills (Rocket Money's core loop).
 
     Creates/refreshes a repeating ``bill_due`` alert for every recurring
@@ -480,10 +490,12 @@ def sync_bill_alerts(store: AlertStore | None = None,
     """
     from .insights import _window, detect_recurring
     now = time.time() if now is None else now
-    store = store or AlertStore()
-    ledger_path, _ = finance_paths(None)
+    store = store or AlertStore(finance_store_path(settings, "alerts.json"))
+    ledger_path, _ = finance_paths(settings)
     ledger = ledger or Ledger(ledger_path)
-    recurring = detect_recurring(_window(ledger, 120, now), now=now)
+    recurring = detect_recurring(_window(
+                ledger, env_window_days(
+                    "NM_FINANCE_RECURRING_WINDOW_DAYS", 120), now), now=now)
     existing = {a.target.strip().lower(): a
                 for a in store.list()
                 if a.kind == KIND_BILL_DUE}

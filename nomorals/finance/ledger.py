@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.logging_setup import get_logger
+from .limits import effective_limit, env_max
 
 _log = get_logger("nomorals.finance")
 
@@ -160,7 +161,9 @@ def extract_merchant(note: str) -> str:
     note = (note or "").strip()
     if not note:
         return ""
-    return note.split(",")[0].split("-")[0].strip()[:40]
+    merchant = note.split(",")[0].split("-")[0].strip()
+    cap = env_max("NM_FINANCE_MERCHANT_MAX_CHARS")
+    return merchant[: int(cap)] if cap is not None else merchant
 
 
 class MerchantMemory:
@@ -430,17 +433,24 @@ class Ledger:
         """
         return bool(self._memory()) and self._memory().learn(note, category)
 
-    def search(self, text: str, *, limit: int = 50) -> list[Transaction]:
-        """Full-text search over notes, merchants, and categories."""
+    def search(self, text: str, *,
+               limit: int | None = 50) -> list[Transaction]:
+        """Full-text search over notes, merchants, and categories.
+
+        ``limit`` None/<=0 returns every match; a positive limit is
+        honoured as asked (no hidden ceiling) unless
+        NM_FINANCE_SEARCH_MAX imposes one.
+        """
         needle = (text or "").strip().lower()
         if not needle:
             return []
+        effective = effective_limit(limit, "NM_FINANCE_SEARCH_MAX")
         out = []
         for t in self.transactions():
             hay = f"{t.note} {t.merchant} {t.category}".lower()
             if needle in hay:
                 out.append(t)
-                if len(out) >= limit:
+                if effective is not None and len(out) >= effective:
                     break
         return out
 

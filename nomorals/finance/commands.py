@@ -8,9 +8,12 @@ import time
 from datetime import date
 from typing import Any
 
-from .budgets import (BudgetStore, budget_status, finance_paths, month_key,
+from .budgets import (BudgetStore, budget_status, finance_paths,
+                      finance_store_path, month_key,
                       render_budget_grid)
 from .ledger import Ledger, format_naira, parse_amount
+from .limits import (apply_max, clamp_window, env_max,
+                     env_window_days)
 from ..core.logging_setup import get_logger
 
 _log = get_logger(__name__)
@@ -121,8 +124,7 @@ def control_mandate(tail: str, context: Any) -> str:
     from .mandate import (MandateStore, SCOPE_ALL, SCOPE_TRANSFER,
                           SCOPE_TRAVEL, mandate_remaining)
 
-    _, budgets_path = finance_paths(getattr(context, "settings", None))
-    store = MandateStore()
+    store = MandateStore(finance_store_path(getattr(context, "settings", None), "mandates.json"))
     parts = (tail or "").split()
     if not parts or parts[0].lower() == "list":
         mandates = store.list("owner")
@@ -229,10 +231,12 @@ def control_balances(tail: str, context: Any) -> str:
         rails = tuple(r.strip() for r in tail.split(",") if r.strip())
     try:
         ov = collect_balances(vault, rails=rails)
-        snapshot_net_worth(ov)
+        snapshot_net_worth(
+            ov, settings=getattr(context, "settings", None))
     except Exception as exc:
         return f"couldn't collect balances: {exc}"
-    return render_overview(ov) + "\n\n" + render_net_worth_trend()
+    return (render_overview(ov) + "\n\n" + render_net_worth_trend(
+        settings=getattr(context, "settings", None)))
 
 
 def _vault_from_context(context: Any) -> Any | None:
@@ -267,15 +271,16 @@ def control_alert(tail: str, context: Any) -> str:
     from .alerts import (AlertStore, add_alert, evaluate_alerts,
                          render_alerts, sync_bill_alerts)
 
+    settings = getattr(context, "settings", None)
     parts = (tail or "").split()
     if not parts or parts[0].lower() == "list":
-        alerts = AlertStore().list()
+        alerts = AlertStore(finance_store_path(settings, "alerts.json")).list()
         if not alerts:
             return "no alerts set.\n" + _ALERT_USAGE
         return render_alerts(alerts)
     verb = parts[0].lower()
     if verb == "remove" and len(parts) >= 2:
-        ok = AlertStore().remove(parts[1])
+        ok = AlertStore(finance_store_path(settings, "alerts.json")).remove(parts[1])
         return (f"alert {parts[1]} removed." if ok
                 else f"no alert {parts[1]!r} found.")
     if verb == "snooze" and len(parts) >= 2:
@@ -285,13 +290,13 @@ def control_alert(tail: str, context: Any) -> str:
                 days = float(parts[2])
             except ValueError:
                 return f"couldn't parse days {parts[2]!r}"
-        ok = AlertStore().snooze(parts[1], days=days)
+        ok = AlertStore(finance_store_path(settings, "alerts.json")).snooze(parts[1], days=days)
         return (f"alert {parts[1]} snoozed for {days:g} day(s)." if ok
                 else f"no alert {parts[1]!r} found.")
     if verb in ("sync-bills", "sync_bills"):
-        settings = getattr(context, "settings", None)
         ledger_path, _ = finance_paths(settings)
-        result = sync_bill_alerts(AlertStore(), Ledger(ledger_path))
+        result = sync_bill_alerts(AlertStore(finance_store_path(settings, "alerts.json")),
+                                  Ledger(ledger_path), settings=settings)
         return (f"watching {result['total']} recurring charge(s): "
                 f"{result['created']} new bill alert(s), "
                 f"{result['refreshed']} refreshed.")
@@ -301,7 +306,7 @@ def control_alert(tail: str, context: Any) -> str:
         def _notify(title: str, body: str) -> None:
             fired_msgs.append(f"{title}\n{body}")
 
-        result = evaluate_alerts(notify=_notify)
+        result = evaluate_alerts(notify=_notify, settings=settings)
         if result["fired"]:
             return ("checked "
                     f"{result['checked']} alert(s) — {result['fired']} fired:\n"
@@ -318,7 +323,8 @@ def control_alert(tail: str, context: Any) -> str:
             if p == "--market" and i + 1 < len(parts):
                 market = parts[i + 1]
         try:
-            a = add_alert(kind, target, threshold, market=market)
+            a = add_alert(kind, target, threshold, market=market,
+                          store=AlertStore(finance_store_path(settings, "alerts.json")))
         except ValueError as exc:
             return f"couldn't add alert: {exc}\n{_ALERT_USAGE}"
         return (f"alert set: {a.id}\n{a.describe()}\n"
@@ -337,7 +343,7 @@ def control_goal(tail: str, context: Any) -> str:
     settings = getattr(context, "settings", None)
     ledger_path, _ = finance_paths(settings)
     ledger = Ledger(ledger_path)
-    store = GoalStore()
+    store = GoalStore(finance_store_path(settings, "goals.json"))
     parts = (tail or "").split()
     if not parts or parts[0].lower() == "list":
         return render_goals(store.list(), ledger)
@@ -351,7 +357,7 @@ def control_goal(tail: str, context: Any) -> str:
         goal_type = parts[4] if len(parts) >= 5 else "target"
         try:
             g = create_goal(name, kobo, deadline=deadline,
-                            goal_type=goal_type)
+                            goal_type=goal_type, store=store)
         except ValueError as exc:
             return f"couldn't create goal: {exc}"
         return (f"goal set [{g.goal_type}]: {g.name} → "
@@ -397,9 +403,9 @@ def control_insights(tail: str, context: Any) -> str:
     tail = (tail or "").strip()
     if tail:
         try:
-            days = max(7, min(365, int(tail)))
+            days = clamp_window(int(tail))
         except ValueError:
-            return "usage: /insights [days]  (7–365)"
+            return "usage: /insights [days]"
     return render_insights(compute_insights(Ledger(ledger_path),
                                             window_days=days))
 
@@ -419,14 +425,17 @@ def control_recurring(tail: str, context: Any) -> str:
     if verb == "upcoming":
         return render_recurring(upcoming_bills(ledger, days=14))
     if verb in ("sync", "sync_alerts", "sync-bills"):
-        result = sync_bill_alerts(AlertStore(), ledger)
+        result = sync_bill_alerts(AlertStore(finance_store_path(settings, "alerts.json")), ledger,
+                                  settings=settings)
         return (f"watching {result['total']} recurring charge(s): "
                 f"{result['created']} new bill alert(s), "
                 f"{result['refreshed']} refreshed. I'll ping you before "
                 f"each one lands.")
     if verb != "list":
         return "usage: /recurring [list|upcoming|sync]"
-    txns = ledger.transactions(since=time.time() - 120 * 86400)
+    window = env_window_days("NM_FINANCE_RECURRING_WINDOW_DAYS", 120)
+    txns = ledger.transactions(
+        since=time.time() - window * 86400 if window > 0 else None)
     return render_recurring(detect_recurring(txns))
 
 
@@ -438,7 +447,19 @@ _SUBSCRIPTIONS_USAGE = ("usage: /subscriptions [list | upcoming [days] | "
                         "[url]]")
 
 # Detection window: a quarterly subscription needs two charges in view.
+# Legacy default; NM_FINANCE_SUBSCRIPTIONS_WINDOW_DAYS overrides
+# (0 = all history).
 _WINDOW_DAYS = 365
+
+
+def _subscriptions_window_days() -> int:
+    return env_window_days("NM_FINANCE_SUBSCRIPTIONS_WINDOW_DAYS",
+                           _WINDOW_DAYS)
+
+
+def _window_since(window_days: int) -> float | None:
+    return (time.time() - window_days * 86400
+            if window_days > 0 else None)
 
 
 # ── /subscriptions cancel — real cancellation ───────────────────────────
@@ -567,7 +588,7 @@ def perform_cancel(merchant: str, context: Any) -> str:
     channels = ChannelStore(ledger_path.parent / "subscription_channels.json")
     journal = CancelJournal(ledger_path.parent / "subscription_cancels.json")
     txns = ledger.transactions(kind="spend",
-                               since=time.time() - _WINDOW_DAYS * 86400)
+                               since=_window_since(_subscriptions_window_days()))
     subs, _ = audit(txns, usage_records=store.all())
     match = next((s for s in subs if s.merchant.lower() == merchant.lower()),
                  None)
@@ -654,7 +675,7 @@ def control_subscriptions(tail: str, context: Any) -> str:
         recorded = store.record(merchant, when)
         subs, _ = audit(
             ledger.transactions(kind="spend",
-                                since=time.time() - _WINDOW_DAYS * 86400),
+                                since=_window_since(_subscriptions_window_days())),
             usage_records=store.all())
         matched = any(s.merchant.lower() == merchant.lower() for s in subs)
         note = ("It is a detected subscription — the unused flag clears."
@@ -715,12 +736,12 @@ def control_subscriptions(tail: str, context: Any) -> str:
         days = 7
         if len(parts) > 1:
             try:
-                days = max(0, min(365, int(parts[1])))
+                days = clamp_window(int(parts[1]), minimum=0)
             except ValueError:
                 return _SUBSCRIPTIONS_USAGE
         _, reminders = audit(
             ledger.transactions(kind="spend",
-                                since=time.time() - _WINDOW_DAYS * 86400),
+                                since=_window_since(_subscriptions_window_days())),
             usage_records=store.all(), days_ahead=days)
         return render_reminders(reminders, days_ahead=days)
 
@@ -728,9 +749,9 @@ def control_subscriptions(tail: str, context: Any) -> str:
         return _SUBSCRIPTIONS_USAGE
     subs, _ = audit(
         ledger.transactions(kind="spend",
-                            since=time.time() - _WINDOW_DAYS * 86400),
+                            since=_window_since(_subscriptions_window_days())),
         usage_records=store.all())
-    return render_audit(subs, window_days=_WINDOW_DAYS)
+    return render_audit(subs, window_days=_subscriptions_window_days())
 
 
 # ── /trade ───────────────────────────────────────────────────────────────
@@ -757,7 +778,8 @@ def _trade_desk(context: Any) -> Any:
         except VaultLockedError as exc:
             raise RuntimeError(str(exc)) from exc
         connector = ExnessConnector(vault=vault)
-    return TradingDesk(connector, mode="paper")
+    return TradingDesk(connector, mode="paper",
+                       settings=getattr(context, "settings", None))
 
 
 def control_trade(tail: str, context: Any) -> str:
@@ -865,8 +887,11 @@ def control_import(tail: str, context: Any) -> str:
     lines = [f"imported {report['imported']} transaction(s)"]
     if report["skipped_duplicates"]:
         lines.append(f"skipped {report['skipped_duplicates']} duplicate(s)")
-    for err in report["errors"][:5]:
+    shown = apply_max(list(report["errors"]),
+                      "NM_FINANCE_ERRORS_SHOWN")
+    for err in shown:
         lines.append(f"  ! {err}")
-    if len(report["errors"]) > 5:
-        lines.append(f"  …and {len(report['errors']) - 5} more errors")
+    if len(shown) < len(report["errors"]):
+        lines.append(f"  …and {len(report['errors']) - len(shown)} "
+                     "more errors")
     return "\n".join(lines)

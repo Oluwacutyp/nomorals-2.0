@@ -43,6 +43,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from ..core.logging_setup import get_logger
+from . import limits
 
 _log = get_logger(__name__)
 
@@ -82,8 +83,13 @@ class Provider:
         if amount_minor <= 0:
             raise PaymentError("amount must be positive")
         fee = (amount_minor * self.fee_pct_bps) // 10_000 + self.fee_fixed_minor
-        if self.fee_cap_minor is not None:
-            fee = min(fee, self.fee_cap_minor)
+        # Published provider fee cap (descriptor data), overridable via
+        # NM_COMMERCE_FEE_CAP_<PROVIDER>_MINOR (0 = uncapped).
+        cap = limits.cap(
+            f"NM_COMMERCE_FEE_CAP_{self.name.upper().replace('-', '')}_MINOR",
+            self.fee_cap_minor)
+        if cap is not None:
+            fee = min(fee, cap)
         return fee
 
     def net_for(self, amount_minor: int) -> int:
@@ -235,9 +241,11 @@ class Dispute:
         }
 
 
-# Dunning: retry a failed subscription charge after 1, 3, then 7 days.
-# After the third failed retry the subscription goes past_due and stops
-# retrying automatically — a human (or the owner) decides next.
+# Dunning: retry a failed subscription charge after 1, 3, then 7 days
+# by default. Both the schedule (NM_COMMERCE_DUNNING_SCHEDULE_DAYS,
+# csv; the last delay repeats) and the retry cap before past_due
+# (NM_COMMERCE_DUNNING_MAX_RETRIES, protective default 3, 0=unlimited)
+# resolve through limits.py. This constant is the named default.
 DUNNING_SCHEDULE_DAYS: tuple[int, ...] = (1, 3, 7)
 
 #: Provider charge endpoints (real paths; only used when http is wired).
@@ -264,7 +272,10 @@ class PaymentGateway:
 
     def __init__(self, *, keys: dict[str, str] | None = None,
                  http: Callable[..., Any] | None = None,
-                 now: Callable[[], float] | None = None) -> None:
+                 now: Callable[[], float] | None = None,
+                 dunning_max_retries: int | None = None) -> None:
+        # None = env (limits.dunning_max_retries); 0 = unlimited.
+        self._dunning_max_retries = dunning_max_retries
         self._keys = dict(keys or {})
         self._http = http
         self._now = now or time.time
@@ -331,7 +342,9 @@ class PaymentGateway:
         if not (200 <= int(status) < 300):
             raise PaymentError(
                 f"{provider.name} charge rejected: HTTP {status}: "
-                f"{str(payload)[:200]}")
+                + limits.truncate(str(payload),
+                                  limits.error_payload_chars(),
+                                  label="provider error payload"))
         fee = provider.fee_for(amount_minor)
         payment = Payment(
             id="pay_" + uuid.uuid4().hex[:12], provider=provider.name.lower(),
@@ -451,10 +464,15 @@ class PaymentGateway:
         auto-retrying.
         """
         sub.failed_attempts += 1
-        idx = sub.failed_attempts - 1
-        if idx < len(DUNNING_SCHEDULE_DAYS):
-            sub.next_retry_at = (
-                self._now() + DUNNING_SCHEDULE_DAYS[idx] * 86400)
+        cap = (self._dunning_max_retries
+               if self._dunning_max_retries is not None
+               else limits.dunning_max_retries())
+        if cap is not None and cap <= 0:
+            cap = None  # explicit 0 = unlimited
+        schedule = limits.dunning_schedule_days()
+        if cap is None or sub.failed_attempts <= cap:
+            idx = min(sub.failed_attempts - 1, len(schedule) - 1)
+            sub.next_retry_at = self._now() + schedule[idx] * 86400
             sub.status = "active"
         else:
             sub.next_retry_at = 0.0
