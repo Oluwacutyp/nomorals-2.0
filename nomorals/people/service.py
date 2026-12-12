@@ -1,0 +1,355 @@
+"""People standalone service — one front door over PersonStore.
+
+Chat ``/people`` (``agents/partner/runtime_reach.py``) already
+existed, fed by the single importer ``migrate_from_relationships``;
+this layer is what the brain tool
+(``nomorals/tools/people_standalone.py``) and the console
+(``nm people``) share, over the same durable store
+(``<home>/data/people.sqlite``). It delegates to the existing spine
+— no second store, closeness stays derived by ``store.py``'s exact
+formula, notes stay append-only.
+
+Configuration (all user-configurable, no hard caps):
+
+* ``NM_PEOPLE_MAX_RESULTS`` — result cap for list/search/closeness;
+  ``0`` (the default) = unlimited. (Chat's ``list`` clamps to 50 and
+  ``show`` prints the last 10 notes; this service does neither
+  unless configured.)
+* ``NM_PEOPLE_MAX_NOTES`` — notes shown per person in ``show``;
+  ``0`` (the default) = all notes.
+* ``NM_PEOPLE_RECONNECT_DAYS`` — quiet-days threshold for reconnect
+  candidates. Default 30.
+* ``NM_PEOPLE_RECONNECT_MIN_CLOSENESS`` — closeness floor for
+  reconnect candidates. Default 0.4 (the store's own rule, now
+  configurable instead of baked in).
+
+Stdlib + sibling imports only (people is layer L2).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import re
+import time
+from pathlib import Path
+from typing import Any
+
+from .store import PersonStore
+
+__all__ = [
+    "PeopleService",
+    "person_buttons",
+    "people_config",
+    "render_people",
+    "render_people_status",
+    "render_person",
+    "slugify",
+]
+
+_UNBOUNDED = 10 ** 18
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    if raw is None or not str(raw).strip():
+        return default
+    try:
+        return int(float(raw))
+    except (TypeError, ValueError):
+        return default
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = os.environ.get(name)
+    if raw is None or not str(raw).strip():
+        return default
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return default
+
+
+def people_config() -> dict[str, Any]:
+    """Effective people-spine configuration (env over defaults)."""
+    return {
+        "max_results": max(0, _env_int("NM_PEOPLE_MAX_RESULTS", 0)),
+        "max_notes": max(0, _env_int("NM_PEOPLE_MAX_NOTES", 0)),
+        "reconnect_days": _env_float("NM_PEOPLE_RECONNECT_DAYS", 30.0),
+        "reconnect_min_closeness": _env_float(
+            "NM_PEOPLE_RECONNECT_MIN_CLOSENESS", 0.4),
+    }
+
+
+def _effective_limit(limit: int | None) -> int:
+    if limit is not None:
+        return _UNBOUNDED if int(limit) <= 0 else int(limit)
+    cap = people_config()["max_results"]
+    return _UNBOUNDED if cap <= 0 else cap
+
+
+def _home_of(context: Any = None, home: Any = None) -> Path | None:
+    if home:
+        return Path(os.path.expanduser(str(home)))
+    settings = getattr(context, "settings", None) if context is not None else None
+    for attr in ("home_path", "home", "workspace_dir"):
+        value = getattr(settings, attr, None)
+        if value:
+            return Path(os.path.expanduser(str(value)))
+    env_home = os.environ.get("NM_HOME")
+    if env_home:
+        return Path(os.path.expanduser(env_home))
+    return None
+
+
+def default_db_path(context: Any = None, home: Any = None) -> Path:
+    base = _home_of(context, home) or Path.cwd()
+    return base / "data" / "people.sqlite"
+
+
+def slugify(name: str) -> str:
+    """The same person_id slug chat ``/people add`` derives."""
+    return re.sub(r"[^a-z0-9]+", "_", (name or "").strip().lower()).strip("_")
+
+
+class PeopleService:
+    """Delegating service over :class:`PersonStore`."""
+
+    def __init__(self, store: PersonStore | None = None, *,
+                 db_path: str | Path | None = None,
+                 context: Any = None, home: Any = None) -> None:
+        self._owns = store is None
+        if store is not None:
+            self.store = store
+            self.db_path = str(getattr(store, "path", ":memory:"))
+        else:
+            path = Path(db_path) if db_path else default_db_path(context, home)
+            if str(path) != ":memory:":
+                path.parent.mkdir(parents=True, exist_ok=True)
+            self.db_path = str(path)
+            self.store = PersonStore(path)
+
+    @classmethod
+    def from_context(cls, context: Any = None) -> "PeopleService":
+        return cls(context=context)
+
+    def close(self) -> None:
+        if self._owns:
+            with contextlib.suppress(Exception):
+                self.store.close()
+
+    def __enter__(self) -> "PeopleService":
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.close()
+
+    # -- resolution ----------------------------------------------------
+    def resolve(self, ref: str) -> dict[str, Any] | None:
+        """Person by exact id, exact display name, or unique search hit.
+
+        Ambiguous refs return None; callers that need the candidate
+        list use :meth:`search` (chat lists matches the same way).
+        """
+        ref = (ref or "").strip()
+        if not ref:
+            return None
+        hit = self.store.get(ref)
+        if hit is not None:
+            return hit
+        found = self.store.search(ref)
+        exact = [r for r in found
+                 if (r.get("display_name") or "").lower() == ref.lower()]
+        if len(exact) == 1:
+            return self.store.get(exact[0]["person_id"])
+        if len(found) == 1:
+            return self.store.get(found[0]["person_id"])
+        return None
+
+    # -- actions -------------------------------------------------------
+    def list(self, *, limit: int | None = None) -> list[dict[str, Any]]:
+        """Closest first (the spine's own ordering)."""
+        return self.store.top_contacts(limit=_effective_limit(limit))
+
+    def search(self, query: str, *,
+               limit: int | None = None) -> list[dict[str, Any]]:
+        rows = self.store.search(query or "")
+        cap = _effective_limit(limit)
+        return rows if cap == _UNBOUNDED else rows[:cap]
+
+    def show(self, ref: str) -> dict[str, Any] | None:
+        person = self.resolve(ref)
+        if person is None:
+            return None
+        out = dict(person)
+        max_notes = people_config()["max_notes"]
+        notes = list(out.get("notes") or [])
+        out["notes_total"] = len(notes)
+        if max_notes > 0:
+            out["notes"] = notes[-max_notes:]
+        out["links"] = self.store.links_for(out["person_id"])
+        out["gifts"] = self.store.gifts_for(out["person_id"])
+        out["obligations"] = self.store.obligations_for(out["person_id"])
+        return out
+
+    def add(self, name: str, *, person_id: str = "") -> dict[str, Any]:
+        """Get-or-create a person (id defaults to the chat slug)."""
+        name = (name or "").strip()
+        pid = (person_id or "").strip() or slugify(name)
+        if not pid:
+            raise ValueError("give a name with letters in it")
+        return self.store.ensure(pid, name)
+
+    def note(self, ref: str, text: str) -> dict[str, Any] | None:
+        """Append a note to a resolved person; None when unresolved."""
+        person = self.resolve(ref)
+        if person is None:
+            return None
+        note_id = self.store.add_note(person["person_id"], text)
+        return {"person": self.store.get(person["person_id"]),
+                "note_id": note_id, "note": (text or "").strip()}
+
+    def closeness(self, ref: str = "", *, limit: int | None = None,
+                  now: float | None = None) -> dict[str, Any]:
+        """One person's closeness detail, or the whole ranking plus
+        reconnect candidates (close contacts gone quiet)."""
+        now = time.time() if now is None else float(now)
+        if (ref or "").strip():
+            person = self.resolve(ref)
+            if person is None:
+                return {"ok": False, "error": f"no one matching {ref!r}"}
+            return {"ok": True, "person": _closeness_row(person, now)}
+        cfg = people_config()
+        everyone = self.store.top_contacts(limit=_UNBOUNDED)
+        ranking = [_closeness_row(p, now) for p in everyone]
+        cap = _effective_limit(limit)
+        if cap != _UNBOUNDED:
+            ranking = ranking[:cap]
+        cutoff = now - cfg["reconnect_days"] * 86400
+        reconnect = [
+            _closeness_row(p, now) for p in everyone
+            if float(p.get("closeness") or 0)
+            >= cfg["reconnect_min_closeness"]
+            and max(float(p.get("last_inbound") or 0),
+                    float(p.get("last_outbound") or 0)) < cutoff
+        ]
+        return {"ok": True, "ranking": ranking,
+                "needs_reconnect": reconnect,
+                "reconnect_days": cfg["reconnect_days"],
+                "reconnect_min_closeness":
+                    cfg["reconnect_min_closeness"]}
+
+    def status(self, *, now: float | None = None) -> dict[str, Any]:
+        now = time.time() if now is None else float(now)
+        everyone = self.store.top_contacts(limit=_UNBOUNDED)
+        close = self.closeness(now=now)
+        return {
+            "ok": True,
+            "store": self.db_path,
+            "total": len(everyone),
+            "with_notes": sum(1 for p in everyone if p.get("notes")),
+            "closest": (_closeness_row(everyone[0], now)
+                        if everyone else None),
+            "needs_reconnect": len(close.get("needs_reconnect") or []),
+            "config": people_config(),
+        }
+
+
+def _closeness_row(person: dict[str, Any], now: float) -> dict[str, Any]:
+    last = max(float(person.get("last_inbound") or 0),
+               float(person.get("last_outbound") or 0))
+    return {
+        "person_id": person.get("person_id"),
+        "display_name": person.get("display_name") or person.get("person_id"),
+        "closeness": float(person.get("closeness") or 0),
+        "warmth": float(person.get("warmth") or 0),
+        "inbound_count": person.get("inbound_count", 0),
+        "outbound_count": person.get("outbound_count", 0),
+        "owner_initiated_count": person.get("owner_initiated_count", 0),
+        "days_quiet": (round((now - last) / 86400, 1) if last else None),
+        "last_topic": person.get("last_topic", ""),
+    }
+
+
+# ── designed rendering ───────────────────────────────────────────────
+
+def person_buttons(people: list[dict[str, Any]]) -> list[dict[str, str]]:
+    buttons = [
+        {"label": f"👤 {p.get('display_name') or p.get('person_id')}",
+         "command": f"/people show {p.get('display_name') or p['person_id']}"}
+        for p in people
+    ]
+    buttons.append({"label": "👥 Closest people",
+                    "command": "/people list"})
+    return buttons
+
+
+def render_people(people: list[dict[str, Any]], *,
+                  title: str = "people (closest first)") -> str:
+    lines = ["╭─ 👥 ─────────────────────────────",
+             f"│ {title} ({len(people)})",
+             "├──────────────────────────────────"]
+    if not people:
+        lines.append("│ no people recorded yet")
+        lines.append("│ start the spine: `/people add <name>`")
+    for p in people:
+        name = p.get("display_name") or p.get("person_id")
+        lines.append(
+            f"│  👤 {name} — closeness "
+            f"{float(p.get('closeness') or 0):.2f} · in "
+            f"{p.get('inbound_count', 0)}/out "
+            f"{p.get('outbound_count', 0)}")
+        lines.append(f"│     show: `/people show {name}` · "
+                     f"note: `/people note {name} <text>`")
+    lines.append("├──────────────────────────────────")
+    lines.append("│ `/people list` · `/people add <name>`")
+    lines.append("╰──────────────────────────────────")
+    return "\n".join(lines)
+
+
+def render_person(person: dict[str, Any]) -> str:
+    name = person.get("display_name") or person.get("person_id")
+    lines = ["╭─ 👤 ─────────────────────────────",
+             f"│ {name} (id {person.get('person_id')})",
+             "├──────────────────────────────────",
+             f"│ closeness {float(person.get('closeness') or 0):.2f}"
+             f" · warmth {float(person.get('warmth') or 0):.2f}"
+             f" · inbound {person.get('inbound_count', 0)}"
+             f" · outbound {person.get('outbound_count', 0)}"]
+    if person.get("last_topic"):
+        lines.append(f"│ last topic: {person['last_topic']}")
+    notes = person.get("notes") or []
+    if notes:
+        lines.append(f"│ notes ({person.get('notes_total', len(notes))}):")
+        lines.extend(f"│   - {n}" for n in notes)
+    for label, key in (("links", "links"), ("gifts", "gifts"),
+                       ("obligations", "obligations")):
+        rows = person.get(key) or []
+        if rows:
+            lines.append(f"│ {label}: {len(rows)}")
+    lines.append("├──────────────────────────────────")
+    lines.append(f"│ note: `/people note {name} <text>` · "
+                 "`/people list`")
+    lines.append("╰──────────────────────────────────")
+    return "\n".join(lines)
+
+
+def render_people_status(status: dict[str, Any]) -> str:
+    cfg = status["config"]
+    closest = status.get("closest") or {}
+    lines = ["╭─ 👥 ─────────────────────────────",
+             "│ people spine — status",
+             "├──────────────────────────────────",
+             f"│ people: {status['total']} · with notes: "
+             f"{status['with_notes']} · needs reconnect: "
+             f"{status['needs_reconnect']}",
+             f"│ closest: {closest.get('display_name') or '—'}"
+             + (f" ({closest['closeness']:.2f})" if closest else ""),
+             f"│ store: {status['store']}",
+             f"│ result cap: {cfg['max_results'] or 'unlimited'}"
+             f" · notes cap: {cfg['max_notes'] or 'unlimited'}",
+             "├──────────────────────────────────",
+             "│ `/people list` · `/people add <name>`",
+             "╰──────────────────────────────────"]
+    return "\n".join(lines)
+

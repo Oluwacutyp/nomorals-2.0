@@ -3501,6 +3501,12 @@ class ToolRegistry:
             "plugin_control",  # plugin system brain tool (plugins.bridge)
             "skill_package",  # executable skill packages (skills.service)
             "models_provision",  # Devon provisions herself
+            "health_standalone",  # health organ brain tool (census #15)
+            "household_standalone",  # shared household layer, owner-context
+            "identity_standalone",  # iddocs brain tool + expiry tick
+            "life_standalone",  # life archive brain tool
+            "people_standalone",  # people spine brain tool
+            "preferences_standalone",  # learned taste brain tool
             # the agent bridge registers last: agent modules own the real
             # implementations, and thin tools/ wrappers of the same name
             # must never shadow them (last registration wins).

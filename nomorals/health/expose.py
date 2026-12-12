@@ -161,24 +161,43 @@ def family_mode_blueprint() -> dict[str, Any]:
 
 def analyze_lifting_form(video_path: str, exercise: str, *,
                          vision: Any = None,
-                         store: Any = None) -> dict[str, Any]:
+                         store: Any = None,
+                         vision_mode: str | None = None) -> dict[str, Any]:
     """Analyse a lift video. Delegates to :func:`analyze_form`.
 
     ``vision`` is the injected vision callable ``(image_path, question)
-    -> str``. WITHOUT a supplied vision callable this returns
-    ``available=False`` honestly — it never fakes a vision read and
-    never silently falls back to a default vision model.
+    -> str``. ``vision_mode`` selects where vision comes from when no
+    callable is supplied (all options configurable, NM_HEALTH_FORM_VISION):
+
+    - ``"auto"`` — the real system vision seam (``nomorals.vision.seer``
+      via ``form._default_vision``); if no vision provider is usable the
+      analysis returns ``available=False`` with the honest reason.
+    - ``"injected"`` — only a caller-supplied callable; without one,
+      ``available=False``. This is the legacy default for this facade
+      when the knob is unset, so existing callers keep their contract.
+    - ``"off"`` — never run vision; ``available=False``.
+
+    The service / brain-tool / CLI / chat-control path passes
+    ``vision_mode="auto"`` (or the knob value) explicitly. Nothing is
+    ever faked: an unavailable vision path says so.
     """
-    if vision is None:
+    from .limits import form_vision_explicit, form_vision_mode
+    mode = (vision_mode or "").strip().lower()
+    if mode not in ("auto", "injected", "off"):
+        mode = form_vision_mode() if form_vision_explicit() else "injected"
+    if vision is None and mode != "auto":
+        why = ("Vision is off (NM_HEALTH_FORM_VISION=off) — cannot "
+               "analyse form. Nothing was faked." if mode == "off" else
+               "No vision callable supplied — cannot analyse form. "
+               "Supply vision=(image_path, question) -> str, or set "
+               "NM_HEALTH_FORM_VISION=auto to use the system Seer. "
+               "Nothing was faked.")
         return {"available": False, "exercise": exercise, "score": 0.0,
-                "band": "n/a",
-                "note": _with_disclaimer(
-                    "No vision callable supplied — cannot analyse form. "
-                    "Supply vision=(image_path, question) -> str to run "
-                    "the real analysis. Nothing was faked."),
-                "issues": []}
+                "band": "n/a", "vision_mode": mode,
+                "note": _with_disclaimer(why), "issues": []}
     analysis = analyze_form(video_path, exercise, vision=vision, store=store)
-    return {"available": analysis.available, "exercise": analysis.exercise,
+    return {"available": analysis.available, "vision_mode": mode,
+            "exercise": analysis.exercise,
             "score": analysis.score, "band": analysis.band,
             "note": _with_disclaimer(analysis.note),
             "issues": [{"checkpoint": i.checkpoint, "label": i.label,
@@ -321,18 +340,12 @@ def nigerian_foods() -> list[dict[str, Any]]:
 
 def health_commands() -> str:
     """The health CLI/chat command surface (functions, not a rebuild)."""
-    return (
-        "nm health — health patterns (tracking/coaching only)\n"
-        "  nm health meal <photo> — photo meal log (max 2 follow-ups)\n"
-        "  nm health form <video> <exercise> — lifting-form analysis "
-        "(needs a vision callable)\n"
-        "  nm health gate — recovery gate: refuse hard session on low readiness\n"
-        "  nm health burnout — 3-day burnout forecast (from readiness history)\n"
-        "  nm health proof <photo> — photo-proof challenge verification\n"
-        "  nm health prices — Nigerian price transparency\n"
-        "  nm health family — family-mode blueprint (design only)\n"
-        "Devon is not a doctor; nothing here diagnoses or prescribes."
-    )
+    from .service import ACTIONS
+    lines = ["nm health — health organ (tracking/coaching only)"]
+    lines += [f"  nm health {a}" for a in ACTIONS]
+    lines.append("Devon is not a doctor; nothing here diagnoses or "
+                 "prescribes.")
+    return "\n".join(lines)
 
 
 def guard_text(text: str) -> str:

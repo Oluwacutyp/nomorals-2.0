@@ -323,17 +323,22 @@ _Q_DRINK = "anything to drink with that? (water, zobo, soda, malt…)"
 
 
 def follow_up_questions(draft: MealDraft) -> list[str]:
-    """At most 2 questions, only about what the photo can't show."""
+    """Follow-ups only about what the photo can't show.
+
+    Count is configurable: NM_HEALTH_MEAL_MAX_QUESTIONS (protective
+    default 2, 0 = ask every applicable question).
+    """
     if not draft.ok:
         return []
+    from .limits import meal_max_questions
+    cap = meal_max_questions()
     questions: list[str] = []
     if any(i.oily for i in draft.items):
         questions.append(_Q_OIL)
     # Portion scale is almost never certain from a photo alone.
     questions.append(_Q_PORTION)
-    if len(questions) < 2:
-        questions.append(_Q_DRINK)
-    return questions[:2]
+    questions.append(_Q_DRINK)
+    return questions if not cap else questions[:cap]
 
 
 def format_draft_message(draft: MealDraft) -> str:

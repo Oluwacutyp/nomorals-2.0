@@ -1,5 +1,5 @@
 {
   "library": true,
-  "reason": "Identity document expiry tracker (vault refs only, owner-only). New in NEW_MODULES_17; CLI/chat wiring is follow-up.",
-  "owner_decision_needed": "Wire into CLI/chat (identity commands) or keep as import-only library."
+  "reason": "Identity document expiry tracker (vault refs only, owner-only). Wired: chat /iddocs (identity/chat.py), service layer identity/service.py with expiry-reminder job registrar, brain tool tools/identity_standalone.py, CLI cmdline/commands/iddocs.py. Marker kept for package-data/reachability tests; the package is reachable, not import-only.",
+  "owner_decision_needed": "None \u2014 wiring applied census #15 (registry, CLI, boot expiry job)."
 }

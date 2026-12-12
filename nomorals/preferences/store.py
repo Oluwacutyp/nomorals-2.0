@@ -71,6 +71,11 @@ DOMAIN_DESCRIPTORS: dict[str, dict[str, Any]] = {
         "axes": ["topic", "region", "depth", "tone", "source_type"],
         "description": "News / articles.",
     },
+    "search": {
+        "axes": ["source", "type", "language", "era"],
+        "description": "Federated search hits (which sources / kinds "
+                       "of result the owner actually wants first).",
+    },
 }
 
 
@@ -502,6 +507,46 @@ class PreferenceStore:
                          float(entry.get("created_at") or time.time())))
             store._conn.commit()
         return store
+
+    def clear_domain(self, domain: str) -> dict[str, int]:
+        """Erase learned weights + signals for one domain (owner reset).
+
+        Returns ``{"weights": n, "signals": n}`` removed.  Unknown
+        domain → zeros, nothing touched.
+        """
+        if domain not in DOMAIN_DESCRIPTORS:
+            return {"weights": 0, "signals": 0}
+        with self._lock:
+            if self._is_json:
+                weights = sum(len(v) for v in
+                              self._weights.pop(domain, {}).values())
+                before = len(self._signals)
+                self._signals = [s for s in self._signals
+                                 if s.get("domain") != domain]
+                self._save_json()
+                return {"weights": weights,
+                        "signals": before - len(self._signals)}
+            if self._port is not None:
+                weights = 0
+                for row in self._port.tables["preferences"].all():
+                    if row["domain"] == domain:
+                        self._port.tables["preferences"].delete(
+                            "\x1f".join((domain, row["axis"], row["value"])))
+                        weights += 1
+                signals = 0
+                for row in self._port.tables["preference_signals"].find(
+                        {"domain": domain}):
+                    self._port.tables["preference_signals"].delete(row["id"])
+                    signals += 1
+                return {"weights": weights, "signals": signals}
+            cur = self._conn.execute(
+                "DELETE FROM preferences WHERE domain = ?", (domain,))
+            weights = cur.rowcount
+            cur = self._conn.execute(
+                "DELETE FROM preference_signals WHERE domain = ?", (domain,))
+            signals = cur.rowcount
+            self._conn.commit()
+            return {"weights": weights, "signals": signals}
 
     def close(self) -> None:
         if not self._is_json and self._port is None:

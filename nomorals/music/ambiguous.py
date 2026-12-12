@@ -250,11 +250,30 @@ class AmbiguousChoice:
 
 
 def _ranked(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Candidates best first: measured score, then reported
-    popularity, then the order they arrived in."""
-    return sorted(rows, key=lambda r: (r.get("score") or 0.0,
-                                       r.get("popularity") or 0.0),
-                  reverse=True)
+    """Candidates best first: measured score (+ learned-taste
+    adjustment), then reported popularity, then arrival order.
+
+    The preference reader hook (NM_PREFS_READER_MODE=boost|filter|off,
+    default boost) nudges the measured score by what the owner taught
+    Devon via /prefs like|dislike music … — genre/era taste moves
+    which version of a bare-title request plays.  Failure-isolated:
+    no learned taste (or any reader error) leaves the historic
+    score/popularity order byte-for-byte."""
+    try:
+        from ..preferences.reader import score_adjustment
+
+        adjusted = [(r, score_adjustment("music", r)) for r in rows]
+        kept = [(r, adj) for r, adj in adjusted if adj is not None]
+        pool = kept if kept else [(r, adj or 0.0) for r, adj in adjusted]
+        return [r for r, _adj in sorted(
+            pool,
+            key=lambda ra: ((ra[0].get("score") or 0.0) + (ra[1] or 0.0),
+                            ra[0].get("popularity") or 0.0),
+            reverse=True)]
+    except Exception:  # noqa: BLE001 - taste never breaks play
+        return sorted(rows, key=lambda r: (r.get("score") or 0.0,
+                                           r.get("popularity") or 0.0),
+                      reverse=True)
 
 
 def _discover_weights(rows: list[dict[str, Any]],

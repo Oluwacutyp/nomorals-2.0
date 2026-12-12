@@ -1,5 +1,5 @@
 {
   "library": true,
-  "reason": "SQLite identity spine promoted from social/relationships.py. New in NEW_MODULES_17; callers migrate to it as follow-up.",
-  "owner_decision_needed": "Migrate commitments/gifts/groups/family callers onto the spine, or keep as import-only library."
+  "reason": "SQLite identity spine promoted from social/relationships.py. Wired: chat /people (runtime_reach, incl. migrate importer), service layer people/service.py, brain tool tools/people_standalone.py, CLI cmdline/commands/people.py over <home>/data/people.sqlite. Marker kept for package-data/reachability tests; the package is reachable, not import-only.",
+  "owner_decision_needed": "Migrating commitments/gifts/groups/family callers onto the spine remains a follow-up; wiring applied census #15."
 }

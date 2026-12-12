@@ -25,8 +25,8 @@ from nomorals.core import failure_store as _failure_store
 __all__ = ["Failure", "record_failure", "recent_failures",
            "failure_count", "clear_failures", "format_failures"]
 
-#: Ring size: enough to see a failing site's history, small enough to
-#: never grow. Oldest entries drop off silently by design.
+#: Legacy default only; effective ring size limits.failure_ledger_max()
+#: (NM_HEALTH_FAILURE_LEDGER_MAX, protective default 200, 0 = unlimited).
 _MAX_FAILURES = 200
 
 
@@ -40,7 +40,7 @@ class Failure:
     message: str
 
 
-_ledger: deque[Failure] = deque(maxlen=_MAX_FAILURES)
+_ledger: deque[Failure] = deque()  # trimmed to the configured cap on write
 _lock = threading.Lock()
 _total = 0
 
@@ -78,6 +78,10 @@ def record_failure(site: str, exc: BaseException) -> None:
     with _lock:
         _ensure_loaded()
         _ledger.append(entry)
+        from .limits import failure_ledger_max
+        _cap = failure_ledger_max()
+        while _cap and len(_ledger) > _cap:
+            _ledger.popleft()
         _total += 1
         _store.save(
             [{"ts": f.ts, "site": f.site, "exc_type": f.exc_type,
@@ -89,7 +93,7 @@ def recent_failures(limit: int = 20) -> list[Failure]:
     with _lock:
         _ensure_loaded()
         items = list(_ledger)
-    return items[::-1][:max(0, limit)]
+    return items[::-1] if limit <= 0 else items[::-1][:limit]  # 0 = all
 
 
 def failure_count() -> int:

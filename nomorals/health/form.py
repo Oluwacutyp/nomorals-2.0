@@ -82,7 +82,8 @@ FORM_DISCLAIMER = (
     "form coaching, not medical advice: this is movement feedback from "
     "video only — it can't assess health or injuries. " + TRAINING_DISCLAIMER)
 
-#: Frames extracted per video (cheap + enough for qualitative form).
+#: Protective default frames per video. Effective cap:
+#: limits.form_max_frames() (NM_HEALTH_FORM_MAX_FRAMES, 0 = all frames).
 _MAX_FRAMES = 3
 
 #: Image suffixes usable directly as single "frames".
@@ -631,7 +632,7 @@ def _default_vision() -> VisionFn:
     return seer.see
 
 
-def _frames_for(video_path: str, max_frames: int = _MAX_FRAMES
+def _frames_for(video_path: str, max_frames: int | None = None
                 ) -> tuple[list[str] | None, str]:
     """Video → up-to-N frame image paths. Never raises.
 
@@ -647,12 +648,18 @@ def _frames_for(video_path: str, max_frames: int = _MAX_FRAMES
         if not ffmpeg:
             return (None, "can't pull frames from video — ffmpeg isn't "
                           "available here. Send a photo/frame instead.")
+        if max_frames is None:
+            from .limits import form_max_frames
+            max_frames = form_max_frames()
         tmpdir = tempfile.mkdtemp(prefix="form_frames_")
-        pattern = os.path.join(tmpdir, "frame_%02d.jpg")
+        pattern = os.path.join(tmpdir, "frame_%04d.jpg")
+        cmd = [ffmpeg, "-y", "-loglevel", "error", "-i", str(p),
+               "-vf", "fps=1"]
+        if max_frames:  # 0 = unlimited: every 1fps frame
+            cmd += ["-frames:v", str(max_frames)]
+        cmd.append(pattern)
         try:
-            subprocess.run(
-                [ffmpeg, "-y", "-loglevel", "error", "-i", str(p),
-                 "-vf", "fps=1", "-frames:v", str(max_frames), pattern],
+            subprocess.run(cmd,
                 timeout=60, check=False,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except Exception:  # noqa: BLE001

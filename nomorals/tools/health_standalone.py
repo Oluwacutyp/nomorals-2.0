@@ -1,0 +1,59 @@
+"""The ``health`` brain tool — Devon's health organ for the brain.
+
+One tool, one ``action``: status | caps | log | timeline | summary |
+search | ask | readiness | week | patterns | route | costs | prep |
+visited | exercise | meal | form | gait | gate | burnout | proof |
+family | failures | help. Every action runs the same
+``nomorals.health.service.health_action`` control chat (``/health``)
+and the console (``nm health``) run, over the same owner-scoped
+timeline — an event logged by the brain shows in chat, and vice versa.
+
+Tracking/coaching only — Devon is not a doctor; nothing here
+diagnoses or prescribes. Form/gait analysis uses the real Seer vision
+seam (NM_HEALTH_FORM_VISION=auto|injected|off) and reports honestly
+when vision is unavailable.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from ..core.policy import Capability
+from ..health.service import ACTIONS, health_action
+
+__all__ = ["register"]
+
+
+def register(registry: Any) -> None:
+    @registry.register(
+        "health",
+        description=(
+            "The owner's health organ (tracking/coaching only, never "
+            "diagnosis): " + " | ".join(ACTIONS) + ". status = data + "
+            "readiness + caps at a glance; log/timeline/summary/search "
+            "over the owner's health timeline; ask/readiness/week over "
+            "synced biometrics (honest no-data when nothing is synced); "
+            "patterns = mood/sleep correlations; route/costs/prep/"
+            "visited = care navigation + pre/post-visit packets; meal = "
+            "photo meal logging; form/gait = vision movement analysis; "
+            "gate/burnout = recovery gating and forecast; caps = every "
+            "NM_HEALTH_* limit knob (0 = unlimited)."
+        ),
+        capability=Capability.DB_WRITE,
+        parameters={
+            "action": "str — " + " | ".join(ACTIONS),
+            "text": ("str — log text, search query, ask question, route "
+                     "symptoms, visited notes, or exercise tail"),
+            "days": "int — summary/patterns window (default 30, 0 = all)",
+            "limit": "int — timeline/search/failures rows (0 = all)",
+            "path": "str — photo/video path (meal|form|gait|proof)",
+            "exercise": "str — movement name for form (e.g. squat)",
+        },
+    )
+    def health(action: str = "status", text: str = "",
+               days: int = 30, limit: int = 50, path: str = "",
+               exercise: str = "") -> dict[str, Any]:
+        return health_action(action, text=text, days=int(days or 0)
+                             if days is not None else 30,
+                             limit=int(limit or 0), path=path,
+                             exercise=exercise)

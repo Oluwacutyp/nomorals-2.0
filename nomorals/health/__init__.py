@@ -1,4 +1,10 @@
-"""Patient-side health timeline. Tracking only — Devon is not a doctor."""
+"""Patient-side health timeline. Tracking only — Devon is not a doctor.
+
+Standalone surfaces: ``service.health_action`` / ``control_health``
+(chat ``/health`` incl. status+caps), ``nm health`` CLI, and the
+``health`` brain tool — all over the same engines. Caps live in
+``limits`` (NM_HEALTH_* knobs, 0 = unlimited).
+"""
 
 from .coach import (
     guard_coaching,
@@ -160,7 +166,17 @@ from .timeline import (
     sparkline,
 )
 
+from .limits import limits_report, render_limits
+from .service import ACTIONS as HEALTH_ACTIONS
+from .service import control_health, health_action, health_buttons
+
 __all__ = [
+    "HEALTH_ACTIONS",
+    "control_health",
+    "health_action",
+    "health_buttons",
+    "limits_report",
+    "render_limits",
     "BANNED_PHRASES",
     "EVENT_TYPES",
     "HealthEvent",

@@ -1,1 +1,5 @@
-{"library":true,"owner_decision_needed":"Mongo cutover: inject the sidecar port (life-archive__life_events) at cutover, or keep the native SQLite path as the store.","reason":"Owner-only personal archive timeline. Wired 2026-11-16 (audit gap R1-17): /life list|add|show|search over LifeArchive at <home>/data/life.sqlite."}
+{
+  "library": true,
+  "reason": "Owner-only append-only life archive. Wired: chat /life (runtime_reach), service layer life/service.py, brain tool tools/life_standalone.py, CLI cmdline/commands/life.py over <home>/data/life.sqlite. Marker kept for package-data/reachability tests; the package is reachable, not import-only.",
+  "owner_decision_needed": "Mongo sidecar port injection at cutover remains a separate decision; wiring applied census #15."
+}
