@@ -362,7 +362,30 @@ def federated_search(
             "(or NM_SEARCH_FUSION)"
         )
 
-    names = list(sources) if sources else valid_source_names()
+    if sources:
+        names = list(sources)
+    else:
+        # Default fan-out (NM_SEARCH_FANOUT): local-web excludes the
+        # OSINT/browser sources, whose network/Chromium calls must be
+        # asked for explicitly; all = historic 28-source fan-out;
+        # local = Devon's own stores only.
+        _fanout = os.environ.get("NM_SEARCH_FANOUT", "").strip() or "local-web"
+        if _fanout == "all":
+            names = valid_source_names()
+        elif _fanout == "local":
+            names = [n for n in valid_source_names()
+                     if not n.startswith(("web_", "osint_"))]
+        elif _fanout == "local-web":
+            names = [n for n in valid_source_names()
+                     if not n.startswith("osint_")]
+        else:
+            raise SearchError(
+                f"unknown NM_SEARCH_FANOUT {_fanout!r}; "
+                "all|local-web|local")
+        if adapters is not None:
+            # Prebuilt adapters define the universe; never demand
+            # sources the caller didn't build.
+            names = [n for n in names if n in adapters]
     valid = valid_source_names()
     for name in names:
         if name not in valid:

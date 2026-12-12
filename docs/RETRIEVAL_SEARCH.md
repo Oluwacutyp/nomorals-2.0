@@ -63,3 +63,19 @@ what to set (`NM_SEARXNG_URL`, `NM_TAVILY_API_KEY`, …).
 - Keyword/semantic/hybrid top-1: 12/12, 12/12→11/12, 12/12
   (signed hashing flips one paraphrase query on the tiny fixture;
   hybrid unchanged). Harder fixture: 6/6 all modes both.
+
+## Late census follow-ups (same round)
+
+- Default fan-out is now `local-web` (`NM_SEARCH_FANOUT=all|local-web|local`):
+  OSINT/browser sources (network + rendered Chromium) are explicit-only,
+  never launched by a plain search. Explicit `sources=` always honoured.
+- Two silently-broken internal callers fixed: pumpdesk attention
+  (`sources=["web"]` invalid + `resp.results` nonexistent) and
+  dev-answer retrieval (context-free federated search used to raise;
+  adapters now probe-report unavailable instead).
+- `web_search` freshness (d|w|m|y) was a dead parameter — now real
+  per-engine recency params (DDG `df`, Brave `tf`, Bing age filter),
+  with `freshness_applied` naming the engines that honour it.
+- Backend result ceilings (`min(limit,10/20)`) → `NM_SEARCH_BACKEND_MAX_RESULTS`,
+  0 = unlimited default.
+- All new knobs registered `direct:` in the config env map.

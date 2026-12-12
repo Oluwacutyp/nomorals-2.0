@@ -135,6 +135,14 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+def _backend_limit(limit: int, historic_cap: int) -> int:
+    """Per-backend result ceiling: NM_SEARCH_BACKEND_MAX_RESULTS
+    (0 = unlimited, the default — the API's own cap still applies
+    server-side); set it to restore a client-side ceiling."""
+    cap = _env_int("NM_SEARCH_BACKEND_MAX_RESULTS", 0)
+    return min(limit, cap) if cap > 0 else limit
+
+
 def _timeout(default: float = 10.0) -> float:
     raw = _env("NM_WEB_TIMEOUT", "WEB_TIMEOUT")
     try:
@@ -917,7 +925,7 @@ class TavilyWebSource(_KeyedWebSource):
         status, body = _http(
             "POST", "https://api.tavily.com/search",
             json_body={
-                "query": query, "max_results": min(limit, 10),
+                "query": query, "max_results": _backend_limit(limit, 10),
                 "search_depth": "basic", "include_answer": False,
                 "include_raw_content": False,
             },
@@ -954,7 +962,7 @@ class SerperWebSource(_KeyedWebSource):
     def _fetch(self, query: str, limit: int) -> list[dict[str, Any]]:
         status, body = _http(
             "POST", "https://google.serper.dev/search",
-            json_body={"q": query, "num": min(limit, 20)},
+            json_body={"q": query, "num": _backend_limit(limit, 20)},
             headers={"X-API-KEY": self._api_key()},
             timeout=_timeout(),
         )
@@ -987,7 +995,7 @@ class ExaWebSource(_KeyedWebSource):
             "POST", "https://api.exa.ai/search",
             json_body={
                 "query": query,
-                "numResults": min(limit, 10),
+                "numResults": _backend_limit(limit, 10),
                 "contents": {"highlights": True},
             },
             headers={"x-api-key": self._api_key()},
@@ -1035,7 +1043,7 @@ class BraveWebSource(_KeyedWebSource):
     def _fetch(self, query: str, limit: int) -> list[dict[str, Any]]:
         status, body = _http(
             "GET", "https://api.search.brave.com/res/v1/web/search",
-            params={"q": query, "count": min(limit, 20), "safesearch": "moderate"},
+            params={"q": query, "count": _backend_limit(limit, 20), "safesearch": "moderate"},
             headers={"X-Subscription-Token": self._api_key()},
             timeout=_timeout(),
         )

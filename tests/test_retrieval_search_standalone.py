@@ -162,3 +162,39 @@ def test_type_aware_lane_wired():
         bm25_fn=lambda q, l: [("x1", "project alpha")],
         entities={"p1": "person", "x1": "project"})
     assert hits[0].id == "p1"
+
+
+def test_default_fanout_excludes_osint(monkeypatch):
+    from nomorals.search.federated import federated_search
+    from nomorals.search.model import SearchResult
+
+    class Fake:
+        name = "memory"
+        result_type = "memory"
+        def probe(self):
+            return None
+        def search(self, q, *, limit, since=None, before=None):
+            return [SearchResult(query=q, title="t", snippet="s",
+                                 source="memory", type="memory",
+                                 raw_score=1.0)]
+    monkeypatch.delenv("NM_SEARCH_FANOUT", raising=False)
+    resp = federated_search("cats", adapters={"memory": Fake()})
+    assert not any(n.startswith("osint_")
+                   for n in resp.sources_searched)
+    assert not any(n.startswith("osint_") for n in resp.sources_skipped)
+
+
+def test_context_free_federated_search():
+    from nomorals.search.federated import federated_search
+
+    resp = federated_search("cats", sources=["web_tavily"])
+    assert "web_tavily" in resp.sources_skipped  # no key, honest skip
+
+
+def test_freshness_params_real():
+    from nomorals.tools.web import _engine_url
+
+    assert "df=w" in _engine_url("duckduckgo", "cats", "w")
+    assert "tf=pw" in _engine_url("brave", "cats", "w")
+    assert "age-lt10080" in _engine_url("bing", "cats", "w")
+    assert "df=" not in _engine_url("duckduckgo", "cats", "")

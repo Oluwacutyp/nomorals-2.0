@@ -94,9 +94,11 @@ def default_search_fn(context: Any) -> Callable:
         try:
             from ...search.federated import federated_search
             resp = federated_search(query, context=context,
-                                    sources=["web"], limit=limit)
+                                    sources=["web_searxng", "web_ddgs", "web_tavily",
+                                     "web_serper", "web_exa", "web_brave"],
+                                    limit=limit)
             out = []
-            for r in getattr(resp, "results", []) or []:
+            for r in getattr(resp, "hits", []) or []:
                 prov = getattr(r, "provenance", {}) or {}
                 out.append({
                     "title": getattr(r, "title", ""),
