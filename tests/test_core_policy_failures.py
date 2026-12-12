@@ -60,12 +60,12 @@ def test_store_round_trip():
     assert [e["site"] for e in entries] == ["site0", "site1", "site2"]
 
 
-def test_store_cap_enforced_on_disk():
+def test_store_unlimited_by_default():
     store = fs.Store("core")
     assert store.save(_entries(250), 250) is True
     entries, total = fs.Store("core").load()
-    assert len(entries) == 200
-    assert entries[0]["site"] == "site50"
+    assert len(entries) == 250  # unlimited default (core round)
+    assert entries[0]["site"] == "site0"
     assert entries[-1]["site"] == "site249"
     assert total == 250
 
@@ -198,20 +198,20 @@ def test_ledger_concurrent_records_no_loss_beyond_cap():
         t.join()
     assert errors == []
     assert cf.failure_count() == 400
-    assert len(cf.recent_failures(1000)) == 200
+    assert len(cf.recent_failures(1000)) == 400
     entries, total = cf._store.load()
-    assert len(entries) == 200
+    assert len(entries) == 400
     assert total == 400
 
 
-def test_ledger_ring_cap_drops_oldest_silently():
+def test_ledger_ring_unlimited_by_default():
     for i in range(250):
         cf.record_failure(f"core.ring{i}", ValueError("boom"))
     assert cf.failure_count() == 250
     ring = cf.recent_failures(1000)
-    assert len(ring) == 200
+    assert len(ring) == 250
     assert ring[0].site == "core.ring249"
-    assert ring[-1].site == "core.ring50"
+    assert ring[-1].site == "core.ring0"
 
 
 # ---- Restart (subprocess) -------------------------------------------------

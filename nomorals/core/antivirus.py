@@ -61,6 +61,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .limits import env_limit
 from .logging_setup import get_logger
 
 _log = get_logger(__name__)
@@ -125,9 +126,10 @@ _CHUNK = 1024 * 1024
 #: NM_AV_TIMEOUT_CLAMAV_S override one engine at a time.
 _DEFAULT_TIMEOUT_S = 300.0
 
-#: Default cap on files in one directory scan (a huge tree must not
-#: hang the caller; the verdict says when it stopped early).
-_DEFAULT_MAX_FILES = 1000
+#: Default cap on files in one directory scan: 0 = unlimited (a
+#: capped scan must never read as plain clean — see scan_path).
+#: NM_CORE_ANTIVIRUS_MAX_FILES sets a finite cap.
+_DEFAULT_MAX_FILES = 0
 
 
 def _engine_timeout_s(engine: str) -> float:
@@ -337,6 +339,7 @@ class ScanVerdict:
     quarantined_to: str = ""        # quarantine path, "" when not moved
     detail: str = ""                # one human line: why this verdict
     scanned_at: float = 0.0         # epoch seconds
+    truncated: bool = False         # directory scan stopped at cap
     results: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
@@ -349,6 +352,7 @@ class ScanVerdict:
             "quarantined_to": self.quarantined_to,
             "detail": self.detail,
             "scanned_at": self.scanned_at,
+            "truncated": self.truncated,
             "results": list(self.results),
         }
 
@@ -656,15 +660,20 @@ def scan_file(path: str | Path, *, engine: str | None = None,
 def scan_path(target: str | Path, *, engine: str | None = None,
               quarantine_dir: str | Path | None = None,
               timeout_s: float | None = None,
-              max_files: int = _DEFAULT_MAX_FILES) -> ScanVerdict:
+              max_files: int | None = None) -> ScanVerdict:
     """Scan a file or a directory (walked, sorted, aggregate verdict).
 
     Infected if any file is infected; unknown if any file is unknown
     and none is infected; clean otherwise. Files under the quarantine
-    dir itself are never re-scanned. Stops after ``max_files`` files
-    and says so in the detail. ``timeout_s`` None means each file
-    takes its engine's own timeout (see ``scan_file``).
+    dir itself are never re-scanned. ``max_files``: explicit arg,
+    else ``NM_CORE_ANTIVIRUS_MAX_FILES``, else unlimited (0). A scan
+    stopped at a finite cap is ``truncated`` and its verdict is
+    ``unknown`` (never plain ``clean``) unless a file was infected —
+    unscanned files have no determination. ``timeout_s`` None means
+    each file takes its engine's own timeout (see ``scan_file``).
     """
+    cap = (env_limit("NM_CORE_ANTIVIRUS_MAX_FILES", _DEFAULT_MAX_FILES)
+           if max_files is None else max(0, int(max_files)))
     root = Path(target)
     now = time.time()
     qdir = Path(quarantine_dir) if quarantine_dir else None
@@ -691,10 +700,10 @@ def scan_path(target: str | Path, *, engine: str | None = None,
             dirnames[:] = [d for d in dirnames
                            if (here / d).resolve() != qdir_resolved]
         for name in sorted(filenames):
-            files.append(here / name)
-            if len(files) >= max_files:
+            if cap > 0 and len(files) >= cap:
                 truncated = True
                 break
+            files.append(here / name)
         if truncated:
             break
     results: list[ScanVerdict] = []
@@ -705,14 +714,15 @@ def scan_path(target: str | Path, *, engine: str | None = None,
     verdicts = [r.verdict for r in results]
     if "infected" in verdicts:
         verdict = "infected"
-    elif "unknown" in verdicts:
+    elif "unknown" in verdicts or truncated:
         verdict = "unknown"
     else:
         verdict = "clean"
     threats = sorted({r.threat for r in results if r.threat})
     detail = f"scanned {len(results)} file(s)"
     if truncated:
-        detail += f" (stopped at the {max_files}-file cap)"
+        detail += (f" (TRUNCATED at the {cap}-file cap; unscanned "
+                   "files remain — verdict is not clean)")
     if threats:
         detail += f"; threats: {', '.join(threats)}"
     out = ScanVerdict(
@@ -722,6 +732,7 @@ def scan_path(target: str | Path, *, engine: str | None = None,
         path=str(root),
         detail=detail,
         scanned_at=now,
+        truncated=truncated,
         results=[r.to_dict() for r in results],
     )
     if qdir is not None:

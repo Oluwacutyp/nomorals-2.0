@@ -109,20 +109,28 @@ class WasteFinding:
 @dataclass
 class WasteReport:
     findings: list[WasteFinding] = field(default_factory=list)
+    #: Total tokens in the analyzed context.  Findings overlap (the same
+    #: tokens can be duplicated, stale, low-entropy and oversized at
+    #: once), so totals are de-overlapped in ``analyze`` and capped here:
+    #: reclaimable can never exceed the context it came from.
+    total_tokens: int = 0
 
     @property
     def total_wasted(self) -> int:
-        return sum(f.wasted_tokens for f in self.findings)
+        total = sum(f.wasted_tokens for f in self.findings)
+        return min(total, self.total_tokens) if self.total_tokens else total
 
     @property
     def total_reclaimable(self) -> int:
-        return sum(f.reclaimable_tokens for f in self.findings)
+        total = sum(f.reclaimable_tokens for f in self.findings)
+        return min(total, self.total_tokens) if self.total_tokens else total
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "findings": [f.to_dict() for f in self.findings],
             "total_wasted": self.total_wasted,
             "total_reclaimable": self.total_reclaimable,
+            "total_tokens": self.total_tokens,
         }
 
     def summary(self) -> str:
@@ -204,17 +212,69 @@ class WasteDetector:
     def analyze(
         self, built: BuiltContext, budget: ContextBudget | None = None
     ) -> WasteReport:
-        report = WasteReport()
-        report.findings.extend(self._find_duplicates(built))
-        report.findings.extend(self._find_near_duplicates(built))
-        report.findings.extend(self._find_low_entropy(built))
-        report.findings.extend(self._find_stale_history(built))
-        report.findings.extend(
+        findings: list[WasteFinding] = []
+        findings.extend(self._find_duplicates(built))
+        findings.extend(self._find_near_duplicates(built))
+        findings.extend(self._find_low_entropy(built))
+        findings.extend(self._find_stale_history(built))
+        findings.extend(
             self._find_oversized(built, budget or ContextBudget.default()))
-        # Reclaimable can never exceed wasted, by construction each finding
-        # obeys it; sort biggest-first for readability.
+        total_tokens = sum(
+            s.tokens for s in built.sections if not s.dropped)
+        report = WasteReport(total_tokens=total_tokens)
+        report.findings = self._deoverlap(findings, built)
+        # Biggest-first for readability.
         report.findings.sort(key=lambda f: f.reclaimable_tokens, reverse=True)
         return report
+
+    @staticmethod
+    def _deoverlap(
+        findings: list[WasteFinding], built: BuiltContext
+    ) -> list[WasteFinding]:
+        """Cap overlapping findings so their sum stays honest.
+
+        Detectors run independently, so one span of tokens can be counted
+        as duplicate + stale + low-entropy + oversized simultaneously and
+        the naive sum can exceed the whole context.  Each section's tokens
+        can be claimed at most once across all findings (in detector
+        order: exact duplicates claim first, oversized last); a finding
+        whose claim is fully overlapped by earlier ones is dropped, and
+        partial overlaps shrink both its wasted and reclaimable counts.
+        Invariant: ``sum(reclaimable) <= total context tokens``.
+        """
+        section_tokens: dict[str, int] = {}
+        for section in built.sections:
+            if not section.dropped:
+                section_tokens[section.name] = (
+                    section_tokens.get(section.name, 0) + section.tokens)
+        claimed: dict[str, int] = {name: 0 for name in section_tokens}
+        kept: list[WasteFinding] = []
+        for finding in findings:
+            # Near-duplicate findings name several sections joined by "+".
+            involved = [n for n in finding.section.split("+")
+                        if n in section_tokens]
+            if not involved:
+                involved = [finding.section]
+                section_tokens.setdefault(finding.section, 0)
+                claimed.setdefault(finding.section, 0)
+            available = sum(
+                max(0, section_tokens[n] - claimed[n]) for n in involved)
+            reclaimable = min(finding.reclaimable_tokens,
+                              finding.wasted_tokens, available)
+            if reclaimable <= 0:
+                continue
+            finding.reclaimable_tokens = reclaimable
+            finding.wasted_tokens = min(finding.wasted_tokens, available)
+            remaining = reclaimable
+            for name in involved:
+                take = min(remaining,
+                           max(0, section_tokens[name] - claimed[name]))
+                claimed[name] += take
+                remaining -= take
+                if remaining <= 0:
+                    break
+            kept.append(finding)
+        return kept
 
     # ── duplicated tool outputs ───────────────────────────────────────────
     def _find_duplicates(self, built: BuiltContext) -> list[WasteFinding]:

@@ -74,6 +74,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from .errors import NoMoralsError, PaymentRequired, ValidationError
+from .limits import clip_display, env_limit, tail
 
 __all__ = [
     "CATEGORIES",
@@ -125,8 +126,18 @@ COSTS: dict[str, dict[str, int]] = {
 #: so a missed delivery is always recoverable by polling.
 WEBHOOK_RETRY_DELAYS_S: tuple[float, ...] = (60.0, 120.0, 240.0)
 
-#: Attempts a job gets before it goes ``dead``.
+#: Attempts a job gets before it goes ``dead``. A job submitted
+#: with ``max_attempts=0`` retries without bound (never ``dead``
+#: from attempt exhaustion); the default stays 3.
 DEFAULT_MAX_ATTEMPTS = 3
+
+
+def _row_max_attempts(row: dict[str, Any]) -> int:
+    try:
+        value = int(row.get("max_attempts", DEFAULT_MAX_ATTEMPTS))
+    except (TypeError, ValueError):
+        return DEFAULT_MAX_ATTEMPTS
+    return value if value >= 0 else DEFAULT_MAX_ATTEMPTS
 
 #: Terminal states older than this are swept from an in-memory-only
 #: store's registry (debugging visibility without unbounded growth).
@@ -363,7 +374,11 @@ class WalletStore:
             return
         _atomic_write_json(Path(self.path), {
             "balance": self._balance,
-            "bills": self._bills[-500:],
+            # Bills kept on disk: default unlimited;
+            # NM_CORE_INFERENCE_BILLS_KEPT (0 = unlimited) bounds it.
+            "bills": tail(
+                self._bills,
+                env_limit("NM_CORE_INFERENCE_BILLS_KEPT", 0)),
         })
 
     def balance(self) -> int:
@@ -534,8 +549,9 @@ class InferenceJob:
             first_started_at=row.get("first_started_at"),
             result=row.get("result"),
             attempts=int(row.get("attempts", 0) or 0),
-            max_attempts=int(row.get("max_attempts", DEFAULT_MAX_ATTEMPTS)
-                             or DEFAULT_MAX_ATTEMPTS),
+            # Preserve an explicit 0 (= unlimited attempts); only a
+            # missing/unparsable value falls back to the default.
+            max_attempts=_row_max_attempts(row),
             cost_credits=int(row.get("cost_credits", 0) or 0),
             billed=bool(row.get("billed", False)),
             bill=row.get("bill"),
@@ -718,8 +734,10 @@ class InferenceJobStore:
         params = dict(params or {})
         cost = estimate_cost(category, params)
         if not isinstance(max_attempts, int) or isinstance(max_attempts, bool) \
-                or max_attempts < 1:
-            raise ValidationError("max_attempts must be a positive integer")
+                or max_attempts < 0:
+            raise ValidationError(
+                "max_attempts must be a non-negative integer "
+                "(0 = unlimited attempts)")
         with self._lock:
             if token in self._by_idempotency:
                 existing = self._by_idempotency[token]
@@ -913,7 +931,8 @@ class InferenceJobStore:
         """``started`` → ``complete_failure``. The category is the
         machine-readable reason; the message (when given) is recorded
         on the result for humans."""
-        result = {"error": str(message or "")[:500]} if message else None
+        result = ({"error": clip_display(str(message or ""), 500)}
+                  if message else None)
         return self.transition(token, InferenceJobStatus.COMPLETE_FAILURE,
                                failure_category=failure_category,
                                result=result)
@@ -932,7 +951,8 @@ class InferenceJobStore:
                     f"{job.status}")
             job.attempts += 1
             target = (InferenceJobStatus.DEAD
-                      if job.attempts >= job.max_attempts
+                      if job.max_attempts > 0
+                      and job.attempts >= job.max_attempts
                       else InferenceJobStatus.ATTEMPT_FAILED)
             # transition() re-locks (RLock) and re-reads the job.
             return self.transition(token, target,

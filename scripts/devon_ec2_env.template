@@ -159,7 +159,6 @@
 # Devon power mode default ON (owner standing rule).
 # NM_PARTNER_POWER_DEFAULT_ON=
 # Config key read by Devon code.
-# NM_PARTNER_MEMORY_ENABLED=
 # Config key read by Devon code.
 # NM_PARTNER_LEXICON_SEED=
 # Config key read by Devon code.
@@ -242,7 +241,6 @@
 # Discord channels. Comma-separated.
 # NM_CHAT_DISCORD_CHANNELS=
 # Config key read by Devon code.
-# NM_CHAT_DISCORD_WEBHOOK=
 # 0/1 - WhatsApp adapter.
 # NM_CHAT_WHATSAPP_ENABLED=
 # WhatsApp outbox directory.
@@ -489,29 +487,17 @@
 # ── 10. SOCIAL / GITHUB / EMAIL / CLOUD ─────────────────────────────────────────────────────────────
 
 # Mastodon token.
-# NM_SOCIAL_MASTODON_TOKEN=
 # Config key read by Devon code.
-# NM_SOCIAL_MASTODON_DOMAIN=
 # Bluesky handle.
-# NM_SOCIAL_BLUESKY_HANDLE=
 # Bluesky app password.
-# NM_SOCIAL_BLUESKY_APP_PASSWORD=
 # Social Telegram token (legacy social adapter - prefer NM_CHAT_* bot tokens).
-# NM_SOCIAL_TELEGRAM_TOKEN=
 # Discord webhook URL.
-# NM_SOCIAL_DISCORD_WEBHOOK=
 # X API key.
-# NM_SOCIAL_X_API_KEY=
 # X API secret.
-# NM_SOCIAL_X_API_SECRET=
 # X access token.
-# NM_SOCIAL_X_ACCESS_TOKEN=
 # X access secret.
-# NM_SOCIAL_X_ACCESS_SECRET=
 # Reddit client ID.
-# NM_SOCIAL_REDDIT_CLIENT_ID=
 # Reddit client secret.
-# NM_SOCIAL_REDDIT_CLIENT_SECRET=
 # GitHub token (alias NM_API_GITHUB_TOKEN).
 # NM_GITHUB_TOKEN=
 # GitHub token for backup/repo ops.

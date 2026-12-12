@@ -45,12 +45,12 @@ def test_store_round_trip(tmp_path):
     assert [e["site"] for e in entries] == ["site0", "site1", "site2"]
 
 
-def test_store_cap_enforced_on_disk():
+def test_store_unlimited_by_default():
     store = fs.Store("voice")
     assert store.save(_entries(250), 250) is True
     entries, total = fs.Store("voice").load()
-    assert len(entries) == 200
-    assert entries[0]["site"] == "site50"
+    assert len(entries) == 250  # unlimited default (core round)
+    assert entries[0]["site"] == "site0"
     assert entries[-1]["site"] == "site249"
     assert total == 250
 
@@ -187,9 +187,9 @@ def test_ledger_concurrent_records_no_loss_beyond_cap():
         t.join()
     assert errors == []
     assert voice.failure_count() == 400
-    assert len(voice.recent_failures(1000)) == 200
+    assert len(voice.recent_failures(1000)) == 400
     entries, total = voice._store.load()
-    assert len(entries) == 200
+    assert len(entries) == 400
     assert total == 400
 
 
@@ -244,14 +244,14 @@ def test_restart_clear_is_gone(tmp_path):
     assert data["sites"] == []
 
 
-def test_restart_total_preserved_and_cap_holds(tmp_path):
+def test_restart_total_preserved_unlimited(tmp_path):
     home = tmp_path / "home"
     assert _run_subprocess(home, _record_code(250)).returncode == 0
     proc = _run_subprocess(home, _READ_CODE)
     assert proc.returncode == 0, proc.stderr
     data = json.loads(proc.stdout.strip().splitlines()[-1])
     assert data["count"] == 250
-    assert len(data["sites"]) == 200
+    assert len(data["sites"]) == 250
     assert data["sites"][0] == "site249"
 
 

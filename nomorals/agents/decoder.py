@@ -156,6 +156,11 @@ def sweep_quarantine(store: Any, *,
     """
     if budget is None:
         budget = quarantine_budget_bytes()
+    if budget == 0:  # 0 = unlimited, never evict for budget
+        return {"budget_bytes": 0, "resident_bytes": 0,
+                "resident_bytes_after": 0, "evicted": [],
+                "bytes_reclaimed": 0, "error": None,
+                "unlimited": True}
     result: dict[str, Any] = {
         "budget_bytes": budget, "resident_bytes": 0,
         "resident_bytes_after": 0, "evicted": [], "bytes_reclaimed": 0,

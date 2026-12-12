@@ -11,8 +11,11 @@ truncated, and where the token deltas are.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import time
+from urllib.parse import quote, unquote
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +33,22 @@ __all__ = [
 _SCHEMA_VERSION = 1
 
 
+def _json_safe(value: Any) -> Any:
+    """Best-effort JSON-safe copy: tuples->lists, exotic values->str.
+
+    Snapshot meta is free-form (ordering, cache plan, rot report, ...);
+    one non-serializable value must not make the whole snapshot unsavable,
+    but it is stringified explicitly rather than silently dropped.
+    """
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, dict):
+        return {str(k): _json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(v) for v in value]
+    return str(value)
+
+
 def snapshot_to_dict(built: BuiltContext, name: str) -> dict:
     return {
         "schema": _SCHEMA_VERSION,
@@ -39,8 +58,13 @@ def snapshot_to_dict(built: BuiltContext, name: str) -> dict:
         "total_tokens": built.total_tokens,
         "over_budget": built.over_budget,
         "budget_total": built.budget_total,
-        "dropped": built.dropped,
-        "truncated": built.truncated,
+        "dropped": list(built.dropped),
+        "truncated": list(built.truncated),
+        # Build metadata (ordering, tagged, cache plan, missing-keep
+        # report, ...) round-trips with the snapshot; it used to be lost.
+        "meta": _json_safe(dict(built.meta)),
+        "missing_keep": _json_safe(dict(getattr(built, "missing_keep", {}))),
+        "over_allocation": list(getattr(built, "over_allocation", [])),
         "sections": [
             {
                 "name": s.name,
@@ -51,28 +75,86 @@ def snapshot_to_dict(built: BuiltContext, name: str) -> dict:
                 "truncated": s.truncated,
                 "dropped": s.dropped,
                 "volatile": s.volatile,
-                "meta": s.meta,
+                "meta": _json_safe(dict(s.meta)),
+                "missing_keep": list(s.missing_keep),
+                "over_allocation": s.over_allocation,
             }
             for s in built.sections
         ],
     }
 
 
+def _invalid(reason: str) -> ValueError:
+    return ValueError(f"invalid context snapshot: {reason}")
+
+
 def snapshot_from_dict(data: dict) -> BuiltContext:
-    sections = [
-        Section(
-            name=s["name"],
-            content=s.get("content", ""),
-            priority=s.get("priority", 50.0),
-            load_bearing=bool(s.get("load_bearing", False)),
-            keep=tuple(s.get("keep") or ()),
-            truncated=bool(s.get("truncated", False)),
-            dropped=bool(s.get("dropped", False)),
-            volatile=bool(s.get("volatile", False)),
-            meta=dict(s.get("meta") or {}),
-        )
-        for s in data.get("sections", [])
-    ]
+    """Restore a :class:`BuiltContext`, validating the schema first.
+
+    Raises ``ValueError`` with a specific reason for anything malformed
+    (wrong type, missing/unsupported schema version, sections that are
+    not a list of named objects, ...) instead of a bare ``KeyError`` /
+    ``TypeError`` from deep inside the restore.
+    """
+    if not isinstance(data, dict):
+        raise _invalid(f"expected a JSON object, got {type(data).__name__}")
+    schema = data.get("schema")
+    if schema is None:
+        raise _invalid("missing 'schema' version")
+    if not isinstance(schema, int) or isinstance(schema, bool):
+        raise _invalid(f"'schema' must be an integer, got {schema!r}")
+    if schema != _SCHEMA_VERSION:
+        raise _invalid(
+            f"unsupported schema version {schema} "
+            f"(this build reads version {_SCHEMA_VERSION})")
+    for key in ("text",):
+        if key in data and not isinstance(data[key], str):
+            raise _invalid(f"'{key}' must be a string")
+    for key in ("total_tokens", "budget_total"):
+        if key in data and not isinstance(data[key], (int, float)):
+            raise _invalid(f"'{key}' must be a number")
+    for key in ("dropped", "truncated", "over_allocation"):
+        if key in data and not (
+                isinstance(data[key], list)
+                and all(isinstance(v, str) for v in data[key])):
+            raise _invalid(f"'{key}' must be a list of strings")
+    if "meta" in data and not isinstance(data["meta"], dict):
+        raise _invalid("'meta' must be an object")
+    if "missing_keep" in data and not isinstance(data["missing_keep"], dict):
+        raise _invalid("'missing_keep' must be an object")
+    raw_sections = data.get("sections", [])
+    if not isinstance(raw_sections, list):
+        raise _invalid("'sections' must be a list")
+    sections: list[Section] = []
+    for idx, entry in enumerate(raw_sections):
+        if not isinstance(entry, dict):
+            raise _invalid(f"sections[{idx}] must be an object")
+        if not isinstance(entry.get("name"), str) or not entry["name"]:
+            raise _invalid(f"sections[{idx}] is missing a string 'name'")
+        if "content" in entry and not isinstance(entry["content"], str):
+            raise _invalid(f"sections[{idx}].content must be a string")
+        if "priority" in entry and not isinstance(
+                entry["priority"], (int, float)):
+            raise _invalid(f"sections[{idx}].priority must be a number")
+        if "keep" in entry and not (
+                isinstance(entry["keep"], list)
+                and all(isinstance(v, str) for v in entry["keep"])):
+            raise _invalid(f"sections[{idx}].keep must be a list of strings")
+        if "meta" in entry and not isinstance(entry["meta"], dict):
+            raise _invalid(f"sections[{idx}].meta must be an object")
+        sections.append(Section(
+            name=entry["name"],
+            content=entry.get("content", ""),
+            priority=float(entry.get("priority", 50.0)),
+            load_bearing=bool(entry.get("load_bearing", False)),
+            keep=tuple(entry.get("keep") or ()),
+            truncated=bool(entry.get("truncated", False)),
+            dropped=bool(entry.get("dropped", False)),
+            volatile=bool(entry.get("volatile", False)),
+            meta=dict(entry.get("meta") or {}),
+            missing_keep=tuple(entry.get("missing_keep") or ()),
+            over_allocation=bool(entry.get("over_allocation", False)),
+        ))
     return BuiltContext(
         text=data.get("text", ""),
         sections=sections,
@@ -81,6 +163,12 @@ def snapshot_from_dict(data: dict) -> BuiltContext:
         budget_total=int(data.get("budget_total", 0)),
         dropped=list(data.get("dropped", [])),
         truncated=list(data.get("truncated", [])),
+        meta=dict(data.get("meta") or {}),
+        missing_keep={
+            str(k): list(v) if isinstance(v, list) else [str(v)]
+            for k, v in (data.get("missing_keep") or {}).items()
+        },
+        over_allocation=list(data.get("over_allocation", [])),
     )
 
 
@@ -168,10 +256,46 @@ class SnapshotStore:
         self.path.mkdir(parents=True, exist_ok=True)
 
     def _file(self, name: str) -> Path:
-        safe = "".join(c if (c.isalnum() or c in "-_.") else "_" for c in name)
-        if not safe:
+        """Filesystem path for ``name`` — collision-free and reversible.
+
+        Percent-encoding keeps ``a/b`` and ``a_b`` (and ``a b``) distinct;
+        the old replace-with-underscore scheme silently aliased them onto
+        one file.  Plain names (``rewind-point``) encode to themselves, so
+        existing snapshot files keep working.  Over-long names fall back
+        to a hash-suffixed stem (the true name lives inside the file).
+        """
+        if not name or not str(name).strip():
             raise ValueError("snapshot name required")
+        encoded = quote(str(name), safe="-_.")
+        if len(encoded) > 180:
+            digest = hashlib.sha256(str(name).encode("utf-8")).hexdigest()[:16]
+            encoded = f"{encoded[:120]}~h~{digest}"
+        return self.path / f"{encoded}.json"
+
+    def _legacy_file(self, name: str) -> Path:
+        """Pre-encoding filename, for loading snapshots saved by old builds."""
+        safe = "".join(c if (c.isalnum() or c in "-_.") else "_" for c in name)
         return self.path / f"{safe}.json"
+
+    def _resolve(self, name: str) -> Path:
+        target = self._file(name)
+        if target.exists():
+            return target
+        legacy = self._legacy_file(name)
+        if legacy != target and legacy.exists():
+            return legacy
+        return target
+
+    def _read(self, name: str) -> dict:
+        target = self._resolve(name)
+        if not target.exists():
+            raise FileNotFoundError(f"no context snapshot named {name!r}")
+        try:
+            return json.loads(target.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise ValueError(
+                f"invalid context snapshot {name!r}: not valid JSON "
+                f"({exc})") from exc
 
     def save(self, name: str, built: BuiltContext) -> Path:
         """Persist a built context under ``name``.  Overwrites atomically."""
@@ -183,23 +307,36 @@ class SnapshotStore:
         return target
 
     def load(self, name: str) -> BuiltContext:
-        """Restore a snapshot.  Raises FileNotFoundError when unknown."""
-        target = self._file(name)
-        if not target.exists():
-            raise FileNotFoundError(f"no context snapshot named {name!r}")
-        return snapshot_from_dict(
-            json.loads(target.read_text(encoding="utf-8")))
+        """Restore a snapshot.
+
+        Raises ``FileNotFoundError`` when unknown and ``ValueError``
+        (with the specific schema problem) when the file is malformed.
+        """
+        return snapshot_from_dict(self._read(name))
 
     def list(self) -> list[str]:
-        return sorted(p.stem for p in self.path.glob("*.json"))
+        names: list[str] = []
+        for path in self.path.glob("*.json"):
+            if "~h~" in path.stem:
+                # Hash-suffixed long name: recover the true name from file.
+                try:
+                    data = json.loads(path.read_text(encoding="utf-8"))
+                    names.append(str(data.get("name") or path.stem))
+                    continue
+                except Exception:  # noqa: BLE001 - list must not die on one file
+                    pass
+            names.append(unquote(path.stem))
+        return sorted(names)
 
     def describe(self, name: str) -> dict[str, Any]:
         """Snapshot metadata without loading the full text content."""
-        target = self._file(name)
-        if not target.exists():
-            raise FileNotFoundError(f"no context snapshot named {name!r}")
-        data = json.loads(target.read_text(encoding="utf-8"))
+        data = self._read(name)
+        if not isinstance(data, dict):
+            raise _invalid(f"snapshot {name!r} is not a JSON object")
         sections = data.get("sections", [])
+        if not isinstance(sections, list):
+            sections = []
+        meta = data.get("meta") if isinstance(data.get("meta"), dict) else {}
         return {
             "name": data.get("name", name),
             "saved_at": data.get("saved_at"),
@@ -207,31 +344,43 @@ class SnapshotStore:
             "over_budget": bool(data.get("over_budget", False)),
             "budget_total": data.get("budget_total", 0),
             "section_count": len(sections),
-            "sections": [s.get("name") for s in sections],
+            "sections": [s.get("name") for s in sections
+                         if isinstance(s, dict)],
             "dropped": list(data.get("dropped", [])),
             "truncated": list(data.get("truncated", [])),
+            "meta": meta,
+            "ordering": meta.get("ordering"),
         }
 
-    def prune(self, keep_n: int = 10) -> list[str]:
+    def prune(self, keep_n: int | None = None) -> list[str]:
         """Keep the ``keep_n`` most recently saved snapshots; delete the rest.
 
-        Returns the names that were deleted.
+        ``keep_n=None`` reads ``NM_CONTEXT_SNAPSHOT_KEEP`` at call time
+        (default 10); ``0`` means unlimited (nothing is pruned).  Returns
+        the names that were deleted.
         """
+        if keep_n is None:
+            try:
+                keep_n = int(os.environ.get("NM_CONTEXT_SNAPSHOT_KEEP", "10"))
+            except ValueError:
+                keep_n = 10
         if keep_n < 0:
             raise ValueError("keep_n must be non-negative")
+        if keep_n == 0:
+            return []
         files = sorted(
             self.path.glob("*.json"),
             key=lambda p: p.stat().st_mtime,
             reverse=True,
         )
         doomed = files[keep_n:]
-        deleted = [p.stem for p in doomed]
+        deleted = [unquote(p.stem) for p in doomed]
         for path in doomed:
             path.unlink()
         return deleted
 
     def delete(self, name: str) -> bool:
-        target = self._file(name)
+        target = self._resolve(name)
         if target.exists():
             target.unlink()
             return True

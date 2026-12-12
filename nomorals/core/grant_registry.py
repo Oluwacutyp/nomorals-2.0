@@ -50,6 +50,7 @@ from pathlib import Path
 from typing import Any
 
 from .failures import record_failure
+from .limits import env_limit, tail
 from .logging_setup import get_logger
 
 _log = get_logger(__name__)
@@ -65,8 +66,10 @@ __all__ = [
 ]
 
 _FORMAT = "core.grant_registry.v1"
-_MAX_EVENTS = 1000
-_MAX_LIVE = 512
+#: Defaults 0 = unlimited; env knobs (read at call time) set finite
+#: caps: NM_CORE_GRANTS_MAX_EVENTS / NM_CORE_GRANTS_MAX_LIVE.
+_MAX_EVENTS = 0
+_MAX_LIVE = 0
 
 
 class GrantNotFound(KeyError):
@@ -122,7 +125,9 @@ class GrantRegistry:
                 "format": _FORMAT,
                 "saved_ts": time.time(),
                 "grants": self._grants,
-                "events": self._events[-_MAX_EVENTS:],
+                "events": tail(
+                    self._events,
+                    env_limit("NM_CORE_GRANTS_MAX_EVENTS", _MAX_EVENTS)),
             }
             tmp = self.path.with_suffix(self.path.suffix + ".tmp")
             tmp.parent.mkdir(parents=True, exist_ok=True)
@@ -183,13 +188,15 @@ class GrantRegistry:
             return dict(row)
 
     def _remember_live(self, grant_id: str, grant: Any) -> None:
-        """Keep the live object for in-process revocation. Bounded:
-        past _MAX_LIVE the oldest reference is dropped — its row
-        still flips on revoke; only the object flip is lost (such
-        a grant is, at that volume, long past its TTL anyway)."""
+        """Keep the live object for in-process revocation. Unlimited
+        by default; past a configured NM_CORE_GRANTS_MAX_LIVE the
+        oldest reference is dropped — its row still flips on revoke;
+        only the object flip is lost."""
         self._live[grant_id] = grant
-        while len(self._live) > _MAX_LIVE:
-            self._live.pop(next(iter(self._live)))
+        cap = env_limit("NM_CORE_GRANTS_MAX_LIVE", _MAX_LIVE)
+        if cap > 0:
+            while len(self._live) > cap:
+                self._live.pop(next(iter(self._live)))
 
     # ── reads ──────────────────────────────────────────────────
 

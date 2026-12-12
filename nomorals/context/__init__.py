@@ -1,9 +1,11 @@
 """Token-budgeted context assembly for model calls.
 
-The engine builds the canonical sections (system / user profile / project /
-mission / artifacts / tools / history), fits them to a
-:class:`ContextBudget`, compresses each survivor with explicit truncation
-markers, and can snapshot/restore the result or report reclaimable waste.
+The engine builds the canonical sections (system / mission / skills
+(opt-in) / memory / artifacts / tools / goals / project / user profile /
+history), compresses each to its :class:`ContextBudget` allocation with
+explicit truncation markers, drops lowest-priority sections only if the
+compressed total still exceeds the budget, and can snapshot/restore the
+result or report reclaimable waste.
 
 Assembly ordering modes (``ordering``): ``"priority"`` (canonical order),
 ``"cache"`` (stable prefix first, volatile tail last — keeps provider
@@ -15,7 +17,12 @@ Layer L5: imports core (L1) only.  Everything else is duck-typed.
 
 from __future__ import annotations
 
-from .budget import BUDGET_PROFILES, DEFAULT_ALLOCATIONS, ContextBudget
+from .budget import (
+    BUDGET_PROFILES,
+    DEFAULT_ALLOCATIONS,
+    SECTION_NAMES,
+    ContextBudget,
+)
 from .cache import (
     CachePlan,
     StabilityWarning,
@@ -38,7 +45,9 @@ from .engine import (
 from .sections import (
     SECTION_PRIORITIES,
     Section,
+    get_token_counter,
     priority_for,
+    scoped_token_counter,
     set_token_counter,
     token_count,
     try_tiktoken_counter,
@@ -67,6 +76,7 @@ __all__ = [
     "DEFAULT_PREAMBLE",
     "BuiltContext",
     "ContextEngine",
+    "SECTION_NAMES",
     "SECTION_PRIORITIES",
     "Section",
     "SnapshotStore",
@@ -80,8 +90,10 @@ __all__ = [
     "compress_section",
     "extractive_summary",
     "format_snapshot_diff",
+    "get_token_counter",
     "priority_for",
     "salient_extract",
+    "scoped_token_counter",
     "set_token_counter",
     "simhash",
     "snapshot_diff",

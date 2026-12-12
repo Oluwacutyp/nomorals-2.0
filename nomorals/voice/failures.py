@@ -36,6 +36,21 @@ def _max_failures() -> int:
             "NM_VOICE_FAILURE_LEDGER_MAX", "") or 0))
     except ValueError:
         return 0
+#: Ring size: unlimited by default (core round — no silent drop);
+#: NM_CORE_FAILURES_MAX_ENTRIES caps it when set (>0).
+_MAX_FAILURES = 0
+
+
+def _max_failures() -> int:
+    from nomorals.core.limits import env_limit
+    return env_limit("NM_CORE_FAILURES_MAX_ENTRIES", 0)
+
+
+def _trim_ledger() -> None:
+    cap = _max_failures()
+    if cap > 0:
+        while len(_ledger) > cap:
+            _ledger.popleft()
 
 
 @dataclass(frozen=True)
@@ -71,6 +86,7 @@ def _ensure_loaded() -> None:
     for row in entries:
         _ledger.append(Failure(ts=row["ts"], site=row["site"],
                                exc_type=row["exc_type"], message=row["message"]))
+    _trim_ledger()
     _total = max(_total, total, len(_ledger))
 
 def record_failure(site: str, exc: BaseException) -> None:
@@ -88,6 +104,7 @@ def record_failure(site: str, exc: BaseException) -> None:
         cap = _max_failures()
         while cap and len(_ledger) > cap:
             _ledger.popleft()
+        _trim_ledger()
         _total += 1
         _store.save(
             [{"ts": f.ts, "site": f.site, "exc_type": f.exc_type,

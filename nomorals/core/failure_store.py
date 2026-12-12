@@ -2,8 +2,9 @@
 
 One shared organ: every ``failures.py`` ring ledger binds a :class:`Store`
 for its subsystem namespace, and the ledger writes through to it.
-Stdlib only; nothing in this module imports ``nomorals``, so it is safe
-to import from any layer (L1, imported downward).
+Stdlib only, plus ``core.limits`` (itself stdlib-only, importing
+nothing from ``nomorals``), so it is safe to import from any layer
+(L1, imported downward).
 
 Design notes:
 - Store format is one JSON document per subsystem namespace:
@@ -18,7 +19,8 @@ Design notes:
   The path is resolved fresh on every operation (never cached), so
   tests can redirect stores with ``NM_HOME`` after import.
 - Writes are atomic (temporary file in the same directory +
-  ``os.replace``), pruned to the 200-entry ring cap on every write,
+  ``os.replace``), pruned to the ring cap on every write (default
+  unlimited; ``NM_CORE_FAILURES_MAX_ENTRIES`` sets a finite cap,
   and best-effort: a failed write bumps :func:`write_failures` and
   returns ``False`` — it never raises and never records into a ledger
   (no recursion). The latest failure cause is retained via
@@ -50,11 +52,15 @@ try:  # Windows
     import msvcrt
 except ImportError:  # pragma: no cover - POSIX
     msvcrt = None  # type: ignore[assignment]
+from .limits import env_limit, tail
 
 __all__ = ["Store", "MAX_ENTRIES", "home_dir", "store_path", "write_failures",
            "last_error"]
 
-MAX_ENTRIES = 200
+#: Default entries kept per namespace: 0 = unlimited (no silent
+#: dropping). ``NM_CORE_FAILURES_MAX_ENTRIES`` (read at call time)
+#: sets a finite cap; an explicit ``max_entries`` ctor arg wins.
+MAX_ENTRIES = 0
 _VERSION = 1
 _DIRNAME = "failures"
 
@@ -202,9 +208,21 @@ def _cross_process_lock(path: Path, timeout_s: float = 10.0) -> Iterator[bool]:
 class Store:
     """Durable sink for one subsystem ledger. Construction does no I/O."""
 
-    def __init__(self, namespace: str, max_entries: int = MAX_ENTRIES) -> None:
+    def __init__(self, namespace: str,
+                 max_entries: int | None = None) -> None:
         self.namespace = namespace
-        self.max_entries = max(1, int(max_entries))
+        # None = resolve from env at call time; an explicit value
+        # (0/negative = unlimited) is fixed for this store.
+        self._max_entries_arg = (
+            None if max_entries is None
+            else max(0, int(max_entries)))
+
+    @property
+    def max_entries(self) -> int:
+        """Entries kept; 0 = unlimited. Env-resolved unless pinned."""
+        if self._max_entries_arg is not None:
+            return self._max_entries_arg
+        return env_limit("NM_CORE_FAILURES_MAX_ENTRIES", MAX_ENTRIES)
 
     def path(self) -> Path:
         """Store file for this namespace (resolved fresh every call)."""
@@ -229,7 +247,7 @@ class Store:
             entry = _coerce_entry(row)
             if entry is not None:
                 entries.append(entry)
-        entries = entries[-self.max_entries:]
+        entries = tail(entries, self.max_entries)
         try:
             total = int(doc.get("total", len(entries)))
         except (TypeError, ValueError):
@@ -245,7 +263,7 @@ class Store:
         platform; a concurrent reader never sees a torn document.
         """
         kept = []
-        for row in entries[-self.max_entries:]:
+        for row in tail(entries, self.max_entries):
             entry = _coerce_entry(row)
             if entry is not None:
                 kept.append(entry)

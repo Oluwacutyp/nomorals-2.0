@@ -64,6 +64,7 @@ from typing import Any, Callable, Iterator, Optional, TypeVar
 
 from ..core.logging_setup import get_logger
 from .errors import NoMoralsError, classify, retry_after_of
+from .limits import env_limit
 
 __all__ = [
     "ErrorIntelligence",
@@ -494,12 +495,17 @@ class LearningKnowledgeBase:
 
     def __init__(self, store_path: str | None = None,
                  regression_cooldown_days: float = 7.0,
-                 max_groups: int = 5000) -> None:
+                 max_groups: int | None = None) -> None:
         self.store_path = store_path if store_path != "" else None
         if store_path is None:
             self.store_path = _default_kb_path()
         self.regression_cooldown = regression_cooldown_days * 86400.0
-        self.max_groups = max_groups
+        # Groups kept: explicit arg, else
+        # NM_CORE_ERROR_INTELLIGENCE_MAX_GROUPS, else unlimited (0)
+        # — learned groups must not silently evict.
+        self.max_groups = (
+            env_limit("NM_CORE_ERROR_INTELLIGENCE_MAX_GROUPS", 0)
+            if max_groups is None else max(0, int(max_groups)))
         self._groups: dict[str, ErrorGroup] = {}
         self._fixes: dict[str, LearnedFix] = {}
         self._spike_times: dict[str, deque[float]] = {}
@@ -606,7 +612,8 @@ class LearningKnowledgeBase:
                     severity=severity, first_seen=now_iso,
                 )
                 self._groups[fingerprint] = group
-                if len(self._groups) > self.max_groups:
+                if self.max_groups > 0 \
+                        and len(self._groups) > self.max_groups:
                     # evict the stalest group
                     oldest = min(self._groups.values(),
                                  key=lambda g: g.last_seen or "")
@@ -986,10 +993,20 @@ class ErrorIntelligence:
     regressions, and records the outcome hooks the learning loop needs.
     """
 
-    def __init__(self, store_path: str | None = None) -> None:
+    def __init__(self, store_path: str | None = None,
+                 max_groups: int | None = None) -> None:
+        """``max_groups`` bounds the learning KB's fingerprint groups
+        (None = env/default resolution in LearningKnowledgeBase;
+        0 = unlimited)."""
         self.knowledge_base = ErrorKnowledgeBase()
-        self.learning = LearningKnowledgeBase(store_path=store_path)
-        self._breadcrumbs: deque[dict[str, Any]] = deque(maxlen=100)
+        self.learning = LearningKnowledgeBase(
+            store_path=store_path, max_groups=max_groups)
+        # Breadcrumbs kept: default unlimited;
+        # NM_CORE_ERROR_INTELLIGENCE_BREADCRUMBS_KEPT bounds the ring.
+        _crumbs = env_limit(
+            "NM_CORE_ERROR_INTELLIGENCE_BREADCRUMBS_KEPT", 0)
+        self._breadcrumbs: deque[dict[str, Any]] = deque(
+            maxlen=_crumbs if _crumbs > 0 else None)
         self._scope_tags: dict[str, Any] = {}
         self._lock = threading.RLock()
         #: fingerprint → monotonic second the analysis was last logged.

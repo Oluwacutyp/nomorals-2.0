@@ -216,18 +216,18 @@ class _ProbeMachineryError(Exception):
 
 
 def _probe_budget() -> int:
-    """Max simultaneously-outstanding probe threads.
+    """Max simultaneously-outstanding probe threads; 0 = unlimited.
 
-    ``NM_HEAL_PROBE_MAX_OUTSTANDING`` wins when set to a positive int.
+    ``NM_HEAL_PROBE_MAX_OUTSTANDING`` wins when set: a positive int
+    is the budget, explicit ``0`` (or negative) removes the budget.
     On Termux — where pools are off and fork is unreliable — probing
-    is strictly serial (1): a phone never accumulates detached hung
-    commands behind the healer's back.
+    is strictly serial (1) unless the owner set the knob: a phone
+    never accumulates detached hung commands behind the healer's back.
     """
     raw = os.environ.get("NM_HEAL_PROBE_MAX_OUTSTANDING", "")
     try:
         n = int(raw)
-        if n >= 1:
-            return n
+        return n if n > 0 else 0
     except (TypeError, ValueError):
         pass
     try:
@@ -270,7 +270,8 @@ def _run_probe_command(fn, kind: str, timeout: float):
         until = _probe_cooldowns.get(kind)
         if until is not None and until > now:
             return ("timeout", True)
-        if _probe_outstanding >= _probe_budget():
+        budget = _probe_budget()
+        if budget > 0 and _probe_outstanding >= budget:
             raise _ProbeMachineryError(RuntimeError(
                 f"probe budget exhausted: {_probe_outstanding} probe "
                 "thread(s) still running — hung commands hold their "

@@ -42,21 +42,32 @@ What this scan is and is not
   fake "referenced" evidence for template-local names.
 * Docstrings are NOT counted as string references — a module merely
   mentioned in prose is not wired.
+* The ``nomorals.meta`` package itself is NOT string-reference
+  evidence. The catalogue in ``meta/expose_dormant.py`` necessarily
+  contains every catalogued module's dotted name as a string literal;
+  counting those literals made the catalogue cross-check vacuous
+  (every catalogued organ looked "referenced" by its own catalogue
+  entry). Real *imports* from meta modules still count — only the
+  string-literal route (including dynamic short-name lists and
+  directory walks originating in meta) is excluded.
 
-Classification
---------------
-* ``dormant`` — zero production importers AND zero production string
-  references. ``reason`` says whether tests reference it at all.
-* ``referenced`` — at least one production importer or string
-  reference (the module has a caller; nothing more is claimed).
-* ``reachable_from_entry`` (informational, on every entry) — whether
-  the module is reachable from an entry surface (``cmdline/``,
-  ``console/``, ``social/chat/``, ``__main__``, ``cli``,
-  ``tools/registry``, or any module with an ``if __name__ ==
-  "__main__"`` guard) by following import + string edges. A
-  ``referenced`` module that is NOT reachable from any entry surface
-  is wired to something that itself has no entry path — worth a look,
-  but not dormant by this scan's definition.
+Performance
+-----------
+Each file is parsed once and walked in a single iterative pass with
+scope tracking (the previous implementation re-walked the whole tree
+once per function scope, which did not finish on this repo). Parsed
+facts are cached in-process keyed by ``(path, mtime_ns, size)`` — the
+facts are deliberately independent of the known-module set (raw import
+targets and dotted literals, filtered against the known set at scan
+time), so adding a file elsewhere never invalidates the whole cache
+and a repeat scan in the same process only re-stats files. An optional ``cache_file`` persists the
+same facts as JSON across processes. ``progress`` reports
+``(done, total, module)`` as files are analysed and ``limit`` caps how
+many files are analysed (the result is then flagged ``truncated`` and
+must not be read as a complete inventory).
+
+Paths in :meth:`ScanResult.to_dict` / :meth:`DormantModule.to_dict`
+are repo-relative — no absolute filesystem paths leak into JSON.
 
 Usage::
 
@@ -69,9 +80,10 @@ Usage::
 from __future__ import annotations
 
 import ast
+import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 __all__ = [
     "DormantModule",
@@ -79,17 +91,28 @@ __all__ = [
     "scan",
     "dormant_modules",
     "module_name_for",
+    "clear_cache",
 ]
 
 #: Directories under ``nomorals/`` treated as entry surfaces.
-ENTRY_DIRS = ("cmdline", "console", "social/chat")
+ENTRY_DIRS = ("cmdline", "console", "social.chat")
 #: Entry-surface modules by dotted name (in addition to ENTRY_DIRS).
 ENTRY_MODULES = ("nomorals.__main__", "nomorals.cli", "nomorals.tools.registry")
 #: Subtree whose files are scaffolds, not live code (see module docstring).
 EXCLUDED_SUBTREES = ("nomorals/builders/templates",)
+#: Package whose string literals are catalogue text, not wiring evidence.
+META_PACKAGE = "nomorals.meta"
 
 
 # ── data ────────────────────────────────────────────────────────────────────
+
+
+def _relative_display(path: str) -> str:
+    """Repo-relative display form; never emit an absolute path."""
+    p = Path(path)
+    if p.is_absolute():
+        return p.name
+    return p.as_posix()
 
 
 @dataclass
@@ -97,7 +120,7 @@ class DormantModule:
     """One dormant module with the evidence for its status."""
 
     module: str
-    path: str
+    path: str  # repo-relative posix path
     public_api: list[str] = field(default_factory=list)
     test_importers: list[str] = field(default_factory=list)
     test_string_refs: list[str] = field(default_factory=list)
@@ -107,7 +130,7 @@ class DormantModule:
     def to_dict(self) -> dict[str, Any]:
         return {
             "module": self.module,
-            "path": self.path,
+            "path": _relative_display(self.path),
             "public_api": list(self.public_api),
             "test_importers": list(self.test_importers),
             "test_string_refs": list(self.test_string_refs),
@@ -127,16 +150,20 @@ class ScanResult:
     unparsable: list[str] = field(default_factory=list)
     dynamic_loaders: list[str] = field(default_factory=list)
     entry_roots: list[str] = field(default_factory=list)
+    #: True when ``limit`` stopped the scan early — partial inventory.
+    truncated: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "root": self.root,
+            # Repo-relative: the scan root itself is "." by definition.
+            "root": "." if Path(self.root).is_absolute() else self.root,
             "scanned": self.scanned,
             "dormant": [d.to_dict() for d in self.dormant],
             "referenced_count": self.referenced_count,
             "unparsable": list(self.unparsable),
             "dynamic_loaders": list(self.dynamic_loaders),
             "entry_roots": list(self.entry_roots),
+            "truncated": self.truncated,
         }
 
 
@@ -165,18 +192,8 @@ def _is_excluded(path: Path, package_root: Path) -> bool:
                for prefix in EXCLUDED_SUBTREES)
 
 
-def _docstring_nodes(tree: ast.AST) -> set[int]:
-    """AST node ids holding docstrings (excluded from string refs)."""
-    ids: set[int] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.Module, ast.ClassDef,
-                             ast.FunctionDef, ast.AsyncFunctionDef)):
-            body = node.body
-            if (body and isinstance(body[0], ast.Expr)
-                    and isinstance(body[0].value, ast.Constant)
-                    and isinstance(body[0].value.value, str)):
-                ids.add(id(body[0].value))
-    return ids
+def _is_meta_module(module: str) -> bool:
+    return module == META_PACKAGE or module.startswith(META_PACKAGE + ".")
 
 
 def _resolve_relative(level: int, module: str | None,
@@ -195,25 +212,71 @@ def _resolve_relative(level: int, module: str | None,
 
 @dataclass
 class _FileFacts:
+    """Raw per-file facts, independent of the known-module set.
+
+    ``imports`` holds every import target (including ``from X import
+    y`` candidates ``X.y`` whether or not ``y`` is a submodule);
+    ``string_refs`` holds raw dotted literals (``nomorals.*`` /
+    ``tests.*``) plus dynamic-import short-name candidates;
+    ``iter_pkgs`` holds packages directory-walked via
+    ``iter_modules(pkg.__path__)``.  The scan filters all of these
+    against the known-module set, which is what makes the facts
+    cacheable across tree changes elsewhere.
+    """
+
     module: str
     path: Path
     imports: set[str] = field(default_factory=set)
     string_refs: set[str] = field(default_factory=set)
+    iter_pkgs: list[str] = field(default_factory=list)
     public_api: list[str] = field(default_factory=list)
     has_main_guard: bool = False
     has_dynamic_load: bool = False
+    unparsable: bool = False
 
 
-def _analyse(path: Path, module: str, known: set[str]) -> _FileFacts:
-    """Parse one file: imports, dotted-path string literals, public API."""
+# Node types that can contain nothing this scan looks for.
+_LEAF_TYPES = frozenset({
+    ast.Name, ast.Load, ast.Store, ast.Del, ast.Constant,
+    ast.Global, ast.Nonlocal, ast.Pass, ast.Break, ast.Continue,
+})
+_FUNCTION_TYPES = (ast.FunctionDef, ast.AsyncFunctionDef)
+# Cache of concrete AST node types seen as children (isinstance is the
+# traversal hot spot; a set lookup on type() is much cheaper).
+_AST_CHILD_TYPES: set[type] = set()
+
+
+def _mark_docstring(node: ast.AST, docstrings: set[int]) -> None:
+    body = getattr(node, "body", None)
+    if (body and isinstance(body[0], ast.Expr)
+            and isinstance(body[0].value, ast.Constant)
+            and isinstance(body[0].value.value, str)):
+        docstrings.add(id(body[0].value))
+
+
+def _analyse(path: Path, module: str) -> _FileFacts:
+    """Parse one file in a single pass: imports, string refs, public API."""
     facts = _FileFacts(module=module, path=path)
     try:
-        tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"),
-                         filename=str(path))
-    except (SyntaxError, ValueError):
-        return facts  # caller records it as unparsable (empty facts)
+        source = path.read_bytes()
+    except OSError:
+        facts.unparsable = True
+        return facts
+    try:
+        tree = ast.parse(source, filename=path.name)
+    except (SyntaxError, ValueError, MemoryError, RecursionError):
+        facts.unparsable = True
+        return facts
+
     is_package = path.name == "__init__.py"
-    docstrings = _docstring_nodes(tree)
+    # Catalogue text is not wiring: meta modules contribute imports
+    # only, never string-reference evidence (see module docstring).
+    string_evidence = not _is_meta_module(module)
+    # Cheap byte prefilters: scope-literal tracking and import-binding
+    # tables are only needed in files that can contain those patterns.
+    track_scopes = string_evidence and (
+        b"import_module" in source or b"__import__" in source)
+    track_bindings = string_evidence and b"iter_modules" in source
 
     # Public API: __all__ if present, else top-level public defs/classes.
     all_names: list[str] | None = None
@@ -232,140 +295,278 @@ def _analyse(path: Path, module: str, known: set[str]) -> _FileFacts:
     if all_names is not None:
         facts.public_api = all_names
 
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
+    docstrings: set[int] = set()
+    _mark_docstring(tree, docstrings)
+
+    bindings: dict[str, str] = {}
+    iter_names: list[str] = []  # local names passed to iter_modules(x.__path__)
+    scope_literals: dict[int, list[str]] = {}
+    scope_hints: dict[int, str] = {}
+    all_literals: list[str] = []
+    last_hint: str | None = None
+
+    # Single iterative pass. Stack items carry the innermost function
+    # scope id (0 = module scope) for dynamic-import short-name lists.
+    stack: list[tuple[ast.AST, int]] = [(tree, 0)]
+    while stack:
+        node, scope = stack.pop()
+        node_type = type(node)
+
+        if node_type is ast.Import:
+            for alias in node.names:  # type: ignore[attr-defined]
                 facts.imports.add(alias.name)
-        elif isinstance(node, ast.ImportFrom):
-            if node.level and node.level > 0:
-                base = _resolve_relative(node.level, node.module, module, is_package)
+                if track_bindings:
+                    bindings[alias.asname or alias.name.split(".")[0]] = alias.name
+        elif node_type is ast.ImportFrom:
+            if node.level and node.level > 0:  # type: ignore[attr-defined]
+                base = _resolve_relative(node.level, node.module, module, is_package)  # type: ignore[attr-defined]
             else:
-                base = node.module or ""
+                base = node.module or ""  # type: ignore[attr-defined]
             if base:
                 facts.imports.add(base)
-            # `from X import submodule` — X.submodule may itself be a module.
-            for alias in node.names:
+            for alias in node.names:  # type: ignore[attr-defined]
                 if alias.name == "*":
                     continue
                 candidate = f"{base}.{alias.name}" if base else alias.name
-                if candidate in known:
-                    facts.imports.add(candidate)
-        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-            if id(node) in docstrings:
-                continue
-            value = node.value.strip()
-            if value in known and value != module:
-                facts.string_refs.add(value)
-        elif isinstance(node, ast.Compare) and any(
-                isinstance(op, ast.Eq) for op in node.ops):
-            # `if __name__ == "__main__":` entry guard.
-            left = node.left
-            if (isinstance(left, ast.Name) and left.id == "__name__"
-                    and any(isinstance(c, ast.Constant)
-                            and c.value == "__main__" for c in node.comparators)):
-                facts.has_main_guard = True
-        elif isinstance(node, ast.Call):
-            func = node.func
+                facts.imports.add(candidate)
+                if track_bindings:
+                    bindings[alias.asname or alias.name] = candidate
+        elif node_type is ast.Constant:
+            value = node.value  # type: ignore[attr-defined]
+            if type(value) is str and id(node) not in docstrings:
+                if string_evidence and value[:1] in ("n", "t", " ", "\t", "\n"):
+                    stripped = value.strip()
+                    if stripped.startswith(("nomorals.", "tests.")) \
+                            and not any(c.isspace() for c in stripped):
+                        facts.string_refs.add(stripped)
+                if track_scopes:
+                    all_literals.append(value)
+                    scope_literals.setdefault(scope, []).append(value)
+        elif node_type is ast.Call:
+            func = node.func  # type: ignore[attr-defined]
             func_name = ""
-            if isinstance(func, ast.Name):
+            if type(func) is ast.Name:
                 func_name = func.id
-            elif isinstance(func, ast.Attribute):
+            elif type(func) is ast.Attribute:
                 func_name = func.attr
             if func_name in ("import_module", "__import__"):
                 # Non-literal target => computed dynamic load (caveat).
                 has_literal = any(
                     isinstance(a, ast.Constant) and isinstance(a.value, str)
                     and a.value.startswith("nomorals")
-                    for a in node.args)
+                    for a in node.args)  # type: ignore[attr-defined]
                 if not has_literal:
                     facts.has_dynamic_load = True
+                if track_scopes and len(node.args) >= 2:  # type: ignore[attr-defined]
+                    second = node.args[1]  # type: ignore[attr-defined]
+                    hint: str | None = None
+                    if isinstance(second, ast.Name) and second.id == "__package__":
+                        hint = module if is_package else module.rsplit(".", 1)[0]
+                    elif isinstance(second, ast.Constant) \
+                            and isinstance(second.value, str):
+                        hint = second.value
+                    if hint:
+                        scope_hints[scope] = hint
+                        last_hint = hint
+            elif (track_bindings and func_name == "iter_modules"
+                    and node.args  # type: ignore[attr-defined]
+                    and isinstance(node.args[0], ast.Attribute)  # type: ignore[attr-defined]
+                    and node.args[0].attr == "__path__"  # type: ignore[attr-defined]
+                    and isinstance(node.args[0].value, ast.Name)):  # type: ignore[attr-defined]
+                iter_names.append(node.args[0].value.id)  # type: ignore[attr-defined]
+        elif node_type is ast.Compare:
+            # `if __name__ == "__main__":` entry guard.
+            left = node.left  # type: ignore[attr-defined]
+            if (type(left) is ast.Name and left.id == "__name__"
+                    and any(isinstance(op, ast.Eq) for op in node.ops)  # type: ignore[attr-defined]
+                    and any(isinstance(c, ast.Constant)
+                            and c.value == "__main__"
+                            for c in node.comparators)):  # type: ignore[attr-defined]
+                facts.has_main_guard = True
+
+        if node_type in _LEAF_TYPES or node_type in (ast.Import, ast.ImportFrom):
+            continue
+        child_scope = scope
+        if node_type in _FUNCTION_TYPES or node_type is ast.ClassDef:
+            _mark_docstring(node, docstrings)
+            if node_type in _FUNCTION_TYPES:
+                child_scope = id(node)
+        if node_type is ast.arg:
+            annotation = node.annotation  # type: ignore[attr-defined]
+            if annotation is not None and type(annotation) not in (
+                    ast.Name, ast.Attribute):
+                stack.append((annotation, child_scope))
+            continue
+        if node_type is ast.arguments:
+            for default in node.defaults + [d for d in node.kw_defaults if d]:  # type: ignore[attr-defined]
+                stack.append((default, child_scope))
+            for arg_node in (node.posonlyargs + node.args + node.kwonlyargs  # type: ignore[attr-defined]
+                             + [a for a in (node.vararg, node.kwarg) if a]):  # type: ignore[attr-defined]
+                if arg_node.annotation is not None and type(
+                        arg_node.annotation) not in (ast.Name, ast.Attribute):
+                    stack.append((arg_node.annotation, child_scope))
+            continue
+        if node_type is ast.keyword:
+            stack.append((node.value, child_scope))  # type: ignore[attr-defined]
+            continue
+        if node_type is ast.comprehension:
+            stack.append((node.iter, child_scope))  # type: ignore[attr-defined]
+            for cond in node.ifs:  # type: ignore[attr-defined]
+                stack.append((cond, child_scope))
+            continue
+        if node_type is ast.Attribute:
+            # Attribute chains over plain names hold no imports, string
+            # literals or calls worth visiting; only descend into a
+            # computed base (call / subscript / literal ...).
+            value = node.value  # type: ignore[attr-defined]
+            if type(value) not in (ast.Name, ast.Attribute):
+                stack.append((value, child_scope))
+            continue
+        for child in vars(node).values():
+            if type(child) is list:
+                for item in child:
+                    item_type = type(item)
+                    if item_type is ast.Constant or item_type in _AST_CHILD_TYPES:
+                        stack.append((item, child_scope))
+                    elif item_type not in _LEAF_TYPES and isinstance(item, ast.AST):
+                        _AST_CHILD_TYPES.add(item_type)
+                        stack.append((item, child_scope))
+            else:
+                child_type = type(child)
+                if child_type is ast.Constant or child_type in _AST_CHILD_TYPES:
+                    stack.append((child, child_scope))
+                elif child_type not in _LEAF_TYPES and isinstance(child, ast.AST):
+                    _AST_CHILD_TYPES.add(child_type)
+                    stack.append((child, child_scope))
 
     # Scope-aware short-name resolution for dynamic imports: a function
     # that calls import_module(f".{name}", __package__) over a literal
     # tuple/list of names references <package>.<name> for each literal.
-    # Without this, every tool module loaded by the registry would read
-    # as dormant — the exact false positive this scan must not produce.
-    scopes: list[ast.AST] = [tree]
-    scopes.extend(n for n in ast.walk(tree)
-                  if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)))
-    for scope in scopes:
-        dynamic_calls = [
-            n for n in ast.walk(scope)
-            if isinstance(n, ast.Call)
-            and ((isinstance(n.func, ast.Name)
-                  and n.func.id in ("import_module", "__import__"))
-                 or (isinstance(n.func, ast.Attribute)
-                     and n.func.attr in ("import_module", "__import__")))
-        ]
-        if not dynamic_calls:
-            continue
-        pkg_hint: str | None = None
-        for call in dynamic_calls:
-            if len(call.args) >= 2:
-                second = call.args[1]
-                if isinstance(second, ast.Name) and second.id == "__package__":
-                    pkg_hint = (module if is_package
-                                else module.rsplit(".", 1)[0])
-                elif isinstance(second, ast.Constant) \
-                        and isinstance(second.value, str):
-                    pkg_hint = second.value
-        if not pkg_hint:
-            continue
-        for node in ast.walk(scope):
-            if (isinstance(node, ast.Constant)
-                    and isinstance(node.value, str)
-                    and id(node) not in docstrings):
-                candidate = f"{pkg_hint}.{node.value}"
-                if candidate in known and candidate != module:
-                    facts.string_refs.add(candidate)
+    # The module-scope rule (any dynamic call in the file + every
+    # literal in the file) preserves the original scan's behaviour for
+    # the tool-registry pattern; per-function hints add their own
+    # scope's literals when functions use different packages.
+    if track_scopes and scope_hints:
+        def _add_short_names(hint: str, literals: list[str]) -> None:
+            prefix = hint + "."
+            for literal in literals:
+                if literal.isidentifier():
+                    facts.string_refs.add(prefix + literal)
+
+        for scope_id, hint in scope_hints.items():
+            _add_short_names(
+                hint,
+                all_literals if scope_id == 0
+                else scope_literals.get(scope_id, []))
+        if last_hint:
+            _add_short_names(last_hint, all_literals)
 
     # Directory-walk loads: pkgutil.iter_modules(pkg.__path__) where pkg
     # is import-bound in this file references every direct child of pkg.
-    bindings: dict[str, str] = {}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                bindings[alias.asname or alias.name.split(".")[0]] = alias.name
-        elif isinstance(node, ast.ImportFrom):
-            if node.level and node.level > 0:
-                base = _resolve_relative(node.level, node.module, module,
-                                         is_package)
-            else:
-                base = node.module or ""
-            for alias in node.names:
-                if alias.name != "*":
-                    bindings[alias.asname or alias.name] = (
-                        f"{base}.{alias.name}" if base else alias.name)
-    for node in ast.walk(tree):
-        if not (isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and node.func.attr == "iter_modules"
-                and node.args
-                and isinstance(node.args[0], ast.Attribute)
-                and node.args[0].attr == "__path__"
-                and isinstance(node.args[0].value, ast.Name)):
-            continue
-        pkg = bindings.get(node.args[0].value.id)
-        if not pkg:
-            continue
-        prefix = pkg + "."
-        for candidate in known:
-            if candidate.startswith(prefix):
-                rest = candidate[len(prefix):]
-                if rest and "." not in rest and candidate != module:
-                    facts.string_refs.add(candidate)
+    if iter_names:
+        for name in iter_names:
+            pkg = bindings.get(name)
+            if pkg and pkg not in facts.iter_pkgs:
+                facts.iter_pkgs.append(pkg)
     return facts
+
+
+def _effective_string_refs(facts: _FileFacts, known: set[str],
+                           children: dict[str, list[str]]) -> set[str]:
+    """Filter raw string evidence against the known-module set."""
+    refs = {r for r in facts.string_refs
+            if r in known and r != facts.module}
+    for pkg in facts.iter_pkgs:
+        refs.update(c for c in children.get(pkg, []) if c != facts.module)
+    return refs
+
+
+# ── facts cache ─────────────────────────────────────────────────────────────
+
+# (path, mtime_ns, size) -> facts. Facts are known-set independent
+# (see _FileFacts), so no tree-wide fingerprint invalidates them.
+_FACTS_CACHE: dict[tuple[str, int, int], _FileFacts] = {}
+_CACHE_VERSION = 2
+
+
+def clear_cache() -> None:
+    """Drop the in-process facts cache (next scan re-parses)."""
+    _FACTS_CACHE.clear()
+
+
+def _facts_to_json(facts: _FileFacts, mtime_ns: int, size: int) -> dict[str, Any]:
+    return {
+        "mtime_ns": mtime_ns,
+        "size": size,
+        "module": facts.module,
+        "imports": sorted(facts.imports),
+        "string_refs": sorted(facts.string_refs),
+        "iter_pkgs": list(facts.iter_pkgs),
+        "public_api": list(facts.public_api),
+        "has_main_guard": facts.has_main_guard,
+        "has_dynamic_load": facts.has_dynamic_load,
+        "unparsable": facts.unparsable,
+    }
+
+
+def _facts_from_json(path: Path, data: dict[str, Any]) -> _FileFacts:
+    return _FileFacts(
+        module=str(data["module"]),
+        path=path,
+        imports=set(data.get("imports") or []),
+        string_refs=set(data.get("string_refs") or []),
+        iter_pkgs=list(data.get("iter_pkgs") or []),
+        public_api=list(data.get("public_api") or []),
+        has_main_guard=bool(data.get("has_main_guard")),
+        has_dynamic_load=bool(data.get("has_dynamic_load")),
+        unparsable=bool(data.get("unparsable")),
+    )
+
+
+def _load_cache_file(cache_file: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(cache_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if (not isinstance(data, dict)
+            or data.get("version") != _CACHE_VERSION
+            or not isinstance(data.get("files"), dict)):
+        return {}
+    return data["files"]
+
+
+def _save_cache_file(cache_file: Path, files: dict[str, Any]) -> None:
+    try:
+        cache_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp = cache_file.with_suffix(cache_file.suffix + ".tmp")
+        tmp.write_text(json.dumps({
+            "version": _CACHE_VERSION,
+            "files": files,
+        }), encoding="utf-8")
+        tmp.replace(cache_file)
+    except OSError:
+        pass  # cache is an optimisation, never a failure mode
 
 
 # ── scan ────────────────────────────────────────────────────────────────────
 
 
-def scan(root: str | Path | None = None) -> ScanResult:
+def scan(root: str | Path | None = None, *,
+         progress: Callable[[int, int, str], None] | None = None,
+         limit: int | None = None,
+         cache_file: str | Path | None = None,
+         use_cache: bool = True) -> ScanResult:
     """Mechanically scan ``root`` (default: repo containing this file).
 
     ``root`` is the directory containing the top-level ``nomorals/``
     package. Returns a :class:`ScanResult`; never raises on a single
     bad file (unparsable files are listed, not fatal).
+
+    ``progress(done, total, module)`` is called after each file.
+    ``limit`` caps the number of files analysed; the result is then
+    flagged ``truncated``. ``cache_file`` optionally persists parsed
+    facts (keyed by repo-relative path + mtime + size) as JSON so a
+    later process can skip re-parsing unchanged files.
     """
     if root is None:
         root = Path(__file__).resolve().parent.parent.parent
@@ -384,43 +585,85 @@ def scan(root: str | Path | None = None) -> ScanResult:
     test_files = sorted(
         p for p in test_dir.rglob("*.py")
         if test_dir.is_dir() and "__pycache__" not in p.parts
-    )
+    ) if test_dir.is_dir() else []
 
     known = {module_name_for(p, root) for p in prod_files}
     known |= {module_name_for(p, root) for p in test_files}
 
-    prod_facts: dict[str, _FileFacts] = {}
-    unparsable: list[str] = []
-    for path in prod_files:
-        module = module_name_for(path, root)
-        if module.endswith(".__init__") or path.name == "__init__.py":
-            # __init__ files are wiring: parsed as importers, never reported.
-            pass
-        facts = _analyse(path, module, known)
-        if not facts.imports and not facts.string_refs and not facts.public_api:
-            # Empty or unparsable — distinguish by re-parsing cheaply:
-            # _analyse returns empty facts for both; check syntax.
-            try:
-                ast.parse(path.read_text(encoding="utf-8", errors="replace"))
-            except (SyntaxError, ValueError):
-                unparsable.append(module)
-        prod_facts[module] = facts
+    # Direct-children map for iter_modules resolution (built once,
+    # instead of scanning the whole known set per call site).
+    children: dict[str, list[str]] = {}
+    for name in known:
+        parent, _, _leaf = name.rpartition(".")
+        if parent:
+            children.setdefault(parent, []).append(name)
 
+    cache_path = Path(cache_file) if cache_file is not None else None
+    file_cache = (_load_cache_file(cache_path)
+                  if cache_path is not None and use_cache else {})
+    new_file_cache: dict[str, Any] = {}
+
+    all_files = [(p, True) for p in prod_files] + [(p, False) for p in test_files]
+    total = len(all_files)
+    truncated = limit is not None and limit < total
+    if truncated:
+        all_files = all_files[: max(limit or 0, 0)]
+
+    prod_facts: dict[str, _FileFacts] = {}
     test_facts: dict[str, _FileFacts] = {}
-    for path in test_files:
+    unparsable: list[str] = []
+
+    for index, (path, is_prod) in enumerate(all_files, start=1):
         module = module_name_for(path, root)
-        test_facts[module] = _analyse(path, module, known)
+        facts: _FileFacts | None = None
+        rel = path.relative_to(root).as_posix()
+        stat_key: tuple[str, int, int] | None = None
+        mtime_ns = size = -1
+        if use_cache:
+            try:
+                st = path.stat()
+                mtime_ns, size = st.st_mtime_ns, st.st_size
+                stat_key = (str(path), mtime_ns, size)
+                facts = _FACTS_CACHE.get(stat_key)
+                if facts is None:
+                    cached = file_cache.get(rel)
+                    if (isinstance(cached, dict)
+                            and cached.get("mtime_ns") == mtime_ns
+                            and cached.get("size") == size
+                            and cached.get("module") == module):
+                        facts = _facts_from_json(path, cached)
+                        _FACTS_CACHE[stat_key] = facts
+            except OSError:
+                facts = None
+        if facts is None:
+            facts = _analyse(path, module)
+            if use_cache and stat_key is not None:
+                _FACTS_CACHE[stat_key] = facts
+        if cache_path is not None and mtime_ns >= 0:
+            new_file_cache[rel] = _facts_to_json(facts, mtime_ns, size)
+        if is_prod:
+            prod_facts[module] = facts
+            if facts.unparsable:
+                unparsable.append(module)
+        else:
+            test_facts[module] = facts
+        if progress is not None:
+            progress(index, total, module)
+
+    if cache_path is not None and not truncated:
+        _save_cache_file(cache_path, new_file_cache)
 
     # Reverse index: module -> prod importers / string refs.
     prod_importers: dict[str, set[str]] = {m: set() for m in known}
     prod_string_refs: dict[str, set[str]] = {m: set() for m in known}
+    prod_refs = {m: _effective_string_refs(f, known, children)
+                 for m, f in prod_facts.items()}
     for facts in prod_facts.values():
         for imported in facts.imports:
             if imported in prod_importers and imported != facts.module:
                 prod_importers[imported].add(facts.module)
-        for ref in facts.string_refs:
-            if ref in prod_string_refs and ref != facts.module:
-                prod_string_refs[ref].add(facts.module)
+        for ref in prod_refs[facts.module]:
+            prod_string_refs[ref].add(facts.module)
 
     test_importers: dict[str, set[str]] = {m: set() for m in known}
     test_string_refs: dict[str, set[str]] = {m: set() for m in known}
@@ -428,26 +671,23 @@ def scan(root: str | Path | None = None) -> ScanResult:
         for imported in facts.imports:
             if imported in test_importers and imported != facts.module:
                 test_importers[imported].add(facts.module)
-        for ref in facts.string_refs:
-            if ref in test_string_refs and ref != facts.module:
-                test_string_refs[ref].add(facts.module)
+        for ref in _effective_string_refs(facts, known, children):
+            test_string_refs[ref].add(facts.module)
 
     # Entry roots: entry dirs + named entry modules + __main__ guards.
     entry_roots: set[str] = set()
-    for module in prod_facts:
+    for module, facts in prod_facts.items():
         rel = module[len("nomorals."):] if module.startswith("nomorals.") else module
-        first = rel.split(".")[0] if rel else ""
-        second = ".".join(rel.split(".")[:2]) if rel else ""
-        if (first in ("cmdline", "console") or second == "social/chat"
+        if (any(rel == d or rel.startswith(d + ".") for d in ENTRY_DIRS)
                 or module in ENTRY_MODULES
-                or prod_facts[module].has_main_guard):
+                or facts.has_main_guard):
             entry_roots.add(module)
 
     # Reachability from entry roots over import + string edges.
     edges: dict[str, set[str]] = {}
     for module, facts in prod_facts.items():
-        targets = {t for t in facts.imports | facts.string_refs if t in prod_facts}
-        edges[module] = targets
+        edges[module] = {t for t in facts.imports | prod_refs[module]
+                         if t in prod_facts}
     reachable: set[str] = set()
     stack = [r for r in entry_roots if r in edges]
     while stack:
@@ -478,9 +718,13 @@ def scan(root: str | Path | None = None) -> ScanResult:
                       "referenced only by tests")
         else:
             reason = "no production or test importer or string reference"
+        try:
+            rel_path = facts.path.relative_to(root).as_posix()
+        except ValueError:
+            rel_path = facts.path.name
         dormant.append(DormantModule(
             module=module,
-            path=str(facts.path),
+            path=rel_path,
             public_api=list(facts.public_api),
             test_importers=sorted(t_importers),
             test_string_refs=sorted(t_srefs),
@@ -497,9 +741,10 @@ def scan(root: str | Path | None = None) -> ScanResult:
         unparsable=sorted(unparsable),
         dynamic_loaders=dynamic_loaders,
         entry_roots=sorted(entry_roots),
+        truncated=truncated,
     )
 
 
-def dormant_modules(root: str | Path | None = None) -> list[DormantModule]:
-    """Shortcut for ``scan(root).dormant``."""
-    return scan(root).dormant
+def dormant_modules(root: str | Path | None = None, **kwargs: Any) -> list[DormantModule]:
+    """Shortcut for ``scan(root, **kwargs).dormant``."""
+    return scan(root, **kwargs).dormant

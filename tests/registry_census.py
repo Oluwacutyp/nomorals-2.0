@@ -45,10 +45,10 @@ TOOL_CENSUS = 910
 NEEDS_BRAIN_CENSUS = 74
 
 #: Chat command catalog: len(CONTROL_COMMANDS).
-CONTROL_COMMAND_CENSUS = 752
+CONTROL_COMMAND_CENSUS = 755
 
 #: Public (non-owner-only) commands: len(PUBLIC_COMMANDS).
-PUBLIC_COMMAND_CENSUS = 329
+PUBLIC_COMMAND_CENSUS = 330
 
 #: Storage schema: max migration version / len(MIGRATIONS).
 SCHEMA_VERSION = 96

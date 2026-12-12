@@ -28,6 +28,21 @@ __all__ = ["Failure", "record_failure", "recent_failures",
 #: Legacy default only; effective ring size limits.failure_ledger_max()
 #: (NM_HEALTH_FAILURE_LEDGER_MAX, protective default 200, 0 = unlimited).
 _MAX_FAILURES = 200
+#: Ring size: unlimited by default (core round — no silent drop);
+#: NM_CORE_FAILURES_MAX_ENTRIES caps it when set (>0).
+_MAX_FAILURES = 0
+
+
+def _max_failures() -> int:
+    from nomorals.core.limits import env_limit
+    return env_limit("NM_CORE_FAILURES_MAX_ENTRIES", 0)
+
+
+def _trim_ledger() -> None:
+    cap = _max_failures()
+    if cap > 0:
+        while len(_ledger) > cap:
+            _ledger.popleft()
 
 
 @dataclass(frozen=True)
@@ -41,6 +56,7 @@ class Failure:
 
 
 _ledger: deque[Failure] = deque()  # trimmed to the configured cap on write
+_ledger: deque[Failure] = deque()
 _lock = threading.Lock()
 _total = 0
 
@@ -63,6 +79,7 @@ def _ensure_loaded() -> None:
     for row in entries:
         _ledger.append(Failure(ts=row["ts"], site=row["site"],
                                exc_type=row["exc_type"], message=row["message"]))
+    _trim_ledger()
     _total = max(_total, total, len(_ledger))
 
 
@@ -82,6 +99,7 @@ def record_failure(site: str, exc: BaseException) -> None:
         _cap = failure_ledger_max()
         while _cap and len(_ledger) > _cap:
             _ledger.popleft()
+        _trim_ledger()
         _total += 1
         _store.save(
             [{"ts": f.ts, "site": f.site, "exc_type": f.exc_type,

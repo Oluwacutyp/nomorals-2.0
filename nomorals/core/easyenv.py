@@ -587,9 +587,11 @@ def init_dotenv(path: str | Path | None = None, *,
     candidates = ([Path(path)] if path is not None
                   else env_file_candidates())
     loaded: dict[str, str] = {}
+    loaded_from: Path | None = None
     for candidate in candidates:
         if not candidate.is_file():
             continue
+        loaded_from = candidate
         for key, value in parse_env_file(candidate).items():
             if overwrite or key not in os.environ:
                 os.environ[key] = value
@@ -597,7 +599,7 @@ def init_dotenv(path: str | Path | None = None, *,
         break
     if loaded:
         _log.info("dotenv configs initialized from %s (%d keys)",
-                  candidate, len(loaded))
+                  loaded_from, len(loaded))
     else:
         _log.info("Could not initialize dotenv: no .env file found")
     return loaded

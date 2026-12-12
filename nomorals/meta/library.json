@@ -1,5 +1,5 @@
 {
   "library": true,
-  "reason": "Meta tooling \u2014 codebase inventories and self-description (dormant_modules, scan). Pure introspection library with no command surface; nothing imports it yet. Genuine import-only library.",
-  "owner_decision_needed": "Wire into CLI/chat (e.g. nm meta dormant / inventory commands) or keep as import-only library."
+  "owner_decision_needed": "None outstanding — CLI surface exists (nm organs) and chat/brain wiring landed in the core/context/meta round; keep the catalogue status census (currently 44 wired / 2 dormant / 2 partial) updated as organs are wired.",
+  "reason": "Meta tooling — codebase inventories and self-description (dormant_inventory scan + expose_dormant catalogue with wired/dormant/partial status per organ). No longer import-only: served by the `nm organs` CLI (list / list wired|dormant|partial / list verify / find <keyword> / scan, all with --json) and by the chat/brain surface added in the core/context/meta round. Marker kept because the package is introspection tooling over the rest of the tree, not a user-facing organ itself."
 }
