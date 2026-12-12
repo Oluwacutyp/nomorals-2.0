@@ -260,6 +260,19 @@ def ensure_job(scheduler: Any, name: str, spec: str, payload_kind: str,
         out.update(status="updated", already_scheduled=True,
                    changed=sorted(updates))
         return out
+    # Interval retime in place when the stack offers it: id,
+    # history and the owner's enabled state all survive.
+    set_interval = getattr(scheduler, "set_interval", None)
+    want = canonical_spec(spec)
+    have = canonical_spec(existing_spec,
+                          kind=_job_field(existing, "kind"))
+    if (set(updates) == {"spec"} and want[0] == have[0] == "every"
+            and callable(set_interval) and job_id is not None):
+        set_interval(job_id, float(want[1]))
+        return {"id": job_id, "name": name, "spec": spec,
+                "status": "updated", "already_scheduled": True,
+                "changed": ["spec"],
+                "enabled": bool(_job_field(existing, "enabled", True))}
     # Last resort for a stack with no in-place update: replace only
     # on a real mismatch (never on formatting differences).  A
     # remove that raises (broken delete path) must not veto the
@@ -280,6 +293,17 @@ def ensure_job(scheduler: Any, name: str, spec: str, payload_kind: str,
                changed=sorted(updates))
     if remove_failed:
         out["remove_failed"] = True
+    if _job_field(existing, "enabled", True) is False:
+        # Owner stop is sticky: a cadence change in code/config
+        # never switches a disabled job back on.
+        set_enabled = getattr(scheduler, "set_enabled", None)
+        new_id = out.get("id")
+        if callable(set_enabled) and new_id is not None:
+            try:
+                set_enabled(new_id, False)
+            except Exception:  # noqa: BLE001 - best effort
+                pass
+        out["enabled"] = False
     return out
 
 

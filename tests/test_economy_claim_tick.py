@@ -1,0 +1,199 @@
+"""Economy claim tick: auto-claim + batched nudges on a clock.
+
+Pins: quest auto-claim pays once (tick twice = no-op), daily/
+mining nudge card batches with matching claim buttons +
+copyable commands and dedupes, cap-blocked quest surfaces
+instead of vanishing, silent hours hold the whole pass,
+unclaimed/economy-off groups skip, registrar idempotent.
+"""
+from __future__ import annotations
+
+import time
+from types import SimpleNamespace
+
+from nomorals.community.economy_jobs import (
+    ensure_economy_claim_jobs, run_economy_claim_tick_once)
+from nomorals.social.chat.group_surface import (
+    GroupStore, GroupSurface)
+
+# pinned to midday UTC: period boundaries must not flake
+NOW = time.time() - (time.time() % 86400) + 12 * 3600
+G = "telegram-bot:-100111"
+
+
+def _surface(tmp_path):
+    surface = GroupSurface(GroupStore(tmp_path / "g.json").load())
+    # materialize + claim (bot platform) + one member
+    surface.update_settings(G, economy_enabled=True)
+    entry = surface.store.group(G)
+    entry["members"]["7"] = {"user_id": "7", "name": "Ada",
+                             "username": "ada"}
+    surface.store.save()
+    assert surface.claim_state(G)["claimed"]
+    return surface
+
+
+class _Send:
+    def __init__(self):
+        self.sent = []
+
+    def __call__(self, platform, chat, text, *, buttons=None,
+                 parse_mode=""):
+        self.sent.append({"platform": platform,
+                          "chat": getattr(chat, "key", chat),
+                          "text": text, "buttons": buttons})
+        return True
+
+
+def _complete_quest(surface):
+    econ = surface.economy
+    econ.verify_member(G, "7")
+    for _ in range(3):
+        econ.record_activity(G, "7", "helpful_answer", now=NOW)
+    prog = econ.quest_progress(G, "7", NOW)["helpful_3"]
+    assert prog["complete"] and not prog["claimed"]
+
+
+def test_quest_auto_claim_and_nudge_card_once(tmp_path):
+    surface = _surface(tmp_path)
+    _complete_quest(surface)
+    send = _Send()
+    first = run_economy_claim_tick_once(
+        surface=surface, now=NOW, send=send)
+    assert first["auto_claimed"] == 1
+    assert first["nudged_groups"] == 1
+    assert len(send.sent) == 1  # ONE batched card
+    card = send.sent[0]
+    assert "Helpful Hands" in card["text"]
+    # copyable commands, rendered in the group's dialect
+    assert "/daily" in card["text"]
+    assert "/mine" in card["text"]
+    actions = [b[1] for row in card["buttons"] for b in row]
+    assert "daily" in actions and "mine" in actions
+    assert "quests" in actions  # Home
+    balance = surface.economy.balance(G, "7")
+    # second tick: quest claimed, nudges stamped — no-op
+    second = run_economy_claim_tick_once(
+        surface=surface, now=NOW + 60, send=send)
+    assert second["auto_claimed"] == 0
+    assert second["nudged_groups"] == 0
+    assert len(send.sent) == 1
+    assert surface.economy.balance(G, "7") == balance
+    kinds = [a["kind"] for a in surface.store.group(G)["audit"]]
+    assert "economy_auto_claim" in kinds
+    assert "economy_claim_card" in kinds
+
+
+def test_cap_blocked_quest_nudges_not_vanishes(tmp_path):
+    surface = _surface(tmp_path)
+    _complete_quest(surface)
+    # earn cap below the quest reward: payout blocked
+    surface.economy.set_limit(G, "earn_daily", 10)
+    cfg = dict(surface.economy_claim_cfg(G))
+    cfg["daily"] = "off"
+    cfg["mining"] = "off"
+    surface.update_settings(G, economy_claims=cfg)
+    send = _Send()
+    summary = run_economy_claim_tick_once(
+        surface=surface, now=NOW, send=send)
+    assert summary["auto_claimed"] == 0
+    assert summary["cap_blocked"] == 1
+    assert len(send.sent) == 1
+    assert "earn cap" in send.sent[0]["text"]
+    assert "/quests claim helpful_3" in send.sent[0]["text"]
+    # deduped: no second card
+    run_economy_claim_tick_once(surface=surface, now=NOW + 60,
+                                send=send)
+    assert len(send.sent) == 1
+    # quest still claimable once the cap lifts
+    surface.economy.set_limit(G, "earn_daily", None)
+    summary = run_economy_claim_tick_once(
+        surface=surface, now=NOW + 120, send=send)
+    assert summary["auto_claimed"] == 1
+
+
+def test_silent_hours_hold_everything(tmp_path):
+    surface = _surface(tmp_path)
+    _complete_quest(surface)
+    rhythm = dict(surface.store.settings(G)["rhythm"])
+    rhythm.update({"silent_enabled": True,
+                   "silent_start": "00:00",
+                   "silent_end": "23:59",
+                   "tz_offset_min": 0})
+    surface.update_settings(G, rhythm=rhythm)
+    # pin "now" to midday UTC so the window is open
+    midday = NOW - (NOW % 86400) + 12 * 3600
+    assert surface.rhythm_silent(G, now=midday)
+    send = _Send()
+    summary = run_economy_claim_tick_once(
+        surface=surface, now=midday, send=send)
+    assert summary["held"] == 1
+    assert summary["auto_claimed"] == 0
+    assert send.sent == []
+    prog = surface.economy.quest_progress(
+        G, "7", midday)["helpful_3"]
+    assert not prog["claimed"]  # held, not consumed
+
+
+def test_unclaimed_and_economy_off_skip(tmp_path):
+    surface = _surface(tmp_path)
+    _complete_quest(surface)
+    surface.update_settings(G, economy_enabled=False)
+    send = _Send()
+    summary = run_economy_claim_tick_once(
+        surface=surface, now=NOW, send=send)
+    assert summary["auto_claimed"] == 0
+    assert send.sent == []
+
+
+def test_modes_off_and_daily_auto(tmp_path):
+    surface = _surface(tmp_path)
+    cfg = dict(surface.economy_claim_cfg(G))
+    cfg.update({"quest": "off", "daily": "auto",
+                "mining": "off"})
+    surface.update_settings(G, economy_claims=cfg)
+    send = _Send()
+    summary = run_economy_claim_tick_once(
+        surface=surface, now=NOW, send=send)
+    assert summary["auto_claimed"] == 1  # the daily
+    assert surface.daily_status(G, "7", now=NOW)[
+        "claimed_today"]
+    second = run_economy_claim_tick_once(
+        surface=surface, now=NOW + 60, send=send)
+    assert second["auto_claimed"] == 0
+
+
+class _FakeScheduler:
+    def __init__(self):
+        self.jobs = []
+        self.added = 0
+
+    def list_jobs(self):
+        return [dict(j) for j in self.jobs]
+
+    def add(self, name, spec, payload_kind, payload, **kw):
+        self.added += 1
+        listed = "every 900s" if spec == "every 15m" else spec
+        job = {"id": "j1", "name": name, "spec": listed,
+               "kind": "every", "enabled": True}
+        self.jobs.append(job)
+        return dict(job)
+
+    def remove(self, job_id):
+        self.jobs = [j for j in self.jobs
+                     if j["id"] != job_id]
+        return True
+
+
+def test_registrar_idempotent_and_off():
+    sched = _FakeScheduler()
+    assert ensure_economy_claim_jobs(sched)["status"] \
+        == "created"
+    sched.jobs[0]["enabled"] = False
+    assert ensure_economy_claim_jobs(sched)["status"] \
+        == "unchanged"
+    assert sched.added == 1
+    assert sched.jobs[0]["enabled"] is False
+    out = ensure_economy_claim_jobs(sched, spec="0")
+    assert out["status"] == "disabled" and sched.jobs == []
+    assert ensure_economy_claim_jobs(None) is None

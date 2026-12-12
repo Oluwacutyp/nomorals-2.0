@@ -40,6 +40,9 @@ __all__ = [
     "execute_post",
     "media_notes",
     "post_scheduled_draft",
+    "schedule_post",
+    "fire_draft_post",
+    "DRAFT_POST_TOOL",
     "make_draft_post_fn",
     "wire_draft_poster",
     "propose_post",
@@ -1143,6 +1146,32 @@ def wire_draft_poster(context: Any) -> bool:
     return True
 
 
+#: The scheduler-internal tool a one-shot draft job fires.
+DRAFT_POST_TOOL = "__draft_post__"
+
+
+def fire_draft_post(draft_id: str, *, scheduler: Any = None) -> Any:
+    """Fire one scheduled draft through the wired poster.
+    No poster anywhere is a LOUD failure — the old shape
+    silently skipped the post and the draft hung scheduled
+    forever."""
+    fire = getattr(scheduler, "_draft_post_fn", None) \
+        if scheduler is not None else None
+    if not callable(fire):
+        fire = _DEFAULT_DRAFT_POST_FN
+    if not callable(fire):
+        _log.warning(
+            "scheduled draft %s fired with no poster wired —"
+            " wire_draft_poster(context) at boot is the"
+            " missing wire; the draft stays scheduled",
+            draft_id)
+        return {"ok": False,
+                "error": "no draft poster wired —"
+                         " wire_draft_poster(context) at boot"
+                         " is the missing wire"}
+    return fire(draft_id)
+
+
 def schedule_post(
     scheduler: Any,
     queue: DraftQueue,
@@ -1151,58 +1180,81 @@ def schedule_post(
     *,
     platforms: list[str] | None = None,
 ) -> Any:
-    """Schedule a draft via the scheduler. Auto-posts at ``when_ts`` with
-    zero further interaction. Registers the ``social.post_draft`` action
-    handler if the scheduler supports it.
+    """Schedule a draft via the scheduler. Auto-posts at
+    ``when_ts`` with zero further interaction.
 
-    A scheduler without ``schedule_once`` is refused BEFORE the
-    draft's state moves — scheduling is either real (armed to
-    fire) or it does not happen; the durable runtime scheduler
-    does not offer schedule_once, and its drafts stay in review,
-    which is the correct posture for them."""
-    if not hasattr(scheduler, "schedule_once"):
-        raise RuntimeError("scheduler does not support schedule_once")
-    queue.schedule(draft_id, when_ts)
+    Two scheduler shapes, both armed BEFORE the draft's state
+    moves (scheduling is either real or it does not happen):
 
-    def _fire(parameters: dict[str, Any]) -> Any:
-        # Resolve the poster at fire time: a per-scheduler override
-        # first (tests, alternate stacks), then the module-level
-        # wire the composition root installed. No poster anywhere
-        # is a LOUD failure now — the old shape silently skipped
-        # the post and the draft hung scheduled forever.
-        fire = getattr(scheduler, "_draft_post_fn", None)
-        if not callable(fire):
-            fire = _DEFAULT_DRAFT_POST_FN
-        if not callable(fire):
-            _log.warning(
-                "scheduled draft %s fired with no poster wired —"
-                " wire_draft_poster(context) at boot is the"
-                " missing wire; the draft stays scheduled",
-                parameters.get("draft_id", draft_id))
-            return {"ok": False,
-                    "error": "no draft poster wired —"
-                             " wire_draft_poster(context) at boot"
-                             " is the missing wire"}
-        return fire(parameters.get("draft_id", draft_id))
+    - the async user scheduler's ``schedule_once`` +
+      ``social.post_draft`` action (the historical path);
+    - the durable agents scheduler (``add``/``list_jobs``/
+      ``remove`` — the LIVE runtime scheduler, which has no
+      ``schedule_once``): a one-shot ``at …`` tool job firing
+      ``__draft_post__``.  Before this shim every live draft
+      schedule was refused and the weekly pipeline's fallback
+      marked drafts scheduled with nothing armed to fire them.
+      Re-scheduling the same draft replaces its job."""
+    if scheduler is None:
+        raise RuntimeError("no scheduler — draft stays in review")
+    if hasattr(scheduler, "schedule_once"):
+        queue.schedule(draft_id, when_ts)
 
-    if hasattr(scheduler, "register_action"):
-        try:
-            scheduler.register_action("social.post_draft", _fire)
-        except Exception:  # noqa: BLE001
-            _log.debug("register_action failed", exc_info=True)
-    task_id = f"post-draft-{draft_id}"
-    import asyncio
-    import inspect
-    coro = scheduler.schedule_once(task_id, when_ts, "social.post_draft",
-                                   {"draft_id": draft_id,
-                                    "platforms": platforms or []})
-    if inspect.isawaitable(coro):
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            asyncio.run(coro)
-            coro = None
-    return coro
+        def _fire(parameters: dict[str, Any]) -> Any:
+            return fire_draft_post(
+                parameters.get("draft_id", draft_id),
+                scheduler=scheduler)
+
+        if hasattr(scheduler, "register_action"):
+            try:
+                scheduler.register_action("social.post_draft",
+                                          _fire)
+            except Exception:  # noqa: BLE001
+                _log.debug("register_action failed",
+                           exc_info=True)
+        task_id = f"post-draft-{draft_id}"
+        import asyncio
+        import inspect
+        coro = scheduler.schedule_once(
+            task_id, when_ts, "social.post_draft",
+            {"draft_id": draft_id,
+             "platforms": platforms or []})
+        if inspect.isawaitable(coro):
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                asyncio.run(coro)
+                coro = None
+        return coro
+    if hasattr(scheduler, "add"):
+        # Arm first: a past time / bad spec refuses here, with
+        # the draft still in review — never scheduled-but-dead.
+        when = datetime.fromtimestamp(float(when_ts))
+        spec = "at " + when.strftime("%Y-%m-%d %H:%M:%S")
+        name = f"draft post {draft_id}"
+        if hasattr(scheduler, "list_jobs") \
+                and hasattr(scheduler, "remove"):
+            for job in scheduler.list_jobs() or []:
+                job_name = (job.get("name")
+                            if isinstance(job, dict)
+                            else getattr(job, "name", None))
+                if job_name == name:
+                    job_id = (job.get("id")
+                              if isinstance(job, dict)
+                              else getattr(job, "id", None))
+                    if job_id is not None:
+                        scheduler.remove(job_id)
+        job = scheduler.add(
+            name, spec, "tool",
+            {"tool": DRAFT_POST_TOOL,
+             "args": {"draft_id": draft_id,
+                      "platforms": platforms or []}},
+            routine=True)
+        queue.schedule(draft_id, when_ts)
+        return job
+    raise RuntimeError(
+        "scheduler supports neither schedule_once nor the "
+        "agents-scheduler add() — draft stays in review")
 
 
 def handle_draft_callback(

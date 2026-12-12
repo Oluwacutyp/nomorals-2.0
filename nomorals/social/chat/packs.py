@@ -57,6 +57,8 @@ __all__ = [
     "scope_key", "listing_lines", "pack_inline_articles",
     "render_companion_html",
     "ADVENTURE_NODES", "ADVENTURE_START", "LEARNING_DECK",
+    "GETTING_STARTED_STEPS", "getting_started_progress",
+    "note_command_for_onboarding",
 ]
 
 
@@ -254,6 +256,19 @@ PACKS: tuple[PackDef, ...] = (
        icon="🎲", kind="native",
        surfaces=("expression", "creation", "packs"),
        verbs=("roll",)),
+    # Onboarding (help-bot round): the getting-started quest chain.
+    # Native pack over the same durable sessions; progress is
+    # marked by really running each step's command (the runtime
+    # notes it) or by the done verb. Modes guided|checklist|off,
+    # skip/dismiss always available — never a trap.
+    _p(id="getting-started", title="Getting started",
+       tagline="five real first wins, one at a time — progress "
+               "persists, skip or dismiss any time",
+       icon="🌱", kind="native", entry="help",
+       entry_label="Help search",
+       surfaces=("startup", "menu", "packs"),
+       verbs=("start", "done", "skip", "dismiss", "mode",
+              "checklist", "games", "reset")),
 )
 
 PACK_IDS: tuple[str, ...] = tuple(p.id for p in PACKS)
@@ -571,6 +586,156 @@ def _celebration_home(pack, session, facts):
                    "celebration sticker is made, inspected and "
                    "delivered.",
         extra_actions=(_act("Stickers", "sticker", "🏷️"),))
+
+
+# ── getting started (onboarding quest chain) ───────────────────
+# Five real first wins. Every example is a real, runnable command
+# (public-safe kinds, so the chain works on any surface it is
+# shown on); running a step's command marks it done via
+# note_command_for_onboarding, and the done/skip verbs cover the
+# rest. Copyable examples ride the home body in <code> spans.
+
+GETTING_STARTED_STEPS: tuple[dict[str, str], ...] = (
+    {"id": "find-help", "kind": "help",
+     "title": "Find any command by intent",
+     "example": "/help make a sticker",
+     "why": "you never need to memorise names — describe the "
+            "thing and help search finds the command"},
+    {"id": "first-joke", "kind": "joke",
+     "title": "Get a joke",
+     "example": "/joke",
+     "why": "the fun one-shots are one word each"},
+    {"id": "first-song", "kind": "play",
+     "title": "Play a song",
+     "example": "/play lofi beats for studying",
+     "why": "title alone works; add 'by <artist>' to pin it, "
+            "'reverb'/'slowed' for a variant"},
+    {"id": "first-sticker", "kind": "sticker",
+     "title": "Make a sticker",
+     "example": "/sticker no wahala",
+     "why": "words become a real sticker; reply to a photo "
+            "to stickerise the photo"},
+    {"id": "first-game", "kind": "game",
+     "title": "Start a game",
+     "example": "/game",
+     "why": "the games hub — every game also starts by name, "
+            "in DM or group"},
+)
+
+_ONBOARDING_MODES = ("guided", "checklist", "off")
+
+
+def _onboarding_session(session: dict | None) -> dict:
+    session = dict(session or {})
+    mode = str(session.get("mode") or "guided")
+    session["mode"] = mode if mode in _ONBOARDING_MODES else "guided"
+    session["done"] = [str(x) for x in (session.get("done") or [])]
+    session["skipped"] = [str(x) for x in (session.get("skipped") or [])]
+    session["dismissed"] = bool(session.get("dismissed"))
+    session["started"] = bool(session.get("started"))
+    return session
+
+
+def getting_started_progress(session: dict | None) -> dict:
+    """Progress view: done/skipped/remaining + the next step."""
+    session = _onboarding_session(session)
+    done, skipped = set(session["done"]), set(session["skipped"])
+    remaining = [step for step in GETTING_STARTED_STEPS
+                 if step["id"] not in done and step["id"] not in skipped]
+    return {
+        "mode": session["mode"], "dismissed": session["dismissed"],
+        "started": session["started"],
+        "done": [s["id"] for s in GETTING_STARTED_STEPS
+                 if s["id"] in done],
+        "skipped": [s["id"] for s in GETTING_STARTED_STEPS
+                    if s["id"] in skipped],
+        "remaining": [s["id"] for s in remaining],
+        "next": remaining[0] if remaining else None,
+        "complete": not remaining,
+        "total": len(GETTING_STARTED_STEPS),
+    }
+
+
+def note_command_for_onboarding(store: "PackStore", scope: str,
+                                kind: str) -> bool:
+    """Mark a getting-started step done because its command really
+    ran in this scope. Returns True when progress changed. Never
+    resurrects a dismissed/off chain."""
+    pack = pack_by_id("getting-started")
+    if not store.is_enabled(pack.id):
+        return False
+    session = _onboarding_session(store.session(pack.id, scope))
+    if session["dismissed"] or session["mode"] == "off":
+        return False
+    for step in GETTING_STARTED_STEPS:
+        if step["kind"] == kind and step["id"] not in session["done"]:
+            session["done"].append(step["id"])
+            session["started"] = True
+            store.save_session(pack.id, scope, session)
+            return True
+    return False
+
+
+def _getting_started_home(pack, session, facts):
+    session = _onboarding_session(session)
+    progress = getting_started_progress(session)
+    done_n = len(progress["done"])
+    total = progress["total"]
+    if session["dismissed"] or session["mode"] == "off":
+        return HomeView(
+            title=f"{pack.icon} {pack.title}",
+            body=("onboarding is off here — nothing will nag you. "
+                  f"Progress so far: {done_n}/{total} first wins."),
+            actions=(_verb_act(pack, "Resume getting started",
+                               "start"),
+                     _packs_act()))
+    if progress["complete"]:
+        return HomeView(
+            title=f"{pack.icon} {pack.title} — complete 🎉",
+            body=(f"all {total} first wins done"
+                  + (f" ({len(progress['skipped'])} skipped)"
+                     if progress["skipped"] else "")
+                  + ". The catalog is yours: <code>/help</code> "
+                    "searches by intent, <code>/menu</code> "
+                    "browses by system."),
+            actions=(_act("Help search", "help", "🔎"),
+                     _verb_act(pack, "Games track", "games"),
+                     _verb_act(pack, "Run it again", "reset"),
+                     _packs_act()))
+    nxt = progress["next"]
+    lines = [f"progress: {done_n}/{total} first wins"
+             + (f" · {len(progress['skipped'])} skipped"
+                if progress["skipped"] else "")]
+    if session["mode"] == "checklist":
+        for step in GETTING_STARTED_STEPS:
+            mark = ("✅" if step["id"] in progress["done"]
+                    else "⏭️" if step["id"] in progress["skipped"]
+                    else "○")
+            lines.append(
+                f"{mark} {step['title']} — "
+                f"<code>{step['example']}</code>")
+    else:
+        lines.append(f"next win: {nxt['title']}")
+        lines.append(f"try: <code>{nxt['example']}</code>")
+        lines.append(nxt["why"] + ".")
+    lines.append("skip or dismiss any time — progress persists.")
+    example_cmd = nxt["example"].lstrip("/")
+    actions = [
+        _act(f"▶️ {nxt['example']}", example_cmd, "🌱"),
+        _verb_act(pack, "✅ Done", "done", nxt["id"]),
+        _verb_act(pack, "⏭️ Skip", "skip", nxt["id"]),
+        _verb_act(pack, "🎮 Games track", "games"),
+        _verb_act(pack,
+                  "☑️ Checklist" if session["mode"] == "guided"
+                  else "🧭 Guided",
+                  "mode",
+                  "checklist" if session["mode"] == "guided"
+                  else "guided"),
+        _verb_act(pack, "✖️ Dismiss", "dismiss"),
+        _packs_act(),
+    ]
+    return HomeView(title=f"{pack.icon} {pack.title}",
+                    body="\n".join(lines), actions=tuple(actions))
 
 
 # ── native pack data ────────────────────────────────────────────
@@ -942,6 +1107,7 @@ _HOME_BUILDERS = {
     "language-expression": _language_home,
     "action-bar": _action_bar_home,
     "surprise-me": _surprise_home,
+    "getting-started": _getting_started_home,
 }
 
 
@@ -961,6 +1127,9 @@ def initial_session(pack_id: str) -> dict[str, Any]:
         return {"facts": []}
     if pack_id == "smart-digest":
         return {"index": 0}
+    if pack_id == "getting-started":
+        return {"mode": "guided", "done": [], "skipped": [],
+                "dismissed": False, "started": False}
     return {}
 
 
@@ -1422,6 +1591,86 @@ def _v_handoff(pack, verb, args, session, facts):
         "open this pack from.", session)
 
 
+def _v_getting_started(pack, verb, args, session, facts):
+    session = _onboarding_session(session)
+    arg = str(args or "").strip().lower()
+    progress = getting_started_progress(session)
+    if verb == "start":
+        session["dismissed"] = False
+        session["started"] = True
+        if session["mode"] == "off":
+            session["mode"] = "guided"
+        home = _getting_started_home(pack, session, facts)
+        return VerbOutcome(home.body, session)
+    if verb == "dismiss":
+        session["dismissed"] = True
+        return VerbOutcome(
+            "dismissed — no more onboarding here. Resume any "
+            "time: /pack open getting-started", session)
+    if verb == "reset":
+        session = _onboarding_session(initial_session(pack.id))
+        session["started"] = True
+        home = _getting_started_home(pack, session, facts)
+        return VerbOutcome(home.body, session)
+    if verb in ("mode", "checklist"):
+        mode = "checklist" if verb == "checklist" else arg
+        if mode not in _ONBOARDING_MODES:
+            return VerbOutcome(
+                "mode takes guided, checklist or off: "
+                "/pack act getting-started mode checklist", session)
+        session["mode"] = mode
+        session["dismissed"] = mode == "off"
+        home = _getting_started_home(pack, session, facts)
+        return VerbOutcome(home.body, session)
+    if verb in ("done", "skip"):
+        step_id = arg or (progress["next"]["id"]
+                          if progress["next"] else "")
+        step = next((st for st in GETTING_STARTED_STEPS
+                     if st["id"] == step_id), None)
+        if step is None:
+            return VerbOutcome(
+                "that step is already settled — "
+                "/pack open getting-started shows what's left",
+                session)
+        key = "done" if verb == "done" else "skipped"
+        if step_id not in session[key]:
+            session[key].append(step_id)
+        session["started"] = True
+        home = _getting_started_home(pack, session, facts)
+        mark = "✅" if verb == "done" else "⏭️"
+        return VerbOutcome(
+            f"{mark} {step['title']}\n" + home.body, session)
+    if verb == "games":
+        # The games track: the tutorial chain from
+        # games/onboarding.py, finally wired to a caller. Its
+        # boost/ledger machinery stays with the game engine;
+        # here the chain is the guided path, copyable per step.
+        try:
+            from ...games.onboarding import TUTORIAL_STEPS
+            steps = TUTORIAL_STEPS
+        except Exception:  # noqa: BLE001 — chain data unavailable
+            steps = ()
+        if not steps:
+            return VerbOutcome(
+                "the games track is unavailable here — "
+                "/game opens the games hub.", session)
+        lines = ["🎮 games track — the tutorial chain, in order:"]
+        for step in steps:
+            cmd = str(step.get("command", "")).strip().lstrip("/")
+            # The chain predates the catalog: its "quest" step
+            # is today's /quests. Never render a dead command.
+            cmd = {"quest": "quests"}.get(cmd, cmd)
+            if cmd:
+                cmd = "/" + cmd
+            lines.append(
+                f"{step.get('position', '')}. {step.get('title', '')}"
+                f" — <code>{cmd}</code>\n   "
+                f"{step.get('description', '')}")
+        lines.append("back: /pack open getting-started")
+        return VerbOutcome("\n".join(lines), session)
+    return None
+
+
 _VERB_HANDLERS = {
     "travel-board": _v_travel,
     "decision-room": _v_decision,
@@ -1438,6 +1687,7 @@ _VERB_HANDLERS = {
     "language-expression": _v_language,
     "inline-creation": _v_inline,
     "cross-device-handoff": _v_handoff,
+    "getting-started": _v_getting_started,
 }
 
 

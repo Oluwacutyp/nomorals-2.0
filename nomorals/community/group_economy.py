@@ -1966,6 +1966,24 @@ class GroupEconomy:
                            and _period_key("daily", e.ts) == day)
         return max(1, round(MINING_BASE_RATE * (MINING_DECAY ** claims_today)))
 
+    def mining_status(self, group_id: str, member: str,
+                      now: float | None = None) -> dict[str, Any]:
+        """Read-only mining-claim state (the claim tick's
+        probe): ready or cooling down, and the next rate."""
+        now = now if now is not None else time.time()
+        last_ledger = max(
+            (e.ts for e in self._ledger(group_id)
+             if e.member == member and e.kind == "mining"),
+            default=0.0)
+        mining = self._load_json(group_id, "mining", {}) or {}
+        last = last_ledger or float(
+            (mining.get(member) or {}).get("last_claim") or 0)
+        left = MINING_CLAIM_COOLDOWN_S - (now - last) \
+            if last else 0.0
+        return {"ready": left <= 0, "last_claim": last,
+                "cooldown_left_s": max(0.0, left),
+                "rate": self.claim_rate(group_id, member, now)}
+
     def mining_claim(self, group_id: str, member: str,
                      now: float | None = None) -> LedgerEntry | None:
         """Claim mined points at the decaying rate. Cooldown + caps apply.

@@ -3478,6 +3478,7 @@ class ToolRegistry:
             "autonomy", "registry_inspect",  # Devon inspects her own registry/policy
             "scheduling",  # Devon schedules/inspects her own jobs + reminders
             "impossible",  # Impossible-class reader: brain-wieldable digest/Library/physics
+            "helpdesk",  # help + tools_list: the core tools the ranked listing promises
             # the agent bridge registers last: agent modules own the real
             # implementations, and thin tools/ wrappers of the same name
             # must never shadow them (last registration wins).

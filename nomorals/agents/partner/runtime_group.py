@@ -10263,115 +10263,29 @@ class RuntimeGroupMixin:
                 else:
                     surface.note_channel_link_miss(key, now=now)
         gateway = getattr(self, "gateway", None)
-        if gateway is None \
-                or not callable(getattr(gateway, "send", None)):
+        if gateway is None and not callable(
+                getattr(adapter, "channel_send", None)):
             return []
+        # ONE transport for the traffic drive and the channel
+        # heartbeat tick: polls/forwards ride adapter verbs
+        # (capability-checked per platform — a poll into a
+        # WhatsApp newsletter fails fast, named), WhatsApp
+        # newsletter posts ride the channel_send verb (the
+        # exactly-once stanza id), media rides send_file.
+        from ...agents.channel_heartbeat import channel_transport
 
-        def _send(text, entry):
-            chat = ChatRef.parse(str(key), kind=ChatKind.CHANNEL)
-            # Non-text transports ride the ADAPTER (the same
-            # split as the analytics reads): a poll entry posts
-            # through the adapter's send_poll, a cross-post
-            # entry through its native forward.  A surface
-            # without the verb fails the entry honestly — it
-            # stays due and the failure is journaled, like any
-            # other transport failure.
-            poll = entry.get("poll") or {}
-            if poll:
-                fn = getattr(adapter, "send_poll", None) \
-                    if adapter is not None else None
-                if fn is None:
-                    return False, ("this surface cannot post "
-                                   "polls")
-                try:
-                    result = fn(
-                        chat,
-                        str(poll.get("question") or text),
-                        [str(o) for o in
-                         (poll.get("options") or [])],
-                        anonymous=bool(poll.get(
-                            "anonymous", True)),
-                        multiple=bool(poll.get("multiple")),
-                        quiz=bool(poll.get("quiz")),
-                        correct_option=poll.get("correct"),
-                        explanation=str(
-                            poll.get("explanation") or ""))
-                except Exception as exc:  # noqa: BLE001
-                    return False, (f"{type(exc).__name__}: "
-                                   f"{exc}")
-                ok = bool(getattr(result, "ok", False))
-                info = str(getattr(result, "message_id", "")
-                           or getattr(result, "error", "") or "")
-                if ok:
-                    views = getattr(result, "views", None)
-                    if views is not None:
-                        surface.note_channel_views(
-                            key, str(getattr(
-                                result, "message_id", "") or ""),
-                            int(views), now=now)
-                return ok, info
-            forward = entry.get("forward") or {}
-            if forward:
-                fn = getattr(adapter, "forward_post", None) \
-                    if adapter is not None else None
-                if fn is None:
-                    return False, ("this surface cannot "
-                                   "forward posts")
-                src = ChatRef.parse(
-                    str(forward.get("from_channel") or ""),
-                    kind=ChatKind.CHANNEL)
-                try:
-                    result = fn(src, str(
-                        forward.get("message_id") or ""), chat)
-                except Exception as exc:  # noqa: BLE001
-                    return False, (f"{type(exc).__name__}: "
-                                   f"{exc}")
-                ok = bool(getattr(result, "ok", False))
-                info = str(getattr(result, "message_id", "")
-                           or getattr(result, "error", "") or "")
-                return ok, info
-            media = entry.get("media") or {}
-            ref = str(media.get("ref") or "")
-            # _rendered_mode reads a message's chat platform;
-            # the channel chat itself is the honest stand-in.
-            probe = SimpleNamespace(chat=chat)
-            mode = self._rendered_mode(probe, text)
-            try:
-                if ref and media.get("kind") == "file":
-                    send_file = getattr(gateway, "send_file",
-                                        None)
-                    if send_file is not None:
-                        result = send_file(platform, chat, ref,
-                                           caption=text)
-                    else:
-                        result = gateway.send(
-                            platform, chat,
-                            f"{text}\n\n📎 {ref}",
-                            parse_mode=mode)
-                else:
-                    result = gateway.send(
-                        platform, chat, text, parse_mode=mode)
-            except Exception as exc:  # noqa: BLE001 - the
-                # surface journals the failure and keeps the
-                # entry due; transport errors never vanish a post
-                return False, f"{type(exc).__name__}: {exc}"
-            views = getattr(result, "views", None)
-            if views is not None:
-                surface.note_channel_views(
-                    key, str(getattr(result, "message_id", "")
-                             or ""), int(views), now=now)
-            ok = bool(getattr(result, "ok", False))
-            info = str(getattr(result, "message_id", "")
-                       or getattr(result, "error", "") or "")
-            return ok, info
+        _send = channel_transport(gateway, adapter, key,
+                                  surface, now=now)
 
         return surface.channel_cycle(key, now=now, send=_send,
                                      force=force)
 
     def _drive_all_channels(self, surface):  # type: ignore[no-untyped-def]
-        """Group turns power the channel cadence: due posts in
-        claimed channels ride the same message cycle as every
-        other Devon system — no daemon was added for them."""
+        """Group turns are the fast path for the channel
+        cadence: due posts in claimed channels ride the same
+        message cycle as every other Devon system.  The
+        channel heartbeat tick is the clock for quiet rooms;
+        the cycle's gap + advance-on-send dedupes the two."""
         for ckey in surface.channel_keys():
             self._channel_drive(ckey)
 
@@ -10491,6 +10405,35 @@ class RuntimeGroupMixin:
         status, _info = self._console_member_status(key, user_id)
         return status in ("creator", "administrator", "admin",
                           "owner")
+
+    def _console_channel_visible(self, surface, key, user_id) -> bool:  # type: ignore[no-untyped-def]
+        """May a non-operator see this channel in the console?
+
+        A WhatsApp newsletter has no group roster to probe —
+        ``admin_member`` on a ``@newsletter`` JID proves
+        nothing, so the group check hid every WA channel from
+        every non-operator.  A DESIGNATED channel instead
+        inherits visibility from the rooms that designated /
+        linked it: an admin of a group that named it as log
+        channel, or of a group in its trigger links, sees it.
+        A member-ledger admin role recorded on the channel
+        entry itself also counts.  Undesignated channels stay
+        operator-only — designation is the owner's word."""
+        try:
+            if not surface.claim_state(key)["designated"]:
+                return False
+        except Exception:  # noqa: BLE001 - no proof, no standing
+            return False
+        member = surface.member(key, str(user_id)) or {}
+        if str(member.get("role") or "").lower() in (
+                "creator", "administrator", "admin", "owner"):
+            return True
+        linked = set(surface.groups_designating_log_channel(key))
+        linked.update(str(g) for g in
+                      (surface.channel_cfg(key).get("links")
+                       or {}))
+        return any(self._console_is_admin(group_key, user_id)
+                   for group_key in sorted(linked))
 
     def _console_owner_ok(self, key, user_id, message) -> bool:  # type: ignore[no-untyped-def]
         """The owner gate against the TARGET group — the
@@ -10981,9 +10924,13 @@ class RuntimeGroupMixin:
         console reads, so tapping one opens that group's console."""
         from ...social.chat.typography import Card
 
+        operator = self._operator_or_false(message)
         all_keys = [k for k in sorted(surface.store.data.keys())
-                    if self._operator_or_false(message)
-                    or self._console_is_admin(k, sender)]
+                    if operator
+                    or (self._console_channel_visible(
+                            surface, k, sender)
+                        if surface.is_channel(k)
+                        else self._console_is_admin(k, sender))]
         keys = [k for k in all_keys if not surface.is_channel(k)]
         channel_keys = [k for k in all_keys
                         if surface.is_channel(k)]
@@ -13951,6 +13898,8 @@ class RuntimeGroupMixin:
         buttons = buttons_from_spec([
             [("queue", "Queue", f"console {token} queue"),
              ("post", "Post", f"console {token} post")],
+            [("posts", "Posts", f"console {token} posts"),
+             ("series", "Series", f"console {token} series")],
             [("analytics", "Analytics",
               f"console {token} analytics"),
              ("settings", "Settings",

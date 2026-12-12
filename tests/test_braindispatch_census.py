@@ -109,6 +109,7 @@ PINNED_MISSES = frozenset({
     ("explain", "STANDALONE", "NEEDS-BRAIN"),
     ("fix", "STANDALONE", "NEEDS-BRAIN"),
     ("gift", "STANDALONE", "NEEDS-BRAIN"),
+    ("game/tournament", "STANDALONE", "NEEDS-BRAIN"),
     ("gtrip", "NEEDS-BRAIN", "STANDALONE"),
     ("level", "STANDALONE", "NEEDS-BRAIN"),
     ("mastery", "STANDALONE", "NEEDS-BRAIN"),
@@ -258,9 +259,9 @@ def _router(*providers: str) -> SimpleNamespace:
 class CensusReproductionTests(unittest.TestCase):
     def test_kind_census_reproduces(self):
         rows = _census_rows(_shared_registry())
-        self.assertEqual(len(rows), 418)
+        self.assertEqual(len(rows), 428)
         matched, misses = _compare(rows)
-        self.assertEqual(matched, 378)
+        self.assertEqual(matched, 387)
         self.assertEqual(set(misses), set(PINNED_MISSES))
 
     def test_job_census_reproduces(self):
@@ -288,7 +289,7 @@ class CensusReproductionTests(unittest.TestCase):
                     else (label, want, got)
                     for label, want, got in rows]
         matched, misses = _compare(tampered)
-        self.assertEqual(matched, 377)
+        self.assertEqual(matched, 386)
         self.assertEqual(set(misses),
                          set(PINNED_MISSES)
                          | {("pulse", "STANDALONE", "NEEDS-BRAIN")})
