@@ -25,10 +25,9 @@ this module wires the best free options behind one interface:
   ``HF_STT_MODEL`` picks the model (default
   ``openai/whisper-large-v3-turbo``).
 - **assemblyai** / **whisper-api**: the two paid cloud engines ported
-  from the retired ``integrations.stt.SpeechToText`` (AA-09 — that
-  module's whisper / faster-whisper / google / SRT / diarization paths
-  were already covered here or by ``integrations.voice_integration``;
-  these two were its only unique remainders). Paid and key-gated, so
+  from ``integrations.stt.SpeechToText`` (AA-09 — that module is now a
+  compat façade delegating to these backends; its google / SRT /
+  diarization paths stay local there). Paid and key-gated, so
   they sit last in the auto preference order: a local backend always
   wins when one is installed. ``pip install assemblyai`` +
   ``ASSEMBLYAI_API_KEY``, or ``pip install openai`` +

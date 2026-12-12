@@ -198,6 +198,21 @@ class WiseConnector(Connector):
                     "it cannot create the transfer"
                 )
             return self._create_now(payload)
+        if stage == "fund_transfer":
+            transfer_id = (checkpoint.resume_state or {}).get("transfer_id")
+            funding_type = str(
+                (checkpoint.resume_state or {}).get("funding_type", "BALANCE"))
+            if not transfer_id:
+                raise WiseError(
+                    "the resolved checkpoint has no transfer id — "
+                    "it cannot fund the transfer"
+                )
+            data = self._api(
+                "POST",
+                f"/v1/transfers/{int(transfer_id)}/payments",
+                body={"type": funding_type},
+            )
+            return data if isinstance(data, dict) else {}
         raise WiseError(
             f"wise cannot resume checkpoint stage {stage!r}"
         )
@@ -329,8 +344,9 @@ class WiseConnector(Connector):
         ``customer_transaction_id`` is the idempotency key; a random UUID
         is generated when omitted, so retries never double-create.
         ``target_account`` is a recipient id from ``list_recipients``.
-        The transfer lands in ``waiting_for_funds`` — fund it from the
-        Wise app/dashboard (funding via API is not implemented yet).
+        The transfer lands in ``waiting_for_funds`` — fund it with
+        :meth:`fund_transfer` (``POST /v1/transfers/{id}/payments``,
+        ``type`` ``BALANCE`` by default) or from the Wise app/dashboard.
         """
         if not target_account:
             raise ConnectorError(
@@ -383,6 +399,63 @@ class WiseConnector(Connector):
             "wise transfer created: id %s (status %s)",
             result.get("id", "?"), result.get("status", "?"),
         )
+        return result
+
+    def fund_transfer(
+        self,
+        transfer_id: int,
+        *,
+        funding_type: str = "BALANCE",
+        confirmed: bool = False,
+        db: Any = None,
+        context: Any = None,
+    ) -> dict[str, Any]:
+        """Fund a staged transfer (``POST /v1/transfers/{id}/payments``).
+
+        REAL MONEY: this is the step that actually moves funds, so it
+        never runs on implied consent — pass ``confirmed=True`` only
+        after the owner approved the exact transfer, or ``db`` to park
+        the payload on a human checkpoint.
+
+        ``funding_type`` is ``BALANCE`` (pay from the Wise balance,
+        the default) or ``PRE_FUND`` (fund from a pre-funded source).
+        Returns the payment object (``status`` moves to ``processing``
+        once funded). A transfer in any other state (already funded,
+        cancelled) is refused by Wise with an honest API error.
+        """
+        if not transfer_id:
+            raise ConnectorError(
+                "transfer_id is required — from create_transfer()")
+        funding_type = (funding_type or "").strip().upper()
+        if funding_type not in ("BALANCE", "PRE_FUND"):
+            raise ConnectorError(
+                f"invalid funding_type {funding_type!r}: use BALANCE "
+                "or PRE_FUND")
+        confirm_or_checkpoint(
+            self,
+            confirmed=confirmed,
+            db=db,
+            context=context,
+            stage="fund_transfer",
+            title=f"Fund Wise transfer {transfer_id}",
+            instructions="\n".join([
+                "Devon wants to FUND this REAL-MONEY transfer.",
+                f"Transfer id: {transfer_id}",
+                f"Funding type: {funding_type}",
+                "Once funded the money moves — this cannot be undone "
+                "from here.",
+            ]),
+            resume_state={"transfer_id": int(transfer_id),
+                          "funding_type": funding_type},
+        )
+        data = self._api(
+            "POST",
+            f"/v1/transfers/{int(transfer_id)}/payments",
+            body={"type": funding_type},
+        )
+        result = data if isinstance(data, dict) else {}
+        _log.info("wise transfer %s funded via %s (status %s)",
+                  transfer_id, funding_type, result.get("status", "?"))
         return result
 
     # ── HTTP plumbing ────────────────────────────────────────────

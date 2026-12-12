@@ -38,11 +38,22 @@ __all__ = ["AudDConnector", "AudDError", "AudDNetworkError"]
 
 _log = get_logger(__name__)
 
+
+def _max_file_bytes() -> int:
+    """Effective AudD file cap (``NM_AUDD_MAX_FILE_BYTES``; 0 = none)."""
+    from .limits import audd_max_file_bytes
+
+    return audd_max_file_bytes()
+
 API_URL = "https://api.audd.io/"
 KEY_ENV = "AUDD_API_TOKEN"
 DASHBOARD_URL = "https://dashboard.audd.io"
 
-#: AudD standard endpoint caps files at 10 MB.
+#: AudD standard endpoint caps files at 10 MB — the default, not a wall:
+#: ``NM_AUDD_MAX_FILE_BYTES`` raises it, 0 removes it (see
+#: :mod:`nomorals.connectors.limits`). The API itself may still refuse a
+#: file its endpoint cannot handle; that refusal arrives as an honest
+#: API error, never a silent trim.
 MAX_FILE_BYTES = 10 * 1024 * 1024
 
 #: Minimum audio worth sending — shorter clips rarely fingerprint.
@@ -243,12 +254,15 @@ class AudDConnector(Connector):
         _tmp = path if str(path) != str(audio_path) else None
         try:
             size = path.stat().st_size
-            if size > MAX_FILE_BYTES:
+            cap = _max_file_bytes()
+            if cap and size > cap:
                 return {
                     "ok": False,
                     "reason": (
-                        f"audio is {size // (1024 * 1024)} MB — AudD's "
-                        "standard endpoint caps at 10 MB. Send a shorter clip."
+                        f"audio is {size // (1024 * 1024)} MB — over the "
+                        f"configured AudD cap of {cap // (1024 * 1024)} MB "
+                        "(NM_AUDD_MAX_FILE_BYTES; 0 = unlimited). Send a "
+                        "shorter clip or raise the cap."
                     ),
                 }
             if size < MIN_FILE_BYTES:

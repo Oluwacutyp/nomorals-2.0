@@ -193,11 +193,21 @@ def _check_one(
     started = time.time()
     try:
         connector = factory(connector_id, vault)
+        # Configured = a credential is vaulted, even if the live check
+        # then fails. Never conflate "no key yet" with "service down".
+        configured = False
+        loader = getattr(connector, "_load_credential", None)
+        if callable(loader):
+            try:
+                configured = loader() is not None
+            except Exception:  # noqa: BLE001 - best-effort only
+                configured = False
         st = connector.status()
         return {
             "id": connector_id,
             "name": connector.name,
             "connected": bool(st.connected),
+            "configured": configured,
             "account": st.account,
             "detail": st.detail,
             "latency_ms": round((time.time() - started) * 1000, 1),
@@ -208,6 +218,7 @@ def _check_one(
             "id": connector_id,
             "name": connector_id,
             "connected": False,
+            "configured": False,
             "account": None,
             "detail": f"check failed: {exc}",
             "latency_ms": round((time.time() - started) * 1000, 1),

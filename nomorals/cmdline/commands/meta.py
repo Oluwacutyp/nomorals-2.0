@@ -304,28 +304,108 @@ class _ConnectorCliError(Exception):
 
 def _cmd_connectors(args: argparse.Namespace, context: Any) -> int:
     """Manage external service connectors (connect, status, disconnect)."""
-    from ...connectors import create_connector, list_connectors
+    from ...connectors import (
+        connector_categories,
+        create_connector,
+        describe_connector,
+        health_snapshot,
+        list_connectors,
+        search_connectors,
+    )
     from ...connectors.base import ConnectorError
+    from ...connectors.limits import limits_table
+    from ...connectors.present import (
+        render_categories,
+        render_connector_table,
+        render_health_snapshot,
+        render_limits,
+    )
 
     action = getattr(args, "action", "list") or "list"
     name = getattr(args, "name", "") or ""
 
     if action == "list":
         infos = list_connectors()
-        _emit(
-            args,
-            {"connectors": infos, "count": len(infos)},
-            "\n".join(
-                f"  {c['id']:20s} {c['description']}" for c in infos
-            )
-            or "no connectors registered",
-        )
+        category = getattr(args, "category", "") or ""
+        if category:
+            infos = [c for c in infos
+                     if (c.get("category") or "other") == category]
+        # Best-effort connected state: a locked vault must not sink
+        # the list — it just hides the account column's marks.
+        statuses: dict[str, dict[str, Any]] = {}
+        locked_note = ""
+        try:
+            vault = _connector_vault(context)
+            for info in infos:
+                try:
+                    conn = create_connector(info["id"], vault)
+                    cred = conn._load_credential()
+                    statuses[info["id"]] = {
+                        "connected": cred is not None,
+                        "account": cred.username if cred else None,
+                        "detail": "",
+                    }
+                except Exception:  # noqa: BLE001 - one bad adapter ≠ dead table
+                    statuses[info["id"]] = {
+                        "connected": False, "account": None,
+                        "detail": "adapter error",
+                    }
+        except _ConnectorCliError:
+            locked_note = (" (vault locked — connected state hidden; "
+                           "unlock to see it)")
+        text = render_connector_table(infos, statuses) + locked_note
+        _emit(args, {"connectors": infos, "count": len(infos)}, text)
         return 0
+
+    if action == "search":
+        query = getattr(args, "query", "") or name
+        hits = search_connectors(query)
+        text = ("\n".join(
+            f"  {c['id']:20s} {c['name']} "
+            f"({c.get('category') or 'other'})" for c in hits)
+            or f"no connectors match {query!r}")
+        _emit(args, {"connectors": hits, "count": len(hits)}, text)
+        return 0
+
+    if action == "describe":
+        if not name:
+            _emit(args, {"error": "name required"},
+                  "Usage: nm connectors describe --name <connector>")
+            return 1
+        try:
+            manifest = describe_connector(name)
+        except ConnectorError as exc:
+            _emit(args, {"error": str(exc)}, str(exc))
+            return 1
+        from ...connectors.present import render_capabilities
+        _emit(args, manifest, render_capabilities(manifest))
+        return 0
+
+    if action == "categories":
+        groups = connector_categories()
+        _emit(args, {"categories": groups},
+              render_categories(groups))
+        return 0
+
+    if action == "limits":
+        rows = limits_table()
+        _emit(args, {"limits": rows}, render_limits(rows))
+        return 0
+
+    if action == "health" and not name:
+        try:
+            vault = _connector_vault(context)
+        except _ConnectorCliError as exc:
+            _emit(args, {"error": str(exc)}, str(exc))
+            return 1
+        snap = health_snapshot(vault)
+        _emit(args, snap, render_health_snapshot(snap))
+        return 0 if snap.get("connected", 0) == snap.get("total", 0) else 1
 
     if action not in ("status", "connect", "disconnect", "provision",
                       "checkpoint", "health", "call"):
         _emit(args, {"error": f"unknown action: {action}"},
-              f"Unknown action: {action} (list, status, connect, disconnect, provision, checkpoint, health, call)")
+              f"Unknown action: {action} (list, status, connect, disconnect, provision, checkpoint, health, call, search, describe, categories, limits)")
         return 1
     if not name and action not in ("checkpoint",):
         _emit(args, {"error": "name required"},
@@ -399,6 +479,112 @@ def _cmd_connectors(args: argparse.Namespace, context: Any) -> int:
         _emit(args, {"error": str(exc)}, str(exc))
         return 1
     return 0
+
+
+def _cmd_integrations(args: argparse.Namespace, context: Any) -> int:
+    """The integrations index: honest backend state, read-only.
+
+    ``nm integrations`` shows what the integrations package can actually
+    do — a backend with no code path is shown unavailable, never
+    advertised as working. Acting lives on the real surfaces
+    (``nm smarthome``, ``nm connectors``, the brain tools).
+    """
+    from ...integrations import expose as _expose
+
+    action = getattr(args, "action", "list") or "list"
+    name = getattr(args, "name", "") or ""
+
+    def _block(title: str, rows: list[dict[str, Any]]) -> str:
+        lines = [title]
+        for row in rows:
+            mark = "✅" if row.get("available") else "❌"
+            lines.append(f"  {mark} {row.get('name', '?')} — "
+                         f"{row.get('transport', '')}")
+            if row.get("note"):
+                lines.append(f"     {row['note']}")
+        return "\n".join(lines)
+
+    if action in ("list", "status") and not name:
+        email = _expose.describe_email_backends()
+        calendar = _expose.describe_calendar_backends()
+        home = _expose.describe_smart_home_backends()
+        lines = [
+            _block("email", email),
+            "",
+            _block("calendar", calendar),
+            "",
+            _block("smart home", home),
+            "",
+            "digital twin — HomeTwin: what_changed / diff_snapshots "
+            "(needs Home Assistant configured)",
+            "shopping — NaijaShoppingEngine + NaijaDealHunter "
+            "(Jumia/Konga/Jiji scans, steal scores)",
+            "routines — build → validate → confirm → activate "
+            "Home Assistant automations",
+            "voice — whisper / faster-whisper / whisper-api / assemblyai "
+            "/ google-speech (canonical: voice.stt)",
+            "market — keyless-first OHLCV/quotes + Sentinel bridge "
+            "(see `nm markets`)",
+            "payments — virtual cards (real, vault-stored); on-chain "
+            "sends refused without wallet keys, never faked",
+        ]
+        _emit(args, {"integrations": ["email", "calendar", "smarthome",
+                                      "twin", "shopping", "routines",
+                                      "voice", "market", "payments"]},
+              "\n".join(lines))
+        return 0
+
+    sections = {
+        "email": ("email", _expose.describe_email_backends),
+        "calendar": ("calendar", _expose.describe_calendar_backends),
+        "smarthome": ("smart home", _expose.describe_smart_home_backends),
+    }
+    if action == "status" and name:
+        action = name
+    if action in sections:
+        title, fn = sections[action]
+        _emit(args, {"integration": action, "backends": fn()},
+              _block(title, fn()))
+        return 0
+    if action == "twin":
+        _emit(args, {"integration": "twin"},
+              "digital twin — HomeTwin: what_changed / diff_snapshots\n"
+              "needs: Home Assistant configured "
+              "(see `nm integrations smarthome`)")
+        return 0
+    if action == "shopping":
+        _emit(args, {"integration": "shopping"},
+              "shopping — NaijaShoppingEngine + NaijaDealHunter\n"
+              "Jumia/Konga/Jiji scans, steal scores, price alerts\n"
+              "live route: the `deals` brain tool")
+        return 0
+    if action == "routines":
+        _emit(args, {"integration": "routines"},
+              "routines — build → validate → confirm → activate\n"
+              "activate only runs through an explicit call with a "
+              "confirmed routine")
+        return 0
+    if action == "voice":
+        _emit(args, {"integration": "voice"},
+              "voice — whisper / faster-whisper / whisper-api / "
+              "assemblyai / google-speech\n"
+              "canonical engine: voice.stt (integrations.stt is the "
+              "compat façade)")
+        return 0
+    if action == "market":
+        _emit(args, {"integration": "market"},
+              "market — keyless-first OHLCV/quotes + Sentinel bridge\n"
+              "live surface: `nm markets`")
+        return 0
+    if action == "payments":
+        _emit(args, {"integration": "payments"},
+              "payments — virtual cards (real, vault-stored); on-chain "
+              "sends refused without wallet keys, never faked")
+        return 0
+    _emit(args, {"error": f"unknown action: {action}"},
+          f"Unknown action: {action} (list, status, email, calendar, "
+          "smarthome, twin, shopping, routines, voice, market, payments)")
+    return 1
 
 
 def _cmd_connector_call(args: argparse.Namespace, context: Any) -> int:

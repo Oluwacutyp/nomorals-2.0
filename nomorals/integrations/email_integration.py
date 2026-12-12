@@ -357,7 +357,10 @@ class EmailIntegration:
             account: Email address
             
         Returns:
-            Backend name: "gmail_api", "imap", or "browser"
+            Backend name: "gmail_api" or "imap" — the only two backends
+            any code path returns. (An older docstring also named
+            "browser"; no code path ever returned it, so it is not
+            advertised — see integrations.expose.describe_email_backends.)
         """
         # Check if this is a Gmail account with OAuth configured
         if account.endswith("@gmail.com"):

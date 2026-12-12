@@ -6151,24 +6151,35 @@ class RuntimeSystemMixin:
         except VaultLockedError as exc:
             raise _ConnectorsChatError(str(exc)) from exc
 
-    def _control_connectors(self, tail: str, *, chat_key: str = "") -> str:
+    def _control_connectors(self, tail: str, *, chat_key: str = "") -> Any:
         """Manage the service connectors from chat (whatever the registry holds).
 
         /connectors                  — status table (vault state, no network)
         /connectors list             — same
         /connectors status <name>    — live status check for one connector
         /connectors connect <name>   — guided connect flow
+        /connectors disconnect <name> confirm — remove the stored credential
+        /connectors health [name]    — live health (fleet, or one connector)
+        /connectors search <word>    — find connectors by id/name/category
+        /connectors describe <name>  — capability sheet for one connector
+        /connectors categories       — connectors grouped by category
+        /connectors limits           — every cap + its env var + live value
 
         Never raises: every failure becomes a chat-readable message. Secrets
         are never echoed: a connector whose connect() takes a token is fed
         one through the one-time silent handoff (the owner's NEXT message,
         consumed before the brain or any log sees it); anything else still
-        resolves its key from environment variables.
+        resolves its key from environment variables. Keys themselves are
+        set with /keys (lookup rungs) or /provision — this command never
+        asks for a raw key in chat. List/status/describe/health views
+        return designed messages with buttons + copyable commands.
         """
         import difflib
         import inspect
         import io
         from contextlib import redirect_stdout
+
+        from ...social.chat.tgbot_buttons import actionable, grid_layout
 
         def _connect_takes_token(conn: Any) -> bool:
             """True when the connector's connect() accepts a ``token``
@@ -6179,28 +6190,65 @@ class RuntimeSystemMixin:
             except (TypeError, ValueError):
                 return False
 
+        def _copyable(commands: list[str]) -> str:
+            """Each command on its own line, in its own code span, so it
+            copies alone and pastes straight back."""
+            return "\n".join(f"`{c}`" for c in commands)
+
         def _usage() -> str:
             return (
-                "/connectors [list] — every connector + connected state\n"
-                "/connectors status <name> — live status check\n"
-                "/connectors connect <name> — guided connect flow\n"
-                "a connector that takes a token asks for it right here — "
-                "your NEXT message is the token, consumed silently into "
-                "the vault; anything else takes its key from the bot's "
-                "environment, e.g. export LEONARDO_API_KEY=… then "
-                "/connectors connect leonardo")
+                "connectors — manage the service connectors:\n"
+                + _copyable([
+                    "/connectors list",
+                    "/connectors status <name>",
+                    "/connectors connect <name>",
+                    "/connectors disconnect <name> confirm",
+                    "/connectors health [name]",
+                    "/connectors search <word>",
+                    "/connectors describe <name>",
+                    "/connectors categories",
+                    "/connectors limits",
+                ])
+                + "\nkeys live in the vault — set them with /keys or "
+                  "/provision; this command never asks for a raw key."
+            )
+
+        def _nav_buttons(cid: str = "") -> list:
+            """Buttons that belong on every connectors view."""
+            rows = [
+                ("📊 Health", "/connectors health"
+                 + (f" {cid}" if cid else "")),
+                ("🗂 Categories", "/connectors categories"),
+                ("⚙️ Limits", "/connectors limits"),
+                ("↩️ List", "/connectors list"),
+            ]
+            if cid:
+                rows.insert(0, ("🔌 Connect", f"/connectors connect {cid}"))
+                rows.insert(1, ("📋 Describe",
+                                f"/connectors describe {cid}"))
+            return grid_layout(rows)
 
         try:
-            from ...connectors import create_connector, list_connectors
+            from ...connectors import (
+                connector_categories,
+                create_connector,
+                describe_connector,
+                health_snapshot,
+                list_connectors,
+                search_connectors,
+            )
             from ...connectors.base import ConnectorError
+            from ...connectors.limits import limits_table
             from ...core.http import HttpClient
         except Exception as exc:  # noqa: BLE001 - surfaced as text
             return f"connectors unavailable: {exc}"
 
-        parts = (tail or "").strip().split(None, 1)
+        parts = (tail or "").strip().split()
         verb = parts[0].lower() if parts else "list"
         name = parts[1].strip() if len(parts) > 1 else ""
-        if verb not in ("list", "status", "connect"):
+        rest = " ".join(parts[2:]).strip() if len(parts) > 2 else ""
+        if verb not in ("list", "status", "connect", "disconnect", "health",
+                        "search", "describe", "categories", "limits"):
             # tolerate "/connectors <name>" as a status shortcut
             if not name:
                 name, verb = verb, "status"
@@ -6219,6 +6267,7 @@ class RuntimeSystemMixin:
         except Exception as exc:  # noqa: BLE001 - surfaced as text
             return f"connectors: could not list connectors: {exc}"
         known = [c["id"] for c in infos]
+        by_id = {c["id"]: c for c in infos}
 
         def _resolve(target: str) -> str:
             t = (target or "").strip().lower()
@@ -6242,12 +6291,103 @@ class RuntimeSystemMixin:
                 except Exception as exc:  # noqa: BLE001 - one bad adapter ≠ dead table
                     record_failure("runtime_system._control_connectors:859", exc)
                     mark = "⚠️"
-                lines.append(f"  {mark:24s} {cid:18s} {info['name']}")
-            lines.append("detail: /connectors status <name> · "
-                         "connect: /connectors connect <name>")
-            return "\n".join(lines)
+                cat = info.get("category") or "other"
+                lines.append(f"  {mark:24s} {cid:18s} {info['name']} ({cat})")
+            lines.append("")
+            lines.append("tap a button, or copy one command:")
+            lines.append(_copyable([
+                "/connectors status <name>",
+                "/connectors connect <name>",
+                "/connectors health",
+                "/connectors search <word>",
+                "/connectors describe <name>",
+                "/connectors categories",
+                "/connectors limits",
+            ]))
+            return actionable("\n".join(lines), _nav_buttons())
 
-        # status / connect need a concrete connector
+        if verb == "categories":
+            groups = connector_categories()
+            lines = [f"connector categories "
+                     f"({sum(len(v) for v in groups.values())}):"]
+            for category in sorted(groups):
+                ids = groups[category]
+                lines.append(f"\n{category} ({len(ids)})")
+                lines.append("  " + ", ".join(ids))
+            lines.append("")
+            lines.append("copy one command:")
+            lines.append(_copyable([
+                "/connectors search <word>",
+                "/connectors describe <name>",
+                "/connectors list",
+            ]))
+            return actionable("\n".join(lines), _nav_buttons())
+
+        if verb == "limits":
+            rows = limits_table()
+            lines = ["connector limits — change with environment "
+                     "variables; 0 = unlimited where shown:"]
+            for row in rows:
+                lines.append(f"  {row['setting']}: {row['value']} "
+                             f"— {row['scope']}")
+            lines.append("")
+            lines.append("copy one command:")
+            lines.append(_copyable([
+                "/connectors list",
+                "/connectors health",
+            ]))
+            return actionable("\n".join(lines), _nav_buttons())
+
+        if verb == "search":
+            if not name:
+                return "usage: /connectors search <word> — e.g. " \
+                       "`/connectors search pay`"
+            hits = search_connectors(" ".join(parts[1:]))
+            if not hits:
+                return (f"no connectors match "
+                        f"{' '.join(parts[1:])!r} — try "
+                        "`/connectors categories` for the full map.")
+            lines = [f"connectors matching {' '.join(parts[1:])!r} "
+                     f"({len(hits)}):"]
+            for info in hits:
+                lines.append(f"  ✅ {info['id']:18s} {info['name']} "
+                             f"({info.get('category') or 'other'})")
+            lines.append("")
+            lines.append("copy one command:")
+            lines.append(_copyable([
+                f"/connectors describe {hits[0]['id']}",
+                f"/connectors status {hits[0]['id']}",
+                "/connectors list",
+            ]))
+            return actionable("\n".join(lines), _nav_buttons(hits[0]["id"]))
+
+        # status / connect / disconnect / health / describe need a
+        # concrete connector (health also runs fleet-wide with no name).
+        if verb == "health" and not name:
+            try:
+                snap = health_snapshot(vault)
+            except Exception as exc:  # noqa: BLE001 - surfaced as text
+                return f"connectors health failed: {exc}"
+            from ...connectors import render_health_snapshot
+
+            lines = [render_health_snapshot(snap)]
+            unconfigured = [d for d in snap.get("details", [])
+                            if not d.get("configured")]
+            if unconfigured:
+                lines.append("")
+                lines.append(f"{len(unconfigured)} not configured yet — "
+                             "connect one to light it up:")
+                lines.append(_copyable([
+                    f"/connectors connect {d['id']}"
+                    for d in unconfigured[:5]
+                ]))
+            lines.append("")
+            lines.append("copy one command:")
+            lines.append(_copyable([
+                "/connectors health <name>",
+                "/connectors list",
+            ]))
+            return actionable("\n".join(lines), _nav_buttons())
         if not name:
             return f"usage: /connectors {verb} <name>"
         try:
@@ -6261,6 +6401,43 @@ class RuntimeSystemMixin:
         except Exception as exc:  # noqa: BLE001 - surfaced as text
             return f"connectors: could not build {cid}: {exc}"
 
+        if verb == "describe":
+            try:
+                manifest = describe_connector(cid)
+            except Exception as exc:  # noqa: BLE001 - surfaced as text
+                return f"connectors: could not describe {cid}: {exc}"
+            info = by_id.get(cid, {})
+            features = manifest.get("features", [])
+            shown = ", ".join(features[:24])
+            if len(features) > 24:
+                shown += f" …and {len(features) - 24} more"
+            lines = [
+                f"{manifest.get('name', cid)} ({cid})",
+                str(info.get("description", "") or "").strip(),
+                "",
+                f"category: {manifest.get('category') or 'other'}",
+                "auth: " + (", ".join(manifest.get("auth_methods", []))
+                            or "—"),
+                "provisionable: " + (", ".join(
+                    manifest.get("provisionable", [])) or "—"),
+            ]
+            if features:
+                lines.append(f"features: {shown}")
+            caps = manifest.get("capabilities", {}) or {}
+            if isinstance(caps, dict) and caps.get("cannot"):
+                cannot = caps["cannot"]
+                if isinstance(cannot, dict):
+                    lines.append("cannot: " + "; ".join(
+                        f"{k} — {v}" for k, v in cannot.items()))
+            lines.append("")
+            lines.append("copy one command:")
+            lines.append(_copyable([
+                f"/connectors status {cid}",
+                f"/connectors connect {cid}",
+                f"/connectors health {cid}",
+            ]))
+            return actionable("\n".join(lines), _nav_buttons(cid))
+
         if verb == "status":
             try:
                 st = conn.status()
@@ -6271,7 +6448,71 @@ class RuntimeSystemMixin:
             detail = f" — {st.detail}" if st.detail else ""
             scopes = (f"  scopes: {', '.join(st.scopes)}"
                       if st.scopes else "")
-            return f"{conn.name} ({cid}): {state}{detail}\n{scopes}".rstrip()
+            lines = [
+                f"{conn.name} ({cid}): {state}{detail}",
+                scopes,
+            ] if scopes else [
+                f"{conn.name} ({cid}): {state}{detail}",
+            ]
+            if not st.connected:
+                lines.append("")
+                lines.append("connect it:")
+                lines.append(_copyable([f"/connectors connect {cid}"]))
+            return actionable("\n".join(lines).rstrip(), _nav_buttons(cid))
+
+        if verb == "health":
+            try:
+                health_fn = getattr(conn, "token_health", None)
+                if callable(health_fn):
+                    report = dict(health_fn())
+                else:
+                    st = conn.status()
+                    ok = conn.test_connection()
+                    report = {
+                        "connected": bool(st.connected and ok),
+                        "account": st.account,
+                        "status": ("healthy" if st.connected and ok
+                                   else "unknown"),
+                        "nudge": ("" if st.connected and ok
+                                  else (st.detail or
+                                        "connection check failed")),
+                    }
+            except Exception as exc:  # noqa: BLE001 - surfaced as text
+                return f"{cid}: health check failed: {exc}"
+            status = str(report.get("status", "unknown"))
+            account = report.get("account") or ""
+            nudge = report.get("nudge") or ""
+            lines = [f"{conn.name} ({cid}): token {status}"
+                     + (f" as {account}" if account else "")]
+            if nudge:
+                lines.append(f"— {nudge}")
+            if not report.get("connected"):
+                lines.append("")
+                lines.append("connect or re-check it:")
+                lines.append(_copyable([
+                    f"/connectors connect {cid}",
+                    f"/connectors status {cid}",
+                ]))
+            return actionable("\n".join(lines), _nav_buttons(cid))
+
+        if verb == "disconnect":
+            if rest.lower() != "confirm":
+                return (
+                    f"disconnect {conn.name} ({cid})? This removes the "
+                    "stored credential — the service stops working until "
+                    "you reconnect. To go ahead, run exactly:\n"
+                    f"`/connectors disconnect {cid} confirm`"
+                )
+            try:
+                conn.disconnect()
+            except Exception as exc:  # noqa: BLE001 - surfaced as text
+                return f"{cid}: disconnect failed: {exc}"
+            return actionable(
+                f"✅ {conn.name} ({cid}) disconnected — the credential "
+                "is gone from the vault.\n\nreconnect any time:\n"
+                + _copyable([f"/connectors connect {cid}"]),
+                _nav_buttons(cid),
+            )
 
         # verb == "connect": the guided flow
         try:
@@ -6281,8 +6522,8 @@ class RuntimeSystemMixin:
             existing = None
         if existing is not None:
             return (f"{conn.name} is already connected as {existing.username} "
-                    f"— one account per service. Disconnect first "
-                    f"(`nm connectors disconnect --name {cid}`) to switch.")
+                    f"— one account per service. Disconnect first:\n"
+                    f"`/connectors disconnect {cid} confirm`")
         # Connectors resolve their own secrets: env var first, else a clear
         # non-TTY error naming the exact variable to set. Some (OAuth) print
         # a grant guide — capture it into the reply instead of stdout.
@@ -6319,6 +6560,245 @@ class RuntimeSystemMixin:
         return out + ("\nfinish it on the terminal with "
                       f"`nm connectors connect --name {cid}` if the chat "
                       "can't complete it.")
+
+    def _control_integrations(self, tail: str, *, chat_key: str = "") -> Any:
+        """The integrations index: email, calendar, smart home, twin,
+        shopping, routines, voice, market data, payments.
+
+        /integrations              — every integration + honest backend state
+        /integrations status [name] — backend detail for one integration
+        /integrations email | calendar | smarthome | twin | shopping |
+            routines | voice | market | payments — one integration's backends
+
+        Read-only: this surface describes what is wired and what is not
+        (a backend with no code path is shown unavailable, never
+        advertised as working). Acting lives on the real surfaces:
+        /smarthome, /markets, /connectors, and the brain tools. Never
+        raises: every failure becomes a chat-readable message.
+        """
+        from ...social.chat.tgbot_buttons import actionable, grid_layout
+
+        def _copyable(commands: list[str]) -> str:
+            return "\n".join(f"`{c}`" for c in commands)
+
+        def _nav_buttons() -> list:
+            return grid_layout([
+                ("✉️ Email", "/integrations email"),
+                ("📅 Calendar", "/integrations calendar"),
+                ("🏠 Smart home", "/integrations smarthome"),
+                ("🏠 Twin", "/integrations twin"),
+                ("🛒 Shopping", "/integrations shopping"),
+                ("🤖 Routines", "/integrations routines"),
+                ("🎙 Voice", "/integrations voice"),
+                ("📈 Market", "/integrations market"),
+                ("💳 Payments", "/integrations payments"),
+                ("↩️ Index", "/integrations list"),
+            ])
+
+        def _backends_block(title: str, rows: list[dict[str, Any]],
+                            *, footer: str = "") -> str:
+            lines = [title]
+            for row in rows:
+                mark = "✅" if row.get("available") else "❌"
+                lines.append(f"\n{mark} {row.get('name', '?')} — "
+                             f"{row.get('transport', '')}")
+                if row.get("note"):
+                    lines.append(f"   {row['note']}")
+            if footer:
+                lines.append("")
+                lines.append(footer)
+            return "\n".join(lines)
+
+        try:
+            from ...integrations import expose as _expose
+        except Exception as exc:  # noqa: BLE001 - surfaced as text
+            return f"integrations unavailable: {exc}"
+
+        parts = (tail or "").strip().split()
+        verb = parts[0].lower() if parts else "list"
+        name = parts[1].strip() if len(parts) > 1 else ""
+        if verb == "status" and name:
+            verb, name = name, ""
+
+        sections: dict[str, tuple[str, Any]] = {
+            "email": ("Email — backends",
+                      lambda: _expose.describe_email_backends()),
+            "calendar": ("Calendar — backends",
+                         lambda: _expose.describe_calendar_backends()),
+            "smarthome": ("Smart home — backends",
+                          lambda: _expose.describe_smart_home_backends()),
+        }
+
+        if verb in ("list", "status") and not name:
+            try:
+                email = _expose.describe_email_backends()
+                calendar = _expose.describe_calendar_backends()
+                home = _expose.describe_smart_home_backends()
+            except Exception as exc:  # noqa: BLE001 - surfaced as text
+                return f"integrations: could not describe backends: {exc}"
+
+            def _count(rows: list[dict[str, Any]]) -> str:
+                ok = sum(1 for r in rows if r.get("available"))
+                return f"{ok}/{len(rows)} available"
+
+            lines = [
+                "integrations — every integration, honest backend state:",
+                "",
+                f"✉️ email — {_count(email)} (gmail_api, imap)",
+                f"📅 calendar — {_count(calendar)} (google_api)",
+                f"🏠 smart home — {_count(home)} (homeassistant, wemo, "
+                "zwave) — live surface: /smarthome",
+                "🏠 digital twin — HomeTwin: “what changed since I left?” "
+                "— needs Home Assistant configured",
+                "🛒 shopping — Naija shopping engine + deal hunter "
+                "(Jumia/Konga/Jiji scans, steal scores)",
+                "🤖 routines — build → validate → confirm → activate "
+                "Home Assistant automations",
+                "🎙 voice — whisper / faster-whisper / whisper-api / "
+                "assemblyai / google-speech (canonical: voice.stt)",
+                "📈 market — keyless-first OHLCV/quotes + Sentinel "
+                "trading bridge — live surface: /markets",
+                "💳 payments — virtual cards (vault-stored, real); "
+                "crypto reads real, on-chain sends refused without "
+                "wallet keys — never faked",
+                "",
+                "tap a button, or copy one command:",
+                _copyable([
+                    "/integrations email",
+                    "/integrations calendar",
+                    "/integrations smarthome",
+                    "/integrations twin",
+                    "/integrations shopping",
+                    "/integrations routines",
+                    "/integrations voice",
+                    "/integrations market",
+                    "/integrations payments",
+                ]),
+            ]
+            return actionable("\n".join(lines), _nav_buttons())
+
+        if verb in sections:
+            title, fn = sections[verb]
+            try:
+                rows = fn()
+            except Exception as exc:  # noqa: BLE001 - surfaced as text
+                return f"integrations: could not describe {verb}: {exc}"
+            footer = ""
+            if verb == "smarthome":
+                footer = ("live surface: `/smarthome` — lists, reads and "
+                          "controls real devices")
+            text = _backends_block(title, rows, footer=footer)
+            return actionable(text, _nav_buttons())
+
+        if verb == "twin":
+            lines = [
+                "🏠 digital twin — HomeTwin",
+                "",
+                "✅ what_changed — “what changed since I left?” over the "
+                "persisted home model (diff_snapshots)",
+                "✅ snapshots — the twin persists across restarts; "
+                "queries read the stored model, never a live poll",
+                "❌ live device polling — the twin models the home, it "
+                "does not poll devices itself (Home Assistant does)",
+                "",
+                "needs: Home Assistant configured (see "
+                "`/integrations smarthome`).",
+            ]
+            return actionable("\n".join(lines), _nav_buttons())
+
+        if verb == "shopping":
+            lines = [
+                "🛒 shopping — Naija shopping engine + deal hunter",
+                "",
+                "✅ NaijaShoppingEngine — Jumia/Konga/Jiji scans, "
+                "steal scores (savings vs 30-day median 50% + vs "
+                "cross-site best 30% + trust 20%)",
+                "✅ NaijaDealHunter — price alerts + deal tracking",
+                "✅ price history — the deals brain tool reads the same "
+                "engine",
+                "",
+                "live route: the `deals` brain tool (Devon runs it "
+                "herself); no separate chat shop — the engine is the "
+                "surface.",
+            ]
+            return actionable("\n".join(lines), _nav_buttons())
+
+        if verb == "routines":
+            lines = [
+                "🤖 routines — natural language → Home Assistant automations",
+                "",
+                "✅ build_routine → validate → confirm → to_ha_automation",
+                "✅ activate only runs through an explicit call with a "
+                "confirmed routine — nothing activates by itself",
+                "",
+                "live route: the `smarthome` brain tool + /smarthome; "
+                "routines are the validated payload, not a separate "
+                "chat verb.",
+            ]
+            return actionable("\n".join(lines), _nav_buttons())
+
+        if verb == "voice":
+            lines = [
+                "🎙 voice — speech-to-text engines (canonical: voice.stt)",
+                "",
+                "✅ faster-whisper — local, first choice (99 languages)",
+                "✅ whisper — local openai-whisper",
+                "✅ whisper-api — OpenAI cloud (needs OPENAI_API_KEY)",
+                "✅ assemblyai — cloud (needs ASSEMBLYAI_API_KEY)",
+                "✅ google-speech — free cloud fallback",
+                "✅ diarization — who spoke when (pyannote pipeline)",
+                "",
+                "`integrations.stt.SpeechToText` is the compat façade "
+                "over voice.stt — same API, one canonical engine.",
+            ]
+            return actionable("\n".join(lines), _nav_buttons())
+
+        if verb == "market":
+            lines = [
+                "📈 market — market data + Sentinel trading bridge",
+                "",
+                "✅ market_data — keyless-first OHLCV/quotes (ccxt "
+                "upgrades when keys exist)",
+                "✅ sentinel_bridge — the trading brain tool's bridge",
+                "",
+                "live surface: `/markets` — quotes, charts, and the "
+                "trading desk.",
+            ]
+            return actionable("\n".join(lines), _nav_buttons())
+
+        if verb == "payments":
+            lines = [
+                "💳 payments — virtual cards + crypto (honest limits)",
+                "",
+                "✅ virtual cards — create/list/deactivate, vault-stored "
+                "(Flutterwave)",
+                "✅ balances — real reads where the provider exposes them",
+                "❌ on-chain BTC/ETH sends — refused without wallet keys "
+                "(broadcast needs a wallet; never faked, never a zero)",
+                "❌ tx history where the provider has none — refused, "
+                "not an empty list",
+                "",
+                "live route: the `finance` / `commerce` brain tools and "
+                "`/connectors status virtualcards`.",
+            ]
+            return actionable("\n".join(lines), _nav_buttons())
+
+        return (
+            "integrations — unknown section "
+            f"{verb!r}. Try:\n"
+            + _copyable([
+                "/integrations list",
+                "/integrations email",
+                "/integrations calendar",
+                "/integrations smarthome",
+                "/integrations twin",
+                "/integrations shopping",
+                "/integrations routines",
+                "/integrations voice",
+                "/integrations market",
+                "/integrations payments",
+            ])
+        )
 
     # ── shared connector builder for the chat commands below ───────────
     def _chat_connector(self, connector_id: str) -> Any:

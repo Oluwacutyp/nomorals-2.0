@@ -15169,6 +15169,9 @@ class PartnerRuntime(
         if kind == "connectors":
             return self._control_connectors(command.tail or arg,
                                             chat_key=chat_key)
+        if kind == "integrations":
+            return self._control_integrations(command.tail or arg,
+                                              chat_key=chat_key)
         if kind == "connect":
             tail = (command.tail or arg or "").strip()
             if not tail:

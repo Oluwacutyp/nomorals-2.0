@@ -48,9 +48,16 @@ DEFAULT_PORT = 1883
 #: Zigbee2MQTT topic root — Devon's device abstraction.
 Z2M_PREFIX = "zigbee2mqtt"
 
-#: reconnect backoff bounds (mirrors HAWebSocket).
+#: reconnect backoff bounds (mirrors HAWebSocket). The ceiling is
+#: env-configurable (``NM_MQTT_BACKOFF_CAP_S``, default 300).
 _BACKOFF_START = 1.0
 _BACKOFF_CAP = 300.0
+
+
+def _backoff_cap() -> float:
+    from ..connectors.limits import mqtt_backoff_cap_s
+
+    return mqtt_backoff_cap_s()
 
 
 class MQTTError(RuntimeError):
@@ -367,7 +374,7 @@ class MQTTBridge:
             if not self._running:
                 break
             delay = self._backoff_s
-            self._backoff_s = min(self._backoff_s * 2, _BACKOFF_CAP)
+            self._backoff_s = min(self._backoff_s * 2, _backoff_cap())
             _log.info("MQTT reconnecting in %.0fs", delay)
             self._wake.wait(delay)
         self._connected = False

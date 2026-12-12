@@ -1,34 +1,24 @@
 """Speech-to-text (STT) engine - transcribe voice messages.
 
-SUPERSEDED (AA-09, assembly audit 2026-11-05): the production STT path
-is :class:`nomorals.voice.stt.UniversalSTT`. Overlap, traced: local
-whisper + faster-whisper (here) = ``voice.stt`` backends of the same
-names; Google speech = ``integrations.voice_integration.STTEngine``;
-SRT/VTT export = ``voice.stt.to_srt`` / ``to_vtt``; diarization =
-``voice.stt.diarize`` (wired by the AA-29 speakers surface). This
-module's two unique engines — AssemblyAI and the OpenAI Whisper API —
-were ported into ``voice.stt`` as ``AssemblyAIBackend`` /
-``WhisperAPIBackend`` (last in the auto preference order: paid cloud
-never outranks a working local backend). ``SpeechToText`` stays
-importable for its async API and result types; it is not the
-production path and no new caller should be built on it.
+Compat façade over the canonical engine
+:class:`nomorals.voice.stt.UniversalSTT` (AA-09): the whisper,
+faster-whisper, Whisper API, and AssemblyAI paths delegate to the
+``voice.stt`` backends — one engine, one implementation — and this
+module only maps engines, forwards the model + API key, and converts
+the dict result back into the :class:`TranscriptionResult` shape this
+module has always returned. The public API is unchanged
+(``SpeechToText`` / ``TranscriptionResult`` / ``TranscriptionSegment``
+/ ``TranscriptionWord`` / ``STTEngine``), so existing callers and tests
+keep working.
 
-Supports multiple backends:
-- Whisper (OpenAI's open-source model, runs locally)
-- Whisper API (cloud-based, requires API key)
-- Google Speech Recognition (free, requires internet)
+What stays local here, and why:
 
-Usage:
-    stt = SpeechToText(engine="whisper")
-    
-    # Transcribe audio file
-    text = await stt.transcribe("/path/to/audio.ogg", language="en")
-    
-    # Transcribe with timestamps
-    result = await stt.transcribe_with_timestamps("/path/to/audio.ogg")
-    print(result.text)
-    for segment in result.segments:
-        print(f"[{segment.start:.2f}s - {segment.end:.2f}s] {segment.text}")
+* Google Speech Recognition — no canonical backend exists for it.
+* Diarization (``transcribe_diarized``) — the whisperx path; the
+  canonical ``voice.stt.diarize`` is pyannote-only speaker turns, a
+  different shape.
+* The faster-whisper device ladder (``_fw_device``) — bridged into the
+  canonical backend through its env vars at build time.
 """
 
 from __future__ import annotations
@@ -234,22 +224,15 @@ class SpeechToText:
         """
         if not Path(audio_path).exists():
             raise FileNotFoundError(f"Audio file not found: {audio_path}")
-        
-        if self.engine == STTEngine.WHISPER:
-            return await self._transcribe_whisper(audio_path, language, prompt)
-        elif self.engine == STTEngine.FASTER_WHISPER:
-            return await self._transcribe_faster_whisper(
-                audio_path, language, prompt,
-                word_timestamps=word_timestamps,
-                vad_filter=vad_filter, beam_size=beam_size)
-        elif self.engine == STTEngine.WHISPER_API:
-            return await self._transcribe_whisper_api(audio_path, language, prompt)
-        elif self.engine == STTEngine.GOOGLE:
+
+        if self.engine == STTEngine.GOOGLE:
             return await self._transcribe_google(audio_path, language)
-        elif self.engine == STTEngine.ASSEMBLYAI:
-            return await self._transcribe_assemblyai(audio_path, language)
-        else:
-            raise ValueError(f"Unknown STT engine: {self.engine}")
+        # whisper / faster-whisper / whisper-api / assemblyai all run
+        # through the canonical voice.stt backends (one implementation).
+        return await self._transcribe_via_canonical(
+            audio_path, language, prompt,
+            word_timestamps=word_timestamps,
+            vad_filter=vad_filter, beam_size=beam_size)
 
     async def transcribe_diarized(
         self,
@@ -304,53 +287,7 @@ class SpeechToText:
             engine="whisperx",
         )
     
-    async def _transcribe_whisper(
-        self,
-        audio_path: str,
-        language: str,
-        prompt: str,
-    ) -> TranscriptionResult:
-        """Transcribe using local Whisper model."""
-        try:
-            import whisper
-            
-            _log.info(f"Loading Whisper model: {self.whisper_model}")
-            model = whisper.load_model(self.whisper_model)
-            
-            _log.info(f"Transcribing: {audio_path}")
-            result = model.transcribe(
-                audio_path,
-                language=language,
-                task="transcribe",
-                initial_prompt=prompt if prompt else None,
-            )
-            
-            # Extract segments with timing
-            segments = []
-            for seg in result.get("segments", []):
-                segments.append(TranscriptionSegment(
-                    start=seg["start"],
-                    end=seg["end"],
-                    text=seg["text"].strip(),
-                ))
-            
-            return TranscriptionResult(
-                text=result["text"].strip(),
-                language=result.get("language", language),
-                duration=result.get("segments", [{}])[-1].get("end", 0) if result.get("segments") else 0,
-                segments=segments,
-                confidence=1.0,  # Whisper doesn't provide confidence
-                engine=STTEngine.WHISPER,
-            )
-            
-        except ImportError:
-            _log.error("Whisper not installed. Run: pip install openai-whisper")
-            raise
-        except Exception as e:
-            _log.error(f"Whisper transcription failed: {e}")
-            raise
-    
-    async def _transcribe_faster_whisper(
+    async def _transcribe_via_canonical(
         self,
         audio_path: str,
         language: str,
@@ -360,106 +297,103 @@ class SpeechToText:
         vad_filter: bool = True,
         beam_size: int = 5,
     ) -> TranscriptionResult:
-        """Transcribe with faster-whisper (CTranslate2, ~4x faster).
+        """Transcribe through the canonical ``voice.stt`` backends.
 
-        Hallucination guards on by default: ``vad_filter=True`` strips
-        silence (Whisper invents text in long quiet stretches),
-        ``condition_on_previous_text=False`` stops drift on long-form
-        audio. Language is pinned, not detected.
+        One engine, one implementation: ``voice.stt`` owns the
+        faster-whisper / whisper / whisper-api / assemblyai backends.
+        This façade only maps the engine name, forwards the model +
+        API key, and converts the dict result back into the
+        :class:`TranscriptionResult` shape this module has always
+        returned.
         """
-        try:
-            from faster_whisper import WhisperModel  # type: ignore[import]
-        except ImportError as exc:
-            raise RuntimeError(
-                "faster-whisper not installed: pip install faster-whisper"
-            ) from exc
-        device, compute_type = self._fw_device()
-        if self._fw_model is None:
-            _log.info("Loading faster-whisper %s (%s/%s)",
-                      self.whisper_model, device, compute_type)
-            self._fw_model = WhisperModel(self.whisper_model,
-                                          device=device,
-                                          compute_type=compute_type)
         import asyncio
+        import os
+
+        from ..voice import stt as _canonical
+
+        backend_cls = {
+            STTEngine.WHISPER: _canonical.WhisperBackend,
+            STTEngine.FASTER_WHISPER: _canonical.FasterWhisperBackend,
+            STTEngine.WHISPER_API: _canonical.WhisperAPIBackend,
+            STTEngine.ASSEMBLYAI: _canonical.AssemblyAIBackend,
+        }.get(self.engine)
+        if backend_cls is None:
+            raise ValueError(f"Unknown STT engine: {self.engine}")
+        if self.engine == STTEngine.WHISPER_API and not (
+                self.api_key or os.environ.get("OPENAI_API_KEY", "")):
+            raise ValueError("OpenAI API key required for Whisper API")
+        if self.engine == STTEngine.ASSEMBLYAI and not (
+                self.api_key or os.environ.get("ASSEMBLYAI_API_KEY", "")):
+            raise ValueError("AssemblyAI API key required")
+        # faster-whisper reads its device ladder from env at build time;
+        # bridge this façade's explicit device/compute_type through it.
+        env_overrides: dict[str, str] = {}
+        if self.engine == STTEngine.FASTER_WHISPER:
+            device, compute_type = self._fw_device()
+            env_overrides = {"FASTER_WHISPER_DEVICE": device,
+                             "FASTER_WHISPER_COMPUTE": compute_type}
+
+        def _build() -> Any:
+            saved = {k: os.environ.get(k) for k in env_overrides}
+            try:
+                for k, v in env_overrides.items():
+                    os.environ[k] = v
+                backend = backend_cls(self.whisper_model)
+            finally:
+                for k, old in saved.items():
+                    if old is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = old
+            if self.api_key and hasattr(backend, "api_key"):
+                backend.api_key = self.api_key
+            return backend
+
+        if self.engine == STTEngine.FASTER_WHISPER:
+            call_kwargs: dict[str, Any] = {
+                "word_timestamps": word_timestamps,
+                "vad_filter": vad_filter,
+                "beam_size": beam_size,
+                "initial_prompt": prompt or None,
+            }
+        elif self.engine == STTEngine.WHISPER_API:
+            call_kwargs = {"prompt": prompt or None}
+        else:
+            call_kwargs = {}
+
         loop = asyncio.get_running_loop()
-        segments_iter, info = await loop.run_in_executor(
-            None, lambda: self._fw_model.transcribe(
-                audio_path,
-                language=language,
-                beam_size=beam_size,
-                vad_filter=vad_filter,
-                word_timestamps=word_timestamps,
-                condition_on_previous_text=False,
-                initial_prompt=prompt or None,
-            ))
+        backend = await loop.run_in_executor(None, _build)
+        result = await loop.run_in_executor(
+            None,
+            lambda: backend.transcribe(
+                audio_path, language=language, **call_kwargs))
         segments = []
-        for seg in segments_iter:  # generator — must be consumed
-            words = []
-            if word_timestamps:
-                for w in seg.words or []:
-                    words.append(TranscriptionWord(
-                        word=w.word, start=w.start, end=w.end,
-                        probability=w.probability))
+        for seg in result.get("segments", []) or []:
+            words = [
+                TranscriptionWord(
+                    word=str(w.get("word", "")),
+                    start=float(w.get("start", 0.0)),
+                    end=float(w.get("end", 0.0)),
+                    probability=float(
+                        w.get("prob", w.get("probability", 0.0)) or 0.0),
+                )
+                for w in seg.get("words", []) or []
+            ]
             segments.append(TranscriptionSegment(
-                start=seg.start, end=seg.end,
-                text=seg.text.strip(), words=words))
+                start=float(seg.get("start", 0.0)),
+                end=float(seg.get("end", 0.0)),
+                text=str(seg.get("text", "")).strip(),
+                words=words,
+            ))
         return TranscriptionResult(
-            text=" ".join(s.text for s in segments).strip(),
-            language=getattr(info, "language", language),
+            text=str(result.get("text", "")).strip(),
+            language=str(result.get("language", language) or language),
             duration=segments[-1].end if segments else 0.0,
             segments=segments,
-            engine=STTEngine.FASTER_WHISPER,
+            confidence=float(result.get("confidence", 0.0) or 0.0),
+            engine=self.engine,
         )
 
-    async def _transcribe_whisper_api(
-        self,
-        audio_path: str,
-        language: str,
-        prompt: str,
-    ) -> TranscriptionResult:
-        """Transcribe using OpenAI Whisper API."""
-        if not self.api_key:
-            raise ValueError("OpenAI API key required for Whisper API")
-        
-        try:
-            import openai
-            
-            client = openai.OpenAI(api_key=self.api_key)
-            
-            with open(audio_path, "rb") as audio_file:
-                response = client.audio.transcriptions.create(
-                    model="whisper-1",
-                    file=audio_file,
-                    language=language,
-                    prompt=prompt if prompt else None,
-                    response_format="verbose_json",
-                )
-            
-            # Parse response
-            segments = []
-            for seg in response.segments or []:
-                segments.append(TranscriptionSegment(
-                    start=seg.start,
-                    end=seg.end,
-                    text=seg.text.strip(),
-                ))
-            
-            return TranscriptionResult(
-                text=response.text.strip(),
-                language=response.language,
-                duration=response.duration,
-                segments=segments,
-                confidence=1.0,
-                engine=STTEngine.WHISPER_API,
-            )
-            
-        except ImportError:
-            _log.error("OpenAI package not installed. Run: pip install openai")
-            raise
-        except Exception as e:
-            _log.error(f"Whisper API transcription failed: {e}")
-            raise
-    
     async def _transcribe_google(
         self,
         audio_path: str,
@@ -505,49 +439,4 @@ class SpeechToText:
             raise
         except Exception as e:
             _log.error(f"Google STT failed: {e}")
-            raise
-    
-    async def _transcribe_assemblyai(
-        self,
-        audio_path: str,
-        language: str,
-    ) -> TranscriptionResult:
-        """Transcribe using AssemblyAI API."""
-        if not self.api_key:
-            raise ValueError("AssemblyAI API key required")
-        
-        try:
-            import assemblyai as aai
-            
-            aai.settings.api_key = self.api_key
-            
-            transcriber = aai.Transcriber()
-            transcript = transcriber.transcribe(audio_path)
-            
-            if transcript.status == aai.TranscriptStatus.error:
-                raise RuntimeError(f"AssemblyAI error: {transcript.error}")
-            
-            # Extract segments
-            segments = []
-            for utterance in transcript.utterances or []:
-                segments.append(TranscriptionSegment(
-                    start=utterance.start / 1000,  # Convert ms to seconds
-                    end=utterance.end / 1000,
-                    text=utterance.text.strip(),
-                ))
-            
-            return TranscriptionResult(
-                text=transcript.text,
-                language=language,
-                duration=transcript.audio_duration,
-                segments=segments,
-                confidence=transcript.confidence,
-                engine=STTEngine.ASSEMBLYAI,
-            )
-            
-        except ImportError:
-            _log.error("AssemblyAI not installed. Run: pip install assemblyai")
-            raise
-        except Exception as e:
-            _log.error(f"AssemblyAI transcription failed: {e}")
             raise

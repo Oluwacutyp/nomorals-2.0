@@ -7135,7 +7135,8 @@ def _parser() -> argparse.ArgumentParser:
     connectors.add_argument("action", nargs="?", default="list",
                            choices=["list", "status", "connect", "disconnect",
                                     "provision", "checkpoint", "health",
-                                    "call"],
+                                    "call", "search", "describe",
+                                    "categories", "limits"],
                            help="Action to perform")
     connectors.add_argument("--name", help="Connector name")
     connectors.add_argument("--method",
@@ -7150,6 +7151,21 @@ def _parser() -> argparse.ArgumentParser:
     connectors.add_argument("--id", help="Checkpoint id (with resolve/cancel)")
     connectors.add_argument("--note", default="",
                             help="Note recorded on resolve/cancel")
+    connectors.add_argument("--query", default="",
+                            help="Search text (with 'search' action)")
+    connectors.add_argument("--category", default="",
+                            help="Category filter (with 'list' action)")
+
+    # Integrations index — the integrations package's honest backend map
+    integrations = sub.add_parser("integrations", help="Show the integrations index: email, calendar, smart home, twin, shopping, routines, voice, market, payments")
+    integrations.add_argument("action", nargs="?", default="list",
+                              choices=["list", "status", "email", "calendar",
+                                       "smarthome", "twin", "shopping",
+                                       "routines", "voice", "market",
+                                       "payments"],
+                              help="Action to perform")
+    integrations.add_argument("--name", default="",
+                              help="Integration name (with 'status' action)")
 
     # Finance commands
     finance = sub.add_parser("finance", aliases=CLI_ALIASES["finance"],

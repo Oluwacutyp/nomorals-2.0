@@ -59,12 +59,15 @@ from .registry import (
     register_connector,
     search_connectors,
 )
+from .limits import limits_table
 from .present import (
     render_capabilities,
+    render_categories,
     render_checkpoint_list,
     render_connect_guide,
     render_connector_table,
     render_health_snapshot,
+    render_limits,
     render_status,
 )
 from .webhooks import (
@@ -206,11 +209,14 @@ __all__ = [
     "pkce_pair",
     "prompt_secret",
     "register_connector",
+    "limits_table",
     "render_capabilities",
+    "render_categories",
     "render_checkpoint_list",
     "render_connect_guide",
     "render_connector_table",
     "render_health_snapshot",
+    "render_limits",
     "render_status",
     "request_human_action",
     "request_with_retry",

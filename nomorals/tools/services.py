@@ -215,6 +215,37 @@ def register(registry: Any) -> None:
                 "action": action, "result": payload}
 
     @registry.register(
+        "connector_describe",
+        description=(
+            "Describe one service connector (or search all of them): "
+            "identity, category, auth methods, provisionable kinds, "
+            "feature inventory, and what it honestly cannot do. Args: "
+            "connector (optional — omit to search), query (optional "
+            "search text). Use this before service_call to know what a "
+            "service can do and what it cannot."
+        ),
+        capability="network",
+        parameters={
+            "connector": "str — optional connector id, e.g. 'jumia'",
+            "query": "str — optional search text, e.g. 'pay'",
+        },
+    )
+    def connector_describe(context: Any,
+                           connector: str = "",
+                           query: str = "") -> dict[str, Any]:
+        from ..connectors.registry import (
+            describe_connector,
+            search_connectors,
+        )
+        if connector:
+            try:
+                return {"ok": True,
+                        "connector": describe_connector(connector)}
+            except Exception as exc:  # noqa: BLE001
+                return {"ok": False, "error": str(exc)}
+        return {"ok": True, "connectors": search_connectors(query or "")}
+
+    @registry.register(
         "service_status",
         description=(
             "Health check for service connectors. Args: connector (optional "
@@ -238,6 +269,16 @@ def register(registry: Any) -> None:
         for cid in targets:
             try:
                 inst = _get_connector_instance(cid, context)
+                # Configured vs live-proven are different facts: a
+                # vaulted credential with a failing live check is
+                # "down", not "not configured".
+                configured = False
+                loader = getattr(inst, "_load_credential", None)
+                if callable(loader):
+                    try:
+                        configured = loader() is not None
+                    except Exception:  # noqa: BLE001 - best-effort
+                        configured = False
                 ok = bool(inst.test_connection())
                 if not ok:
                     # Self-heal: one reconnect attempt.
@@ -247,10 +288,18 @@ def register(registry: Any) -> None:
                                   and inst.test_connection())
                     except Exception:  # noqa: BLE001
                         ok = False
+                if not configured:
+                    state = "not_configured"
+                elif ok:
+                    state = "connected"
+                else:
+                    state = "down"
                 out.append({"connector": cid,
-                            "status": "connected" if ok else "down",
+                            "status": state,
+                            "configured": configured,
                             "healed": ok})
             except Exception as exc:  # noqa: BLE001
                 out.append({"connector": cid, "status": "down",
+                            "configured": False,
                             "error": str(exc)[:200]})
         return {"ok": True, "services": out}

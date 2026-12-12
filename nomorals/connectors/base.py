@@ -237,7 +237,7 @@ def paginate(
     style: str = "link",
     page_param: str = "page",
     per_page: int = 100,
-    max_pages: int = 50,
+    max_pages: int | None = None,
     items_key: Callable[[Any], list[Any]] | str = "",
 ) -> Any:
     """Yield items across a paginated REST list endpoint.
@@ -251,13 +251,21 @@ def paginate(
       short/empty page.
 
     ``items_key`` may also be a callable mapping the raw page to a list.
-    Bounded by ``max_pages`` so a misbehaving API can't loop forever.
+
+    ``max_pages`` bounds a misbehaving API: ``None`` resolves to
+    ``NM_CONNECTOR_MAX_PAGES`` (see :mod:`nomorals.connectors.limits`),
+    and 0 means unlimited — the default. Both styles still stop on
+    their natural end (no next link / short page), so unlimited only
+    ever means "fetch everything the service has".
     """
+    from .limits import max_pages as _default_max_pages
+
+    limit = _default_max_pages() if max_pages is None else max_pages
     if style == "link":
         pages = 0
         next_url: str | None = None
         first = True
-        while pages < max_pages:
+        while limit == 0 or pages < limit:
             if first:
                 raw = fetch_page()
                 first = False
@@ -282,7 +290,7 @@ def paginate(
     # style == "page"
     page = 1
     pages = 0
-    while pages < max_pages:
+    while limit == 0 or pages < limit:
         raw = fetch_page(page=page, per_page=per_page)
         pages += 1
         if callable(items_key):

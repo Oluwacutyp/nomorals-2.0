@@ -102,7 +102,7 @@ from .commands.immune import _cmd_immune
 from .commands.impossible import _cmd_impossible
 from .commands.media import _cmd_media, _cmd_studio, _cmd_trendops
 from .commands.memory import _cmd_memory
-from .commands.meta import _cmd_commands, _cmd_connectors, _cmd_deliver, _cmd_help, _cmd_zip
+from .commands.meta import _cmd_commands, _cmd_connectors, _cmd_deliver, _cmd_help, _cmd_integrations, _cmd_zip
 from .commands.mind import _cmd_mind
 from .commands.mission import _cmd_mission
 from .commands.missions import _cmd_missions
@@ -522,6 +522,7 @@ _COMMANDS: dict[str, _CommandSpec] = {
     "exec": _CommandSpec(_cmd_exec),
     "apps": _CommandSpec(_cmd_apps),
     "connectors": _CommandSpec(_cmd_connectors),
+    "integrations": _CommandSpec(_cmd_integrations),
     "finance": _CommandSpec(_cmd_finance),
     "improve": _CommandSpec(_cmd_improve),
     "trade": _CommandSpec(_cmd_trade),

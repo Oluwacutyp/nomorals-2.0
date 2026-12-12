@@ -507,7 +507,7 @@ class GitHubConnector(Connector):
                         dict(resp.headers))
             return self._api_page(path, params)
 
-        for item in paginate(fetch_page, style="link", max_pages=50):
+        for item in paginate(fetch_page, style="link"):
             collected.append(item)
             if len(collected) >= limit:
                 break

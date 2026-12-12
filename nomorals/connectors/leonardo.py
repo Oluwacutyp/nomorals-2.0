@@ -53,7 +53,17 @@ DOCS_URL = "https://docs.leonardo.ai"
 POLL_INTERVAL_S = 8.0
 DEFAULT_TIMEOUT_S = 600.0
 MIN_DIMENSION = 32
+#: Provider ceiling for image dimensions (Leonardo's own maximum).
+#: ``NM_LEONARDO_MAX_DIMENSION`` lowers it; raising it past the
+#: provider ceiling fails honestly at the API (see limits.py).
 MAX_DIMENSION = 2048
+
+
+def _max_dimension() -> int:
+    """Effective Leonardo dimension ceiling (``NM_LEONARDO_MAX_DIMENSION``)."""
+    from .limits import leonardo_max_dimension
+
+    return leonardo_max_dimension()
 
 
 class LeonardoError(ConnectorError):
@@ -207,9 +217,10 @@ class LeonardoConnector(Connector):
         if not prompt:
             raise ConnectorError("a prompt is required")
         for label, value in (("width", width), ("height", height)):
-            if not (MIN_DIMENSION <= value <= MAX_DIMENSION):
+            cap = _max_dimension()
+            if not (MIN_DIMENSION <= value <= cap):
                 raise ConnectorError(
-                    f"{label} must be {MIN_DIMENSION}-{MAX_DIMENSION}, "
+                    f"{label} must be {MIN_DIMENSION}-{cap}, "
                     f"got {value}"
                 )
         if not 1 <= num_images <= 8:
