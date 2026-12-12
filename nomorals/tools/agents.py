@@ -45,6 +45,7 @@ AGENT_TOOL_MODULES = (
     "evolution",
     "exporter",
     "failure",
+    "general",
     "goals",
     "idea_development",
     "improvement",

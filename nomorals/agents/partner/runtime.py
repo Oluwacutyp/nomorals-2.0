@@ -16294,6 +16294,9 @@ class PartnerRuntime(
         # ── devon: the autonomous dev agent ─────────────────────────────────
         if kind == "devon":
             return self._control_devon(command.tail, chat_key=chat_key)
+        if kind == "general":
+            return self._control_general(command.tail,
+                                         chat_key=chat_key)
 
         # ── reasoning: explicit, auditable multi-step thought ───────────────
         if kind == "think":

@@ -88,7 +88,7 @@ BRAIN_ADMIN_KINDS = frozenset({
 #: through the brain — the gate passes the brain through, it does not
 #: add a second pass.
 BRAIN_ADJACENT_KINDS = frozenset({
-    "swarm", "swarm_build", "devon", "mode", "mind",
+    "swarm", "swarm_build", "devon", "general", "mode", "mind",
 })
 
 #: Rule-4 kinds: the handler serves retrieved/source lines as its

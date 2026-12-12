@@ -5381,6 +5381,56 @@ class RuntimeMetaMixin:
                               session_edit=True)
         return text
 
+    def _control_general(self, tail: str, chat_key: str) -> str:
+        """Owner types ``/general <goal>``: the general agent works
+        it — brain-directed, unscoped, full tool harness inline or
+        a durable mission for long work.  ``/general mission
+        <goal>`` forces mission mode; bare ``/general`` (or
+        ``status``) shows its graded record + harness size."""
+        from ..general import GeneralAgent
+
+        task = (tail or "").strip()
+        agent = GeneralAgent(self.context, brain=self.brain,
+                             gateway=self.gateway)
+        if not task or task == "status":
+            directive = agent.directive("")
+            grade = directive.get("grade") or {}
+            tools = agent._inventory()["tools"]
+            if grade:
+                record = (f"graded {grade['verdict']} "
+                          f"({round(grade['rate'] * 100)}% over "
+                          f"{grade['n']} runs, policy weight "
+                          f"{directive['policy_weight']})")
+            else:
+                record = "no graded runs yet — living-learning is watching"
+            return (
+                "general — the brain-directed general agent\n"
+                f"harness: {tools} tools · {record}\n"
+                "give me any goal: /general <goal> works it inline "
+                "with the full harness; /general mission <goal> "
+                "runs it as a durable checkpointed mission. Plain "
+                "DMs reach it too — the brain directs, it does.")
+        mode = "auto"
+        if task.startswith("mission "):
+            mode = "mission"
+            task = task[len("mission "):].strip()
+        result = agent.run({"goal": task, "mode": mode,
+                            "loop_ctx": {"chat_key": chat_key,
+                                         "is_owner": True}})
+        if not result.ok:
+            return f"general: {result.error}"
+        out = result.output or {}
+        tools = ", ".join(dict.fromkeys(out.get("tools_used") or [])) \
+            or "none"
+        header = (f"🧭 general ({out.get('mode', mode)} · "
+                  f"tools: {tools})")
+        if out.get("mission_id"):
+            header += f" · mission {out['mission_id'][:8]}"
+        answer = str(out.get("answer") or "").strip()
+        if not answer:
+            answer = str(out.get("error") or "done — no answer text")
+        return f"{header}\n{answer}"
+
     def _control_devon_deep(self, tool: str, run_id: str,
                             chat_key: str) -> str:
         """``/devon deep <tool> [run]`` — the fuller read of one

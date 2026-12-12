@@ -1075,6 +1075,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "lens": (1, 3),          # /lens <path-or-url> — reverse image search
     # devon: the autonomous dev & investigation agent
     "devon": (0, None),      # /devon [free text] — plan tools, run, digest, reply
+    "general": (0, None),    # /general [goal] — the general agent: brain-directed, unscoped, full harness / mission
     # reasoning: explicit, auditable multi-step thought
     "think": (1, None),      # /think <question> [strategy] — show the work
     "benchmark": (0, 2),     # /benchmark [dimension] — how sharp is the system right now
@@ -5173,6 +5174,10 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
               "usage": "/devon [free text]",
               "example": "/devon check if the brain replied to the last messages",
               "related": "/swarm /code /task"},
+    "general": {"what": "the general agent — same Agent shape as the fixed specialists, not scoped to one job, directed by the brain: any goal, full tool harness inline or a durable mission for long work, graded by living-learning.",
+              "usage": "/general [goal] · /general mission <goal> · /general status",
+              "example": "/general research the best free VPS and set up a watch on it",
+              "related": "/devon /mission /swarm"},
     "think": {"what": "explicit multi-step reasoning with the full trace shown.",
               "usage": "/think <question> [strategy]",
               "example": "/think why is the loop idle auto",
@@ -5680,7 +5685,7 @@ _HELP_GROUPS: list[tuple[str, list[str]]] = [
                            "dns", "scan", "audit", "whois", "ports",
                            "brief", "competitor", "aeo", "alternatives", "compute", "soundtrack", "soundscape", "evidence", "consensus", "papergraph", "scholar", "readpaper", "devask", "explain", "regex", "fmt"]),
     ("wisdom keeper — corpus · history · practice", ["wisdom", "wis"]),
-    ("building for real", ["code", "py", "devon", "swarm", "task", "gen",
+    ("building for real", ["code", "py", "devon", "general", "swarm", "task", "gen",
                            "data", "evolve", "upgrade", "arena", "trial",
                            "identity", "book", "books", "features",
                            "checkpoint", "checkpoints", "rewind", "novel"]),
@@ -5975,7 +5980,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
     ("wisdom keeper — corpus · history · practice",
      ["wisdom", "wis"]),
     ("building for real — code & missions",
-     ["code", "py", "devon", "swarm", "task", "gen", "data", "evolve",
+     ["code", "py", "devon", "general", "swarm", "task", "gen", "data", "evolve",
       "upgrade", "arena", "trial", "identity", "book", "exec", "apps", "fix", "structure",
       "deliver", "checkpoint", "checkpoints", "rewind", "novel", "books",
       "skills", "plugin", "plugins", "delegate", "workflow", "plan", "grill-me", "computer", "build"]),
@@ -6393,6 +6398,7 @@ LIST_ONELINERS: dict[str, str] = {
     "code": "the coding bot — draft→run→fix to a real acceptance",
     "py": "run python sandboxed (sessions: -s name)",
     "devon": "the autonomous dev agent — plans tools, runs, digests, replies",
+    "general": "the general agent — brain-directed, unscoped, full harness or mission",
     "swarm": "parallel devon agents + fusion",
     "task": "queued instructions she runs and reports on",
     "gen": "generate a validated automation script of a kind (bare /gen lists the kinds)",

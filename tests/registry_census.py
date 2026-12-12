@@ -36,6 +36,7 @@ feat/legacy-hygiene): tools 1041 → 1055 (+14: i18n/location/travel
 needs-brain 79 → 79, control 755 → 760, public 330, listed 760
 (unlisted: none), dispatch branches 528 → 533.
 Living-learning lane 2026-12-12: tools 1055 → 1057 (+ living_learning, __living_learning__), needs-brain 79.
+General-agent lane 2026-12-12: tools 1057 → 1058 (+ general_agent, model-backed), needs-brain 79 → 80, control 760 → 761 (+ /general), dispatch branches 533 → 534.
 
 * tools: ``ToolRegistry().register_builtins()`` — 910 names, 910
   schemas, 0 failed modules, 0 aliases, 0 deprecated; 74 of them
@@ -54,13 +55,13 @@ Living-learning lane 2026-12-12: tools 1055 → 1057 (+ living_learning, __livin
 from __future__ import annotations
 
 #: Live tool census: len(ToolRegistry().register_builtins()._tools).
-TOOL_CENSUS = 1057
+TOOL_CENSUS = 1058
 
 #: Tools whose derived needs-brain flag is set, same registry.
-NEEDS_BRAIN_CENSUS = 79
+NEEDS_BRAIN_CENSUS = 80
 
 #: Chat command catalog: len(CONTROL_COMMANDS).
-CONTROL_COMMAND_CENSUS = 760
+CONTROL_COMMAND_CENSUS = 761
 
 #: Public (non-owner-only) commands: len(PUBLIC_COMMANDS).
 PUBLIC_COMMAND_CENSUS = 330

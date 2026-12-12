@@ -1227,10 +1227,43 @@ class PartnerBrain:
                 "context_budget_tokens", 0) or 0)
         except Exception:  # noqa: BLE001
             _budget = 0
+        lines = apply_context_budget(
+            list(context_lines) + notes, _budget)
+        # Owner shape (2026-12-02): the brain directs, the general
+        # agent does.  Owner NL work delegates to GeneralAgent
+        # under this brain's direction (directive + living-learning
+        # digest + outcome grading); the same loop/harness runs,
+        # so the ToolLoopResult contract is unchanged.  Restricted
+        # actors keep the direct loop with their narrowed grant.
+        # partner.general_agent_nl=0 restores brain-runs-loop.
+        _general_nl = getattr(
+            getattr(self.settings, "partner", None),
+            "general_agent_nl", True)
+        if is_owner and _general_nl is not False:
+            try:
+                from ..general import GeneralAgent
+                agent = GeneralAgent(
+                    self.context, brain=self,
+                    loop_factory=lambda _registry: loop)
+                outcome = agent.run({
+                    "goal": goal, "mode": "inline",
+                    "actor": actor, "capabilities": capabilities,
+                    "context_lines": lines, "history": list(history),
+                    "loop_ctx": loop_ctx,
+                })
+                if outcome.ok and isinstance(outcome.output, dict):
+                    loop_result = outcome.output.get("loop_result")
+                    if loop_result is not None:
+                        return loop_result
+                _log.debug(
+                    "general agent NL delegation degraded: %s",
+                    outcome.error or outcome.output)
+            except Exception as exc:  # noqa: BLE001 - fall through to loop
+                record_failure(
+                    "brain.PartnerBrain.general_agent_nl", exc)
         result = loop.run(
             goal,
-            context_lines=apply_context_budget(
-                list(context_lines) + notes, _budget),
+            context_lines=lines,
             history=history,
             actor=actor,
             capabilities=capabilities,

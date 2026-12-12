@@ -70,7 +70,7 @@ PERSONAL_OWNER_COMMANDS: tuple[str, ...] = (
     # search & research (owner-only depth)
     "searchdeep", "money", "searchhist", "research",
     # building for real — code, missions, solving
-    "code", "py", "devon", "task", "mission", "schedule", "monitor",
+    "code", "py", "devon", "general", "task", "mission", "schedule", "monitor",
     "immune", "impossible", "arena", "trial", "exec", "db",
     # memory & money
     "remember", "recall", "forget", "memories",

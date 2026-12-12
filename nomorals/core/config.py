@@ -1262,6 +1262,12 @@ class PartnerSettings:
     tool_loop_stall_repeats: int = 3
     #: Run one turn's tool calls concurrently instead of in order.
     tool_loop_parallel_per_turn: bool = False
+    #: Owner NL DM work is done by the general agent under the
+    #: brain's direction (owner shape 2026-12-02: brain directs,
+    #: never is the agent). Default ON; env
+    #: NM_PARTNER_GENERAL_AGENT_NL=0 restores the brain running
+    #: the tool loop itself.
+    general_agent_nl: bool = True
 
 
 @dataclass
