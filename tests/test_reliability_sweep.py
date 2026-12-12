@@ -306,6 +306,13 @@ def _sched(db=None, **kw):
     s.redeliver_interval = 120.0
     s._last_redeliver_at = 1e18
     s._running_jobs = 0
+    # Payload start-gate state (2026-12-08 OOM incident): _execute
+    # reserves a payload slot before the worker thread starts, so a
+    # __new__-built scheduler needs the same fields __init__ sets.
+    s.max_concurrent = 2
+    s._payload_in_flight = 0
+    s._payload_start_lock = threading.Lock()
+    s._max_total_abandoned = 2
     s.wall_seconds = 300.0
     s._rng = random.Random(0)
     for k, v in kw.items():

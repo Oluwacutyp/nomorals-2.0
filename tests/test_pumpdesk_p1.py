@@ -521,8 +521,15 @@ class FakeScheduler:
     def list_jobs(self):
         return list(self.jobs)
 
-    def add(self, name, spec, kind, payload, routine=False):
-        job = {"name": name, "id": f"j{len(self.jobs)}", "routine": routine}
+    def add(self, name, spec, kind, payload, routine=False,
+            progress_unit="", progress_total=0.0):
+        # Mirror Scheduler.add's progress declaration (the study job
+        # registers progress_unit="calls"); a fake behind the real
+        # signature makes ensure_pumpdesk_jobs die on a kwarg the
+        # real scheduler accepts.
+        job = {"name": name, "id": f"j{len(self.jobs)}",
+               "routine": routine, "progress_unit": progress_unit,
+               "progress_total": progress_total}
         self.jobs.append(job)
         return job
 
@@ -533,6 +540,7 @@ def test_jobs_register_idempotent():
     out = ensure_pumpdesk_jobs(sch)
     assert len(sch.jobs) == 2
     assert all(j["routine"] for j in sch.jobs)
+    assert [j["progress_unit"] for j in sch.jobs].count("calls") == 1
     out2 = ensure_pumpdesk_jobs(sch)
     assert len(sch.jobs) == 2
     assert all(o.get("already_scheduled") for o in out2)

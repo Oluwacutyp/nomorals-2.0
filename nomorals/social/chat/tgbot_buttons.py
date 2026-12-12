@@ -100,6 +100,17 @@ class ActionableMessage:
         self.mentions = [str(m) for m in (mentions or [])] \
             if mentions else None
 
+    def __contains__(self, needle: object) -> bool:
+        # A reply IS its text for membership checks: handlers return
+        # str on some paths and ActionableMessage on others (the
+        # mute-ask settle returns the actionable form), so
+        # ``"muted" in reply`` must answer from the text either way
+        # instead of raising TypeError on the button-carrying form.
+        return needle in self.text
+
+    def __str__(self) -> str:
+        return self.text
+
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return f"ActionableMessage(text={self.text[:40]!r}, buttons={self.buttons!r})"
 

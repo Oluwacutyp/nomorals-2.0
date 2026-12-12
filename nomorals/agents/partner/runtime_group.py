@@ -7256,7 +7256,7 @@ class RuntimeGroupMixin:
             return "group settings are for admins."
         surface = self._group_surface()
         text = str(tail or "").strip()
-        if text.split(None, 1)[0].lower() == "economy_limits":
+        if text and text.split(None, 1)[0].lower() == "economy_limits":
             rest = text.split(None, 1)[1] if len(
                 text.split(None, 1)) > 1 else ""
             return self._gsettings_economy_limits(key, rest,

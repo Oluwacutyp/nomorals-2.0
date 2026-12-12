@@ -301,8 +301,30 @@ def wa_self(text, reply_to="", mid=None):
 
 
 def sends_with(env, needle):
+    # A command reply can land as a fresh send OR as the edit that
+    # settles its ⏳ progress placeholder (a render slower than the
+    # 2s progress delay posts the placeholder, then edits it into
+    # the answer — the live-edit law). Either verb on the wire is
+    # the reply firing; checking only "send" calls a delivered
+    # answer missing.
     return [c for c in env["bridge"].cmds("send")
+            + env["bridge"].cmds("edit")
             if needle in str(c.get("text") or "")]
+
+
+@pytest.fixture(autouse=True)
+def _fresh_burst_window(rig):
+    """Each test starts with an empty Baileys burst window.
+
+    The rig is module-scoped, so status reacts and command replies
+    from earlier tests accumulate in the adapter's 5-sends/60s
+    burst guard and later tests' sends are held by pacing — order
+    and wall-clock luck, not the feature under test (the guard
+    itself is pinned in test_gapfix_baileys_guard.py)."""
+    pacer = getattr(rig["adapter"], "_pacer", None)
+    if pacer is not None:
+        pacer._recent = []
+    yield
 
 
 # ── inbound family: statuses (Go + Node shapes, both posters) ──
@@ -450,7 +472,7 @@ def test_antitag_journals_and_flags_owner(rig):
         r.get("kind") == "mass_tag" for r in vault.journal()))
     assert wait_for(lambda: any(
         "mass tag" in str(c.get("text") or "")
-        for c in bridge.cmds("send")))
+        for c in bridge.cmds("send") + bridge.cmds("edit")))
 
 
 def test_telegram_stories_viewed_and_saved(rig):
@@ -574,16 +596,28 @@ def test_statusreact_main_bot_stranger_gets_generic_redirect(rig):
 
 # ── corpse (c): /pair discoverability ──────────────────────────
 
+def _reply_counts(rig):
+    return (len(rig["bridge"].cmds("send")),
+            len(rig["bridge"].cmds("edit")))
+
+
 def _new_send_text(rig, before):
-    """All bridge send texts since ``before`` (replies can chunk)."""
-    return "\n".join(str(c.get("text") or "")
-                     for c in rig["bridge"].cmds("send")[before:])
+    """All bridge reply texts since ``before`` (replies can chunk,
+    and a slow render settles as an edit of its ⏳ placeholder —
+    see sends_with). ``before`` is the (send, edit) count pair
+    from _reply_counts: slicing a concatenated send+edit list by
+    a combined count would miss a fresh send whenever edits
+    already exist."""
+    sends, edits = before
+    cmds = (rig["bridge"].cmds("send")[sends:]
+            + rig["bridge"].cmds("edit")[edits:])
+    return "\n".join(str(c.get("text") or "") for c in cmds)
 
 
 def test_pair_toggle_usage_names_all_nine_toggles(rig):
-    before = len(rig["bridge"].cmds("send"))
+    before = _reply_counts(rig)
     rig["runtime"].on_message(wa_self("/pair toggle bogus"))
-    assert wait_for(lambda: "usage: /pair toggle" in _new_send_text(
+    assert wait_for(lambda: "/pair toggle ACCOUNT" in _new_send_text(
         rig, before))
     text = _new_send_text(rig, before)
     for name in ("status_saving", "view_once", "antidelete",
@@ -593,7 +627,7 @@ def test_pair_toggle_usage_names_all_nine_toggles(rig):
 
 
 def test_pair_list_names_personal_commands_and_verdicts(rig):
-    before = len(rig["bridge"].cmds("send"))
+    before = _reply_counts(rig)
     rig["runtime"].on_message(wa_self("/pair"))
     assert wait_for(lambda: "paired accounts" in _new_send_text(
         rig, before))

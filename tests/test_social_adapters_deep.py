@@ -224,7 +224,7 @@ class TestOutbox:
         box.enqueue({"kind": "text", "chat_id": "b", "text": "two"})
         assert box.pending_count() == 2
         report = box.flush(lambda e: delivered.append(e) or True)
-        assert report == {"sent": 2, "dropped": 0, "kept": 0}
+        assert report == {"sent": 2, "dropped": 0, "kept": 0, "held": 0}
         assert [e["text"] for e in delivered] == ["one", "two"]
         assert box.pending_count() == 0
 
@@ -233,7 +233,7 @@ class TestOutbox:
         box.enqueue({"kind": "text", "chat_id": "a", "text": "one"})
         box.enqueue({"kind": "text", "chat_id": "b", "text": "two"})
         report = box.flush(lambda e: e["text"] != "one")
-        assert report == {"sent": 1, "dropped": 0, "kept": 1}
+        assert report == {"sent": 1, "dropped": 0, "kept": 1, "held": 0}
         assert [e["text"] for e in box.pending()] == ["one"]
 
     def test_expired_entries_dropped_not_delivered(self):
@@ -242,7 +242,7 @@ class TestOutbox:
         time.sleep(0.02)
         delivered: list[dict] = []
         report = box.flush(lambda e: delivered.append(e) or True)
-        assert report == {"sent": 0, "dropped": 1, "kept": 0}
+        assert report == {"sent": 0, "dropped": 1, "kept": 0, "held": 0}
         assert delivered == []
 
     def test_bounded_oldest_dropped(self):
@@ -347,8 +347,17 @@ class TestWhatsAppAdapterDeep:
         adapter.outbox.enqueue({"kind": "text", "chat_id": "123",
                                 "chat_kind": "dm", "text": "queued hi"})
         sent: list[str] = []
-        adapter._send_with_retry = lambda chat, text, reply_to="": \
-            sent.append(text) or SimpleNamespace(ok=True)
+
+        def _record(chat, text, *, reply_to="", buttons=None,
+                    mentions=None, fresh=False):
+            sent.append(text)
+            return (SimpleNamespace(ok=True), True)
+
+        # _deliver_entry sends through _send_text_outcome (the seam
+        # reporting outcome_known for send-once bookkeeping);
+        # stubbing _send_with_retry left the flush on the real
+        # bridge path and the entry never left the outbox.
+        adapter._send_text_outcome = _record
         # status open with connected clear = down->up transition → flush.
         adapter._dispatch({"type": "status", "state": "open", "user": "me@c.us"},
                           lambda m: None)

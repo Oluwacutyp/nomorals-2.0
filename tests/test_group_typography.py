@@ -227,7 +227,7 @@ def test_balance_panel_structure_not_wall_of_text(tmp_path):
     _fund(surface, "u1", 29)
     out = rt._control_balance(_msg())
     text = out.text
-    assert "<b>User</b>" in text                       # title
+    assert "<b>𝕌𝕊𝔼ℝ</b>" in text  # styled panel title face                       # title
     assert "<b>Wallet</b>: <code>29 sparks</code>" in text
     assert "<blockquote" in text                       # disclaimer
     assert "Sparks are game points only." in text
@@ -240,7 +240,7 @@ def test_deposit_reply_is_a_card(tmp_path):
     rt, surface = _rig(tmp_path)
     _fund(surface, "u1", 50)
     out = rt._control_deposit("all", _msg())
-    assert "<b>Deposit</b>" in out.text
+    assert "<b>𝔻𝔼ℙ𝕆𝕊𝕀𝕋</b>" in out.text  # styled card title face
     assert "**" not in out.text  # dialect fully rendered
     assert "<b>Wallet</b>: <code>0 sparks</code>" in out.text
     assert "<b>Banked</b>: <code>50 sparks</code>" in out.text

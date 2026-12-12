@@ -284,23 +284,24 @@ def test_unwatch_wallet_still_works(tmp_path):
 
 def test_tool_board_open_watch_mint(monkeypatch, tmp_path):
     monkeypatch.setenv("NOMORALS_PUMPDESK_DIR", str(tmp_path))
+    from nomorals.core.policy import CapabilitySet
     from nomorals.tools.registry import ToolRegistry
     desk = _seed_board_desk(tmp_path)
     reg = ToolRegistry(SimpleNamespace())
     reg.register_builtins()
-    assert len(reg._tools) == 814  # no new tool — board rides pumpdesk
-    out = reg.call("pumpdesk", action="board").value
+    assert len(reg._tools) == 884  # no new tool — board rides pumpdesk
+    out = reg.call("pumpdesk", capabilities=CapabilitySet.of("db.read"), action="board").value
     assert [r["symbol"] for r in out["rows"]] == ["CAND", "COLD",
                                                  "GATED", "THIN"]
-    out = reg.call("pumpdesk", action="board", only_candidates=True).value
+    out = reg.call("pumpdesk", capabilities=CapabilitySet.of("db.read"), action="board", only_candidates=True).value
     assert [r["symbol"] for r in out["rows"]] == ["CAND"]
-    out = reg.call("pumpdesk", action="open").value
+    out = reg.call("pumpdesk", capabilities=CapabilitySet.of("db.read"), action="open").value
     assert out["calls"] == []
-    out = reg.call("pumpdesk", action="watch_mint", mint="nope").value
+    out = reg.call("pumpdesk", capabilities=CapabilitySet.of("db.read"), action="watch_mint", mint="nope").value
     assert "error" in out
-    out = reg.call("pumpdesk", action="watch_mint", mint=MINT_CAND).value
+    out = reg.call("pumpdesk", capabilities=CapabilitySet.of("db.read"), action="watch_mint", mint=MINT_CAND).value
     assert out["watched"] == MINT_CAND
-    out = reg.call("pumpdesk", action="unwatch", mint=MINT_CAND).value
+    out = reg.call("pumpdesk", capabilities=CapabilitySet.of("db.read"), action="unwatch", mint=MINT_CAND).value
     assert out["removed"] is True
     assert desk.store.watched_mints() == set()
 

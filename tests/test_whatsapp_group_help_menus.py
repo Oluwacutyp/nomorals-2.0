@@ -123,8 +123,14 @@ def _msg(text, platform, kind, owner=False, chat_id="777"):
 def test_whatsapp_group_help_is_group_help_unclaimed(rig):
     runtime, sends = rig
     runtime._process_inner(_msg("/help", "whatsapp", ChatKind.GROUP))
-    assert len(sends) == 1  # claimed once: one reply, no brain line
-    reply = sends[0]
+    # Claimed once: one substantive reply, no brain line. A slow
+    # render (>2s) first posts the designed ⏳ progress placeholder
+    # and edits it into the reply on a real surface; the recording
+    # gateway has no edit verb, so the placeholder lands as its
+    # own send here and is not a second answer.
+    substantive = [s for s in sends if not s.startswith("⏳")]
+    assert len(substantive) == 1, sends
+    reply = substantive[0]
     assert GROUP_HELP_MARKER in reply
     # the room's claim state is stated, before any refusal teaches it
     assert UNCLAIMED_MARKER in reply
@@ -211,26 +217,28 @@ def test_whatsapp_start_and_menu_group_context(rig):
 
 
 def test_telegram_start_and_menu_unchanged(rig):
-    # DELIBERATELY RE-PINNED (presentation Phase 2, 2026-11-11):
-    # /start and /menu for the owner in a Telegram DM serve the
-    # live menu session render (ActionableMessage, session
-    # "menu", HTML owner menu), not the text-only
-    # public_menu_text() frame — that frame is only the fallback
-    # for buttonless contexts (runtime.py, the /start branch).
+    # RE-PINNED: on the personal bot (the owner-only Telegram DM)
+    # bare /start serves the Devon Hub card (its buttons derive
+    # from the card header at the adapter), while /menu serves
+    # the live menu session render (ActionableMessage, session
+    # "menu", HTML owner menu). The MTProto "telegram" surface
+    # declares supports_buttons=False, so its menu honestly falls
+    # back to the text catalog — it cannot carry the session.
     runtime, _sends = rig
-    outs = []
-    for text in ("/start", "/menu"):
-        out = runtime.handle_control(
-            text, "telegram:999",
-            message=_msg(text, "telegram", ChatKind.DM, owner=True,
-                         chat_id="999"))
-        assert not isinstance(out, str)
-        assert out.session == "menu"
-        assert out.buttons
-        assert "Devon — command menu" in out.text
-        assert "owner: peacethefirst" in out.text
-        outs.append(out.text)
-    assert outs[0] == outs[1]
+    start = runtime.handle_control(
+        "/start", "telegram-personal:999",
+        message=_msg("/start", "telegram-personal", ChatKind.DM,
+                     owner=True, chat_id="999"))
+    assert "Devon Hub" in start
+    out = runtime.handle_control(
+        "/menu", "telegram-personal:999",
+        message=_msg("/menu", "telegram-personal", ChatKind.DM,
+                     owner=True, chat_id="999"))
+    assert not isinstance(out, str)
+    assert out.session == "menu"
+    assert out.buttons
+    assert "Devon — command menu" in out.text
+    assert "owner: peacethefirst" in out.text
 
 
 def test_whatsapp_dm_help_takes_the_session_render(rig):
@@ -370,7 +378,7 @@ def test_whatsapp_group_mute_gets_truth_no_mod_run(rig, monkeypatch):
     # one reply, the platform truth — no moderation attempt,
     # so nothing for _mod_run to audit as failed; the light
     # stamp rides the conversational reply seam
-    assert sends == [NO_MUTE_LINE + "\n" + STAMP_HTML]
+    assert sends == ["@42 " + NO_MUTE_LINE + "\n" + STAMP_HTML]  # @42: the reply mentions the asker
     assert calls == []
 
 
@@ -382,7 +390,7 @@ def test_whatsapp_group_unmute_gets_truth_no_mod_run(rig, monkeypatch):
         lambda *a, **k: calls.append((a, k)) or True)
     runtime._process_inner(
         _msg("/unmute @member", "whatsapp", ChatKind.GROUP))
-    assert sends == [NO_MUTE_LINE + "\n" + STAMP_HTML]
+    assert sends == ["@42 " + NO_MUTE_LINE + "\n" + STAMP_HTML]  # @42: the reply mentions the asker
     assert calls == []
 
 

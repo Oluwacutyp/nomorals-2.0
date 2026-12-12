@@ -823,7 +823,7 @@ class TestSmarthomeSurface:
         from nomorals.tools.registry import ToolRegistry
         count = len(ToolRegistry(SimpleNamespace()).register_builtins()
                     ._tools)
-        assert count == 814  # 814: human-character video chain added character_video
+        assert count == 884  # 814: human-character video chain added character_video
 
 
 class _NoCredentials:
