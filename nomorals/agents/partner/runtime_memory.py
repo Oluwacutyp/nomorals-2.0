@@ -568,6 +568,12 @@ class RuntimeMemoryMixin:
         )
         from ...health.timeline import HealthTimeline, parse_health_note
         raw = (tail or "").strip()
+        _verb0 = raw.split()[0].lower() if raw else ""
+        if _verb0 in ("status", "caps", "search", "form", "gait",
+                      "gate", "burnout", "proof", "family",
+                      "failures", "help", "?"):
+            from ...health.service import control_health
+            return control_health(tail, chat_key=chat_key)
         if not raw:
             return ("usage: /health log <text> — e.g. /health log headache, "
                     "3/5, since morning\n"
@@ -615,7 +621,7 @@ class RuntimeMemoryMixin:
             if verb == "summary":
                 days = 30
                 if rest.strip().isdigit():
-                    days = max(1, min(365, int(rest.strip())))
+                    days = int(rest.strip())  # 0 = all time, no clamp
                 return tl.summary(days=days)
             if verb == "route":
                 if not rest.strip():

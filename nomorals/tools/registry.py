@@ -3466,6 +3466,12 @@ class ToolRegistry:
             "gameplayer",
             "goalclass",  # user goal classes (careers/finance/...) — L4, over goals
             "autonomy", "registry_inspect",  # Devon inspects her own registry/policy
+            "health_standalone",  # health organ brain tool (census #15)
+            "household_standalone",  # shared household layer, owner-context
+            "identity_standalone",  # iddocs brain tool + expiry tick
+            "life_standalone",  # life archive brain tool
+            "people_standalone",  # people spine brain tool
+            "preferences_standalone",  # learned taste brain tool
             # the agent bridge registers last: agent modules own the real
             # implementations, and thin tools/ wrappers of the same name
             # must never shadow them (last registration wins).

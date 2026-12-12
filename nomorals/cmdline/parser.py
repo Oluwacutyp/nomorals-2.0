@@ -76,6 +76,13 @@ CLI_ALIASES: dict[str, list[str]] = {
     "re": [],
     "desk": [],
     "decisions": [],
+    "health": [],
+    "household": ["hh"],
+    "family": ["fam"],
+    "iddocs": [],
+    "life": [],
+    "people": [],
+    "prefs": [],
     "focus": [],
     "workflow": [],
     "plan": [],
@@ -2710,6 +2717,52 @@ def _parser() -> argparse.ArgumentParser:
     d_imp.add_argument("--path", required=True)
     desk_sub.add_parser("sources", help="betting sources on the registry")
     desk_sub.add_parser("provision", help="desk API key state (drive from chat: /desk provision <service>)")
+
+
+    # census #15: health/life/family/household/identity/people/preferences
+    from .commands.health import add_health_parser
+    add_health_parser(sub, CLI_ALIASES["health"])
+    household_p = sub.add_parser(
+        "household", aliases=CLI_ALIASES["household"],
+        help="shared household: commitments/calendar/assets/audit")
+    household_p.add_argument("--root", default="", help="family root override")
+    household_p.add_argument("--json", action="store_true", help="Output as JSON")
+    household_p.add_argument("household_args", nargs="*", default=[],
+                             help="verb and arguments (status|commitments|calendar|assets|add ...|done <id>|audit|members)")
+    family_p = sub.add_parser(
+        "family", aliases=CLI_ALIASES["family"],
+        help="private household members/items (CLI parity for /family)")
+    family_p.add_argument("--root", default="", help="family root override")
+    family_p.add_argument("--json", action="store_true", help="Output as JSON")
+    family_p.add_argument("family_args", nargs="*", default=[],
+                          help="verb and arguments (list|add|revoke|role|item|items|show|share|delete|audit|check|policy)")
+    iddocs_p = sub.add_parser("iddocs", aliases=CLI_ALIASES["iddocs"],
+        help="identity documents: list, add, expiring, overdue, renew, show, status, remind (vault refs only)")
+    iddocs_p.add_argument("iddocs_action", nargs="?", default="list",
+                          choices=["list", "add", "expiring", "overdue",
+                                   "renew", "show", "status", "remind"],
+                          help="Action to perform")
+    iddocs_p.add_argument("iddocs_rest", nargs="*", default=[], help="action arguments")
+    iddocs_p.add_argument("--json", action="store_true", help="Output as JSON")
+    life_p = sub.add_parser("life", aliases=CLI_ALIASES["life"],
+        help="life archive: list, add, show, search, status (append-only)")
+    life_p.add_argument("life_action", nargs="?", default="list",
+                        choices=["list", "add", "show", "search", "status"],
+                        help="Action to perform")
+    life_p.add_argument("life_rest", nargs="*", default=[], help="action arguments")
+    life_p.add_argument("--json", action="store_true", help="Output as JSON")
+    people_p = sub.add_parser("people", aliases=CLI_ALIASES["people"],
+        help="people spine: list, show, add, note, search, closeness, status")
+    people_p.add_argument("people_action", nargs="?", default="list",
+                          choices=["list", "show", "add", "note",
+                                   "search", "closeness", "status"],
+                          help="Action to perform")
+    people_p.add_argument("people_rest", nargs="*", default=[], help="action arguments")
+    people_p.add_argument("--json", action="store_true", help="Output as JSON")
+    prefs_p = sub.add_parser("prefs", aliases=CLI_ALIASES["prefs"],
+        help="learned cross-domain taste (same store as chat /prefs)")
+    prefs_p.add_argument("prefs_args", nargs=argparse.REMAINDER,
+                         help="status|list|show|like|dislike|rank|signals|learn|clear ...")
 
     decisions_p = sub.add_parser("decisions", aliases=CLI_ALIASES["decisions"],
         help="decision journal: list, add, resolve, review, calibration, whatif, rfc",

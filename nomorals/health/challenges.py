@@ -36,6 +36,9 @@ _DEFAULT_DB = os.path.expanduser("~/.nomorals/health/challenges.db")
 CHALLENGE_TYPES = ("workout-count", "streak-days", "distance", "custom")
 PROOF_METHODS = ("photo", "honor", "none")
 
+#: Legacy documented defaults. Effective bounds: limits.squad_min() /
+#: limits.squad_max() (NM_HEALTH_SQUAD_MIN / NM_HEALTH_SQUAD_MAX;
+#: protective defaults 3/8, squad_max 0 = unlimited).
 SQUAD_MIN = 3
 SQUAD_MAX = 8
 
@@ -44,7 +47,15 @@ _STREAK_RISK_DAYS = 1  # check-in missing today → at risk
 #: A freeze saves a streak through one missed day (Duolingo pattern).
 #: Earned automatically per 7-day streak; max held at once.
 _FREEZE_EVERY_DAYS = 7
+#: Legacy default only; effective cap limits.max_freezes()
+#: (NM_HEALTH_MAX_FREEZES, default 0 = unlimited).
 _MAX_FREEZES = 3
+
+
+def _clamp_freezes(n: int) -> int:
+    from .limits import max_freezes
+    cap = max_freezes()
+    return max(0, n) if not cap else max(0, min(cap, n))
 
 #: Recurring monthly challenge templates (Strava pattern).
 MONTHLY_TEMPLATES = (
@@ -604,12 +615,12 @@ class ChallengeStore:
             if self._port is not None:
                 self._port.tables["streak_freezes"].put({
                     "member": member,
-                    "freezes": max(0, min(_MAX_FREEZES, n)),
+                    "freezes": _clamp_freezes(n),
                     "updated_at": time.time()})
                 return
             self._db.execute(
                 "INSERT OR REPLACE INTO streak_freezes VALUES (?,?,?)",
-                (member, max(0, min(_MAX_FREEZES, n)), time.time()))
+                (member, _clamp_freezes(n), time.time()))
             self._db.commit()
         except Exception:  # noqa: BLE001
             _log.debug("set_freezes failed", exc_info=True)
@@ -619,7 +630,9 @@ class ChallengeStore:
         try:
             if count > 0 and count % _FREEZE_EVERY_DAYS == 0:
                 cur = self.freezes(member)
-                if cur < _MAX_FREEZES:
+                from .limits import max_freezes
+                cap = max_freezes()
+                if not cap or cur < cap:
                     self._set_freezes(member, cur + 1)
         except Exception as exc:  # noqa: BLE001
             record_failure("challenges.maybe_earn_freeze", exc)
@@ -809,7 +822,9 @@ class ChallengeStore:
                 if m not in seen:
                     seen.add(m)
                     deduped.append(m)
-            if not name or not (SQUAD_MIN <= len(deduped) <= SQUAD_MAX):
+            from .limits import squad_max, squad_min
+            _smin, _smax = squad_min(), squad_max()
+            if not name or len(deduped) < _smin or (_smax and len(deduped) > _smax):
                 return None
             import json as _json
             s = Squad(squad_id="sq_" + uuid.uuid4().hex[:8],
@@ -1048,7 +1063,9 @@ def control_challenge(tail: str, context=None, chat=None,
                     members.append(who)
                 s = store.create_squad(name, members)
                 if s is None:
-                    return (f"squads need {SQUAD_MIN}–{SQUAD_MAX} members "
+                    from .limits import squad_max as _smx, squad_min as _smn
+                    _hi = str(_smx()) if _smx() else "∞"
+                    return (f"squads need {_smn()}–{_hi} members "
                             "and a name.")
                 return (f"👥 squad *{s.name}* created ({s.id}): "
                         + ", ".join(s.members))

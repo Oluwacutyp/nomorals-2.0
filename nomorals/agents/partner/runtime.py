@@ -5230,6 +5230,19 @@ class PartnerRuntime(
                     _log.warning(
                         "health drift tick job not registered: %s",
                         exc)
+                # Identity expiry reminder (census #15): one durable
+                # "identity expiry reminder" job (daily 08:00,
+                # NM_IDENTITY_REMINDER_SPEC) pinging the owner about
+                # documents overdue / expiring within the lead window.
+                try:
+                    from ...identity.service import (
+                        ensure_identity_expiry_job)
+
+                    ensure_identity_expiry_job(self._scheduler)
+                except Exception as exc:  # noqa: BLE001 - optional
+                    _log.warning(
+                        "identity expiry reminder job not "
+                        "registered: %s", exc)
                 # Delegation manager: one durable "delegation manager
                 # tick" job (every 5m) recovering delegated runs
                 # orphaned by a restart, resuming what the restart
@@ -14730,6 +14743,8 @@ class PartnerRuntime(
             return self._control_legacy(command.tail or arg, chat_key=chat_key)
         if kind == "family":
             return self._control_family(command.tail or arg, chat_key=chat_key)
+        if kind == "household":
+            return self._control_household(command.tail or arg, chat_key=chat_key)
         if kind == "show":
             return self._control_show(command.tail or arg, chat_key=chat_key)
         if kind == "life":

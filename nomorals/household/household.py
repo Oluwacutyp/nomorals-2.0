@@ -261,6 +261,59 @@ class Household:
         self._audit(actor_id, "shared_commitment_add", entry["id"], what)
         return dict(entry)
 
+    #: Commitment lifecycle states. ``open`` is the birth state;
+    #: ``done`` / ``cancelled`` close it; reopening returns to ``open``.
+    COMMITMENT_STATUSES = ("open", "done", "cancelled")
+
+    def set_commitment_status(self, actor: Any, commitment_id: str,
+                              status: str) -> dict[str, Any]:
+        """Transition a shared commitment (done/cancelled/open).
+
+        The commitment's owner, its creator, or the household owner
+        may transition it; any other active member is refused (role
+        visibility inside the shared layer). Prefix ids are accepted
+        when unambiguous. Every transition is audit-logged.
+        """
+        member = self._require_active(actor)
+        actor_id = member["person_id"]
+        status = (status or "").strip().lower()
+        if status not in self.COMMITMENT_STATUSES:
+            raise ValueError(
+                f"unknown commitment status {status!r}; "
+                f"use one of {', '.join(self.COMMITMENT_STATUSES)}")
+        rows = self.list_shared_commitments(actor_id)
+        matches = [r for r in rows if r["id"] == commitment_id] or \
+            [r for r in rows if r["id"].startswith(commitment_id or "\0")]
+        if not matches:
+            raise LookupError(f"no shared commitment {commitment_id!r}")
+        if len(matches) > 1:
+            raise ValueError(
+                f"commitment id {commitment_id!r} is ambiguous "
+                f"({len(matches)} matches) — use the full id")
+        entry = dict(matches[0])
+        role = roles_mod.validate_role(member.get("role", ""))
+        if actor_id not in (entry["owner_person"], entry["created_by"]) \
+                and ROLE_RANK.get(role, 0) < ROLE_RANK["owner"]:
+            raise PermissionError(
+                "only the commitment's owner, its creator, or the "
+                "household owner may change its status")
+        entry["status"] = status
+        if self._port is not None:
+            self._port.tables["shared_commitments"].put(entry)
+        else:
+            self._db.execute(
+                "UPDATE shared_commitments SET status=? WHERE id=?",
+                (status, entry["id"]))
+            self._db.commit()
+        self._audit(actor_id, f"shared_commitment_{status}",
+                    entry["id"], entry["what"])
+        return entry
+
+    def complete_shared_commitment(self, actor: Any,
+                                   commitment_id: str) -> dict[str, Any]:
+        """Mark a shared commitment done (see set_commitment_status)."""
+        return self.set_commitment_status(actor, commitment_id, "done")
+
     def list_shared_commitments(self, actor: Any) -> list[dict[str, Any]]:
         """Shared commitments — visible to every active member."""
         self._require_active(actor)

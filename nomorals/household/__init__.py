@@ -1,5 +1,18 @@
-"""Household — the shared layer on top of per-person family state."""
+"""Household — the shared layer on top of per-person family state.
+
+Reachable end-to-end (census #15): :class:`HouseholdService` +
+``/household`` chat handler here, brain tool
+``nomorals/tools/household_standalone.py``, CLI
+``nomorals/cmdline/commands/household.py``. Shared-file wiring
+snippets live in ``docs/HEALTH_LIFE_PEOPLE.md``.
+"""
 
 from .household import ROLE_RANK, Household
+from .service import (
+    HouseholdService,
+    buttons_for_household,
+    handle_household_command,
+)
 
-__all__ = ["ROLE_RANK", "Household"]
+__all__ = ["ROLE_RANK", "Household", "HouseholdService",
+           "buttons_for_household", "handle_household_command"]

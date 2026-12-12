@@ -36,6 +36,13 @@ from .organs import _cmd_organs
 from .brain import _cmd_brain
 from .data import _cmd_data
 from .decisions import _cmd_decisions
+from .health import _cmd_health
+from .household import _cmd_household
+from .family import _cmd_family
+from .iddocs import _cmd_iddocs
+from .life import _cmd_life
+from .people import _cmd_people
+from .prefs import _cmd_prefs
 from .focus import _cmd_focus
 from .workflow import _cmd_workflow
 from .plan import _cmd_plan
@@ -154,6 +161,8 @@ from .weather import _cmd_weather
 from .why import _cmd_why
 
 __all__ = [
+    "_cmd_health", "_cmd_household", "_cmd_family", "_cmd_iddocs",
+    "_cmd_life", "_cmd_people", "_cmd_prefs",
     "_cmd_run",
     "_cmd_ask",
     "_cmd_autonomy",

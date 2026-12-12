@@ -5196,6 +5196,21 @@ class RuntimeReachMixin:
         root = self.context.settings.home_path / "family"
         return family_registry(root)
 
+    def _control_household(self, tail: str, *, chat_key: str = "") -> str:
+        """Household shared layer: /household status|commitments|….
+
+        Owner-only like /family (absent from PUBLIC_COMMANDS); speaks
+        as the roster owner, role visibility enforced in the service.
+        """
+        from ...household.service import (
+            HouseholdService, handle_household_command)
+
+        svc = HouseholdService(registry=self._family_registry())
+        try:
+            return handle_household_command(tail or "", svc)
+        finally:
+            svc.close()
+
     def _control_family(self, tail: str, *, chat_key: str = "") -> str:
         """Family mode: /family list|add|revoke|role|item|items|show|share|delete|audit|check|policy.
 
@@ -5216,7 +5231,7 @@ class RuntimeReachMixin:
         the owner, and the roster-gated path would refuse a household
         whose owner record uses a different person_id (or none yet).
         The household shared layer (nomorals/household — commitments,
-        calendar, assets) is NOT exposed here; it stays import-only
+        calendar, assets) is exposed as /household (see _control_household)
         (see household/library.json).
         """
         import datetime as _dt

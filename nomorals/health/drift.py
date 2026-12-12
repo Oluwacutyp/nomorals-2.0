@@ -87,7 +87,9 @@ HRV_DECLINE_RATIO = 0.90
 #: 3-day average activity below this fraction of the prior baseline → drop.
 ACTIVITY_DROP_RATIO = 0.50
 
-#: Never more than one proactive drift ping per calendar day.
+#: Protective default for proactive drift pings per calendar day.
+#: Effective cap: limits.max_pings_per_day() (NM_HEALTH_MAX_PINGS_PER_DAY,
+#: 0 = unlimited). This constant is the documented default only.
 MAX_PINGS_PER_DAY = 1
 
 #: Chronic window (days) for the slow-drift check — the Oura-resilience
@@ -747,7 +749,9 @@ class DriftMonitor:
         if report is None or report.severity != "act":
             return False
         now = now if now is not None else time.time()
-        if self.pings_today(now=now) >= MAX_PINGS_PER_DAY:
+        from .limits import max_pings_per_day
+        cap = max_pings_per_day()
+        if cap and self.pings_today(now=now) >= cap:
             return False
         try:
             message = report.format()

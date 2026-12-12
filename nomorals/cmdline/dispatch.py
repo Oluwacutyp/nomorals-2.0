@@ -43,6 +43,13 @@ from .commands.re import _cmd_re
 from .commands.repair import _cmd_repair
 from .commands.desk import _cmd_desk
 from .commands.decisions import _cmd_decisions
+from .commands.health import _cmd_health
+from .commands.household import _cmd_household
+from .commands.family import _cmd_family
+from .commands.iddocs import _cmd_iddocs
+from .commands.life import _cmd_life
+from .commands.people import _cmd_people
+from .commands.prefs import _cmd_prefs
 from .commands.focus import _cmd_focus
 from .commands.workflow import _cmd_workflow
 from .commands.plan import _cmd_plan
@@ -588,6 +595,13 @@ _COMMANDS: dict[str, _CommandSpec] = {
     "re": _CommandSpec(_cmd_re),
     "desk": _CommandSpec(_cmd_desk),
     "decisions": _CommandSpec(_cmd_decisions),
+    "health": _CommandSpec(_cmd_health),
+    "household": _CommandSpec(_cmd_household),
+    "family": _CommandSpec(_cmd_family),
+    "iddocs": _CommandSpec(_cmd_iddocs),
+    "life": _CommandSpec(_cmd_life),
+    "people": _CommandSpec(_cmd_people),
+    "prefs": _CommandSpec(_cmd_prefs),
     "focus": _CommandSpec(_cmd_focus),
     "workflow": _CommandSpec(_cmd_workflow),
     "plan": _CommandSpec(_cmd_plan),

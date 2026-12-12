@@ -22,6 +22,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from . import config as _config
 from .adapters import get_adapter
 from .store import DOMAIN_DESCRIPTORS, PreferenceStore, extract_axis_values
 
@@ -117,7 +118,10 @@ def record_signal(store: PreferenceStore, domain: str, item: Any,
     adapter = get_adapter(domain)
     values = (adapter.extract(item) if adapter is not None
               else extract_axis_values(item, domain))
-    delta = APPROVE_WEIGHT if approve else -DISAPPROVE_WEIGHT
+    # Live-configurable (NM_PREFS_APPROVE_WEIGHT /
+    # NM_PREFS_DISAPPROVE_WEIGHT); constants above are the defaults.
+    delta = (_config.approve_weight() if approve
+             else -_config.disapprove_weight())
     updates: dict[str, dict[str, float]] = {}
     for axis, axis_values in values.items():
         for value in axis_values:

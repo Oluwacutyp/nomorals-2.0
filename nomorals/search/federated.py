@@ -545,7 +545,20 @@ def federated_search(
     if before_ts is not None:
         kept = [h for h in kept if h.timestamp is None or h.timestamp <= before_ts]
 
-    response.hits = rank_results(kept, valid_source_names())[:limit]
+    ranked_hits = rank_results(kept, valid_source_names())
+    # Preference reader hook (NM_PREFS_READER_MODE=boost|filter|off,
+    # default boost): learned search taste (source/type/language/era
+    # from /prefs like|dislike search …) nudges the merged ranking
+    # before the limit cut.  Failure-isolated inside the reader: no
+    # learned taste leaves the historic order byte-for-byte.
+    try:
+        from ..preferences.reader import rank_candidates as _prefs_rank
+
+        ranked_hits = _prefs_rank(
+            "search", ranked_hits, base_score_fn=lambda h: h.score)
+    except Exception:  # noqa: BLE001 - taste never breaks search
+        pass
+    response.hits = ranked_hits[:limit]
     response.elapsed = time.perf_counter() - t_start
     _emit("search.performed", {
         "query": query,

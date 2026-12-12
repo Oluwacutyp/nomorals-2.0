@@ -70,7 +70,14 @@ BANNED_PHRASES = (
 
 
 def health_db_path() -> Path:
-    """Owner-scoped health DB path. Never under community scope."""
+    """Owner-scoped health DB path. Never under community scope.
+
+    NM_HEALTH_DB overrides the location (tests, alternate installs).
+    """
+    from .limits import health_db_override
+    override = health_db_override()
+    if override:
+        return Path(override).expanduser()
     return Path.home() / ".nomorals" / "health" / "timeline.db"
 
 
@@ -245,7 +252,7 @@ class HealthTimeline:
                 out = [self._row_to_event(r) for r in rows
                        if since is None or float(r["ts"]) >= since]
                 out.sort(key=lambda e: e.ts)
-                return out[:limit]
+                return out if limit <= 0 else out[:limit]  # 0 = all
             q = "SELECT * FROM health_events"
             clauses: list[str] = []
             args: list[Any] = []
@@ -257,8 +264,10 @@ class HealthTimeline:
                 args.append(event_type.strip().lower())
             if clauses:
                 q += " WHERE " + " AND ".join(clauses)
-            q += " ORDER BY ts ASC LIMIT ?"
-            args.append(limit)
+            q += " ORDER BY ts ASC"
+            if limit > 0:  # limit <= 0 = unlimited
+                q += " LIMIT ?"
+                args.append(limit)
             return [self._row_to_event(r)
                     for r in self._db.query(q, tuple(args))]
         except Exception:  # noqa: BLE001
@@ -270,11 +279,13 @@ class HealthTimeline:
 
         Pure record-keeping. No interpretation, no advice.
         """
-        since = time.time() - days * 86400
-        events = self.timeline(since=since)
+        # days <= 0 = all time (no cap on the recap window)
+        since = None if days <= 0 else time.time() - days * 86400
+        events = self.timeline(since=since, limit=0)
+        window = "all time" if days <= 0 else f"last {days} days"
         if not events:
-            return f"nothing logged in the last {days} days."
-        lines = [f"🩺 health recap — last {days} days "
+            return f"nothing logged ({window})."
+        lines = [f"🩺 health recap — {window} "
                  f"({len(events)} entries):"]
         for ev in events:
             sev = f" [{ev.severity}/5]" if ev.severity else ""
@@ -303,13 +314,14 @@ class HealthTimeline:
                        if needle in str(r["text"]).lower()
                        and float(r["ts"]) >= since]
                 out.sort(key=lambda e: e.ts, reverse=True)
-                return out[:max(1, limit)]
+                return out if limit <= 0 else out[:limit]
             like = f"%{q}%"
+            _lim = "" if limit <= 0 else " LIMIT ?"
+            _args: tuple = (like, since) if limit <= 0 else (like, since, limit)
             rows = self._db.query(
                 "SELECT * FROM health_events "
                 "WHERE text LIKE ? AND ts >= ? "
-                "ORDER BY ts DESC LIMIT ?",
-                (like, since, max(1, limit)))
+                "ORDER BY ts DESC" + _lim, _args)
             return [self._row_to_event(r) for r in rows]
         except Exception:  # noqa: BLE001
             _log.debug("health timeline search failed", exc_info=True)
