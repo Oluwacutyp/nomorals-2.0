@@ -87,8 +87,20 @@ _log = get_logger(__name__)
 
 MERGE_STRATEGIES = ("concat_dedupe", "vote", "judge")
 
-#: Hard cap on parallel role agents per fan-out (queue the rest).
-DEFAULT_MAX_WORKERS = 5
+#: Parallel role-agent cap default: 0 = unlimited (every angle at
+#: once). Configurable via agents.fanout_max_workers. Was a hard 5.
+DEFAULT_MAX_WORKERS = 0
+
+
+def _fanout_cap(context: Any = None,
+                explicit: int | None = None) -> int:
+    """Resolve the fan-out worker cap: explicit > settings
+    agents.fanout_max_workers > unlimited (0)."""
+    if explicit is not None:
+        return max(0, int(explicit))
+    cap = getattr(getattr(getattr(context, "settings", None),
+                          "agents", None), "fanout_max_workers", 0)
+    return max(0, int(cap or 0))
 
 
 @dataclass
@@ -154,7 +166,7 @@ def fan_out(
     blackboard: Blackboard | None = None,
     registry: RoleRegistry | None = None,
     budget: Budget | None = None,
-    max_workers: int = DEFAULT_MAX_WORKERS,
+    max_workers: int | None = None,
     context: Any = None,
     topic: str = "",
 ) -> FanOutResult:
@@ -199,7 +211,8 @@ def fan_out(
                    metadata={"angle": angle, "role": spec.name,
                              "run_id": run_id, "index": index})
 
-    workers = min(max_workers, len(angles)) or 1
+    _cap = _fanout_cap(context, max_workers)
+    workers = (min(_cap, len(angles)) if _cap > 0 else len(angles)) or 1
     with ThreadPoolExecutor(max_workers=workers,
                            thread_name_prefix="fanout") as pool:
         futures = {pool.submit(_one, i, angle): i
@@ -320,7 +333,7 @@ def map_reduce(
     worker_fn: Callable[[list[Any], int], Any],
     reduce_fn: Callable[[list[Any]], Any],
     *,
-    k: int = DEFAULT_MAX_WORKERS,
+    k: int | None = None,
     context: Any = None,
     retries: int = 1,
     on_progress: Callable[[int, int], None] | None = None,
@@ -334,7 +347,14 @@ def map_reduce(
     ``result.shard_status`` for the rendered table.
     """
     started = time.perf_counter()
-    chunks = _chunks(items, max(1, k))
+    # Shard count: explicit k (0 = one shard per item, unlimited),
+    # else the configured fan-out cap when set, else the historical
+    # default of 5 shards.
+    if k is None:
+        _cap = _fanout_cap(context)
+        k = _cap if _cap > 0 else 5
+    chunks = _chunks(items, max(1, int(k)) if int(k) > 0
+                     else max(1, len(items)))
     outputs: list[Any] = [None] * len(chunks)
     errors: list[str] = []
     shards: list[dict[str, Any]] = [{} for _ in chunks]
@@ -376,7 +396,7 @@ def map_reduce(
             completed[0] += 1
         _emit()
 
-    with ThreadPoolExecutor(max_workers=min(k, len(chunks)) or 1,
+    with ThreadPoolExecutor(max_workers=len(chunks) or 1,
                            thread_name_prefix="mapreduce") as pool:
         futures = [pool.submit(_one, i, chunk)
                    for i, chunk in enumerate(chunks)]
@@ -441,7 +461,9 @@ def fan_out_compare(
     cap = fanout_cap(profile)
     try:
         if max_workers is not None:
-            cap = max(1, int(max_workers))
+            # 0 = unlimited (one worker per source); the profile cap
+            # above is the machine-profile default, not a hard cap.
+            cap = max(0, int(max_workers)) or len(srcs) or 1
     except Exception:  # noqa: BLE001
         pass
 

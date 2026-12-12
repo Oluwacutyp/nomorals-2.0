@@ -64,9 +64,9 @@ __all__ = [
     "register",
 ]
 
-#: Max workers per run — same cap as the investigation swarm: the box
-#: and the model budget bind it, not the design.
-MAX_WORKERS = 5
+#: Worker cap default: 0 = unlimited (agents.build_swarm_max_workers
+#: configures it per context). Was a hard 5.
+MAX_WORKERS = 0
 
 #: Language rungs. ``probe`` is the toolchain binary that must be on
 #: PATH; ``test_cmd`` runs the worker's tests; ``check_cmd`` is the
@@ -305,6 +305,10 @@ class BuildSwarm:
         self._work_root = Path(work_root) if work_root is not None \
             else self._default_work_root(context)
         self._worker_fn = worker_fn or self._default_worker
+        _cap = getattr(getattr(getattr(context, "settings", None),
+                               "agents", None),
+                       "build_swarm_max_workers", MAX_WORKERS)
+        self.max_workers = max(0, int(_cap or 0))
         self._run_tests = run_tests or self._run_command
 
     # ── paths ────────────────────────────────────────────────────────────
@@ -340,7 +344,9 @@ class BuildSwarm:
     # ── decomposition ────────────────────────────────────────────────────
     def decompose(self, job: str, workers: int) -> tuple[list[BuildTask], str]:
         """→ (tasks, planner name). Model first, heuristic fallback."""
-        workers = max(1, min(int(workers), MAX_WORKERS))
+        workers = max(1, int(workers))
+        if self.max_workers > 0:
+            workers = min(workers, self.max_workers)
         if self._model_available():
             try:
                 from ..llm.base import Message, SamplingParams
@@ -637,7 +643,9 @@ class BuildSwarm:
             raise ValueError(
                 f"unknown language rung {language!r} — want one of "
                 f"{sorted(LANGUAGE_RUNGS)}")
-        workers = max(1, min(int(workers), MAX_WORKERS))
+        workers = max(1, int(workers))
+        if self.max_workers > 0:
+            workers = min(workers, self.max_workers)
         started = time.time()
         deadline = started + self.wall_seconds
 
@@ -753,12 +761,12 @@ def parse_build_swarm_request(text: str) -> dict[str, Any] | None:
     workers = 3
     count = _RE_WORKERS.search(rest)
     if count is not None:
-        workers = max(1, min(int(count.group(1)), MAX_WORKERS))
+        workers = max(1, int(count.group(1)))
         rest = _RE_WORKERS.sub("", rest).strip()
     else:
         trailing = _RE_TRAILING_NUM.search(rest)
         if trailing is not None:
-            workers = max(1, min(int(trailing.group(1)), MAX_WORKERS))
+            workers = max(1, int(trailing.group(1)))
             rest = _RE_TRAILING_NUM.sub("", rest).strip()
     job = " ".join(rest.split())
     job = _RE_LEADING_FOR.sub("", job).strip()
@@ -836,7 +844,8 @@ def register(registry: Any) -> None:
         capability=Capability.EXEC_CODE,
         parameters={
             "goal": "str — the build job",
-            "workers": "int (optional, 1-5) — parallel builders",
+            "workers": "int (optional) — parallel builders (no hard cap; "
+                       "agents.build_swarm_max_workers configures one)",
             "language": "str (optional) — python | rust | go",
         },
     )

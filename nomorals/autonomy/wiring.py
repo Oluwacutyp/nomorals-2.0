@@ -88,7 +88,9 @@ def stack_paths(base_dir: str | Path) -> dict[str, Path]:
 
 
 def build_stack(base_dir: str | Path, *,
-                clock: Callable[[], float] | None = None) -> AutonomyStack:
+                clock: Callable[[], float] | None = None,
+                context: Any = None,
+                settings: Any = None) -> AutonomyStack:
     """Assemble the cluster under ``base_dir`` (the nomorals home).
 
     The satellites share the scheduler's clock so a test (or a
@@ -100,8 +102,19 @@ def build_stack(base_dir: str | Path, *,
     tick = clock or time.time
     why_store = WhyStore(paths["why"], clock=tick)
     preemption_log = PreemptionLog(paths["preemptions"], clock=tick)
-    rhythm = OwnerRhythm(clock=tick)
-    budget = BudgetGovernor(clock=tick)
+    cfg = settings if settings is not None else context
+    from .knobs import knob_int, knob_str
+    rhythm = OwnerRhythm(
+        quiet_start=knob_int(cfg, "rhythm_quiet_start", 22) % 24,
+        quiet_end=knob_int(cfg, "rhythm_quiet_end", 7) % 24,
+        intensity=(knob_str(cfg, "rhythm_intensity", "normal")
+                   if knob_str(cfg, "rhythm_intensity", "normal")
+                   in ("low", "normal", "high") else "normal"),
+        clock=tick)
+    # Budget governor with real ceilings from settings and, when a
+    # context/db is available, delegation to cognition.ModelBudget.
+    budget = BudgetGovernor(clock=tick, context=context,
+                            settings=settings)
     usage = UsageTracker(paths["usage"], clock=tick)
     scheduler = UnifiedScheduler(
         paths["queue"],
@@ -124,6 +137,9 @@ def build_stack(base_dir: str | Path, *,
 
 def build_unified_scheduler(base_dir: str | Path, *,
                             clock: Callable[[], float] | None = None,
+                            context: Any = None,
+                            settings: Any = None,
                             ) -> UnifiedScheduler:
     """Just the scheduler, with the real satellites attached."""
-    return build_stack(base_dir, clock=clock).scheduler
+    return build_stack(base_dir, clock=clock, context=context,
+                       settings=settings).scheduler

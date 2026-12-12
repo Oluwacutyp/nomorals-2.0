@@ -33,7 +33,7 @@ from ..core.logging_setup import get_logger
 
 _log = get_logger(__name__)
 
-__all__ = ["WhyStore", "why_command", "format_why"]
+__all__ = ["WhyStore", "why_command", "format_why", "why_store_for", "emit_why"]
 
 
 def _new_id() -> str:
@@ -153,3 +153,49 @@ def why_command(store: WhyStore, firing_id: str | None = None) -> str:
     if firing_id:
         return format_why(store.why_for(firing_id))
     return format_why(store.why_last())
+
+
+def why_store_for(source: Any = None) -> WhyStore:
+    """Resolve the shared why store from a context / settings / home.
+
+    The stack (``autonomy.wiring.build_stack``) keeps the store at
+    ``<home>/autonomy/why.jsonl``; a live stack on
+    ``context.extras["autonomy_stack"]`` wins so every producer writes
+    into the SAME store ``nm why`` reads. Falls back to
+    ``settings.home``, then ``settings.workspace_dir``, then an
+    in-memory store (still honest, just not durable).
+    """
+    extras = getattr(source, "extras", None)
+    if isinstance(extras, dict):
+        stack = extras.get("autonomy_stack")
+        store = getattr(stack, "why_store", None)
+        if store is not None:
+            return store
+    settings = getattr(source, "settings", None) or source
+    home = None
+    if isinstance(source, (str, Path)):
+        home = source
+    else:
+        home = (getattr(settings, "home", None)
+                or getattr(settings, "workspace_dir", None))
+    if home:
+        return WhyStore(Path(str(home)).expanduser() / "autonomy"
+                        / "why.jsonl")
+    return WhyStore()
+
+
+def emit_why(source: Any, what_fired: str, *, evidence: Any = None,
+             did: str = "", happened: str = "",
+             model: str = "") -> str:
+    """Best-effort one why-entry for a firing outside the unified
+    scheduler (agency shift, cognitive tick, presence surface,
+    autonomy-agent send). Never raises; returns the firing id or "".
+    The detailed per-system stores remain — this is the delegate that
+    makes ``nm why`` able to answer for these firings too."""
+    try:
+        return why_store_for(source).record(
+            what_fired, evidence=evidence or {}, model=model,
+            did=did, happened=happened)
+    except Exception:  # noqa: BLE001 - explanation never breaks work
+        _log.debug("emit_why failed", exc_info=True)
+        return ""

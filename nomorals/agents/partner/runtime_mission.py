@@ -548,6 +548,47 @@ class RuntimeMissionMixin:
                     f"{mission.goal}\n"
                     f"/mission resume {mission.id} to start it.")
 
+        # Bare `/mission <goal>`: a multi-word tail that is not a
+        # known verb is a goal — create it and start it in the
+        # background (the brain-tool start parity; knob
+        # mission_chat_bare_mode = start (default) | create-only).
+        # A single unknown word stays a usage error (typo'd verb).
+        goal = (tail or "").strip()
+        if goal and " " in goal:
+            try:
+                mission = store.create_new(goal)
+            except (NoMoralsError, ValueError) as exc:
+                return f"couldn't create mission: {exc}"
+            from ...cognition.surfaces import knob
+            mode = str(knob(
+                getattr(self.context, "settings", None),
+                "mission_chat_bare_mode", "start")).lower()
+            if mode == "create-only":
+                return actionable(
+                    f"🚀 mission created: {mission.name} "
+                    f"[{mission.id}] — {mission.goal}",
+                    [[("▶️ Start it",
+                       f"mission resume {mission.id}")],
+                     [("📋 Active missions", "mission list")]])
+            runner = wired_runner(self.context, store=store)
+
+            def _start_job() -> None:
+                try:
+                    runner.run(mission)
+                except Exception:  # noqa: BLE001 - chat stays alive
+                    _log.exception("mission start %s failed", mission.id)
+                finally:
+                    self._release_db_thread()
+
+            threading.Thread(target=_start_job,
+                             name=f"mission-start-{mission.id[:8]}",
+                             daemon=True).start()
+            return actionable(
+                f"🚀 mission started: {mission.name} [{mission.id}] — "
+                f"{mission.goal}",
+                [[("📊 Status", f"mission status {mission.id}")],
+                 [("📋 Active missions", "mission list")]])
+
         return usage
 
     @staticmethod

@@ -30,10 +30,28 @@ def _cmd_why(args: argparse.Namespace, context: Any) -> int:
     if home is None:
         print("why: no nomorals home on this context", file=sys.stderr)
         return 1
-    stack = wiring.build_stack(home)
+    stack = wiring.build_stack(home, context=context)
     words = [str(w) for w in (getattr(args, "firing", None) or [])]
 
     if words and words[0] == "run":
+        # Refuse handler-less due missions instead of marking them
+        # done with skipped steps: this CLI stack has no handlers
+        # registered (the runtime registers them at boot), so
+        # running here would silently burn the missions.
+        missing = stack.scheduler.missing_handlers()
+        if missing:
+            detail = "; ".join(
+                f"{mid}: {', '.join(names)}"
+                for mid, names in sorted(missing.items()))
+            _emit(args,
+                  {"ok": False, "refused": True,
+                   "missing_handlers": missing},
+                  "unified scheduler: refusing to run — due "
+                  "mission(s) have no handler registered on this "
+                  f"stack ({detail}). They stay pending for the "
+                  "runtime that registers the handlers; nothing "
+                  "was marked done.")
+            return 2
         results = stack.scheduler.run_due()
         if not results:
             _emit(args, {"results": []},

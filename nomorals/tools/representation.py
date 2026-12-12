@@ -168,8 +168,18 @@ def _as_float(value: Any, default: float) -> float:
 
 
 def register(registry: Any) -> None:
-    """Attach the ``representation_lookup`` tool."""
+    """Attach ``representation_lookup`` + the ``cognition`` tool.
+
+    The cognition inspection tool (cognition/surfaces.py) registers
+    through here because this module is already in the registry's
+    builtin list — no registry.py edit needed for the new tool.
+    """
     context = registry.context
+    try:
+        from ..cognition.surfaces import register as _register_cognition
+        _register_cognition(registry)
+    except Exception:  # noqa: BLE001 — lookup tool still registers
+        pass
 
     @registry.register(
         "representation_lookup",

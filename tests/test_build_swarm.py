@@ -143,9 +143,15 @@ class DecomposeTests(unittest.TestCase):
         self.assertIn("http server", tasks[0].task)
 
     def test_workers_cap(self):
+        # Agents+cognition round: no hard worker cap by default
+        # (agents.build_swarm_max_workers, 0 = unlimited); the split
+        # follows the job, and a configured cap still bounds it.
         swarm = BuildSwarm(_ctx(), work_root="unused")
         tasks, _ = swarm.decompose("a and b and c and d and e and f", 99)
-        self.assertLessEqual(len(tasks), 5)
+        self.assertEqual(len(tasks), 6)
+        swarm.max_workers = 2
+        tasks, _ = swarm.decompose("a and b and c and d and e and f", 99)
+        self.assertLessEqual(len(tasks), 2)
 
     def test_empty_job_rejected(self):
         swarm = BuildSwarm(_ctx(), work_root="unused")
@@ -411,6 +417,7 @@ class RegisterTests(unittest.TestCase):
         registry.register_builtins()
         self.assertIn("build_swarm", registry._tools)
         self.assertEqual(len(registry._tools), TOOL_CENSUS)  # pinned census — tests/registry_census.py
+        self.assertIn("subagent_team", registry._tools)
 
 
 class AgentLoopTests(unittest.TestCase):

@@ -451,8 +451,9 @@ def test_mission_fires_once_through_tick_tool(tmp_path):
 
 def test_tick_tool_fresh_stack_skips_missing_handler_honestly(tmp_path):
     """Restart without re-registration: a fresh stack sees the durable
-    mission but has no handler — the step is recorded as skipped, the
-    mission completes, nothing raises into the scheduler."""
+    mission but has no handler — the mission stays pending/deferred
+    (never done-skipped: burning it would lose the work), nothing
+    raises into the scheduler."""
     from nomorals.autonomy.missions import produce_commitment_missions
 
     clock = _Clock()
@@ -470,5 +471,5 @@ def test_tick_tool_fresh_stack_skips_missing_handler_honestly(tmp_path):
     from nomorals.autonomy.wiring import build_stack
 
     mission = build_stack(tmp_path).scheduler.get_mission(produced[0])
-    assert mission["status"] == "done"
-    assert any(r.get("status") == "done" for r in result["results"])
+    assert mission["status"] != "done"
+    assert not any(r.get("status") == "done" for r in result["results"])

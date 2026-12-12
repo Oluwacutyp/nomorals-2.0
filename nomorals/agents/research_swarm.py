@@ -373,7 +373,17 @@ class ResearchSwarm:
         default = max(2, min(4, int(getattr(tune, "threads", 8) or 8) // 2))
         if tune is not None:
             default = min(default, max(2, int(getattr(tune, "mission_max_concurrent", 2) or 2)))
-        self.workers = max(1, min(6, int(workers) if workers else default))
+        # Worker cap: agents.research_swarm_max_workers (0 =
+        # unlimited, the default; was a hard min(6, ...)). The
+        # profile-derived default count above still applies when
+        # the caller does not request a count.
+        _cap = getattr(getattr(getattr(context, "settings", None),
+                               "agents", None),
+                       "research_swarm_max_workers", 0)
+        _cap = max(0, int(_cap or 0))
+        _requested = int(workers) if workers else default
+        self.workers = max(1, min(_requested, _cap) if _cap > 0
+                           else _requested)
         self.search_engine = SearchEngine(context)
         # The kernel may not import storage: the caller builds the store.
         db = getattr(context, "db", None)
@@ -1032,7 +1042,8 @@ def register(registry: Any) -> None:
         capability=Capability.NET_OUT,
         parameters={
             "goal": "str — the research goal",
-            "workers": "int (optional, 1-6) — parallel researchers",
+            "workers": "int (optional) — parallel researchers (no hard cap; "
+                       "agents.research_swarm_max_workers configures one)",
             "angles": "list|str (optional) — explicit angles; default auto-decompose",
             "save_memory": "bool (optional) — file the report into memory",
         },

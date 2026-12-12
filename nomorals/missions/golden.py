@@ -847,3 +847,189 @@ def render_golden_report(result: GoldenResult, *, width: int = 62) -> str:
     if result.error:
         lines.append(f"error: {result.error[:80]}")
     return "\n".join(box_lines(title, lines, width=width))
+
+
+# ── scheduled golden suite + mission health (agents+cognition round) ──
+# The drills existed with no production caller: nothing ran them on a
+# cadence and a regression filed nothing. These registrars wire both
+# jobs onto the durable scheduler (payload = the cognition brain
+# tool, so no new internal tick tool is needed), and a regression
+# files a weakness case seeded with the drill evidence.
+#
+# Knobs (settings.cognition / settings, env NM_<KNOB>):
+#   golden_mission_interval_hours   default 168 (weekly); 0 = off
+#   mission_health_interval_hours   default 6; 0 = off
+#   mission_health_stale_hours      default 24 (running, no update)
+
+GOLDEN_JOB = "golden missions weekly"
+GOLDEN_SPEC = "every 168h"
+MISSION_HEALTH_JOB = "mission health tick"
+MISSION_HEALTH_SPEC = "every 6h"
+
+
+def _knob(settings: Any, name: str, default: Any) -> Any:
+    from ..cognition.surfaces import knob
+    return knob(settings, name, default)
+
+
+def _ensure_job(scheduler: Any, name: str, spec: str,
+                action: str) -> Any:
+    """Idempotent durable-job registration (failure-loop shape)."""
+    if scheduler is None:
+        return None
+    try:
+        for job in (scheduler.list_jobs() or []):
+            job_name = job.get("name") if isinstance(job, dict) \
+                else getattr(job, "name", "")
+            if job_name == name:
+                job_spec = job.get("spec") if isinstance(job, dict) \
+                    else getattr(job, "spec", "")
+                if str(job_spec) == spec:
+                    return job
+                job_id = job.get("id") if isinstance(job, dict) \
+                    else getattr(job, "id", "")
+                try:
+                    scheduler.remove(job_id)
+                except Exception:  # noqa: BLE001
+                    pass
+                break
+        return scheduler.add(
+            name, spec, "tool",
+            {"tool": "cognition", "args": {"action": action}},
+            routine=True)
+    except Exception:  # noqa: BLE001 — scheduling is best-effort
+        _log.warning("golden/health job %r not registered", name,
+                     exc_info=True)
+        return None
+
+
+def _interval_spec(settings: Any, knob_name: str, default_h: float) -> str | None:
+    try:
+        hours = float(_knob(settings, knob_name, default_h))
+    except (TypeError, ValueError):
+        hours = float(default_h)
+    if hours <= 0:
+        return None  # 0 = off, explicitly
+    return f"every {hours:g}h"
+
+
+def ensure_golden_job(scheduler: Any, *, settings: Any = None,
+                      spec: str | None = None) -> Any:
+    """Weekly golden-suite job. Interval knob
+    ``golden_mission_interval_hours`` (default 168, 0=off)."""
+    spec = spec or _interval_spec(
+        settings, "golden_mission_interval_hours", 168.0)
+    if spec is None:
+        return None
+    return _ensure_job(scheduler, GOLDEN_JOB, spec, "golden_run")
+
+
+def ensure_mission_health_job(scheduler: Any, *, settings: Any = None,
+                              spec: str | None = None) -> Any:
+    """Mission health/self-heal job. Interval knob
+    ``mission_health_interval_hours`` (default 6, 0=off)."""
+    spec = spec or _interval_spec(
+        settings, "mission_health_interval_hours", 6.0)
+    if spec is None:
+        return None
+    return _ensure_job(scheduler, MISSION_HEALTH_JOB, spec,
+                       "mission_health")
+
+
+def run_golden_suite(*, context: Any = None, db: Any = None,
+                     settings: Any = None,
+                     keys: list[str] | None = None) -> dict[str, Any]:
+    """Run every golden drill, check regressions against baselines,
+    and file a weakness case per regressed drill."""
+    db = db if db is not None else getattr(context, "db", None)
+    if db is None:
+        return {"ok": False, "error": "no database",
+                "text": "🥇 golden suite: no database on this context"}
+    runner = GoldenRunner(db)
+    results: list[GoldenResult] = []
+    for key in (keys or list(GOLDEN_MISSIONS)):
+        try:
+            results.append(runner.run(key))
+        except Exception as exc:  # noqa: BLE001 — one drill ≠ suite
+            _log.warning("golden drill %s crashed: %s", key, exc)
+    report = check_regression(results)
+    regressed = [k for k, v in report.items() if v["regression"]]
+    weakness_ids: list[str] = []
+    for key in regressed:
+        try:
+            from ..autonomy.weakness import report_weakness
+            detail = next((r.error or r.status for r in results
+                           if r.key == key), "")
+            weakness_ids.append(report_weakness(
+                db, "error_pattern", f"golden:{key}",
+                {"drill": key, "pass_rate": report[key]["pass_rate"],
+                 "baseline": report[key]["baseline"],
+                 "detail": str(detail)[:300]}, fuzzy=False))
+        except Exception:  # noqa: BLE001 — filing is best-effort
+            _log.warning("golden regression weakness filing failed",
+                         exc_info=True)
+    lines = [f"🥇 golden suite: {sum(1 for r in results if r.ok)}"
+             f"/{len(results)} drills passed"]
+    for r in results:
+        lines.append(f"• {r.key}: {'✅' if r.ok else '❌ ' + r.status}")
+    if regressed:
+        lines.append(f"🚨 regression: {', '.join(regressed)} — "
+                     "weakness filed")
+    return {"ok": not regressed, "results": [r.to_dict() for r in results],
+            "regression": report, "regressed": regressed,
+            "weakness_ids": weakness_ids, "text": "\n".join(lines)}
+
+
+def mission_health_tick(*, context: Any = None, db: Any = None,
+                        settings: Any = None) -> dict[str, Any]:
+    """Self-heal pass: reconcile missions claiming to run, flag
+    stale-running ones, file weaknesses for failed/stale clusters."""
+    db = db if db is not None else getattr(context, "db", None)
+    if db is None:
+        return {"ok": False, "error": "no database",
+                "text": "🩺 mission health: no database on this context"}
+    try:
+        stale_h = float(_knob(settings, "mission_health_stale_hours", 24.0))
+    except (TypeError, ValueError):
+        stale_h = 24.0
+    store = MissionStore(db)
+    now = time.time()
+    reconciled = 0
+    stale: list[dict[str, Any]] = []
+    failed: list[dict[str, Any]] = []
+    for mission in store.list(limit=200):
+        if mission.status == MissionStatus.RUNNING:
+            try:
+                verdict = store.reconcile(mission.id)
+                if verdict.get("changed"):
+                    reconciled += 1
+                    mission = store.get(mission.id)
+            except Exception:  # noqa: BLE001
+                pass
+        if mission.status == MissionStatus.RUNNING and stale_h > 0:
+            updated = float(getattr(mission, "updated_at", 0) or 0)
+            if updated and now - updated > stale_h * 3600:
+                stale.append({"id": mission.id, "name": mission.name,
+                              "stale_hours": round((now - updated) / 3600, 1)})
+        if mission.status == MissionStatus.FAILED:
+            failed.append({"id": mission.id, "name": mission.name})
+    weakness_ids: list[str] = []
+    for subject, items in (("mission:stale-running", stale),
+                           ("mission:failed", failed)):
+        if items:
+            try:
+                from ..autonomy.weakness import report_weakness
+                weakness_ids.append(report_weakness(
+                    db, "error_pattern", subject,
+                    {"count": len(items), "missions": items[:10]},
+                    fuzzy=False))
+            except Exception:  # noqa: BLE001
+                _log.warning("mission health weakness filing failed",
+                             exc_info=True)
+    lines = [f"🩺 mission health: {reconciled} reconciled, "
+             f"{len(stale)} stale-running, {len(failed)} failed"]
+    for item in stale:
+        lines.append(f"• stale {item['name']} ({item['stale_hours']}h)")
+    return {"ok": True, "reconciled": reconciled, "stale": stale,
+            "failed": failed, "weakness_ids": weakness_ids,
+            "text": "\n".join(lines)}

@@ -292,8 +292,11 @@ class TestSinglePrimaryPath(unittest.TestCase):
         self.assertEqual(calls, {"a": 1, "b": 1, "c": 1})
 
     def test_no_specialist_without_delegation(self):
-        """_default_handler consults agent_for once; a None answer wakes
-        nothing — the stub result carries the honest status."""
+        """_default_handler consults agent_for once; a None answer now
+        falls through to the default RoleSpec registry (researcher
+        agent) instead of settling as "no handler" success — the
+        agents+cognition round fix. The specialist seam is still
+        consulted exactly once."""
         ctx = FakeContext()
         consulted = []
         ctx.tools = SimpleNamespace(
@@ -302,7 +305,7 @@ class TestSinglePrimaryPath(unittest.TestCase):
         task = Task(name="t1", kind=TaskKind.IO, role="research",
                     payload={"goal": "g"})
         out = orch._default_handler(task)
-        self.assertEqual(out["status"], "no handler")
+        self.assertNotEqual(out.get("status"), "no handler")
         self.assertEqual(consulted, ["research"])
 
     def test_specialist_invoked_exactly_once_when_delegated(self):

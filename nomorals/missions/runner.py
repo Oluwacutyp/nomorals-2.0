@@ -2635,6 +2635,25 @@ class MissionRunner:
         if reflect and status in {MissionStatus.DONE, MissionStatus.FAILED}:
             score, lessons = self._reflect(mission, steps, status)
             mission.success = score
+            # Reflect lessons → FailureKB (agents+cognition round):
+            # a failed mission's lessons land as a KB note on its
+            # cluster so /cognition lessons + the failure loop see
+            # them. Best-effort; knob mission_reflect_kb_note
+            # (default on).
+            if lessons and status == MissionStatus.FAILED:
+                try:
+                    from ..cognition.failure_kb import FailureKB
+                    from ..cognition.surfaces import knob
+                    if str(knob(getattr(self.context, "settings", None),
+                                "mission_reflect_kb_note", "on")).lower() \
+                            not in ("0", "off", "false", "no"):
+                        FailureKB(db=self.store.db).note_for_error(
+                            "mission", error or mission.goal,
+                            f"mission reflect [{mission.name}]: "
+                            + "; ".join(lessons)[:500])
+                except Exception:  # noqa: BLE001 — never break finish
+                    _log.debug("mission reflect KB note failed",
+                               exc_info=True)
             self.store.record_reflection(
                 mission.id, score=score,
                 summary=f"{status} after {mission.iterations} iterations",

@@ -63,6 +63,16 @@ _log = get_logger(__name__)
 
 MIN_INTERVAL_MINUTES = 45
 
+#: Daily-cap defaults — aligned with config PartnerSettings
+#: (max_proactive_dm_per_day=10, max_group_posts_per_day=5). The
+#: runtime's _tuned_autonomy_caps still scales against the old 6/2
+#: defaults; that file is another chunk's — these constants are the
+#: correct values for it to consume.
+DEFAULT_MAX_DM_PER_DAY = 10
+DEFAULT_MAX_GROUP_PER_DAY = 5
+
+_STATE_KEY = "autonomy_agent.state"
+
 
 @dataclass
 class _DayState:
@@ -231,8 +241,9 @@ class AutonomyAgent:
         group_chats: set[str] | None = None,
         quiet_start: int = 22,
         quiet_end: int = 8,
-        max_dm_per_day: int = 6,
-        max_group_per_day: int = 2,
+        max_dm_per_day: int = DEFAULT_MAX_DM_PER_DAY,
+        max_group_per_day: int = DEFAULT_MAX_GROUP_PER_DAY,
+        min_interval_minutes: float | None = None,
         heartbeat_seconds: float = 900.0,
         silence_hours_for_checkin: float = 6.0,
         group_moods: set[str] | None = None,
@@ -250,6 +261,15 @@ class AutonomyAgent:
         # 0 (or less) = unlimited; the owner explicitly asked for no volume caps.
         self.max_dm_per_day = max(0, int(max_dm_per_day))
         self.max_group_per_day = max(0, int(max_group_per_day))
+        # Per-chat interval knob: autonomy_min_interval_minutes
+        # (settings.partner/autonomy or env; 0 = no interval).
+        if min_interval_minutes is None:
+            from ..autonomy.knobs import knob_float
+            min_interval_minutes = knob_float(
+                getattr(context, "settings", None),
+                "autonomy_min_interval_minutes",
+                float(MIN_INTERVAL_MINUTES))
+        self.min_interval_minutes = max(0.0, float(min_interval_minutes))
         self.heartbeat_seconds = max(60.0, float(heartbeat_seconds))
         self.silence_hours = max(1.0, float(silence_hours_for_checkin))
         #: moods in which a group post is socially appropriate — data, not
@@ -280,6 +300,7 @@ class AutonomyAgent:
         self.relationship: Relationship = brain.relationship
         self.background = brain.background
         self._day = _DayState()
+        self._load_state()
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._lock = threading.Lock()
@@ -299,9 +320,67 @@ class AutonomyAgent:
         if self._day.day != day:
             self._day = _DayState(day=day)
 
+    # ── durable day counters / threshold (survive restart) ──────────
+    def _load_state(self) -> None:
+        try:
+            db = getattr(self.context, "db", None)
+            if db is None:
+                return
+            from ..storage.kv import KVStore
+            data = KVStore(db).get(_STATE_KEY)
+            if not isinstance(data, dict):
+                return
+            day = data.get("day") or {}
+            today = time.strftime("%Y-%m-%d", time.localtime())
+            if day.get("day") == today:
+                self._day = _DayState(
+                    day=today,
+                    dm_sent=int(day.get("dm_sent") or 0),
+                    group_sent=int(day.get("group_sent") or 0),
+                    last_dm_ts=float(day.get("last_dm_ts") or 0.0),
+                    last_group_ts=float(day.get("last_group_ts") or 0.0),
+                    last_chat_ts={str(k): float(v) for k, v in
+                                  (day.get("last_chat_ts")
+                                   or {}).items()})
+            if data.get("threshold") is not None:
+                self._threshold = max(
+                    0.3, min(0.9, float(data["threshold"])))
+            for name, stats in (data.get("strategy_stats")
+                                or {}).items():
+                if name in self.strategy_stats and isinstance(
+                        stats, dict):
+                    self.strategy_stats[name].update(
+                        {k: int(stats.get(k) or 0)
+                         for k in self.strategy_stats[name]})
+        except Exception:  # noqa: BLE001 - state load is best-effort
+            _log.debug("autonomy agent state load failed",
+                       exc_info=True)
+
+    def _save_state(self) -> None:
+        try:
+            db = getattr(self.context, "db", None)
+            if db is None:
+                return
+            from ..storage.kv import KVStore
+            KVStore(db).set(_STATE_KEY, {
+                "day": {"day": self._day.day,
+                        "dm_sent": self._day.dm_sent,
+                        "group_sent": self._day.group_sent,
+                        "last_dm_ts": self._day.last_dm_ts,
+                        "last_group_ts": self._day.last_group_ts,
+                        "last_chat_ts": dict(self._day.last_chat_ts)},
+                "threshold": self._threshold,
+                "strategy_stats": self.strategy_stats,
+            })
+        except Exception:  # noqa: BLE001 - state save is best-effort
+            _log.debug("autonomy agent state save failed",
+                       exc_info=True)
+
     def _chat_allowed(self, chat_key: str, now: float) -> bool:
+        if self.min_interval_minutes <= 0:
+            return True
         last = self._day.last_chat_ts.get(chat_key, 0.0)
-        return (now - last) >= MIN_INTERVAL_MINUTES * 60.0
+        return (now - last) >= self.min_interval_minutes * 60.0
 
     @staticmethod
     def _cap_reached(sent: int, cap: int) -> bool:
@@ -322,13 +401,17 @@ class AutonomyAgent:
         self._stop.set()
 
     def set_mode(self, mode: str) -> dict[str, Any]:
-        """Live mode switch (control command / power mode). ``auto`` starts
-        the heartbeat if it isn't running; ``off`` stops it."""
+        """Live mode switch (control command / power mode).
+        ``auto``/``suggest`` start the heartbeat if it isn't
+        running; ``off`` stops it."""
         mode = (mode or "").strip().lower()
         if mode not in {"off", "suggest", "auto"}:
             return {"ok": False, "error": "mode must be off|suggest|auto"}
         self.mode = mode
-        if mode == "auto" and not (self._thread is not None and self._thread.is_alive()):
+        if mode in ("auto", "suggest") and not (
+                self._thread is not None and self._thread.is_alive()):
+            # suggest after off must restart the heartbeat too — it
+            # proposes on the same clock, it just holds sends.
             self.start()
         if mode == "off":
             self.stop()
@@ -394,6 +477,9 @@ class AutonomyAgent:
                 return {"decision": "below threshold",
                         "best": round(best.score, 3),
                         "threshold": round(self._threshold, 3),
+            "min_interval_minutes": self.min_interval_minutes,
+            "caps": {"dm_per_day": self.max_dm_per_day,
+                     "group_per_day": self.max_group_per_day},
                         "strategy": best.strategy}
             content = self._draft(best.draft_instruction)
             if not content:
@@ -447,6 +533,7 @@ class AutonomyAgent:
             self._threshold = max(0.3, self._threshold * 0.98)
         else:
             self._threshold = min(0.9, self._threshold + 0.05)
+        self._save_state()
 
     # ── outcome feedback ─────────────────────────────────────────────────────
     def note_outcome(self, proposal_id: str,
@@ -622,6 +709,16 @@ class AutonomyAgent:
             _log.debug("autonomy bus publish failed", exc_info=True)
         if result.ok:
             self.stats["sent"] += 1
+            try:
+                from ..autonomy.why import emit_why
+                emit_why(self.context,
+                         f"autonomy-agent-send:{proposal_id}",
+                         evidence={"kind": kind, "chat": chat.key,
+                                   "strategy": strategy},
+                         did=f"sent proactive {kind} to {chat.key}",
+                         happened=f"reason: {reason}")
+            except Exception:  # noqa: BLE001 - why never breaks a send
+                pass
         return {"ok": result.ok, "proposal": proposal_id, "status": status,
                 "error": result.error}
 
@@ -707,6 +804,9 @@ class AutonomyAgent:
             "today": {"dm": self._day.dm_sent, "group": self._day.group_sent},
             "stats": dict(self.stats),
             "threshold": round(self._threshold, 3),
+            "min_interval_minutes": self.min_interval_minutes,
+            "caps": {"dm_per_day": self.max_dm_per_day,
+                     "group_per_day": self.max_group_per_day},
             "strategies": [s.name for s in self._strategies],
             "strategy_stats": {k: dict(v)
                                for k, v in self.strategy_stats.items()},

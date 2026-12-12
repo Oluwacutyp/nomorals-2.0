@@ -37,7 +37,8 @@ from .failures import record_failure
 
 __all__ = ["CognitiveLoop", "ModelBudget", "autonomy_enabled",
            "set_autonomy_enabled", "SelfImprovementStatus", "register",
-           "warm_tick_imports"]
+           "warm_tick_imports", "ensure_cognitive_loop_job",
+           "COGNITIVE_LOOP_JOB", "COGNITIVE_LOOP_TOOL"]
 
 _log = get_logger(__name__)
 
@@ -147,9 +148,71 @@ def autonomy_enabled(context: Any) -> bool:
         if override is not None:
             return override
         auto = getattr(context.settings, "autonomy", None)
-        return bool(getattr(auto, "enabled", False))
+        # ON by default (the config default): a settings object that
+        # simply lacks the field has not turned the dial off.
+        return bool(getattr(auto, "enabled", True))
     except Exception:  # noqa: BLE001
         return False
+
+
+#: Durable cognitive-loop job identity (runtime registers the same
+#: name/tool; this helper is the idempotent registrar ``nm autonomy
+#: on`` and boot wiring call so turning the dial on after a disabled
+#: boot actually registers the job).
+COGNITIVE_LOOP_JOB = "cognitive loop"
+COGNITIVE_LOOP_TOOL = "autonomy"
+
+
+def ensure_cognitive_loop_job(context: Any, scheduler: Any = None,
+                              *, force: bool = False) -> Any:
+    """Register the cognitive-loop job iff the dial is on.
+
+    Idempotent by job name; reconciles ``overlap_policy="skip"`` on
+    an existing row. Returns the job, or None when the dial is off /
+    no scheduler is available (honest no-op, never raises). The
+    tick itself also checks the dial, so a job registered before
+    ``nm autonomy off`` no-ops instead of running.
+    """
+    if scheduler is None:
+        extras = getattr(context, "extras", None) or {}
+        scheduler = extras.get("scheduler") if isinstance(
+            extras, dict) else None
+    if scheduler is None:
+        return None
+    if not force and not autonomy_enabled(context):
+        return None
+    try:
+        for job in (scheduler.list_jobs() or []):
+            name = (job.get("name") if isinstance(job, dict)
+                    else getattr(job, "name", ""))
+            if name == COGNITIVE_LOOP_JOB:
+                policy = (job.get("overlap_policy")
+                          if isinstance(job, dict)
+                          else getattr(job, "overlap_policy", None))
+                if policy != "skip" and hasattr(
+                        scheduler, "set_overlap_policy"):
+                    job_id = (job.get("id") if isinstance(job, dict)
+                              else getattr(job, "id", None))
+                    try:
+                        scheduler.set_overlap_policy(job_id, "skip")
+                    except Exception:  # noqa: BLE001 - reconcile best-effort
+                        pass
+                return job
+        warm_tick_imports()
+        try:
+            hours = CognitiveLoop(context).effective_interval()
+        except Exception:  # noqa: BLE001
+            auto = getattr(getattr(context, "settings", None),
+                           "autonomy", None)
+            hours = float(getattr(auto, "interval_hours", 6.0) or 6.0)
+        hours = max(0.25, hours)
+        return scheduler.add(
+            COGNITIVE_LOOP_JOB, f"every {hours:g}h", "tool",
+            {"tool": COGNITIVE_LOOP_TOOL, "args": {"action": "tick"}},
+            overlap_policy="skip")
+    except Exception as exc:  # noqa: BLE001 - scheduling is best-effort
+        _log.warning("cognitive loop job registration failed: %s", exc)
+        return None
 
 
 class ModelBudget:
@@ -440,17 +503,37 @@ class CognitiveLoop:
 
     # ── the tick ───────────────────────────────────────────────────────────
     def tick(self, *, executor: Any = None,
-             max_goals: int = 25) -> dict[str, Any]:
+             max_goals: int | None = None,
+             force: bool = False) -> dict[str, Any]:
         """Run one bounded heartbeat. Returns a summary of every stage,
         including the model-call cost of this tick and the daily budget
-        state (autonomy budget governor, wave 64)."""
+        state (autonomy budget governor, wave 64).
+
+        The autonomy dial is checked HERE, at tick start: a job
+        registered before ``nm autonomy off`` no-ops honestly
+        instead of running. ``force=True`` is the explicit
+        programmatic override only."""
         started = time.monotonic()
-        summary: dict[str, Any] = {"stages": {}, "seconds": 0.0}
+        if not force and not autonomy_enabled(self.context):
+            return {"stages": {}, "seconds": 0.0, "skipped": True,
+                    "enabled": False,
+                    "reason": "autonomy dial is off (nm autonomy on "
+                              "to re-enable) — tick no-op"}
+        summary: dict[str, Any] = {"stages": {}, "seconds": 0.0,
+                                   "enabled": True}
         auto = getattr(self.settings, "autonomy", None)
         do_goals = bool(getattr(auto, "tick_goals", True))
         do_improve = bool(getattr(auto, "tick_improvement", True))
         do_train = bool(getattr(auto, "tick_train", True))
-        cap = int(getattr(auto, "max_project_steps_per_tick", 3) or 0)
+        # max_project_steps_per_tick: settings field (0 = unlimited),
+        # env fallback NM_AUTONOMY_MAX_PROJECT_STEPS_PER_TICK.
+        from ..autonomy.knobs import knob_int
+        cap = max(0, knob_int(self.settings,
+                              "max_project_steps_per_tick", 0))
+        summary["max_project_steps_per_tick"] = cap
+        if max_goals is None:
+            max_goals = knob_int(self.settings,
+                                 "max_goals_per_tick", 0) or 10 ** 9
 
         budget = ModelBudget(self.context)
         total = {"calls": 0, "tokens": 0}
@@ -479,7 +562,8 @@ class CognitiveLoop:
             try:
                 summary["stages"]["goals"] = _run(
                     "goals", lambda: self._tick_goals(
-                        executor=executor, max_goals=max_goals), guard=True)
+                        executor=executor, max_goals=max_goals,
+                        max_project_steps=cap), guard=True)
             except Exception as exc:  # noqa: BLE001
                 summary["stages"]["goals"] = {"error": str(exc)}
         else:
@@ -543,6 +627,16 @@ class CognitiveLoop:
         except Exception:  # noqa: BLE001 - telemetry is fail-open
             _log.debug("cognitive bus publish failed", exc_info=True)
         self._update_adaptive_cadence(summary)
+        try:
+            from ..autonomy.why import emit_why
+            emit_why(self.context, "cognitive-tick",
+                     evidence={"stages": sorted(summary["stages"])},
+                     did="ran one cognitive heartbeat",
+                     happened="; ".join(
+                         f"{k}:{'error' if isinstance(v, dict) and v.get('error') else 'skipped' if isinstance(v, dict) and v.get('skipped') else 'ok'}"
+                         for k, v in summary["stages"].items()))
+        except Exception:  # noqa: BLE001 - why never breaks a tick
+            pass
         _log.info("cognitive loop tick: %s",
                   {k: v for k, v in summary["stages"].items()})
         return summary
@@ -835,7 +929,8 @@ class CognitiveLoop:
 
     # ── stages ─────────────────────────────────────────────────────────────
     def _tick_goals(self, *, executor: Any = None,
-                    max_goals: int = 25) -> dict[str, Any]:
+                    max_goals: int = 25,
+                    max_project_steps: int = 0) -> dict[str, Any]:
         from .goals import GoalSystem
 
         gs = GoalSystem(self.context)
@@ -850,7 +945,10 @@ class CognitiveLoop:
         advanced: list[str] = []
         driven: list[str] = []
         thinking: list[dict[str, Any]] = []
+        steps_done = 0
         for goal in active:
+            if max_project_steps and steps_done >= max_project_steps:
+                break  # per-tick project-step cap (0 = unlimited)
             if not any(s.status == "pending" for s in goal.steps):
                 if any(s.status == "blocked" for s in goal.steps):
                     try:
@@ -867,6 +965,7 @@ class CognitiveLoop:
             # post-advance re-read, so the diff is exact.
             before_goal = goal
             gs.advance(goal.id, executor=executor)
+            steps_done += 1
             advanced.append(goal.id)
             if before:
                 driven.append(goal.id)

@@ -68,7 +68,11 @@ class WorkResult:
 
 class RotationScheduler:
     def __init__(self, *, dedupe_ttl_s: float = 86400.0,
-                 claim_ttl_s: float = 3600.0) -> None:
+                 claim_ttl_s: float = 3600.0,
+                 settings: Any = None) -> None:
+        #: Share knobs (agency_rotation_max_share / _min_share;
+        #: 0 = unlimited max / no floor). None = slot defaults.
+        self._share_settings = settings
         self._slots: dict[str, SystemSlot] = {}
         self._yields: dict[str, int] = {}
         self._stand_downs: dict[str, int] = {}
@@ -81,7 +85,28 @@ class RotationScheduler:
 
     # ── registration ───────────────────────────────────────────────
     def register(self, slot: SystemSlot) -> None:
+        self._apply_shares(slot)
         self._slots[slot.name] = slot
+
+    def _apply_shares(self, slot: SystemSlot) -> None:
+        if self._share_settings is None:
+            return
+        from ..autonomy.knobs import knob
+        max_share = knob(self._share_settings,
+                         "agency_rotation_max_share", None)
+        if max_share is not None:
+            value = float(max_share)
+            slot.max_share = 1.0 if value <= 0 else min(1.0, value)
+        min_share = knob(self._share_settings,
+                         "agency_rotation_min_share", None)
+        if min_share is not None:
+            slot.min_share = max(0.0, min(1.0, float(min_share)))
+
+    def apply_share_knobs(self, settings: Any) -> None:
+        """Re-apply share knobs to already-registered slots."""
+        self._share_settings = settings
+        for slot in self._slots.values():
+            self._apply_shares(slot)
 
     def slot(self, name: str) -> SystemSlot:
         return self._slots[name]

@@ -81,7 +81,7 @@ from ..core.logging_setup import get_logger
 from ..llm.base import Message, SamplingParams
 from ..tools.edit_loop import EditConflictError, EditLoop
 from ..tools.pytest_runner import run_tests
-from .role_specs import BUILTIN_ROLES, RoleSpec
+from .role_specs import BUILTIN_ROLES, RoleSpec, role_routing
 
 __all__ = [
     "ROSTER",
@@ -95,13 +95,62 @@ __all__ = [
     "DepHunter", "DepInput", "DepResult",
     "ApiDesigner", "ApiDesignInput", "ApiDesignResult",
     "AgentRun", "FusedResult",
-    "run_parallel",
+    "run_parallel", "make_subagent", "build_input",
+    "resolve_project_root", "INPUT_CLASSES",
 ]
 
 _log = get_logger(__name__)
 
-#: Hard cap on planner output; the mission bounds the plan at 12 files.
-MAX_PLAN_FILES = 12
+#: Planner output bound default: 0 = unlimited (owner rule: no hard
+#: caps). Configurable via agents.subagent_max_plan_files; a positive
+#: PlanInput.max_files bounds that one plan. (Was a hard 12.)
+MAX_PLAN_FILES = 0
+
+#: Broker task-kind per roster role (small-model-per-role routing).
+ROSTER_TASK_KINDS = {
+    "planner": "plan",
+    "implementer": "code",
+    "reviewer": "judge",
+    "tester": "code",
+    "refactorer": "code",
+    "dep_hunter": "chat",
+    "api_designer": "code",
+}
+
+#: Default model tier per roster role: the judgement/test roles run
+#: on the small tier unless settings say otherwise.
+ROSTER_TIERS = {"reviewer": "small", "tester": "small"}
+
+
+def _agents_cfg(context: Any = None, settings: Any = None) -> Any:
+    """The settings.agents section from a context/settings, or None."""
+    cfg = getattr(settings, "agents", None) if settings is not None else None
+    if cfg is None and context is not None:
+        cfg = getattr(getattr(context, "settings", None), "agents", None)
+    return cfg
+
+
+def resolve_project_root(context: Any = None,
+                         explicit: str = "") -> str:
+    """Project root for roster work: explicit > settings
+    agents.subagent_project_root > settings workspace dir > cwd.
+
+    The tool/delegation paths used to construct roster agents with
+    project_root="." — whatever directory the process happened to
+    sit in — instead of Devon's workspace.
+    """
+    if explicit:
+        return str(explicit)
+    settings = getattr(context, "settings", None) if context else None
+    cfg = _agents_cfg(context)
+    configured = str(getattr(cfg, "subagent_project_root", "") or "")
+    if configured:
+        resolve = getattr(settings, "resolve", None)
+        return str(resolve(configured)) if callable(resolve) else configured
+    workspace_dir = getattr(settings, "workspace_dir", None)
+    if workspace_dir:
+        return str(workspace_dir)
+    return "."
 
 #: Severities, ordered.
 SEVERITIES = ("low", "medium", "high", "critical")
@@ -149,9 +198,55 @@ class Subagent(abc.ABC):
     #: Shared contract spec from BUILTIN_ROLES; never mutated.
     role_spec: RoleSpec | None = None
 
-    def __init__(self, router: Any = None, project_root: str = ".") -> None:
+    def __init__(self, router: Any = None, project_root: str = ".", *,
+                 context: Any = None, settings: Any = None,
+                 model: str = "", tier: str = "", task_kind: str = "",
+                 model_input_chars: int | None = None,
+                 max_plan_files: int | None = None,
+                 tester_max_files: int | None = None) -> None:
+        # Router resolution: explicit > context.router. The roster
+        # tool and the delegation manager used to construct cls()
+        # with no router at all — every model-backed role degraded
+        # to "no model available" in production.
+        if router is None and context is not None:
+            router = getattr(context, "router", None)
         self.router = router
+        self.context = context
         self.project_root = Path(project_root).expanduser().resolve()
+        cfg = _agents_cfg(context, settings)
+        def _cfg_int(name: str, explicit: int | None) -> int:
+            if explicit is not None:
+                return max(0, int(explicit))
+            value = getattr(cfg, name, 0) if cfg is not None else 0
+            return max(0, int(value or 0))
+        #: Model-input truncation; 0 = none (default).
+        self.model_input_chars = _cfg_int(
+            "subagent_model_input_chars", model_input_chars)
+        #: Planner bound; 0 = unlimited (default).
+        self.max_plan_files = _cfg_int(
+            "subagent_max_plan_files", max_plan_files)
+        #: Tester file bound; 0 = unlimited (default).
+        self.tester_max_files = _cfg_int(
+            "subagent_tester_max_files", tester_max_files)
+        # Per-role model routing: explicit > settings maps
+        # (NM_SUBAGENT_MODELS / NM_SUBAGENT_TIERS) > RoleSpec fields
+        # > roster defaults. Unset everywhere = broker decides.
+        spec = self.role_spec
+        routed_model = routed_tier = routed_kind = ""
+        if spec is not None:
+            routed_model, routed_tier, routed_kind = role_routing(
+                spec, context, roster_role=self.roster_type)
+        self.model = model or routed_model
+        self.tier = (tier or routed_tier
+                     or ROSTER_TIERS.get(self.roster_type, ""))
+        self.task_kind = (task_kind or routed_kind
+                          or ROSTER_TASK_KINDS.get(self.roster_type, "plan"))
+
+    def _clip(self, text: str) -> str:
+        """Model-input truncation (agents.subagent_model_input_chars;
+        0 = no truncation, the default)."""
+        limit = self.model_input_chars
+        return text[:limit] if limit > 0 else text
 
     # ── model ────────────────────────────────────────────────────────────
     def _model_json(self, system: str, user: str, *,
@@ -169,19 +264,60 @@ class Subagent(abc.ABC):
             from ..llm.brain import Brain
 
             brain = self.router if isinstance(self.router, Brain) else Brain(router=self.router)
-            data, response = brain.chat_json(
-                [Message.system(system),
-                 Message.user(user)],
-                task_kind="plan",
-                params=SamplingParams(temperature=temperature,
-                                      max_tokens=max_tokens, json_mode=True),
-            )
+            messages = [Message.system(system), Message.user(user)]
+            params = SamplingParams(temperature=temperature,
+                                    max_tokens=max_tokens, json_mode=True)
+            if self.model or self.tier:
+                # Per-role routing: Brain.chat_json has no tier/model
+                # seam, so go through chat() with the broker
+                # preferred-model constraint + tier, parsing JSON
+                # with one repair retry (chat_json's own contract).
+                data, response = self._chat_json_routed(
+                    brain, messages, params)
+            else:
+                data, response = brain.chat_json(
+                    messages, task_kind=self.task_kind or "plan",
+                    params=params)
         except Exception as exc:  # noqa: BLE001 - model failures are results
             return None, f"model call failed: {exc}"
         if not isinstance(data, dict):
             err = getattr(response, "error", "") or "no JSON in model output"
             return None, f"model error: {err[:200]}"
         return data, ""
+
+    def _chat_json_routed(self, brain: Any, messages: list[Any],
+                          params: Any) -> tuple[Any | None, Any]:
+        """chat_json with per-role model/tier routing.
+
+        Same contract as Brain.chat_json (parse + repair retries,
+        never raises): the model override rides as a broker
+        ``preferred_model`` constraint (per-call, ignored when the
+        model cannot serve) and the tier passes to the router.
+        """
+        from ..core.jsonutil import extract_json
+        from ..llm.base import Message
+
+        constraints = ({"preferred_model": self.model}
+                       if self.model else None)
+        msgs = list(messages)
+        response = None
+        for _attempt in range(3):
+            response = brain.chat(
+                msgs, params, task_kind=self.task_kind or "plan",
+                tier=self.tier or None, constraints=constraints)
+            if not getattr(response, "ok", False):
+                return None, response
+            data = extract_json(getattr(response, "text", "") or "")
+            if data is not None:
+                return data, response
+            msgs = msgs + [
+                Message.assistant(
+                    (getattr(response, "text", "") or "").strip()[:4000]),
+                Message.user(
+                    "That was not valid JSON. Reply with ONLY the JSON "
+                    "object — no prose, no code fences."),
+            ]
+        return None, response
 
     # ── paths ────────────────────────────────────────────────────────────
     def _inside(self, rel: str) -> Path:
@@ -223,6 +359,8 @@ class PlanItem:
 class PlanInput:
     task: str
     repo_map: list[Any] = field(default_factory=list)  # RepoFile | dict | tuple
+    #: 0 = unlimited (default; agents.subagent_max_plan_files may
+    #: still bound the plan when set). Positive bounds this plan.
     max_files: int = MAX_PLAN_FILES
 
     def files(self) -> list[RepoFile]:
@@ -288,8 +426,12 @@ class Planner(Subagent):
         return PlanResult(items=[item], fallback=True, note=reason)
 
     def run(self, inp: PlanInput) -> PlanResult:
-        max_files = max(1, min(int(inp.max_files or MAX_PLAN_FILES),
-                               MAX_PLAN_FILES))
+        # Bound resolution: the tighter of the input's bound and the
+        # configured bound; 0 on either side = unlimited there, both
+        # 0 = no bound at all (the default).
+        bounds = [b for b in (int(inp.max_files or 0),
+                              int(self.max_plan_files or 0)) if b > 0]
+        max_files = min(bounds) if bounds else 0
         repo_lines = "\n".join(
             f"- {f.path} — {f.purpose}" for f in inp.files()) or "(no repo map)"
         data, error = self._model_json(
@@ -298,7 +440,10 @@ class Planner(Subagent):
             f"Repository map (path — purpose):\n{repo_lines}\n\n"
             f"Return JSON: {{\"items\": [{{\"path\": \"repo/relative/path.py\", "
             f"\"why\": \"...\", \"new_file\": true, \"acceptance\": \"how to "
-            f"verify\"}}]}}.\nRules: at most {max_files} items; every path "
+            f"verify\"}}]}}.\nRules: "
+            + (f"at most {max_files} items; " if max_files else
+               "as many items as the task needs; ")
+            + "every path "
             f"must stay inside the project root (no \"..\", no absolute "
             f"paths); keep the plan minimal.")
         if error:
@@ -329,8 +474,9 @@ class Planner(Subagent):
                 acceptance=str(raw.get("acceptance", ""))[:500]))
         if not items:
             return self._fallback(inp, "no usable plan items after validation")
-        truncated = len(items) > max_files
-        items = items[:max_files]
+        truncated = bool(max_files) and len(items) > max_files
+        if max_files:
+            items = items[:max_files]
         note = ""
         if dropped:
             note += f"dropped {dropped} invalid/duplicate item(s). "
@@ -446,7 +592,7 @@ class Implementer(Subagent):
             f"Propose surgical edits for the file `{rel}`.\n\n"
             f"Instruction: {inp.instruction}\n"
             + (f"Extra context:\n{inp.context}\n" if inp.context else "")
-            + f"Current file contents:\n```\n{current[:12000]}\n```\n\n"
+            + f"Current file contents:\n```\n{self._clip(current)}\n```\n\n"
             f"Return JSON: {{\"edits\": [{{\"old_text\": \"<exact existing "
             f"text>\", \"new_text\": \"<replacement>\"}}]}}. Every old_text "
             f"must occur exactly once in the file above.")
@@ -1002,7 +1148,7 @@ class Reviewer(Subagent):
             f"Return JSON: {{\"flaws\": [{{\"category\": \"...\", "
             f"\"file\": \"...\", \"line\": <new-file line number>, "
             f"\"severity\": \"...\", \"message\": \"...\"}}]}}.\n\n"
-            f"Diff:\n{diff[:12000]}")
+            f"Diff:\n{self._clip(diff)}")
         if error:
             return [], "skipped", f"model review skipped: {error}"
         raw_flaws = data.get("flaws") if isinstance(data, dict) else None
@@ -1115,8 +1261,9 @@ class Tester(Subagent):
     roster_type = "tester"
     role_spec = BUILTIN_ROLES["tester"]
 
-    #: Max changed files handled per run (bounded work).
-    MAX_FILES = 6
+    #: Changed-files bound default: 0 = unlimited (configurable via
+    #: agents.subagent_tester_max_files). Was a hard 6.
+    MAX_FILES = 0
     #: Where generated suites live: a scratch dir outside the real tests/
     #: tree (kept out of the committed suite; the result records what ran).
     #: No leading dot — the unittest fallback needs an importable module.
@@ -1134,7 +1281,9 @@ class Tester(Subagent):
         gen_dir.mkdir(parents=True, exist_ok=True)
         result = TesterResult(ok=False)
         ran_any = False
-        for rel in inp.changed_files[:self.MAX_FILES]:
+        _files = (inp.changed_files[:self.tester_max_files]
+                  if self.tester_max_files > 0 else inp.changed_files)
+        for rel in _files:
             try:
                 norm = _safe_rel(self.project_root, rel)
             except ValueError as exc:
@@ -1351,7 +1500,7 @@ class Refactorer(Subagent):
             self._SYSTEM,
             f"Propose surgical refactor edits for `{rel}`.\n\n"
             f"Goal: {inp.goal}\n\n"
-            f"Current file:\n```\n{original[:12000]}\n```\n\n"
+            f"Current file:\n```\n{self._clip(original)}\n```\n\n"
             f"Return JSON: {{\"edits\": [{{\"old_text\": \"<exact existing "
             f"text>\", \"new_text\": \"<replacement>\"}}]}}. Behavior must "
             f"be identical before and after.")
@@ -1912,11 +2061,13 @@ def _invoke(agent: Subagent, name: str, inp: Any) -> AgentRun:
 
 
 def run_parallel(subagents: list[Subagent], inputs: list[Any], *,
-                 timeout: float = 60.0,
+                 timeout: float | None = 60.0,
                  merge: str | None = None) -> FusedResult:
     """Run N subagent ``run()`` calls concurrently and merge the results.
 
-    Each subagent gets its own thread and its own per-agent ``timeout``;
+    Each subagent gets its own thread and its own per-agent ``timeout``
+    (seconds; 0/None = unlimited — agents.subagent_parallel_timeout_s
+    feeds this from the tool surface);
     a timeout or an exception becomes an explicit :class:`AgentRun` with
     ``ok=False`` — it never kills the batch and is never silently dropped.
     ``merged`` is produced by the deterministic merge function for
@@ -1939,11 +2090,13 @@ def run_parallel(subagents: list[Subagent], inputs: list[Any], *,
             for i, (agent, name, inp)
             in enumerate(zip(subagents, names, inputs))
         }
+        wait = timeout if (timeout is not None and timeout > 0) else None
         for future, i in futures.items():
             try:
-                runs[i] = future.result(timeout=timeout)
+                runs[i] = future.result(timeout=wait)
             except concurrent.futures.TimeoutError:
-                runs[i] = AgentRun(name=names[i], ok=False, seconds=timeout,
+                runs[i] = AgentRun(name=names[i], ok=False,
+                                   seconds=float(timeout or 0.0),
                                    error=f"timed out after {timeout}s")
             except Exception as exc:  # noqa: BLE001 - defensive; _invoke catches
                 runs[i] = AgentRun(name=names[i], ok=False, seconds=0.0,
@@ -1976,15 +2129,108 @@ ROSTER: dict[str, type[Subagent]] = {
     "api_designer": ApiDesigner,
 }
 
+#: Roster role -> its Input dataclass (explicit, no name guessing).
+INPUT_CLASSES: dict[str, type] = {
+    "planner": PlanInput,
+    "implementer": ImplementInput,
+    "reviewer": ReviewInput,
+    "tester": TestInput,
+    "refactorer": RefactorInput,
+    "dep_hunter": DepInput,
+    "api_designer": ApiDesignInput,
+}
+
+
+def make_subagent(role: str, context: Any = None, *,
+                  project_root: str = "") -> Subagent | None:
+    """Construct one roster agent wired to the live context.
+
+    Router from ``context.router``, project root from the context's
+    settings workspace (see :func:`resolve_project_root`), caps and
+    per-role model routing from settings. Returns None for an
+    unknown role. This is THE construction path — the subagent_run /
+    subagent_team tools and the delegation manager all build through
+    here, so they can never disagree about what runs (the old paths
+    built ``cls()``: no model, cwd as root).
+    """
+    cls = ROSTER.get((role or "").strip().lower())
+    if cls is None:
+        return None
+    return cls(context=context,
+               project_root=resolve_project_root(context, project_root))
+
+
+def build_input(role: str, data: dict[str, Any] | None) -> Any | None:
+    """Build a roster role's Input dataclass from a dict (unknown
+    keys dropped). None for an unknown role."""
+    input_cls = INPUT_CLASSES.get((role or "").strip().lower())
+    if input_cls is None:
+        return None
+    field_names = {f.name for f in dataclasses.fields(input_cls)}
+    kwargs = {k: v for k, v in (data or {}).items() if k in field_names}
+    return input_cls(**kwargs)
+
+
 
 def register(registry: Any) -> None:
     """Expose the specialist subagent roster as agent tools.
 
     The roster (planner, implementer, reviewer, tester, refactorer,
     dep_hunter, api_designer) provides L5 orchestration workers with a
-    uniform run(input) -> result interface. This hook exposes roster
-    listing and parallel execution through the tool registry.
+    uniform run(input) -> result interface. Agents are built through
+    :func:`make_subagent` with the registry's context — real router,
+    real project root — and ``subagent_team`` exposes the fused
+    parallel runner (:func:`run_parallel`) that previously had no
+    brain-reachable surface.
     """
+    context = getattr(registry, "context", None)
+
+    def _ctx() -> Any:
+        # Read live: the registry's context may be attached after
+        # registration; the closure's snapshot is only a fallback.
+        return getattr(registry, "context", None) or context
+
+    def _parallel_timeout() -> float:
+        cfg = _agents_cfg(_ctx())
+        value = getattr(cfg, "subagent_parallel_timeout_s", 60.0) \
+            if cfg is not None else 60.0
+        return float(value if value is not None else 60.0)
+
+    def _run_one(role: str, data: dict[str, Any]) -> dict[str, Any]:
+        agent = make_subagent(role, _ctx())
+        if agent is None:
+            return {"ok": False,
+                    "error": f"unknown role {role!r}; roster: {sorted(ROSTER)}"}
+        inp = build_input(role, data)
+        if inp is None:
+            return {"ok": False, "error": f"no Input dataclass for {role!r}"}
+        result = agent.run(inp)
+        if dataclasses.is_dataclass(result):
+            return {"ok": bool(getattr(result, "ok", True)),
+                    "result": dataclasses.asdict(result)}
+        return {"ok": True, "result": result}
+
+    def _run_team(jobs: list[Any], merge: str = "") -> dict[str, Any]:
+        agents: list[Subagent] = []
+        inputs: list[Any] = []
+        for job in jobs or []:
+            if not isinstance(job, dict):
+                return {"ok": False,
+                        "error": "each team job must be {role, input}"}
+            role = str(job.get("role") or "")
+            agent = make_subagent(role, _ctx())
+            inp = build_input(role, job.get("input") or {})
+            if agent is None or inp is None:
+                return {"ok": False,
+                        "error": f"unknown role {role!r}; roster: {sorted(ROSTER)}"}
+            agents.append(agent)
+            inputs.append(inp)
+        if not agents:
+            return {"ok": False, "error": "team needs at least one job"}
+        fused = run_parallel(agents, inputs,
+                             timeout=_parallel_timeout(),
+                             merge=merge or None)
+        return {"ok": fused.ok, "result": fused.to_dict()}
 
     @registry.register(
         "subagent_roster",
@@ -2011,57 +2257,54 @@ def register(registry: Any) -> None:
         description=(
             "Run a specialist subagent from the roster. role is one of: "
             "planner, implementer, reviewer, tester, refactorer, dep_hunter, "
-            "api_designer. input_json is the JSON-encoded input dataclass."
+            "api_designer. input_json is the JSON-encoded input dataclass. "
+            "mode='team' (or a team_json list of {role, input} jobs) runs "
+            "several roster agents in parallel and returns the fused result."
         ),
         capability="agent.subagents",
         parameters={
             "role": "str — roster role name",
             "input_json": "str — JSON-encoded input for the subagent",
+            "mode": "str — 'single' (default) or 'team'/'parallel'",
+            "team_json": "str — JSON list of {role, input} jobs for team mode",
         },
     )
-    def _subagent_run(role: str, input_json: str = "{}") -> dict[str, Any]:
-        import dataclasses
-        import json
-
-        cls = ROSTER.get((role or "").strip().lower())
-        if cls is None:
-            return {
-                "ok": False,
-                "error": f"unknown role {role!r}; roster: {sorted(ROSTER.keys())}",
-            }
+    def _subagent_run(role: str = "", input_json: str = "{}",
+                      mode: str = "single",
+                      team_json: str = "") -> dict[str, Any]:
         try:
+            if (mode or "").strip().lower() in ("team", "parallel") or team_json:
+                jobs = json.loads(team_json or "[]")
+                if isinstance(jobs, dict):
+                    jobs = jobs.get("jobs") or []
+                return _run_team(jobs)
             data = json.loads(input_json or "{}")
-        except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "error": f"bad input_json: {exc}"}
-        try:
-            agent = cls()
-            # Build the input dataclass from the provided dict
-            input_cls = None
-            for attr in ("__dataclass_params__",):
-                _ = attr
-            # Find the Input dataclass: <Role>Input naming convention
-            import re as _re
+            if not isinstance(data, dict):
+                return {"ok": False, "error": "input_json must be a JSON object"}
+            return _run_one(role, data)
+        except Exception as exc:  # noqa: BLE001 - failures are results
+            return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 
-            input_name = f"{cls.__name__}Input"
-            input_cls = globals().get(input_name)
-            if input_cls is None or not dataclasses.is_dataclass(input_cls):
-                # Fall back: try any dataclass ending in "Input" defined here
-                for _n, _v in list(globals().items()):
-                    if (
-                        _n.endswith("Input")
-                        and dataclasses.is_dataclass(_v)
-                        and _n.lower().startswith(cls.__name__.lower()[:4])
-                    ):
-                        input_cls = _v
-                        break
-            if input_cls is None:
-                return {"ok": False, "error": f"no Input dataclass found for {role}"}
-            field_names = {f.name for f in dataclasses.fields(input_cls)}
-            kwargs = {k: v for k, v in data.items() if k in field_names}
-            inp = input_cls(**kwargs)
-            result = agent.run(inp)
-            if dataclasses.is_dataclass(result):
-                return {"ok": True, "result": dataclasses.asdict(result)}
-            return {"ok": True, "result": result}
-        except Exception as exc:  # noqa: BLE001
+    @registry.register(
+        "subagent_team",
+        description=(
+            "Run several roster subagents in PARALLEL and fuse their "
+            "results (run_parallel). team_json is a JSON list of "
+            "{role, input} jobs; merge optionally names the roster type "
+            "whose deterministic merger fuses the runs."
+        ),
+        capability="agent.subagents",
+        parameters={
+            "team_json": "str — JSON list of {role, input} jobs",
+            "merge": "str — optional merger roster type",
+        },
+    )
+    def _subagent_team(team_json: str = "[]",
+                       merge: str = "") -> dict[str, Any]:
+        try:
+            jobs = json.loads(team_json or "[]")
+            if isinstance(jobs, dict):
+                jobs = jobs.get("jobs") or []
+            return _run_team(jobs, merge=merge)
+        except Exception as exc:  # noqa: BLE001 - failures are results
             return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
