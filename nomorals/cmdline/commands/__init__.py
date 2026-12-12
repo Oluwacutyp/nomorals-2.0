@@ -36,6 +36,8 @@ from .organs import _cmd_organs
 from .brain import _cmd_brain
 from .data import _cmd_data
 from .decisions import _cmd_decisions
+from .commitments import _cmd_commitments
+from .planning import _cmd_planning
 from .focus import _cmd_focus
 from .workflow import _cmd_workflow
 from .plan import _cmd_plan
@@ -193,6 +195,8 @@ __all__ = [
     "_cmd_burn",
     "_cmd_data",
     "_cmd_decisions",
+    "_cmd_commitments",
+    "_cmd_planning",
     "_cmd_focus",
     "_cmd_workflow",
     "_cmd_plan",

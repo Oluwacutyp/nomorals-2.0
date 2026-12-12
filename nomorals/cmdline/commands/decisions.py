@@ -97,7 +97,7 @@ def _usage_error(message: str) -> int:
 
 
 def _cmd_decisions(args: argparse.Namespace, context: Any) -> int:
-    """``nm decisions [list|add|resolve|review|calibration|whatif]``."""
+    """``nm decisions [status|list|add|resolve|show|review|calibration|whatif|rfc]``."""
     action = (getattr(args, "decisions_action", None) or "list").lower()
     rest = list(getattr(args, "decisions_rest", None) or [])
     as_json = bool(getattr(args, "json", False))
@@ -130,6 +130,47 @@ def _cmd_decisions(args: argparse.Namespace, context: Any) -> int:
             chosen = f" → {d.chosen}" if d.chosen else ""
             lines.append(f"  {d.id}: {d.decision}{chosen}{conf}")
         print("\n".join(lines))
+        return 0
+
+    if action == "status":
+        # Census #20: the brain tool's default action; chat got the
+        # same verb — text mode reuses the designed frame, --json the
+        # tool dict. Same for "show" below.
+        from ...decisions.service import (
+            DecisionService,
+            handle_decisions_command,
+        )
+
+        home = _home_path(context)
+        if as_json:
+            from ...tools.decisions_standalone import decisions_tool
+
+            print(json.dumps(decisions_tool(
+                "status", {"home": str(home)} if home else {}),
+                indent=2, default=str))
+            return 0
+        svc = DecisionService(home=home)
+        print(handle_decisions_command("status", svc))
+        return 0
+
+    if action == "show":
+        if not rest:
+            return _usage_error("usage: nm decisions show <id>")
+        from ...decisions.service import (
+            DecisionService,
+            handle_decisions_command,
+        )
+
+        home = _home_path(context)
+        if as_json:
+            from ...tools.decisions_standalone import decisions_tool
+
+            print(json.dumps(decisions_tool(
+                "show", {"home": str(home), "id": rest[0]} if home else
+                {"id": rest[0]}), indent=2, default=str))
+            return 0
+        svc = DecisionService(home=home)
+        print(handle_decisions_command(f"show {rest[0]}", svc))
         return 0
 
     if action == "add":
@@ -258,9 +299,9 @@ def _cmd_decisions(args: argparse.Namespace, context: Any) -> int:
         return 0
 
     return _usage_error(
-        "usage: nm decisions list · add <decision> "
+        "usage: nm decisions status · list · add <decision> "
         "[| chosen | prediction | conf% | opt1; opt2; ...]\n"
-        "       resolve <id> [good|bad] <outcome> · "
+        "       resolve <id> [good|bad] <outcome> · show <id> · "
         "review [weekly|monthly] · calibration · whatif <id>\n"
         "       rfc list · show <n> · open <title> | <kind> | <mod1; mod2> "
         "[| summary] · period <n> · comment <n> <text> · approve <n> · "

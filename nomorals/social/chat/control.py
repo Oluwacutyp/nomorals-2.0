@@ -511,10 +511,10 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "takeover": (0, None),   # /takeover [url|<session>] — top-level alias of /browser takeover (owner-only; 2026-12-02: /takeover itself did not exist, so the owner typing it got silence)
     "paper": (0, None),      # /paper start|status|stop|list — simulated trading, never real money
     "people": (0, None),     # /people list|show|add|note — the people spine
-    "commitments": (0, None),  # /commitments list|add|kept|broken|cancel|overdue|due|reliability|verify
-    "decisions": (0, None),  # /decisions list|add <decision> [| chosen | prediction | conf%]|resolve <id> [good|bad] <outcome>|review|calibration
+    "commitments": (0, None),  # /commitments status|list|add|kept|broken|cancel|overdue|due|reliability|verify|household|extract|audit
+    "decisions": (0, None),  # /decisions status|list|add <decision> [| chosen | prediction | conf%]|resolve <id> [good|bad] <outcome>|show|review|calibration|whatif|rfc
     "iddocs": (0, None),     # /iddocs list|add <type> <expiry YYYY-MM-DD> <vault:ref> [country]|expiring [days]|overdue|renew <id> (owner-only)
-    "focus": (0, None),      # /focus start|pause|resume|stop|status|today|week|month
+    "focus": (0, None),      # /focus start|pause|resume|stop|interrupt|status|today|week|month|mix
     "assets": (0, None),     # /assets list|add <name> [| kind | interval_km | interval_days | odometer_km]|service <id> <description> [| cost | odometer_km | vendor | YYYY-MM-DD]|due [days]|costs [id]|show <id>
     "legacy": (0, None),     # /legacy show|create <owner> | <executor> [| contact | backup]|executor <name> [| contact | backup]|beneficiary <name> [| relationship | share note]|asset <label> [| kind | location hint | instruction]|instruction <text>|witness <name>|seal <text>|reveal|reset yes (owner-only, sealed)
     "family": (0, None),     # /family list|add <person_id> <name> [| role | locale]|revoke <person_id> [reason]|role <person_id> <role>|item <person_id> <kind> <title> [| body | shared|private]|items <person_id>|show <person_id> <item_id>|share <person_id> <item_id>|delete <person_id> <item_id>|audit [n]|check <role> <text>|policy (owner-only, private household)
@@ -761,6 +761,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "route": (0, None),       # /route plan <s1>; <s2>; ... | add <label> [lat,lng] | stops | record <from> > <to> <min> [kobo] | stats
     "eta": (0, None),         # /eta <task> [seg=min] ... | record <task> <pred> <actual> | risk <task> <elapsed> | stats [task]
     "congestion": (0, None),  # /congestion status | register <name> [kind] [capacity] | advise <resource> [agents=N] | predict <resource> | alternate <r> <alt>
+    "planning": (0, None),   # /planning status|alerts|graph|route|eta|congestion|whatif|logistics|montecarlo|pert|calibration|failures (owner-only, unified planning organ)
     "scamcheck": (0, None),   # /scamcheck <jiji/propertypro link or listing text> [photo:<path>] — six automated scam checks
     "passport": (0, None),    # /passport generate | show | income <band> | history/ref/doc add — verify-once rental passport (owner only)
     "truecost": (0, None),    # /truecost <listing text> | afford <listing> — real move-in cost (owner only)
@@ -1284,8 +1285,9 @@ _HELP_TEXT = "\n".join(
         "   paper trading — simulated, never real money",
         "  /people list [n] | show <name> | add <name> | note <name> <text>",
         "  /commitments list | add <what> [by <deadline>] | kept|broken|cancel <id> [evidence]",
-        "   /commitments overdue | due | reliability [promisee] | verify",
-        "  /focus start [label] | pause | resume | stop [note] | status | today | week",
+        "   /commitments overdue | due | reliability [promisee] | verify | household | extract <text> | audit",
+        "  /focus start [label] | pause | resume | stop [note] | interrupt [note] | status | today | week",
+        "  /planning status | alerts | graph | route | eta | congestion | whatif | logistics | montecarlo | pert",
         "  /assets add <name> [| kind | interval_km | interval_days | odometer_km] | service <id> <description> [| cost | odometer_km | vendor] | due | costs | show <id> | list",
         "  /legacy show | create <owner> | <executor> | beneficiary <name> | asset <label> | instruction <text> | witness <name> | seal <text> | reveal | reset yes",
         "  /family list | add <person_id> <name> [| role | locale] | revoke <person_id> | role <person_id> <role> | item <person_id> <kind> <title> [| body | shared|private] | items <person_id> | show <person_id> <item_id> | share <person_id> <item_id> | delete <person_id> <item_id> | audit | check <role> <text> | policy",
@@ -3843,6 +3845,10 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
             "usage": "/congestion status | /congestion register <name> [kind] [capacity] | /congestion advise <resource> [agents=N] | /congestion predict <resource> | /congestion alternate <resource> <alternate>",
             "example": "/congestion advise groq-key agents=6",
             "related": "/route"},
+    "planning": {"what": "Unified planning organ — world graph, routing, honest estimates, congestion, what-if and logistics in one place, with disruption alerts over open commitments. The graph/route/eta/congestion verbs are the same as /graph, /route, /eta, /congestion.",
+              "usage": "/planning status | /planning alerts | /planning graph <verbs> | /planning route <verbs> | /planning eta <verbs> | /planning congestion <verbs> | /planning whatif <decision> | <opt1; opt2> | /planning logistics <name> | <origin> | <destination> | <weight_kg> [| distance_km | carrier] | /planning montecarlo <task> | <opt; likely; pessimistic> ... | /planning pert <task> <o> <m> <p> | /planning calibration | /planning failures",
+              "example": "/planning status",
+              "related": "/graph /route /eta /congestion /decisions /commitments"},
     "scamcheck": {"what": "Nigerian rental scam check — six automated checks on any listing: price anomaly, duplicates, reverse-image, illegal fees, vague address, payment channel.",
             "usage": "/scamcheck <jiji/propertypro link or listing text> [photo:<path>]",
             "example": "/scamcheck https://jiji.ng/...",
@@ -6149,6 +6155,7 @@ LIST_ONELINERS: dict[str, str] = {
     "form": "form check: /form analyze <video> <exercise> | gait <video> | movements | apply <id>",
     "film": "film study: /film analyze <video> <game> [exercise] | games | fingerprint [game] | list [game] | export <id>",
     "graph": "knowledge graph: /graph add <type> <label> | link <from> <to> <type> | disrupt <id> [note] | show [id] | breaks <id> | path | sync",
+    "planning": "unified planning: /planning status | alerts | graph | route | eta | congestion | whatif <decision> | <opt1; opt2> | logistics <name> | <origin> | <destination> | <weight_kg> | montecarlo | pert | calibration | failures (owner-only)",
     "challenge": "photo-proof challenges + streaks + squads: /challenge …",
     "room": "live audio rooms: /room … — host → speakers → hand-raise → listeners",
     "scamcheck": "Nigerian rental scam check — six automated checks",
@@ -6381,10 +6388,10 @@ LIST_ONELINERS: dict[str, str] = {
     "chfollow": "channel follow: /chfollow <channel link> [| live] — every connected account in your pool follows the channel; idempotent; arm-gated, first run dry-runs (owner only)",
     "paper": "paper trading: /paper start <symbol> [market] [capital] | status | stop | list (simulated, never real)",
     "people": "the people spine: /people list | show <name> | add <name> | note <name> <text>",
-    "commitments": "the obligation layer: /commitments list | add <what> [by <deadline>] | kept|broken|cancel <id> | overdue | due | reliability | verify",
-    "decisions": "the decision journal — calibrate your own calls: /decisions add <decision> [| chosen | prediction | conf%] | resolve <id> [good|bad] <outcome> | list | review [weekly|monthly] | calibration",
+    "commitments": "the obligation layer: /commitments status | list | add <what> [by <deadline>] | kept|broken|cancel <id> | overdue | due | reliability | verify | household | extract <text> | audit",
+    "decisions": "the decision journal — calibrate your own calls: /decisions status | add <decision> [| chosen | prediction | conf%] | resolve <id> [good|bad] <outcome> | list | show <id> | review [weekly|monthly] | calibration | whatif <id>",
     "iddocs": "identity document expiry tracker (owner-only): /iddocs list | add <type> <expiry YYYY-MM-DD> <vault:ref> [country] | expiring [days] | overdue | renew <id> — vault references only, never document numbers",
-    "focus": "focus sessions: /focus start [label] | pause | resume | stop [note] | status | today | week | month",
+    "focus": "focus sessions: /focus start [label] | pause | resume | stop [note] | interrupt [note] | status | today | week | month | mix",
     "assets": "vehicle & asset maintenance: /assets add <name> [| kind | interval_km | interval_days | odometer_km] | service <id> <description> [| cost | odometer_km | vendor | date] | due [days] | costs [id] | show <id> | list",
     "legacy": "digital will (owner-only, sealed): /legacy create <owner> | <executor> [| contact | backup] | beneficiary <name> | asset <label> | instruction <text> | witness <name> | seal <text> | reveal | show | reset yes",
     "family": "family mode — the private household: /family list | add <person_id> <name> [| role | locale] | revoke <person_id> | role <person_id> <role> | item <person_id> <kind> <title> [| body | shared|private] | items <person_id> | show <person_id> <item_id> | share <person_id> <item_id> | delete <person_id> <item_id> | audit [n] | check <role> <text> | policy (owner-only)",

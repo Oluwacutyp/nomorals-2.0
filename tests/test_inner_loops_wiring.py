@@ -64,6 +64,12 @@ def _scheduler_ctx(tmp_path):
     return SimpleNamespace(db=db, settings=settings, tools=None, extras={})
 
 
+def _text(out):
+    """Chat verbs return the designed frame (ActionableMessage) since
+    census #20; unwrap to plain text for string assertions."""
+    return out.text if hasattr(out, "text") else out
+
+
 def _reach_host(tmp_path):
     from nomorals.agents.partner.runtime_reach import RuntimeReachMixin
 
@@ -341,8 +347,10 @@ def test_native_pipeline_run_is_golden_graded(tmp_path):
 def test_commitments_sync_into_world_graph(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = _reach_host(tmp_path)
-    out = host._control_commitments("add ship the report by tomorrow")
-    assert out.startswith("recorded:")
+    out = _text(host._control_commitments("add ship the report by tomorrow"))
+    # Census #20: the commitments frame names the recorded item
+    # (no literal "recorded:" line — the decisions frame keeps one).
+    assert "ship the report" in out
     graph = host._world_graph()
     nodes = graph.list_nodes("commitment")
     assert len(nodes) == 1
@@ -361,26 +369,26 @@ def test_commitments_sync_into_world_graph(tmp_path, monkeypatch):
 def test_decisions_command_round_trip(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = _reach_host(tmp_path)
-    out = host._control_decisions(
-        "add Raise prices | raise | churn stays low | 70%")
-    assert out.startswith("recorded:")
+    out = _text(host._control_decisions(
+        "add Raise prices | raise | churn stays low | 70%"))
+    assert "recorded:" in out
     # The journal persisted at the production home path.
     assert (tmp_path / "data" / "decisions.json").exists()
-    listing = host._control_decisions("list")
+    listing = _text(host._control_decisions("list"))
     assert "Raise prices" in listing and "70% sure" in listing
     # …and the SAME journal feeds the weekly review. AA-02 supersedes
     # the render shape: /focus week now composes through
     # nomorals.reviews, where the still-open decision stands in the
     # composer's "What's blocked" section (the focus builder's own
     # "## Decisions" section is composed, not rendered verbatim).
-    week = host._control_focus("week")
+    week = _text(host._control_focus("week"))
     assert "## What's blocked" in week
     assert "Raise prices" in week
     did = host._decisions_journal().open_decisions()[0].id
-    resolved = host._control_decisions(
-        f"resolve {did[:11]} good churn stayed low")
-    assert resolved.startswith("resolved:")
-    calibration = host._control_decisions("calibration")
+    resolved = _text(host._control_decisions(
+        f"resolve {did[:11]} good churn stayed low"))
+    assert "resolved:" in resolved
+    calibration = _text(host._control_decisions("calibration"))
     assert "100% accurate" in calibration
 
 

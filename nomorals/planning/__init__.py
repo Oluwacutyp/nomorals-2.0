@@ -142,3 +142,28 @@ __all__ += [
     "estimate_eta",
     "plan_logistics_step",
 ]
+
+# Tier 4: the unified service + caps (census #20) — service imports
+# only .config at module level, so this cannot cycle.
+from .config import cap_list, max_failures, mc_max_iterations, mc_max_steps
+from .service import (
+    PLANNING_VERBS,
+    PlanningService,
+    buttons_for_planning,
+    copyable,
+    handle_planning_command,
+    render_frame,
+)
+
+__all__ += [
+    "PlanningService",
+    "PLANNING_VERBS",
+    "buttons_for_planning",
+    "copyable",
+    "handle_planning_command",
+    "render_frame",
+    "cap_list",
+    "max_failures",
+    "mc_max_iterations",
+    "mc_max_steps",
+]

@@ -76,6 +76,8 @@ CLI_ALIASES: dict[str, list[str]] = {
     "re": [],
     "desk": [],
     "decisions": [],
+    "commitments": [],
+    "planning": [],
     "focus": [],
     "workflow": [],
     "plan": [],
@@ -2713,9 +2715,9 @@ def _parser() -> argparse.ArgumentParser:
 
     decisions_p = sub.add_parser("decisions", aliases=CLI_ALIASES["decisions"],
         help="decision journal: list, add, resolve, review, calibration, whatif, rfc",
-        description=("nm decisions [list]\\n"
+        description=("nm decisions [status] · list\\n"
                      "nm decisions add <decision> [| chosen | prediction | conf% | opt1; opt2; ...]\\n"
-                     "nm decisions resolve <id> [good|bad] <outcome>\\n"
+                     "nm decisions resolve <id> [good|bad] <outcome> · show <id>\\n"
                      "nm decisions review [weekly|monthly]\\n"
                      "nm decisions calibration\\n"
                      "nm decisions whatif <id>\\n"
@@ -2724,13 +2726,35 @@ def _parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     decisions_p.add_argument("decisions_action", nargs="?", default="list",
-                             choices=["list", "add", "resolve", "review",
+                             choices=["status", "list", "add", "resolve",
+                                      "show", "review",
                                       "calibration", "whatif", "rfc"],
                              help="Action to perform")
     decisions_p.add_argument("decisions_rest", nargs="*", default=[],
                              help="action arguments")
     decisions_p.add_argument("--json", action="store_true",
                              help="Output as JSON")
+
+    commitments_p = sub.add_parser("commitments", aliases=CLI_ALIASES["commitments"],
+        help="obligation layer: list, add, kept, broken, cancel, overdue, due, reliability, verify, household, extract, audit",
+        description=("nm commitments [status] · list\\n"
+                     "nm commitments add <what> [by <deadline>]\\n"
+                     "nm commitments kept|broken|cancel <id> [evidence]\\n"
+                     "nm commitments overdue · due · reliability [promisee] · verify\\n"
+                     "nm commitments household · extract <text> · audit [n]\\n"
+                     "The same ledger as chat /commitments"),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    commitments_p.add_argument("commitments_action", nargs="?", default="list",
+                               choices=["status", "list", "add", "kept", "broken",
+                                        "cancel", "overdue", "due",
+                                        "reliability", "verify", "household",
+                                        "extract", "audit"],
+                               help="Action to perform")
+    commitments_p.add_argument("commitments_rest", nargs="*", default=[],
+                               help="action arguments")
+    commitments_p.add_argument("--json", action="store_true",
+                               help="Output as JSON")
 
     markets_p = sub.add_parser("markets", aliases=CLI_ALIASES["markets"],
         help="markets desk: BTC/stocks pattern lab, verdicts library, timed signal calls (analysis only)",
@@ -5998,10 +6022,10 @@ def _parser() -> argparse.ArgumentParser:
                         help="Output as JSON")
 
     focus_p = sub.add_parser("focus", aliases=CLI_ALIASES["focus"],
-        help="focus sessions: start, pause, resume, stop, status, today, week, month, mix",
+        help="focus sessions: start, pause, resume, stop, interrupt, status, today, week, month, mix",
         description=("nm focus [status]\\n"
                      "nm focus start [label] [--mix <id>]\\n"
-                     "nm focus pause · resume · stop [note]\\n"
+                     "nm focus pause · resume · stop [note] · interrupt [note]\\n"
                      "nm focus today · week · month\\n"
                      "nm focus mix [list] · show <id> · play <id> · "
                      "assemble [mood] · refresh\\n"
@@ -6016,6 +6040,28 @@ def _parser() -> argparse.ArgumentParser:
                          help="action arguments (label / note)")
     focus_p.add_argument("--json", action="store_true",
                          help="Output as JSON")
+
+    planning_p = sub.add_parser("planning", aliases=CLI_ALIASES["planning"],
+        help="unified planning: status, alerts, graph, route, eta, congestion, whatif, logistics, montecarlo, pert, calibration, failures",
+        description=("nm planning [status]\\n"
+                     "nm planning alerts · graph <verbs> · route <verbs> · eta <verbs> · congestion <verbs>\\n"
+                     "nm planning whatif <decision> | <opt1; opt2; ...>\\n"
+                     "nm planning logistics <name> | <origin> | <destination> | <weight_kg> [| distance_km | carrier]\\n"
+                     "nm planning montecarlo <task> | <opt; likely; pessimistic> ... · pert <task> <o> <m> <p>\\n"
+                     "nm planning calibration · failures\\n"
+                     "The same organ as chat /planning — graph/route/eta/congestion take the same verbs as /graph, /route, /eta, /congestion"),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    planning_p.add_argument("planning_action", nargs="?", default="status",
+                            choices=["status", "alerts", "graph", "route",
+                                     "eta", "congestion", "whatif",
+                                     "logistics", "montecarlo", "pert",
+                                     "calibration", "failures", "help"],
+                            help="Action to perform")
+    planning_p.add_argument("planning_rest", nargs="*", default=[],
+                            help="action arguments")
+    planning_p.add_argument("--json", action="store_true",
+                            help="Output as JSON")
 
     workflow_p = sub.add_parser("workflow", aliases=CLI_ALIASES["workflow"],
         help="saved workflow scripts: list, show, status, run, cancel, resume",

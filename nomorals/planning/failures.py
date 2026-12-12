@@ -28,10 +28,15 @@ from dataclasses import dataclass
 from nomorals.core import failure_store as _failure_store
 
 __all__ = ["Failure", "record_failure", "recent_failures",
-           "failure_count", "clear_failures", "format_failures"]
+           "failure_count", "clear_failures", "format_failures",
+           "refresh_cap"]
 
 #: Ring size: enough to see a failing site's history, small enough to
-#: never grow. Oldest entries drop off silently by design.
+#: never grow. Oldest entries drop off silently by design. Census #20:
+#: the live bound is ``nomorals.planning.config.max_failures``
+#: (env ``NM_PLANNING_MAX_FAILURES``, 0 = unlimited, the default);
+#: this constant is only the pre-config fallback for the module-level
+#: deque, re-read (and re-sized) on first load.
 _MAX_FAILURES = 200
 
 
@@ -45,9 +50,35 @@ class Failure:
     message: str
 
 
-_ledger: deque[Failure] = deque(maxlen=_MAX_FAILURES)
-_lock = threading.Lock()
+def _maxlen() -> int | None:
+    """Live ring size from config; None = unlimited (0 = unlimited)."""
+    try:
+        from .config import max_failures
+    except Exception:  # noqa: BLE001 — config is stdlib-only; never fatal
+        return _MAX_FAILURES
+    cap = max_failures()
+    return cap if cap else None
+
+
+_ledger: deque[Failure] = deque(maxlen=_maxlen())
+# RLock: refresh_cap() is called from _ensure_loaded() while held.
+_lock = threading.RLock()
 _total = 0
+
+
+def refresh_cap() -> None:
+    """Re-size the ring to the current env cap (0 = unlimited).
+
+    A deque's maxlen is fixed at creation, so a changed cap rebuilds
+    the deque from its current rows. Called on first load; tests and
+    long-lived processes call it after changing the env var.
+    """
+    global _ledger
+    wanted = _maxlen()
+    if _ledger.maxlen == wanted:
+        return
+    with _lock:
+        _ledger = deque(_ledger, maxlen=wanted)
 
 _store = _failure_store.Store('planning')
 _loaded = False
@@ -64,6 +95,7 @@ def _ensure_loaded() -> None:
     if _loaded:
         return
     _loaded = True
+    refresh_cap()
     entries, total = _store.load()
     for row in entries:
         _ledger.append(Failure(ts=row["ts"], site=row["site"],
@@ -80,6 +112,10 @@ def record_failure(site: str, exc: BaseException) -> None:
     entry = Failure(ts=time.time(), site=site,
                     exc_type=type(exc).__name__, message=message)
     global _total
+    # Census #20: the ring is env-configurable (0 = unlimited); re-read
+    # the cap on every record so a changed env var takes effect in
+    # long-lived processes. No-op when the cap is unchanged.
+    refresh_cap()
     with _lock:
         _ensure_loaded()
         _ledger.append(entry)

@@ -211,8 +211,11 @@ class TestStopFlush:
         obj.context = ctx
         obj.gateway = gw
         reply = obj._control_focus("stop")
-        assert "stopped" in reply
-        assert "1 held alert(s) delivered" in reply
+        # Census #20: stop returns the designed frame + buttons
+        # (ActionableMessage), like start/pause already did.
+        text = reply.text if hasattr(reply, "text") else reply
+        assert "stopped" in text
+        assert "1 held alert(s) delivered" in text
         assert len(gw.sent) == 1
         assert _rows(ctx, STATE_HELD_FOCUS) == []
 

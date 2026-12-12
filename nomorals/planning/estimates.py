@@ -562,6 +562,9 @@ def aggregate(task_type: str, parts: list[Estimate]) -> Estimate:
 # sensitivity (tornado) ranking. Pure stdlib: random.betavariate, no numpy.
 
 _DEFAULT_MC_ITERATIONS = 10_000
+#: Legacy clamp, kept for import compatibility — the live bound is
+#: :func:`nomorals.planning.config.mc_max_iterations` (0 = unlimited).
+#: Do not read this constant for new code.
 _MAX_MC_ITERATIONS = 50_000
 
 
@@ -702,11 +705,18 @@ def monte_carlo(task_type: str,
         if not steps:
             return MonteCarloResult(ttype, 0, seed or 0, ok=False,
                                     reason="no steps given")
-        if len(steps) > 200:
+        # Census #20: both bounds are user-configurable with unlimited
+        # as the default (planning.config; env NM_PLANNING_MAX_MC_STEPS
+        # / NM_PLANNING_MAX_MC_ITERATIONS, 0 = unlimited).
+        from .config import mc_max_iterations, mc_max_steps
+
+        max_steps = mc_max_steps()
+        if max_steps and len(steps) > max_steps:
             return MonteCarloResult(ttype, 0, seed or 0, ok=False,
-                                    reason="too many steps (max 200)")
-        iterations = max(100, min(_MAX_MC_ITERATIONS, int(iterations or 0)
-                                  or _DEFAULT_MC_ITERATIONS))
+                                    reason=f"too many steps (max {max_steps})")
+        cap = mc_max_iterations()
+        wanted = int(iterations or 0) or _DEFAULT_MC_ITERATIONS
+        iterations = max(100, wanted if not cap else min(cap, wanted))
         seed = int(seed) if seed is not None else random.randrange(2 ** 31)
         rng = random.Random(seed)
 

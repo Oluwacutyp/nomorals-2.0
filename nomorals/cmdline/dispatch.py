@@ -43,6 +43,8 @@ from .commands.re import _cmd_re
 from .commands.repair import _cmd_repair
 from .commands.desk import _cmd_desk
 from .commands.decisions import _cmd_decisions
+from .commands.commitments import _cmd_commitments
+from .commands.planning import _cmd_planning
 from .commands.focus import _cmd_focus
 from .commands.workflow import _cmd_workflow
 from .commands.plan import _cmd_plan
@@ -588,6 +590,8 @@ _COMMANDS: dict[str, _CommandSpec] = {
     "re": _CommandSpec(_cmd_re),
     "desk": _CommandSpec(_cmd_desk),
     "decisions": _CommandSpec(_cmd_decisions),
+    "commitments": _CommandSpec(_cmd_commitments),
+    "planning": _CommandSpec(_cmd_planning),
     "focus": _CommandSpec(_cmd_focus),
     "workflow": _CommandSpec(_cmd_workflow),
     "plan": _CommandSpec(_cmd_plan),

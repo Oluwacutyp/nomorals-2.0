@@ -4395,150 +4395,47 @@ class RuntimeReachMixin:
             return f"people failed: {exc}"[:500]
 
     # ── commitment ledger: /commitments ────────────────────────────────
-    def _commitments_ledger(self) -> Any:
-        """CommitmentLedger on the durable home path."""
-        from ...commitments.ledger import CommitmentLedger
-
-        path = self.context.settings.home_path / "data" / "commitments.json"
-        return CommitmentLedger(str(path))
-
-    def _world_graph(self) -> Any:
-        """The shared planning WorldGraph (same object /graph uses).
-
-        Cached on ``_commitment_world_graph`` — NOT on the method's
-        own name (runtime_memory's ``_control_graph`` convention).
-        """
-        g = getattr(self, "_commitment_world_graph", None)
-        if g is None:
-            from ...planning.graph import WorldGraph
-
-            g = WorldGraph()
-            self._commitment_world_graph = g
-        return g
-
-    def _sync_commitment_graph(self, ledger: Any) -> int:
-        """Project the commitment ledger into the planning graph (AA-12).
-
-        Called after every ledger mutation on this surface, so
-        commitment / person / deadline nodes in the world graph track
-        the ledger (open → kept / broken / cancelled) instead of the
-        graph silently never syncing. Idempotent (identity is the
-        commitment id). Best-effort: the ledger is the truth and the
-        graph a projection — a sync failure is logged, never raised
-        into the command. Returns the number of commitments projected.
-        """
-        try:
-            from ...planning.commitment_sync import sync_ledger_to_graph
-
-            return sync_ledger_to_graph(ledger, self._world_graph())
-        except Exception as exc:  # noqa: BLE001 — projection, never fatal
-            _log.warning("commitment graph sync failed: %s", exc)
-            return 0
-
-    def _resolve_commitment(self, ledger: Any, ref: str) -> Any:
-        """Exact id, else unique id-prefix, else None."""
-        ref = (ref or "").strip()
-        if ref in ledger.commitments:
-            return ledger.commitments[ref]
-        matches = [c for cid, c in ledger.commitments.items()
-                   if cid.startswith(ref)]
-        return matches[0] if len(matches) == 1 else None
-
-    @staticmethod
-    def _fmt_commitment(c: Any) -> str:
-        from ...commitments.ledger import format_deadline
-
-        due = format_deadline(c.deadline) if c.deadline else "no deadline"
-        if c.deadline and c.is_overdue():
-            due += " (OVERDUE)"
-        who = f" → {c.promisee}" if c.promisee else ""
-        return f"  {c.id}: {c.what}{who} — {due} [{c.status}]"
-
     def _control_commitments(self, tail: str, *, chat_key: str = "") -> str:
-        """The obligation layer: /commitments list|add|kept|broken|cancel|overdue|due|reliability|verify."""
-        from ...commitments.ledger import parse_deadline
+        """The obligation layer: /commitments list|add|kept|broken|cancel|overdue|due|reliability|verify|household|extract|audit.
 
-        parts = (tail or "").strip().split(None, 1)
-        verb = parts[0].lower() if parts else "list"
-        rest = parts[1] if len(parts) > 1 else ""
-        ledger = self._commitments_ledger()
-        if verb in ("list", "open", ""):
-            rows = ledger.open_commitments()
-            if not rows:
-                return ("nothing open — /commitments add <what> [by <deadline>] "
-                        "records a promise.")
-            lines = [f"open commitments ({len(rows)}):"]
-            lines.extend(self._fmt_commitment(c) for c in rows)
-            return "\n".join(lines)
-        if verb == "add":
-            what = rest.strip()
-            if not what:
-                return "usage: /commitments add <what> [by <deadline>] — e.g. /commitments add call Ada back by Friday"
-            deadline = None
-            deadline_note = ""
-            if " by " in f" {what.lower()} ":
-                idx = what.lower().rfind(" by ")
-                candidate = what[idx + 4:].strip()
-                parsed = parse_deadline(candidate)
-                if parsed is not None:
-                    deadline = parsed
-                    what = what[:idx].strip()
-                else:
-                    deadline_note = " (deadline not understood — recorded without one)"
-            if not what:
-                return "usage: /commitments add <what> [by <deadline>]"
-            c = ledger.add(what=what, deadline=deadline,
-                           source_text=f"/commitments add {rest}")
-            self._sync_commitment_graph(ledger)
-            return f"recorded: {self._fmt_commitment(c).strip()}{deadline_note}"
-        if verb in ("kept", "broken", "cancel"):
-            bits = rest.strip().split(None, 1)
-            if not bits:
-                return f"usage: /commitments {verb} <id> [evidence]"
-            c = self._resolve_commitment(ledger, bits[0])
-            if c is None:
-                return f"no commitment matching {bits[0]!r} — /commitments list shows ids."
-            evidence = bits[1] if len(bits) > 1 else ""
-            try:
-                if verb == "kept":
-                    ledger.mark_kept(c.id, evidence)
-                elif verb == "broken":
-                    ledger.mark_broken(c.id, evidence)
-                else:
-                    ledger.cancel(c.id, evidence)
-            except (KeyError, ValueError) as exc:
-                return str(exc)
-            self._sync_commitment_graph(ledger)
-            return f"marked {verb}: {c.what} [{c.id}]"
-        if verb == "overdue":
-            rows = ledger.overdue()
-            if not rows:
-                return "nothing overdue."
-            return "\n".join(["overdue:"] + [self._fmt_commitment(c) for c in rows])
-        if verb == "due":
-            rows = ledger.due_soon()
-            if not rows:
-                return "nothing due in the next 24h."
-            return "\n".join(["due soon:"] + [self._fmt_commitment(c) for c in rows])
-        if verb == "reliability":
-            rel = ledger.reliability(rest.strip() or None)
-            rate = rel.get("rate")
-            rate_txt = f"{rate:.0%}" if rate is not None else "no resolved promises yet"
-            return (f"reliability: {rel.get('kept', 0)} kept / "
-                    f"{rel.get('broken', 0)} broken / "
-                    f"{rel.get('open', 0)} open "
-                    f"(kept rate {rate_txt})")
-        if verb == "verify":
-            v = ledger.verify()
-            return (f"ledger verify: {v.get('entries')} entries, "
-                    f"{v.get('commitments')} commitments, "
-                    f"seq contiguous: {v.get('seq_contiguous')}, "
-                    f"snapshot matches replay: {v.get('snapshot_matches_replay')}")
-        return ("usage: /commitments list · add <what> [by <deadline>]\n"
-                "       kept|broken|cancel <id> [evidence] · overdue · due\n"
-                "       reliability [promisee] · verify")
+        Census #20: delegates to commitments.service (the one
+        implementation chat / CLI / brain share); the reply is the
+        designed frame with copyable commands, wrapped with tappable
+        per-row buttons. The ledger → world-graph projection still
+        runs inside the service (AA-12).
+        """
+        from ...commitments.service import (
+            CommitmentService,
+            buttons_for_commitments,
+            handle_commitments_command,
+        )
+        from ...social.chat.tgbot_buttons import actionable
 
-    # ── focus sessions: /focus ─────────────────────────────────────────
+        svc = CommitmentService(home=self.context.settings.home_path)
+        text = handle_commitments_command(tail or "", svc)
+        verb = (tail or "").strip().split(None, 1)
+        verb = verb[0].lower() if verb else "list"
+        rows = None
+        view = "list"
+        try:
+            if verb in ("list", "open", ""):
+                rows, _ok = svc.unified_open()
+                view = "list"
+            elif verb == "overdue":
+                rows = [{"id": c.id, "what": c.what, "status": c.status,
+                         "source": "personal"} for c in svc.ledger.overdue()]
+                view = "overdue"
+            elif verb == "due":
+                rows = [{"id": c.id, "what": c.what, "status": c.status,
+                         "source": "personal"} for c in svc.ledger.due_soon()]
+                view = "due"
+            elif verb == "household":
+                rows = svc.household_commitments()
+                view = "household"
+            return actionable(text, buttons_for_commitments(view, rows))
+        except Exception:  # noqa: BLE001 — buttons never fail a command
+            return text
+
     def _focus_timer(self) -> Any:
         """FocusTimer on the durable home path."""
         from ...focus.sessions import FocusTimer
@@ -4547,7 +4444,12 @@ class RuntimeReachMixin:
         return FocusTimer(str(path))
 
     def _control_focus(self, tail: str, *, chat_key: str = "") -> str:
-        """Focus sessions + week review: /focus start|pause|resume|stop|status|today|week|month|mix."""
+        """Focus sessions + week review: /focus start|pause|resume|stop|interrupt|status|today|week|month|mix.
+
+        Census #20: session verbs delegate to focus.service (the one
+        implementation chat / CLI / brain share); the mix branch stays
+        here — it needs the chat player.
+        """
         from ...focus.sessions import format_duration
 
         parts = (tail or "").strip().split(None, 1)
@@ -4659,40 +4561,17 @@ class RuntimeReachMixin:
                     player=self._focus_mix_player(chat_key), label=label)
                 return format_mix_reply(mix, result["session"],
                                         result["play"])
-            try:
-                s = timer.start(label=label)
-            except ValueError as exc:
-                return str(exc)
-            label = f" ({s.label})" if s.label else ""
-            from ...social.chat.tgbot_buttons import actionable
+        # Session verbs: one implementation (focus.service).
+        from ...focus.service import (
+            FocusService,
+            buttons_for_focus,
+            handle_focus_command,
+        )
+        from ...social.chat.tgbot_buttons import actionable
 
-            return actionable(
-                f"focus started{label}.",
-                [[("⏸️ Pause", "focus pause"),
-                  ("⏹️ Stop", "focus stop")]])
-        if verb == "pause":
-            try:
-                s = timer.pause()
-            except (KeyError, ValueError) as exc:
-                return str(exc)
-            from ...social.chat.tgbot_buttons import actionable
-
-            return actionable(
-                f"paused ({s.label or 'untitled'}).",
-                [[("▶️ Resume", "focus resume")]])
-        if verb == "resume":
-            try:
-                s = timer.resume()
-            except (KeyError, ValueError) as exc:
-                return str(exc)
-            return f"resumed ({s.label or 'untitled'})."
+        svc = FocusService(home=self.context.settings.home_path)
+        text = handle_focus_command(tail or "", svc)
         if verb == "stop":
-            try:
-                s = timer.stop(note=rest.strip())
-            except (KeyError, ValueError) as exc:
-                return str(exc)
-            total = format_duration(s.elapsed())
-            reply = f"stopped ({s.label or 'untitled'}) — {total} focused."
             # R3-55 remainder: the hold lifts with the session — a
             # held alert arrives now, not at the next tick.  The
             # flush never blocks the stop reply (it never raises;
@@ -4703,70 +4582,19 @@ class RuntimeReachMixin:
                 flushed = Notifier(
                     self.context, self.gateway).flush_held_focus()
                 if flushed.get("sent"):
-                    reply += (f"\n{flushed['sent']} held alert(s) "
-                              "delivered.")
+                    text += (f"\n{flushed['sent']} held alert(s) "
+                             "delivered.")
             except Exception:  # noqa: BLE001 - stop reply stands alone
                 pass
-            return reply
-        if verb == "today":
-            import datetime as _dt
+        if verb in ("start", "pause", "resume", "stop", "interrupt",
+                    "status", ""):
+            try:
+                active = svc.status()["active"]
+                return actionable(text, buttons_for_focus("status", active))
+            except Exception:  # noqa: BLE001 — buttons never fail a command
+                return text
+        return text
 
-            now = time.time()
-            start = _dt.datetime.fromtimestamp(now).replace(
-                hour=0, minute=0, second=0, microsecond=0).timestamp()
-            summary = timer.summary(start=start, end=now)
-            lines = [f"today: {format_duration(summary['total_seconds'])} "
-                     f"across {summary['sessions']} session(s)"]
-            for row in summary["by_label"]:
-                lines.append(f"  {row['label']}: {format_duration(row['seconds'])} "
-                             f"({row['sessions']}×, {row['interruptions']} interruptions)")
-            return "\n".join(lines)
-        if verb == "week":
-            # AA-02: the periodic-review composer (nomorals.reviews)
-            # wraps the focus builder — same wins/totals/calibration,
-            # plus slipped / blocked / next-week synthesis.
-            from ...reviews.review import build_weekly_review
-            ledger = self._commitments_ledger()
-            review = build_weekly_review(
-                commitments=ledger, decisions=self._decisions_journal(),
-                focus=timer)
-            return review.render_markdown()
-        if verb == "month":
-            # AA-02: monthly = aggregation of the last 4 weekly reviews,
-            # each built from the real ledgers at its own week offset —
-            # never fabricated weeks.
-            from ...reviews.review import build_monthly_review, build_weekly_review
-            ledger = self._commitments_ledger()
-            journal = self._decisions_journal()
-            now = time.time()
-            weeks = []
-            for back in range(4):
-                wk_now = now - back * 7 * 86400.0
-                weeks.append(build_weekly_review(
-                    commitments=ledger, decisions=journal, focus=timer,
-                    now=wk_now))
-            review = build_monthly_review(weeks=weeks, now=now)
-            return review.render_markdown()
-        if verb in ("status", ""):
-            active = timer.active()
-            import datetime as _dt
-
-            now = time.time()
-            start = _dt.datetime.fromtimestamp(now).replace(
-                hour=0, minute=0, second=0, microsecond=0).timestamp()
-            today = timer.summary(start=start, end=now)
-            today_line = (f"today: {format_duration(today['total_seconds'])} "
-                          f"across {today['sessions']} session(s)")
-            if active is None:
-                return f"no focus session running.\n{today_line}\n/focus start [label] to begin."
-            state = "paused" if active.is_paused() else "running"
-            label = f" ({active.label})" if active.label else ""
-            return (f"focus {state}{label} — {format_duration(active.elapsed())} so far.\n"
-                    f"{today_line}")
-        return ("usage: /focus start [label] [--mix <id>] · pause · resume · stop [note]\n"
-                "       /focus status · today · week · month · mix [list|show|play|assemble|refresh]")
-
-    # ── decision journal: /decisions ──────────────────────────────────
     def _decisions_journal(self) -> Any:
         """DecisionJournal on the durable home path (AA-24)."""
         from ...decisions.journal import DecisionJournal
@@ -4774,22 +4602,32 @@ class RuntimeReachMixin:
         path = self.context.settings.home_path / "data" / "decisions.json"
         return DecisionJournal(str(path))
 
-    def _rfc_store(self) -> Any:
-        """RfcStore on the durable home path, journal attached so an
-        accepted RFC lands in the decision journal."""
-        from ...decisions.rfc import RfcStore
+    def _commitments_ledger(self) -> Any:
+        """CommitmentLedger on the durable home path.
 
-        path = self.context.settings.home_path / "data" / "rfcs.json"
-        return RfcStore(str(path), journal=self._decisions_journal())
+        Census #20: restored after delegation — the chat surface
+        delegates to the service, but this accessor is still the
+        shared entry point for other surfaces/tests.
+        """
+        from ...commitments.ledger import CommitmentLedger
 
-    def _resolve_decision(self, journal: Any, ref: str) -> Any:
-        """Exact id, else unique id-prefix, else None."""
-        ref = (ref or "").strip()
-        if ref in journal.decisions:
-            return journal.decisions[ref]
-        matches = [d for did, d in journal.decisions.items()
-                   if did.startswith(ref)]
-        return matches[0] if len(matches) == 1 else None
+        path = self.context.settings.home_path / "data" / "commitments.json"
+        return CommitmentLedger(str(path))
+
+    def _world_graph(self) -> Any:
+        """The shared planning WorldGraph (same object /graph uses).
+
+        Cached on ``_commitment_world_graph`` — NOT on the method's
+        own name (runtime_memory's ``_control_graph`` convention).
+        Census #20: restored after delegation (tests/surfaces use it).
+        """
+        g = getattr(self, "_commitment_world_graph", None)
+        if g is None:
+            from ...planning.graph import WorldGraph
+
+            g = WorldGraph()
+            self._commitment_world_graph = g
+        return g
 
     def _assets_ledger(self) -> Any:
         """AssetLedger on the durable home path (E-6 vehicle wiring)."""
@@ -6455,163 +6293,39 @@ class RuntimeReachMixin:
             return f"removed draft: {page.title}"
         return usage
 
-    def _decisions_whatif_block(self, decision: str, options: list[str]) -> str:
-        """Render the what-if comparison for free-text options (read-only).
-
-        Matches each option to a world-graph node, simulates the change
-        against the live graph, and names the least-disruptive option.
-        The simulation never writes: the journal is untouched and no
-        graph node is marked disrupted.  A failure to simulate is
-        reported, never raised into the command.
-        """
-        from ...planning.counterfactual import render_whatif_block, whatif_for_options
-
-        try:
-            graph = self._world_graph()
-            result = whatif_for_options(graph, options)
-        except Exception as exc:  # noqa: BLE001 — simulation never fails a command
-            return f"what-if unavailable: {exc}"
-        return render_whatif_block(decision, graph, result)
-
     def _control_decisions(self, tail: str, *, chat_key: str = "") -> str:
-        """The decision journal: /decisions list|add|resolve|review|calibration|whatif.
+        """The decision journal: /decisions list|add|resolve|show|review|calibration|whatif|rfc.
 
-        Records the OWNER's decisions with their predictions BEFORE
-        outcomes, so the weekly review (and this surface) can show how
-        their judgement actually calibrates (AA-24 — the journal had
-        no production importer at all).
+        Census #20: delegates to decisions.service (the one
+        implementation chat / CLI / brain share); the reply is the
+        designed frame with copyable commands, wrapped with tappable
+        What-if buttons for open decisions with options. The what-if
+        comparison runs through planning.counterfactual against the
+        live world graph and never writes.
         """
-        parts = (tail or "").strip().split(None, 1)
-        verb = parts[0].lower() if parts else "list"
-        rest = parts[1] if len(parts) > 1 else ""
-        journal = self._decisions_journal()
-        if verb == "rfc":
-            # Cross-module decisions, the RFC-0000 process: the same
-            # verbs as ``nm decisions rfc`` over the same store.
-            from ...decisions.rfc import RfcError, handle_rfc
+        from ...decisions.service import (
+            DecisionService,
+            buttons_for_decisions,
+            handle_decisions_command,
+        )
+        from ...social.chat.tgbot_buttons import actionable
 
+        svc = DecisionService(home=self.context.settings.home_path)
+        text = handle_decisions_command(tail or "", svc)
+        verb = (tail or "").strip().split(None, 1)
+        verb = verb[0].lower() if verb else "list"
+        if verb in ("list", "open", "", "add", "resolve", "show",
+                    "calibration"):
             try:
-                return handle_rfc(self._rfc_store(),
-                                  rest.split() if rest else [],
-                                  actor="owner")
-            except RfcError as exc:
-                return str(exc)
-        if verb in ("list", "open", ""):
-            rows = journal.open_decisions()
-            lines = []
-            sentence = journal.calibration_sentence()
-            if sentence:
-                lines.append(f"🧭 {sentence}")
-            if not rows:
-                lines.append(
-                    "no open decisions — /decisions add <decision> "
-                    "[| chosen | prediction | conf%] records one with "
-                    "its prediction, before the outcome.")
-                return "\n".join(lines)
-            lines.append(f"open decisions ({len(rows)}):")
-            for d in rows:
-                conf = (f" · {d.confidence:.0%} sure"
-                        if d.confidence is not None else "")
-                chosen = f" → {d.chosen}" if d.chosen else ""
-                lines.append(f"  {d.id}: {d.decision}{chosen}{conf}")
-            return "\n".join(lines)
-        if verb == "add":
-            fields = [f.strip() for f in rest.split("|")]
-            decision = fields[0] if fields else ""
-            if not decision:
-                return ("usage: /decisions add <decision> "
-                        "[| chosen | prediction | conf% | opt1; opt2; ...]")
-            chosen = fields[1] if len(fields) > 1 else ""
-            prediction = fields[2] if len(fields) > 2 else ""
-            options = ([o.strip() for o in fields[4].split(";") if o.strip()]
-                       if len(fields) > 4 and fields[4] else [])
-            confidence = None
-            if len(fields) > 3 and fields[3]:
-                raw_conf = fields[3].rstrip("%").strip()
-                try:
-                    confidence = float(raw_conf)
-                except ValueError:
-                    return (f"confidence {fields[3]!r} is not a number — "
-                            "use a percent like 70 or a fraction like 0.7")
-                if confidence > 1.0:
-                    confidence = confidence / 100.0
-            try:
-                d = journal.record(
-                    decision=decision, chosen=chosen,
-                    prediction=prediction, confidence=confidence,
-                    options=options)
-            except ValueError as exc:
-                return str(exc)
-            reply = (f"recorded: {d.id}: {d.decision}"
-                     + (f" → {d.chosen}" if d.chosen else "")
-                     + " — resolve it when the outcome lands: "
-                       f"/decisions resolve {d.id} [good|bad] <outcome>")
-            if options:
-                # The comparison runs at record time, before the decision
-                # is settled: the owner sees what each option would disturb
-                # while their pick is still just a pick.
-                reply += "\n" + self._decisions_whatif_block(d.decision, options)
-            return reply
-        if verb == "resolve":
-            bits = rest.strip().split(None, 1)
-            if not bits:
-                return "usage: /decisions resolve <id> [good|bad] <outcome>"
-            d = self._resolve_decision(journal, bits[0])
-            if d is None:
-                return (f"no decision matching {bits[0]!r} — "
-                        "/decisions list shows ids.")
-            tail_text = bits[1].strip() if len(bits) > 1 else ""
-            success: bool | None = None
-            outcome = tail_text
-            lowered = tail_text.lower()
-            for word, verdict in (("good", True), ("bad", False)):
-                if lowered == word or lowered.startswith(word + " "):
-                    success = verdict
-                    outcome = tail_text[len(word):].strip()
-                    break
-            try:
-                d = journal.resolve(d.id, outcome=outcome, success=success)
-            except KeyError as exc:
-                return str(exc)
-            lines = [f"resolved: {d.decision} → {d.outcome or 'no outcome noted'}"]
-            sentence = journal.calibration_sentence()
-            if sentence:
-                lines.append(f"🧭 {sentence}")
-            return "\n".join(lines)
-        if verb == "whatif":
-            if not rest.strip():
-                return "usage: /decisions whatif <id>"
-            d = self._resolve_decision(journal, rest.strip().split(None, 1)[0])
-            if d is None:
-                return (f"no decision matching {rest.strip()!r} — "
-                        "/decisions list shows ids.")
-            if not d.options:
-                return (f"no options recorded for {d.id} — record them with "
-                        "/decisions add <decision> | chosen | prediction "
-                        "| conf% | opt1; opt2")
-            return self._decisions_whatif_block(d.decision, list(d.options))
-        if verb == "review":
-            period = rest.strip().lower() or "weekly"
-            if period not in ("weekly", "monthly"):
-                return "usage: /decisions review [weekly|monthly]"
-            return journal.render_review(period)
-        if verb == "calibration":
-            sentence = journal.calibration_sentence()
-            if sentence is None:
-                return ("no resolved decisions yet — nothing to "
-                        "calibrate. Record one with /decisions add, "
-                        "then resolve it when the outcome lands.")
-            return f"🧭 {sentence}"
-        return ("usage: /decisions list · add <decision> "
-                "[| chosen | prediction | conf% | opt1; opt2; ...]\n"
-                "       resolve <id> [good|bad] <outcome> · "
-                "review [weekly|monthly] · calibration · whatif <id>\n"
-                "       rfc list · show <n> · open <title> | <kind> | "
-                "<mod1; mod2> · period <n> · approve <n> · object <n> | "
-                "<reason> | <resolves> · accept <n> · close <n> | <reason> · "
-                "supersede <n> <title> | <kind> | <modules>")
+                rows = [{"id": d.id, "decision": d.decision,
+                         "status": d.status,
+                         "options": list(d.options)}
+                        for d in svc.journal.open_decisions()]
+                return actionable(text, buttons_for_decisions("list", rows))
+            except Exception:  # noqa: BLE001 — buttons never fail a command
+                return text
+        return text
 
-    # ── backups: /backup ──────────────────────────────────────────────
     def _control_backup(self, tail: str, *, chat_key: str = "") -> str:
         """Backup health: /backup status | verify | key | key show.
 

@@ -25,6 +25,12 @@ def _reach_host(tmp_path):
     return host
 
 
+def _text(out):
+    """Chat verbs return the designed frame (ActionableMessage) since
+    census #20; error paths still return plain str. Unwrap either."""
+    return out.text if hasattr(out, "text") else out
+
+
 def _graph_with_launch(host):
     """Launch <- Website <- Ads (depends_on): Launch blast 2, Ads blast 0."""
     graph = host._world_graph()
@@ -101,9 +107,9 @@ def test_add_with_options_runs_comparison_before_decided(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = _reach_host(tmp_path)
     _graph_with_launch(host)
-    out = host._control_decisions(
-        "add Launch the site | delay | churn stays low | 70% | Launch; Ads")
-    assert out.startswith("recorded:")
+    out = _text(host._control_decisions(
+        "add Launch the site | delay | churn stays low | 70% | Launch; Ads"))
+    assert "recorded:" in out
     # Each option simulated, comparison shown, recommendation named + reasoned.
     assert "what-if" in out.lower()
     assert "Launch" in out and "Ads" in out
@@ -121,9 +127,9 @@ def test_add_with_options_runs_comparison_before_decided(tmp_path, monkeypatch):
 def test_add_without_options_is_unchanged(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = _reach_host(tmp_path)
-    out = host._control_decisions(
-        "add Raise prices | raise | churn stays low | 70%")
-    assert out.startswith("recorded:")
+    out = _text(host._control_decisions(
+        "add Raise prices | raise | churn stays low | 70%"))
+    assert "recorded:" in out
     assert "what-if" not in out.lower()
     d = host._decisions_journal().open_decisions()[0]
     assert d.options == []
@@ -132,9 +138,9 @@ def test_add_without_options_is_unchanged(tmp_path, monkeypatch):
 def test_add_with_unmatched_options_degrades_honestly(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = _reach_host(tmp_path)
-    out = host._control_decisions(
-        "add Do the thing | go | it works | 60% | Ghost; Phantom")
-    assert out.startswith("recorded:")
+    out = _text(host._control_decisions(
+        "add Do the thing | go | it works | 60% | Ghost; Phantom"))
+    assert "recorded:" in out
     assert "no world-graph node matches" in out
     assert "blast" not in out
     d = host._decisions_journal().open_decisions()[0]
@@ -149,7 +155,7 @@ def test_whatif_verb_reruns_comparison(tmp_path, monkeypatch):
     host._control_decisions(
         "add Launch the site | delay | churn stays low | 70% | Launch; Ads")
     did = host._decisions_journal().open_decisions()[0].id
-    out = host._control_decisions(f"whatif {did[:11]}")
+    out = _text(host._control_decisions(f"whatif {did[:11]}"))
     assert "what-if" in out.lower()
     assert "blast 2" in out and "blast 0" in out
     assert "least disruptive" in out.lower()
@@ -158,7 +164,7 @@ def test_whatif_verb_reruns_comparison(tmp_path, monkeypatch):
 def test_whatif_unknown_decision(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = _reach_host(tmp_path)
-    out = host._control_decisions("whatif dc-deadbeef")
+    out = _text(host._control_decisions("whatif dc-deadbeef"))
     assert "no decision matching" in out
 
 
@@ -167,7 +173,7 @@ def test_whatif_decision_without_options(tmp_path, monkeypatch):
     host = _reach_host(tmp_path)
     host._control_decisions("add Raise prices | raise | churn stays low | 70%")
     did = host._decisions_journal().open_decisions()[0].id
-    out = host._control_decisions(f"whatif {did[:11]}")
+    out = _text(host._control_decisions(f"whatif {did[:11]}"))
     assert "no options recorded" in out
     assert "blast" not in out
 
@@ -177,12 +183,12 @@ def test_recommendation_is_advisory_owner_can_override(tmp_path, monkeypatch):
     host = _reach_host(tmp_path)
     _graph_with_launch(host)
     # Owner picks Launch (blast 2) over the recommended Ads (blast 0).
-    out = host._control_decisions(
-        "add Launch the site | Launch | it lands | 70% | Launch; Ads")
+    out = _text(host._control_decisions(
+        "add Launch the site | Launch | it lands | 70% | Launch; Ads"))
     assert "Ads" in out.split("least disruptive")[-1]
     did = host._decisions_journal().open_decisions()[0].id
-    resolved = host._control_decisions(f"resolve {did[:11]} good it landed")
-    assert resolved.startswith("resolved:")
+    resolved = _text(host._control_decisions(f"resolve {did[:11]} good it landed"))
+    assert "resolved:" in resolved
     d = host._decisions_journal().decisions[did]
     assert d.chosen == "Launch"
     assert d.status == "resolved"
@@ -218,8 +224,8 @@ def test_ambiguous_label_reported_in_chat(tmp_path, monkeypatch):
     graph = host._world_graph()
     graph.add_node("project", "Launch")
     graph.add_node("project", "Launch")
-    out = host._control_decisions(
-        "add Launch the site | delay | it lands | 70% | Launch")
-    assert out.startswith("recorded:")
+    out = _text(host._control_decisions(
+        "add Launch the site | delay | it lands | 70% | Launch"))
+    assert "recorded:" in out
     assert "matches 2 nodes" in out
     assert "blast" not in out

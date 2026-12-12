@@ -1,5 +1,1 @@
-{
-  "library": true,
-  "reason": "Decision journal \u2014 pure domain classes (Decision, DecisionJournal, OutcomeRevision); honest emptiness, predictions before outcomes. Genuine import-only library.",
-  "owner_decision_needed": "Wire into CLI/chat (decision journal commands) or keep as import-only library."
-}
+{"library":false,"wired":"chat /decisions (list/add/resolve/show/review/calibration/whatif/rfc), CLI nm decisions, brain tool decisions; what-if via planning.counterfactual over the live world graph. Service: nomorals/decisions/service.py. Census #20, feat/planning-focus."}

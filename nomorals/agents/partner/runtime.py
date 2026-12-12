@@ -15068,6 +15068,13 @@ class PartnerRuntime(
                 return "that one's just for the owner."
             return self._control_congestion(command.tail or arg,
                                             chat_key=chat_key)
+        if kind == "planning":
+            # Census #20: the unified planning surface — status,
+            # alerts, graph/route/eta/congestion, what-if, logistics.
+            if message is not None and not self._is_operator(message):
+                return "that one's just for the owner."
+            return self._control_planning(command.tail or arg,
+                                          chat_key=chat_key)
         if kind == "routine":
             if message is not None and not self._is_operator(message):
                 return "that one's just for the owner."
