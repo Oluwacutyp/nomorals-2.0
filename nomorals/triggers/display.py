@@ -209,6 +209,22 @@ def format_trigger_detail(status: dict[str, Any], *,
             f"│ digest  📦 {d['digest_pending']} buffered{'':<35} │")
     if d.get("running"):
         lines.append(f"│         {_c('● running now', 'yellow', theme):<42} │")
+    evidence = d.get("last_evidence") or d.get("evidence")
+    if isinstance(evidence, dict) and evidence:
+        # CloudEvents 1.0 projection of the last fire evidence — the
+        # interoperable envelope, rendered where owners actually look.
+        from types import SimpleNamespace
+
+        from .sources import to_cloudevent
+
+        ce = to_cloudevent(SimpleNamespace(
+            topic=f"trigger.{d.get('source', 'event')}.fired",
+            source="devon.triggers",
+            event_id=str(d.get("id", "")),
+            subject=str(d.get("name", "")),
+            data=evidence))
+        lines.append(f"│ cloudevent {ce['type']:<32} │")
+        lines.append(f"│   id={ce['id'][:36]:<38} │")
     lines.append(f"╰{bar}╯")
     return "\n".join(lines)
 

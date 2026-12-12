@@ -87,14 +87,17 @@ TEMPLATES: dict[str, dict[str, Any]] = {
         },
     },
     "webhook_relay": {
-        "description": "Accept a signed webhook and forward it as a chat "
-                       "message.",
-        "inputs": ["chat"],
+        "description": "Accept a webhook and forward it as a chat "
+                       "message. A secret is generated when none is "
+                       "supplied (shown once by the surface) — this "
+                       "template never defaults to an open webhook; "
+                       "pass allow_open=true only to opt into that.",
+        "inputs": ["chat", "secret (optional, generated if omitted)"],
         "defaults": {"scheme": "plain"},
         "spec": {
             "name": "Webhook relay",
             "source": "webhook",
-            "condition": {"scheme": "{scheme}"},
+            "condition": {"scheme": "{scheme}", "secret": "{secret}"},
             "action": "message",
             "action_params": {
                 "chat": "{chat}",
@@ -164,7 +167,25 @@ def render_template(name: str, params: dict[str, Any] | None = None
             f"{sorted(TEMPLATES)}")
     merged = dict(tmpl["defaults"])
     merged.update(params or {})
+    generated_secret = ""
+    open_webhook = False
+    if name == "webhook_relay" and not merged.get("secret"):
+        if merged.get("allow_open"):
+            # Explicit opt-in only: an open webhook anyone can fire.
+            merged["secret"] = ""
+            open_webhook = True
+        else:
+            import secrets as _secrets
+
+            generated_secret = _secrets.token_urlsafe(24)
+            merged["secret"] = generated_secret
     spec = _fill(tmpl["spec"], merged)
+    if generated_secret:
+        # Surfaces show this ONCE to the owner; it is also persisted in
+        # the trigger condition (masked everywhere else).
+        spec["_generated_secret"] = generated_secret
+    if open_webhook:
+        spec["_open_webhook"] = True
     # numeric-ish leftovers stay numeric where the schema wants numbers
     for key in ("cooldown_s", "poll_s"):
         if key in spec and isinstance(spec[key], str):

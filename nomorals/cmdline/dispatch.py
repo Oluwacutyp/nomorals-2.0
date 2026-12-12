@@ -187,6 +187,7 @@ from .commands.mesh import _cmd_mesh
 from .commands.kinect import _cmd_kinect
 from .commands.hubserver import _cmd_hubserver
 from .commands.sync import _cmd_sync
+from .commands.ticket import _cmd_ticket
 from .commands.failures import _cmd_failures
 from .commands.menu import _cmd_menu
 from .emit import _emit
@@ -583,6 +584,7 @@ _COMMANDS: dict[str, _CommandSpec] = {
     "kinect": _CommandSpec(_cmd_kinect),
     "hubserver": _CommandSpec(_cmd_hubserver),
     "sync": _CommandSpec(_cmd_sync),
+    "ticket": _CommandSpec(_cmd_ticket),
     "failures": _CommandSpec(_cmd_failures, needs_context=False),
     "menu": _CommandSpec(_cmd_menu),
     "trigger": _CommandSpec(_cmd_trigger),

@@ -64,7 +64,9 @@ HISTORY_TABLE = "sync_history"
 PUSH_CHUNK = 500
 #: Records applied between pull-cursor checkpoints.
 PULL_CHUNK = 500
-#: Keys shown in a preview before "+N more".
+#: Default keys shown in a preview before "+N more". A display
+#: default, not a cap: preview(key_cap=0) shows every key
+#: (NM_SYNC_PREVIEW_KEY_CAP via sync.config).
 PREVIEW_KEY_CAP = 50
 
 DIRECTIONS = ("push", "pull", "both")
@@ -254,12 +256,15 @@ class SyncPreview:
             "would_conflict": list(self.would_conflict),
         }
 
-    def format(self, style: str = "rich") -> str:
+    def format(self, style: str = "rich",
+               key_cap: int | None = None) -> str:
         t = _theme(style)
+        cap = PREVIEW_KEY_CAP if key_cap is None else max(0, int(key_cap))
 
         def keys(keys: list[str], total: int) -> str:
-            shown = ", ".join(keys[:PREVIEW_KEY_CAP])
-            extra = total - len(keys[:PREVIEW_KEY_CAP])
+            shown_keys = keys if cap == 0 else keys[:cap]
+            shown = ", ".join(shown_keys)
+            extra = total - len(shown_keys)
             if extra > 0:
                 shown += f" (+{extra} more)" if shown else f"+{extra} more"
             return shown or "—"
@@ -462,7 +467,7 @@ class SyncEngine:
         direction = direction.lower()
         if direction not in DIRECTIONS:
             raise ValueError(f"direction must be one of {DIRECTIONS}")
-        chunk_size = max(1, int(chunk_size))
+        chunk_size = max(0, int(chunk_size))  # 0 = one chunk
         started = time.time()
         _emit("sync.started", {"peer_id": peer_id, "direction": direction,
                                "dry_run": dry_run})
@@ -532,7 +537,8 @@ class SyncEngine:
         return results
 
     def preview(self, peer: SyncPeer, peer_id: str = "hub", *,
-                direction: str = "both") -> SyncPreview:
+                direction: str = "both",
+                key_cap: int | None = None) -> SyncPreview:
         """What a sync would do — counts and key lists, no mutations.
 
         Note: the pull side genuinely fetches from the peer (network for
@@ -543,19 +549,21 @@ class SyncEngine:
         direction = direction.lower()
         if direction not in DIRECTIONS:
             raise ValueError(f"direction must be one of {DIRECTIONS}")
+        cap = PREVIEW_KEY_CAP if key_cap is None else max(0, int(key_cap))
         push_seq, pull_seq, _, last_pull_ts = self._progress(peer_id)
         pv = SyncPreview(peer_id=peer_id, direction=direction)
         if direction in ("push", "both"):
             pv.push_total = self.store.count_since_seq(push_seq)
             pv.push_keys = [r.key for r in self.store.list_since_seq(
-                push_seq, limit=PREVIEW_KEY_CAP)]
+                push_seq, limit=cap or None)]
         if direction in ("pull", "both"):
             try:
                 incoming = peer.fetch_since_seq(pull_seq)
             except NotImplementedError:
                 incoming = peer.fetch_since(last_pull_ts)
             pv.pull_total = len(incoming)
-            pv.pull_keys = [r.key for r in incoming[:PREVIEW_KEY_CAP]]
+            pv.pull_keys = [r.key for r in
+                            (incoming if cap == 0 else incoming[:cap])]
             for rec in incoming:
                 current = self.store.get_record(rec.key)
                 if current is not None and not _records_equal(current, rec):
@@ -574,7 +582,8 @@ class SyncEngine:
         pushed = done = 0
         cursor, cursor_ts = push_seq, last_push_ts
         while True:
-            chunk = self.store.list_since_seq(cursor, limit=chunk_size)
+            chunk = self.store.list_since_seq(
+                cursor, limit=chunk_size or None)
             if not chunk:
                 break
             n = self._with_retry(
@@ -626,7 +635,7 @@ class SyncEngine:
             else:
                 new_pull_seq = max(new_pull_seq, rec.seq)
             done += 1
-            if done % chunk_size == 0:
+            if chunk_size and done % chunk_size == 0:
                 self._save_progress(peer_id, push_seq, new_pull_seq,
                                     last_push_ts, new_pull_ts)
                 self._progress_event("pull", peer_id, done, total)
@@ -661,7 +670,8 @@ class SyncEngine:
         rows = self.db.query(
             f"""SELECT * FROM {HISTORY_TABLE}
                 WHERE peer_id=? ORDER BY id DESC LIMIT ?""",
-            (peer_id, max(1, int(limit))),
+            # SQLite: LIMIT -1 is unlimited (limit=0 asks for that).
+            (peer_id, int(limit) if int(limit) > 0 else -1),
         )
         out = []
         for r in rows:
@@ -688,7 +698,9 @@ class SyncEngine:
             "last_push": last_push_ts,
             "last_pull": last_pull_ts,
             "last_run": self.last_run(peer_id),
-            "history_runs": len(self.history(peer_id, limit=1000)),
+            "history_runs": int(self.db.scalar(
+                f"SELECT COUNT(*) FROM {HISTORY_TABLE} WHERE peer_id=?",
+                (peer_id,), default=0)),
         }
 
     def format_status(self, peer_id: str = "hub",
@@ -772,7 +784,7 @@ class AutoSync:
         self.backoff_base_s = max(0.5, float(backoff_base_s))
         self.backoff_max_s = max(self.backoff_base_s, float(backoff_max_s))
         self.direction = direction
-        self.chunk_size = max(1, int(chunk_size))
+        self.chunk_size = max(0, int(chunk_size))  # 0 = one chunk
         self.on_result = on_result
         self.on_error = on_error
         # RLock: stats() calls the locked `running` property while holding it.

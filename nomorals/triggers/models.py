@@ -473,8 +473,15 @@ def _validate_url(condition: dict[str, Any]) -> dict[str, Any]:
         timeout_s = float(condition.get("timeout_s") or 20)
     except (TypeError, ValueError):
         raise TriggerError("url 'timeout_s' must be a number")
-    if not 1 <= timeout_s <= 300:
-        raise TriggerError("url 'timeout_s' must be 1..300")
+    from . import config as _cfg
+
+    _lo, _hi = _cfg.url_timeout_min_s(), _cfg.url_timeout_max_s()
+    if timeout_s <= 0 or (_lo > 0 and timeout_s < _lo) or \
+            (_hi > 0 and timeout_s > _hi):
+        raise TriggerError(
+            f"url 'timeout_s' must be {_lo:g}.."
+            f"{_hi:g}" if _hi > 0 else
+            f"url 'timeout_s' must be >= {_lo:g}")
     out["timeout_s"] = timeout_s
     return out
 
@@ -490,8 +497,12 @@ def _validate_digest_params(params: dict[str, Any]) -> None:
         except (TypeError, ValueError):
             raise TriggerError(
                 "digest 'digest_every_s'/'digest_max' must be numbers")
-        if every < 60:
-            raise TriggerError("digest 'digest_every_s' must be >= 60")
+        from . import config as _cfg
+
+        _floor = _cfg.digest_min_every_s()
+        if every <= 0 or (_floor > 0 and every < _floor):
+            raise TriggerError(
+                f"digest 'digest_every_s' must be >= {_floor:g}")
         if max_n < 1:
             raise TriggerError("digest 'digest_max' must be >= 1")
         params["digest_every_s"] = every
@@ -696,8 +707,12 @@ def _validate_schedule_options(condition: dict[str, Any]) -> dict[str, Any]:
             stale = float(stale)
         except (TypeError, ValueError):
             raise TriggerError("schedule 'stale_after_s' must be a number")
-        if stale < 60:
-            raise TriggerError("schedule 'stale_after_s' must be >= 60")
+        from . import config as _cfg
+
+        _floor = _cfg.stale_after_min_s()
+        if stale <= 0 or (_floor > 0 and stale < _floor):
+            raise TriggerError(
+                f"schedule 'stale_after_s' must be >= {_floor:g}")
         out["stale_after_s"] = stale
     if condition.get("overlap") not in (None, ""):
         overlap = str(condition.get("overlap")).strip().lower()

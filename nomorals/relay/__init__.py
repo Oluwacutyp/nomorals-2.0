@@ -10,6 +10,7 @@ tick pulls issue state and comments back to Discord.
 """
 from __future__ import annotations
 
-from . import content, jobs, relay, store, surface
+from . import cli, config, content, jobs, relay, store, surface
 
-__all__ = ["content", "jobs", "relay", "store", "surface"]
+__all__ = ["cli", "config", "content", "jobs", "relay",
+           "store", "surface"]

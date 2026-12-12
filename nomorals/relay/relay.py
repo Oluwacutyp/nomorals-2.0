@@ -56,7 +56,9 @@ RELAY_COMMENT_FOOTER = "— relayed from Discord by Devon"
 #: ``owner/name`` — the only repo shape GitHub accepts here.
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
-#: How much of a GitHub comment body rides back to Discord.
+#: Default chars of a GitHub comment body riding back to Discord.
+#: A display default, not a cap: NM_RELAY_COMMENT_PREVIEW=0 sends
+#: the whole comment (see relay.config).
 _COMMENT_PREVIEW = 500
 
 
@@ -68,9 +70,15 @@ class RelayEngine:
     """One relay: a GitHub client, a Discord send, and the loop."""
 
     def __init__(self, github: Any, *,
-                 send: Callable[[str, str], Any] | None = None) -> None:
+                 send: Callable[[str, str], Any] | None = None,
+                 comment_preview: int | None = None) -> None:
         self.github = github
         self.send = send
+        if comment_preview is None:
+            from .config import RelayConfig
+
+            comment_preview = RelayConfig.from_env().comment_preview
+        self.comment_preview = max(0, int(comment_preview))
 
     # ── Discord → GitHub ──────────────────────────────────────
 
@@ -103,6 +111,8 @@ class RelayEngine:
             existing = store.get(ref)
             if existing is not None and existing.state == "open":
                 return {"ok": True, "ref": existing.ref,
+                        "repo": existing.repo,
+                        "reporter": existing.reporter,
                         "issue_number": existing.issue_number,
                         "issue_url": existing.issue_url,
                         "already": True}
@@ -143,15 +153,19 @@ class RelayEngine:
                 repo, issue_title, body=issue_body,
                 labels=list(labels or []))
         except Exception as exc:  # noqa: BLE001 - the client is opaque
-            reason = str(exc)[:500]
-            store.record_failure(ref, reason)
-            return {"ok": False, "ref": ref, "reason": reason}
+            from .config import RelayConfig
+
+            reason = RelayConfig.from_env().clip_reason(exc)
+            store.record_failure(ref, reason, kind="create")
+            return {"ok": False, "ref": ref, "repo": repo,
+                    "reporter": link.reporter, "reason": reason}
         link.issue_number = int(issue.get("number") or 0)
         link.issue_url = str(issue.get("url") or "")
         link.last_issue_state = str(issue.get("state") or "open")
         link.last_comment_count = int(issue.get("comments") or 0)
         store.update(link)
-        return {"ok": True, "ref": ref,
+        return {"ok": True, "ref": ref, "repo": link.repo,
+                "reporter": link.reporter,
                 "issue_number": link.issue_number,
                 "issue_url": link.issue_url}
 
@@ -179,12 +193,16 @@ class RelayEngine:
             comment = self.github.comment_issue(
                 link.repo, link.issue_number, body)
         except Exception as exc:  # noqa: BLE001 - the client is opaque
-            reason = str(exc)[:500]
-            store.record_failure(ref, reason)
-            return {"ok": False, "reason": reason}
+            from .config import RelayConfig
+
+            reason = RelayConfig.from_env().clip_reason(exc)
+            store.record_failure(ref, reason, kind="comment")
+            return {"ok": False, "ref": link.ref, "repo": link.repo,
+                    "issue_number": link.issue_number,
+                    "reason": reason}
         link.last_comment_count += 1
         store.update(link)
-        return {"ok": True, "ref": ref,
+        return {"ok": True, "ref": ref, "repo": link.repo,
                 "issue_number": link.issue_number,
                 "comment_id": comment.get("id") if isinstance(
                     comment, dict) else None}
@@ -237,9 +255,13 @@ class RelayEngine:
             comments = self.github.list_issue_comments(
                 link.repo, link.issue_number)
         except Exception as exc:  # noqa: BLE001 - the client is opaque
-            reason = str(exc)[:500]
-            store.record_failure(ref, reason)
-            return {"ok": False, "ref": link.ref, "reason": reason}
+            from .config import RelayConfig
+
+            reason = RelayConfig.from_env().clip_reason(exc)
+            store.record_failure(ref, reason, kind="sync")
+            return {"ok": False, "ref": link.ref, "repo": link.repo,
+                    "issue_number": link.issue_number,
+                    "synced": 0, "reason": reason}
         posted = 0
         pending = list(link.pending_posts)
         link.pending_posts = []
@@ -265,8 +287,9 @@ class RelayEngine:
                 continue
             author = (comment.get("user") or {}).get("login", "")
             preview = body.strip().replace("\n", " ")
-            if len(preview) > _COMMENT_PREVIEW:
-                preview = preview[:_COMMENT_PREVIEW] + "…"
+            if (self.comment_preview
+                    and len(preview) > self.comment_preview):
+                preview = preview[:self.comment_preview] + "…"
             who = f" by {author}" if author else ""
             if self._deliver(
                     link,
@@ -278,7 +301,9 @@ class RelayEngine:
         link.last_issue_state = new_state or link.last_issue_state
         link.last_synced_at = time.time()
         store.update(link)
-        return {"ok": True, "ref": link.ref, "posted": posted}
+        return {"ok": True, "ref": link.ref, "repo": link.repo,
+                "issue_number": link.issue_number,
+                "synced": 1, "posted": posted}
 
     def sync_all(self, store: TicketRelayStore) -> dict[str, Any]:
         """Sync every open ticket; one dead ticket never kills the rest."""
@@ -291,7 +316,10 @@ class RelayEngine:
                 one = {"ok": False, "ref": link.ref, "reason": str(exc)}
             results.append(one)
             posted += int(one.get("posted", 0) or 0)
-        return {"ok": True, "posted": posted, "results": results}
+        synced = sum(1 for r in results if r.get("ok"))
+        return {"ok": True, "synced": synced,
+                "failed": len(results) - synced,
+                "posted": posted, "results": results}
 
     def close_ticket(self, store: TicketRelayStore, ref: str, *,
                      by: str = "") -> dict[str, Any]:
@@ -302,6 +330,7 @@ class RelayEngine:
                     "reason": f"no ticket {ref} on record"}
         if link.state == "closed":
             return {"ok": True, "ref": ref, "already": True,
+                    "repo": link.repo,
                     "issue_number": link.issue_number}
         if link.state == "failed" or not link.issue_number:
             return {"ok": False,
@@ -310,9 +339,13 @@ class RelayEngine:
         try:
             self.github.close_issue(link.repo, link.issue_number)
         except Exception as exc:  # noqa: BLE001 - the client is opaque
-            reason = str(exc)[:500]
-            store.record_failure(ref, reason)
-            return {"ok": False, "reason": reason}
+            from .config import RelayConfig
+
+            reason = RelayConfig.from_env().clip_reason(exc)
+            store.record_failure(ref, reason, kind="close")
+            return {"ok": False, "ref": link.ref, "repo": link.repo,
+                    "issue_number": link.issue_number,
+                    "reason": reason}
         link.state = "closed"
         link.last_issue_state = "closed"
         store.update(link)
@@ -322,5 +355,5 @@ class RelayEngine:
             f"Ticket {link.ref} closed{who}: "
             f"{link.repo}#{link.issue_number}.")
         store.update(link)
-        return {"ok": True, "ref": ref,
+        return {"ok": True, "ref": ref, "repo": link.repo,
                 "issue_number": link.issue_number}

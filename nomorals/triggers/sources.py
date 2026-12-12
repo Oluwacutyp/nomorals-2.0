@@ -39,10 +39,13 @@ from typing import Any
 from ..agents.watchers import evaluate_condition, parse_condition
 from ..core.logging_setup import get_logger
 from ..integrations import market_data
+from . import config as _cfg
 
 _log = get_logger(__name__)
 
-#: cap on fetched bytes for url watches (stdlib fetch, no renderer)
+#: legacy cap on fetched bytes for url watches; the live knob is
+#: ``config.url_max_bytes()`` (env NM_TRIGGER_URL_MAX_BYTES, 0=unlimited,
+#: which is now the default).  Kept for import compatibility.
 URL_MAX_BYTES = 2 * 1024 * 1024
 
 #: action name the engine registers on the scheduler for schedule triggers
@@ -59,16 +62,22 @@ def schedule_plan(condition: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     return "cron", {"cron_expr": str(condition["cron"])}
 
 
-def _sha256_file(path: Path, *, max_bytes: int = 8 * 1024 * 1024) -> str:
+def _sha256_file(path: Path, *, max_bytes: int | None = None) -> str:
+    """Hash a file; 0 = whole file (default unlimited via
+    NM_TRIGGER_FILE_HASH_MAX_BYTES)."""
+    if max_bytes is None:
+        max_bytes = _cfg.file_hash_max_bytes()
     h = hashlib.sha256()
     with path.open("rb") as fh:
-        remaining = max_bytes
-        while remaining > 0:
-            chunk = fh.read(min(65536, remaining))
+        remaining = max_bytes if max_bytes > 0 else -1  # 0 = unlimited
+        while remaining != 0:
+            chunk = fh.read(
+                65536 if remaining < 0 else min(65536, remaining))
             if not chunk:
                 break
             h.update(chunk)
-            remaining -= len(chunk)
+            if remaining > 0:
+                remaining -= len(chunk)
     return h.hexdigest()
 
 
@@ -177,7 +186,8 @@ def match_message(trigger: Any, text: str, chat_key: str,
     if exclude and _re.search(exclude, text or "", flags):
         return False, {"reason": "excluded"}
     return True, {"pattern": cond["pattern"], "chat": chat_key,
-                  "matched": m.group(0)[:200]}
+                  "matched": _cfg.truncate(m.group(0),
+                                           _cfg.matched_max_chars())}
 
 
 def match_bus(trigger: Any, event: Any) -> tuple[bool, dict[str, Any]]:
@@ -210,7 +220,11 @@ def match_bus(trigger: Any, event: Any) -> tuple[bool, dict[str, Any]]:
                 "event_id": str(getattr(event, "event_id", "") or "")}
     # carry a compact projection of the event data for the action/history
     try:
-        evidence["data"] = {str(k): v for k, v in list(data.items())[:12]}
+        _max_keys = _cfg.bus_data_max_keys()
+        _items = list(data.items())
+        if _max_keys > 0:
+            _items = _items[:_max_keys]
+        evidence["data"] = {str(k): v for k, v in _items}
     except Exception:  # noqa: BLE001 - evidence is best-effort
         pass
     return True, evidence
@@ -297,13 +311,16 @@ def _fetch_url(url: str, timeout_s: float) -> tuple[bytes, str]:
     with _urlreq.urlopen(req, timeout=timeout_s) as resp:  # noqa: S310 - owner-configured URL
         ctype = resp.headers.get("Content-Type", "")
         chunks: list[bytes] = []
-        remaining = URL_MAX_BYTES
-        while remaining > 0:
-            chunk = resp.read(min(65536, remaining))
+        _cap = _cfg.url_max_bytes()  # 0 = unlimited (default)
+        remaining = _cap if _cap > 0 else -1
+        while remaining != 0:
+            chunk = resp.read(
+                65536 if remaining < 0 else min(65536, remaining))
             if not chunk:
                 break
             chunks.append(chunk)
-            remaining -= len(chunk)
+            if remaining > 0:
+                remaining -= len(chunk)
         return b"".join(chunks), ctype
 
 
@@ -326,7 +343,9 @@ def evaluate_url(
     except Exception as exc:  # noqa: BLE001 - fetch failures are no_match
         _log.warning("url watch %s fetch failed: %s", url, exc)
         return False, {"url": url, "event": "fetch_failed",
-                       "note": f"{type(exc).__name__}: {exc}"[:200]}
+                       "note": _cfg.truncate(
+                           f"{type(exc).__name__}: {exc}",
+                           _cfg.snippet_max_chars())}
     text = raw.decode("utf-8", errors="replace")
     if cond.get("jsonpath"):
         try:
@@ -349,7 +368,7 @@ def evaluate_url(
     state["size"] = len(text)
     evidence = {"url": url, "size": len(text),
                 "digest": digest[:12],
-                "snippet": text[:300]}
+                "snippet": _cfg.truncate(text, _cfg.snippet_max_chars())}
     if prev is None:
         return False, {**evidence, "event": "baseline",
                        "note": "baseline established"}

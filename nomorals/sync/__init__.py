@@ -43,3 +43,15 @@ __all__ += [
     "ns_key",
     "save_namespace",
 ]
+
+# Standalone surfaces: config (env caps), producers (real organ
+# state), surface (construction + chat handler), jobs (interval
+# job + live AutoSync), cli (nm sync main for cmdline dispatch).
+from .config import SyncConfig
+from .jobs import ensure_sync_job
+from .surface import build_engine, build_session, control_sync, run_sync_tick
+
+__all__ += [
+    "SyncConfig", "ensure_sync_job", "build_engine", "build_session",
+    "control_sync", "run_sync_tick",
+]

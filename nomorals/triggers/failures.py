@@ -27,8 +27,11 @@ from nomorals.core import failure_store as _failure_store
 __all__ = ["Failure", "record_failure", "recent_failures",
            "failure_count", "clear_failures", "format_failures"]
 
-#: Ring size: enough to see a failing site's history, small enough to
-#: never grow. Oldest entries drop off silently by design.
+#: Legacy ring size. The live knob is config.failure_ledger_max()
+#: (env NM_TRIGGER_FAILURE_LEDGER_MAX; 0 = unlimited). Default stays
+#: 200: the ledger is in-memory and re-persisted whole on every record,
+#: so an unbounded default is a memory/write amplifier — but it is a
+#: knob now, not a hard cap.
 _MAX_FAILURES = 200
 
 
@@ -43,6 +46,7 @@ class Failure:
 
 
 _ledger: deque[Failure] = deque(maxlen=_MAX_FAILURES)
+_ledger_cap = _MAX_FAILURES
 _lock = threading.Lock()
 _total = 0
 
@@ -68,6 +72,18 @@ def _ensure_loaded() -> None:
     _total = max(_total, total, len(_ledger))
 
 
+def _apply_cap() -> None:
+    """Resize the ring to the configured cap. Caller holds ``_lock``."""
+    global _ledger, _ledger_cap
+    from . import config as _cfg
+
+    cap = _cfg.failure_ledger_max()
+    want = cap if cap > 0 else None  # 0 = unlimited
+    if want != _ledger_cap:
+        _ledger = deque(_ledger, maxlen=want)
+        _ledger_cap = want
+
+
 def record_failure(site: str, exc: BaseException) -> None:
     """Append ``exc`` to the ledger under ``site``. Never raises."""
     try:
@@ -79,6 +95,7 @@ def record_failure(site: str, exc: BaseException) -> None:
     global _total
     with _lock:
         _ensure_loaded()
+        _apply_cap()
         _ledger.append(entry)
         _total += 1
         _store.save(
@@ -87,11 +104,14 @@ def record_failure(site: str, exc: BaseException) -> None:
 
 
 def recent_failures(limit: int = 20) -> list[Failure]:
-    """Newest-first slice of the ledger (oldest drops off at the cap)."""
+    """Newest-first slice of the ledger (oldest drops off at the cap;
+    ``limit <= 0`` returns everything retained)."""
     with _lock:
         _ensure_loaded()
+        _apply_cap()
         items = list(_ledger)
-    return items[::-1][:max(0, limit)]
+    items = items[::-1]
+    return items if limit is None or limit <= 0 else items[:limit]
 
 
 def failure_count() -> int:
