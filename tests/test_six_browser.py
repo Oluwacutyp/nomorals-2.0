@@ -324,10 +324,14 @@ def test_global_cap_enforced():
 
 
 def test_concurrency_rejects_bad_config():
+    # 0 = unlimited (owner rule, browser standalone round);
+    # negative is the bad config now.
+    assert DomainConcurrency(max_per_domain=0).unlimited
+    assert DomainConcurrency(global_cap=0).global_cap == 0
     with pytest.raises(ConcurrencyError):
-        DomainConcurrency(max_per_domain=0)
+        DomainConcurrency(max_per_domain=-1)
     with pytest.raises(ConcurrencyError):
-        DomainConcurrency(global_cap=0)
+        DomainConcurrency(global_cap=-1)
 
 
 # ── handoff ────────────────────────────────────────────────────────────────

@@ -68,7 +68,7 @@ _LOG_NAME = "daemon.log"
 
 _FRAME_HEADER = struct.Struct(">I")
 #: Refuse absurd frames early instead of buffering garbage.
-_MAX_FRAME = 256 * 1024 * 1024
+_MAX_FRAME = 0  # effective: limits.daemon_frame_bytes
 #: Ops that mutate persisted session state; the daemon saves after each.
 _MUTATING_OPS = frozenset({
     "open", "close", "click", "submit",
@@ -78,7 +78,7 @@ _MUTATING_OPS = frozenset({
     "r_reload", "r_forward", "r_back",
 })
 #: Cap on bus events buffered between client drains.
-_MAX_BUFFERED_EVENTS = 10_000
+_MAX_BUFFERED_EVENTS = 0  # effective: limits.daemon_buffered_events
 
 
 class DaemonError(Exception):
@@ -119,7 +119,9 @@ def _recv_frame(sock: socket.socket, timeout: float) -> Any:
         (size,) = _FRAME_HEADER.unpack(_recvall(sock, _FRAME_HEADER.size))
     except (OSError, struct.error) as exc:
         raise DaemonError(f"daemon sent a broken frame header: {exc}") from exc
-    if size > _MAX_FRAME:
+    from .limits import limit as _limit
+    _frame_cap = int(_limit("daemon_frame_bytes"))
+    if _frame_cap > 0 and size > _frame_cap:
         raise DaemonError(f"daemon frame too large ({size} bytes) — refusing")
     try:
         raw = _recvall(sock, size)
@@ -934,8 +936,10 @@ def serve(data_dir: str | os.PathLike[str]) -> int:
 
     def _collect(event: Event) -> None:
         buffered.append(event.to_dict())
-        if len(buffered) > _MAX_BUFFERED_EVENTS:
-            del buffered[: len(buffered) - _MAX_BUFFERED_EVENTS]
+        from .limits import limit as _limit
+        _buf_cap = int(_limit("daemon_buffered_events"))
+        if _buf_cap > 0 and len(buffered) > _buf_cap:
+            del buffered[: len(buffered) - _buf_cap]
 
     sub_id = global_bus.subscribe("browser.*", _collect, sync=True)
 

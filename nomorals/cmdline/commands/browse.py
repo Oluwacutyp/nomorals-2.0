@@ -548,7 +548,8 @@ def _cmd_browse(args: Any, context: Any) -> int:
 
     words = list(getattr(args, "task", None) or [])
     if not words:
-        print("usage: nm browse open <url> [--session S]\n"
+        print("usage: nm browse status|caps|engines [--json]\n"
+              "       nm browse open <url> [--session S]\n"
               "       nm browse tabs [--session S] | nm browse text|md|links\n"
               "       nm browse fill <name> <value> | nm browse click <target>\n"
               "       nm browse select <name> <value> | nm browse check <name> [off]\n"
@@ -568,6 +569,8 @@ def _cmd_browse(args: Any, context: Any) -> int:
         return 2
     verb = words[0]
     try:
+        if verb in ("status", "caps", "engines"):
+            return _browse_status(args, verb)
         if verb == "daemon":
             return _browse_daemon(args, words[1:])
         if verb == "open":
@@ -623,6 +626,22 @@ def _cmd_browse(args: Any, context: Any) -> int:
     except (BrowserError, DaemonError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+
+
+def _browse_status(args: Any, section: str) -> int:
+    """``nm browse status|caps|engines`` — honest backend report.
+
+    Same report as chat ``/browser status`` and the
+    ``browser_status`` brain tool (browser/standalone.py).
+    """
+    from ...browser.standalone import browser_status, format_status
+
+    report = browser_status()
+    if getattr(args, "json", False):
+        print(json.dumps(report, indent=2, default=str))
+        return 0
+    print(format_status(report, section=section))
+    return 0
 
 
 def _browse_daemon(args: Any, rest: list[str]) -> int:

@@ -24,7 +24,11 @@ from .forms import (
 )
 from .liveview import LiveView, action_icon, format_elapsed
 from .pacing import Pacing, pacing_from_env
-from .concurrency import ConcurrencyError, DomainConcurrency
+from .concurrency import (ConcurrencyError, DomainConcurrency,
+                          reset_shared_limiter, shared_limiter)
+from .limits import caps_report, format_caps
+from .limits import limit as browser_limit
+from .standalone import browser_status, format_status as format_browser_status
 from .downloads import DownloadError, DownloadJob, DownloadQueue, sha256_file
 from .flows import BrowserFlow, FlowError, FlowStep, STEP_KINDS
 from .gate_discovery import (
@@ -380,6 +384,13 @@ __all__ = [
     "TextDecider",
     "TextNode",
     "action_icon",
+    "browser_limit",
+    "browser_status",
+    "caps_report",
+    "format_browser_status",
+    "format_caps",
+    "reset_shared_limiter",
+    "shared_limiter",
     "browsers_root",
     "builtin_registry",
     "build_llm_decider",

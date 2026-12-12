@@ -855,7 +855,7 @@ def settle_kind(probe: Any, kind: str, *,
 
 
 def run_gate_pass(probe: Any, *, memory: Any = None,
-                  on_step: Any = None, rounds: int = 3,
+                  on_step: Any = None, rounds: int | None = None,
                   settle_deadline_s: float = 5.0,
                   settle_poll_s: float = 0.25
                   ) -> JobProjection:
@@ -882,7 +882,12 @@ def run_gate_pass(probe: Any, *, memory: Any = None,
     cleared: list[str] = []
     refused: list[GateObservation] = []
     failed: dict[tuple[str, str, str], str] = {}
-    for _round in range(max(1, rounds)):
+    if rounds is None:
+        from .limits import limit as _limit
+        rounds = int(_limit("gate_rounds"))
+    _round = 0
+    while rounds == 0 or _round < rounds:
+        _round += 1
         found = _discover_on_probe(probe)
         if not found:
             break

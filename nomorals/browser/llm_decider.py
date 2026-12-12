@@ -62,12 +62,17 @@ class LLMDecider:
 
     def __init__(self, brain: Any = None, *, goal: str = "",
                  timeout_s: float = 30.0,
-                 max_elements: int = 40,
-                 max_history: int = 10) -> None:
+                 max_elements: int | None = None,
+                 max_history: int | None = None) -> None:
         self.brain = brain
         self.goal = goal or ""
         self.timeout_s = max(1.0, float(timeout_s))
-        self.max_elements = max(1, int(max_elements))
+        from .limits import limit as _limit
+        if max_elements is None:
+            max_elements = int(_limit("decider_elements"))
+        if max_history is None:
+            max_history = int(_limit("decider_history"))
+        self.max_elements = max(0, int(max_elements))  # 0=unlimited
         self.max_history = max(0, int(max_history))
         #: Why the last consequential proposal was dropped (""). Empty
         #: when nothing was dropped — lets the caller tell "LLM had no
@@ -116,7 +121,9 @@ class LLMDecider:
             "Elements on this page (id + label). You may only act on "
             "these ids — never invent one:",
         ]
-        elements = list(page.elements or [])[:self.max_elements]
+        elements = list(page.elements or [])
+        if self.max_elements > 0:
+            elements = elements[:self.max_elements]
         if elements:
             for el in elements:
                 lines.append(f"  - {el.get('id', '')} :: "
@@ -141,7 +148,9 @@ class LLMDecider:
                     f"budget; truncated: {'yes' if truncated else 'no'}"
                     " — a control you cannot see may be past the cut)")
             lines.append(tree_text)
-        history = list(getattr(obs, "history", None) or [])[-self.max_history:]
+        history = list(getattr(obs, "history", None) or [])
+        if self.max_history > 0:
+            history = history[-self.max_history:]
         lines.append("")
         lines.append("Steps already taken (most recent last):")
         if history:

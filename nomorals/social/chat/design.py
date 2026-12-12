@@ -377,6 +377,12 @@ SURFACE_FONTS: dict[str, tuple[str, str, str, str, str]] = {
     # proxy: the proxy — monospace head, dark circled counts
     "proxy": ("monospace", "circled", "sans", "negative_circled",
               "sans_bold"),
+    # browser: the browser estate — monospace head, double-struck counts
+    "browser": ("monospace", "double_struck", "sans_bold", "sans",
+                "serif_bold"),
+    # takeover: the takeover — serif bold head, circled counts
+    "takeover": ("serif_bold", "circled", "sans_bold_italic", "sans",
+                 "monospace"),
     # swarm: the swarm — blackletter head, lowered counts
     "swarm": ("fraktur_bold", "sans", "fraktur", "subscript",
               "serif_bold_italic"),

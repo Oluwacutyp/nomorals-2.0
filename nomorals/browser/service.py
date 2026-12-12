@@ -165,6 +165,24 @@ class ScreenshotResult:
         return {"path": self.path, "artifact_uri": self.artifact_uri}
 
 
+def _ring_cap(name: str) -> int:
+    from .limits import limit as _limit
+    return int(_limit(name))
+
+
+class _HistoryList(list):
+    """Tab history: unlimited by default; NM_BROWSER_HISTORY_PER_TAB
+    trims oldest entries when the owner sets it. A list subclass so
+    every append site honours the cap without each remembering to."""
+
+    def append(self, item: Any) -> None:  # type: ignore[override]
+        super().append(item)
+        from .limits import limit as _limit
+        cap = int(_limit("history_per_tab"))
+        while cap > 0 and len(self) > cap:
+            del self[0]
+
+
 # ── tab ──────────────────────────────────────────────────────────────────────
 
 
@@ -189,7 +207,7 @@ class Tab:
         self.session = session
         self.url: str = ""
         self.title: str = ""
-        self.history: list[dict[str, Any]] = []
+        self.history: list[dict[str, Any]] = _HistoryList()
         #: last load failure that did not kill the tab (set by restore);
         #: empty when the tab loaded cleanly.
         self.error: str = ""
@@ -749,7 +767,7 @@ class RenderedTab:
         self.session_name = session_name
         self.url: str = ""
         self.title: str = ""
-        self.history: list[dict[str, Any]] = []
+        self.history: list[dict[str, Any]] = _HistoryList()
         #: last load failure (set by navigate); empty when the tab is clean.
         self.error: str = ""
         #: Optional live-view hook — see ``Tab.on_action``.
@@ -818,7 +836,7 @@ class RenderedTab:
     def _remember(self, buf: list[dict[str, Any]], entry: dict[str, Any],
                   cap: int) -> None:
         buf.append(entry)
-        if len(buf) > cap:
+        if cap > 0 and len(buf) > cap:
             del buf[: len(buf) - cap]
 
     def _on_console_msg(self, msg: Any) -> None:
@@ -844,7 +862,7 @@ class RenderedTab:
                                                 "columnNumber")
                          if isinstance(loc, dict)},
             "ts": time.time(),
-        }, 300)
+        }, _ring_cap("ring_console"))
 
     def _on_request(self, request: Any) -> None:
         try:
@@ -858,7 +876,7 @@ class RenderedTab:
             "method": method if isinstance(method, str) else str(method),
             "url": url if isinstance(url, str) else str(url),
             "ts": time.time(),
-        }, 500)
+        }, _ring_cap("ring_network"))
 
     def _on_response(self, response: Any) -> None:
         try:
@@ -895,7 +913,7 @@ class RenderedTab:
                 entry["content_length"] = int(clen)
         except Exception as exc:  # noqa: BLE001 - cosmetic
             record_failure("service._on_response.headers", exc)
-        self._remember(self._network_log, entry, 500)
+        self._remember(self._network_log, entry, _ring_cap("ring_network"))
 
     def _on_dialog(self, dialog: Any) -> None:
         try:
@@ -911,7 +929,7 @@ class RenderedTab:
             "policy": self._dialog_policy,
             "ts": time.time(),
         }
-        self._remember(self._dialog_log, record, 50)
+        self._remember(self._dialog_log, record, _ring_cap("ring_dialogs"))
         if self._dialog_policy == "record":
             return  # caller handles it; the page stays on the modal
         try:
@@ -2304,7 +2322,7 @@ class RenderedTab:
             raise BrowserError(f"rendered scroll failed: {exc}") from exc
 
     # -- accessibility snapshot (agent interaction model) ----------------------
-    def snapshot(self, max_chars: int = _SNAPSHOT_MAX_CHARS) -> dict[str, Any]:
+    def snapshot(self, max_chars: int | None = None) -> dict[str, Any]:
         """The page as an accessibility tree with ``[ref=..]`` handles —
         the browser-use / Playwright-MCP interaction model.
 
@@ -2317,7 +2335,10 @@ class RenderedTab:
         snapshot after the DOM changes.
         """
         page = self._require_loaded()
-        max_chars = max(1000, int(max_chars or _SNAPSHOT_MAX_CHARS))
+        if max_chars is None:
+            from .limits import limit as _limit
+            max_chars = int(_limit("snapshot_chars"))
+        max_chars = max(0, int(max_chars))  # 0 = unlimited
         text: Any = ""
         source = "fallback"
         locator_fn = getattr(page, "locator", None)
@@ -2363,10 +2384,10 @@ class RenderedTab:
                 else:
                     cleaned.append(line)
             text = "\n".join(cleaned)
-        truncated = len(text) > max_chars
+        truncated = max_chars > 0 and len(text) > max_chars
         self._snap_refs = refs
         return {
-            "snapshot": text[:max_chars],
+            "snapshot": text[:max_chars] if max_chars > 0 else text,
             "refs": dict(refs),
             "source": source,
             "truncated": truncated,
@@ -3286,6 +3307,13 @@ class SessionHandle:
 
     # -- tabs ----------------------------------------------------------------
     def open_tab(self, url: str = "") -> Tab:
+        from .limits import limit as _limit
+        _cap = int(_limit("tabs_per_session"))
+        if _cap > 0 and len(self._tabs) >= _cap:
+            raise BrowserError(
+                f"tab cap reached for session {self.name!r} "
+                f"({_cap}, NM_BROWSER_MAX_TABS_PER_SESSION; "
+                "0 = unlimited)")
         tab_id = ulid_now()
         tab = self._service._make_tab(self, tab_id)
         self._tabs[tab_id] = tab
@@ -3858,6 +3886,12 @@ class BrowserService:
             raise BrowserError("session name must not be empty")
         if name in self._sessions:
             raise BrowserError(f"session {name!r} is already open")
+        from .limits import limit as _limit
+        _cap = int(_limit("sessions"))
+        if _cap > 0 and len(self._sessions) >= _cap:
+            raise BrowserError(
+                f"session cap reached ({_cap}, "
+                "NM_BROWSER_MAX_SESSIONS; 0 = unlimited)")
         handle = SessionHandle(name, self)
         self._sessions[name] = handle
         _emit("browser.session.opened", {"session": name})
@@ -3946,6 +3980,19 @@ class BrowserService:
         session_name = (session_name or "").strip()
         if not session_name:
             raise BrowserError("session name must not be empty")
+        from .limits import limit as _limit
+        _cap = int(_limit("tabs_per_session"))
+        if _cap > 0:
+            _live = sum(1 for t in self._rendered_tabs.values()
+                        if t.session_name == session_name)
+            _handle = self._sessions.get(session_name)
+            if _handle is not None:
+                _live += len(_handle._tabs)
+            if _live >= _cap:
+                raise BrowserError(
+                    f"tab cap reached for session {session_name!r} "
+                    f"({_cap}, NM_BROWSER_MAX_TABS_PER_SESSION; "
+                    "0 = unlimited)")
         playwright = self._driver()  # fail fast before touching anything
         tab_id = ulid_now()
         tab_proxy = (proxy or "").strip() or self._session_proxies.get(session_name, "")
@@ -4157,6 +4204,10 @@ class BrowserService:
 
     def _record_download(self, record: dict[str, Any]) -> dict[str, Any]:
         self._downloads[record["id"]] = record
+        from .limits import limit as _limit
+        _cap = int(_limit("downloads_kept"))
+        while _cap > 0 and len(self._downloads) > _cap:
+            self._downloads.pop(next(iter(self._downloads)))
         try:
             self._save_downloads()
         except OSError as exc:  # noqa: BLE001 - registry is bookkeeping
@@ -4711,12 +4762,12 @@ class BrowserService:
                 tab = self._make_tab(handle, tab_id)
                 handle._tabs[tab_id] = tab
                 raw_history = tdata.get("history") or []
-                tab.history = [
+                tab.history = _HistoryList(
                     {"url": str(h.get("url", "")),
                      "title": str(h.get("title", "")),
                      "ts": float(h.get("ts", 0.0))}
                     for h in raw_history if h.get("url")
-                ]
+                )
                 last_url = tab.history[-1]["url"] if tab.history else (tdata.get("url") or "")
                 if last_url:
                     try:

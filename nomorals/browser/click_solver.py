@@ -318,11 +318,15 @@ class ClickSolver:
                  ground_fn: Callable[[bytes, str], Any] | None = None,
                  probe: Callable[[], tuple[bool, str]] | None = None,
                  sleeper: Callable[[float], None] | None = None,
-                 max_rounds: int = MAX_GRID_ROUNDS) -> None:
+                 max_rounds: int | None = None) -> None:
         self._ground_fn = ground_fn
         self._probe = probe
         self._sleep = sleeper or time.sleep
-        self._max_rounds = max(1, int(max_rounds))
+        if max_rounds is None:
+            from .limits import limit as _limit
+            max_rounds = int(_limit("click_grid_rounds"))
+        # 0 = unlimited rounds (owner opt-in via env/explicit).
+        self._max_rounds = max(0, int(max_rounds))
 
     def available(self) -> tuple[bool, str]:
         if self._probe is not None:
@@ -347,7 +351,9 @@ class ClickSolver:
                               "page (a checkbox-only widget is a "
                               "token flow, not a grid)",
                     "rounds": 0}
-        for round_no in range(1, self._max_rounds + 1):
+        round_no = 0
+        while self._max_rounds == 0 or round_no < self._max_rounds:
+            round_no += 1
             try:
                 image = bytes(tab.element_image_bytes(
                     info.widget_selector))
@@ -439,9 +445,10 @@ class ClickSolver:
             # A fresh grid (new image and/or new prompt): retry with it.
             info = info2
         return {"ok": False, "backend": "local_click",
-                "detail": f"still challenged after {self._max_rounds} "
-                          f"grid round(s) — attempt cap reached",
-                "rounds": self._max_rounds}
+                "detail": f"still challenged after {round_no} "
+                          f"grid round(s) — attempt cap reached "
+                          f"(NM_BROWSER_CLICK_GRID_ROUNDS)",
+                "rounds": round_no}
 
 
 def solve_click_kind(tab: Any, challenge: dict) -> dict[str, Any]:

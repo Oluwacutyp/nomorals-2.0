@@ -700,14 +700,17 @@ class LocalSliderSolver:
     """Solve slider challenges on a live tab, in its own session."""
 
     def __init__(self, *, limiter: Any = None, settings: Any = None,
-                 max_drags: int = MAX_DRAGS_PER_CHALLENGE,
+                 max_drags: int | None = None,
                  seed: Any = None,
                  sleeper: Callable[[float], None] | None = None,
                  vision_check: Callable[[], tuple[bool, str]] | None = None,
                  settle_s: float = 0.35) -> None:
         self._limiter = limiter
         self._settings = settings
-        self._max_drags = max(1, int(max_drags))
+        if max_drags is None:
+            from .limits import limit as _limit
+            max_drags = int(_limit("slider_drags"))
+        self._max_drags = max(0, int(max_drags))  # 0 = unlimited
         self._seed = seed
         self._sleep = sleeper or time.sleep
         self._vision_check = vision_check
@@ -768,7 +771,7 @@ class LocalSliderSolver:
                 return outcome
             drags = outcome.attempts
             last = outcome
-            if drags >= self._max_drags:
+            if self._max_drags > 0 and drags >= self._max_drags:
                 break
             # the puzzle may have reset — re-detect before the retry
             fresh = detect_slider_challenge(tab.html(), _tab_url(tab))
@@ -994,6 +997,11 @@ def register_local_backend() -> bool:
         return False
 
 
+
+def _slider_drag_limit() -> float:
+    from .limits import limit
+    return limit("slider_drags")
+
 def local_slider_status(settings: Any = None) -> dict[str, Any]:
     """Honest status for the local backend, for status surfaces."""
     vision = vision_status()
@@ -1007,7 +1015,7 @@ def local_slider_status(settings: Any = None) -> dict[str, Any]:
         "browser": "per-session — a live tab is required at solve time",
         "service_key_configured": bool(os.environ.get("CAPTCHA_API_KEY")),
         "can_solve_slider": bool(vision["available"]),
-        "max_drags_per_challenge": MAX_DRAGS_PER_CHALLENGE,
+        "max_drags_per_challenge": _slider_drag_limit(),
         "min_gap_confidence": MIN_GAP_CONFIDENCE,
     }
     try:
