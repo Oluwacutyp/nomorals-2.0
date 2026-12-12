@@ -46,6 +46,7 @@ from nomorals.security.diff import compare, fingerprint, login_delta
 from nomorals.security.scope import Governor, Scope
 from nomorals.tools.attacker import run_attack
 from nomorals.tools.registry import ToolRegistry
+from tests.registry_census import TOOL_CENSUS
 
 
 # ── fixture server ────────────────────────────────────────────────────
@@ -902,7 +903,7 @@ class ChainTests(_SecBase):
 class ToolCountTests(_SecBase):
     def test_tool_count_is_787_after_secprobe(self):
         # 749 after the mocap port (lane 125) + 25 secprobe tools. 775 after B.19 added scene_spawn; 776 after B.20 added cloudcam; 777 after B.22 added show; 779 after this lane (B.23) added facemcap. 780 after this lane (B.25) added facemesh.
-        self.assertEqual(len(self.registry._tools), 810)
+        self.assertEqual(len(self.registry._tools), TOOL_CENSUS)
         for name in ("scope_load", "scope_check", "param_mine",
                      "param_confirm", "inject_probe", "jwt_attack",
                      "graphql_probe", "graphql_amplify", "race_wave",

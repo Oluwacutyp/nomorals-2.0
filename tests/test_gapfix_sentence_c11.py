@@ -25,6 +25,7 @@ from nomorals.media.sentence import (
     tokenize_iter,
 )
 from nomorals.tools.registry import ToolRegistry
+from tests.registry_census import PUBLIC_COMMAND_CENSUS, TOOL_CENSUS
 
 
 def _kinds(text: str) -> list[tuple[str, str]]:
@@ -474,13 +475,13 @@ class WiringTests(unittest.TestCase):
         self.assertEqual(_split_sentences(""), [])
         self.assertEqual(_split_sentences("  "), [])
 
-    def test_tool_count_still_810(self):
+    def test_tool_count_still_matches_census(self):
         # No new brain tool in this lane: the sentence surface is
         # `nm sentence` + `/sentence` over the shared engine.
-        # 785 after C.8 added the robot tool; 786 after this lane (audit N4) added build_swarm; 787 after gapfix74 added museum_library; 788 after this lane (goal-class) added goal_class. 804 after gapfix129 added group_cleanup. 805 after gapfix130 added group_heist. 806 after gapfix119 added matching. 807 after this lane (agents192) added fleet. 808 after this lane (F3) added control. 809 after this lane (moneyprinter) added make_short. 810 after this lane (VoiceStudio) added voicestudio; 811 after this lane (Animato) added animato_spark; 812 after this lane (Animato autopost) added animato_autopost; 813 after braindispatch F3 added run_command; 814 after this lane (human-character-video) added character_video.
+        # 785 after C.8 added the robot tool; 786 after this lane (audit N4) added build_swarm; 787 after gapfix74 added museum_library; 788 after this lane (goal-class) added goal_class. 804 after gapfix129 added group_cleanup. 805 after gapfix130 added group_heist. 806 after gapfix119 added matching. 807 after this lane (agents192) added fleet. 808 after this lane (F3) added control. 809 after this lane (moneyprinter) added make_short. 810 after this lane (VoiceStudio) added voicestudio; 811 after this lane (Animato) added animato_spark; 812 after this lane (Animato autopost) added animato_autopost; 813 after braindispatch F3 added run_command; 814 after this lane (human-character-video) added character_video. 910 at 95452d6 (2026-12-12 stale-numbers audit; the pin now imports tests.registry_census.TOOL_CENSUS).
         registry = ToolRegistry(SimpleNamespace())
         registry.register_builtins()
-        self.assertEqual(len(registry._tools), 814)  # 814: human-character-video lane added character_video
+        self.assertEqual(len(registry._tools), TOOL_CENSUS)  # pinned census — tests/registry_census.py
 
     def test_cli_split(self):
         from nomorals.cmdline.dispatch import main
@@ -540,7 +541,7 @@ class WiringTests(unittest.TestCase):
         # Owner-only verb: PUBLIC_COMMANDS stays 303.
         from nomorals.social.chat.control import PUBLIC_COMMANDS
 
-        self.assertEqual(len(PUBLIC_COMMANDS), 303)
+        self.assertEqual(len(PUBLIC_COMMANDS), PUBLIC_COMMAND_CENSUS)
         self.assertNotIn("sentence", PUBLIC_COMMANDS)
 
     def test_sentence_has_one_list_group_and_help(self):

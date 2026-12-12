@@ -49,6 +49,7 @@ from nomorals.social.chat.control import (
     parse_control,
 )
 from nomorals.storage.db import Database
+from tests.registry_census import PUBLIC_COMMAND_CENSUS
 
 
 def _tmp(testcase: unittest.TestCase) -> Path:
@@ -419,7 +420,7 @@ class GatingTests(unittest.TestCase):
         # update it with the arithmetic whenever a public command
         # is added.)
         self.assertNotIn("craft", PUBLIC_COMMANDS)
-        self.assertEqual(len(PUBLIC_COMMANDS), 303)
+        self.assertEqual(len(PUBLIC_COMMANDS), PUBLIC_COMMAND_CENSUS)
         self.assertFalse(caller_may_run("craft", False))
         self.assertTrue(caller_may_run("craft", True))
         cmd = parse_control("/craft coverage")

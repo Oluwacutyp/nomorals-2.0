@@ -36,6 +36,7 @@ from nomorals.social.chat.control import (
     parse_control,
 )
 from nomorals.storage.db import Database
+from tests.registry_census import PUBLIC_COMMAND_CENSUS, TOOL_CENSUS
 
 
 def _tone_wav(path: str, freqs: list[float], secs: int = 6) -> str:
@@ -120,7 +121,7 @@ class SongReconSurfaceTests(unittest.TestCase):
         # Same access as /sham: not a public command, so the 279 pin
         # does not move.
         self.assertNotIn("songrecon", PUBLIC_COMMANDS)
-        self.assertEqual(len(PUBLIC_COMMANDS), 303)
+        self.assertEqual(len(PUBLIC_COMMANDS), PUBLIC_COMMAND_CENSUS)
 
     def test_songrecon_details_stay_honest(self) -> None:
         details = COMMAND_DETAILS["songrecon"]
@@ -162,7 +163,7 @@ class SongReconSurfaceTests(unittest.TestCase):
     def test_registry_counts_787_with_songrecon(self) -> None:
         # 802 after this lane (SongRecon surface) added songrecon. 803 after gapfix122 added file. 804 after gapfix129 added group_cleanup. 805 after gapfix130 added group_heist. 806 after gapfix119 added matching. 807 after this lane (agents192) added fleet. 808 after this lane (F3) added control. 809 after this lane (moneyprinter) added make_short. 810 after this lane (VoiceStudio) added voicestudio; 811 after this lane (Animato) added animato_spark; 812 after this lane (Animato autopost) added animato_autopost.
         reg = self._registry()
-        self.assertEqual(len(reg._tools), 812)
+        self.assertEqual(len(reg._tools), TOOL_CENSUS)
         self.assertIsNotNone(reg.get("songrecon"))
         self.assertEqual(reg.failed_modules(), [])
 

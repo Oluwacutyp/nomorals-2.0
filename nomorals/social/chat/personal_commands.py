@@ -236,8 +236,8 @@ def gated_botfather_commands() -> list[tuple[str, str]]:
     The gated bot has no owner-only commands to carry, so its "/" picker is
     the first 100 public commands in :func:`_public_priority` order — the
     same priority order the personal list fills from, so the two bots agree
-    on which public commands rank highest. The 163 public commands past
-    the cap stay fully available (typed, in the in-chat ``/menu``, in
+    on which public commands rank highest. The public commands past
+    the cap (219 of 319 at 95452d6) stay fully available (typed, in the in-chat ``/menu``, in
     ``/list``); the BotFather list is only the client's command picker.
     Deterministic and can never exceed the cap, however large the public
     catalog grows.

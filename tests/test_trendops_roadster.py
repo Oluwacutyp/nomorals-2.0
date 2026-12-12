@@ -10,7 +10,7 @@ Traced cause (verified from main 89207571, not assumed):
 * The video turn carries no text, so the tool loop's goal is ``""``.
 * ``ToolCallingLoop._tool_listing`` only ranks when the query is
   truthy; with an empty query it dumps the FULL grouped listing of
-  all ~814 tools into the system prompt.
+  all tools (~814 then; 910 at 95452d6) into the system prompt.
 * The system prompt alone exceeds the 8192-token default window.
   The fit cannot help — every strategy treats the system prompt as
   sacred (``TruncateOldest``: "the system prompt and the latest turn

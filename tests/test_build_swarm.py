@@ -36,6 +36,7 @@ from nomorals.agents.build_swarm import (
     parse_build_swarm_request,
     render_build_swarm,
 )
+from tests.registry_census import TOOL_CENSUS
 
 
 def _ctx(home=None):
@@ -409,7 +410,7 @@ class RegisterTests(unittest.TestCase):
         registry = ToolRegistry(SimpleNamespace())
         registry.register_builtins()
         self.assertIn("build_swarm", registry._tools)
-        self.assertEqual(len(registry._tools), 814)  # trendclip adds 5 tools
+        self.assertEqual(len(registry._tools), TOOL_CENSUS)  # pinned census — tests/registry_census.py
 
 
 class AgentLoopTests(unittest.TestCase):

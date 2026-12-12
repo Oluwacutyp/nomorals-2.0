@@ -23,6 +23,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from tests.registry_census import TOOL_CENSUS
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = REPO_ROOT / "tests" / "fixtures" / "finetrainers-conditioning"
 
@@ -657,14 +659,14 @@ def test_attribution():
     assert result["verified"] == 39
 
 
-def test_tool_count_still_810():
+def test_tool_count_still_matches_census():
     from types import SimpleNamespace
 
     from nomorals.tools.registry import ToolRegistry
 
     registry = ToolRegistry(SimpleNamespace())
     registry.register_builtins()
-    assert len(registry._tools) == 884, (  # 814: human-character-video lane added character_video
+    assert len(registry._tools) == TOOL_CENSUS, (  # pinned census — tests/registry_census.py
         "lane 119 adds no tool (774 after the secprobe wire-up added "
         "25 tools; 775 after B.19 added scene_spawn; 776 after B.20 "
         "added cloudcam; 777 after this lane (B.22) added show. 778 after this lane (B.26) added scene_project. 779 after this lane (B.23) added facemcap. 780 after this lane (B.25) added facemesh. 781 after this lane (B.27) added vtuber; 782 after this lane (C.2) registered tonal_g2p; 783 after this lane (C.1) added smarthome; 784 after this lane (C.4) added camwall; 785 after this lane (C.8) added robot; 786 after this lane (audit N4) added build_swarm; 787 after gapfix74 added museum_library; 788 after this lane (goal-class) added goal_class; 789 after D5 (walabel) added whatsapp_account_label; 804 after gapfix129 added group_cleanup) — if "

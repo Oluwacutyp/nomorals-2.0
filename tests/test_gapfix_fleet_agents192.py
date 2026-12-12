@@ -33,6 +33,7 @@ from nomorals.agents.fleet import (
     FleetStore,
     render_board,
 )
+from tests.registry_census import TOOL_CENSUS
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -262,8 +263,8 @@ class FleetToolTest(unittest.TestCase):
         self.registry = ToolRegistry(context).register_builtins()
         self.fleet = self.registry.get("fleet").fn
 
-    def test_tool_count_is_807(self):
-        self.assertEqual(len(self.registry._tools), 810)
+    def test_tool_count_is_matches_census(self):
+        self.assertEqual(len(self.registry._tools), TOOL_CENSUS)
 
     def test_tool_create_board_dispatch_review_approve(self):
         created = self.fleet(action="create", repo=str(self.repo),

@@ -41,6 +41,7 @@ from nomorals.research.screening import (
     InclusionCriteria,
     screen_papers,
 )
+from tests.registry_census import PUBLIC_COMMAND_CENSUS
 
 QUESTION = "Does vitamin D supplementation reduce respiratory infections?"
 
@@ -527,7 +528,7 @@ class TestChatRegistration:
         assert "evidence" in CONTROL_COMMANDS
         assert CONTROL_COMMANDS["evidence"] == (1, None)
         assert "evidence" in PUBLIC_COMMANDS
-        assert len(PUBLIC_COMMANDS) == 303
+        assert len(PUBLIC_COMMANDS) == PUBLIC_COMMAND_CENSUS
         assert "evidence" in COMMAND_DETAILS
         assert "/evidence" in COMMAND_DETAILS["evidence"]["usage"]
         assert "evidence" in LIST_ONELINERS

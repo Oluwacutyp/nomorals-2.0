@@ -63,7 +63,7 @@ mafia - mafia — town vs mafia with a night phase; the house runs the lynch and
 king - king of the hill — climb the hill and defend your spot from challengers.
 story - story chain — one sentence each, the story grows, the house judges the arc.
 rpg - rpg adventure — a shared dungeon crawl: the house sets the scene, the table decides.
-shop - shop game — the in-chat market turns into a game of spending and sniping.
+market - market game — the in-chat market turns into a game of spending and sniping (10 rounds, buy low, sell high).
 duel - quiz duel — one-on-one rapid-fire questions, best of the round wins.
 case - the case — a cooperative investigation: clues drop, the table reasons together.
 world - world — a continuing town that never ends, it just grows.
@@ -112,7 +112,7 @@ py - run python in the sandbox; -s name keeps a session, -r resets it.
 devon - the autonomous dev & investigation agent: he plans the tools himself, runs them, digests, replies — for anything you say.
 task - queued instructions she runs and reports back on.
 mission - mission progress in chat: % complete, current step, an honest ETA, and — when stuck — the concrete stall reason.
-schedule - cron-style jobs that run in-process: at / every / daily; 'cron <expr>' inspects a cron expression (month names JAN-DEC work) without creating a job.
+schedule - cron-style jobs that run in-process (at / every / daily / cron / rrule; message|tool|command actions).
 monitor - Watches a URL or file and alerts you (with a short diff) when its content actually changes.
 immune - defensive immune system — thymus negative selection, innate scan, antibody memory, seven-rung revoke-only police, fever, drift, case files.
 impossible - Impossible Made Possible — always-on cross-domain conceive-and-solve: formulate, classify, prior art, TRIZ transfer, feasibility gate, falsifier, attempt.
@@ -123,7 +123,7 @@ db - inspect the database: tables, schema, counts, or a query.
 remember - store something in her long-term memory.
 recall - what she remembers, ranked; a query narrows it.
 forget - delete a memory by id or description.
-memories - trust view: how many people she tracks, how many long-term memories she holds, recent contact.
+memories - trust view + memory system: people tracked, memories held, dashboard, health, provenance, tombstones/restore, recall weights, maintenance.
 spend - log a spend in Naira.
 budget - monthly spending budgets per category.
 spending - spending summary vs your budgets, with a weekly digest view.

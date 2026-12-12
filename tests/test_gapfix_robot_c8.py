@@ -34,6 +34,7 @@ from nomorals.hardware.robot import (
 )
 from nomorals.hardware.robot.drive import step_pose, velocities
 from nomorals.hardware.robot.state import RobotState
+from tests.registry_census import PUBLIC_COMMAND_CENSUS, TOOL_CENSUS
 
 
 def _wall_scan(distance: float = 2.0, beams: int = 9,
@@ -390,7 +391,7 @@ class ToolTests(unittest.TestCase):
 
         registry = ToolRegistry(SimpleNamespace())
         registry.register_builtins()
-        self.assertEqual(len(registry._tools), 814)  # 814: human-character-video lane added character_video
+        self.assertEqual(len(registry._tools), TOOL_CENSUS)  # pinned census — tests/registry_census.py
         self.assertIn("robot", registry._tools)
 
     def test_tool_status_drive_scan_map(self) -> None:
@@ -510,7 +511,7 @@ class WiringTests(unittest.TestCase):
         from nomorals.social.chat.control import PUBLIC_COMMANDS
 
         self.assertNotIn("robot", PUBLIC_COMMANDS)
-        self.assertEqual(len(PUBLIC_COMMANDS), 303)
+        self.assertEqual(len(PUBLIC_COMMANDS), PUBLIC_COMMAND_CENSUS)
 
     def test_cli_alias_and_parser(self) -> None:
         from nomorals.cmdline.parser import CLI_ALIASES, _parser

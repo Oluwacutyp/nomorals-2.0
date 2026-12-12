@@ -49,6 +49,7 @@ from nomorals.tools.filmcraft import (
     parse_effect_request,
     parse_filmcraft_request,
 )
+from tests.registry_census import PUBLIC_COMMAND_CENSUS
 
 OWNER_ID = "5478650254"
 STRANGER_ID = "999"
@@ -141,7 +142,7 @@ class RegistryTests(unittest.TestCase):
                 self.assertNotIn(kind, PUBLIC_COMMANDS)
                 self.assertFalse(caller_may_run(kind, False))
                 self.assertTrue(caller_may_run(kind, True))
-        self.assertEqual(len(PUBLIC_COMMANDS), 303)
+        self.assertEqual(len(PUBLIC_COMMANDS), PUBLIC_COMMAND_CENSUS)
 
     def test_new_kinds_in_help_and_catalog(self) -> None:
         text = help_text()

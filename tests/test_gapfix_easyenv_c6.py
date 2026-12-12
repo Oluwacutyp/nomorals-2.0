@@ -23,6 +23,7 @@ from nomorals.core.easyenv import (
     EnvParseError,
     EnvRequiredNotPresent,
 )
+from tests.registry_census import TOOL_CENSUS
 
 # -- string -----------------------------------------------------------------
 
@@ -562,7 +563,7 @@ class TestChat:
 
 
 class TestToolCount:
-    def test_tool_count_still_810(self):
+    def test_tool_count_still_matches_census(self):
         # 782 after C.2 registered the (previously dead) tonal_g2p tool;
         # 783 after C.1 added smarthome; 784 after C.4 added camwall;
         # 785 after C.8 added robot; 786 after this lane (goal-class) added goal_class. 807 after this lane (agents192) added fleet.
@@ -572,4 +573,4 @@ class TestToolCount:
 
         count = len(ToolRegistry(SimpleNamespace()).register_builtins()
                     ._tools)
-        assert count == 884  # 814: human-character video chain added character_video
+        assert count == TOOL_CENSUS  # pinned census — tests/registry_census.py

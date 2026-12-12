@@ -24,6 +24,8 @@ import argparse
 import gzip
 import time
 
+from tests.registry_census import PUBLIC_COMMAND_CENSUS
+
 # ── fixture roff pages ────────────────────────────────────────────────
 
 TAR_ROFF = """\\
@@ -751,4 +753,4 @@ class TestWiring:
         from nomorals.social.chat.control import PUBLIC_COMMANDS
 
         assert "explain" in PUBLIC_COMMANDS
-        assert len(PUBLIC_COMMANDS) == 303
+        assert len(PUBLIC_COMMANDS) == PUBLIC_COMMAND_CENSUS

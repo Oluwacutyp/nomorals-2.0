@@ -338,6 +338,15 @@ LAYERS: dict[str, int] = {
     "location": 2,
     # meta/ is a data-only organ (dormant inventory). L2.
     "meta": 2,
+    # music/ is the universal music system: imports media/media_edit/
+    # social/audio/music_sources (all L4) and llm (L3); imported by
+    # media/community/tools (L4) and agents (L5). Its search/download
+    # modules reach up into connectors (L5) for Spotify/SoundCloud —
+    # grandfathered below with a repair-by date. L4. (Mapped
+    # 2026-12-12 stale-numbers audit: it shipped unmapped, so
+    # test_no_unmapped_packages ran red and ARCHITECTURE's package
+    # count was stale.)
+    "music": 4,
     # music_sources/ is the music-source registry organ: imports media
     # (L4) and storage (L2); imported by tools (L4) and agents (L5). L4.
     "music_sources": 4,
@@ -862,6 +871,26 @@ KNOWN_VIOLATIONS: frozenset[tuple[str, str]] = frozenset({
     ("nomorals.media.trendclip.exhibitor", "nomorals.museum"),
     ("nomorals.storage.artifacts", "nomorals.archives"),
     ("nomorals.storage.backup", "nomorals.archives"),
+    # music/ (L4, mapped 2026-12-12) search/download reach up into
+    # connectors (L5) for the Spotify/SoundCloud adapters. The repair
+    # is injecting those adapters (or moving them down); recorded
+    # here, not blessed, with the same repair-by window.
+    ("nomorals.music.search", "nomorals.connectors.spotify"),
+    ("nomorals.music.search", "nomorals.connectors.wiring"),
+    ("nomorals.music.search", "nomorals.connectors.soundcloud"),
+    ("nomorals.music.download", "nomorals.connectors.spotify"),
+    # Unmasked 2026-12-12 (stale-numbers audit): the scan used to
+    # abort on unmapped music/, hiding these upward imports that
+    # shipped since. Recorded with the same repair-by window, not
+    # blessed — each repair moves the import (or the callee) down.
+    ("nomorals.community.group_exchange", "nomorals.games.economy"),
+    ("nomorals.memory.total_recall", "nomorals.partner.chat_profile"),
+    ("nomorals.tools.economy", "nomorals.games.players"),
+    ("nomorals.tools.economy", "nomorals.games.economy"),
+    ("nomorals.tools.economy", "nomorals.tools.games"),
+    ("nomorals.tools.economy", "nomorals.games.gear"),
+    ("nomorals.tools.economy", "nomorals.games.achievements"),
+    ("nomorals.tools.mcp_client", "nomorals.api.mcp_server"),
 })
 
 #: Repair-by date (ISO) + reason for every grandfathered pair (M-6).
@@ -879,6 +908,18 @@ KNOWN_VIOLATION_EXPIRY: dict[tuple[str, str], str] = {
     ("nomorals.media.trendclip.exhibitor", "nomorals.museum"): "2027-06-30",
     ("nomorals.storage.artifacts", "nomorals.archives"): "2027-06-30",
     ("nomorals.storage.backup", "nomorals.archives"): "2027-06-30",
+    ("nomorals.music.search", "nomorals.connectors.spotify"): "2027-06-30",
+    ("nomorals.music.search", "nomorals.connectors.wiring"): "2027-06-30",
+    ("nomorals.music.search", "nomorals.connectors.soundcloud"): "2027-06-30",
+    ("nomorals.music.download", "nomorals.connectors.spotify"): "2027-06-30",
+    ("nomorals.community.group_exchange", "nomorals.games.economy"): "2027-06-30",
+    ("nomorals.memory.total_recall", "nomorals.partner.chat_profile"): "2027-06-30",
+    ("nomorals.tools.economy", "nomorals.games.players"): "2027-06-30",
+    ("nomorals.tools.economy", "nomorals.games.economy"): "2027-06-30",
+    ("nomorals.tools.economy", "nomorals.tools.games"): "2027-06-30",
+    ("nomorals.tools.economy", "nomorals.games.gear"): "2027-06-30",
+    ("nomorals.tools.economy", "nomorals.games.achievements"): "2027-06-30",
+    ("nomorals.tools.mcp_client", "nomorals.api.mcp_server"): "2027-06-30",
 }
 
 #: Imports of modules that do not exist in the tree (CR-15 follow-up).
@@ -948,6 +989,10 @@ KNOWN_DYNAMIC_IMPORTS: frozenset[tuple[str, str]] = frozenset({
     ("nomorals/tools/wisdom.py", "nomorals.wisdom.autonomy"),
     ("nomorals/tools/wisdom.py", "nomorals.wisdom.ingestor"),
     ("nomorals/voice/vits/__init__.py", ".{...}"),
+    # Recorded 2026-12-12 (stale-numbers audit): shipped since the
+    # 2026-12-09 measurement, unrecorded until the scan ran again.
+    ("nomorals/agents/partner/runtime_reach.py",
+     "nomorals.connectors.registry"),
 })
 
 

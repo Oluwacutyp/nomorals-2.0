@@ -12062,8 +12062,8 @@ class PartnerRuntime(
             raise
         # Brain-gate central post-processing (H-1 / H-2): this wrapper
         # is the ONE return point for parsed commands, so the honest
-        # note and the digest pass live here — not in each of the 446
-        # handlers. Needs-brain + no model: append no_model_note(kind)
+        # note and the digest pass live here — not in each of the
+        # chain's handlers (499 kind branches at 95452d6). Needs-brain + no model: append no_model_note(kind)
         # once (handlers that already appended it are not doubled).
         # Needs-brain + model + a DIGEST_PASS_KIND (search/research/
         # download/play): run the generic digest/repair pass; a failed

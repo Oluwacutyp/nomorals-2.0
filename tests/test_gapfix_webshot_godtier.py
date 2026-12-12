@@ -54,6 +54,7 @@ from nomorals.social.chat.webshot import (
     WebshotUnavailable,
 )
 from nomorals.tools.registry import ToolRegistry
+from tests.registry_census import TOOL_CENSUS
 
 
 def _png(width=8, height=8, color=(200, 30, 30)):
@@ -985,7 +986,7 @@ def test_webrec_handler_long_clamp_names_300s(
 def test_tool_count_still_810_no_new_tool():
     registry = ToolRegistry(SimpleNamespace())
     registry.register_builtins()
-    assert len(registry._tools) == 884  # 814: human-character-video lane added character_video
+    assert len(registry._tools) == TOOL_CENSUS  # pinned census — tests/registry_census.py
     assert "robot" in registry._tools
 
 

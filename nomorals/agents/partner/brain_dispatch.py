@@ -2,7 +2,9 @@
 
 Every slash command passes through one gate in
 ``_handle_control_inner`` (``nomorals/agents/partner/runtime.py``)
-before the 446-branch dispatch chain. The gate classifies the command
+before the dispatch chain (499 kind branches / 675 kinds /
+481 distinct handlers measured 2026-12-12 at 95452d6 — the chain
+itself is the table, parsed live by ``dispatch_kind_handlers``). The gate classifies the command
 and, for the kinds that need it, puts the brain in front of the handler
 — so a command's result is the brain's judgment over the handler's
 deterministic work, never a raw dump from a tool left unguided.
@@ -740,7 +742,7 @@ def intent_command_kind(intent: Any) -> str | None:
 #: Per-handler classification cache (registry=None path only).
 #: ``_fn_model_backed`` walks the handler's call graph the first time
 #: it sees a handler (~seconds for a big handler) and caches inside
-#: the registry module afterwards — but the survey classifies ~470
+#: the registry module afterwards — but the survey classifies ~480
 #: distinct handlers, so the first pass is still minutes unless the
 #: survey also reuses one classification per handler. This cache is
 #: keyed by the handler object itself (strong ref, so no id-reuse)
@@ -767,7 +769,7 @@ def _classify_handler_cached(handler: Any) -> BrainGateDecision:
 
 #: Disk cache for the derived survey (H-1): the survey is a pure
 #: function of the dispatch chain + handler sources, but classifying
-#: ~470 distinct handlers cold costs minutes (the walker's call-graph
+#: ~480 distinct handlers cold costs minutes (the walker's call-graph
 #: walk per handler), which would make ``nm doctor`` unusable in a
 #: fresh process. So the survey is cached under
 #: ``$NM_HOME/cache/brain_gate_survey_v1.json`` keyed by a fingerprint
@@ -886,9 +888,9 @@ def derived_kind_sets(*, registry: Any | None = None,
         "digested": sorted(DIGESTED_KINDS),
         "digest_pass": sorted(DIGEST_PASS_KINDS),
     }
-    # One dispatch-map parse for the whole survey (the chain has 667
-    # kinds); one resolution + one classification per DISTINCT handler
-    # (474 handlers) — the kind-set verdicts are cheap and kind-
+    # One dispatch-map parse for the whole survey (675 kinds at
+    # 95452d6); one resolution + one classification per DISTINCT
+    # handler (481 there) — the kind-set verdicts are cheap and kind-
     # specific, the handler classification is the expensive part and
     # is shared by every kind that handler serves. Semantics are
     # identical to classifying each kind separately: the kind-set

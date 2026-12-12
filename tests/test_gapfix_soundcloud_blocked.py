@@ -30,7 +30,7 @@ What this file pins (all network-free — scripted fake HTTP):
   SoundCloud block class / action instead of the YouTube help.
 
 No new brain tool: the download already routes through the
-existing chain, so the registry stays at 785 tools.
+existing chain, so this lane added no tool (785 then; 910 at 95452d6).
 """
 
 from __future__ import annotations
@@ -51,6 +51,7 @@ from nomorals.connectors.soundcloud import (
     _reset_client_id_cache,
 )
 from nomorals.storage.db import Database
+from tests.registry_census import TOOL_CENSUS
 
 CID_OLD = "a" * 32
 CID_NEW = "b" * 32
@@ -634,7 +635,7 @@ class TestFailureReporting:
 
 
 class TestToolCount:
-    def test_tool_count_still_810(self):
+    def test_tool_count_still_matches_census(self):
         from types import SimpleNamespace
 
         from nomorals.tools.registry import ToolRegistry
@@ -645,4 +646,4 @@ class TestToolCount:
         # lane's base pinned 785; rebumped at N3 ship time).
         registry = ToolRegistry(SimpleNamespace())
         registry.register_builtins()
-        assert len(registry._tools) == 884  # D5 (walabel) adds whatsapp_account_label
+        assert len(registry._tools) == TOOL_CENSUS  # pinned census — tests/registry_census.py

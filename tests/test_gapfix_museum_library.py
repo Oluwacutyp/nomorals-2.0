@@ -34,6 +34,7 @@ from nomorals.social.chat.control import (
     parse_control,
 )
 from nomorals.social.chat.telegram_menu import validate_menu
+from tests.registry_census import TOOL_CENSUS
 from tests.test_books_library import BOOK_TEXT
 from tests.test_gapfix_museum_command import _msg
 from tests.test_gapfix_museum_send import _SendRecordingGateway
@@ -347,7 +348,7 @@ class MuseumLibraryToolTest(unittest.TestCase):
         registry.register_builtins()
         # 785 after C.8 added the robot tool; 786 after gapfix74 added museum_library; 786 after gapfix74
         # added museum_library.
-        self.assertEqual(len(registry._tools), 884)  # trendclip adds 5 tools
+        self.assertEqual(len(registry._tools), TOOL_CENSUS)  # pinned census — tests/registry_census.py
         self.assertIn("museum_library", registry._tools)
 
     def test_unified_search_reaches_museum_and_library(self) -> None:

@@ -55,6 +55,7 @@ from nomorals.i18n.scripts import (
     usual_script,
 )
 from nomorals.i18n.upstream import UpstreamCatalogSet
+from tests.registry_census import TOOL_CENSUS
 
 VENDORED = (Path(__file__).resolve().parent.parent
             / "nomorals" / "i18n" / "catalogs" / "upstream")
@@ -910,5 +911,5 @@ def test_tool_count_unchanged():
     # re-bases this pin if lane 115 ships first — rebased here: 789
     # after D5 (walabel) added whatsapp_account_label.)
     registry = _registry()
-    assert len(registry._tools) == 884  # 814: human-character-video lane added character_video
+    assert len(registry._tools) == TOOL_CENSUS  # pinned census — tests/registry_census.py
     assert "craftlibs" in registry._tools

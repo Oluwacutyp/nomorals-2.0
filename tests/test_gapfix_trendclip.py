@@ -26,6 +26,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.registry_census import TOOL_CENSUS
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from nomorals.media.trendclip import (  # noqa: E402
@@ -873,7 +875,7 @@ def test_registry_count_is_800_and_trendclip_tools_register(tmp_path):
     # trendclip_queue).
     reg = ToolRegistry(context=_ctx(tmp_path))
     reg.register_builtins()
-    assert len(reg._tools) == 884
+    assert len(reg._tools) == TOOL_CENSUS
     for name in ("trendclip_discover", "trendclip_analyze",
                  "trendclip_render", "trendclip_status", "trendclip_queue"):
         assert name in reg.names(), name

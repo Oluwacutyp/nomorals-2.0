@@ -22,6 +22,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from nomorals.storage.db import Database
+from tests.registry_census import TOOL_CENSUS
 
 
 def _db():
@@ -56,10 +57,10 @@ def _enable_research(ctx):
 
 
 class RegistryTests(unittest.TestCase):
-    def test_tool_in_live_registry_at_786(self):
+    def test_tool_in_live_registry_at_matches_census(self):
         ctx = _ctx()
         registry = _live_registry(ctx)
-        self.assertEqual(len(registry._tools), 814)  # 814: human-character-video lane added character_video
+        self.assertEqual(len(registry._tools), TOOL_CENSUS)  # pinned census — tests/registry_census.py
         self.assertIsNotNone(registry.get("arena_researcher"))
         self.assertEqual(registry.failed_modules(), [])
 

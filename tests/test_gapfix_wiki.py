@@ -46,6 +46,7 @@ from nomorals.wiki.render import render_chat, render_html
 from nomorals.wiki.search import search_pages
 from nomorals.wiki.store import WikiStore, wiki_path
 from nomorals.wiki.templates import PAGE_TYPES, template_body
+from tests.registry_census import PUBLIC_COMMAND_CENSUS
 
 
 def _store(tmp: str) -> WikiStore:
@@ -486,7 +487,7 @@ class TestWiring(unittest.TestCase):
     def test_public_commands_unmoved(self) -> None:
         from nomorals.social.chat.control import PUBLIC_COMMANDS
 
-        self.assertEqual(len(PUBLIC_COMMANDS), 303)
+        self.assertEqual(len(PUBLIC_COMMANDS), PUBLIC_COMMAND_CENSUS)
 
     def test_nl_question_matches_known_pages_only(self) -> None:
         from nomorals.tools.wiki import parse_wiki_question

@@ -32,6 +32,7 @@ from nomorals.files.chat import control_files, file_action
 from nomorals.files.kinds import kind_for, register_kind
 from nomorals.files.packs import pack_files, pack_info
 from nomorals.files.store import FileStore
+from tests.registry_census import TOOL_CENSUS
 
 _OWNER = "5478650254"
 
@@ -546,11 +547,11 @@ class ToolTests(unittest.TestCase):
         cls.registry = ToolRegistry(cls._ns)
         cls.registry.register_builtins()
 
-    def test_tool_is_registered_and_count_is_787(self):
+    def test_tool_is_registered_and_count_is_matches_census(self):
         # 786 after the audit N4 lane added build_swarm;
         # 803 after gapfix122 added file. 804 after gapfix129 added group_cleanup. 805 after gapfix130 added group_heist. 806 after gapfix119 added matching. 807 after this lane (agents192) added fleet. 808 after this lane (F3) added control. 809 after this lane (moneyprinter) added make_short. 810 after this lane (VoiceStudio) added voicestudio; 811 after this lane (Animato) added animato_spark; 812 after this lane (Animato autopost) added animato_autopost.
         self.assertIn("file", self.registry._tools)
-        self.assertEqual(len(self.registry._tools), 810)
+        self.assertEqual(len(self.registry._tools), TOOL_CENSUS)
 
     def test_tool_info_list_pack(self):
         from nomorals.core.policy import CapabilitySet

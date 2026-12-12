@@ -8,15 +8,16 @@ Covers the code this worker changed in ``nomorals/core/policy.py``,
     /tmp/nm-venv/bin/python -m pytest tests/test_audit_fix_policy.py -q
 
 The tool-census pin (H-11) lives here too because it needs the registry:
-it asserts 821 tools after ``register_builtins()`` with zero failed
+it asserts the pinned census (``tests/registry_census.py`` — the one
+place the number lives) after ``register_builtins()`` with zero failed
 modules — which requires the optional deps (numpy, Pillow). Measured
-2026-12-10 in ``/tmp/nm-venv`` at HEAD ``e6a9545``: 820 names, 820
-schemas, 0 failed modules, 0 aliases, 0 deprecated. (An earlier
-measurement in the same venv, 2026-12-09, was 789 names / 19 failed
-modules because numpy/Pillow were not installed yet, and the 814
-figure from the 2026-11-29 census predates tools added since. The pin
-is a ratchet: when the census moves, update the pin deliberately and
-say what moved — never lower it to match a bare venv.)
+2026-12-12 at HEAD ``95452d6``: 910 names, 910 schemas, 0 failed
+modules, 0 aliases, 0 deprecated (2026-12-10 at ``e6a9545`` it was
+820; a bare venv without numpy/Pillow reads low because modules fail
+to import — 789 names / 19 failed measured 2026-12-09. The pin is a
+ratchet: when the census moves, update ``tests/registry_census.py``
+deliberately and say what moved — never lower it to match a bare
+venv.)
 """
 
 from __future__ import annotations
@@ -58,6 +59,7 @@ from nomorals.core.process_isolation import (
 )
 from nomorals.storage.db import Database
 from nomorals.tools.registry import ToolRegistry
+from tests.registry_census import TOOL_CENSUS
 
 
 def _tmp_db(testcase: unittest.TestCase) -> Database:
@@ -443,21 +445,20 @@ class TestToolCensusPin(unittest.TestCase):
     That is an environment limitation, not a reason to weaken the pin.
     """
 
-    def test_census_is_821_with_no_failed_modules(self):
+    def test_census_matches_pin_with_no_failed_modules(self):
         reg = ToolRegistry()
         reg.register_builtins()
         names = reg.names()
-        # 821 since the `registry` inspection tool (tool-registry
-        # routine work): Devon inspects her own registry/policy.
-        self.assertEqual(len(names), 821,
-                         f"tool census moved from 821: {len(names)} names; "
-                         "regenerate the census and update the pin")
+        self.assertEqual(len(names), TOOL_CENSUS,
+                         f"tool census moved from {TOOL_CENSUS}: "
+                         f"{len(names)} names; regenerate the census "
+                         "and update tests/registry_census.py")
         self.assertEqual(reg.failed_modules(), [],
                          f"failed modules: {reg.failed_modules()}")
         schemas = reg.schemas()
-        self.assertEqual(len(schemas), 821)
+        self.assertEqual(len(schemas), TOOL_CENSUS)
         # Aliases and deprecated tools are counted separately from the
-        # 820 names, so a rename cannot silently inflate the census.
+        # pinned names, so a rename cannot silently inflate the census.
         # Aliases are _tools entries whose metadata records alias_of.
         aliases = [s.name for s in reg._tools.values()
                    if s.metadata.get("alias_of")]

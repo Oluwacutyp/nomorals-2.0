@@ -33,6 +33,7 @@ from nomorals.research.extraction import (
     default_schema,
     extract_cells,
 )
+from tests.registry_census import PUBLIC_COMMAND_CENSUS
 
 QUESTION = "Does vitamin D supplementation reduce respiratory infections?"
 NON_BINARY = "What does the evidence say about vitamin D and immunity?"
@@ -476,7 +477,7 @@ class TestChatRegistration:
         assert "consensus" in CONTROL_COMMANDS
         assert CONTROL_COMMANDS["consensus"] == (1, None)
         assert "consensus" in PUBLIC_COMMANDS
-        assert len(PUBLIC_COMMANDS) == 303
+        assert len(PUBLIC_COMMANDS) == PUBLIC_COMMAND_CENSUS
         assert "consensus" in COMMAND_DETAILS
         assert "/consensus" in COMMAND_DETAILS["consensus"]["usage"]
         assert "consensus" in LIST_ONELINERS

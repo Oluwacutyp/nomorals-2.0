@@ -19,7 +19,8 @@ What is pinned here:
 - the weights on disk are the shapes the Rust model trained with
   (hidden 256 throughout; the Rust source comments saying 64/128
   are stale — the .npy headers say 256);
-- wiring: the ``tonal_g2p`` tool is registered (787 tools), its
+- wiring: the ``tonal_g2p`` tool is registered (787 then; 910 at
+  95452d6), its
   new ``arpabet`` action answers with the source named, ``nm g2p``
   works from the terminal, and ``/g2p`` answers in chat.
 """
@@ -31,6 +32,8 @@ import sys
 from types import SimpleNamespace
 
 import pytest
+
+from tests.registry_census import TOOL_CENSUS
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -158,8 +161,8 @@ class TestWiring:
         registry = ToolRegistry(SimpleNamespace())
         registry.register_builtins()
         # 781 after this lane (B.27) added vtuber. 782 after this
-        # lane (C.2) registered tonal_g2p; 783 after this lane (C.1) added smarthome; 784 after this lane (C.4) added camwall; 785 after this lane (C.8) added robot; 786 after this lane (audit N4) added build_swarm; 787 after gapfix74 added museum_library; 788 after this lane (goal-class) added goal_class; 789 after D5 (walabel) added whatsapp_account_label; 794 after gapfix163 added 5 trendclip tools (trendclip_discover, trendclip_analyze, trendclip_render, trendclip_status, trendclip_queue). 800 after gapfix146 added 6 visiondoc tools (vision_document, document_word, document_html, document_text, document_pdf, document_sheet). 801 after gapfix124 added browser_watch. 802 after this lane (SongRecon surface) added songrecon. 803 after gapfix122 added file. 804 after gapfix129 added group_cleanup. 805 after gapfix130 added group_heist. 806 after gapfix119 added matching. 807 after this lane (agents192) added fleet. 808 after this lane (F3) added control. 809 after this lane (moneyprinter) added make_short. 810 after this lane (VoiceStudio) added voicestudio; 811 after this lane (Animato) added animato_spark; 812 after this lane (Animato autopost) added animato_autopost; 813 after braindispatch F3 added run_command; 814 after this lane (human-character-video) added character_video.
-        assert len(registry._tools) == 884  # 814: human-character-video lane added character_video
+        # lane (C.2) registered tonal_g2p; 783 after this lane (C.1) added smarthome; 784 after this lane (C.4) added camwall; 785 after this lane (C.8) added robot; 786 after this lane (audit N4) added build_swarm; 787 after gapfix74 added museum_library; 788 after this lane (goal-class) added goal_class; 789 after D5 (walabel) added whatsapp_account_label; 794 after gapfix163 added 5 trendclip tools (trendclip_discover, trendclip_analyze, trendclip_render, trendclip_status, trendclip_queue). 800 after gapfix146 added 6 visiondoc tools (vision_document, document_word, document_html, document_text, document_pdf, document_sheet). 801 after gapfix124 added browser_watch. 802 after this lane (SongRecon surface) added songrecon. 803 after gapfix122 added file. 804 after gapfix129 added group_cleanup. 805 after gapfix130 added group_heist. 806 after gapfix119 added matching. 807 after this lane (agents192) added fleet. 808 after this lane (F3) added control. 809 after this lane (moneyprinter) added make_short. 810 after this lane (VoiceStudio) added voicestudio; 811 after this lane (Animato) added animato_spark; 812 after this lane (Animato autopost) added animato_autopost; 813 after braindispatch F3 added run_command; 814 after this lane (human-character-video) added character_video. 910 at 95452d6 (2026-12-12 stale-numbers audit; the pin now imports tests.registry_census.TOOL_CENSUS).
+        assert len(registry._tools) == TOOL_CENSUS  # pinned census — tests/registry_census.py
         assert "tonal_g2p" in registry._tools
 
     def test_tool_tonal_g2p_arpabet_action(self):

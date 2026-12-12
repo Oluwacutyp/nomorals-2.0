@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 
+from tests.registry_census import PUBLIC_COMMAND_CENSUS
+
 # A recorded WolframAlpha v2/query JSON body (shape, not a live call):
 # "integrate x^2" with an Input pod, a Result pod and one assumption.
 WOLFRAM_FIXTURE = {
@@ -274,7 +276,7 @@ class TestChatRegistration:
         assert "compute" in CONTROL_COMMANDS
         assert CONTROL_COMMANDS["compute"] == (1, None)
         assert "compute" in PUBLIC_COMMANDS
-        assert len(PUBLIC_COMMANDS) == 303
+        assert len(PUBLIC_COMMANDS) == PUBLIC_COMMAND_CENSUS
         assert "compute" in COMMAND_DETAILS
         assert "compute" in LIST_ONELINERS
         assert "compute" in [c for _, kinds in LIST_GROUPS

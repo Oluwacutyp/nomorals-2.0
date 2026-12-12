@@ -10,27 +10,29 @@ shard records its executed-vs-collected counts.
 
 ## Current measured shape
 
-- **Date:** 2026-12-10, HEAD `e6a9545`
-- **Test files:** 2,366 (`tests/test_*.py`)
-- **Test functions:** 49,160 (`def test_` in `tests/*.py`; 364 extra
-  `def test_` names are re-used across *different classes* in the same
-  file — those are distinct tests, not shadowed duplicates; the
+- **Date:** 2026-12-12, HEAD `95452d6`
+- **Test files:** 2,436 (`tests/test_*.py`)
+- **Test functions:** 50,491 test functions (`def test_` in
+  `tests/*.py`; names re-used across *different classes* in the same
+  file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo:** 2,041,057 non-blank, non-comment lines across
-  5,403 files (1,327,022 lines in `nomorals/` across 3,014 files)
-- **Tool census:** 820 tools (measured 2026-12-10 at HEAD `e6a9545`
-  in `/tmp/nm-venv` with numpy/Pillow installed): 820 names, 820
-  schemas, 0 failed modules, 0 aliases, 0 deprecated — see
-  `tests/test_audit_fix_policy.py`, which pins the census. (The
-  2026-11-29 census said 814; tools were added since. An earlier
-  2026-12-09 measurement in the same venv, before numpy/Pillow were
-  installed, was 789 names with 19 failed modules.)
+- **Python in repo:** 2,115,944 non-blank, non-comment lines across
+  5,520 files (1,376,645 lines in `nomorals/` across 3,059 files)
+- **Tool census:** 910 tools (measured 2026-12-12 at HEAD `95452d6`
+  with numpy/Pillow installed): 910 names, 910 schemas, 0 failed
+  modules, 0 aliases, 0 deprecated, 74 needs-brain — pinned in
+  `tests/registry_census.py`, proven live by
+  `tests/test_audit_fix_policy.py`, and every count on this page is
+  re-derived by `tests/test_stale_numbers.py`. (History: 814 on
+  2026-11-29, 820 on 2026-12-10 at `e6a9545`; a bare venv without
+  numpy/Pillow reads low — 789 names with 19 failed modules measured
+  2026-12-09.)
 - **How counted:** `scripts/count_lines.py` for lines and
   `grep -rhE '^\s*(async )?def test_' tests | wc -l` for test
   functions — same method `scripts/count_claims.py` uses for the
-  README numbers, so the counts cannot drift without that script
-  disagreeing.
+  README numbers, and `tests/test_stale_numbers.py` asserts the docs
+  equal the derived counts, so they cannot drift silently.
 
 ## Retired measurement — do not carry forward
 

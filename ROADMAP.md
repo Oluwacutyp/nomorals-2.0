@@ -3,30 +3,33 @@
 Status as of the current commit. Verified means covered by a test that runs
 offline in CI, or executed by hand with the result recorded here.
 
-## Verified live counts (2026-12-10, HEAD e6a9545)
+## Verified live counts (2026-12-12, HEAD 95452d6)
 
-Derived from the code, not hand-edited (M-20): `tests/test_audit_fix_docs.py`
-pins these numbers from a fresh in-memory migration on every run. A manual
+Derived from the code, not hand-edited (M-20): the pinned census
+lives in `tests/registry_census.py`, `tests/test_audit_fix_docs.py`
+proves the schema numbers from a fresh in-memory migration, and
+`tests/test_stale_numbers.py` derives every count quoted in the docs
+and fails on a stale one (owner ruling, 2026-12-12). A manual
 override exists for exceptional cases only — set `NM_DOCS_MANUAL_COUNTS=1`
 when running `scripts/count_claims.py` and the script prints the manual
 numbers with a warning instead of the measured ones; the override must
 never be used to inflate a count.
 
-packages: 105
-schema version: 91
-migrations: 91
-tables: 125 real (153 total incl. FTS shadow tables)
+packages: 106
+schema version: 96
+migrations: 96
+tables: 128 real (156 total incl. FTS shadow tables)
 
 How counted: `packages` = sub-directories of `nomorals/` excluding
-`__pycache__` (105) plus 16 top-level `.py` modules = 121 entries total;
+`__pycache__` (106) plus 16 top-level `.py` modules = 122 entries total;
 `schema version` = `max(version)` in `nomorals/storage/migrations.py`
-(`MIGRATIONS`, 91 entries) and a freshly migrated database's
-`schema_migrations` table (91 rows, `integrity_check()` = ok);
+(`MIGRATIONS`, 96 entries) and a freshly migrated database's
+`schema_migrations` table (96 rows, `integrity_check()` = ok);
 `tables` = tables of a database migrated from empty through the
 production migration path, excluding FTS5 shadow tables
 (`*_fts`, `*_fts_config`, `*_fts_content`, `*_fts_data`, `*_fts_docsize`,
-`*_fts_idx`), `sqlite_sequence`, and `schema_migrations*` — 125 real of
-153 total tables. A long-lived deployment database carries additional
+`*_fts_idx`), `sqlite_sequence`, and `schema_migrations*` — 128 real of
+156 total tables. A long-lived deployment database carries additional
 runtime-created tables beyond the migration set, so its raw count runs
 higher; the pinned number is the fresh-migration count, reproducible
 from this tree alone.
@@ -58,38 +61,44 @@ does not:
 
 ## Done
 
-### L1 Core — `nomorals/core/` (14 modules, 105 tests)
+Layer snapshots from when each layer landed; module/test counts
+that used to head these sections went stale and were removed
+2026-12-12 — current counts live in the census above and are
+derived by `tests/test_stale_numbers.py`.
+
+### L1 Core — `nomorals/core/`
 Config with profile inheritance and env override, typed error hierarchy with
 retryability, retry with jittered backoff, token-bucket rate limiter, capability
 policy with narrowing inheritance and confirmation tokens, event bus, structured
 logging with secret redaction, ULID ids, monotonic clock, stdlib HTTP client with
 resumable range downloads.
 
-### L2 Storage — `nomorals/storage/` (86 tests)
-Thread-local pooled connections, 91 forward-only checksummed migrations to 125
-real tables (153 incl. FTS5 shadow tables), FTS5 full-text search with query building and snippets, vector store with
+### L2 Storage — `nomorals/storage/`
+Thread-local pooled connections, 96 forward-only checksummed migrations to 128
+real tables (156 incl. FTS5 shadow tables), FTS5 full-text search with query building and snippets, vector store with
 pure-Python cosine and an IVF path above 512 rows, content-addressed blob store
 with dedup and refcounting, durable work queue with leases and dead-lettering,
 versioned gzip backups with git push and restore.
 
-Verified: schema version 91, `integrity_check()` clean, 13500 B blob → 159 B (ratio
+Verified: schema version 96 (fresh migration, 2026-12-12), `integrity_check()` clean, 13500 B blob → 159 B (ratio
 0.012), backup gunzips to a valid `SQLite format 3` header and restores clean.
 
-### L3 Cognition — `memory/`, `llm/` (57 tests)
+### L3 Cognition — `memory/`, `llm/`
 Four-store memory behind one façade, feature-hashing embeddings with stemming,
 provider router with health/cooldown/failover, model registry with promotion
 gate, resumable SHA-256-verified HF downloader.
 
-### L4 Capability — `nomorals/tools/` (39 tests)
-20 tools across filesystem, sandboxed shell, web, parsers, vision, media. Stdlib
+### L4 Capability — `nomorals/tools/`
+Tools across filesystem, sandboxed shell, web, parsers, vision, media
+(910 registered at 95452d6 — see the census above). Stdlib
 parsers for PDF, DOCX, XLSX, ODT, EPUB, HTML, CSV, JSON.
 
-### L5 Agents — `nomorals/agents/` (44 tests)
+### L5 Agents — `nomorals/agents/`
 Task DAG with cycle rejection, hybrid thread/process/async runtime, budgets with
 halving inheritance, supervisor restart ladder, master orchestrator with plan
 repair, 10 role agents.
 
-### L6 Missions — `nomorals/missions/` (37 tests)
+### L6 Missions — `nomorals/missions/`
 Crash-resumable long-running goals. State, plan, progress, and budget persist to
 SQLite; checkpoints are append-only so a torn write cannot lose the previous
 state. `resume_all()` continues every interrupted mission on startup.
@@ -103,7 +112,7 @@ The guarantee is at-least-once, not exactly-once: if the process dies after a
 step completes but before the checkpoint lands, that step repeats. Steps must be
 idempotent or record their own completion.
 
-### L3 Training — `nomorals/training/` (54 tests)
+### L3 Training — `nomorals/training/`
 Dataset codecs (ChatML/Alpaca/ShareGPT/OpenAI), a BPE tokenizer trained from
 scratch in stdlib, simhash dedup and quality filtering, a native pure-Python
 next-token trainer with analytic gradients, and a run registry wired to the
@@ -118,7 +127,7 @@ The native trainer is a single-hidden-layer softmax, not a transformer. It exist
 so the self-improvement loop is exercisable on a phone with nothing installed;
 when torch is present it should be the backend instead.
 
-### L4 Social — `nomorals/social/` (46 tests)
+### L4 Social — `nomorals/social/`
 Multi-platform publishing on official APIs only. One call fans out across every
 connected account on the L5 thread pool, with per-platform failure isolation.
 
@@ -135,7 +144,7 @@ Bulk posting requires a confirmation token. `social.bulk` is a confirmable
 capability, so a prompt-injected agent cannot blast every connected account on its
 own authority; `publish()` now takes the token and a test asserts the refusal.
 
-### L7 Surface — `cli.py`, `api/server.py`, `tui/` (46 TUI tests)
+### L7 Surface — `cli.py`, `api/server.py`, `tui/`
 CLI, a threaded stdlib HTTP API with bearer auth, and a curses TUI. All three
 executed end to end.
 
@@ -153,7 +162,7 @@ Ordered by value, not by effort.
 
 (Removed 2026-12-09, M-20: the two entries that used to sit here were
 stale. `nomorals/storage/models.py` exists in the tree, and the L7 TUI
-exists — `nomorals/tui/` plus 46 TUI tests, documented in "Done / L7
+exists — `nomorals/tui/`, documented in "Done / L7
 Surface" above. Stale "Not done" blocks are deleted, not left to
 contradict the "Done" section.)
 

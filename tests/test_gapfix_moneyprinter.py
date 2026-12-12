@@ -19,6 +19,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.registry_census import TOOL_CENSUS
+
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))
 
@@ -435,7 +437,7 @@ def test_retime_without_run_artifacts(tmp_path):
 def test_make_short_tool_registered():
     registry = ToolRegistry()
     registry.register_builtins()
-    assert len(registry._tools) == 884  # 814: human-character-video lane added character_video
+    assert len(registry._tools) == TOOL_CENSUS  # pinned census — tests/registry_census.py
     assert "make_short" in registry._tools
     spec = registry._tools["make_short"]
     assert "Edge TTS" in spec.description

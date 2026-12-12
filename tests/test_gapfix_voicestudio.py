@@ -28,6 +28,7 @@ from nomorals.voice.voicestudio import (
     VoiceStudioError,
     engine_license,
 )
+from tests.registry_census import TOOL_CENSUS
 
 FAKE_SCHEMA = {
     "openapi": "3.0.0",
@@ -486,9 +487,9 @@ def _tool_fn():
     return _TOOL_SPEC
 
 
-def test_tool_registered_810():
+def test_tool_registered_matches_census():
     spec, registry = _tool_fn()
-    assert len(registry._tools) == 884  # 814: human-character-video lane added character_video
+    assert len(registry._tools) == TOOL_CENSUS  # pinned census — tests/registry_census.py
     assert "base_url" not in spec.parameters
     assert "url" not in spec.parameters
 

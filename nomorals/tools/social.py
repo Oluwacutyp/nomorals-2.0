@@ -1,6 +1,7 @@
 """Social tools for the spine — the brain's hands on every chat platform.
 
-The problem: 282 tools existed but NONE could send a message, read chat
+The problem: hundreds of tools existed (282 then; 910 at 95452d6)
+but NONE could send a message, read chat
 history, or list chats. The spine (tool_loop) could think about social
 but never act on it. Social was command-driven, not capability-driven.
 

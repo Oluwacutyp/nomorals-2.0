@@ -35,6 +35,7 @@ from nomorals.browser.sessions import (
 from nomorals.browser.takeover import TakeoverConfig, TakeoverManager
 from nomorals.core.errors import ToolError
 from nomorals.social.chat.base import ChatRef, SendResult
+from tests.registry_census import TOOL_CENSUS
 
 # -- fakes --------------------------------------------------------------------
 
@@ -548,7 +549,7 @@ def test_tool_count_is_787_after_browser_watch():
     registry.register_builtins()
     # 786 after audit N4 added build_swarm; 801 after gapfix124 added
     # browser_watch.
-    assert len(registry._tools) == 884  # 814: human-character-video lane added character_video
+    assert len(registry._tools) == TOOL_CENSUS  # pinned census — tests/registry_census.py
     assert registry.get("browser_watch") is not None
 
 

@@ -43,6 +43,7 @@ from nomorals.core.inference_jobs import (
 from nomorals.core.policy import CapabilitySet
 from nomorals.storage.db import Database
 from nomorals.tools.registry import ToolRegistry
+from tests.registry_census import TOOL_CENSUS
 
 S = InferenceJobStatus
 LIVE = (S.PENDING, S.STARTED, S.ATTEMPT_FAILED)
@@ -767,10 +768,10 @@ class ApiJobTests(unittest.TestCase):
             self.assertIn((method, path), routes)
             self.assertTrue(routes[(method, path)]["description"])
 
-    def test_tool_count_stays_810(self) -> None:
+    def test_tool_count_stays_matches_census(self) -> None:
         registry = ToolRegistry(SimpleNamespace())
         registry.register_builtins()
-        self.assertEqual(len(registry._tools), 814)  # 814: human-character-video lane added character_video
+        self.assertEqual(len(registry._tools), TOOL_CENSUS)  # pinned census — tests/registry_census.py
 
 
 if __name__ == "__main__":

@@ -18,6 +18,13 @@ import re
 import tempfile
 import unittest
 
+from tests.registry_census import (
+    MIGRATION_CENSUS,
+    REAL_TABLE_CENSUS,
+    SCHEMA_VERSION,
+    TOTAL_TABLE_CENSUS,
+)
+
 REPO = pathlib.Path(__file__).resolve().parent.parent
 TESTS = REPO / "tests"
 
@@ -85,10 +92,10 @@ class TestSchemaPin(unittest.TestCase):
             db = Database(pathlib.Path(tmp) / "fresh.db")
             try:
                 summary = db.migrate()
-                self.assertEqual(summary.version, 91)
-                self.assertEqual(latest_version(), 91)
-                self.assertEqual(len(MIGRATIONS), 91)
-                self.assertEqual(len(summary.applied), 91)
+                self.assertEqual(summary.version, SCHEMA_VERSION)
+                self.assertEqual(latest_version(), SCHEMA_VERSION)
+                self.assertEqual(len(MIGRATIONS), MIGRATION_CENSUS)
+                self.assertEqual(len(summary.applied), MIGRATION_CENSUS)
                 rows = db.query(
                     "SELECT name FROM sqlite_master WHERE type='table'")
                 names = [r["name"] for r in rows]
@@ -100,8 +107,8 @@ class TestSchemaPin(unittest.TestCase):
                                 "_fts", "_fts_config", "_fts_content",
                                 "_fts_data", "_fts_docsize", "_fts_idx")))
                 real = [n for n in names if not is_shadow(n)]
-                self.assertEqual(len(real), 125)
-                self.assertEqual(len(names), 153)
+                self.assertEqual(len(real), REAL_TABLE_CENSUS)
+                self.assertEqual(len(names), TOTAL_TABLE_CENSUS)
             finally:
                 db.close()
 
@@ -163,7 +170,7 @@ class TestArchitectureDerivedFromLayering(unittest.TestCase):
     def test_section1_counts_and_no_unmapped_paragraph(self):
         layering = _load_layering()
         arch = (REPO / "ARCHITECTURE.md").read_text(encoding="utf-8")
-        self.assertIn("105 packages", arch)
+        self.assertIn(f"{len(layering.LAYERS)} packages", arch)
         self.assertIn(f"{len(layering.MODULE_PINS)} `MODULE_PINS`", arch)
         self.assertIn(f"{len(layering.KNOWN_VIOLATIONS)} grandfathered",
                       arch)

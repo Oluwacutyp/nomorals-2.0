@@ -33,6 +33,7 @@ from nomorals.social.chat.control import (
     parse_control,
 )
 from nomorals.social.chat.telegram_menu import validate_menu
+from tests.registry_census import PUBLIC_COMMAND_CENSUS
 from tests.test_gapfix_museum_command import (
     _msg,
     _RecordingGateway,
@@ -94,7 +95,7 @@ class MuseumSendRegistrationTest(unittest.TestCase):
         self.assertNotIn("museum", PUBLIC_COMMANDS)
         self.assertFalse(caller_may_run("museum", False))
         self.assertTrue(caller_may_run("museum", True))
-        self.assertEqual(len(PUBLIC_COMMANDS), 319)
+        self.assertEqual(len(PUBLIC_COMMANDS), PUBLIC_COMMAND_CENSUS)
 
 
 class MuseumSendCommandTest(unittest.TestCase):

@@ -32,6 +32,7 @@ from nomorals.tools.registry import (
     _tool_call_names_in_tree,
     _verb_branches,
 )
+from tests.registry_census import TOOL_CENSUS
 
 #: One built registry, shared by the live tests that need rule 3
 #: (tool-name dispatch resolves through it). register_builtins +
@@ -509,12 +510,12 @@ class CensusSampleTests(unittest.TestCase):
                 kind, _handler(kind), registry=registry)
             self.assertEqual(decision.mode, "needs_brain", kind)
 
-    def test_registry_stays_812(self):
+    def test_registry_stays_matches_census(self):
         # Pin tracks the slice-1 ship base (b46dc7de, 2026-11-29).
         # The count moves when tools are added, never because of
         # the derivation itself — 812 -> 813 in slice 3 (F3,
         # gapfix174), which adds the run_command bridge tool.
-        self.assertEqual(len(_shared_registry()._tools), 814)
+        self.assertEqual(len(_shared_registry()._tools), TOOL_CENSUS)
 
     def test_branch_function_returns_none_without_branch_or_else(self):
         # A verb with no branch and no else has no path to analyze

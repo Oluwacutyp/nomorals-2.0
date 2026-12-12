@@ -1683,8 +1683,8 @@ def _fn_model_backed(fn: Any, *, depth: int = 7,
     whole registry at 6, 7 and 8): depth 6 missed exactly one real
     chain — the ``dj`` TOOL's 7-hop path (dj -> start_live_set ->
     LiveSet.start -> _run -> _dig_crate -> MusicCreator.compose ->
-    model call). Depth 7 flips ONLY ``dj`` (71 -> 72 needs-brain,
-    nothing lost) and depth 8 flips nothing more, so 7 is the exact
+    model call). Depth 7 flips ONLY ``dj`` (71 -> 72 needs-brain
+    at that census, nothing lost; 74 of 910 at 95452d6) and depth 8 flips nothing more, so 7 is the exact
     bound: the tool now agrees with the ``dj`` KIND, which already
     flipped at depth 6 via the shorter handler path. Slice 2's note
     that depth 7 would also flip ``arena`` was stale — return-value

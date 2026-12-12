@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import pytest
 
+from tests.registry_census import PUBLIC_COMMAND_CENSUS
+
 JSON_DOC = '{"name": "devon", "tags": ["a", "b"], "nested": {"x": 1, "y": [true, null]}}'
 JSON_PRETTY = """{
   "name": "devon",
@@ -651,4 +653,4 @@ class TestChatAndCli:
         assert "fmt" in PUBLIC_COMMANDS
         assert CONTROL_COMMANDS["fmt"] == (1, None)
         assert "fmt" in COMMAND_DETAILS
-        assert len(PUBLIC_COMMANDS) == 303
+        assert len(PUBLIC_COMMANDS) == PUBLIC_COMMAND_CENSUS

@@ -17,6 +17,7 @@ from nomorals.community.welcome_moderation import (
     Moderator,
 )
 from nomorals.social.chat.group_surface import GroupStore, GroupSurface
+from tests.registry_census import CONTROL_COMMAND_CENSUS, PUBLIC_COMMAND_CENSUS
 
 KEY = "telegram-bot:-1001"
 KEY2 = "telegram-bot:-1002"
@@ -497,8 +498,8 @@ def test_registration():
         assert kind in LIST_ONELINERS, kind
         assert any(kind in kinds for _, kinds in _HELP_GROUPS), kind
         assert any(kind in kinds for _, kinds in LIST_GROUPS), kind
-    assert len(PUBLIC_COMMANDS) == 306
-    assert len(CONTROL_COMMANDS) == 713
+    assert len(PUBLIC_COMMANDS) == PUBLIC_COMMAND_CENSUS
+    assert len(CONTROL_COMMANDS) == CONTROL_COMMAND_CENSUS
     # 303/711 were already stale on pristine 7b4649f (measured
     # 305/712 there); 306/713 = those + /fedsync, the one real
     # command added here.

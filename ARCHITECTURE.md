@@ -30,9 +30,9 @@ single model vendor.
 
 Strictly layered. Lower layers never import higher layers. Dependencies point downward only.
 
-Diagram regenerated 2026-12-10 at HEAD `e6a9545` from
-`tests/test_layering.py` (`LAYERS`: 105 packages, 105 `MODULE_PINS`,
-9 grandfathered pairs — see that file for the authoritative map;
+Diagram regenerated 2026-12-12 at HEAD `95452d6` from
+`tests/test_layering.py` (`LAYERS`: 106 packages, 108 `MODULE_PINS`,
+21 grandfathered pairs — see that file for the authoritative map;
 this diagram is a rendering of it, not a second source of truth).
 
 ```
@@ -57,7 +57,7 @@ this diagram is a rendering of it, not a second source of truth).
 │                    media_edit · music_sources · offline · plugins ·      │
 │                    property · recruitment · research · scheduler ·       │
 │                    skills · social · sources · studio · tools ·          │
-│                    vision · voice · web · webgames · wiki                 │
+│                    music · vision · voice · web · webgames · wiki         │
 ├───────────────────────────────────────────────────────────────────────────┤
 │ L3  COGNITION      cognition · i18n · llm · matching · memory · planning  │
 │                    retrieval · security · ta · training                   │
@@ -71,10 +71,10 @@ this diagram is a rendering of it, not a second source of truth).
 └───────────────────────────────────────────────────────────────────────────┘
 ```
 
-Per-module pins (`MODULE_PINS`, 105 entries) place individual modules
+Per-module pins (`MODULE_PINS`, 108 entries) place individual modules
 at their true layer when the package is too coarse a unit (e.g.
 `nomorals.agency.sourcehealth` at L3, `nomorals.agency.wiring` at L5).
-Grandfathered upward imports (`KNOWN_VIOLATIONS`, 9 pairs) each carry
+Grandfathered upward imports (`KNOWN_VIOLATIONS`, 21 pairs) each carry
 a repair-by date (`KNOWN_VIOLATION_EXPIRY`, 2027-06-30) and fail the
 test when the date passes. Dynamic imports of `nomorals.*` are frozen
 by a separate ratchet (`KNOWN_DYNAMIC_IMPORTS`) because the static
@@ -257,14 +257,14 @@ No-morals-ai/
 │   ├── devon.py           DevonAgent: plan → run tools → persist each step →
 │   │                      digest → reply (brain optional; gateway optional)
 │   ├── partner/           the partner runtime — the chat brain's home:
-│   │   ├── runtime.py     the 446-branch slash-command dispatch chain
+│   │   ├── runtime.py     the 499-branch slash-command dispatch chain
 │   │   ├── brain.py       PartnerBrain (generate_with_tools — the tool loop)
 │   │   ├── brain_dispatch.py  brain-in-front-of-dispatch: classifies every
-│   │   │                  command from the live code; 72 of 820 tools need
+│   │   │                  command from the live code; 74 of 910 tools need
 │   │   │                  the brain; no pasted table, derivation only
 │   │   ├── tool_loop.py   the tool loop (bounded listing; media turns carry
 │   │   │                  media_notes as the goal when there is no text)
-│   │   ├── runtime_group.py   group surface: 120 _control_* handlers
+│   │   ├── runtime_group.py   group surface: 127 _control_* handlers
 │   │   │                  (economy, quests, shop, property, moderation)
 │   │   ├── runtime_games.py   /game verbs (arena, profile, shop, board)
 │   │   ├── runtime_media.py   /play, /music label, downloads, stages
@@ -303,9 +303,12 @@ No-morals-ai/
 └── docs/                      deployment, termux, models, security
 ```
 
-`nomorals/` holds 105 packages (measured 2026-12-10 at HEAD `e6a9545`;
+`nomorals/` holds 106 packages (measured 2026-12-12 at HEAD `95452d6`;
 `tests/test_layering.py::TestLayering::test_no_unmapped_packages`
-re-asserts the count and that every package has a layer on every run).
+re-asserts the count and that every package has a layer on every run;
+`music/` shipped unmapped and was layered L4 in the 2026-12-12
+stale-numbers audit, its four upward imports into `connectors`
+grandfathered in `KNOWN_VIOLATIONS` with a repair-by date).
 The tree above shows the load-bearing ones; the rest are
 single-purpose organs under the same layering rule. There are NO
 unmapped top-level packages anymore (CR-15, fixed 2026-12-09): every
@@ -609,7 +612,7 @@ Tracked honestly in `ROADMAP.md`. Legend: ✅ implemented & tested · 🟡 imple
 | L4    | media/* + music     | ✅ six-source lyrics, sources registry, label + BeatProducer |
 | L4    | voice/*             | ✅ DiffSinger singing (bank provisioned per machine) |
 | L5    | agents/*            | ✅     |
-| L5    | agents/partner/*    | ✅ brain dispatch, DevonAgent, 446-branch chain, 72 needs-brain |
+| L5    | agents/partner/*    | ✅ brain dispatch, DevonAgent, 499-branch chain, 74 of 910 tools needs-brain |
 | L5    | codews/*            | ✅     |
 | L6    | missions/*          | 🟡     |
 | L7    | cli, api            | ✅ (`POST /chat`, `POST /tools/call`, `POST /agents/run`, `GET /stream` SSE) |

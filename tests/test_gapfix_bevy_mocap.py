@@ -74,6 +74,7 @@ from nomorals.media.rig import default_remap, default_rig
 from nomorals.media.rig.session import RigSession
 from nomorals.media.show import Show, reset_shows
 from nomorals.tools.registry import ToolRegistry
+from tests.registry_census import TOOL_CENSUS
 
 _CSV = """timecode, blendshapecount, EyeBlinkLeft, JawOpen, HeadZ, HeadX
 00:00:00:00, 4, 0.5, 0.4, -0.5, 0.5
@@ -697,7 +698,7 @@ def _tool(registry, **kwargs):
 def test_tool_count_is_787_after_facemcap():
     registry = ToolRegistry(SimpleNamespace())
     registry.register_builtins()
-    assert len(registry._tools) == 884  # 814: human-character-video lane added character_video
+    assert len(registry._tools) == TOOL_CENSUS  # pinned census — tests/registry_census.py
     assert "facemcap" in registry._tools
 
 

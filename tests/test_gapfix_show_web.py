@@ -42,6 +42,7 @@ from nomorals.media.vtuber.act import Act
 from nomorals.media.vtuber.character import Character
 from nomorals.media.vtuber.plugin import attach_performance
 from nomorals.tools.registry import ToolRegistry
+from tests.registry_census import TOOL_CENSUS
 
 # -- fixtures ---------------------------------------------------------
 
@@ -510,4 +511,4 @@ def test_chat_web(tmp_path: Path) -> None:
 
 def test_registry_tool_count(tmp_path: Path) -> None:
     registry = _tool_registry(tmp_path)
-    assert len(registry._tools) == 884  # 814: human-character-video lane added character_video
+    assert len(registry._tools) == TOOL_CENSUS  # pinned census — tests/registry_census.py

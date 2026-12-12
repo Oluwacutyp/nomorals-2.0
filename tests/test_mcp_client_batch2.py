@@ -20,6 +20,8 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
+from tests.registry_census import TOOL_CENSUS
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from nomorals.core.config import MCPServerEntry, Settings, load_settings  # noqa: E402
@@ -314,7 +316,7 @@ class Batch2OverrideTransportTests(unittest.TestCase):
 
 
 class Batch2ToolSurfaceTests(unittest.TestCase):
-    def test_no_new_brain_tool_registry_stays_810(self):
+    def test_no_new_brain_tool_registry_matches_census(self):
         # 794, not 789: the trendclip port added 5 tools
         # 789, not 788: the D5 (walabel) ship's whatsapp_account_label tool landed
         # after this pin's base (parent re-bump, 2026-11-25).
@@ -323,8 +325,9 @@ class Batch2ToolSurfaceTests(unittest.TestCase):
         registry.register_builtins()
         # 833 on main 71bdbb6d8 (the pin was stale at 814, then at 820;
         # five merged branches added 13 tools) + 4 MCP brain tools
-        # (mcp_resources, mcp_prompts, mcp_manage, mcp_server_info).
-        self.assertEqual(len(registry._tools), 837)
+        # (mcp_resources, mcp_prompts, mcp_manage, mcp_server_info);
+        # 910 at 95452d6 (2026-12-12 stale-numbers audit).
+        self.assertEqual(len(registry._tools), TOOL_CENSUS)
         for name in ("mcp_call", "mcp_list_tools", "mcp_status",
                      "mcp_resources", "mcp_prompts", "mcp_manage",
                      "mcp_server_info"):

@@ -47,6 +47,7 @@ from nomorals.core.http import HttpClient, ProxyExhaustedError, RequestError
 from nomorals.tools import proxylab as PL
 from nomorals.tools.proxylab import ProxyRotationManager
 from nomorals.tools.registry import ToolRegistry
+from tests.registry_census import TOOL_CENSUS
 
 _PROXY_ENV_VARS = ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY",
                    "ALL_PROXY", "all_proxy", "no_proxy", "NO_PROXY",
@@ -410,7 +411,7 @@ class TestToolAndCliSurface(_RotationCase):
             reg.call("proxy_rotate", action="stop")
         self.assertIsNone(core_http.get_proxy_resolver())
 
-    def test_registry_tool_count_still_810(self) -> None:
+    def test_registry_tool_count_still_matches_census(self) -> None:
         # No new brain tool was added by this lane (the proxy_rotate
         # tool gained a parameter, not a new registration).
         # 794, not 787: the trendclip port (gapfix163) added 5 tools
@@ -423,7 +424,7 @@ class TestToolAndCliSurface(_RotationCase):
         # after this lane's base (parent re-bump, 2026-11-24).)
         reg = ToolRegistry(context=_ctx(self.tmp))
         reg.register_builtins()
-        self.assertEqual(len(reg._tools), 812)  # trendclip adds 5 tools
+        self.assertEqual(len(reg._tools), TOOL_CENSUS)  # pinned census — tests/registry_census.py
 
     def _run_cli(self, ctx, **fields):
         base = {"proxy_action": "", "proxy_sources_action": "",

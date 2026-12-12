@@ -17,6 +17,8 @@ execution is always a fake ``run_fn``.
 
 from __future__ import annotations
 
+from tests.registry_census import PUBLIC_COMMAND_CENSUS
+
 PY_TRACEBACK = (
     "Traceback (most recent call last):\n"
     '  File "app.py", line 12, in <module>\n'
@@ -449,7 +451,7 @@ class TestRegistration:
         assert "devask" in CONTROL_COMMANDS
         assert CONTROL_COMMANDS["devask"] == (1, None)
         assert "devask" in PUBLIC_COMMANDS
-        assert len(PUBLIC_COMMANDS) == 303
+        assert len(PUBLIC_COMMANDS) == PUBLIC_COMMAND_CENSUS
         assert "devask" in COMMAND_DETAILS
         assert "/devask" in COMMAND_DETAILS["devask"]["usage"]
         assert "devask" in LIST_ONELINERS

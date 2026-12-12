@@ -1,7 +1,8 @@
 """Brain-driven tool-calling loop — the spine of the rebuild.
 
 The problem: the brain generated text but could never *use* the system's
-capabilities. 282 tools sat behind a registry the LLM couldn't reach.
+capabilities. Hundreds of tools (282 then; 910 at 95452d6) sat
+behind a registry the LLM couldn't reach.
 Everything was command-triggered, not capability-driven.
 
 The fix: a genuine ReAct-style loop. The LLM sees the full tool registry
@@ -455,7 +456,7 @@ class ToolCallingLoop:
         """Tool list for the prompt, filtered to what the actor may use.
 
         Ranked by relevance to the query (top 40) instead of dumping all
-        400+ tools — saves ~20k tokens per turn. The full-set view (no
+        every tool — saves ~20k tokens per turn. The full-set view (no
         query, or ranking unavailable/empty) comes from the registry's
         grouped_listing (doc 18 P6; consumed since public-surface
         fix 5): tools grouped by actual state — known down · rejected

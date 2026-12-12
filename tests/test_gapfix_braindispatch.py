@@ -25,6 +25,7 @@ from nomorals.agents.partner.brain_dispatch import (
     resolve_handler,
 )
 from nomorals.tools.registry import ToolRegistry, derive_tool_needs_brain
+from tests.registry_census import TOOL_CENSUS
 
 
 class CountingRouter:
@@ -98,7 +99,7 @@ def _passage(work: str, section: str, snippet: str) -> SimpleNamespace:
 class DerivationTests(unittest.TestCase):
     """The needs-brain flag is derived from the live implementation."""
 
-    def test_registry_stays_812(self):
+    def test_registry_stays_matches_census(self):
         # Pin tracks the ship base (18383381, 2026-11-29): the registry
         # grew 786 -> 812 from intervening ships between the slice-1
         # base (bab23991, Nov 25) and this ship — and 812 -> 813 in
@@ -108,7 +109,7 @@ class DerivationTests(unittest.TestCase):
         # itself).
         registry = ToolRegistry()
         registry.register_builtins()
-        self.assertEqual(len(registry._tools), 814)
+        self.assertEqual(len(registry._tools), TOOL_CENSUS)
 
     def test_vision_describe_needs_brain(self):
         # describe -> _vision_call -> router.describe_image(...)

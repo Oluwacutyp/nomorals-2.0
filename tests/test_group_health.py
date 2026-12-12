@@ -40,6 +40,7 @@ from nomorals.social.chat.group_surface import (
     GroupStore,
     GroupSurface,
 )
+from tests.registry_census import PUBLIC_COMMAND_CENSUS
 
 WA = "whatsapp:120363025000000@g.us"
 WA2 = "whatsapp:120363025000001@g.us"
@@ -504,7 +505,7 @@ class RegistryTests(unittest.TestCase):
 
     def test_public_count_pin(self):
         # 262 pre-digest; /digest adds one public command.
-        self.assertEqual(len(PUBLIC_COMMANDS), 303)
+        self.assertEqual(len(PUBLIC_COMMANDS), PUBLIC_COMMAND_CENSUS)
 
 
 if __name__ == "__main__":

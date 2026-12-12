@@ -38,6 +38,7 @@ from nomorals.media.videogen.movie_scenes import (
     parse_movie_script,
 )
 from nomorals.media.videogen.narration import scene_narration
+from tests.registry_census import PUBLIC_COMMAND_CENSUS
 
 SIZE = (640, 360)
 
@@ -522,4 +523,4 @@ def test_public_commands_include_movie():
     from nomorals.social.chat.control import PUBLIC_COMMANDS
 
     assert "movie" in PUBLIC_COMMANDS
-    assert len(PUBLIC_COMMANDS) == 303
+    assert len(PUBLIC_COMMANDS) == PUBLIC_COMMAND_CENSUS

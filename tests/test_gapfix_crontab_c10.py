@@ -37,6 +37,7 @@ from nomorals.scheduler.recurrence import (
 )
 from nomorals.scheduler.scheduler import CronParser
 from nomorals.storage.db import Database
+from tests.registry_census import TOOL_CENSUS
 
 # ── month names: CronSpec ────────────────────────────────────────────────
 
@@ -305,9 +306,9 @@ def test_cli_cron_refuses():
 
 # ── registry pin: no new tool ────────────────────────────────────────────
 
-def test_tool_count_still_810():
+def test_tool_count_still_matches_census():
     from nomorals.tools.registry import ToolRegistry
 
     registry = ToolRegistry(SimpleNamespace())
     registry.register_builtins()
-    assert len(registry._tools) == 884  # 814: human-character-video lane added character_video
+    assert len(registry._tools) == TOOL_CENSUS  # pinned census — tests/registry_census.py

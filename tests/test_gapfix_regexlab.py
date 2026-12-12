@@ -20,6 +20,8 @@ through an injected fake ``run_fn``.
 
 from __future__ import annotations
 
+from tests.registry_census import PUBLIC_COMMAND_CENSUS
+
 # ── parser / explainer ────────────────────────────────────────────────
 
 class TestParser:
@@ -712,4 +714,4 @@ class TestChatAndCli:
         assert "regex" in PUBLIC_COMMANDS
         assert CONTROL_COMMANDS["regex"] == (1, None)
         assert "regex" in COMMAND_DETAILS
-        assert len(PUBLIC_COMMANDS) == 303
+        assert len(PUBLIC_COMMANDS) == PUBLIC_COMMAND_CENSUS

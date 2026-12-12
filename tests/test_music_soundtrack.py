@@ -22,6 +22,7 @@ from nomorals.music_sources.placements import (
     placements_for_clip,
     play_handoff,
 )
+from tests.registry_census import PUBLIC_COMMAND_CENSUS
 
 
 @pytest.fixture()
@@ -282,7 +283,7 @@ class TestChatRegistration:
         assert "soundtrack" in CONTROL_COMMANDS
         assert CONTROL_COMMANDS["soundtrack"] == (1, None)
         assert "soundtrack" in PUBLIC_COMMANDS
-        assert len(PUBLIC_COMMANDS) == 303
+        assert len(PUBLIC_COMMANDS) == PUBLIC_COMMAND_CENSUS
         assert "soundtrack" in COMMAND_DETAILS
         assert "/soundtrack" in COMMAND_DETAILS["soundtrack"]["usage"]
         assert "soundtrack" in LIST_ONELINERS

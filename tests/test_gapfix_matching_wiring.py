@@ -30,6 +30,7 @@ from nomorals.matching import (
     Questionnaire,
 )
 from nomorals.matching.chat import control_match
+from tests.registry_census import TOOL_CENSUS
 
 
 def _ctx(tmp_path, surface="gig"):
@@ -244,7 +245,7 @@ class ToolReachabilityTests(unittest.TestCase):
             "matching", actor="test",
             capabilities=CapabilitySet.all(), **kwargs)
 
-    def test_tool_is_registered_and_count_is_806(self):
+    def test_tool_is_registered_and_count_is_matches_census(self):
         # 748 after the auth-plugin wiring added 5 tools (session_forge,
         # session_verify, payload_png_bomb, payload_svg_bomb,
         # payload_keylogger) on top of the bughunter port (lane 121).
@@ -267,7 +268,7 @@ class ToolReachabilityTests(unittest.TestCase):
         # this lane (audit N4) added build_swarm; 806 after gapfix119
         # added matching.
         self.assertIn("matching", self.registry._tools)
-        self.assertEqual(len(self.registry._tools), 810)
+        self.assertEqual(len(self.registry._tools), TOOL_CENSUS)
 
     def test_tool_daily_per_surface(self):
         import tempfile

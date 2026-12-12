@@ -23,6 +23,7 @@ from nomorals.agents.pumpdesk.board import (
 )
 from nomorals.agents.pumpdesk.calls import PumpCall
 from nomorals.agents.pumpdesk.desk import PumpDesk
+from tests.registry_census import TOOL_CENSUS
 
 
 def _mint(seed: int) -> str:
@@ -289,7 +290,7 @@ def test_tool_board_open_watch_mint(monkeypatch, tmp_path):
     desk = _seed_board_desk(tmp_path)
     reg = ToolRegistry(SimpleNamespace())
     reg.register_builtins()
-    assert len(reg._tools) == 884  # no new tool — board rides pumpdesk
+    assert len(reg._tools) == TOOL_CENSUS  # pinned census — tests/registry_census.py
     out = reg.call("pumpdesk", capabilities=CapabilitySet.of("db.read"), action="board").value
     assert [r["symbol"] for r in out["rows"]] == ["CAND", "COLD",
                                                  "GATED", "THIN"]

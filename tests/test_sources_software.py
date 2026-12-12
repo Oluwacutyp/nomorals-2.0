@@ -24,6 +24,7 @@ from nomorals.sources.software import (
     parse_search_page,
     resolve_slug,
 )
+from tests.registry_census import PUBLIC_COMMAND_CENSUS
 
 # ── fixtures: live-page shape, 2026-11-17 ──────────────────────────────────
 
@@ -395,7 +396,7 @@ def test_chat_command_registered():
     assert "alternatives" in CONTROL_COMMANDS
     assert CONTROL_COMMANDS["alternatives"] == (1, None)
     assert "alternatives" in PUBLIC_COMMANDS
-    assert len(PUBLIC_COMMANDS) == 303
+    assert len(PUBLIC_COMMANDS) == PUBLIC_COMMAND_CENSUS
     assert "alternatives" in COMMAND_DETAILS
     assert "alternatives" in LIST_ONELINERS
     assert "alternatives" in [c for _, kinds in LIST_GROUPS

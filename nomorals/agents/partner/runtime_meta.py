@@ -738,7 +738,7 @@ class RuntimeMetaMixin:
 
     def _control_status(self, tail: str = "") -> str:
         """The /status reply as a designed Card (presentation
-        Phase 3): the same facts the old eight-line dump carried,
+        Phase 3): the same facts the old plain dump carried,
         composed as titled State + Traffic stat blocks, with the
         degradation and failure-ledger lines surfacing ONLY when
         real. The card wears the STATUS surface's own fonts (owner

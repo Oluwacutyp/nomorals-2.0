@@ -1,0 +1,71 @@
+"""The one pinned census — every registry count, in exactly one place.
+
+Owner ruling (2026-12-12): "A system with stale numbers which are all
+results of your laziness and stale approaches even if is just text is
+not something to be trusted." Before this module, the tool census was
+hardcoded in 67 test pins at five different values (810 / 812 / 814 /
+837 / 884) while the live registry held 910 tools, the public-command
+census was pinned at 303 / 306 / 319 while the catalog held 319, and
+README / ARCHITECTURE / docs quoted a 2026-12-10 census (820 tools,
+72 needs-brain, schema v91) as if it were current. Every pin now
+imports its number from here, so a census move is a one-file edit plus
+the doc lines ``tests/test_stale_numbers.py`` derives and checks.
+
+These constants are a RATCHET, not a derivation: the live counts are
+measured from the code (``ToolRegistry().register_builtins()``, the
+control catalog, a fresh migration) and pinned here deliberately.
+When a lane moves a count, it updates the constant, the accounting
+line below, and the doc lines the stale-numbers test names — never
+lowers a pin to match a bare environment (the tool census needs the
+optional deps numpy/Pillow; without them modules fail to import and
+the count reads low, which is an environment limit, not a census).
+
+Measured 2026-12-12 at HEAD ``95452d6`` (stale-numbers audit):
+
+* tools: ``ToolRegistry().register_builtins()`` — 910 names, 910
+  schemas, 0 failed modules, 0 aliases, 0 deprecated; 74 of them
+  derive needs-brain (``derived_needs_brain`` over every name).
+  Pin history found in tree: 810 / 812 / 814 (2026-11-29 era),
+  820 (2026-12-10 census, e6a9545), 821 (+ ``registry`` tool),
+  833 (main 71bdbb6d8), 837 (+ 4 MCP brain tools), 884 (the most
+  recent pin wave), 910 now.
+* commands: ``CONTROL_COMMANDS`` 721 kinds, ``PUBLIC_COMMANDS`` 319
+  (275 named + 44 ``PUBLIC_GAME_COMMANDS``); 718 kinds are listed in
+  ``LIST_GROUPS`` (unlisted: mylist, save, thanks).
+* storage: schema v96, 96 migrations, a fresh migration lands 128
+  real tables (156 total incl. FTS shadow tables).
+"""
+
+from __future__ import annotations
+
+#: Live tool census: len(ToolRegistry().register_builtins()._tools).
+TOOL_CENSUS = 910
+
+#: Tools whose derived needs-brain flag is set, same registry.
+NEEDS_BRAIN_CENSUS = 74
+
+#: Chat command catalog: len(CONTROL_COMMANDS).
+CONTROL_COMMAND_CENSUS = 721
+
+#: Public (non-owner-only) commands: len(PUBLIC_COMMANDS).
+PUBLIC_COMMAND_CENSUS = 319
+
+#: Storage schema: max migration version / len(MIGRATIONS).
+SCHEMA_VERSION = 96
+MIGRATION_CENSUS = 96
+
+#: Fresh-migration table counts (real = excl. FTS shadow tables,
+#: sqlite_sequence and schema_migrations*).
+REAL_TABLE_CENSUS = 128
+TOTAL_TABLE_CENSUS = 156
+
+__all__ = [
+    "TOOL_CENSUS",
+    "NEEDS_BRAIN_CENSUS",
+    "CONTROL_COMMAND_CENSUS",
+    "PUBLIC_COMMAND_CENSUS",
+    "SCHEMA_VERSION",
+    "MIGRATION_CENSUS",
+    "REAL_TABLE_CENSUS",
+    "TOTAL_TABLE_CENSUS",
+]

@@ -47,6 +47,7 @@ from nomorals.social.mass_actions import (
     WhatsAppBridgeActor,
     parse_target,
 )
+from tests.registry_census import TOOL_CENSUS
 
 # ── small fakes ─────────────────────────────────────────────────────────────
 
@@ -703,11 +704,11 @@ def test_tool_scan_through_the_real_runtime(tmp_path):
     assert adapter.calls == []
 
 
-def test_tool_registry_count_is_804():
+def test_tool_registry_count_is_matches_census():
     from nomorals.tools.registry import ToolRegistry
 
     registry = ToolRegistry(SimpleNamespace())
     registry.register_builtins()
-    assert len(registry._tools) == 884  # 814: human-character-video lane added character_video
+    assert len(registry._tools) == TOOL_CENSUS  # pinned census — tests/registry_census.py
     assert "group_cleanup" in registry._tools
     assert registry.failed_modules() == []

@@ -50,6 +50,7 @@ from nomorals.media.facemesh.landmarks import (
 )
 from nomorals.media.facemesh.take import landmarks_to_take
 from nomorals.media.rig.rig import ARKIT_BLENDSHAPES as RIG_SHAPES
+from tests.registry_census import TOOL_CENSUS
 
 FIXTURES = Path(__file__).parent / "fixtures" / "facemesh"
 LANDMARKS = FIXTURES / "landmarks"
@@ -477,7 +478,7 @@ def test_tool_count_is_787_after_facemesh():
     from nomorals.tools.registry import ToolRegistry
     registry = ToolRegistry(SimpleNamespace())
     registry.register_builtins()
-    assert len(registry._tools) == 884  # 814: human-character-video lane added character_video
+    assert len(registry._tools) == TOOL_CENSUS  # pinned census — tests/registry_census.py
     assert "facemesh" in registry._tools
 
 

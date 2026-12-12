@@ -32,6 +32,7 @@ from nomorals.social.pairing import (
     PairingRegistry,
     label_state_line,
 )
+from tests.registry_census import TOOL_CENSUS
 
 # ── fakes ──────────────────────────────────────────────────────────
 
@@ -716,13 +717,13 @@ def test_pairing_web_rename_and_apply(tmp_path):
 
 # ── 8 · the brain tool ─────────────────────────────────────────────
 
-def test_brain_tool_registered_and_counts_789():
+def test_brain_tool_registered_and_counts_matches_census():
     from nomorals.tools.registry import ToolRegistry
 
     registry = ToolRegistry(SimpleNamespace())
     registry.register_builtins()
     assert "whatsapp_account_label" in registry._tools
-    assert len(registry._tools) == 884  # 814: human-character-video lane added character_video
+    assert len(registry._tools) == TOOL_CENSUS  # pinned census — tests/registry_census.py
 
 
 def test_brain_tool_renames_and_applies(tmp_path):

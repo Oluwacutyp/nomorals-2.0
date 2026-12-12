@@ -17,6 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from nomorals.social.chat.group_surface import GroupStore, GroupSurface
+from tests.registry_census import CONTROL_COMMAND_CENSUS, PUBLIC_COMMAND_CENSUS
 
 KEY = "telegram-bot:-1001"
 NOW = 1_800_000_000.0
@@ -709,12 +710,12 @@ def test_registry_counts_include_join_pipeline():
         assert kind in COMMAND_DETAILS
         assert any(kind in kinds for _, kinds in _HELP_GROUPS)
         assert any(kind in kinds for _, kinds in LIST_GROUPS)
-    assert len(PUBLIC_COMMANDS) == 306  # 303 was already stale
+    assert len(PUBLIC_COMMANDS) == PUBLIC_COMMAND_CENSUS  # pinned census — tests/registry_census.py
     # on pristine 7b4649f (measured 305 there); 306 = 305 + /fedsync.
     # 291 on pristine 2deb8285 + 11 Rose build-3 kinds (gapfix174):
     # tban, resetwarns, newfed, delfed, fban, funban, myfeds,
     # fedinfo, fedjoin, fedleave, fedadmin.
-    assert len(CONTROL_COMMANDS) == 713
+    assert len(CONTROL_COMMANDS) == CONTROL_COMMAND_CENSUS
     # 711 was already stale on pristine 7b4649f (measured 712
     # there); 713 = 712 + /fedsync, the one real command added
     # here.
