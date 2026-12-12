@@ -3557,46 +3557,40 @@ class ToolRegistry:
                 "module": "matching",
                 "error": f"{type(exc).__name__}: {exc}",
             })
-        try:
-            from ..media import music as _music, playback as _playback
-            from ..media import video as _video
-            from ..media import library as _library
-            from ..media import ace_step as _ace_step
-            from ..media import vocals as _vocals
-            from ..media import distribute as _distribute
-            from ..media import musicgen_chain as _musicgen_chain
-            from ..media import global_rhythm as _global_rhythm
-            from ..media import sonic_bible as _sonic_bible
-            from ..media import music_critique as _music_critique
-            from ..media import lora_global as _lora_global
-            from ..media.explore import tool as _explore_tool
-            from ..media import trellis as _trellis
-            from ..media import unirig as _unirig
-            from ..media import blender_live as _blender_live
-            from ..media import tonal_g2p as _tonal_g2p
-
-            for _mod in (_music, _playback, _library, _video,
-                         _ace_step, _vocals, _distribute,
-                         _musicgen_chain, _global_rhythm, _explore_tool,
-                         _sonic_bible, _music_critique, _lora_global,
-                         _trellis, _unirig, _blender_live, _tonal_g2p):
-                try:
-                    _mod.register(self)
-                except Exception as exc:  # noqa: BLE001 — module-level opt-out
-                    _log.warning("media tool module %r failed to register: %s: %s",
-                                 getattr(_mod, "__name__", _mod),
-                                 type(exc).__name__, exc)
-                    self._failed_modules.append({
-                        "module": getattr(_mod, "__name__", str(_mod)),
-                        "error": f"{type(exc).__name__}: {exc}",
-                    })
-        except Exception as exc:  # noqa: BLE001
-            _log.warning("media tool package failed to import: %s: %s",
-                         type(exc).__name__, exc)
-            self._failed_modules.append({
-                "module": "media",
-                "error": f"{type(exc).__name__}: {exc}",
-            })
+        # Per-module import+register: one media module failing to
+        # import must not deregister its siblings (the old single
+        # try-block meant one bad import killed all 17).
+        for _mod_name in (
+                "nomorals.media",  # media_hub orchestrator (was dead)
+                "nomorals.media.music", "nomorals.media.playback",
+                "nomorals.media.library", "nomorals.media.video",
+                "nomorals.media.ace_step", "nomorals.media.vocals",
+                "nomorals.media.distribute",
+                "nomorals.media.musicgen_chain",
+                "nomorals.media.global_rhythm",
+                "nomorals.media.explore.tool",
+                "nomorals.media.sonic_bible",
+                "nomorals.media.music_critique",
+                "nomorals.media.lora_global",
+                "nomorals.media.trellis", "nomorals.media.unirig",
+                "nomorals.media.blender_live",
+                "nomorals.media.tonal_g2p",
+                # Previously defined-but-never-registered (dead tools):
+                "nomorals.media.afrobeats",
+                "nomorals.media.deliverables",
+                "nomorals.media.model_license",
+                "nomorals.media.taste_model",
+        ):
+            try:
+                _mod = _importlib.import_module(_mod_name)
+                _mod.register(self)
+            except Exception as exc:  # noqa: BLE001 — module-level opt-out
+                _log.warning("media tool module %r failed to register: %s: %s",
+                             _mod_name, type(exc).__name__, exc)
+                self._failed_modules.append({
+                    "module": _mod_name,
+                    "error": f"{type(exc).__name__}: {exc}",
+                })
 
         # The universal music system (nomorals.music): search, download,
         # variants, lyrics, lyric video — one register() over the whole

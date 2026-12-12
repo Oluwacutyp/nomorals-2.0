@@ -1286,6 +1286,19 @@ def _parser() -> argparse.ArgumentParser:
     m_conv.add_argument("--wait", action="store_true",
                         help="with video: block until the background job finishes")
     m_conv.add_argument("--json", action="store_true", help="Output as JSON")
+    m_craft = media_sub.add_parser(
+        "craft", help="run a craft organ tool (anicraft/cadcraft/figcraft/designcraft/materialcraft/texturecraft/vectorcraft/soundcraft/craftfonts)")
+    m_craft.add_argument("tool", nargs="?", default="",
+                         help="craft tool or subpackage name; empty lists them")
+    m_craft.add_argument("craft_action", nargs="?", default="parity",
+                         help="tool action (default parity)")
+    m_craft.add_argument("--json", action="store_true", help="Output as JSON")
+    for _act, _help in (("status", "honest media standalone status: engines, backends, caps"),
+                        ("engines", "list every media sub-engine"),
+                        ("backends", "which media backends are present on this box"),
+                        ("caps", "effective media write caps (unlimited default)")):
+        _p = media_sub.add_parser(_act, help=_help)
+        _p.add_argument("--json", action="store_true", help="Output as JSON")
 
     trendops = sub.add_parser("trendops", aliases=CLI_ALIASES["trendops"],
         help="Trend-driven video editing: cut footage to a trend format",

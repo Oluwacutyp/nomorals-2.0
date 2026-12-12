@@ -141,6 +141,7 @@ def register(registry: Any) -> None:
                     "reply": f"created blank layout at {target}."}
         if action == "parity":
             result = run_layout_parity()
+            result.setdefault("ok", not result.get("failed"))
             failed = result["failed"]
             result["reply"] = (
                 f"designcraft parity: {result['passed']} passed, "
@@ -149,6 +150,7 @@ def register(registry: Any) -> None:
             return result
         if action == "attribution":
             result = verify_layout_attribution()
+            result.setdefault("ok", not result.get("failed"))
             failed = result["failed"]
             result["reply"] = (
                 f"designcraft attribution: {result['checked']} verified, "

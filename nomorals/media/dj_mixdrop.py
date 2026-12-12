@@ -33,6 +33,8 @@ _log = logging.getLogger(__name__)
 _SR = 22050
 PLAY_S = 120.0      # seconds of each track played in the mix
 CUE_SKIP_S = 8.0    # skip past cold intros
+#: Legacy suggested limits; env NM_DJ_MIXDROP_MAX_TRACKS /
+#: NM_DJ_MIXDROP_MAX_MINUTES set one (0/unset = unlimited).
 MAX_TRACKS = 8
 MAX_MIX_MINUTES = 25
 
@@ -275,7 +277,14 @@ def render_mixdrop(fetches: list[MixFetch], workdir: str | Path,
     if not good:
         return {"ok": False, "reason": "no tracks fetched",
                 "skipped": skipped}
-    good = good[:MAX_TRACKS]
+    from .caps import env_cap
+
+    _max_tracks = env_cap("NM_DJ_MIXDROP_MAX_TRACKS", 0)
+    if _max_tracks and len(good) > _max_tracks:
+        skipped += [{"query": f.query,
+                     "error": f"over NM_DJ_MIXDROP_MAX_TRACKS={_max_tracks}"}
+                    for f in good[_max_tracks:]]
+        good = good[:_max_tracks]
 
     # analyze each real track (DSP detection on fetched audio)
     analyses = []
@@ -334,10 +343,17 @@ def render_mixdrop(fetches: list[MixFetch], workdir: str | Path,
     if not mix:
         return {"ok": False, "reason": "render produced no audio",
                 "skipped": skipped}
-    # hard cap on mix length
-    max_n = int(_SR * 60 * MAX_MIX_MINUTES)
-    if len(mix) > max_n:
-        mix = mix[:max_n]
+    # Mix-length cap only when the user sets one (unlimited default);
+    # truncation is named in the result, never silent.
+    from .caps import env_cap as _env_cap
+
+    _max_minutes = _env_cap("NM_DJ_MIXDROP_MAX_MINUTES", 0)
+    truncated = False
+    if _max_minutes:
+        max_n = int(_SR * 60 * _max_minutes)
+        if len(mix) > max_n:
+            mix = mix[:max_n]
+            truncated = True
 
     name = re.sub(r"[^\w\-]+", "_", mix_name or
                   f"mixdrop_{int(time.time())}")[:40]
@@ -348,6 +364,7 @@ def render_mixdrop(fetches: list[MixFetch], workdir: str | Path,
     return {"ok": True, "path": out_path,
             "duration_s": round(len(mix) / _SR, 1),
             "tracklist": tracklist, "transitions": transitions,
+            "truncated": truncated,
             "skipped": skipped}
 
 

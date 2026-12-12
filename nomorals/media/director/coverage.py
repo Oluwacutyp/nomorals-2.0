@@ -33,6 +33,7 @@ _ASSESSMENT_KEYS = ("premise", "character", "dialogue", "visual", "pacing")
 #: their outline + opening/middle/end samples rather than truncated
 #: blind at the first N characters (the brain fits its own window
 #: too, but the reader should choose what it reads deliberately).
+# NM_DIRECTOR_READ_BUDGET overrides (0 = read whole script)
 _READ_BUDGET = 36_000
 
 
@@ -128,13 +129,16 @@ def _reading_sample(text: str, play: Screenplay | None) -> str:
     """What the reader reads: outline + full text if it fits, else a
     deliberate head/middle/tail sample (never a blind head-cut)."""
     outline = play.outline() if play and play.scenes else ""
-    if len(text) <= _READ_BUDGET:
+    from ..caps import env_cap
+
+    _budget = env_cap("NM_DIRECTOR_READ_BUDGET", _READ_BUDGET)
+    if not _budget or len(text) <= _budget:
         body = text
     else:
-        head = text[: _READ_BUDGET // 2]
-        mid_start = max(0, len(text) // 2 - _READ_BUDGET // 4)
-        middle = text[mid_start: mid_start + _READ_BUDGET // 4]
-        tail = text[-(_READ_BUDGET // 4):]
+        head = text[: _budget // 2]
+        mid_start = max(0, len(text) // 2 - _budget // 4)
+        middle = text[mid_start: mid_start + _budget // 4]
+        tail = text[-(_budget // 4):]
         body = (f"{head}\n\n[… middle sample …]\n{middle}"
                 f"\n\n[… final pages …]\n{tail}")
     return (f"SCENE OUTLINE:\n{outline}\n\nSCRIPT:\n{body}"

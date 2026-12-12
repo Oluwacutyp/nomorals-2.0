@@ -60,7 +60,12 @@ class Wall:
             raise CamWallError("a wall needs at least one camera",
                                kind="no_cameras")
         self.name = name
-        self.rows = max(1, min(int(rows), 6))
+        from ..caps import env_cap
+
+        _max_rows = env_cap("NM_CAMWALL_MAX_ROWS", 0)
+        self.rows = max(1, int(rows))
+        if _max_rows:
+            self.rows = min(self.rows, _max_rows)
         self.server = "local" if server == "local" else "remote"
         self.loop_interval_s = float(loop_interval_s)
         self.cameras = [Camera(cfg, cam_id=i)
@@ -310,10 +315,18 @@ class Wall:
         return self.status()
 
     def set_rows(self, rows: int) -> dict[str, Any]:
-        """Images per row in the wall view (1..6, the clone's range)."""
-        if not isinstance(rows, int) or rows < 1 or rows > 6:
+        """Images per row in the wall view (>=1; NM_CAMWALL_MAX_ROWS
+        optionally caps it — unlimited by default)."""
+        from ..caps import env_cap
+
+        _max_rows = env_cap("NM_CAMWALL_MAX_ROWS", 0)
+        if not isinstance(rows, int) or rows < 1 or (
+                _max_rows and rows > _max_rows):
             raise CamWallError(
-                f"camwall rows must be 1..6, got {rows!r}",
+                f"camwall rows must be >=1"
+                + (f" and <={_max_rows} (NM_CAMWALL_MAX_ROWS)"
+                   if _max_rows else "")
+                + f", got {rows!r}",
                 kind="bad_run")
         self.rows = rows
         return self.status()

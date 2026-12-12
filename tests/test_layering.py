@@ -911,6 +911,9 @@ DYNAMIC_IMPORT_LOADERS: frozenset[str] = frozenset({
 #: its pair. Measured 2026-12-09 at HEAD e6a9545.
 KNOWN_DYNAMIC_IMPORTS: frozenset[tuple[str, str]] = frozenset({
     ("nomorals/media/resolver.py", "nomorals.media.sources"),
+    # media façade lazy sub-engine access (same-package only,
+    # validated against SUBPACKAGES/_MEDIA_MODULES before import)
+    ("nomorals/media/__init__.py", ".{...}"),
     ("nomorals/missions/runner.py", "nomorals.os.mission_state"),
     ("nomorals/missions/wiring.py", "nomorals.os.mission_state"),
     ("nomorals/os/launcher/pipeline.py", "nomorals.version"),

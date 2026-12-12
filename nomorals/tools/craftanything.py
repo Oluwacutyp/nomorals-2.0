@@ -221,6 +221,7 @@ def register(registry: Any) -> None:
             return report
         if action == "parity":
             result = run_parity()
+            result.setdefault("ok", not result.get("failed"))
             result["reply"] = (
                 f"craftanything parity: {result['passed']} passed, "
                 f"{len(result['failed'])} failed"
@@ -229,6 +230,7 @@ def register(registry: Any) -> None:
             return result
         if action == "attribution":
             result = verify_attribution()
+            result.setdefault("ok", not result.get("failed"))
             result["reply"] = (
                 f"craftanything attribution: {result['checked']} verified, "
                 f"{len(result['failed'])} failed, "

@@ -124,12 +124,14 @@ def register(registry: Any) -> None:
         sources = list(sources or [])
         if action == "parity":
             result = run_material_parity()
+            result.setdefault("ok", not result.get("failed"))
             result["reply"] = (
                 f"materialcraft parity: {result['passed']} passed, "
                 f"{result['failed']} failed.")
             return result
         if action == "attribution":
             result = verify_material_attribution()
+            result.setdefault("ok", not result.get("failed"))
             result["reply"] = (
                 f"materialcraft attribution: {result['verified']} verified, "
                 f"{result['failed']} failed, {result['skipped']} skipped, "

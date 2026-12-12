@@ -111,6 +111,7 @@ def register(registry: Any) -> None:
             return summary
         if action == "parity":
             result = run_vectorcraft_parity()
+            result.setdefault("ok", not result.get("failed"))
             failed = [c["id"] for c in result["cases"]
                       if c["status"] == "fail"]
             result["reply"] = (
@@ -120,6 +121,7 @@ def register(registry: Any) -> None:
             return result
         if action == "attribution":
             result = verify_vectorcraft_attribution()
+            result.setdefault("ok", not result.get("failed"))
             result["reply"] = (
                 f"vectorcraft attribution: {result['checked']} "
                 f"verified, {result['failed']} failed, "

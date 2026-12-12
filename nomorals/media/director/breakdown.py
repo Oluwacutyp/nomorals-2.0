@@ -120,12 +120,21 @@ def _words(text: str) -> int:
 
 
 def _dialogue_duration(line: str) -> float:
-    # screen dialogue plays at roughly 2.2 words/second with breath
-    return min(9.0, max(2.5, _words(line) / 2.2 + 0.6))
+    # screen dialogue plays at roughly 2.2 words/second with breath;
+    # ceiling NM_DIRECTOR_MAX_DIALOGUE_S (default 9, 0 = unlimited)
+    from ..caps import env_cap
+
+    dur = max(2.5, _words(line) / 2.2 + 0.6)
+    cap = env_cap("NM_DIRECTOR_MAX_DIALOGUE_S", 9)
+    return min(float(cap), dur) if cap else dur
 
 
 def _action_duration(text: str) -> float:
-    return min(8.0, max(3.0, 2.5 + _words(text) / 18.0))
+    from ..caps import env_cap
+
+    dur = max(3.0, 2.5 + _words(text) / 18.0)
+    cap = env_cap("NM_DIRECTOR_MAX_ACTION_S", 8)
+    return min(float(cap), dur) if cap else dur
 
 
 def _split_action(text: str) -> list[str]:
@@ -215,6 +224,15 @@ def break_down(play: Screenplay) -> list[Shot]:
 # Brain-assisted path for prose (no sluglines)
 # ---------------------------------------------------------------------------
 
+def _script_slice(text: str) -> str:
+    """Script fed to the brain: NM_DIRECTOR_SCRIPT_CHARS caps it
+    (default 30000 budget posture; 0 = whole script, unlimited)."""
+    from ..caps import env_cap
+
+    cap = env_cap("NM_DIRECTOR_SCRIPT_CHARS", 30000)
+    return text[:cap] if cap else text
+
+
 def break_down_prose(text: str, *, brain: Any,
                      title: str = "") -> tuple[Screenplay, list[Shot]]:
     """Segment prose into scenes/beats with the brain, then break down.
@@ -239,7 +257,8 @@ def break_down_prose(text: str, *, brain: Any,
         '"interior": "INT"|"EXT", "beats": [{"kind": '
         '"action"|"dialogue", "text": str, "speaker": str}]}]}\n'
         "One scene per distinct location/time. Keep beat text faithful "
-        "to the source — segment, do not rewrite.\n\n" + text[:30000])
+        "to the source — segment, do not rewrite.\n\n"
+        + _script_slice(text))
     try:
         data, resp = brain.chat_json([Message.user(prompt)],
                                      task_kind="breakdown")

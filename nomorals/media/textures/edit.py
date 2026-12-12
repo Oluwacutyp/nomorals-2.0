@@ -24,7 +24,7 @@ from .paint import Brush, fill_pattern, fill_rect, stroke
 from .patterns import Procedural, ProceduralKind
 from .tiles import TileImage
 
-_MAX_UNDO = 50
+_MAX_UNDO = 0  # unlimited default; NM_TEXTURES_UNDO_CAP sets one
 
 
 class TextureEditor:
@@ -74,7 +74,10 @@ class TextureEditor:
 
     def _push_undo(self) -> None:
         self._undo_stack.append(self._snapshot())
-        if len(self._undo_stack) > _MAX_UNDO:
+        from ..caps import env_cap
+
+        cap = env_cap("NM_TEXTURES_UNDO_CAP", _MAX_UNDO)
+        while cap and len(self._undo_stack) > cap:
             self._undo_stack.pop(0)
 
     def undo(self) -> bool:

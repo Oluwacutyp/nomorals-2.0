@@ -104,7 +104,7 @@ def register(registry: Any) -> None:
         if action == "parity":
             result = run_parity()
             failed_ids = list(result["failed"])
-            return {"ok": True, "passed": result["passed"],
+            return {"ok": not failed_ids, "passed": result["passed"],
                     "failed": len(failed_ids),
                     "failed_ids": failed_ids,
                     "reply": f"figcraft parity: {result['passed']} "
@@ -113,7 +113,7 @@ def register(registry: Any) -> None:
                              + "."}
         if action == "attribution":
             result = verify_attribution()
-            return {"ok": True, "verified": result["verified"],
+            return {"ok": not result["failed"], "verified": result["verified"],
                     "failed": len(result["failed"]),
                     "skipped": len(result["skipped"]),
                     "failed_items": result["failed"],

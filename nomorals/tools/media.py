@@ -877,6 +877,33 @@ def register(registry: Any) -> None:
         return result
 
     @registry.register(
+        "media_status",
+        description=(
+            "Honest standalone status of the whole media system: every "
+            "sub-engine (animation, imggen, videogen, mocap, film, "
+            "edit_engine, directed/Kaggle, typography…), which backends "
+            "are actually present on this box (ffmpeg, Pillow, numpy, "
+            "OpenCV, yt-dlp, Node, Blender, torch/diffusers) with the fix "
+            "for each missing one, and effective write caps (unlimited "
+            "by default). action=status|engines|backends|caps."),
+        capability=Capability.FS_READ,
+    )
+    def media_status(action: str = "status") -> dict[str, Any]:
+        from ..media.standalone import backends, engines, status
+        from ..media.caps import cap_status
+
+        act = (action or "status").strip().lower()
+        if act == "engines":
+            return {"engines": engines()}
+        if act == "backends":
+            return {"backends": backends()}
+        if act == "caps":
+            return {"caps": cap_status()}
+        if act != "status":
+            raise ToolError(f"unknown media_status action {action!r}")
+        return status()
+
+    @registry.register(
         "media_probe",
         description="Fetch media metadata (title, duration, formats) without downloading.",
         capability=Capability.NET_OUT,

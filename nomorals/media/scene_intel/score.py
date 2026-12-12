@@ -470,9 +470,12 @@ def score_segments(src: str, segments: list[tuple[float, float]],
         dom = max(seg_sig, key=lambda k: seg_sig[k] * w.get(k, 0))
         label = {"audio": "emotional", "motion": "action",
                  "faces": "visual", "dialogue": "dialogue"}.get(dom, "")
+        signals = {k: round(v, 3) for k, v in seg_sig.items()}
+        # Provenance, always: learned MLP vs shipped heuristic.
+        signals["scorer"] = "learned-mlp" if learned_curve else "heuristic"
         out.append(ScoredSegment(index=i, start=s, end=e,
                                  score=round(min(1.0, score), 3),
-                                 signals={k: round(v, 3) for k, v in seg_sig.items()},
+                                 signals=signals,
                                  label=label))
     out.sort(key=lambda s: s.score, reverse=True)
     return out

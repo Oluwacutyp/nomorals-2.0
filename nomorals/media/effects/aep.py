@@ -351,10 +351,13 @@ def probe_file(path: str | Path) -> ProjectProbe:
         data = path.read_bytes()
     except OSError as exc:
         raise AepError(f"{path.name}: unreadable: {exc}") from exc
-    if len(data) > MAX_FILE_SIZE:
+    from ..caps import env_cap
+
+    max_size = env_cap("NM_AEP_MAX_FILE_BYTES", 0)
+    if max_size and len(data) > max_size:
         raise AepError(
             f"{path.name}: {len(data)} bytes exceeds the "
-            f"{MAX_FILE_SIZE} byte bound"
+            f"{max_size} byte bound (NM_AEP_MAX_FILE_BYTES)"
         )
     if len(data) < 12:
         raise AepError(f"{path.name}: {len(data)} bytes, too small to read")

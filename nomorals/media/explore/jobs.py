@@ -201,11 +201,15 @@ def run_sweep_cycle(context: Any = None, *,
                 "defers to the next slot; nothing was swept")
             return cycle
         spent = _scheduled_sweeps_today(store, now)
-        if spent >= MAX_SWEEPS_PER_DAY:
+        from ..caps import env_cap
+
+        _max_sweeps = env_cap("NM_EXPLORE_MAX_SWEEPS_PER_DAY",
+                              MAX_SWEEPS_PER_DAY)
+        if _max_sweeps and spent >= _max_sweeps:
             cycle["deferred"] = "daily_cap"
             cycle["note"] = (
                 f"today's scheduled-sweep cap "
-                f"({MAX_SWEEPS_PER_DAY}) is already spent "
+                f"({_max_sweeps}) is already spent "
                 f"({spent} begun) — the sweep defers")
             return cycle
     report = engine.run_sweep(

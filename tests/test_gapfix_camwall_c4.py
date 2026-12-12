@@ -457,8 +457,10 @@ class TestWall:
         assert wall.status()["server"] == "local"
         wall.set_rows(4)
         assert wall.status()["rows"] == 4
+        wall.set_rows(9)  # unlimited default (NM_CAMWALL_MAX_ROWS caps)
+        assert wall.status()["rows"] == 9
         with pytest.raises(CamWallError) as exc:
-            wall.set_rows(9)
+            wall.set_rows(0)
         assert exc.value.kind == "bad_run"
         with pytest.raises(CamWallError) as exc:
             wall.set_server("sideways")
@@ -682,4 +684,4 @@ class TestToolCount:
 
         count = len(ToolRegistry(SimpleNamespace()).register_builtins()
                     ._tools)
-        assert count == 814  # 814: human-character video chain added character_video
+        assert count == 892  # 892: media standalone round (+8: media_status, media_hub, afrobeats, deliverables, model_license, taste_model, directed_critique, directed_staged_set; pin was stale at 814 on main)

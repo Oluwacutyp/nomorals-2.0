@@ -2665,6 +2665,81 @@ class RuntimeMediaMixin:
         reg = MediaDownloader(self.context).source_registry()
         return render_status_text(reg.status())
 
+    def _control_media(self, tail: str, chat_key: str = "") -> Any:
+        """/media [status|engines|backends|caps] — whole media system
+        standalone status. Owner-only. Framed card, individually
+        copyable commands, buttons for each view + Home."""
+        from ...media.standalone import render_status, status
+        from ...social.chat.output_style import frame_panel
+        from ...social.chat.tgbot_buttons import actionable
+
+        report = status()
+        words = (tail or "").strip().lower().split()
+        act = words[0] if words else "status"
+        if act == "craft":
+            from ...media.standalone import CRAFT_TOOLS
+
+            tool = words[1] if len(words) > 1 else ""
+            # accept subpackage name or tool name
+            tool = CRAFT_TOOLS.get(tool, tool)
+            if tool not in CRAFT_TOOLS.values():
+                body = ("Craft organs (brain tools, now chat-reachable):\n"
+                        + "\n".join(
+                            f"• {sub} → `/media craft {t} parity`"
+                            for sub, t in sorted(CRAFT_TOOLS.items()))
+                        + "\nNote: designcraft=layout organ, "
+                          "figcraft=design organ (upstream names).")
+                text = frame_panel("Media craft organs", body, kind="media")
+                return actionable(text, [
+                    [("🎬 Status", "/media status"),
+                     ("🧩 Engines", "/media engines")],
+                    [("🏠 Home", "/list media")]])
+            action = words[2] if len(words) > 2 else "parity"
+            outcome = self.context.tools.call(tool, action=action)
+            value = outcome.value if outcome.ok else {
+                "ok": False,
+                "error": str(getattr(outcome, "error", "tool failed"))}
+            body = f"`{tool}` action={action}: {value}"
+            text = frame_panel(f"Craft · {tool}", body[:3500],
+                               kind="media")
+            return actionable(text, [
+                [("🎨 Craft organs", "/media craft"),
+                 ("🎬 Status", "/media status")],
+                [("🏠 Home", "/list media")]])
+        if act == "engines":
+            body = "\n".join(
+                f"{'✓' if e['importable'] else '✗'} {e['name']} — "
+                f"{e['files']} files · {e['loc']:,} loc"
+                for e in report["engines"])
+            title = "Media engines"
+        elif act == "backends":
+            body = "\n".join(
+                f"{'✓' if b['present'] else '✗'} {b['name']}"
+                + (f" — {b['path']}" if b["path"] else f" — {b['fix']}")
+                for b in report["backends"])
+            title = "Media backends (this box, now)"
+        elif act == "caps":
+            body = "\n".join(
+                f"{kind}: "
+                f"{'unlimited' if c['unlimited'] else c['effective_bytes']}"
+                f"  (`{c['env']}`; 0 = unlimited)"
+                for kind, c in report["caps"].items())
+            title = "Media write caps"
+        elif act == "status":
+            body, title = render_status(report), "Media"
+        else:
+            body = (f"Unknown /media view {act!r}. Try `/media status`, "
+                    "`/media engines`, `/media backends`, `/media caps`.")
+            title = "Media"
+        text = frame_panel(title, body, kind="media")
+        return actionable(text, [
+            [("🎬 Status", "/media status"),
+             ("🧩 Engines", "/media engines")],
+            [("🔌 Backends", "/media backends"),
+             ("♾ Caps", "/media caps")],
+            [("🏠 Home", "/list media")],
+        ])
+
     def _control_explore(self, tail: str, chat_key: str = "") -> Any:
         """/explore — the exploration board (WS4 P3): Devon
         watches the video field she fetches from.

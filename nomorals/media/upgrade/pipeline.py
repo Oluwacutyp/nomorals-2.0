@@ -69,11 +69,14 @@ def run_pipeline(brief: str, *, rung: str = "standard",
         raise ValueError(f"unknown rung {rung!r}; use {sorted(QUALITY_LADDER)}")
     draft_count, keep_n, finish_ops, _desc = QUALITY_LADDER[rung]
     result = PipelineResult(brief=brief, rung=rung)
-    gen = generate or (lambda brief, count, seed: [
-        {"id": f"draft-{i}", "brief": brief, "seed": seed + i,
-         "scores": {"prompt_adherence": 0.7, "technical": 0.7,
-                    "composition": 0.6, "consistency": 0.6, "aesthetic": 0.6}}
-        for i in range(count)])
+    if generate is None:
+        # Never fabricate candidates/scores: without a real generate
+        # hook there is nothing to ship.  (The old default invented
+        # 0.7/0.6 scores and QA "shipped" images that don't exist.)
+        raise ValueError(
+            "run_pipeline needs a real generate hook — no model wired, "
+            "refusing to fabricate candidates or scores")
+    gen = generate
     refine_fn = refine or (lambda c: dict(c))
     fix_fn = fix or (lambda c: dict(c))
     finish_fn = finish or (lambda c: dict(c, finish_ops=list(finish_ops)))

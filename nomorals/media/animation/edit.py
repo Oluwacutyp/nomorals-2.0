@@ -20,7 +20,7 @@ from .model import AnimationDocument, Element, Keyframe, Layer
 
 __all__ = ["AnimationEditor"]
 
-UNDO_CAP = 50
+UNDO_CAP = 0  # unlimited default; NM_ANIMATION_UNDO_CAP sets one
 
 
 class AnimationEditor:
@@ -36,7 +36,10 @@ class AnimationEditor:
         if self._in_edit:
             return
         self._undo.append(self.doc.to_bytes())
-        if len(self._undo) > UNDO_CAP:
+        from ..caps import env_cap
+
+        cap = env_cap("NM_ANIMATION_UNDO_CAP", UNDO_CAP)
+        while cap and len(self._undo) > cap:
             self._undo.pop(0)
         self._redo.clear()
 

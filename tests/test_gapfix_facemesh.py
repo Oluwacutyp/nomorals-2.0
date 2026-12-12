@@ -477,7 +477,7 @@ def test_tool_count_is_787_after_facemesh():
     from nomorals.tools.registry import ToolRegistry
     registry = ToolRegistry(SimpleNamespace())
     registry.register_builtins()
-    assert len(registry._tools) == 814  # 814: human-character-video lane added character_video
+    assert len(registry._tools) == 892  # 892: media standalone round (+8 tools; pin was stale at 814 on main)
     assert "facemesh" in registry._tools
 
 

@@ -15152,6 +15152,9 @@ class PartnerRuntime(
         if kind == "day":
             return self._control_day(command.tail or arg,
                                      chat_key=chat_key)
+        if kind == "media":
+            return self._control_media(command.tail or arg,
+                                       chat_key=chat_key)
         if kind == "explore":
             return self._control_explore(command.tail or arg,
                                          chat_key=chat_key)

@@ -424,7 +424,10 @@ def register(registry: Any) -> None:
             "rotation=, fov_y=); action=render renders the "
             "composition (name=, out=, audio=); action=list_effects "
             "lists every effect with a real implementation; "
-            "action=delete drops a composition (name=)."
+            "action=delete drops a composition (name=); "
+            "action=import_aep probes an After Effects .aep/.aepx/.ffx "
+            "project (image_path= or name= path) and reports recovered "
+            "composition/item names — probe only, no fake conversion."
         ),
         capability=Capability.MEDIA,
     )
@@ -459,6 +462,25 @@ def register(registry: Any) -> None:
         store = _comp_store(context)
         action = (action or "list_effects").strip().lower()
         try:
+            if action == "import_aep":
+                from ..media.effects.aep import AepError, probe_file
+
+                target = image_path or name
+                if not target:
+                    return {"ok": False,
+                            "error": "import_aep needs image_path=<.aep file>"}
+                try:
+                    probe = probe_file(target)
+                except AepError as exc:
+                    return {"ok": False, "error": str(exc)}
+                return {"ok": True, "kind": probe.kind,
+                        "path": probe.path,
+                        "file_size": probe.file_size,
+                        "chunk_count": probe.chunk_count,
+                        "names": list(probe.names),
+                        "items": list(getattr(probe, "items", ()) or ()),
+                        "note": "probe/recovery only — compositions are "
+                                "named, not converted"}
             if action == "list_effects":
                 return {"ok": True, "effects": [
                     {"name": n, "params": fx_effects.effect_params(n)}

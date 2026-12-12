@@ -142,9 +142,21 @@ def test_opstack_undo_branch_explain_and_apply():
 
 # --- Tier 1: pipeline ---
 def test_pipeline_seven_stages_and_floor():
-    res = run_pipeline("a red car in Lagos", rung="preview")
-    assert res.stage_log and res.shipped  # default fake scores pass floor
+    def gen(brief, count, seed):
+        return [{"id": f"draft-{i}", "brief": brief, "seed": seed + i,
+                 "scores": {"prompt_adherence": 0.7, "technical": 0.7,
+                            "composition": 0.6, "consistency": 0.6,
+                            "aesthetic": 0.6}}
+                for i in range(count)]
+    res = run_pipeline("a red car in Lagos", rung="preview", generate=gen)
+    assert res.stage_log and res.shipped
     assert len(res.refined) <= 2  # preview keeps 2
+
+
+def test_pipeline_refuses_without_generate():
+    import pytest
+    with pytest.raises(ValueError, match="fabricate"):
+        run_pipeline("a red car in Lagos", rung="preview")
 
 
 def test_pipeline_cull_ships_nothing_below_floor():

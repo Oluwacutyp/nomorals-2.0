@@ -1055,6 +1055,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "drafts": (0, None),      # /drafts [list] | show <n> | post <n> | discard <n> — post-draft review board (owner-only)
     "ideas": (0, None),       # /ideas [list] | add <title> [| <detail>] | show <n> | develop <n> [as goal|draft|mission|park] [in <class>] [when <trigger>] — raw ideas + the development cell (owner-only)
     "day": (0, None),         # /day [show] | tell <text> | yesterday | make | skip | unskip | export — the day record + derivation (owner-only)
+    "media": (0, None),       # /media [status|engines|backends|caps] — whole media system standalone status (owner-only)
     "explore": (0, None),     # /explore [run | trends | candidates] — the video-exploration board: sweeps, trend claims with their basis, candidate standings (owner-only)
     "calendar": (0, None),    # /calendar [list] | series [<name>] | new <name> [| <objective>] | add <series> draft|short|post <n> — unified content calendar + series (owner-only)
     "repurpose": (0, None),   # /repurpose [list] | post <n> short|thread | short <n> post | day [YYYY-MM-DD] short|thread|post — one asset, other forms, through the content cell (owner-only)
@@ -4005,6 +4006,10 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
               "usage": "/day [show] | tell <text> | yesterday | show <YYYY-MM-DD> | make | skip | unskip | export",
               "example": "/day tell shipped the market-situation close-out and pulled the GS update",
               "related": "/drafts /goals /artifact"},
+    "media": {"what": "the whole media system on one board: every sub-engine (animation, imggen, videogen, mocap, film, edit engine, directed/Kaggle, typography and the rest), which backends are actually present on this box (ffmpeg, Pillow, numpy, OpenCV, yt-dlp, Node, Blender, torch) with the fix for each missing one, and the effective write caps — unlimited by default, settable via NM_MEDIA_MAX_*_WRITE_BYTES. Present means found here now; configured is never passed off as live-proven.",
+              "usage": "/media [status | engines | backends | caps]",
+              "example": "/media backends",
+              "related": "/play /video /imggen /explore"},
     "explore": {"what": "the exploration board: Devon watches the video field she fetches from. Sweeps run morning + evening on the durable scheduler (and on /explore run) over your interest beats, recording every observation with its provenance; channels and topics that keep surfacing are noted as candidates and promoted or shed on evidence. A topic is called a trend only when two or more sweeps — or two source classes in one sweep — corroborate it, and every claim carries its basis; anything less is labelled a spike or unverified, and stale claims say so. The board shows the last sweep's truth (failures named as failures), when the next sweep is due, the current claims and the candidate standings. Sweeps run direct + the existing proxy pool — the proxy-source refresh has no production caller yet, and the board says so.",
               "usage": "/explore [run | trends | candidates | niches | adopt <n> | dismiss <n>]",
               "example": "/explore trends",
@@ -5469,7 +5474,7 @@ _HELP_GROUPS: list[tuple[str, list[str]]] = [
                         "translate", "tl", "sentence"]),
     ("decoding & crypto", ["decode", "cookies", "cookielab", "structure", "cipher",
                            "monitor", "watcher", "investigate", "breach"]),
-    ("media system", ["music", "distribute", "play", "video", "videocall", "map-route", "headline", "teardown", "movie", "explore", "director", "hub", "podcast", "dj", "mix", "produce", "like", "dislike", "cookies",
+    ("media system", ["media", "music", "distribute", "play", "video", "videocall", "map-route", "headline", "teardown", "movie", "explore", "director", "hub", "podcast", "dj", "mix", "produce", "like", "dislike", "cookies",
                       "download", "tiktok", "ttdl", "instagram", "spotify", "aio", "shorts", "animato", "clip", "trend", "trendops", "caption", "imggen", "outfit", "poster", "trellis", "unirig", "blender", "mocap", "cloudcam", "live", "project", "facemcap", "facemesh", "g2p", "vtuber", "sham", "songrecon", "musicnote", "smarthome", "camwall", "robot",
                       "steal", "sticker", "convert", "gif", "emoji", "customemoji", "emojiart", "react"]),
     ("execution · archives · builders", ["exec", "zip", "apps", "fix", "deliver"]),
@@ -6251,6 +6256,7 @@ LIST_ONELINERS: dict[str, str] = {
     "drafts": "post drafts awaiting your review: the batch board, per-draft cards, post/discard the one you name",
     "ideas": "raw ideas, grown: capture verbatim, develop into a goal, a draft, a mission, or park with a trigger",
     "day": "your day record: tell it what you did, see the day whole, and make draft posts from it",
+    "media": "media system status: every sub-engine, backends present/missing with fixes, write caps",
     "explore": "video exploration: the field she fetches from, watched — sweeps, trend claims with their basis, candidate standings",
     "calendar": "the unified content calendar: drafts waiting, what's due, and your series in order",
     "repurpose": "one asset, other forms: posted drafts, day records and shorts re-drafted through the cell",
