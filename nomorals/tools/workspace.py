@@ -55,8 +55,10 @@ def register(registry: Any) -> None:
             "add or retire one core (retire drains its queue first); "
             "pause/resume <vcpu> freezes or unfreezes one core (queued "
             "work waits while paused); add <kind> attaches a dedicated "
-            "io/cpu core; remove <vcpu> detaches one. status shows the "
-            "farm."
+            "io/cpu core; remove <vcpu> detaches one. remote <sub> "
+            "manages the cross-machine farm: remote status | remote "
+            "register <name> <host> [caps,comma] [gpu] | remote "
+            "unregister <name>. status shows the farm."
         ),
         capability=Capability.FS_READ,
         parameters={
@@ -104,6 +106,31 @@ def register(registry: Any) -> None:
         if action == "remove" and value:
             ok = ws.remove_vcpu(value)
             return {"removed": ok, "summary": ws.summary_line()}
+        if action == "remote":
+            # value: status | register <name> <host> [caps,comma] [gpu]
+            #      | unregister <name>
+            # A registered worker is a real isolated execution slot
+            # (default local-thread runner); a transport runner that
+            # ships the callable to the host is injected by the
+            # deployment that owns the host — the farm never pretends
+            # a local run happened on another machine.
+            parts = (value or "").split()
+            sub = parts[0].lower() if parts else "status"
+            if sub == "status":
+                return ws.remote_status()
+            if sub == "register" and len(parts) >= 3:
+                name, host = parts[1], parts[2]
+                caps = [c for c in (parts[3].split(",") if len(parts) > 3
+                                    else ["cpu"]) if c]
+                gpu = len(parts) > 4 and parts[4].lower() in {
+                    "1", "true", "yes", "gpu"}
+                return {"registered": ws.attach_remote_worker(
+                    name, host=host, capabilities=caps, gpu=gpu)}
+            if sub == "unregister" and len(parts) >= 2:
+                return {"unregistered": ws.detach_remote_worker(parts[1])}
+            return {"error": "remote needs status | register <name> "
+                             "<host> [caps,comma] [gpu] | "
+                             "unregister <name>"}
         return {"error": f"unsupported action {action!r}"}
 
     @registry.register(

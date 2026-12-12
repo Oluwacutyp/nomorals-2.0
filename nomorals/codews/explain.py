@@ -58,9 +58,33 @@ __all__ = [
 _log = get_logger(__name__)
 
 #: A command longer than this is refused outright (runaway guard).
+#: Configurable via NM_CODEWS_MAX_COMMAND_CHARS, 0 = unlimited.
 _MAX_COMMAND_CHARS = 4000
 #: Fragment ceiling per explanation (runaway guard).
+#: Configurable via NM_CODEWS_MAX_FRAGMENTS, 0 = unlimited.
 _MAX_FRAGMENTS = 200
+
+
+def max_command_chars() -> int:
+    """Configured command-length ceiling (0 = unlimited)."""
+    import os as _os
+
+    try:
+        return max(0, int(_os.environ.get("NM_CODEWS_MAX_COMMAND_CHARS",
+                                          "4000") or 0))
+    except ValueError:
+        return _MAX_COMMAND_CHARS
+
+
+def max_fragments() -> int:
+    """Configured fragment ceiling per explanation (0 = unlimited)."""
+    import os as _os
+
+    try:
+        return max(0, int(_os.environ.get("NM_CODEWS_MAX_FRAGMENTS",
+                                          "200") or 0))
+    except ValueError:
+        return _MAX_FRAGMENTS
 #: Recursion ceiling for nested $(...) — deeper nests become unparsed.
 _MAX_SUBST_DEPTH = 10
 #: Durable explanations file under <home>/data/.
@@ -373,7 +397,8 @@ def _structure(tokens: list[dict[str, Any]], text: str,
                                   token=tok["value"], role=role,
                                   detail=detail))
     frags.sort(key=lambda f: (f.span[0], f.span[1]))
-    return frags[:_MAX_FRAGMENTS]
+    _cap = max_fragments()
+    return frags if not _cap else frags[:_cap]
 
 
 def _simple_command(group: list[dict[str, Any]], text: str,
@@ -639,7 +664,8 @@ def _parse_bashlex(command: str) -> list[Fragment] | None:
         _log.debug("bashlex walk failed: %s", exc)
         return None
     frags.sort(key=lambda f: (f.span[0], f.span[1]))
-    return frags[:_MAX_FRAGMENTS]
+    _cap = max_fragments()
+    return frags if not _cap else frags[:_cap]
 
 
 def parse_bash(command: str) -> list[Fragment]:
@@ -802,10 +828,11 @@ def explain_command(home: str | Path | None, command: str, *,
     if not text:
         return {"ok": False, "command": "", "fragments": [],
                 "error": "explain needs a command"}
-    if len(text) > _MAX_COMMAND_CHARS:
+    _cap = max_command_chars()
+    if _cap and len(text) > _cap:
         return {"ok": False, "command": text, "fragments": [],
                 "error": f"command too long ({len(text)} chars, "
-                         f"max {_MAX_COMMAND_CHARS})"}
+                         f"max {_cap})"}
     own_corpus = corpus is None
     if own_corpus:
         corpus = open_man_corpus(home)

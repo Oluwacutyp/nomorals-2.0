@@ -55,8 +55,24 @@ except Exception:  # noqa: BLE001 — no sympy on this profile, stdlib only
     convert_xor = None
     _SYMPY = False
 
+import os as _os
+
 _MAX_QUERY_CHARS = 500
 _MAX_POW = 1000
+
+
+def max_query_chars() -> int:
+    """Configured query-length ceiling: ``NM_CODEWS_MAX_QUERY_CHARS``.
+
+    0 = unlimited (the default is 500 for the old behaviour; set 0 to
+    remove the ceiling entirely).  Read at call time so the setting
+    takes effect without a restart.
+    """
+    try:
+        return max(0, int(_os.environ.get("NM_CODEWS_MAX_QUERY_CHARS",
+                                          "500") or 0))
+    except ValueError:
+        return _MAX_QUERY_CHARS
 
 
 @dataclass
@@ -455,7 +471,8 @@ def compute_answer(query: str, *, appid: str | None = None,
     text = (query or "").strip()
     if not text:
         return _unanswered(query, formal="")
-    if len(text) > _MAX_QUERY_CHARS:
+    _cap = max_query_chars()
+    if _cap and len(text) > _cap:
         return Computation(query=query, formal=text, rung="unanswered",
                            ok=False,
                            error="that question is too long to compute")

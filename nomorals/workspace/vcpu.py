@@ -28,6 +28,7 @@ from __future__ import annotations
 import collections
 import heapq
 import itertools
+import os
 import threading
 import time
 from collections.abc import Callable
@@ -52,6 +53,20 @@ KINDS = ("balanced", "io", "cpu")
 #: how many consecutive worker-level (not task-level) crashes before a
 #: VCPU gives up and goes offline
 MAX_RESTARTS = 3
+
+
+def max_restarts() -> int:
+    """Configured VCPU restart ceiling: ``NM_WORKSPACE_MAX_RESTARTS``.
+
+    0 = unlimited restarts (the default is 3 for the old behaviour).
+    Read at the decision point so the setting takes effect without a
+    restart.
+    """
+    try:
+        return max(0, int(os.environ.get("NM_WORKSPACE_MAX_RESTARTS",
+                                         "3") or 0))
+    except ValueError:
+        return MAX_RESTARTS
 
 
 @dataclass
@@ -394,7 +409,8 @@ class VirtualCPU:
                 self._restarts += 1
                 if self._stop:
                     return
-                if self._restarts >= MAX_RESTARTS:
+                _cap = max_restarts()
+                if _cap and self._restarts >= _cap:
                     with self._lock:
                         self.status = VcpuStatus.ERROR
                     return

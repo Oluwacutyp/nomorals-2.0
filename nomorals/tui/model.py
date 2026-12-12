@@ -33,7 +33,35 @@ __all__ = [
     "KEY_HELP", "SLASH_HELP", "SLASH_COMMANDS", "help_overlay",
     "PaletteState", "PaletteItem", "SearchState",
     "fuzzy_match", "SPINNER_FRAMES", "SPINNER_FRAMES_ASCII",
+    "default_max_history", "default_max_lines",
 ]
+
+#: Scrollback / history ceilings — configurable, 0 = unlimited.
+#: ``NM_TUI_MAX_HISTORY`` (default 200), ``NM_TUI_MAX_LINES``
+#: (default 2000).  The old hard-coded 200/2000 were module
+#: constants, not settings; the model now reads them at
+#: construction time (and ``nm tui --max-history/--max-lines``
+#: overrides per launch).
+_DEFAULT_MAX_HISTORY = 200
+_DEFAULT_MAX_LINES = 2000
+
+
+def default_max_history() -> int:
+    """Configured history ceiling (0 = unlimited)."""
+    try:
+        return max(0, int(os.environ.get("NM_TUI_MAX_HISTORY",
+                                         str(_DEFAULT_MAX_HISTORY)) or 0))
+    except ValueError:
+        return _DEFAULT_MAX_HISTORY
+
+
+def default_max_lines() -> int:
+    """Configured scrollback ceiling (0 = unlimited)."""
+    try:
+        return max(0, int(os.environ.get("NM_TUI_MAX_LINES",
+                                         str(_DEFAULT_MAX_LINES)) or 0))
+    except ValueError:
+        return _DEFAULT_MAX_LINES
 
 
 class Panel(str, Enum):
@@ -189,8 +217,8 @@ class TuiState:
     status: str = "ready"
     prompt: str = "> "
     help_visible: bool = False
-    max_history: int = 200
-    max_lines: int = 2000
+    max_history: int = field(default_factory=default_max_history)
+    max_lines: int = field(default_factory=default_max_lines)
     # sweep additions
     markdown: bool = True
     show_timestamps: bool = False
@@ -214,7 +242,7 @@ class TuiState:
 
     def say(self, text: str, kind: str = "info") -> None:
         self.lines.append(Line(text=text, kind=kind))
-        if len(self.lines) > self.max_lines:
+        if self.max_lines and len(self.lines) > self.max_lines:
             del self.lines[: len(self.lines) - self.max_lines]
         self.scroll = 0
 
@@ -430,7 +458,7 @@ class TuiState:
     def record_history(self, text: str) -> None:
         if text and (not self.history or self.history[-1] != text):
             self.history.append(text)
-            if len(self.history) > self.max_history:
+            if self.max_history and len(self.history) > self.max_history:
                 del self.history[0]
 
     def submit(self) -> str:
@@ -475,7 +503,9 @@ class TuiState:
             return
         try:
             with open(target, "w", encoding="utf-8") as handle:
-                for entry in self.history[-self.max_history :]:
+                entries = (self.history if not self.max_history
+                           else self.history[-self.max_history:])
+                for entry in entries:
                     handle.write(entry.replace("\n", " ") + "\n")
         except OSError as exc:
             _log.debug("model.save_history failed", exc_info=True)
@@ -489,7 +519,8 @@ class TuiState:
                 entries = [line.rstrip("\n") for line in handle if line.strip()]
         except OSError:
             return
-        self.history = entries[-self.max_history :]
+        self.history = (entries if not self.max_history
+                        else entries[-self.max_history:])
         self.history_index = -1
 
     # ── command palette ──────────────────────────────────────────────────────

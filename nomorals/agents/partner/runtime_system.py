@@ -346,6 +346,44 @@ class RuntimeSystemMixin:
                 note = (f"{value} detached" if ok
                         else f"could not remove {value!r} (unknown, or below the "
                              f"farm minimum)")
+            elif verb == "remote":
+                # Cross-machine farm: status | register | unregister.
+                # Registered workers run in their own local thread pool
+                # until a transport runner is injected by the
+                # deployment that owns the host.
+                sub = (value or "status").lower()
+                if sub == "status":
+                    farm = ws.remote_status()
+                    workers = farm.get("workers") or []
+                    if not workers:
+                        note = ("remote farm: no workers attached — "
+                                "/workspace remote register <name> <host> "
+                                "[caps,comma] [gpu]")
+                    else:
+                        rows = ", ".join(
+                            f"{w['name']}@{w['host']} "
+                            f"({','.join(w['capabilities'])})"
+                            for w in workers)
+                        note = (f"remote farm: {len(workers)} worker(s) — "
+                                f"{rows}")
+                elif sub == "register" and len(parts) >= 4:
+                    caps = [c for c in parts[4].split(",")
+                            if c] if len(parts) > 4 else ["cpu"]
+                    gpu = len(parts) > 5 and parts[5].lower() in {
+                        "1", "true", "yes", "gpu"}
+                    worker = ws.attach_remote_worker(
+                        parts[2], host=parts[3], capabilities=caps, gpu=gpu)
+                    note = (f"registered remote worker {worker['name']} "
+                            f"on {worker['host']} "
+                            f"({','.join(worker['capabilities'])})")
+                elif sub == "unregister" and len(parts) >= 3:
+                    ok = ws.detach_remote_worker(parts[2])
+                    note = (f"{parts[2]} removed from the remote farm"
+                            if ok else f"no remote worker {parts[2]!r}")
+                else:
+                    note = ("usage: /workspace remote [status | register "
+                            "<name> <host> [caps,comma] [gpu] | unregister "
+                            "<name>]")
         except Exception as exc:  # noqa: BLE001 - the failure renders on the hub
             note = f"⚠️ workspace {verb} failed: {exc}"
         text, buttons = self._workspace_hub_render(ws, note=note)
@@ -5656,9 +5694,153 @@ class RuntimeSystemMixin:
                         "or run")
             return self._craft_intake(rest, library=library,
                                       grants=grants)
+        if verb == "run":
+            if not rest:
+                return ("usage: /craft run <goal> — compose the "
+                        "plan, create a real mission, and open "
+                        "the plan's contracts through the "
+                        "delegation seam onto that mission; the "
+                        "mission runner then executes it")
+            return self._craft_run(rest, library=library, grants=grants)
         return (f"unknown /craft verb {verb!r} — usage: /craft "
-                "[board] | coverage | intake <goal> | "
+                "[board] | coverage | intake <goal> | run <goal> | "
                 "status <field>")
+
+    def _control_webgame(self, tail: str) -> Any:
+        """``/webgame`` — autonomous web-game farming (Lagos Life default).
+
+        The same verbs as the ``webgame`` brain tool and ``nm webgame``,
+        over the same runner state.  ``/game`` stays the social games
+        engine — this organ never shared that verb.
+        Owner-only via CONTROL_COMMANDS (never PUBLIC_COMMANDS).
+        """
+        from types import SimpleNamespace
+
+        from ...webgames import handle_game
+
+        home: Any = "."
+        try:
+            home = str(self.settings.home_path)
+        except Exception:  # noqa: BLE001 — fall back to context home
+            home = getattr(self.context, "home", None) or "."
+        text = handle_game(tail or "status", SimpleNamespace(home=home))
+        verb = (tail or "").split(None, 1)[0].lower() \
+            if (tail or "").split() else "status"
+        if verb in ("help", "?"):
+            return text
+        from ...social.chat.tgbot_buttons import (
+            actionable, check_callback_data, grid_layout)
+        from ...social.chat.typography import card_for_text
+
+        text = card_for_text(text, "briefing", title="Webgame")
+        buttons: list[tuple[str, str]] = []
+        for label, payload in (
+                ("▶️ Start", "webgame start"),
+                ("⏹ Stop", "webgame stop"),
+                ("📊 Status", "webgame status"),
+                ("🌐 Provision", "webgame provision")):
+            try:
+                check_callback_data(payload)
+            except ValueError:
+                continue
+            buttons.append((label, payload))
+        if not buttons:
+            return text
+        return actionable(text, grid_layout([buttons]))
+
+    def _control_build(self, tail: str) -> Any:
+        """``/build`` — the scaffold-template pipeline in chat.
+
+        Same organ as CLI ``nm build`` and the ``build_project``
+        brain tool (``/apps`` is the ten-stack generator; this is
+        the template pipeline).  ``verify`` runs the full lifecycle
+        and takes minutes on a first run — the reply says so up
+        front.  Delivery to a chat needs a gateway, so chat stops
+        at the local archive and reports its path.
+        Owner-only via CONTROL_COMMANDS (never PUBLIC_COMMANDS).
+        """
+        from pathlib import Path
+
+        from ...builders import KINDS, build_and_verify, describe, scaffold
+        from ...social.chat.tgbot_buttons import (
+            actionable, check_callback_data, grid_layout)
+        from ...social.chat.typography import card_for_text
+
+        parts = (tail or "").split()
+        verb = parts[0].lower() if parts else "kinds"
+        rest = parts[1:]
+        try:
+            home = Path(str(self.settings.home_path))
+        except Exception:  # noqa: BLE001 — fall back to cwd
+            home = Path(".")
+        dest = home / "builds"
+
+        def _buttons(*pairs: tuple[str, str]) -> Any:
+            buttons: list[tuple[str, str]] = []
+            for label, payload in pairs:
+                try:
+                    check_callback_data(payload)
+                except ValueError:
+                    continue
+                buttons.append((label, payload))
+            return buttons
+
+        if verb in ("help", "?"):
+            return ("/build — scaffold + verify a template project\n"
+                    "  /build kinds — list template kinds\n"
+                    "  /build describe <kind> — one template's files\n"
+                    "  /build scaffold <kind> <name> — render it\n"
+                    "  /build verify <kind> <name> — full lifecycle "
+                    "(install, tests, serve+smoke, export)")
+        if verb == "kinds":
+            text = "template kinds:\n" + "\n".join(f"  {k}" for k in KINDS)
+            text = card_for_text(text, "briefing", title="Build kinds")
+            buttons = _buttons(*[(f"🔧 {k}", f"build describe {k}")
+                                 for k in KINDS])
+            if not buttons:
+                return text
+            return actionable(text, grid_layout([buttons]))
+        if verb == "describe":
+            if not rest:
+                return "usage: /build describe <kind>"
+            try:
+                info = describe(rest[0])
+            except Exception as exc:  # noqa: BLE001 - unknown kind
+                return str(exc)
+            text = (f"{info.title} ({info.kind})\n{info.description}\n"
+                    "files:\n" + "\n".join(f"  {f}" for f in info.files))
+            text = card_for_text(text, "briefing",
+                                 title=f"Build — {info.kind}")
+            buttons = _buttons((f"🏗 Scaffold {info.kind}",
+                                f"build scaffold {info.kind} myapp"))
+            if not buttons:
+                return text
+            return actionable(text, grid_layout([buttons]))
+        if verb in ("scaffold", "verify"):
+            if len(rest) < 2:
+                return (f"usage: /build {verb} <kind> <name> — "
+                        "e.g. /build scaffold webapp myapp")
+            kind, name = rest[0], rest[1]
+            if verb == "scaffold":
+                try:
+                    result = scaffold(kind, name, dest)
+                except Exception as exc:  # noqa: BLE001 - reported
+                    return str(exc)
+                text = (f"scaffolded {kind}/{name} → "
+                        f"{result.project_dir}\n"
+                        f"{len(result.files)} files"
+                        + (f"\ntest: {' '.join(result.test_cmd)}"
+                           if result.test_cmd else ""))
+                return card_for_text(text, "briefing", title="Build")
+            try:
+                report = build_and_verify(kind, name, dest)
+            except Exception as exc:  # noqa: BLE001 - reported
+                return str(exc)
+            return card_for_text(report.summary(), "briefing",
+                                 title=f"Build — {kind}/{name}")
+        return (f"unknown /build verb {verb!r} — usage: /build "
+                "[kinds] | describe <kind> | scaffold <kind> <name> | "
+                "verify <kind> <name>")
 
     # ── translation glossaries: /glossary ───────────────────────────
     def _glossary_store(self) -> Any:
@@ -5982,6 +6164,57 @@ class RuntimeSystemMixin:
             " The resolved terms are unchanged, so cached "
             "translations still match.")
         return head + "." + tail_note
+
+    def _craft_run(self, goal_text: str, *, library: Any,
+                   grants: Any) -> str:
+        """``/craft run <goal>`` — the execution path.
+
+        Compose the plan, create a real mission, open the plan's
+        contracts through the delegation seam onto that mission.
+        The mission runner executes it from there; this handler
+        opens contracts and reports them, it runs no handler itself.
+        A goal or pack that refuses composes nothing and opens
+        nothing — the refusal is the answer, in its own words.
+        """
+        from ...craft.run import CraftRunError, run_goal
+        from ...social.chat.tgbot_buttons import (
+            actionable, check_callback_data, grid_layout)
+        from ...social.chat.typography import card_for_text
+
+        db = getattr(self.context, "db", None)
+        try:
+            result = run_goal(goal_text, db=db, library=library,
+                              grants=grants)
+        except CraftRunError as exc:
+            return str(exc)
+        opening = result["opening"]
+        lines = [f"mission {result['mission_id']} — {result['goal']} "
+                 f"(preset {result['preset']})"]
+        for row in opening["contracted"]:
+            lines.append(f"contracted: {row['step']} "
+                         f"[{row['contract_id']}]")
+        for row in opening["skipped"]:
+            lines.append(f"skipped: {row['step']} — {row['reason']}")
+        for row in opening["refused"]:
+            lines.append(f"refused: {row['step']} — {row['reason']}")
+        lines.append("the mission runner executes the contracted "
+                     "steps; a mission with open contracts cannot "
+                     "complete until every contract is terminal.")
+        lines.append(f"run it: {result['next']}")
+        text = card_for_text("\n".join(lines), "briefing",
+                             title="Craft run")
+        buttons: list[tuple[str, str]] = []
+        for label, payload in (
+                ("🚀 Resume mission", result["next"][1:]),
+                ("🔧 Craft board", "craft board")):
+            try:
+                check_callback_data(payload)
+            except ValueError:
+                continue
+            buttons.append((label, payload))
+        if not buttons:
+            return text
+        return actionable(text, grid_layout([buttons]))
 
     def _craft_intake(self, goal_text: str, *, library: Any,
                       grants: Any) -> str:

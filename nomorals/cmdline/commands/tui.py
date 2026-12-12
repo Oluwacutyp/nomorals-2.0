@@ -127,6 +127,12 @@ def _cmd_tui(args: argparse.Namespace, context: Any) -> int:
     from ...tui.app import TuiApp
 
     state = TuiState(status=f"profile {context.settings.profile}")
+    _max_history = getattr(args, "max_history", None)
+    _max_lines = getattr(args, "max_lines", None)
+    if _max_history is not None:
+        state.max_history = max(0, int(_max_history))
+    if _max_lines is not None:
+        state.max_lines = max(0, int(_max_lines))
     # The submit cancellation token lives on the state so /cancel (a
     # later submit) and the dispatch below share it.
     tui_cancel_event(state)

@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import collections
 import math
+import os
 import threading
 import time
 import weakref
@@ -33,6 +34,7 @@ from concurrent.futures import Future
 from typing import Any
 
 from ..core.profile import EnvironmentProfile, resolve_profile
+from .remote_vcpu import CAPABILITY_CPU, RemoteFarm, RemoteWorker
 from .vcpu import KINDS, VcpuStatus, VirtualCPU
 
 __all__ = ["Workspace"]
@@ -46,6 +48,24 @@ _SCALE_UP_MAX_STEP = 2     # rate limit: at most +2 cores per decision
 _SCALE_DOWN_MAX_STEP = 1   # ... and -1 per decision (conservative shrink)
 _SCALE_UP_PRESSURE = 0.5   # queue pressure that earns new cores
 _SCALE_DOWN_PRESSURE = 0.05
+
+
+def scale_up_step() -> int:
+    """Configured autoscale step up: ``NM_WORKSPACE_SCALE_UP_STEP``."""
+    try:
+        return max(1, int(os.environ.get("NM_WORKSPACE_SCALE_UP_STEP",
+                                         "2") or 0))
+    except ValueError:
+        return _SCALE_UP_MAX_STEP
+
+
+def scale_down_step() -> int:
+    """Configured autoscale step down: ``NM_WORKSPACE_SCALE_DOWN_STEP``."""
+    try:
+        return max(1, int(os.environ.get("NM_WORKSPACE_SCALE_DOWN_STEP",
+                                         "1") or 0))
+    except ValueError:
+        return _SCALE_DOWN_MAX_STEP
 
 
 class Workspace:
@@ -103,6 +123,53 @@ class Workspace:
                 name="nm-workspace-autoscale", daemon=True)
             self._stop = False
             self._thread.start()
+
+        #: Remote farm (phone / laptop / workstation / Kaggle GPU) —
+        #: created lazily by :meth:`remote_farm`.  Until a worker is
+        #: attached it is an empty farm with the local slot only.
+        self._remote_farm: RemoteFarm | None = None
+
+    # ── remote farm ──────────────────────────────────────────────────
+    def remote_farm(self) -> RemoteFarm:
+        """The cross-machine farm (see :mod:`nomorals.workspace.remote_vcpu`).
+
+        A worker executes through its ``runner`` callable; the default
+        runner is a local thread pool, so a registered worker is a
+        real isolated execution slot with its own load accounting
+        even before a transport (SSH / mesh / HTTP) is injected.
+        """
+        if self._remote_farm is None:
+            self._remote_farm = RemoteFarm()
+        return self._remote_farm
+
+    def attach_remote_worker(self, name: str, *, host: str = "local",
+                             capabilities: Any = None, gpu: bool = False,
+                             latency_ms: float = 0.0,
+                             max_concurrent: int = 2,
+                             runner: Any = None) -> dict[str, Any]:
+        """Register a remote worker on the farm. ``capabilities`` is
+        an iterable of cpu/gpu/io/train (default: cpu).  ``runner``,
+        when given, is the transport callable ``(fn, args, kwargs)
+        -> result`` that executes on the actual host; without one
+        the worker runs in its own local thread pool."""
+        caps = frozenset(str(c).strip().lower()
+                         for c in (capabilities or (CAPABILITY_CPU,))
+                         if str(c).strip())
+        if not caps:
+            caps = frozenset({CAPABILITY_CPU})
+        worker = RemoteWorker(name=name, host=host, capabilities=caps,
+                              gpu=bool(gpu), latency_ms=float(latency_ms),
+                              max_concurrent=max(1, int(max_concurrent)))
+        self.remote_farm().register(worker, runner=runner)
+        return worker.to_dict()
+
+    def detach_remote_worker(self, name: str) -> bool:
+        """Remove a remote worker from the farm."""
+        return self.remote_farm().unregister(name)
+
+    def remote_status(self) -> dict[str, Any]:
+        """The remote farm: workers, their routes, submit stats."""
+        return self.remote_farm().to_dict()
 
     # ── VCPU management ──────────────────────────────────────────────────────
     def _spawn(self, kind: str) -> VirtualCPU:
@@ -432,7 +499,7 @@ class Workspace:
                     and current < self.max_vcpus:
                 desired = min(self.max_vcpus,
                               max(current + 1, math.ceil(current * hot)))
-                step = min(_SCALE_UP_MAX_STEP, desired - current)
+                step = min(scale_up_step(), desired - current)
                 why = (f"autoscale: hot (busy {busy:.0%}, pressure "
                        f"{pressure:.0%}, forecast {forecast:.0%})")
                 self.scale_up(step, reason=why)
@@ -449,7 +516,7 @@ class Workspace:
                 idle_for = now - (self._idle_since or now)
                 why = (f"autoscale: idle {idle_for:.0f}s "
                        f"(busy {busy:.0%})")
-                self.scale_down(_SCALE_DOWN_MAX_STEP, reason=why)
+                self.scale_down(scale_down_step(), reason=why)
                 self._idle_since = None
                 return f"scaled down → {len(self._vcpus)} ({why})"
         else:
@@ -486,6 +553,8 @@ class Workspace:
                 "dispatch_errors": self.stats["dispatch_errors"],
             },
             "details": vcpu_rows,
+            "remote": (self._remote_farm.to_dict()
+                       if self._remote_farm is not None else None),
         }
 
     def summary_line(self) -> str:

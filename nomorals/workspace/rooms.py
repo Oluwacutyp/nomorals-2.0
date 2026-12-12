@@ -87,7 +87,20 @@ ROOM_TEMPLATES: dict[str, dict[str, Any]] = {
 }
 
 _MAX_SLUG = 60
+#: Decision-log tail kept per room — configurable via
+#: NM_WORKSPACE_ROOM_MAX_DECISIONS, 0 = unlimited.
 _MAX_DECISIONS = 100
+
+
+def max_decisions() -> int:
+    """Configured room decision-log ceiling (0 = unlimited)."""
+    import os as _os
+
+    try:
+        return max(0, int(_os.environ.get(
+            "NM_WORKSPACE_ROOM_MAX_DECISIONS", "100") or 0))
+    except ValueError:
+        return _MAX_DECISIONS
 _STATE_FENCE = "```json"
 
 
@@ -334,9 +347,11 @@ class RoomContext:
             "decision": redact_secrets(decision)[:500],
             "rationale": redact_secrets(rationale)[:500],
         })
-        # cap the log; ROOM.md renders the tail
-        self._room.state["decisions"] = self._room.state["decisions"][
-            -_MAX_DECISIONS:]
+        # cap the log; ROOM.md renders the tail (0 = unlimited)
+        _cap = max_decisions()
+        if _cap:
+            self._room.state["decisions"] = self._room.state[
+                "decisions"][-_cap:]
         self.log("room", "decision", {"decision": decision})
         self._manager._write_room_md(self._room)  # noqa: SLF001
 

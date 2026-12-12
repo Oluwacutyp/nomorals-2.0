@@ -11,6 +11,7 @@ the counter.
 from __future__ import annotations
 
 import json
+import os
 import random
 import threading
 import time
@@ -25,7 +26,18 @@ from .driver import Wall, mint
 _log = get_logger(__name__)
 __all__ = ["RunConfig", "Runner", "get_runner"]
 
-MAX_PER_SLOT = 4
+
+def max_slots_setting() -> int:
+    """Configured slot ceiling: ``NM_WEBGAMES_MAX_SLOTS``, 0 = unlimited.
+
+    The old 1–8 clamp was a hard constant; the ceiling is now a setting
+    with unlimited as the default, per the no-caps rule.  A value of 0
+    means the owner never set a ceiling.
+    """
+    try:
+        return max(0, int(os.environ.get("NM_WEBGAMES_MAX_SLOTS", "0") or 0))
+    except ValueError:
+        return 0
 
 
 @dataclass
@@ -36,6 +48,18 @@ class RunConfig:
     headless: bool = True
     daily_cap: int = 0            # 0 = unlimited
     delay: tuple[float, float] = (2.0, 5.0)
+    max_slots: int = 0            # 0 = unlimited (see max_slots_setting)
+
+    def __post_init__(self) -> None:
+        if not self.max_slots:
+            self.max_slots = max_slots_setting()
+
+    def slots_allowed(self, wanted: int) -> int:
+        """Clamp a requested slot count to the configured ceiling."""
+        wanted = max(1, int(wanted))
+        if self.max_slots:
+            return min(wanted, self.max_slots)
+        return wanted
 
 
 class Runner:
@@ -56,7 +80,10 @@ class Runner:
     def _acquire(self) -> str:
         if self._pool is None:
             try:
-                from ..tools.proxy_rotate import pool_from_context
+                # The rotation pool lives in tools.proxy_rotation
+                # (the old import named a module that does not exist,
+                # which silently disabled every proxy).
+                from ..tools.proxy_rotation import pool_from_context
                 class _Ctx:
                     home = self.home
                 self._pool = pool_from_context(_Ctx())
@@ -139,7 +166,8 @@ class Runner:
         if self._threads:
             return {"already": True, "slots": len(self._threads)}
         self._stop.clear()
-        for i in range(max(1, self.config.slots)):
+        wanted = self.config.slots_allowed(self.config.slots)
+        for i in range(max(1, wanted)):
             thread = threading.Thread(target=self._slot, args=(i,), daemon=True)
             thread.start()
             self._threads.append(thread)
@@ -155,6 +183,8 @@ class Runner:
     def status(self) -> dict[str, Any]:
         return {"running": bool(self._threads), "target": self.config.target,
                 "amount": self.config.amount, "slots": self.config.slots,
+                "max_slots": self.config.max_slots,
+                "daily_cap": self.config.daily_cap,
                 **self._stats}
 
 

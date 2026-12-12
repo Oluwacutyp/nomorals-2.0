@@ -3403,6 +3403,7 @@ class ToolRegistry:
             "trace_view",
             "sceneintel", "scene_spawn", "scene_project", "directed", "seer", "shell", "show", "vtuber", "side_chats", "smarthome", "ssh_socks", "traindata", "translate", "vision", "visuals", "voice_live", "voicestudio", "web", "weather",
             "federated_search",  # federated search + retrieval spine brain tools
+            "webgames",  # autonomous web-game farming — Lagos Life runner (craft-webgames round)
             "security",
             "wisdom", "social", "whatsapp",
             "services",  # 28 service connectors bridged to the spine
@@ -3465,6 +3466,9 @@ class ToolRegistry:
             "craftanything",  # ToolSpec effects + consent gates generalising the registry — list/inspect/call through one effect-checked, consent-gated dispatch, toolsets, standing rules, journals, plan + run multi-step tasks (Craft-Anything port)
             "craftlauncher",  # verify-then-install updates through a trusted catalog — catalog trust rules, atomic swap, health-gated rollback, journal (Craft-Launcher port)
             "craftlibs",  # the shared libraries — ZIP package codec, both noise engines, ai-core data model, PDF primitives, i18n formatting rung, parity + attribution runners (Craft-Libs port)
+            "craft",  # the craft cooperative board + run (compose, mission, open contracts) — craft-webgames round
+            "builders",  # scaffold-template pipeline (build_app already covers AppBuilder) — craft-webgames round
+            "codews",  # the CodeWorkspace object: status/branches/commit/patch/test/build — craft-webgames round
             "craftfonts",  # reusable OFL fonts for the Crafting Apps — craft-fonts catalog (default / Latin / Simplified Chinese tables), checkout loading, install into the font store, embed bundles (Craft-Fonts port)
             "inddutils",  # InDesign (.indd) to IDML conversion with measured fidelity — binary container, database, object cursor, document model, IDML writer, paired-file differ with value coverage % as headline (Indd-Utils port)
             "mocap",  # cross-engine mocap state — one shared store every engine reads/writes (ownership, staleness flags, subscriber polls), engine router, BVH read/write for game engines, Kinect bridge (artcraftx cross-engine pattern, pattern only)

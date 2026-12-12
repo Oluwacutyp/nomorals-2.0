@@ -48,6 +48,7 @@ from .composer import (
     preset_names,
     settle_plan,
 )
+from .run import CraftRunError, compose_for_goal, run_goal
 from .coverage import (
     CoverageReport,
     DomainCoverage,
@@ -124,6 +125,9 @@ __all__ = [
     "ComposerError", "Preset", "PresetStep", "preset_names",
     "get_preset", "ComposedPlan", "compose_plan", "PlanOpening",
     "open_plan", "PlanSettlement", "settle_plan",
+    # run (craft-webgames round — the execution path: compose,
+    # mission, open contracts through the seam)
+    "CraftRunError", "compose_for_goal", "run_goal",
     # temporary competence (Stage C P9)
     "TemporaryCompetenceError", "DEFAULT_GRANT_TTL_SECONDS",
     "CompetenceGrant", "CompetenceGrantStore", "CompetenceRun",

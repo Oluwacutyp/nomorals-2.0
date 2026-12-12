@@ -15086,6 +15086,8 @@ class PartnerRuntime(
             return self._control_zip(command.tail or arg)
         if kind == "apps":
             return self._control_apps(command.tail or arg)
+        if kind == "build":
+            return self._control_build(command.tail or arg)
         if kind == "hub":
             return self._control_hub(command.tail or arg, chat_key=chat_key)
         if kind == "podcast":
@@ -15842,6 +15844,8 @@ class PartnerRuntime(
             return self._control_worldmodel(command.tail or arg)
         if kind == "craft":
             return self._control_craft(command.tail or arg)
+        if kind == "webgame":
+            return self._control_webgame(command.tail or arg)
         if kind == "glossary":
             return self._control_glossary(command.tail or arg)
         if kind == "read":

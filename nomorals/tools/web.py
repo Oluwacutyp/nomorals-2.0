@@ -309,6 +309,42 @@ def register(registry: Any) -> None:
         client.download(url, target)
         return {"url": url, "path": str(target), "bytes": target.stat().st_size}
 
+    @registry.register(
+        "web_page",
+        description=(
+            "Render a page in Devon's shared HTML shell "
+            "(nomorals.web.shell): one heading hierarchy, tables with "
+            "real headers, an honest freshness stamp, and a footer "
+            "naming where to manage the thing. No scripts, no styles "
+            "— the API server's CSP forbids both, so the design is "
+            "structure and order. body is HTML the caller already "
+            "escaped/built (tables, lists, paragraphs); title and "
+            "heading are escaped by the shell. Returns the full "
+            "document; hand it to the API/page publisher to serve."
+        ),
+        capability=Capability.FS_READ,
+        parameters={
+            "title": "str — <title> of the page",
+            "heading": "str — the page's <h1>",
+            "body": "str — already-built HTML for <main>",
+            "manage_line": "str — where to manage the thing "
+                           "(e.g. 'Manage it with /craft')",
+        },
+    )
+    def web_page(*, title: str = "", heading: str = "",
+                 body: str = "", manage_line: str = "") -> dict[str, Any]:
+        from ..web.shell import page_shell
+
+        if not (title or "").strip() and not (heading or "").strip():
+            return {"error": "web_page needs title=<title> or "
+                             "heading=<heading>"}
+        html_doc = page_shell(
+            title=(title or heading or "Devon").strip(),
+            heading=(heading or title or "Devon").strip(),
+            body=body or "<p>(empty page)</p>",
+            manage_line=(manage_line or "").strip())
+        return {"html": html_doc, "chars": len(html_doc)}
+
 
 # ── charset ──────────────────────────────────────────────────────────────────
 

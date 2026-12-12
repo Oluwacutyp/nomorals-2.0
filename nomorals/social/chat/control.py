@@ -1062,7 +1062,8 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "engage": (0, None),      # /engage [list] | show <n> | reply <n> | ignore <n> | done <n> — replies & comments on his posts, read back and triaged (owner-only)
     "cases": (0, None),       # /cases [list] | <n> | verify <n> | ack <n> — outcome cases for forgotten work, with their evidence trails (owner-only)
     "runs": (0, None),        # /runs [list] | <n> | stop <n> [reason] | coverage — the live-work ticket board: execution tickets (delegations, missions, jobs, browser/media runs) + healing tickets (incidents, cases, antibodies); stops route through the one cancellation facade and mint a receipt (owner-only)
-    "craft": (0, None),       # /craft [board] | coverage | intake <goal> | status <field> — the craft cooperative board: capability levels derived from records at read (never assigned, never a stored token), pack states, open items, absences named in words; intake is a read-only plan preview — the composer's plan + the shipped consequential rule's verdicts in the seam's own words, opening nothing and running nothing; status reads one field's claim: live pack, temporary grant (expiry + benchmark citation), or unmade with the reason (owner-only)
+    "craft": (0, None),       # /craft [board] | coverage | intake <goal> | run <goal> | status <field> — the craft cooperative board: capability levels derived from records at read (never assigned, never a stored token), pack states, open items, absences named in words; intake is a read-only plan preview — the composer's plan + the shipped consequential rule's verdicts in the seam's own words, opening nothing and running nothing; run composes the same plan, creates a real mission, and opens its contracts through the delegation seam onto that mission, which the mission runner then executes; status reads one field's claim: live pack, temporary grant (expiry + benchmark citation), or unmade with the reason (owner-only)
+    "webgame": (0, None),    # /webgame [status] | target <handle> | amount <n> | slots <n> | maxslots <n> | cap <n> | start | stop | provision — autonomous web-game farming (Lagos Life default): mint accounts through a browser, qualify them, gift the bonus to the target handle; slots have no hard cap, maxslots/cap are ceilings with 0 = unlimited (owner-only; /game stays the social games engine)
     "worldmodel": (0, None),  # /worldmodel [topic] — the world model board: provenance-tagged, versioned facts about codebase, runtime and work state, fed at the plan seam as work settles; stale facts labelled, absent areas never rendered as claims (owner-only)
     "glossary": (0, None),    # /glossary [list [glossary] [scope]] | set <glossary> <scope> <term> = <translation> | del <glossary> [scope] <term> — the translation glossary board: every named glossary in the shipped store with its per-scope counts (owner/domain/global, empty scopes named), the entries themselves, and add/replace/remove through the store's own write path; an edit changes the glossary's fingerprint, so translations cached under the old fingerprint stop matching (owner-only)
     "read": (0, None),        # /read [list] | open <n> | go <token> <verb> | get <token> <html|pdf|epub|txt> — routed long outputs in the reader, editions + raw downloads (owner-only)
@@ -1098,6 +1099,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "exec": (0, None),       # /exec <code> | languages — multi-language sandbox
     "zip": (0, None),        # /zip <paths…> --dest x.zip | list | info | extract | digest
     "apps": (0, None),       # /apps [list|build|serve|stop|served|stacks|info]
+    "build": (0, None),      # /build [kinds] | describe <kind> | scaffold <kind> <name> | verify <kind> <name> — the scaffold-template pipeline (webapp/bot/cli_tool/rest_api/telegram_bot/dashboard): render a template into <home>/builds/<name>, verify runs the full lifecycle (install, tests, serve+smoke, export); delivery to a chat is nm build deliver (needs a gateway) (owner-only)
     # wave 73: media orchestrator + CI loop
     "hub": (0, None),        # /hub [song <topic…> [style]|video <q…>|podcast <q…>|status]
     "podcast": (1, None),    # /podcast <query…> — find→download→transcribe→chapters
@@ -4039,10 +4041,14 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
              "usage": "/runs [list] | <n> | stop <n> [reason] | coverage",
              "example": "/runs stop 2",
              "related": "/cases /mission /delegate"},
-    "craft": {"what": ("the craft cooperative board: every domain Devon works in, with the capability level its own records earn — levels are derived at read from packs, delegation contracts and delivery receipts, never assigned and never read from a stored token, so the board moves only when the underlying work moves. Each domain shows the facts that earn its level, its packs and their states, its open items, and whatever is absent, named in words — a domain known only to the taxonomy reads greenfield, not as a quiet zero. Coverage is the full measured detail behind the board. Intake composes the plan the team composer assembles for a goal — its steps, the role contract behind each step, the shipped consequential rule's verdict per step in the seam's own words, the governing pack's recorded failure modes, coverage gaps and contract budgets — as a read-only preview: it opens no contract, settles nothing and runs nothing, and execution stays with the surfaces that run work. Status reads one field's capability claim from its records: a live pack carries it; a temporary competence grant carries it until its recorded expiry, on the strength of the benchmark it cites; anything else is unmade, with the reason named."),
-              "usage": "/craft [board] | coverage | intake <goal> | status <field>",
-              "example": "/craft intake ship the weekly digest",
+    "craft": {"what": ("the craft cooperative board: every domain Devon works in, with the capability level its own records earn — levels are derived at read from packs, delegation contracts and delivery receipts, never assigned and never read from a stored token, so the board moves only when the underlying work moves. Each domain shows the facts that earn its level, its packs and their states, its open items, and whatever is absent, named in words — a domain known only to the taxonomy reads greenfield, not as a quiet zero. Coverage is the full measured detail behind the board. Intake composes the plan the team composer assembles for a goal — its steps, the role contract behind each step, the shipped consequential rule's verdict per step in the seam's own words, the governing pack's recorded failure modes, coverage gaps and contract budgets — as a read-only preview: it opens no contract, settles nothing and runs nothing, and execution stays with the surfaces that run work. Status reads one field's capability claim from its records: a live pack carries it; a temporary competence grant carries it until its recorded expiry, on the strength of the benchmark it cites; anything else is unmade, with the reason named. Run composes the plan and opens its contracts through the delegation seam onto a real mission, which the mission runner then executes — contracts opened, steps run by the runner, not by the chat handler."),
+              "usage": "/craft [board] | coverage | intake <goal> | status <field> | run <goal>",
+              "example": "/craft run ship the weekly digest",
               "related": "/runs /delegate /skills"},
+    "webgame": {"what": ("autonomous web-game farming (Lagos Life default): the runner mints accounts through a browser, registers them, captures the app's own save payload, qualifies the account, and gifts the bonus to the target handle — everything after the browser steps runs over plain HTTP with the harvested cookies. Status shows running/idle, the target, the bonus size, the slot count and ceiling, the daily cap, and the created/gifted/failed/walls counters. Slots have no hard cap; maxslots sets the slot ceiling (0 = unlimited) and cap sets the daily gift ceiling (0 = unlimited). Provision installs the browser once. /game stays the social games engine — this organ never shared that verb."),
+              "usage": "/webgame [status] | target <handle> | amount <n> | slots <n> | maxslots <n> | cap <n> | start | stop | provision",
+              "example": "/webgame start",
+              "related": "/proxy /browser /runs"},
     "worldmodel": {"what": ("the world model board: the versioned map of facts Devon holds about her codebase, runtime and work state, where every assertion is tagged observed, inferred, proposed or unverified and linked to its source. Work lands here as it settles: each plan step's contract outcome is recorded as an observed fact with the gate's reasons in the seam's own words, and a step failure is recorded the same way. The board renders only what the model actually holds — each fact with its kind, its source, its version and its age; a fact not re-asserted within a day reads stale; an invalidated fact shows its tombstone and reason. An area with no facts does not appear, and an empty map says so in words: an absence of record is never rendered as a claim about the world. A topic shows every fact under one name in full, with its version history depth. Not to be confused with /world, the town game."),
               "usage": "/worldmodel [topic]",
               "example": "/worldmodel plan-step",
@@ -5349,6 +5355,10 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
               "usage": "/apps build <name> --stack <stack> | /apps serve <name> [--port N] | /apps stop <name> | /apps served | /apps [list|stacks|info <name>]",
               "example": "/apps build mytodo --stack fastapi  then  /apps serve mytodo",
               "related": "/code · nm apps on the console"},
+    "build": {"what": "The scaffold-template pipeline (the other half of builders — /apps is the ten-stack generator): render a template project (webapp, bot, cli_tool, rest_api, telegram_bot, dashboard) into <home>/builds/<name>. Kinds lists the templates; describe shows one template's files and variables; scaffold renders it; verify runs the full lifecycle — install, tests, serve+smoke, export — and reports the build report, OK or BROKEN with the failing step named. Verify takes minutes on a first run and says so. Sending the finished zip to a chat is nm build deliver (it needs a gateway); the local archive path is always reported, so nothing is lost.",
+              "usage": "/build [kinds] | describe <kind> | scaffold <kind> <name> | verify <kind> <name>",
+              "example": "/build scaffold webapp myapp",
+              "related": "/apps /code"},
     "hub": {"what": "MediaHub: the one-call media orchestrator. song = compose a "
                     "real song then queue+play its MIDI; video = find → download → "
                     "queue → play; podcast = find → download audio → transcribe (STT "
@@ -5682,7 +5692,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
      ["code", "py", "devon", "swarm", "task", "gen", "data", "evolve",
       "upgrade", "arena", "trial", "identity", "book", "exec", "apps", "fix", "structure",
       "deliver", "checkpoint", "checkpoints", "rewind", "novel", "books",
-      "skills", "delegate", "workflow", "plan", "grill-me", "computer"]),
+      "skills", "delegate", "workflow", "plan", "grill-me", "computer", "build"]),
     ("media system — music · playback · video · podcast",
      ["music", "play", "mylist", "save", "video", "videocall", "map-route", "headline", "teardown", "movie", "explore", "director", "hub", "podcast", "zip", "audio", "overview", "character", "audiobook",
       "distribute", "dj", "mix", "download", "tiktok", "ttdl", "instagram", "spotify", "aio", "produce", "like", "dislike",
@@ -5757,7 +5767,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "publish", "notify", "proactive", "mission", "features", "decode", "cookies", "cookielab", "cipher",
       "monitor", "watcher", "investigate", "breach", "bet", "desk", "markets", "pattern", "apk", "re", "pump", "finance", "weather", "tz", "map", "email", "gmail", "mail", "inbox", "routine", "home", "store", "track", "untrack", "trip", "travelclient", "contract", "legal", "contracts", "regwatch", "uprofile", "vnote", "match", "cgroup", "challenge", "room", "scamcheck", "passport", "truecost", "value", "valuepick", "watch", "send", "leads", "panel",
       "connectors", "connect", "keys", "provision", "models", "mcp", "control", "a2a", "llmguard", "prompt", "pair", "owner", "sudo", "massreact", "pollvote", "chfollow", "obroadcast", "relay", "notion", "gcal", "trello", "exness", "stripe", "sec",
-      "guardrails", "content", "drafts", "day", "calendar", "repurpose", "engage", "cases", "runs", "craft", "worldmodel", "glossary", "read",
+      "guardrails", "content", "drafts", "day", "calendar", "repurpose", "engage", "cases", "runs", "craft", "webgame", "worldmodel", "glossary", "read",
       "tempmail", "checkmail", "vnumber", "checksms", "browser", "takeover", "paper", "backup", "env"]),
     ("platform control — updates & restarts",
      ["update", "pull", "deploy", "restart"]),
@@ -6216,7 +6226,8 @@ LIST_ONELINERS: dict[str, str] = {
     "engage": "replies & comments on your posts, read back and triaged: what needs you, reply drafts through /drafts",
     "cases": "outcome cases for forgotten work — evidence trails, re-checks, acknowledgements",
     "runs": "the live-work ticket board: delegations, missions, jobs, browser/media runs + healing tickets — full detail, field coverage, receipted stops",
-    "craft": "the craft cooperative board: capability levels derived from records, pack states, open items — coverage detail, read-only intake previews, per-field claim status",
+    "craft": "the craft cooperative board: capability levels derived from records, pack states, open items — coverage detail, read-only intake previews, per-field claim status, and run to open contracts onto a mission",
+    "webgame": "autonomous web-game farming (Lagos Life): mint, qualify and gift the bonus to a target handle — status, start/stop, slots with no hard cap",
     "worldmodel": "the world model board: versioned facts with provenance (observed / inferred / proposed / unverified), fed as work settles — stale facts labelled, empty areas never claimed",
     "glossary": "translation glossaries: every named glossary with per-scope counts, the entries, and add/replace/remove through the store",
     "read": "long outputs in the reader: page through them, contents, the HTML, PDF and EPUB editions and the raw download — nothing truncated",
@@ -6315,6 +6326,7 @@ LIST_ONELINERS: dict[str, str] = {
     "zip": "archives: create/list/info/extract (safe against zip-slip)",
     "deliver": "create-and-deliver: styled report → zip → send to chat",
     "apps": "scaffold + serve runnable apps: static|flask|fastapi|express|react|cli",
+    "build": "scaffold + verify a template project: kinds, describe, scaffold, verify (install, tests, serve+smoke, export)",
     "hub": "one-call media: song / video / podcast pipelines, end to end",
     "podcast": "find → download → transcribe → chapters, transcript saved",
     "fix": "run code, model rewrites failures until it's green (CI loop)",

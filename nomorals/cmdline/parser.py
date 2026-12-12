@@ -89,6 +89,8 @@ CLI_ALIASES: dict[str, list[str]] = {
     "book": ["bk"],
     "books": ["library", "lib"],
     "build": ["bld"],
+    "craft": [],
+    "webgame": ["wg"],
     "captcha": ["cap"],
     "fonts": ["font"],
     "cards": ["cd"],
@@ -642,7 +644,13 @@ def _parser() -> argparse.ArgumentParser:
                        help="bind host (default: settings api.host)")
     serve.add_argument("--port", type=int, default=None,
                        help="bind port (default: settings api.port)")
-    sub.add_parser("tui", aliases=CLI_ALIASES["tui"], help="start the interactive terminal UI")
+    tui = sub.add_parser("tui", aliases=CLI_ALIASES["tui"], help="start the interactive terminal UI")
+    tui.add_argument("--max-history", type=int, default=None,
+                     help="history ceiling for this launch "
+                          "(0 = unlimited; default: NM_TUI_MAX_HISTORY or 200)")
+    tui.add_argument("--max-lines", type=int, default=None,
+                     help="scrollback ceiling for this launch "
+                          "(0 = unlimited; default: NM_TUI_MAX_LINES or 2000)")
     stream = sub.add_parser("stream", aliases=CLI_ALIASES["stream"],
                             help="SSE live event stream: serve the timeline over HTTP")
     stream.add_argument("action", nargs="?", default="serve",
@@ -6917,7 +6925,24 @@ def _parser() -> argparse.ArgumentParser:
                            help="source label for ingest")
     cookies_p.add_argument("--json", action="store_true", help="Output as JSON")
     sub.add_parser("reason", aliases=CLI_ALIASES["reason"], help="Reasoning engine")
-    sub.add_parser("workspace", aliases=CLI_ALIASES["workspace"], help="Workspace management")
+    workspace_cmd = sub.add_parser(
+        "workspace", aliases=CLI_ALIASES["workspace"],
+        help="the virtual CPU farm: status, scaling, remote workers")
+    workspace_cmd.add_argument(
+        "workspace_action", nargs="?", default="status",
+        choices=["status", "scale", "up", "down", "pause", "resume",
+                 "add", "remove", "remote"],
+        help="status: the whole farm (default); scale <n>, up, down; "
+             "pause/resume <vcpu>; add <kind>; remove <vcpu>; remote …")
+    workspace_cmd.add_argument("value", nargs="?", default="",
+                               help="N for scale, vcpu for pause/resume/"
+                                    "remove, kind for add, subcommand "
+                                    "for remote")
+    workspace_cmd.add_argument("extra", nargs="*", default=[],
+                               help="further words for remote register "
+                                    "(name host [caps,comma] [gpu])")
+    workspace_cmd.add_argument("--json", action="store_true",
+                               help="Output as JSON")
     monitor = sub.add_parser("monitor", aliases=CLI_ALIASES["monitor"],
                              help="watch files/URLs for changes")
     monitor.add_argument("action", nargs="?", default="status",
@@ -7135,6 +7160,38 @@ def _parser() -> argparse.ArgumentParser:
     b_deliver.add_argument("--startup-timeout", type=float, default=10.0,
                            help="seconds to wait for the served app")
     b_deliver.add_argument("--json", action="store_true",
+                           help="Output as JSON")
+
+    # Web-game farming (craft-webgames round): same verbs as /webgame.
+    webgame_cmd = sub.add_parser(
+        "webgame", aliases=CLI_ALIASES["webgame"],
+        help="autonomous web-game farming (Lagos Life default)")
+    webgame_cmd.add_argument(
+        "webgame_action", nargs="?", default="status",
+        choices=["status", "start", "stop", "provision", "target",
+                 "amount", "slots", "maxslots", "cap"],
+        help="status: runner state (default); start/stop/provision; "
+             "target/amount/slots/maxslots/cap take a value")
+    webgame_cmd.add_argument("value", nargs="?", default="",
+                             help="new target handle, amount, slot count, "
+                                  "ceiling, or daily cap")
+    webgame_cmd.add_argument("--json", action="store_true",
+                             help="Output as JSON")
+
+    # Craft cooperative board (craft-webgames round): same verbs as
+    # /craft and the craft brain tool.
+    craft_cmd = sub.add_parser(
+        "craft", aliases=CLI_ALIASES["craft"],
+        help="the craft cooperative board: capability levels from "
+             "records, intake previews, and run to open contracts")
+    craft_cmd.add_argument(
+        "craft_action", nargs="?", default="board",
+        choices=["board", "coverage", "status", "intake", "run"],
+        help="board: the board (default); coverage: measured detail; "
+             "status/intake/run take the rest as field/goal")
+    craft_cmd.add_argument("rest", nargs="?", default="",
+                           help="field for status, goal for intake/run")
+    craft_cmd.add_argument("--json", action="store_true",
                            help="Output as JSON")
 
     # Connector commands

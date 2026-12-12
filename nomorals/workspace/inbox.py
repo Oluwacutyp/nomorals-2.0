@@ -69,9 +69,34 @@ log = get_logger(__name__)
 SWEEP_INTERVAL_S = 120.0
 #: a `processing` item older than this is presumed crashed → back to `pending`
 STALE_PROCESSING_S = 30 * 60.0
-#: intake caps (spec §3)
+#: intake caps (spec §3) — configurable, 0 = unlimited
+#: (NM_WORKSPACE_INBOX_MAX_FILE_BYTES / NM_WORKSPACE_INBOX_MAX_BYTES).
 MAX_FILE_BYTES = 50 * 1024 * 1024
 MAX_INBOX_BYTES = 2 * 1024 * 1024 * 1024
+
+
+def max_file_bytes() -> int:
+    """Configured per-file intake ceiling (0 = unlimited)."""
+    import os as _os
+
+    try:
+        return max(0, int(_os.environ.get(
+            "NM_WORKSPACE_INBOX_MAX_FILE_BYTES",
+            str(MAX_FILE_BYTES)) or 0))
+    except ValueError:
+        return MAX_FILE_BYTES
+
+
+def max_inbox_bytes() -> int:
+    """Configured whole-inbox ceiling (0 = unlimited)."""
+    import os as _os
+
+    try:
+        return max(0, int(_os.environ.get(
+            "NM_WORKSPACE_INBOX_MAX_BYTES",
+            str(MAX_INBOX_BYTES)) or 0))
+    except ValueError:
+        return MAX_INBOX_BYTES
 #: never read more than this of a dropped file as text
 READ_CAP_BYTES = 200 * 1024
 #: default reminder horizon when a time can't be parsed → ask, don't guess
@@ -797,7 +822,8 @@ class Inbox:
             return item
 
         size = dest.stat().st_size
-        if size > MAX_FILE_BYTES:
+        _file_cap = max_file_bytes()
+        if _file_cap and size > _file_cap:
             item = self._insert(dest.name, str(dest), room, kind="file",
                                 status="needs_input",
                                 result_summary=f"over size cap ({size} bytes)",
@@ -809,7 +835,8 @@ class Inbox:
                              "actionable": True,
                              "subject": f"inbox file {dest.name}"})
             return item
-        if self._inbox_size() > MAX_INBOX_BYTES:
+        _inbox_cap = max_inbox_bytes()
+        if _inbox_cap and self._inbox_size() > _inbox_cap:
             item = self._insert(dest.name, str(dest), room, kind="file",
                                 status="needs_input",
                                 result_summary="inbox total over 2GB cap")

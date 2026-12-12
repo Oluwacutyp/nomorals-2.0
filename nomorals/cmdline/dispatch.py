@@ -62,6 +62,8 @@ from .commands.offline import _cmd_offline
 from .commands.outcomes import _cmd_outcomes
 from .commands.audio import _cmd_audio
 from .commands.builders import _cmd_build
+from .commands.craft import _cmd_craft
+from .commands.webgame import _cmd_webgame
 from .commands.captcha import _cmd_captcha
 from .commands.fonts import _cmd_fonts
 from .commands.cards import _cmd_cards
@@ -111,7 +113,8 @@ from .commands.money import _cmd_money
 from .commands.music import _cmd_music
 from .commands.native import _cmd_native
 from .commands.owner import _cmd_owner
-from .commands.partner import _cmd_reason, _cmd_workspace
+from .commands.partner import _cmd_reason
+from .commands.workspace import _cmd_workspace
 from .commands.power import _cmd_power
 from .commands.maps import _cmd_maps
 from .commands.proxy import _cmd_proxy
@@ -600,6 +603,8 @@ _COMMANDS: dict[str, _CommandSpec] = {
     "pattern": _CommandSpec(_cmd_pattern),
     "pump": _CommandSpec(_cmd_pump),
     "build": _CommandSpec(_cmd_build),
+    "craft": _CommandSpec(_cmd_craft),
+    "webgame": _CommandSpec(_cmd_webgame),
     "weather": _CommandSpec(_cmd_weather),
     "why": _CommandSpec(_cmd_why),
     "vision": _CommandSpec(_cmd_vision),
