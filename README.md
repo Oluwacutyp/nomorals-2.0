@@ -47,7 +47,7 @@ Legend (ARCHITECTURE.md §12, verbatim): ✅ implemented & tested · 🟡 implem
 status, not a claim that the full suite has been run green — a full sharded
 pytest run is still owed (see [`docs/SUITE_RUNTIME.md`](docs/SUITE_RUNTIME.md)).
 
-**51,409 test functions across 2,486 test files** (measured 2026-12-12 at HEAD
+**51,426 test functions across 2,487 test files** (measured 2026-12-12 at HEAD
 `95452d6`; `grep -rhE '^\s*(async )?def test_' tests | wc -l`;
 `tests/test_stale_numbers.py` re-derives this and every other count
 quoted here, so a stale number fails the suite). `python3 -m pytest tests`
@@ -230,9 +230,9 @@ backups.
 ## Honest status
 
 This is a working system — past the 100,000-line target it was designed
-around. 2,184,799 non-blank, non-comment lines of Python across 5,709 files
-(1,430,873 lines in `nomorals/` across 3,198 files), with 50,491 test
-functions in 2,486 test files. Measured 2026-12-12 at HEAD `95452d6` with
+around. 2,185,610 non-blank, non-comment lines of Python across 5,709 files
+(1,431,491 lines in `nomorals/` across 3,197 files), with 50,491 test
+functions in 2,487 test files. Measured 2026-12-12 at HEAD `95452d6` with
 `scripts/count_lines.py` (non-blank, non-comment lines — the method
 `scripts/count_claims.py` uses; the older 2,381,223 figure counted blank
 lines and comments too, so the two numbers are not comparable).
@@ -259,7 +259,7 @@ See [`ROADMAP.md`](ROADMAP.md).
 ## Development
 
 ```bash
-python3 -m pytest tests            # 51,409 test functions (measured 2026-12-12 at 95452d6; full run still owed, see docs/SUITE_RUNTIME.md)
+python3 -m pytest tests            # 51,426 test functions (measured 2026-12-12 at 95452d6; full run still owed, see docs/SUITE_RUNTIME.md)
 python3 -m nomorals doctor                   # environment report
 ```
 

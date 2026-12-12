@@ -156,7 +156,7 @@ class AutonomyLedger:
             rows = self.db.query(
                 "SELECT * FROM autonomy_ledger WHERE " + " AND ".join(clauses)
                 + " ORDER BY ts DESC LIMIT ?",
-                (*params, max(1, int(limit))),
+                (*params, int(limit) if int(limit) > 0 else -1),
             )
         except Exception:  # noqa: BLE001
             _log.debug("autonomy_ledger recent failed", exc_info=True)

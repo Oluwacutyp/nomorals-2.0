@@ -36,7 +36,7 @@ def _ws(context: Any) -> Any:
 
 def _cmd_workspace(args: argparse.Namespace, context: Any) -> int:
     """``nm workspace`` — farm status, scaling, remote workers."""
-    action = (getattr(args, "workspace_action", "") or "status").lower()
+    action = (getattr(args, "action", "") or getattr(args, "workspace_action", "") or "status").lower()
     value = (getattr(args, "value", "") or "").strip()
     extra = list(getattr(args, "extra", None) or [])
     ws = _ws(context)

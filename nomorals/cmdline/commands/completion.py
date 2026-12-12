@@ -59,10 +59,37 @@ def _collect_options(parser: argparse.ArgumentParser) -> tuple[list[str], dict[s
     return uniq, opt_choices, pos_choices
 
 
-def _collect() -> dict[str, dict[str, Any]]:
-    """canonical command → {aliases, opts, opt_choices, pos, subs}.
+def _collect_node(parser: argparse.ArgumentParser) -> dict[str, Any]:
+    """One parser node, recursively: opts/choices/help + nested subs.
 
-    ``subs`` maps a subcommand name → its own {opts, opt_choices, pos}.
+    The old collector walked exactly one sub level, so 17 nested groups
+    (voice cache/live/..., mocap rig/..., trade pipeline/...) never
+    completed. Recursion depth is the parser's own; no cap.
+    """
+    opts, opt_choices, pos = _collect_options(parser)
+    subs: dict[str, dict[str, Any]] = {}
+    for action in parser._actions:  # noqa: SLF001
+        if not _is_subparsers(action):
+            continue
+        seen: set[int] = set()
+        for sname, ssub in action.choices.items():
+            if id(ssub) in seen:
+                continue
+            seen.add(id(ssub))
+            canonical = ssub.prog.split()[-1]
+            node = _collect_node(ssub)
+            node["aliases"] = sorted(
+                k for k, v in action.choices.items()
+                if v is ssub and k != canonical)
+            subs[canonical] = node
+    return {"opts": opts, "opt_choices": opt_choices, "pos": pos,
+            "subs": subs, "help": (parser.description or "").strip()}
+
+
+def _collect() -> dict[str, dict[str, Any]]:
+    """canonical command → {aliases, opts, opt_choices, pos, subs, help}.
+
+    ``subs`` is recursive: every nested subcommand group is present.
     """
     from ..parser import _parser
 
@@ -73,9 +100,7 @@ def _collect() -> dict[str, dict[str, Any]]:
             top = action
             break
     assert top is not None
-    # global flags live on the top parser (before the subcommand)
     global_opts, _, _ = _collect_options(parser)
-
     commands: dict[str, dict[str, Any]] = {}
     seen: set[int] = set()
     for name, sub in top.choices.items():
@@ -83,29 +108,29 @@ def _collect() -> dict[str, dict[str, Any]]:
             continue
         seen.add(id(sub))
         canonical = sub.prog.split()[-1]
-        aliases = sorted(k for k, v in top.choices.items()
-                         if v is sub and k != canonical)
-        opts, opt_choices, pos = _collect_options(sub)
-        subs: dict[str, dict[str, Any]] = {}
-        for action in sub._actions:  # noqa: SLF001
-            if not _is_subparsers(action):
-                continue
-            sub_seen: set[int] = set()
-            for sname, ssub in action.choices.items():
-                if id(ssub) in sub_seen:
-                    continue
-                sub_seen.add(id(ssub))
-                s_opts, s_choices, s_pos = _collect_options(ssub)
-                subs[sname] = {"opts": s_opts, "opt_choices": s_choices,
-                               "pos": s_pos}
-        commands[canonical] = {
-            "aliases": aliases,
-            "opts": opts,
-            "opt_choices": opt_choices,
-            "pos": pos,
-            "subs": subs,
-        }
+        node = _collect_node(sub)
+        node["aliases"] = sorted(k for k, v in top.choices.items()
+                                 if v is sub and k != canonical)
+        # help text from the subparsers action's choice help if present
+        for choice_action in getattr(top, "_choices_actions", []):
+            if choice_action.dest == canonical and choice_action.help:
+                node["help"] = choice_action.help
+        commands[canonical] = node
     return {"_global": {"opts": global_opts}, "commands": commands}
+
+
+def _flatten_words(node: dict[str, Any]) -> list[str]:
+    """Every completable word under a node, any depth, de-duped."""
+    words: list[str] = []
+    for p in node.get("pos", []):
+        words.extend(p)
+    words.extend(node.get("opts", []))
+    for sname, sspec in sorted(node.get("subs", {}).items()):
+        words.append(sname)
+        words.extend(sspec.get("aliases", []))
+        words.extend(_flatten_words(sspec))
+    seen: set[str] = set()
+    return [w for w in words if not (w in seen or seen.add(w))]
 
 
 def _all_names(commands: dict[str, dict[str, Any]]) -> list[str]:
@@ -165,7 +190,7 @@ def _bash(spec: dict[str, Any]) -> str:
             lines.append('                case "$sub" in')
             for sname, sspec in sorted(cspec["subs"].items()):
                 lines.append(f"                    {sname})")
-                lines.append(f'                        COMPREPLY=( $(compgen -W "{" ".join(sspec["opts"])}" -- "$cur") )')
+                lines.append(f'                        COMPREPLY=( $(compgen -W "{" ".join(_flatten_words(sspec))}" -- "$cur") )')
                 lines.append("                        ;;")
             lines.append("                esac")
         # option value choices, e.g. `nm autonomy --system <TAB>`
@@ -204,7 +229,7 @@ def _zsh(spec: dict[str, Any]) -> str:
         "    cmds=(",
     ]
     for canonical, cspec in sorted(commands.items()):
-        help_txt = ""
+        help_txt = (cspec.get("help") or "").replace("'", "").replace(":", " -")[:80]
         lines.append(f"        '{canonical}:{help_txt}'")
     lines += [
         "    )",
@@ -228,7 +253,8 @@ def _zsh(spec: dict[str, Any]) -> str:
             words.extend(p)
         lines.append(f"                {canonical})")
         if words or cspec["subs"]:
-            lines.append(f"                    _values 'subcommand' {' '.join(words)} {' '.join(sorted(cspec['subs']))} && return 0")
+            all_words = _flatten_words(cspec)
+            lines.append(f"                    _values 'subcommand' {' '.join(all_words)} && return 0")
         else:
             lines.append("                    _arguments \\")
             for opt in cspec["opts"]:
@@ -270,14 +296,22 @@ def _fish(spec: dict[str, Any]) -> str:
             lines.append(
                 f"complete -c nm -f -n '{base}; and not __fish_seen_subcommand_from {' '.join(p)}' "
                 f"-a '{' '.join(p)}'")
-        for sname, sspec in sorted(cspec["subs"].items()):
-            lines.append(
-                f"complete -c nm -f -n '{base}' -a '{sname}'")
-            sub_base = f"{base}; and __fish_seen_subcommand_from {sname}"
-            for opt in sspec["opts"]:
-                if opt.startswith("--"):
+        def _fish_subs(node, cond):
+            for sname, sspec in sorted(node.get("subs", {}).items()):
+                lines.append(f"complete -c nm -f -n '{cond}' -a '{sname}'")
+                sub_base = f"{cond}; and __fish_seen_subcommand_from {sname}"
+                for opt in sspec["opts"]:
+                    if opt.startswith("--"):
+                        lines.append(
+                            f"complete -c nm -f -n '{sub_base}' -l '{opt[2:]}'")
+                    elif opt.startswith("-"):
+                        lines.append(
+                            f"complete -c nm -f -n '{sub_base}' -s '{opt[1:]}'")
+                for p in sspec.get("pos", []):
                     lines.append(
-                        f"complete -c nm -f -n '{sub_base}' -l '{opt[2:]}'")
+                        f"complete -c nm -f -n '{sub_base}' -a '{' '.join(p)}'")
+                _fish_subs(sspec, sub_base)
+        _fish_subs(cspec, base)
     return "\n".join(lines) + "\n"
 
 
@@ -287,7 +321,10 @@ def _fish(spec: dict[str, Any]) -> str:
 
 def _powershell(spec: dict[str, Any]) -> str:
     commands = spec["commands"]
-    cmds = " ".join(sorted(commands))
+    sub_map = {
+        c: _flatten_words(cspec) for c, cspec in sorted(commands.items())
+    }
+    import json as _json
     lines = [
         "# nm completion for PowerShell.",
         "# install: nm completion powershell | Out-String | Invoke-Expression",
@@ -295,11 +332,23 @@ def _powershell(spec: dict[str, Any]) -> str:
         "Register-ArgumentCompleter -Native -CommandName nm -ScriptBlock {",
         "    param($wordToComplete, $commandAst, $cursorPosition)",
         f"    $cmds = @({', '.join(repr(c) for c in sorted(commands))})",
+        f"    $subs = @{{}}",
+    ]
+    for canonical, words in sub_map.items():
+        if words:
+            lines.append(
+                f"    $subs['{canonical}'] = @("
+                + ", ".join(repr(w) for w in words) + ")")
+    lines += [
         "    $words = $commandAst.ToString() -split '\\s+'",
         "    $idx = $words.Count - 1",
         "    if ($wordToComplete -ne '') { $idx -= 1 }",
         "    if ($idx -le 1) {",
         "        $cmds | Where-Object { $_ -like \"$wordToComplete*\" } | ForEach-Object {",
+        "            [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)",
+        "        }",
+        "    } elseif ($subs.ContainsKey($words[1])) {",
+        "        $subs[$words[1]] | Where-Object { $_ -like \"$wordToComplete*\" } | ForEach-Object {",
         "            [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)",
         "        }",
         "    }",

@@ -89,7 +89,7 @@ from .commands.doc import _cmd_doc
 from .commands.data import _cmd_data
 from .commands.analytics import _cmd_analytics
 from .commands.datasci import _cmd_datasci
-from .commands.doctor import _cmd_doctor, _cmd_models, _cmd_setup
+from .commands.doctor import _cmd_doctor, _cmd_models, _cmd_models_doctor, _cmd_setup
 from .commands.brain import _cmd_brain
 from .commands.exec import _cmd_apps, _cmd_exec
 from .commands.finance import _cmd_finance
@@ -127,7 +127,7 @@ from .commands.money import _cmd_money
 from .commands.music import _cmd_music
 from .commands.native import _cmd_native
 from .commands.owner import _cmd_owner
-from .commands.partner import _cmd_reason
+from .commands.partner import _cmd_partner, _cmd_reason, _cmd_workspace_home
 from .commands.workspace import _cmd_workspace
 from .commands.power import _cmd_power
 from .commands.maps import _cmd_maps
@@ -168,7 +168,7 @@ from .commands.consent import _cmd_consent
 from .commands.organs import _cmd_organs
 from .commands.swarm import _cmd_swarm
 from .commands.timeline import _cmd_timeline
-from .commands.tools import _cmd_tools
+from .commands.tools import _cmd_ci, _cmd_tools
 from .commands.trade import _cmd_trade
 from .commands.train import _cmd_train
 from .commands.render import _cmd_render
@@ -468,9 +468,48 @@ def _dispatch_models(args: argparse.Namespace, settings: Any) -> int:
     with build_context(settings) as context:
         _attach_cli_session(context)
         _attach_timeline(context)
+        # Provider override flags: the CLI twin of chat ``/model <provider>``.
+        # These were documented in context.py/runtime_meta.py as
+        # ``nm models --set-provider`` for a long time before the flag existed.
+        if getattr(args, "clear_provider", False):
+            from ..agents.context import clear_provider_override
+            clear_provider_override(context.db)
+            print("provider override cleared — .env defaults rule again")
+            return 0
+        provider = (getattr(args, "set_provider", "") or "").strip().lower()
+        if provider:
+            from ..agents.context import persist_provider_override
+            from ..llm.providers import build_provider
+            chain = [c.strip().lower() for c in
+                     (getattr(args, "fallback_chain", "") or "").split(",")
+                     if c.strip()]
+            try:
+                build_provider(provider, model="probe")  # validates the name
+                for fallback in chain:
+                    build_provider(fallback, model="probe")
+            except Exception as exc:  # noqa: BLE001 — actionable refusal
+                print(f"can't use provider {provider!r}: {exc}")
+                return 1
+            persist_provider_override(context.db, provider, chain or None)
+            print(f"provider override persisted: {provider}"
+                  + (f" (fallbacks: {', '.join(chain)})" if chain else "")
+                  + " — applies at next boot / live /model switch")
+            return 0
+        if getattr(args, "model_action", "") == "doctor":
+            return _cmd_models_doctor(args, context)
         if getattr(args, "model_action", ""):
             return _cmd_model_broker(args, context)
         return _cmd_models(args, context)
+
+
+def _dispatch_workspace(args: argparse.Namespace, context: Any) -> int:
+    """``nm workspace`` — farm verbs, plus home stores/disk truth."""
+    action = (getattr(args, "workspace_action", "")
+              or getattr(args, "action", "") or "status").lower()
+    if action in ("stores", "disk"):
+        args.action = action
+        return _cmd_workspace_home(args, context)
+    return _cmd_workspace(args, context)
 
 
 def _dispatch_skill(args: argparse.Namespace, context: Any) -> int:
@@ -517,6 +556,7 @@ _COMMANDS: dict[str, _CommandSpec] = {
     "brain": _CommandSpec(_cmd_brain),
     "datasci": _CommandSpec(_cmd_datasci),
     "tools": _CommandSpec(_cmd_tools),
+    "ci": _CommandSpec(_cmd_ci, needs_context=False),
     "memory": _CommandSpec(_cmd_memory),
     "owner": _CommandSpec(_cmd_owner),
     "power": _CommandSpec(_cmd_power),
@@ -559,7 +599,8 @@ _COMMANDS: dict[str, _CommandSpec] = {
     "help": _CommandSpec(_cmd_help),
     "cookies": _CommandSpec(_cmd_cookies),
     "reason": _CommandSpec(_cmd_reason),
-    "workspace": _CommandSpec(_cmd_workspace),
+    "workspace": _CommandSpec(_dispatch_workspace),
+    "partner": _CommandSpec(_cmd_partner),
     "monitor": _CommandSpec(_cmd_monitor),
     "watch": _CommandSpec(_cmd_watch),
     "crack": _CommandSpec(_cmd_crack),

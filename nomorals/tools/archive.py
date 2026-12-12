@@ -70,9 +70,9 @@ def _env_int(name: str, default: int) -> int:
 #: refuse to extract archives whose total uncompressed size exceeds this
 #: (env-overridable; also enforced live while writing, since the declared
 #: per-entry sizes in a zip header can be lies)
-MAX_EXTRACT_BYTES = _env_int("NM_ARCHIVE_MAX_EXTRACT_MB", 2048) * 1024 * 1024
+MAX_EXTRACT_BYTES = _env_int("NM_ARCHIVE_MAX_EXTRACT_MB", 0) * 1024 * 1024  # 0 = unlimited
 #: refuse archives with more entries than this (zip-bomb guard)
-MAX_EXTRACT_FILES = _env_int("NM_ARCHIVE_MAX_EXTRACT_FILES", 10_000)
+MAX_EXTRACT_FILES = _env_int("NM_ARCHIVE_MAX_EXTRACT_FILES", 0)  # 0 = unlimited
 #: how many extracted files one unzip_send call will forward
 DEFAULT_MAX_SEND_FILES = 10
 

@@ -677,13 +677,19 @@ def read_provider_override(db: Any) -> dict[str, Any]:
         return {"provider": "", "chain": []}
 
 
-def clear_provider_override(db: Any) -> None:
+
+
+def clear_provider_override(db: Any) -> bool:
+    """Remove the persisted provider switch (``nm models --clear-provider``).
+
+    Returns True when an override was actually present. After clearing,
+    ``_apply_provider_override`` is a no-op and .env defaults rule again.
+    """
     kv = KVStore(db)
-    for key in (PROVIDER_OVERRIDE_KEY, FALLBACK_CHAIN_KEY):
-        try:
-            kv.delete(key)
-        except Exception:  # noqa: BLE001 - older KVStore: set empty
-            kv.set(key, {})
+    had = kv.get(PROVIDER_OVERRIDE_KEY) is not None
+    kv.delete(PROVIDER_OVERRIDE_KEY)
+    kv.delete(FALLBACK_CHAIN_KEY)
+    return had
 
 
 def _apply_provider_override(db: Any, settings: Settings) -> None:
