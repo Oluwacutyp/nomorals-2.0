@@ -295,8 +295,10 @@ def test_set_retention(store):
     result = set_retention(store, 7)
     assert result["retention_days"] == 7
     assert SnapshotStore(store.path.parent.parent).retention_days == 7
+    # 0 = keep forever (unlimited default, browser standalone)
+    assert set_retention(store, 0)["retention_days"] == 0
     with pytest.raises(ValueError):
-        set_retention(store, 0)
+        set_retention(store, -1)
 
 
 # ── store durability ────────────────────────────────────────────────────
@@ -451,7 +453,7 @@ def test_tool_list_prune_status_retention(home, monkeypatch):
     tool(action="capture", url="https://example.com/b")
     listed = tool(action="list")
     assert listed["count"] == 2
-    assert listed["retention_days"] == 90
+    assert listed["retention_days"] == 0  # keep forever default
     status = tool(action="status")
     assert status["count"] == 2
     assert status["bytes"] > 0
