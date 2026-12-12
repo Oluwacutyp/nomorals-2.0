@@ -304,9 +304,14 @@ class TestRegistration:
         assert cmd is not None and cmd.kind == "heal"
 
     def test_heal_in_discovery_group(self):
-        from nomorals.social.chat.control import _HELP_GROUPS
+        # _HELP_GROUPS is derived from LIST_GROUPS (help-bot
+        # round): one grouping, so heal sits with tour in
+        # "her day" on both surfaces.
+        from nomorals.social.chat.control import _HELP_GROUPS, LIST_GROUPS
         groups = dict(_HELP_GROUPS)
-        assert "heal" in groups.get("discovery", [])
+        assert "heal" in groups.get("her day", [])
+        assert [ks for _t, ks in _HELP_GROUPS] == \
+            [list(ks) for _t, ks in LIST_GROUPS]
 
     def test_tour_denylists_heal(self):
         from nomorals.agents.partner.runtime_meta import RuntimeMetaMixin

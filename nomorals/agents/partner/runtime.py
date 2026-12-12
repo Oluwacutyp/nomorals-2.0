@@ -3393,6 +3393,40 @@ class PartnerRuntime(
                 except Exception as exc:  # noqa: BLE001
                     _log.warning("play-pick reply send failed: %s", exc)
                 return
+        # Helpdesk hooks (help bot): unknown slash commands get a
+        # did-you-mean card and explicit how-do-I questions get
+        # the command — instead of falling into conversation and
+        # a brain guess. Configurable (NM_HELP_UNKNOWN_MODE /
+        # NM_HELP_NL_MODE off|suggest|auto); groups only when the
+        # sender is the operator or the command is addressed to
+        # this bot, so rooms are never spammed. Channels never
+        # reach here. A hook failure never eats chat.
+        if message.incoming and message.chat.kind in (
+                ChatKind.DM, ChatKind.GROUP):
+            _help_text = (message.text or "").strip()
+            _help_reply = None
+            try:
+                if _help_text.startswith("/"):
+                    from ...social.chat.control import parse_control
+                    if parse_control(_help_text) is None and (
+                            message.chat.kind == ChatKind.DM
+                            or self._is_operator(message)
+                            or "@" in _help_text.split()[0]):
+                        _help_reply = self._help_unknown_reply(
+                            _help_text, message.chat.key, message)
+                else:
+                    _help_reply = self._help_nl_reply(message)
+            except Exception:  # noqa: BLE001 — hook never eats chat
+                _log.exception("helpdesk hook failed")
+                _help_reply = None
+            if _help_reply is not None:
+                self._bump("controls")
+                try:
+                    self._send_control_reply(
+                        message, _help_reply, command_kind="help")
+                except Exception:  # noqa: BLE001
+                    _log.warning("helpdesk reply send failed")
+                return
         # Conversational exactly-once (reply claims, 2026-11-06):
         # everything above this seam has OBSERVED the message
         # (housekeeping, personal-surface hooks, persistence,
@@ -5352,6 +5386,36 @@ class PartnerRuntime(
                 except Exception as exc:  # noqa: BLE001 - optional
                     _log.warning(
                         "orchestration job not registered: %s", exc)
+                # Channel heartbeat: one durable "channel
+                # heartbeat tick" job (every 1m default, cadence
+                # configurable, 0/off retires it) driving every
+                # claimed channel's queue/series/digest with
+                # zero traffic — before this wiring due channel
+                # posts waited for an unrelated group message.
+                # Bot-first; idempotent without churn;
+                # best-effort.
+                try:
+                    from ...agents.channel_heartbeat import ensure_channel_heartbeat_job
+
+                    ensure_channel_heartbeat_job(self._scheduler)
+                except Exception as exc:  # noqa: BLE001 - optional
+                    _log.warning(
+                        "channel heartbeat job not registered: %s",
+                        exc)
+                # Economy claim tick: one durable "economy claim
+                # tick" job (every 15m default, cadence
+                # configurable, 0/off retires it) auto-claiming
+                # finished quests and batching daily/mining
+                # nudges per claimed economy-on group — the
+                # claim organs were manual-only before.
+                # Idempotent; best-effort.
+                try:
+                    from ...community.economy_jobs import ensure_economy_claim_jobs
+
+                    ensure_economy_claim_jobs(self._scheduler)
+                except Exception as exc:  # noqa: BLE001 - optional
+                    _log.warning(
+                        "economy claim job not registered: %s", exc)
                 # Show scheduling: one durable "show schedule tick"
                 # job (every 15m) composing a DRAFT episode for every
                 # show whose schedule is due, from the morning pulse
@@ -11935,6 +11999,257 @@ class PartnerRuntime(
                 "runtime.PartnerRuntime._try_session_edit", exc)
             return None
 
+    # ── helpdesk (help bot + onboarding) ────────────────────────
+    # Search-by-intent, how-do-I, unknown-slash suggestions,
+    # first-run Start-here, next-step rows, usage ledger and
+    # onboarding progress. Ranking/config live in
+    # social/chat/helpdesk.py; this is only the runtime wiring.
+    # Public safety: every surface here filters public_only on
+    # gated surfaces and for non-operators, so owner commands
+    # never leak into a suggestion.
+
+    def _help_ledger(self):  # type: ignore[no-untyped-def]
+        ledger = getattr(self, "_helpdesk_ledger", None)
+        if ledger is None:
+            from ...social.chat.helpdesk import HelpLedger
+            home = None
+            settings = getattr(getattr(self, "context", None),
+                               "settings", None)
+            if settings is not None:
+                home = getattr(settings, "home_path", None) or \
+                    getattr(settings, "home", None)
+            ledger = HelpLedger(
+                path=(str(home) + "/helpdesk.json") if home else None)
+            self._helpdesk_ledger = ledger
+        return ledger
+
+    def _help_public_only(self, message, chat_key: str) -> bool:  # type: ignore[no-untyped-def]
+        platform = (chat_key or "").partition(":")[0].strip().lower()
+        if is_gated_surface(platform):
+            return True
+        if message is not None and not self._is_operator(message):
+            return True
+        return False
+
+    def _help_search_reply(self, query: str, chat_key: str,
+                           message=None):  # type: ignore[no-untyped-def]
+        """Actionable search-results reply for /help <words> and
+        the NL hook. Logs a help gap when nothing (confident)
+        matched. Text-only when there is no real message."""
+        from ...social.chat.helpdesk import (
+            help_config, render_search_page, search_button_rows,
+            search_commands)
+        public_only = self._help_public_only(message, chat_key)
+        platform = (chat_key or "").partition(":")[0].strip().lower()
+        hits = search_commands(query, public_only=public_only,
+                               platform=platform, limit=8)
+        threshold = help_config()["nl_threshold"]
+        if not hits or hits[0].confidence < threshold:
+            with contextlib.suppress(Exception):
+                self._help_ledger().record_gap(
+                    query, chat_key=chat_key,
+                    public_only=public_only,
+                    best_kind=hits[0].doc.kind if hits else "",
+                    confidence=hits[0].confidence if hits else 0.0)
+        text = render_search_page(query, hits,
+                                  public_only=public_only)
+        if message is None:
+            return text
+        from ...social.chat.tgbot_buttons import actionable
+        return actionable(text, search_button_rows(
+            hits, public_only=public_only, platform=platform))
+
+    def _help_unknown_reply(self, text: str, chat_key: str,
+                            message=None):  # type: ignore[no-untyped-def]
+        """Did-you-mean card for an unknown slash command, or
+        None when the mode is off / nothing is close."""
+        from ...social.chat.helpdesk import (
+            help_config, search_button_rows, suggest_unknown)
+        if help_config()["unknown_mode"] == "off":
+            return None
+        typed = text.strip().lstrip("/").split()[0] \
+            if text.strip().lstrip("/") else ""
+        if not typed or "/" in typed:
+            return None
+        public_only = self._help_public_only(message, chat_key)
+        platform = (chat_key or "").partition(":")[0].strip().lower()
+        hits = suggest_unknown(typed, public_only=public_only,
+                               platform=platform, limit=4)
+        if not hits:
+            with contextlib.suppress(Exception):
+                self._help_ledger().record_gap(
+                    "/" + typed, chat_key=chat_key,
+                    public_only=public_only)
+            return None
+        from ...social.chat.style import cmd, escape, section
+        lines = [section("🤔", f"unknown command /{typed}"), "",
+                 "did you mean:"]
+        for hit in hits:
+            lines.append(
+                f"• {cmd('/' + hit.doc.kind)} — "
+                f"{escape(hit.doc.oneliner)}")
+        lines.append("")
+        lines.append(f"{cmd('/help')} <words> — search by intent · "
+                     f"{cmd('/menu')} — Home")
+        body = "\n".join(lines)
+        if message is None:
+            return body
+        from ...social.chat.tgbot_buttons import actionable
+        return actionable(body, search_button_rows(
+            hits, public_only=public_only, platform=platform))
+
+    def _help_nl_reply(self, message):  # type: ignore[no-untyped-def]
+        """How-do-I hook: plain-text help questions get the
+        command, not a brain guess. Modes off|suggest|auto;
+        below the confidence threshold it stays conversation
+        (and the gap is logged). Never plain-chat hijack: only
+        explicit how/can-you framing fires."""
+        from ...social.chat.helpdesk import (
+            help_config, is_how_question, search_commands)
+        text = (message.text or "").strip()
+        if not is_how_question(text):
+            return None
+        config = help_config()
+        if config["nl_mode"] == "off":
+            return None
+        chat_key = str(getattr(message.chat, "key", "") or "")
+        public_only = self._help_public_only(message, chat_key)
+        platform = (chat_key or "").partition(":")[0].strip().lower()
+        hits = search_commands(text, public_only=public_only,
+                               platform=platform, limit=5)
+        if not hits or hits[0].confidence < config["nl_threshold"]:
+            with contextlib.suppress(Exception):
+                self._help_ledger().record_gap(
+                    text, chat_key=chat_key,
+                    public_only=public_only,
+                    best_kind=hits[0].doc.kind if hits else "",
+                    confidence=hits[0].confidence if hits else 0.0)
+            return None
+        if config["nl_mode"] == "auto":
+            # Answer directly with the best command's page.
+            from ...social.chat.control import detailed_help
+            from ...social.chat.helpdesk import (
+                related_button_row, safe_run_example)
+            from ...social.chat.tgbot_buttons import actionable
+            best = hits[0].doc
+            rows = []
+            run = safe_run_example(best)
+            if run:
+                rows.append([(f"▶️ Run /{run}", run)])
+            rows.append(related_button_row(
+                best.kind, public_only=public_only,
+                platform=platform) or [("🏠 Home", "menu")])
+            return actionable(
+                detailed_help(best.kind, public_only=public_only),
+                rows)
+        return self._help_search_reply(text, chat_key, message)
+
+    def _help_note_use(self, kind: str, chat_key: str,
+                       message=None) -> None:  # type: ignore[no-untyped-def]
+        """Usage ledger + onboarding progress for a command that
+        really ran. Best-effort; never eats a reply."""
+        if message is None or not kind or kind in ("error",):
+            return
+        with contextlib.suppress(Exception):
+            self._help_ledger().record_use(chat_key, kind)
+        with contextlib.suppress(Exception):
+            from ...social.chat import packs as _packs
+            pack = _packs.pack_by_id("getting-started")
+            scope = _packs.scope_key(
+                pack, chat_key, _pick_owner_key(message))
+            _packs.note_command_for_onboarding(
+                _packs.get_pack_store(), scope, kind)
+
+    def _help_first_run_row(self, reply, chat_key: str, message):  # type: ignore[no-untyped-def]
+        """Start-here row on a chat's first /start (once ever per
+        chat; onboarding mode off suppresses it)."""
+        from ...social.chat.helpdesk import help_config
+        if message is None or help_config()["onboarding"] == "off":
+            return reply
+        try:
+            if not self._help_ledger().mark_first_run(chat_key):
+                return reply
+        except Exception:  # noqa: BLE001 — cosmetic
+            return reply
+        public_only = self._help_public_only(message, chat_key)
+        if public_only:
+            # /pack is owner-surface; public first wins are the
+            # public commands themselves.
+            row = [("🌱 Start here: /joke", "joke"),
+                   ("🎵 Play a song", "help play a song"),
+                   ("🏠 Home", "menu")]
+            note = ("🌱 new here? Start with <code>/joke</code>, "
+                    "<code>/play lofi beats</code>, or ask "
+                    "<code>/help make a sticker</code> — help "
+                    "search finds commands by intent.")
+        else:
+            row = [("🌱 Start here", "pack open getting-started"),
+                   ("🔎 Help search", "help make a sticker"),
+                   ("🏠 Home", "menu")]
+            note = ("🌱 new here? <code>/pack open "
+                    "getting-started</code> walks five real first "
+                    "wins — progress persists, skip any time.")
+        if hasattr(reply, "text") and hasattr(reply, "buttons"):
+            from ...social.chat.tgbot_buttons import actionable
+            return actionable(
+                str(reply.text) + "\n\n" + note,
+                list(reply.buttons or []) + [row],
+                session=str(getattr(reply, "session", "") or ""),
+                session_edit=bool(
+                    getattr(reply, "session_edit", False)),
+                media=getattr(reply, "media", None))
+        return str(reply) + "\n\n" + note
+
+    def _help_next_step(self, reply, kind: str, chat_key: str,
+                        message):  # type: ignore[no-untyped-def]
+        """Next-step suggestion row on actionable control replies
+        (never plain chat, never on help/menu themselves).
+        related = the related graph; smart = related re-ranked
+        by this chat's frequent/recent use."""
+        from ...social.chat.helpdesk import (
+            help_config, related_button_row, suggest_for)
+        mode = help_config()["next_step"]
+        if mode == "off" or message is None:
+            return reply
+        if kind in ("help", "menu", "list", "commands", "start",
+                    "pack", "error", "quit"):
+            return reply
+        if not (hasattr(reply, "text") and hasattr(reply, "buttons")):
+            return reply
+        public_only = self._help_public_only(message, chat_key)
+        platform = (chat_key or "").partition(":")[0].strip().lower()
+        if mode == "smart":
+            docs = suggest_for(kind, public_only=public_only,
+                               platform=platform, limit=None)
+            if not docs:
+                return reply
+            ledger = self._help_ledger()
+            frequent = dict(ledger.frequent(chat_key))
+            recent = ledger.recent(chat_key)
+            docs.sort(key=lambda d: (
+                -frequent.get(d.kind, 0),
+                recent.index(d.kind) if d.kind in recent else 999))
+            row = [(f"➡️ /{d.kind}", f"help {d.kind}")
+                   for d in docs[:3]] + [("🏠 Home", "menu")]
+        else:
+            row = related_button_row(kind, public_only=public_only,
+                                     platform=platform)
+        if not row:
+            return reply
+        # Don't duplicate a row the reply already carries.
+        existing = {str(data) for r in (reply.buttons or [])
+                    for _label, data in r}
+        row = [(label, data) for label, data in row
+               if data not in existing or data == "menu"]
+        if len(row) <= 1:
+            return reply
+        from ...social.chat.tgbot_buttons import actionable
+        return actionable(
+            str(reply.text), list(reply.buttons or []) + [row],
+            session=str(getattr(reply, "session", "") or ""),
+            session_edit=bool(getattr(reply, "session_edit", False)),
+            media=getattr(reply, "media", None))
+
     def handle_control(self, text: str, chat_key: str,
                        message: Any = None, _no_stack: bool = False) -> str:
         """Control-command entry point: every PARSED command answers.
@@ -12010,13 +12325,42 @@ class PartnerRuntime(
             except Exception:  # noqa: BLE001 - post-processing never eats a reply
                 pass
         command = _command
-        if command is None or command.kind == "error":
+        if command is None:
+            # Unknown slash: a did-you-mean card when configured
+            # (plain text keeps the "" contract — conversation).
+            if text.strip().startswith("/") and message is not None:
+                with contextlib.suppress(Exception):
+                    unknown = self._help_unknown_reply(
+                        text, chat_key, message)
+                    if unknown is not None:
+                        return unknown
+            return reply
+        if command.kind == "error":
+            # Bare /start parses as an arity error (it needs a
+            # platform) but the inner dispatch serves it as the
+            # menu trigger — its first-run row still applies.
+            if text.strip() == "/start" and reply:
+                with contextlib.suppress(Exception):
+                    reply = self._help_first_run_row(
+                        reply, chat_key, message)
             return reply
         empty = reply is None or (
             isinstance(reply, str) and not reply.strip()) or (
             not isinstance(reply, str)
             and not str(getattr(reply, "text", "") or "").strip())
         if not empty:
+            # Helpdesk bookkeeping: usage ledger + onboarding
+            # progress, first-run Start-here, next-step row.
+            # Best-effort — never eats or breaks a reply.
+            with contextlib.suppress(Exception):
+                self._help_note_use(command.kind, chat_key, message)
+            if text.strip() == "/start":
+                with contextlib.suppress(Exception):
+                    reply = self._help_first_run_row(
+                        reply, chat_key, message)
+            with contextlib.suppress(Exception):
+                reply = self._help_next_step(
+                    reply, command.kind, chat_key, message)
             return reply
         if _control_deliveries.get() > delivered_before:
             # The handler answered by SENDING during this dispatch
@@ -12609,8 +12953,26 @@ class PartnerRuntime(
             if platform in ("whatsapp", "wa") and not (arg or command.tail):
                 from ...social.chat.control import help_menu
                 return help_menu("whatsapp")
-            return detailed_help(arg or command.tail,
-                                 public_only=is_gated_surface(platform))
+            # The FULL tail is the topic (arg is only its first
+            # word — /help save a song used to search "save").
+            topic = (command.tail or arg or "").strip()
+            public_only = is_gated_surface(platform) or \
+                (message is not None
+                 and not self._is_operator(message))
+            if topic.lower() == "gaps":
+                if public_only:
+                    return detailed_help(
+                        topic, public_only=True)
+                from ...social.chat.helpdesk import render_gaps
+                return render_gaps(self._help_ledger())
+            from ...social.chat.control import COMMAND_DETAILS
+            if topic and topic.lower().lstrip("/") \
+                    not in COMMAND_DETAILS:
+                # Multi-word / unknown topic: intent search with
+                # actionable buttons per hit (+ Home).
+                return self._help_search_reply(
+                    topic, chat_key, message)
+            return detailed_help(topic, public_only=public_only)
 
         if kind == "tour":
             # smoke-test every command with safe read-only probes.

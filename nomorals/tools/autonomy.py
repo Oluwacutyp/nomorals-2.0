@@ -951,6 +951,366 @@ def register(registry: Any) -> None:
             return {"ok": False,
                     "error": f"group rhythm tick failed: {exc}"}
 
+
+    # ── channel heartbeat + economy claim ticks, brain channel
+    # programming tools, draft one-shot ──────────────────────
+    def _channel_surface() -> Any:
+        ws = getattr(getattr(_context, "settings", None),
+                     "workspace_dir", ".") or "."
+        from ..social.chat.group_surface import default_surface
+
+        return default_surface(ws)
+
+    def _resolve_channel(surface: Any, ref: str) -> str | None:
+        wanted = str(ref or "").strip()
+        keys = surface.channel_keys()
+        if wanted in keys:
+            return wanted
+        low = wanted.lower()
+        matches = [k for k in keys
+                   if low and low in k.lower()
+                   or low and low in surface.channel_title(
+                       k).lower()]
+        return matches[0] if len(matches) == 1 else None
+
+    def _channel_gate(surface: Any, ref: str):
+        """(key, error_dict): resolve + claim-gate a channel
+        for a brain programming action."""
+        key = _resolve_channel(surface, ref)
+        if key is None:
+            return None, {
+                "ok": False,
+                "error": f"no unique channel matches {ref!r} — "
+                         "channel_list shows the channels",
+                "channels": surface.channel_keys()}
+        if not surface.claim_state(key)["claimed"]:
+            return None, {
+                "ok": False, "channel": key, "claimed": False,
+                "error": "channel is not claimed — the queue "
+                         "holds until the bot is an admin there "
+                         "or the owner designates it"}
+        return key, None
+
+    @registry.register(
+        "__channel_heartbeat_tick__",
+        description="Run one channel heartbeat tick: drive every "
+        "claimed channel's queue/series/digest cycle and post "
+        "what is due, with zero traffic required. Bot-first via "
+        "the shared tick marker; the cycle's gap and "
+        "advance-on-send dedupe against the traffic drive. "
+        "WhatsApp newsletter posts ride the channel_send verb; "
+        "dead-lettered entries surface to the owner. "
+        "Scheduler-internal; runs every ~1m (cadence "
+        "configurable, 0/off disables). Routine and silent.",
+        capability=Capability.SOCIAL_POST,
+        result_protocol="dict_ok",
+    )
+    def _channel_heartbeat_tick_tool() -> dict[str, Any]:
+        from ..agents.channel_heartbeat import \
+            run_channel_heartbeat_once
+        from ..agents.notifier import resolve_gateway
+
+        try:
+            gateway = resolve_gateway(_context)
+            adapters = list(
+                (getattr(gateway, "adapters", None) or {}).items()
+            ) if gateway is not None else None
+            return run_channel_heartbeat_once(
+                context=_context, gateway=gateway,
+                adapters=adapters)
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False,
+                    "error": f"channel heartbeat tick failed: {exc}"}
+
+    @registry.register(
+        "__economy_claim_tick__",
+        description="Run one economy claim tick: per claimed, "
+        "economy-on group, auto-claim finished quests (and "
+        "daily/mining where the group set auto) through the "
+        "ledger organs, and batch daily/mining/quest nudges "
+        "into one card per group with claim buttons. Modes are "
+        "per-group (economy_claims off|nudge|auto); silent "
+        "hours hold the pass. Scheduler-internal; runs every "
+        "~15m (cadence configurable, 0/off disables). Routine "
+        "and silent when nothing is waiting.",
+        capability=Capability.SOCIAL_POST,
+        result_protocol="dict_ok",
+    )
+    def _economy_claim_tick_tool() -> dict[str, Any]:
+        from ..agents.notifier import resolve_gateway
+        from ..community.economy_jobs import \
+            run_economy_claim_tick_once
+
+        try:
+            gateway = resolve_gateway(_context)
+            adapters = list(
+                (getattr(gateway, "adapters", None) or {}).items()
+            ) if gateway is not None else None
+            return run_economy_claim_tick_once(
+                context=_context, adapters=adapters)
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False,
+                    "error": f"economy claim tick failed: {exc}"}
+
+    @registry.register(
+        "__draft_post__",
+        description="Post one scheduled draft now (the one-shot "
+        "job drafts.schedule_post arms on the agents "
+        "scheduler). Scheduler-internal; draft_id names the "
+        "draft. A draft not in scheduled/approved state is "
+        "named, never forced.",
+        capability=Capability.SOCIAL_POST,
+        result_protocol="dict_ok",
+    )
+    def _draft_post_tool(draft_id: str = "",
+                         platforms: Any = None) -> dict[str, Any]:
+        from ..social.drafts import fire_draft_post
+
+        try:
+            if not str(draft_id or "").strip():
+                return {"ok": False, "error": "draft_id required"}
+            outcome = fire_draft_post(str(draft_id))
+            return outcome if isinstance(outcome, dict) else {
+                "ok": True, "result": str(outcome)}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False,
+                    "error": f"draft post failed: {exc}"}
+
+    @registry.register(
+        "channel_list",
+        description="List Devon's known channels with claim "
+        "state, title, queue depth, series and dead letters. "
+        "Read-only.",
+        capability=Capability.DB_READ,
+        result_protocol="dict_ok",
+    )
+    def _channel_list_tool() -> dict[str, Any]:
+        try:
+            surface = _channel_surface()
+            rows = []
+            for key in surface.channel_keys():
+                claim = surface.claim_state(key)
+                rows.append({
+                    "channel": key,
+                    "title": surface.channel_title(key),
+                    "claimed": claim["claimed"],
+                    "claim_source": claim["source"],
+                    "queued": len(surface.channel_queue(key)),
+                    "series": len(surface.channel_series(key)),
+                    "dead_letters": len(
+                        surface.channel_dead_letters(key)),
+                })
+            return {"ok": True, "channels": rows}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False,
+                    "error": f"channel_list failed: {exc}"}
+
+    @registry.register(
+        "channel_queue",
+        description="Channel queue programming for a claimed "
+        "channel (channel is its platform:chat_id key or a "
+        "unique title fragment): action list | enqueue (text, "
+        "optional due_ts / kind once|daily|weekly + time) | "
+        "cancel (position, 1-based as listed) | clear. "
+        "Claim-gated: an unclaimed channel refuses with the "
+        "reason. Enqueued posts go out on the heartbeat clock.",
+        capability=Capability.SOCIAL_POST,
+        result_protocol="dict_ok",
+    )
+    def _channel_queue_tool(channel: str = "",
+                            action: str = "list",
+                            text: str = "",
+                            position: int = 0,
+                            kind: str = "once",
+                            time_hhmm: str = "",
+                            due_ts: float = 0.0,
+                            **kwargs: Any) -> dict[str, Any]:
+        try:
+            surface = _channel_surface()
+            act = str(action or "list").strip().lower()
+            if act == "list":
+                key = _resolve_channel(surface, channel)
+                if key is None:
+                    return {"ok": False,
+                            "error": f"no unique channel matches "
+                                     f"{channel!r}",
+                            "channels": surface.channel_keys()}
+                return {"ok": True, "channel": key,
+                        "claimed": surface.claim_state(
+                            key)["claimed"],
+                        "queue": [
+                            {"position": i + 1,
+                             "kind": e.get("kind"),
+                             "text": str(e.get("text")
+                                         or "")[:200],
+                             "due": e.get("due"),
+                             "attempts": e.get("attempts", 0)}
+                            for i, e in enumerate(
+                                surface.channel_queue(key))],
+                        "dead_letters":
+                            surface.channel_dead_letters(key)}
+            key, err = _channel_gate(surface, channel)
+            if err is not None:
+                return err
+            if act == "enqueue":
+                if not str(text or "").strip():
+                    return {"ok": False,
+                            "error": "enqueue needs text"}
+                entry = surface.channel_enqueue(key, {
+                    "kind": kind or "once", "text": text,
+                    "time": time_hhmm,
+                    "due": float(due_ts or 0) or None,
+                    "source": "brain",
+                    "created_by": "brain"})
+                if entry is None:
+                    return {"ok": False, "channel": key,
+                            "error": "queue is at the channel's "
+                                     "configured queue_cap"}
+                return {"ok": True, "channel": key,
+                        "queued": entry.get("id"),
+                        "depth": len(surface.channel_queue(key))}
+            if act == "cancel":
+                gone = surface.channel_cancel(
+                    key, int(position or 0))
+                if gone is None:
+                    return {"ok": False, "channel": key,
+                            "error": "no queue entry at that "
+                                     "position"}
+                return {"ok": True, "channel": key,
+                        "cancelled": gone.get("id")}
+            if act == "clear":
+                return {"ok": True, "channel": key,
+                        "cleared": surface.channel_clear(key)}
+            return {"ok": False,
+                    "error": "action must be list|enqueue|"
+                             "cancel|clear"}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False,
+                    "error": f"channel_queue failed: {exc}"}
+
+    @registry.register(
+        "channel_series",
+        description="Channel series for a claimed channel: "
+        "action list | create (name, kind daily|weekly, "
+        "time_hhmm) | add (series_id, text) | archive/resume "
+        "(series_id) | drop (series_id). Claim-gated for "
+        "writes; instalments post on the heartbeat clock.",
+        capability=Capability.SOCIAL_POST,
+        result_protocol="dict_ok",
+    )
+    def _channel_series_tool(channel: str = "",
+                             action: str = "list",
+                             name: str = "",
+                             series_id: str = "",
+                             text: str = "",
+                             kind: str = "daily",
+                             time_hhmm: str = "09:00",
+                             **kwargs: Any) -> dict[str, Any]:
+        try:
+            surface = _channel_surface()
+            act = str(action or "list").strip().lower()
+            if act == "list":
+                key = _resolve_channel(surface, channel)
+                if key is None:
+                    return {"ok": False,
+                            "error": f"no unique channel matches "
+                                     f"{channel!r}",
+                            "channels": surface.channel_keys()}
+                return {"ok": True, "channel": key,
+                        "series": surface.channel_series(key)}
+            key, err = _channel_gate(surface, channel)
+            if err is not None:
+                return err
+            if act == "create":
+                row = surface.channel_series_create(
+                    key, name,
+                    {"kind": kind or "daily",
+                     "time": time_hhmm or "09:00"},
+                    by="brain")
+                if row is None:
+                    return {"ok": False, "channel": key,
+                            "error": "series refused — bad "
+                                     "name/cadence or the "
+                                     "configured series_cap"}
+                return {"ok": True, "channel": key,
+                        "series": row}
+            if act == "add":
+                row = surface.channel_series_add(
+                    key, series_id, text)
+                return {"ok": row is not None, "channel": key,
+                        "series": row,
+                        **({} if row else {
+                            "error": "no such series or "
+                                     "empty text"})}
+            if act in ("archive", "resume"):
+                row = surface.channel_series_set_archived(
+                    key, series_id, act == "archive")
+                return {"ok": row is not None, "channel": key,
+                        "series": row}
+            if act == "drop":
+                row = surface.channel_series_drop(key, series_id)
+                return {"ok": row is not None, "channel": key,
+                        "dropped": (row or {}).get("id")}
+            return {"ok": False,
+                    "error": "action must be list|create|add|"
+                             "archive|resume|drop"}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False,
+                    "error": f"channel_series failed: {exc}"}
+
+    @registry.register(
+        "channel_post_now",
+        description="Post to a claimed channel now: with text, "
+        "enqueue and drive immediately; without, drive the "
+        "due queue at once. Claim-gated; WhatsApp newsletters "
+        "ride the channel_send verb.",
+        capability=Capability.SOCIAL_POST,
+        result_protocol="dict_ok",
+    )
+    def _channel_post_now_tool(channel: str = "",
+                               text: str = "",
+                               **kwargs: Any) -> dict[str, Any]:
+        try:
+            surface = _channel_surface()
+            key, err = _channel_gate(surface, channel)
+            if err is not None:
+                return err
+            if str(text or "").strip():
+                entry = surface.channel_enqueue(key, {
+                    "kind": "once", "text": text,
+                    "source": "brain", "created_by": "brain"})
+                if entry is None:
+                    return {"ok": False, "channel": key,
+                            "error": "queue is at the channel's "
+                                     "configured queue_cap"}
+            from ..agents.channel_heartbeat import \
+                channel_transport
+            from ..agents.notifier import resolve_gateway
+
+            gateway = resolve_gateway(_context)
+            platform = str(key).split(":", 1)[0]
+            adapter = (getattr(gateway, "adapters", None)
+                       or {}).get(platform) \
+                if gateway is not None else None
+            if gateway is None and not callable(
+                    getattr(adapter, "channel_send", None)):
+                return {"ok": False, "channel": key,
+                        "error": "no live gateway — the post "
+                                 "stays queued for the "
+                                 "heartbeat"}
+            send = channel_transport(gateway, adapter, key,
+                                     surface)
+            posts = surface.channel_cycle(key, send=send,
+                                          force=True)
+            return {"ok": True, "channel": key,
+                    "posted": len(posts),
+                    "queue_depth": len(
+                        surface.channel_queue(key))}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False,
+                    "error": f"channel_post_now failed: {exc}"}
+
+
     @registry.register(
         "__group_digest_tick__",
         description="Run one group digest tick (audit gap R2-20): "
@@ -1588,19 +1948,66 @@ def register(registry: Any) -> None:
         from ..community.orchestration import run_orchestration_tick
 
         def sender(platform: str, target: str, text: str) -> bool:
+            from ..community.orchestration import derive_target_kind
             from ..social.chat.base import ChatRef
             from .social import get_gateway
 
             gateway = get_gateway()
             if gateway is None:
                 return False  # no gateway bound: plan stays unsent, honest
+            raw_target = target
             if ":" in target:
                 plat, _, chat_id = target.partition(":")
                 platform, target = plat or platform, chat_id
-            result = gateway.send(
-                platform, ChatRef(platform=platform, chat_id=target,
-                                  kind="group"), text)
-            return bool(getattr(result, "ok", False))
+            kind = derive_target_kind(platform, raw_target)
+            chat = ChatRef(platform=platform, chat_id=target,
+                           kind=kind)
+            surface = None
+            if kind == "channel":
+                # A KNOWN channel target is claim-gated and
+                # journaled like every other channel post; an
+                # unknown -100/newsletter target still sends
+                # (the owner scheduled it explicitly) with the
+                # right kind.
+                try:
+                    surface = _channel_surface()
+                    key = f"{platform}:{target}"
+                    if surface.is_channel(key):
+                        if not surface.claim_state(
+                                key)["claimed"]:
+                            surface._audit(
+                                key, "orchestration_held",
+                                reason="unclaimed channel")
+                            surface.store.save()
+                            return False
+                    else:
+                        surface = None
+                except Exception:  # noqa: BLE001 - gate read only
+                    surface = None
+                adapter = (getattr(gateway, "adapters", None)
+                           or {}).get(platform)
+                verb = getattr(adapter, "channel_send", None) \
+                    if adapter is not None else None
+                if target.endswith("@newsletter") \
+                        and callable(verb):
+                    outcome = verb(chat, text)
+                    ok = bool(outcome.get("ok")) \
+                        if isinstance(outcome, dict) else bool(
+                            getattr(outcome, "ok", False))
+                    if ok and surface is not None:
+                        surface._audit(
+                            f"{platform}:{target}",
+                            "orchestration_post",
+                            via="channel_send")
+                        surface.store.save()
+                    return ok
+            result = gateway.send(platform, chat, text)
+            ok = bool(getattr(result, "ok", False))
+            if ok and surface is not None:
+                surface._audit(f"{platform}:{target}",
+                               "orchestration_post", via="gateway")
+                surface.store.save()
+            return ok
 
         try:
             summary = run_orchestration_tick(sender, context=_context)

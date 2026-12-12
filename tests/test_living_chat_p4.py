@@ -88,15 +88,18 @@ DOC_PACK_IDS = (
     "workflow-buttons", "inline-creation", "companion-views",
     "cross-device-handoff", "language-expression", "action-bar",
     "surprise-me",
+    # help-bot round: onboarding joins the registry (26th pack;
+    # the doc's 25 keep their order ahead of it)
+    "getting-started",
 )
 
 
 class TestPackRegistry:
-    def test_all_25_doc_packs_registered_in_order(self):
+    def test_all_doc_packs_registered_in_order(self):
         assert tuple(p.id for p in packs.PACKS) == DOC_PACK_IDS
 
     def test_pack_ids_unique_and_addressable(self):
-        assert len({p.id for p in packs.PACKS}) == 25
+        assert len({p.id for p in packs.PACKS}) == 26
         for pack in packs.PACKS:
             assert packs.pack_by_id(pack.id) is pack
 

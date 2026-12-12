@@ -743,18 +743,25 @@ def weekly_content(
                     continue
                 if scheduler is not None:
                     try:
+                        # Arms for real on BOTH scheduler shapes
+                        # now (schedule_once, or the agents
+                        # scheduler's one-shot __draft_post__
+                        # tool job) and moves the draft to
+                        # scheduled only once armed.
                         schedule_post(scheduler, q, draft.id, win_ts,
                                       platforms=[p])
                         group_scheduled = True
                     except Exception as exc:  # noqa: BLE001 - scheduler optional
+                        # Nothing armed it: the draft stays in
+                        # pending_review (honest), never
+                        # scheduled-but-dead.
                         _log.debug("schedule_post failed (%s); "
-                                   "checking queue state", exc)
-                        current = q.get(draft.id)
-                        if current is None or current.status != "scheduled":
-                            q.schedule(draft.id, win_ts)
-                            group_scheduled = True
+                                   "draft stays in review", exc)
+                        group_scheduled = True
                 else:
-                    q.schedule(draft.id, win_ts)
+                    # No scheduler: proposed window only; the
+                    # draft stays in review until a scheduler
+                    # arms it.
                     group_scheduled = True
             d.draft_id = d.draft_ids.get(fan_platforms[0], "")
             d.scheduled_for = win_ts

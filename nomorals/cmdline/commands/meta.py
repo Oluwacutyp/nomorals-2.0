@@ -79,10 +79,29 @@ def _cmd_commands(args: argparse.Namespace, context: Any) -> int:
     """List the command catalog — the same surface chat and the console share.
 
     An optional filter matches group names or command names (e.g. ``nm
-    commands building`` → the building group only)."""
+    commands building`` → the building group only). A multi-word
+    filter is an intent search — the same helpdesk ranking chat
+    /help uses (``nm commands save a song``)."""
     from ...social.chat.control import LIST_GROUPS, LIST_ONELINERS
 
-    flt = (getattr(args, "filter", "") or "").strip().lower()
+    raw_filter = getattr(args, "filter", "") or ""
+    if isinstance(raw_filter, (list, tuple)):
+        raw_filter = " ".join(str(x) for x in raw_filter)
+    flt = raw_filter.strip().lower()
+    if " " in flt:
+        from ...social.chat.helpdesk import search_commands
+        hits = search_commands(flt, limit=None)
+        payload = {"query": flt,
+                   "results": [h.to_dict() for h in hits]}
+        lines = [f"commands matching {flt!r} (best first):"]
+        for hit in hits:
+            lines.append(f"  /{hit.doc.kind:<14} {hit.doc.oneliner}")
+            lines.append(f"      try: {hit.doc.example}")
+        if not hits:
+            lines = [f"no commands match {flt!r} — "
+                     "`nm commands` for the catalog"]
+        _emit(args, payload, "\n".join(lines))
+        return 0
     groups: list[tuple[str, list[str]]] = []
     for name, kinds in LIST_GROUPS:
         if not flt:
@@ -650,15 +669,28 @@ def _cmd_help(args: argparse.Namespace, context: Any) -> int:
     """
     from ...social.chat.control import detailed_help
 
-    topic = (getattr(args, "topic", "") or "").strip().lstrip("/").lower()
+    raw_topic = getattr(args, "topic", "") or ""
+    if isinstance(raw_topic, (list, tuple)):
+        raw_topic = " ".join(str(x) for x in raw_topic)
+    topic = raw_topic.strip().lstrip("/").lower()
     if topic in ("cli", "nm"):
         page = _cli_overview()
+        _emit(args, {"help": page}, page)
     elif not topic:
         page = (detailed_help("")
                 + "\n\n— command center —\n"
                 + "  `nm help cli` lists every nm command with its aliases;\n"
-                + "  `nm help <command>` shows one command's full help.")
+                + "  `nm help <command>` shows one command's full help;\n"
+                + "  `nm help <words>` searches commands by intent.")
+        _emit(args, {"help": page}, page)
+    elif " " in topic:
+        # Multi-word: intent search, same ranking as chat /help.
+        from ...social.chat.helpdesk import search_commands
+        hits = search_commands(topic, limit=None)
+        page = detailed_help(topic)
+        _emit(args, {"help": page, "query": topic,
+                     "results": [h.to_dict() for h in hits]}, page)
     else:
         page = _cli_command_help(topic) or detailed_help(topic)
-    _emit(args, {"help": page}, page)
+        _emit(args, {"help": page}, page)
     return 0

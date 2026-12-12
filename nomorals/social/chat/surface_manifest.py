@@ -793,7 +793,7 @@ SURFACES: tuple[Surface, ...] = (
             "celebration-engine", "workflow-buttons",
             "inline-creation", "companion-views",
             "cross-device-handoff", "language-expression",
-            "action-bar", "surprise-me",
+            "action-bar", "surprise-me", "getting-started",
         ),
         tests=("tests/test_living_chat_p4.py",),
     ),

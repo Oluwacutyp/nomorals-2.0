@@ -41,6 +41,7 @@ __all__ = [
     "Router", "ScheduledPost", "Sequence", "SequenceStep", "Orchestrator",
     "OrchestratorStore", "default_orchestration_dir",
     "ORCHESTRATION_JOB", "ORCHESTRATION_JOB_SPEC",
+    "derive_target_kind",
     "this_device", "runtime_orchestrator", "run_orchestration_tick",
     "ensure_orchestration_job",
 ]
@@ -365,6 +366,23 @@ class OrchestratorStore:
         return posts, seqs
 
 
+def derive_target_kind(platform: str, target: str) -> str:
+    """The chat kind a scheduled target names: a WhatsApp
+    ``@newsletter`` JID or a Telegram ``-100…`` marked id is a
+    CHANNEL; anything else is a group.  The sender used to
+    hardcode ``kind="group"``, so channel posts went out
+    mislabelled (and WA newsletter posts missed the
+    channel_send verb entirely)."""
+    raw = str(target or "")
+    chat_id = raw.partition(":")[2] if ":" in raw else raw
+    chat_id = chat_id.strip()
+    if chat_id.endswith("@newsletter"):
+        return "channel"
+    if chat_id.startswith("-100") and chat_id[4:].isdigit():
+        return "channel"
+    return "group"
+
+
 class Orchestrator:
     """Scheduled posts + sequences + routing-aware dispatch."""
 
@@ -378,6 +396,12 @@ class Orchestrator:
     def schedule_post(self, group_id: str, platform: str, target: str,
                       text: str, due_ts: float,
                       recurrence_s: float | None = None) -> ScheduledPost:
+        if not str(platform or "").strip() \
+                or not str(target or "").strip():
+            raise ValueError(
+                "scheduled post needs a platform and a target — "
+                "usage: schedule <minutes> [channel <channel_id>] "
+                "<text> in the group/channel it should post to")
         post = ScheduledPost(id=new_short_id(), group_id=group_id, platform=platform,
                              target=target, text=text, due_ts=due_ts,
                              recurrence_s=recurrence_s)
@@ -388,12 +412,56 @@ class Orchestrator:
     def start_sequence(self, group_id: str, platform: str, target: str,
                        steps: list[SequenceStep],
                        now: float | None = None) -> Sequence:
+        if not str(platform or "").strip() \
+                or not str(target or "").strip():
+            # An unsendable sequence is worse than a refusal:
+            # it arms, ticks, and silently never lands.  The
+            # themed-group id is NOT a chat target.
+            raise ValueError(
+                "sequence needs a real chat target — start it "
+                "from inside the group/channel it should post "
+                "to: /cgroup sequence <group_id> start <name> "
+                "| <step> | <step>")
+        if not steps:
+            raise ValueError(
+                "sequence needs at least one step — usage: "
+                "/cgroup sequence <group_id> start <name> "
+                "| <step> | <step>")
         seq = Sequence(id=new_short_id(), group_id=group_id, platform=platform,
                        target=target, steps=list(steps))
         seq.start(now)
         self.sequences.append(seq)
         self.store.save(self.posts, self.sequences)
         return seq
+
+    def cancel_post(self, post_id: str) -> ScheduledPost | None:
+        """Cancel one scheduled post by id (prefix ok).  A sent
+        one-shot is history, not cancellable; a recurring post
+        cancels its future occurrences."""
+        wanted = str(post_id or "").strip()
+        if not wanted:
+            return None
+        for post in list(self.posts):
+            if post.id == wanted or post.id.startswith(wanted):
+                if post.sent and post.recurrence_s is None:
+                    return None
+                self.posts.remove(post)
+                self.store.save(self.posts, self.sequences)
+                return post
+        return None
+
+    def cancel_sequence(self, sequence_id: str) -> Sequence | None:
+        wanted = str(sequence_id or "").strip()
+        if not wanted:
+            return None
+        for seq in self.sequences:
+            if seq.id == wanted or seq.id.startswith(wanted):
+                if seq.done:
+                    return None
+                seq.done = True
+                self.store.save(self.posts, self.sequences)
+                return seq
+        return None
 
     def due(self, now: float | None = None) -> dict[str, list[Any]]:
         now = now if now is not None else time.time()

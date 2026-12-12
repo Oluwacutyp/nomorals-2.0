@@ -1591,10 +1591,21 @@ def _control_sequence(store: GroupStore, rest: str, who: str,
         if not steps:
             return usage
         platform = str(getattr(chat, "platform", "") or "")
-        target = (f"{platform}:{getattr(chat, 'chat_id', '')}"
-                  if chat is not None and getattr(chat, "chat_id", "")
-                  else gid)
-        seq = orchestrator.start_sequence(gid, platform, target, steps)
+        chat_id = str(getattr(chat, "chat_id", "") or "") \
+            if chat is not None else ""
+        if not platform or not chat_id:
+            # The themed-group id is not a chat target: arming
+            # a sequence against it would tick forever and
+            # never land.  Refuse with the usage instead.
+            return ("🔗 A sequence posts into a real chat — "
+                    "start it from inside the group/channel it "
+                    "should post to.\n" + usage)
+        target = f"{platform}:{chat_id}"
+        try:
+            seq = orchestrator.start_sequence(gid, platform,
+                                              target, steps)
+        except ValueError as exc:
+            return f"🔗 {exc}"
         return (f"🔗 Sequence **{name}** started (`{seq.id}`) — "
                 f"{len(steps)} step(s); the orchestration tick "
                 f"delivers each step when it is due.")
@@ -2023,6 +2034,29 @@ def _control_cgroup(tail: str, context, chat,
 
         group_key = _group_key(chat)
         if cmd == "posts":
+            if rest.strip().lower().startswith("cancel"):
+                parts = rest.split(None, 1)
+                post_id = parts[1].strip() if len(parts) > 1 else ""
+                if not post_id:
+                    return ("Cancel with: /cgroup posts cancel "
+                            "<post_id> — ids ride the /cgroup "
+                            "posts list.")
+                if sender_is_admin is not True:
+                    themed = store.get(group_key)
+                    if themed is None or themed.role_of(who) not in (
+                            ROLE_OWNER, ROLE_ADMIN):
+                        return ("Only group admins can cancel "
+                                "scheduled posts.")
+                mine_first = [p for p in orchestrator.posts
+                              if p.group_id == group_key
+                              and (p.id == post_id
+                                   or p.id.startswith(post_id))]
+                gone = (orchestrator.cancel_post(mine_first[0].id)
+                        if mine_first else None)
+                if gone is None:
+                    return (f"No cancellable scheduled post "
+                            f"`{post_id}` in this group.")
+                return f"🗓️ Scheduled post `{gone.id}` cancelled."
             mine = [p for p in orchestrator.posts if p.group_id == group_key]
             if not mine:
                 return "No scheduled posts for this group."
@@ -2033,7 +2067,7 @@ def _control_cgroup(tail: str, context, chat,
                 dest = (f" → {post.target}" if post.target
                         and post.target != f"{getattr(chat, 'platform', '')}:{getattr(chat, 'chat_id', '')}"
                         else "")
-                lines.append(f"  • {when} [{state}]{dest} {post.text[:80]}")
+                lines.append(f"  • `{post.id}` {when} [{state}]{dest} {post.text[:80]}")
             return "\n".join(lines)
         segs = rest.split(None, 1)
         if len(segs) < 2 or not segs[0].isdigit():

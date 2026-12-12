@@ -175,6 +175,45 @@ LOG_CHANNEL_DEFAULTS: dict[str, Any] = {
     "categories": {c: True for c in LOG_CHANNEL_CATEGORIES},
 }
 
+#: A CHANNEL entry's own settings block (§16/P4a + heartbeat
+#: round).  Every cap here is user-configurable with UNLIMITED
+#: (0) as the default — a limit only exists when the owner sets
+#: one (user rule: no hard caps).  ``dead_letter_mode`` decides
+#: what a permanently failing queue head does: ``surface``
+#: (default — after ``dead_letter_after`` attempts the entry
+#: moves to the dead-letter record, the owner is surfaced it,
+#: and the queue moves past it; never a silent drop),
+#: ``retry_forever`` (the old behaviour: the head blocks and
+#: retries every cycle), or ``pause`` (dead-letter record +
+#: surface, and the channel's cycle holds until the owner
+#: clears it).  ``dead_letter_after`` 0 means never.
+CHANNEL_DEFAULTS: dict[str, Any] = {
+    "cadence_min": 0,
+    "links": {},
+    "analytics": True,
+    "queue_cap": 0,          # 0 = unlimited queue
+    "series_cap": 0,         # 0 = unlimited series
+    "posts_per_cycle": 0,    # 0 = every due entry per cycle
+    "dead_letter_mode": "surface",
+    "dead_letter_after": 5,
+    "dead_letter_ring": 0,   # 0 = keep every dead letter
+}
+
+#: Economy auto-claim / nudge modes (per group).  Each faucet
+#: is ``off`` | ``nudge`` | ``auto``: quests default to auto
+#: (a finished quest's reward is already earned — claiming it
+#: is bookkeeping), daily/mining default to nudge (the tap is
+#: the ritual; the card reminds with a claim button).  All
+#: three are per-group configurable; ``nudge_cooldown_s`` is
+#: the per-member mining-nudge spacing (0 = every pass).
+ECONOMY_CLAIM_DEFAULTS: dict[str, Any] = {
+    "quest": "auto",
+    "daily": "nudge",
+    "mining": "nudge",
+    "announce_auto": True,
+    "nudge_cooldown_s": 6 * 3600,
+}
+
 #: Audit kind → pull-view category.  The map is a PRESENTATION
 #: filter only: a kind with no entry here is ALWAYS shown, so
 #: nothing hides by accident — a new audit kind lands in the
@@ -439,9 +478,13 @@ def _default_settings() -> dict[str, Any]:
                                         # band's base, the reverse
                                         # spread, the territory
                                         # skim, the allowance base
-        "channel": {"cadence_min": 0,
-                    "links": {},
-                    "analytics": True},
+        "channel": copy.deepcopy(CHANNEL_DEFAULTS),
+        "economy_claims": copy.deepcopy(ECONOMY_CLAIM_DEFAULTS),
+                                        # auto-claim/nudge modes
+                                        # per faucet (off|nudge|
+                                        # auto); the economy
+                                        # claim tick reads this
+                                        # block every pass
                                         # a CHANNEL entry's own
                                         # block (§16/P4a): the
                                         # posting cadence floor,
@@ -585,6 +628,7 @@ class GroupStore:
                                      "expression", "reputation",
                                      "conflict", "rhythm",
                                      "channel", "boards",
+                                     "economy_claims",
                                      "exchange", "gangs",
                                      "cleanup", "backup")})
         mod = dict(merged["moderation"])
@@ -621,8 +665,11 @@ class GroupStore:
             copy.deepcopy(RHYTHM_DEFAULTS),
             stored.get("rhythm") or {})
         merged["channel"] = _deep_merge(
-            {"cadence_min": 0, "links": {}, "analytics": True},
+            copy.deepcopy(CHANNEL_DEFAULTS),
             stored.get("channel") or {})
+        merged["economy_claims"] = _deep_merge(
+            copy.deepcopy(ECONOMY_CLAIM_DEFAULTS),
+            stored.get("economy_claims") or {})
         merged["boards"] = _deep_merge(
             {"daily": [], "weekly": [], "hour": 20},
             stored.get("boards") or {})
@@ -4707,6 +4754,18 @@ class GroupSurface:
         return {"ok": True, "amount": amount,
                 "wallet": econ.balance(group_key, user_id),
                 "bank": econ.bank_balance(group_key, user_id)}
+
+    def daily_status(self, group_key: str, user_id: str, *,
+                     now: float | None = None) -> dict[str, Any]:
+        """Read-only daily-claim state (the claim tick's probe):
+        claimed today or not, and the live streak."""
+        now = now if now is not None else time.time()
+        mine = (self._extras(group_key).get("daily")
+                or {}).get(user_id) or {}
+        today = time.strftime("%Y-%m-%d", time.gmtime(now))
+        return {"claimed_today": mine.get("day") == today,
+                "streak": int(mine.get("streak") or 0),
+                "day": today}
 
     def daily_claim(self, group_key: str, user_id: str, *,
                     now: float | None = None) -> dict[str, Any]:
@@ -9566,6 +9625,9 @@ class GroupSurface:
                         "milestone")
     _CHANNEL_CYCLE_GAP_S = 15.0
     _CHANNEL_SAMPLE_GAP_S = 6 * 3600.0
+    # Legacy cap constants, superseded by the configurable
+    # channel.queue_cap / series_cap / posts_per_cycle
+    # settings (0 = unlimited, the default).
     _CHANNEL_QUEUE_CAP = 100
     _CHANNEL_POSTS_RING = 100
     _CHANNEL_COUNTS_RING = 120
@@ -9626,6 +9688,52 @@ class GroupSurface:
         return dict(self.store.settings(key).get("channel")
                     or {})
 
+    def channel_cap(self, key: str, name: str) -> int:
+        """One configurable channel cap; 0 = unlimited (the
+        default — a cap exists only when the owner sets one)."""
+        try:
+            return max(0, int(self.channel_cfg(key).get(name)
+                              or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    def economy_claim_cfg(self, key: str) -> dict[str, Any]:
+        """The group's auto-claim/nudge modes (off|nudge|auto
+        per faucet), defaults merged — read fresh every pass so
+        a settings change lands on the next tick, no restart."""
+        cfg = dict(self.store.settings(key).get(
+            "economy_claims") or {})
+        out = dict(ECONOMY_CLAIM_DEFAULTS)
+        out.update(cfg)
+        for faucet in ("quest", "daily", "mining"):
+            mode = str(out.get(faucet) or "").strip().lower()
+            out[faucet] = mode if mode in ("off", "nudge",
+                                           "auto") \
+                else ECONOMY_CLAIM_DEFAULTS[faucet]
+        return out
+
+    def channel_dead_letters(self, key: str
+                             ) -> list[dict[str, Any]]:
+        """Entries the cycle moved past after repeated failure
+        — kept, surfaced, never silently dropped."""
+        extras = self._extras(key)
+        return [dict(e) for e in
+                (extras.get("channel_dead_letters") or [])]
+
+    def channel_dead_letter_mark_surfaced(
+            self, key: str, entry_id: str) -> bool:
+        extras = self._extras(key)
+        rows = list(extras.get("channel_dead_letters") or [])
+        hit = False
+        for row in rows:
+            if str(row.get("id") or "") == str(entry_id):
+                row["surfaced"] = True
+                hit = True
+        if hit:
+            extras["channel_dead_letters"] = rows
+            self.store.save()
+        return hit
+
     def channel_queue(self, key: str) -> list[dict[str, Any]]:
         extras = self._extras(key)
         return [dict(e) for e in
@@ -9640,7 +9748,8 @@ class GroupSurface:
         now = now if now is not None else time.time()
         extras = self._extras(key)
         queue = list(extras.get("channel_queue") or [])
-        if len(queue) >= self._CHANNEL_QUEUE_CAP:
+        cap = self.channel_cap(key, "queue_cap")
+        if cap and len(queue) >= cap:
             self._audit(key, "channel_queue_full",
                         entry_kind=str(entry.get("kind") or ""))
             return None
@@ -9762,6 +9871,116 @@ class GroupSurface:
             card.line(line)
         return self._card_render(key, card)
 
+    def _channel_dead_letter_check(
+            self, key: str, entry: dict[str, Any], origin: str,
+            queue: list[dict[str, Any]], cfg: dict[str, Any], *,
+            error: str, now: float, tz: int) -> bool:
+        """Count one failed attempt; dead-letter when the
+        owner's policy says so.  True = the entry was moved
+        past (the cycle may continue with the next head);
+        False = it stays due and blocks, as before."""
+        extras = self._extras(key)
+        mode = str(cfg.get("dead_letter_mode")
+                   or "surface").strip().lower()
+        if mode in ("retry", "retry-forever"):
+            mode = "retry_forever"
+        if mode not in ("surface", "retry_forever", "pause"):
+            mode = "surface"
+        try:
+            after = int(cfg.get("dead_letter_after", 5))
+        except (TypeError, ValueError):
+            after = 5
+        fail_key = f"{origin}:{entry.get('id')}"
+        failures = dict(extras.get("channel_failures") or {})
+        attempts = int(failures.get(fail_key, {}).get(
+            "attempts") or entry.get("attempts") or 0) + 1
+        failures[fail_key] = {"attempts": attempts,
+                              "last_error": error[:200],
+                              "last_at": now}
+        extras["channel_failures"] = failures
+        if origin == "queue":
+            entry["attempts"] = attempts
+            entry["last_error"] = error[:200]
+            entry["last_attempt_at"] = now
+        if mode == "retry_forever" or after <= 0 \
+                or attempts < after:
+            return False
+        # Dead-letter: the full entry is kept (text, poll,
+        # forward, media), journaled, and flagged unsurfaced —
+        # the heartbeat tick surfaces it to the owner.  Nothing
+        # is silently dropped, in any mode.
+        record = {
+            "id": str(entry.get("id") or ""),
+            "origin": origin,
+            "kind": str(entry.get("kind") or ""),
+            "text": str(entry.get("text") or ""),
+            "label": str(entry.get("label") or "")[:80],
+            "poll": entry.get("poll") or None,
+            "forward": entry.get("forward") or None,
+            "media": entry.get("media") or None,
+            "source": str(entry.get("source") or ""),
+            "attempts": attempts,
+            "error": error[:200],
+            "dead_at": now,
+            "surfaced": False,
+        }
+        letters = list(extras.get("channel_dead_letters")
+                       or [])
+        letters.append(record)
+        ring = self.channel_cap(key, "dead_letter_ring")
+        if ring:
+            letters = letters[-ring:]
+        extras["channel_dead_letters"] = letters
+        failures.pop(fail_key, None)
+        extras["channel_failures"] = failures
+        self._audit(key, "channel_dead_letter",
+                    entry=record["id"], origin=origin,
+                    entry_kind=record["kind"],
+                    attempts=attempts, error=error[:120])
+        if origin == "series":
+            # The instalment is preserved above; the series
+            # advances past it so one unpostable instalment
+            # cannot freeze the format forever.
+            self._channel_series_advance(
+                key, str(entry.get("id") or ""), now, tz)
+        elif origin == "digest":
+            extras["channel_digest_at"] = now
+            extras["channel_digest_next"] = \
+                self._channel_next_due(
+                    {"kind": str((cfg.get("digest") or {}).get(
+                        "kind") or "daily"),
+                     "time": str((cfg.get("digest") or {}).get(
+                         "time") or ""),
+                     "weekday": (cfg.get("digest") or {}).get(
+                         "weekday")}, now, tz)
+        elif entry.get("kind") in ("daily", "weekly"):
+            # A recurring entry keeps its schedule; only this
+            # occurrence dead-letters.
+            entry["due"] = self._channel_next_due(
+                entry, now, tz)
+            entry["attempts"] = 0
+            entry.pop("last_error", None)
+        else:
+            with contextlib.suppress(ValueError):
+                queue.remove(entry)
+        if mode == "pause":
+            extras["channel_paused"] = {
+                "at": now, "entry": record["id"],
+                "error": error[:200]}
+            self._audit(key, "channel_paused",
+                        entry=record["id"])
+            return False  # hold the rest of this cycle too
+        return True
+
+    def channel_unpause(self, key: str) -> bool:
+        """Clear a dead-letter pause (the owner's word)."""
+        extras = self._extras(key)
+        if not extras.pop("channel_paused", None):
+            return False
+        self._audit(key, "channel_unpaused")
+        self.store.save()
+        return True
+
     def channel_cycle(self, key: str, *,
                       now: float | None = None,
                       send: Any = None,
@@ -9775,7 +9994,16 @@ class GroupSurface:
         source.  An unclaimed channel posts NOTHING (§33: the
         claim is the license for system output).  A failed send
         leaves the entry due and stops the run — the next cycle
-        retries, nothing is silently dropped."""
+        retries, nothing is silently dropped.  The one
+        exception is the owner's dead-letter policy
+        (``channel.dead_letter_mode``): a head entry that keeps
+        failing (a poll into a WhatsApp newsletter can NEVER
+        land) would otherwise block the queue forever, so after
+        ``dead_letter_after`` attempts it moves to the
+        dead-letter record — kept, journaled, surfaced to the
+        owner by the heartbeat tick — and the queue moves past
+        it.  ``retry_forever`` restores the blocking head;
+        ``pause`` dead-letters and holds the whole cycle."""
         now = now if now is not None else time.time()
         posts: list[dict[str, Any]] = []
         if send is None or not self.is_channel(key):
@@ -9786,6 +10014,8 @@ class GroupSurface:
         last_run = float(extras.get("channel_cycle_at") or 0)
         if not force and now - last_run < self._CHANNEL_CYCLE_GAP_S:
             return posts
+        if extras.get("channel_paused"):
+            return posts  # dead-letter pause: owner clears it
         extras["channel_cycle_at"] = now
         cfg = self.channel_cfg(key)
         tz = int((self.rhythm_cfg(key) or {}).get(
@@ -9826,9 +10056,11 @@ class GroupSurface:
             work.append((float(digest_entry.get("due") or 0),
                          digest_entry, "digest"))
         work.sort(key=lambda w: w[0])
+        per_cycle = self.channel_cap(key, "posts_per_cycle")
+        if per_cycle:
+            work = work[:per_cycle]
         changed = False
-        for _due, entry, origin in \
-                work[:self._CHANNEL_POSTS_PER_CYCLE]:
+        for _due, entry, origin in work:
             if gap and last_post and now - last_post < gap:
                 break  # the cadence floor spaces posts out
             text = self._channel_post_text(key, entry)
@@ -9842,6 +10074,10 @@ class GroupSurface:
                             entry_kind=str(entry.get("kind") or ""),
                             error=str(info or "")[:120])
                 changed = True
+                if self._channel_dead_letter_check(
+                        key, entry, origin, queue, cfg,
+                        error=str(info or ""), now=now, tz=tz):
+                    continue  # moved past the dead head
                 break
             record = {"ts": now, "entry": str(entry.get("id")
                                              or ""),
@@ -9871,6 +10107,12 @@ class GroupSurface:
                         trigger=record["trigger"],
                         message_id=record["message_id"])
             posts.append(record)
+            entry.pop("attempts", None)
+            entry.pop("last_error", None)
+            failures = dict(extras.get("channel_failures")
+                            or {})
+            failures.pop(f"{origin}:{entry.get('id')}", None)
+            extras["channel_failures"] = failures
             last_post = now
             extras["channel_last_post"] = now
             changed = True
@@ -9934,7 +10176,8 @@ class GroupSurface:
             return None
         extras = self._extras(key)
         rows = self._channel_series_rows(key)
-        if len(rows) >= self._CHANNEL_SERIES_CAP:
+        cap = self.channel_cap(key, "series_cap")
+        if cap and len(rows) >= cap:
             self._audit(key, "channel_series_full",
                         name=str(name)[:60])
             return None

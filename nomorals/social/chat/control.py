@@ -401,7 +401,7 @@ def callback_command_kind(data: str) -> str:
 
 #: kind -> (min_args, max_args) — used by /help and by validation.
 CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
-    "help": (0, 1),
+    "help": (0, None),  # /help [command | words…] — multi-word is a help search (helpdesk)
     "status": (0, 2),  # /status | /status errors [page] — the errors drill-in
     "ping": (0, 0),
     "platforms": (0, 0),
@@ -417,7 +417,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "chatmode": (0, None),  # /chatmode [mode|status|list|feature <f> <on|off>] [target] — per-chat mode + feature toggles; the target is a chat NAME (any length), a phone number, or a full key, so the tail is unbounded
     "style": (0, None),  # /style | /style <field> <value> [target] | /style reset [target] | /style list — inspect + tune the mined style profile (owner-only); the target is a chat NAME (any length), a phone number, or a full key, so the tail is unbounded
     "stylepin": (0, None),  # /stylepin [set <global|family> <intent|font|theme|preset|trait> <value…> | clear <global|family> [field]] — pin a style (typography intent/face, theme traits) globally or per surface family; pins outrank semantic defaults at the one selection seam (owner-only)
-    "pack": (0, None),      # /pack [open <id> | on|off <id> | act <id> <verb> …] — experience packs (Living Chat P4): the 25 journeys of the pack registry as living cards over the manifest/action/operations substrate; lifecycle persists, a disabled pack's surfaces stop resolving
+    "pack": (0, None),      # /pack [open <id> | on|off <id> | act <id> <verb> …] — experience packs (Living Chat P4): the 26 journeys of the pack registry as living cards over the manifest/action/operations substrate; lifecycle persists, a disabled pack's surfaces stop resolving
     "skills": (0, None),    # /skills [show <id> | search <task> | drafts | promote <id> | distill <mission id | lesson>] — the flat-file skillbook: seed library in the repo + distilled drafts at $NM_HOME/skills; drafts promote after 2 successful missions or by this verb. Owner-only.
     "delegate": (0, None),  # /delegate [show <id> | claims [id] | spawn <role> <goal> [--<field> <value> ...] | plan <goal> | runs [status | mission:<id>] | track <run> | steer <run> <direction> | resume <run> | resume-all | collect <run> | recover] — accountable delegation cockpit: work contracts, claim ledger, verification state, on living cards, plus the delegation manager's async spawn/track/steer/resume/collect. Owner-only.
     "workflow": (0, None),  # /workflow <task> | list | show <name> | status [<name>] | run <name> | cancel <name> | resume <name> — saved, reviewable workflow scripts: the brain drafts a short synchronous Python script coordinating roster agents, it is saved durably, shown in chat, and queued — the scheduler tick runs it in the background and delivers the summary here. No review-before-run gate (owner order 2026-11-16). Owner-only.
@@ -2519,7 +2519,7 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
              "related": "/airports /trip"},
     "burn": {"what": "burn-after-reading notes — seal a note under a fresh random key and get a link that carries the key: /burn seal <text> seals it (optional --expire 1h|1d|7d|30d|never, default 30 days; optional --password WORD adds a second gate); /burn read <code> reads it once and destroys it, a second read finds nothing; /burn list lists live notes as metadata only, never contents; /burn purge <id> deletes an unread note early. A wrong code or password refuses and leaves the note sealed; only a successful read burns it. Anyone holding the link can read it once — the link is the key, so keep it off public chats. Owner-only.",
              "usage": "/burn seal <text> [--expire 1h|1d|7d|30d|never] [--password WORD] | /burn read <code> [--password WORD] | /burn list | /burn purge <note-id>", "example": "/burn seal meet at six   ·   /burn read burn:abc123:KEY   ·   /burn list",
-             "related": "/vault /will"},
+             "related": "/share /legacy"},
     "share": {"what": "expiring file shares — mint a link over a file Devon already holds that dies on its own: /share <file> shares it (optional downloads N, default 1; optional --expire 1h|1d|7d|30d|never, a weekday like friday, or an ISO date like 2026-12-25; default 14 days); after the download budget is spent or the expiry passes, the link 404s and the bytes are gone from storage. /share list lists live shares as metadata with links, never contents; /share revoke <id> kills a share early; /share status reports the live count, the journal length and the sweep job. Anyone holding the link can download until the budget dies or the expiry passes, and the link is host-network-only unless the API is fronted with a tunnel. Owner-minted only — recipients only download. Owner-only.",
              "usage": "/share <file> [downloads N] [--expire 1h|1d|7d|30d|never|friday|2026-12-25] | /share list | /share revoke <share-id> | /share status", "example": "/share report.pdf downloads 3 --expire friday   ·   /share list   ·   /share revoke a1b2c3d4e5f6a7b8",
              "related": "/burn /publicface"},
@@ -2534,7 +2534,7 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
              "usage": "/stylepin  ·  /stylepin set <global|family> <intent|font|theme|preset|trait> <value…>  ·  /stylepin clear <global|family> [field]",
              "example": "/stylepin set global intent display   ·   /stylepin set creation theme neon   ·   /stylepin clear global",
              "related": "/style /create"},
-    "pack": {"what": "experience packs: the 25 journeys of the Living Chat program (music deck, research cockpit, learning cards, decision room, travel board, celebration engine…) as living cards over the common interaction model. Each pack is a declarative definition in one registry; wrapped packs open their real feature, native packs keep their state per owner or per room. /pack lists what's installed with its state; disabling a pack persists and its surfaces stop resolving. A pack's card family is its own id, so /stylepin can target a single pack.",
+    "pack": {"what": "experience packs: the 26 journeys of the Living Chat program (music deck, research cockpit, learning cards, decision room, travel board, celebration engine…) as living cards over the common interaction model. Each pack is a declarative definition in one registry; wrapped packs open their real feature, native packs keep their state per owner or per room. /pack lists what's installed with its state; disabling a pack persists and its surfaces stop resolving. A pack's card family is its own id, so /stylepin can target a single pack.",
              "usage": "/pack  ·  /pack open <id>  ·  /pack on|off <id>  ·  /pack act <id> <verb> [args…]",
              "example": "/pack   ·   /pack open music-deck   ·   /pack act travel-board add Lagos | fly in Friday   ·   /pack off smart-digest",
              "related": "/stylepin /list /menu"},
@@ -2673,7 +2673,7 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                 "related": "/benchmark"},
     "predict": {"what": "the prediction pit: call a d100 roll over/under a line, stake coins, correct calls pay 2x. Unlock: earn 'High Roller' (craps) or 'Boss Hunter' (raid boss) — progression-gated, the owner always has access.",
                 "usage": "/predict <stake> <over|under> <1-99>", "example": "/predict 50 over 60",
-                "related": "/game /bet /achievements"},
+                "related": "/game /bet /mastery"},
     "miniapp": {"what": "group mini-apps: polls, quizzes, shared-expense tracking with settle-up, and event RSVPs — plus wave 2 (AA-04): carpools, rotas, a marketplace, leagues, and split bills. Group chats only — state is group-scoped and isolated from my private memory.",
                 "usage": "/miniapp new <poll|expenses|rsvp|quiz> <title> [options…] | /miniapp list | /miniapp show <id> | /miniapp vote <id> <n> | /miniapp expense <id> <amount> <what> | /miniapp rsvp <id> yes|no|maybe | /miniapp carpool|rota|market|league|split … (type the family name alone for its help)",
                 "example": "/miniapp new poll \"Best day?\" Mon Tue Wed",
@@ -2874,7 +2874,7 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                             "whether it cracks, and who/what it links to.",
                     "usage": "/investigate <hash|jwt|cookie|url|blob|file> [file]",
                     "example": "/investigate 5d41402abc4b2a76b9719d911017c592",
-                    "related": "/decode /crack /osint"},
+                    "related": "/decode /osint"},
     "monitor": {"what": "Watches a URL or file and alerts you (with a short diff) "
                         "when its content actually changes. Auto-ticked while the bot runs.",
               "usage": "/monitor add <target> [every 300s] [--webhook URL] [--min-gap 60]   |   /monitor alert <ref> [--webhook …] [--min-gap N]   |   /monitor list   |   /monitor tick   |   /monitor rm <ref>",
@@ -4754,7 +4754,7 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
     "apk": {"what": "ApkForge, the APK workbench: lands APKs and bundle containers (upload or URL) with full provenance, dissects them statically with androguard + APKiD (manifest anatomy, permissions in plain language, components and what their exported flags expose, dex census, embedded SDKs/trackers, certificate, native libs, packer verdict), teaches from the actual dossier, and diffs two versions component by component (permissions, classes by structural hash, certificate, endpoints). A2 added the editor/builder workbench (journaled edits, fail-closed patches, rebuild + vault-key signing); A3 added version bisect (the exact version where a property flipped, with the transition diff), tracker-signature growth from dissection evidence, native .so hex patching, and the Museum artifact census.",
             "usage": "/apk add <path-or-url> | /apk list | /apk status | /apk show <project> | /apk dissect <project> | /apk teach <project> [topic] | /apk diff <project> <other> | /apk bisect <p1,p2,…> <predicate> | /apk signatures | /apk hexpatch <project> <json> | /apk artifacts | /apk send <artifact> <platform> <chat>",
             "example": "/apk add https://example.com/app.apk",
-            "related": "/museum /filesend"},
+            "related": "/museum /file"},
     "re": {"what": "the reverse-engineering organ: static inspection of binary files under an evidence discipline mined from REA and exceeded — every finding lands as a content-addressed Evidence record (confidence × authority, limitations carried on the record, provenance links to the evidence it rests on), what a parse cannot establish registers as a residual unknown with the authority/confidence closing it would take, and findings journal into the decision journal and memory. Pass 1 is the built-in static spine: ELF (generalizing ApkForge's census parser, plus program headers, needed libraries, static symbols, hardening), PE (imports/exports, certificate table, hardening flags) and Mach-O including fat binaries (load commands, dylibs, symbols, code-signature presence) — parsed by Devon's own parsers, nothing executed. Pass 2 self-provisions the deep rungs (pinned Ghidra headless + JDK, the binutils light rung, the Android reference graph over jadx output); Pass 3 adds firmware (census + pinned unblob extraction) and traffic (pcap/HAR/mitmproxy-flow readers + a probed TShark second voice), all routed by content. Pass 4 is missions + reconstruction verify: a question plus targets becomes a journaled mission — Devon decomposes it over the capability matrix, works the rungs in dependency order, lets the residual unknowns re-drive the plan, and closes with a reconstruction whose every claim is tied to evidence ids and cross-rung verified (contradictions demoted to unknowns, never smoothed). The dynamic rung (Frida/GDB) is not built: questions only running a target could answer open dynamic_required unknowns naming the owner's sandbox-posture gate, and nothing is executed.",
            "usage": "/re status | /re inspect <path> | /re evidence [id] | /re unknowns | /re close <unknown-id> [observed|derived|inferred] <resolution> | /re audit | /re provision | /re graph <apk-or-jadx-dir> [query target] | /re mission <question> -- <target…> | /re missions | /re mstatus <id> | /re mresume <id>",
            "example": "/re inspect /usr/bin/ls",
@@ -4968,9 +4968,15 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                   "usage": "/benchmark [reasoning|planning|tool_use|self_correction]",
                   "example": "/benchmark planning",
                   "related": "/evolve"},
-    "help": {"what": "this help — the full catalog, or the detail page for one command.",
-             "usage": "/help [command]", "example": "/help devon",
-             "related": "topic pages: /help budget /help goals /help builds /help skills /help missions /help modes"},
+    "help": {"what": "this help — the full catalog, the detail page for one command, or a search by what you want to do: /help save a song to my list finds the command even when you don't know its name. /help gaps (owner) shows searches that found nothing.",
+             "usage": "/help [command | words…]", "example": "/help save a song to my list",
+             "related": "/list /menu /pack"},
+    "mylist": {"what": "your personal song list — per user, unlimited, yours even when you save from a group chat. Reply /save to any song message to add it (you hear a preview first), then /mylist shows it, /mylist shuffle plays it in a real no-repeat shuffle, /mylist similar <n> plays more like a track, /mylist remove <n> drops one.",
+               "usage": "/mylist [shuffle|play|preview <n>|similar <n>|remove <n>]", "example": "/mylist shuffle",
+               "related": "/save /play /music"},
+    "save": {"what": "save a song to your personal list: reply /save to any song message and it lands on your /mylist (preview first, unless you add 'now'). Personal, not the group's — the list follows you across chats.",
+             "usage": "/save [now] (as a reply to a song message)", "example": "/save",
+             "related": "/mylist /play"},
     "list": {"what": "every command you can run from chat, cleanly categorized — this catalog. An optional group name filters it (status, search, building, memory, voice, tools, platform).",
              "usage": "/list [group]", "example": "/list building",
              "related": "/help /commands /menu — nm commands on the console"},
@@ -5172,7 +5178,7 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                          "or pasting a video link on its own does the same.",
                  "usage": "/download <url> [video|audio|image|gif] [best|1080p|720p|480p|360p]",
                  "example": "/download https://youtube.com/watch?v=... gif 720p",
-                 "related": "/play (play/queue audio) · /video download (video search download) · /tiktok · /instagram · /spotify · /aio"},
+                 "related": "/play (play + queue audio) · /video download (video search download) · /tiktok · /instagram · /spotify · /aio"},
     "tiktok": {"what": "TikTok downloader: paste a TikTok link (share links "
                        "included), get the video file. Fetches the "
                        "no-watermark rendition when a route genuinely "
@@ -5433,89 +5439,13 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                 "related": "/people · /lookup · /family"},
 }
 
-#: The catalog's groups — every registered command must appear in one.
-_HELP_GROUPS: list[tuple[str, list[str]]] = [
-    ("her day", ["status", "ping", "platforms", "proposals", "approve", "deny",
-                 "mood", "stage", "model", "providers", "say", "power", "quit",
-                 "mode", "agent", "mind", "pulse", "briefing"]),
-    ("search & research", ["search", "searchdeep", "searchleads",
-                           "money",
-                           "searchhist", "research", "news", "osint",
-                           "dns", "scan", "audit", "whois", "ports",
-                           "brief", "competitor", "aeo", "alternatives", "compute", "soundtrack", "soundscape", "evidence", "consensus", "papergraph", "scholar", "readpaper", "devask", "explain", "regex", "fmt"]),
-    ("wisdom keeper — corpus · history · practice", ["wisdom", "wis"]),
-    ("building for real", ["code", "py", "devon", "swarm", "task", "gen",
-                           "data", "evolve", "upgrade", "arena", "trial",
-                           "identity", "book", "books", "features",
-                           "checkpoint", "checkpoints", "rewind", "novel"]),
-    ("memory & thinking", ["remember", "recall", "forget", "memories", "think",
-                           "benchmark", "redteam", "review", "representations", "tutor", "learn", "ekiti", "course", "health", "train", "form", "film", "graph", "route", "eta", "congestion", "immune", "impossible", "scene", "board", "photo", "extensions", "wiki", "filmcraft", "effect", "artist", "people", "commitments", "decisions", "iddocs", "focus", "assets", "legacy", "family", "show", "life", "prefs", "presence", "publicface"]),
-    ("money & spending", ["spend", "budget", "spending", "mandate",
-                          "balances", "goal", "goals", "careers", "recruit", "ticket", "triage", "ideas", "insights", "subscriptions", "recurring", "trade", "import", "alert"]),
-    ("games — 45, DM + group, start them directly",
-     ["game", "inventory", "equip", "unequip", "repair", "level",
-      "skill", "title", "stats", "daily", "mastery", "gift",
-      "wordchain", "hangman", "numberguess", "two_truths", "wyrr",
-      "spy", "auction", "trivia", "mafia", "king", "story", "rpg", "market",
-      "duel", "quizduel", "case", "world", "escape", "political",
-      "poker", "ttt", "bulls", "craps", "memory", "mines", "wordle",
-      "2048", "snake", "connect4", "battleship",
-      "blackjack", "roulette", "slots", "miniapp", "gtrip", "predict",
-      "gomoku", "reversi", "checkers", "20q", "rps", "digits",
-      "sudoku", "anagram", "cryptogram", "math", "npc", "dm", "charagent",
-      "pvp", "raid", "laser"]),
-    ("voice & vision", ["tts", "speak", "stt", "voice", "look", "image", "lens",
-                        "vision", "voices", "clonevoice", "sing",
-                        "translate", "tl", "sentence"]),
-    ("decoding & crypto", ["decode", "cookies", "cookielab", "structure", "cipher",
-                           "monitor", "watcher", "investigate", "breach"]),
-    ("media system", ["music", "distribute", "play", "video", "videocall", "map-route", "headline", "teardown", "movie", "explore", "director", "hub", "podcast", "dj", "mix", "produce", "like", "dislike", "cookies",
-                      "download", "tiktok", "ttdl", "instagram", "spotify", "aio", "shorts", "animato", "clip", "trend", "trendops", "caption", "imggen", "outfit", "poster", "trellis", "unirig", "blender", "mocap", "cloudcam", "live", "project", "facemcap", "facemesh", "g2p", "vtuber", "sham", "songrecon", "musicnote", "smarthome", "camwall", "robot",
-                      "steal", "sticker", "convert", "gif", "emoji", "customemoji", "emojiart", "react"]),
-    ("execution · archives · builders", ["exec", "zip", "apps", "fix", "deliver"]),
-    ("tools & automation", ["schedule", "db", "artifact", "api", "connectors", "connect", "keys", "provision", "models", "mcp", "control", "a2a", "llmguard", "prompt", "pair", "owner", "sudo", "massreact", "pollvote", "chfollow", "obroadcast", "relay", "notion",
-                            "gcal", "trello", "proxy", "workspace", "record",
-                            "macro", "file", "files", "publish", "notify", "proactive", "mission",
-                            "bet", "desk", "markets", "pattern", "apk", "re", "pump", "finance", "weather", "tz", "map", "email", "gmail", "mail", "inbox", "routine", "home", "store", "track", "untrack", "trip", "travelclient", "contract", "legal", "research", "contracts", "regwatch", "uprofile", "vnote", "match", "cgroup", "challenge", "room", "scamcheck", "passport", "truecost", "value", "valuepick", "watch", "send", "leads", "guardrails", "competitor", "cost", "panel",
-                           "exness", "stripe", "content", "drafts", "day",
-                           "calendar", "repurpose", "engage", "cases", "runs", "craft", "glossary", "read", "env",
-                           "tempmail", "checkmail", "vnumber", "checksms",
-                           "browser", "takeover", "paper", "backup"]),
-    ("platform control", ["start", "stop", "profile", "chatmode", "style",
-                          "doctor", "registry",
-                          "update", "pull", "deploy", "restart"]),
-    ("groups & communities", ["rules", "member", "lookup", "glog", "gsettings",
-                            "strikes", "setlog", "unsetlog", "log", "nolog",
-                            "lock", "unlock", "locks",
-                            "recheck", "joinq", "captcha", "raidtime",
-                            "raidactiontime", "autoantiraid", "console",
-                            "groups", "ghealth", "digest", "community", "gbackup",
-                            "undonotice", "flag", "rep", "repclear",
-                            "repdismiss",
-                            "balance", "mine", "work", "pay", "gshop",
-                            "quests", "treasury", "tokens", "drop", "claim",
-                            "property", "buyproperty", "sellproperty",
-                            "rent", "listproperty", "auctions",
-                            "mortgage", "insure",
-                            "gear", "heist", "bunker", "shoot", "kill",
-                            "assassinate", "sabotage", "gang", "war",
-                            "police", "bounty", "claimdrop",
-                            "poll", "vote", "milestones",
-                            "contributions", "boards", "webshot",
-                            "webrec",
-                            "mute", "unmute", "ban", "unban", "kick",
-                            "warn", "unwarn", "perms", "tban",
-                            "resetwarns",
-                            "newfed", "delfed", "fban", "funban",
-                            "myfeds", "fedinfo", "fedjoin", "fedleave",
-                            "fedadmin", "fedsync",
-                            "pin", "unpin", "purge", "slowmode",
-                            "report", "appeal", "massreport",
-                            "cleanup", "rmdeleted", "rminactive",
-                            "tag", "bansender", "unbansender",
-                            "reactwipe", "boosters", "party", "ajo"]),
-    ("discovery", ["list", "commands", "menu", "help", "tour", "heal"]),
-]
+#: The catalog's groups — DERIVED from LIST_GROUPS below (one
+#: grouping, two title lengths). This used to be a second hand-kept
+#: grouping that drifted 220 commands behind LIST_GROUPS; now the
+#: help overview and /list can never disagree about where a command
+#: lives. Assigned after LIST_GROUPS is defined; _detailed_overview
+#: reads it at call time.
+_HELP_GROUPS: list[tuple[str, list[str]]] = []
 
 #: Stacking topic page (shared by /help stack and /help stacking).
 _STACK_TOPIC_PAGE = (
@@ -5744,7 +5674,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "deliver", "checkpoint", "checkpoints", "rewind", "novel", "books",
       "skills", "delegate", "workflow", "plan", "grill-me", "computer"]),
     ("media system — music · playback · video · podcast",
-     ["music", "play", "video", "videocall", "map-route", "headline", "teardown", "movie", "explore", "director", "hub", "podcast", "zip", "audio", "overview", "character", "audiobook",
+     ["music", "play", "mylist", "save", "video", "videocall", "map-route", "headline", "teardown", "movie", "explore", "director", "hub", "podcast", "zip", "audio", "overview", "character", "audiobook",
       "distribute", "dj", "mix", "download", "tiktok", "ttdl", "instagram", "spotify", "aio", "produce", "like", "dislike",
       "shorts", "animato", "clip", "trend", "trendops", "caption", "imggen", "outfit", "poster", "trellis", "unirig", "blender", "mocap", "cloudcam", "live", "project", "facemcap", "facemesh", "g2p", "vtuber", "sham", "songrecon", "musicnote", "smarthome", "camwall", "robot",
       "steal", "sticker", "convert", "gif", "emoji", "customemoji",
@@ -5845,10 +5775,29 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "fedjoin", "fedleave", "fedadmin", "fedsync",
       "cleanup", "rmdeleted", "rminactive",
       "tag", "bansender", "unbansender", "reactwipe", "boosters",
-      "party", "ajo"]),
+      "party", "ajo", "thanks"]),
     ("discovery",
      ["list", "commands", "menu", "help", "pack"]),
 ]
+
+#: Short help-overview titles for the LIST_GROUPS sections (the
+#: overview wraps command names, so its titles stay short; the
+#: kinds are LIST_GROUPS' own lists — one grouping).
+_HELP_GROUP_TITLES = {
+    "her day — state & control": "her day",
+    "building for real — code & missions": "building for real",
+    "media system — music · playback · video · podcast": "media system",
+    "wisdom keeper — corpus · history · practice": "wisdom keeper",
+    "anime — lookup · schedules · pictures": "anime",
+    "fun one-shots — jokes · facts · pictures · space": "fun one-shots",
+    "makers & tools — cards · qr · links · bible": "makers & tools",
+    "mock screens — authored chat screens": "mock screens",
+    "font library — her stocked typefaces": "font library",
+    "chat & privacy — your chats · your accounts": "chat & privacy",
+    "platform control — updates & restarts": "platform control",
+}
+_HELP_GROUPS = [(_HELP_GROUP_TITLES.get(title, title), list(kinds))
+                for title, kinds in LIST_GROUPS]
 
 #: Septorch-style emoji headers for the menu groups
 _GROUP_EMOJI = {
@@ -5927,7 +5876,7 @@ LIST_ONELINERS: dict[str, str] = {
     "chatmode": "per-chat mode + feature toggles: /chatmode games-only | games-off | games-on | quiet | normal | status | list | feature <games|music|voice|images|proactive|games.<game>> <on|off>",
     "style": "mined style profile: /style shows it, /style <field> <value> tunes it, /style reset clears overrides",
     "stylepin": "pin a style (typography intent/font, theme traits) globally or per family — /stylepin set <global|family> <field> <value…>",
-    "pack": "experience packs — 25 journeys as living cards: /pack lists them, /pack open <id> launches one, /pack act <id> <verb> drives it",
+    "pack": "experience packs — 26 journeys as living cards: /pack lists them, /pack open <id> launches one, /pack act <id> <verb> drives it",
     "doctor": "system health: registry + config + stores + adapters + providers",
     "registry": "tool registry + policy: dashboard | audit | explain <tool> | simulate <tool> routine | least <tool>",
     "profile": "profile-aware runtime: detected environment + every tuned knob",
@@ -6294,7 +6243,9 @@ LIST_ONELINERS: dict[str, str] = {
     "inbox": "alias of /email — bare /inbox lists the inbox",
     "features": "feature toggles (arena, vision, search, …)",
     "list": "this catalog — every executable command, categorized",
-    "help": "the full help: catalog, per-command pages, topics",
+    "help": "the full help: catalog, per-command pages, topics, search by intent",
+    "mylist": "your personal song list — shuffle, similar, remove (per user, unlimited)",
+    "save": "reply to a song to save it to your personal list",
     "music": "compose a real song: lyrics + chords + playable MIDI",
     "play": "media player: queue + transport (mpv when installed)",
     "anime": "anime lookup — record, score, episodes, cover (AniList + MAL)",
@@ -6627,7 +6578,15 @@ def detailed_help(topic: str = "", *, public_only: bool = False) -> str:
                  "",
                  f"💡 try: {cmd(d['example'])}"]
         if d.get("related"):
-            lines.append(f"🔗 related: {cmd(d['related'])}")
+            # Each related command individually copyable (owner
+            # rule: never one code span holding several commands).
+            refs = [r for r in d["related"].split()
+                    if r.startswith("/") and r[1:] in COMMAND_DETAILS]
+            if refs:
+                lines.append("🔗 related: "
+                             + " · ".join(cmd(r) for r in refs))
+            else:
+                lines.append(f"🔗 related: {escape(d['related'])}")
         lines.append("")
         lines.append(f"{cmd('/help')} — catalog  ·  {cmd('/help')} topics — subject guides")
         return "\n".join(lines)
@@ -6635,18 +6594,31 @@ def detailed_help(topic: str = "", *, public_only: bool = False) -> str:
         if public_only:
             return _public_no_help_page(t)
         return _TOPIC_PAGES[t]
-    cands = sorted(k for k in COMMAND_DETAILS
-                   if t in k or k in t or t in k.replace("_", " "))
-    if public_only:
-        cands = [c for c in cands if c in PUBLIC_COMMANDS]
-    if len(cands) == 1:
-        return detailed_help(cands[0], public_only=public_only)
-    if cands:
-        return ("did you mean: "
-                + ", ".join(f"/help {c}" for c in cands[:8])
-                + "\ncatalog: /help")
+    if t == "gaps":
+        # Owner surface: searches that found nothing. Never public.
+        if public_only:
+            return _public_no_help_page(t)
+        from .helpdesk import render_gaps
+        return render_gaps()
+    # Multi-word topics and unknown words are a help SEARCH by
+    # intent (helpdesk): ranked lexical + hash-embedder over the
+    # catalog, public-filtered before ranking so owner commands
+    # never leak. A single substring candidate still jumps
+    # straight to its page (the old fuzzy behaviour).
+    if " " not in t:
+        cands = sorted(k for k in COMMAND_DETAILS
+                       if t in k or k in t or t in k.replace("_", " "))
+        if public_only:
+            cands = [c for c in cands if c in PUBLIC_COMMANDS]
+        if len(cands) == 1:
+            return detailed_help(cands[0], public_only=public_only)
+    from .helpdesk import render_search_page, search_commands
+    hits = search_commands(t, public_only=public_only, limit=8)
+    if hits:
+        return render_search_page(t, hits, public_only=public_only)
     if public_only:
         return _public_no_help_page(t)
     return (f"no help page for '{t}' — /help <command> for any command "
-            "(e.g. /help devon), or /help budget|goals|builds|skills|"
-            "missions|modes for topics.")
+            "(e.g. /help devon), /help <words> to search by intent, "
+            "or /help budget|goals|builds|skills|missions|modes "
+            "for topics.")

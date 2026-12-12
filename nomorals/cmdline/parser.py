@@ -671,7 +671,9 @@ def _parser() -> argparse.ArgumentParser:
 
     # Additional subcommands expected by tests
     commands = sub.add_parser("commands", aliases=CLI_ALIASES["commands"], help="list available commands")
-    commands.add_argument("filter", nargs="?", default="")
+    commands.add_argument("filter", nargs="*", default=[],
+                          help="group/name filter, or words for an intent search")
+    commands.add_argument("--json", action="store_true", help="Output as JSON")
 
     status_p = sub.add_parser(
         "status",
@@ -6900,8 +6902,8 @@ def _parser() -> argparse.ArgumentParser:
     render.add_argument("--json", action="store_true", help="Output as JSON")
     help_p = sub.add_parser("help", aliases=CLI_ALIASES["help"],
                             help="Show help (chat catalog, CLI command help, or topic page)")
-    help_p.add_argument("topic", nargs="?", default="",
-                        help="command or topic page (e.g. code, budget)")
+    help_p.add_argument("topic", nargs="*", default=[],
+                        help="command, topic page, or words to search by intent")
     help_p.add_argument("--json", action="store_true", help="Output as JSON")
     cookies_p = sub.add_parser("cookies", aliases=CLI_ALIASES["cookies"], help="Cookie lab: parse, classify, ingest")
     cookies_p.add_argument("text", nargs="*", default=[],
