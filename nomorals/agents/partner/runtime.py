@@ -496,6 +496,8 @@ class PartnerRuntime(
             return ("game", {"game": game}) if game else (None, None)
         if kind in ("recall", "memories"):
             return "memory", None
+        if kind in ("browser", "takeover"):
+            return "browser", None
         try:
             from ...social.chat.control import GAME_COMMANDS
         except Exception:  # noqa: BLE001 - a missing table maps nothing

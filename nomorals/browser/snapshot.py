@@ -23,9 +23,12 @@ guarantee their snapshots, and English Wikipedia has banned
 archive.today links).
 
 Retention is the owner's call: the store keeps ``retention_days``
-(default 90); :func:`prune` and the daily prune tick delete
+(default 0 = keep forever — no silent deletion; set
+``NM_BROWSER_SNAPSHOT_RETENTION_DAYS`` or use :func:`set_retention`
+to opt into pruning); :func:`prune` and the daily prune tick delete
 snapshots older than that, files and record together, and report
-what went.
+what went. Asset caps likewise default unlimited
+(``NM_BROWSER_SNAPSHOT_MAX_*`` to set them).
 """
 
 from __future__ import annotations
@@ -46,6 +49,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.ids import ulid_now
+from .limits import limit
 from ..core.logging_setup import get_logger
 
 _log = get_logger(__name__)
@@ -72,11 +76,14 @@ __all__ = [
 STORE_FILENAME = "snapshots.json"
 SNAPSHOT_PRUNE_JOB = "snapshot prune tick"
 SNAPSHOT_PRUNE_SPEC = "0 3 * * *"
-DEFAULT_RETENTION_DAYS = 90
+#: 0 = keep forever (unlimited default; env/store setting opts in).
+DEFAULT_RETENTION_DAYS = 0
 
-MAX_ASSETS = 40
-MAX_ASSET_BYTES = 2_000_000
-MAX_ASSET_TOTAL_BYTES = 20_000_000
+#: Legacy names kept for importers; effective caps come from
+#: nomorals.browser.limits at call time (0 = unlimited default).
+MAX_ASSETS = 0
+MAX_ASSET_BYTES = 0
+MAX_ASSET_TOTAL_BYTES = 0
 FETCH_TIMEOUT_S = 20.0
 ASSET_TIMEOUT_S = 10.0
 
@@ -188,7 +195,7 @@ class SnapshotStore:
         self.dir = base / "snapshots"
         self.dir.mkdir(parents=True, exist_ok=True)
         self._records: dict[str, Snapshot] = {}
-        self.retention_days = DEFAULT_RETENTION_DAYS
+        self.retention_days = int(limit("snapshot_retention_days"))
         self._load()
 
     # -- persistence ------------------------------------------------------
@@ -209,10 +216,13 @@ class SnapshotStore:
         if not isinstance(payload, dict):
             return
         try:
+            # A persisted value is the owner's explicit setting and
+            # wins over the env/default; absent = keep forever.
             self.retention_days = int(
-                payload.get("retention_days", DEFAULT_RETENTION_DAYS))
+                payload.get("retention_days",
+                            int(limit("snapshot_retention_days"))))
         except (TypeError, ValueError):
-            self.retention_days = DEFAULT_RETENTION_DAYS
+            self.retention_days = int(limit("snapshot_retention_days"))
         for raw in payload.get("snapshots", []) or []:
             try:
                 snap = Snapshot.from_dict(raw)
@@ -315,7 +325,8 @@ def _extract_asset_urls(dom: str, base_url: str) -> list[str]:
         if resolved.startswith(("http://", "https://")) \
                 and resolved not in seen:
             seen.append(resolved)
-    return seen[:MAX_ASSETS]
+    cap = int(limit("snapshot_assets"))
+    return seen[:cap] if cap > 0 else seen
 
 
 def snapshot_text(dom: str) -> str:
@@ -350,11 +361,17 @@ def _fetch_assets(urls: list[str], dest_dir: Path, *,
                     else _http_get(url, timeout=ASSET_TIMEOUT_S))
             if not isinstance(data, bytes):
                 data = str(data).encode("utf-8", "replace")
-            if len(data) > MAX_ASSET_BYTES:
-                entry["error"] = (f"asset over {MAX_ASSET_BYTES} bytes, "
-                                  "skipped")
-            elif total + len(data) > MAX_ASSET_TOTAL_BYTES:
-                entry["error"] = "asset bundle budget reached, skipped"
+            max_asset = int(limit("snapshot_asset_bytes"))
+            max_total = int(limit("snapshot_total_bytes"))
+            if max_asset > 0 and len(data) > max_asset:
+                entry["error"] = (
+                    f"asset over {max_asset} bytes "
+                    "(NM_BROWSER_SNAPSHOT_MAX_ASSET_BYTES), skipped")
+            elif max_total > 0 and total + len(data) > max_total:
+                entry["error"] = (
+                    "asset bundle budget reached "
+                    f"({max_total} bytes, "
+                    "NM_BROWSER_SNAPSHOT_MAX_TOTAL_BYTES), skipped")
             else:
                 name = _safe_asset_name(index, url)
                 path = dest_dir / name
@@ -638,7 +655,12 @@ def prune(store: SnapshotStore, *,
     record together — and report what went."""
     days = (store.retention_days if older_than_days is None
             else int(older_than_days))
-    cutoff = time.time() - max(days, 0) * 86400
+    if days <= 0:
+        # Keep forever: pruning is opt-in, never a silent default.
+        return {"ok": True, "removed": [], "removed_count": 0,
+                "kept": len(store.list()), "retention_days": days,
+                "note": "retention unlimited (0) — nothing pruned"}
+    cutoff = time.time() - days * 86400
     removed: list[str] = []
     for snap in store.list():
         if snap.captured_at >= cutoff:
@@ -661,8 +683,8 @@ def prune(store: SnapshotStore, *,
 
 def set_retention(store: SnapshotStore, days: int) -> dict[str, Any]:
     """The owner's call: how long snapshots are kept (days)."""
-    if int(days) < 1:
-        raise ValueError("retention is at least 1 day")
+    if int(days) < 0:
+        raise ValueError("retention days must be >= 0 (0 = keep forever)")
     store.retention_days = int(days)
     store._save()
     return {"ok": True, "retention_days": store.retention_days}

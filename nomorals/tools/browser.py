@@ -317,7 +317,7 @@ class BrowserSession:
         name: str = "default",
         session_dir: str = "",
         retries: int = 2,
-        max_task_steps: int = 12,
+        max_task_steps: int = 0,
         cookie_estate: Any = None,
     ) -> None:
         self.name = name
@@ -339,7 +339,7 @@ class BrowserSession:
         #: with backoff before they become errors.
         self.retries = max(0, int(retries))
         #: wave 86: cap for the multi-step ``task`` action (profile-tuned).
-        self.max_task_steps = max(1, int(max_task_steps))
+        self.max_task_steps = max(0, int(max_task_steps))  # 0=unlimited
         #: wave 86: when set, cookies are persisted here across runs
         #: (data/browser/sessions/<name>.json) — a task that logs in once
         #: keeps the login next time.  Since Navigator A6 that file
@@ -1053,9 +1053,9 @@ class BrowserSession:
         if not isinstance(steps, list) or not steps:
             raise ToolError("task needs a non-empty list of step dicts")
         cap = max_steps or self.max_task_steps
-        if len(steps) > cap:
+        if cap > 0 and len(steps) > cap:
             raise ToolError(f"task has {len(steps)} steps — cap is {cap} "
-                            f"(profile limit; split the task or raise runtime limits)")
+                            f"(NM_BROWSER_MAX_TASK_STEPS; 0 = unlimited)")
         report: list[dict[str, Any]] = []
         halted = False
         for i, step in enumerate(steps):
@@ -2184,7 +2184,8 @@ def register(registry: Any) -> None:
                       ("data/browser/sessions")) if settings is not None else ""
     tune_profile = getattr(tune, "profile", None) if tune is not None else None
     tune_kind = str(getattr(tune_profile, "kind", ""))
-    max_task_steps = 6 if tune_kind in ("termux", "mobile", "embedded") else 12
+    from ..browser.limits import limit as _browser_limit
+    max_task_steps = int(_browser_limit("task_steps"))
 
     @registry.register(
         "browser",
@@ -2446,3 +2447,87 @@ def register(registry: Any) -> None:
                          "the live page, then tap \"Done, take over\". "
                          "Devon resumes the run the moment they tap "
                          "Done.")}
+
+    @registry.register(
+        "browser_status",
+        description=(
+            "Devon's browser estate, honestly: action=status|caps|"
+            "engines|sessions|profiles|parallel_read. status = "
+            "rendered engine ready or why not, every selectable "
+            "engine probed live (chromium/devon/octo/gologin/"
+            "multilogin/adspower/dolphin/kameleo), concurrency + "
+            "caps effective values (unlimited named), live "
+            "sessions/tabs, proxy wiring. caps = every NM_BROWSER_* "
+            "knob. engines = probed engine list. sessions = live "
+            "tabs. profiles = Devon's own browser profiles + "
+            "fingerprint presets. parallel_read = fetch many URLs "
+            "concurrently (reads only, shared concurrency limiter, "
+            "unlimited by default) — pass urls=[...]."
+        ),
+        capability=Capability.NET_BROWSER,
+        parameters={
+            "action": "str — status|caps|engines|sessions|profiles|parallel_read (default status)",
+            "urls": "list[str] — for parallel_read: URLs to fetch concurrently",
+            "max_chars": "int (optional) — per-page text cap for parallel_read (0 = unlimited)",
+        },
+    )
+    def browser_status_tool(action: str = "status",
+                            urls: Any = None,
+                            max_chars: int = 0) -> dict[str, Any]:
+        from ..browser.standalone import browser_status, format_status
+
+        verb = (action or "status").strip().lower()
+        if verb in ("status", "caps", "engines"):
+            report = browser_status()
+            return {"action": verb, "report": report,
+                    "text": format_status(report, section=verb)}
+        if verb == "sessions":
+            from ..browser.sessions import describe_sessions, live_sessions
+            live = live_sessions()
+            return {"action": "sessions", "live": len(live),
+                    "sessions": describe_sessions(live)}
+        if verb == "profiles":
+            out: dict[str, Any] = {"action": "profiles"}
+            try:
+                from ..browser.devon_browser import (
+                    FINGERPRINT_PRESETS, DevonBrowserStore)
+                out["fingerprint_presets"] = sorted(FINGERPRINT_PRESETS)
+                resolve = getattr(settings, "resolve", None)
+                if callable(resolve):
+                    store = DevonBrowserStore(resolve("data/devon-browser"))
+                    out["devon_profiles"] = [
+                        {"name": p.name, "preset": p.preset,
+                         "engine": getattr(p, "vendor_engine", "") or "devon"}
+                        for p in store.list_profiles()]
+                else:
+                    out["devon_profiles"] = []
+                    out["note"] = "no settings context — profiles unread"
+            except Exception as exc:  # noqa: BLE001 - status is data
+                out["error"] = f"{type(exc).__name__}: {exc}"
+            return out
+        if verb == "parallel_read":
+            wanted = [str(u).strip() for u in (urls or [])
+                      if str(u).strip()]
+            if not wanted:
+                raise ToolError("parallel_read needs urls=[...]")
+            from ..browser.parallel import parallel_reads
+
+            def _fetch(url: str) -> dict[str, Any]:
+                sess = BrowserSession(
+                    user_agent=user_agent, timeout=timeout,
+                    respect_robots=respect_robots, proxy_url=proxy_url)
+                opened = sess.do("open", url=url)
+                text = sess.do("text", max_chars=max_chars or 10**18)
+                return {"ok": bool(opened.get("ok", True)), "url": url,
+                        "title": opened.get("title", ""),
+                        "status": opened.get("status"),
+                        "chars": text.get("chars", 0),
+                        "text": text.get("text", ""),
+                        "truncated": bool(text.get("truncated"))}
+
+            results = parallel_reads(wanted, fetch=_fetch)
+            return {"action": "parallel_read", "count": len(results),
+                    "results": results}
+        raise ToolError(
+            "browser_status action must be "
+            "status|caps|engines|sessions|profiles|parallel_read")

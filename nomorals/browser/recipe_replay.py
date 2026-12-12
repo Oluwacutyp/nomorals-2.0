@@ -53,7 +53,7 @@ __all__ = ["RecipeReplayError", "replay_recipe"]
 
 #: A wait step never sleeps longer than this, however the compiled
 #: step reads — a stale wait is a stall, not a nap.
-_MAX_WAIT_S = 30.0
+_MAX_WAIT_S = 30.0  # default; NM_BROWSER_RECIPE_MAX_WAIT_S, 0=unlimited
 
 
 class RecipeReplayError(RuntimeError):
@@ -227,7 +227,11 @@ def replay_recipe(recipe: Recipe, *, driver: Any,
             except Exception:  # noqa: BLE001 - fail-open like cancel
                 wait_while_paused = None
         if step.kind == "wait" and step.wait_ms > 0:
-            time.sleep(min(step.wait_ms, int(_MAX_WAIT_S * 1000)) / 1000.0)
+            from .limits import limit as _limit
+            _wait_cap = _limit("recipe_wait_s")
+            _wait_ms = (step.wait_ms if _wait_cap == 0
+                        else min(step.wait_ms, int(_wait_cap * 1000)))
+            time.sleep(_wait_ms / 1000.0)
         try:
             payload = _resolve_slots(step, slots)
         except RecipeReplayError as exc:

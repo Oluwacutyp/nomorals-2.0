@@ -494,6 +494,9 @@ class RuntimeReachMixin:
             rest = parts[1].strip() if len(parts) > 1 else ""
             return self._control_browser_browser(
                 rest, chat_key=chat_key, message=message)
+        if parts and parts[0].lower() in ("status", "caps", "engines"):
+            return self._control_browser_status(
+                parts[0].lower(), message=message)
         if parts and parts[0].lower() == "sessions":
             return self._control_browser_sessions(
                 chat_key=chat_key, message=message)
@@ -530,7 +533,13 @@ class RuntimeReachMixin:
                 rest, approved=parts[0].lower() == "approve",
                 message=message)
         if len(parts) < 2:
-            return ("usage: /browser open <url> — fetch + show the text\n"
+            return ("usage: /browser status — honest backend/engines/"
+                    "caps report (owner-only)\n"
+                    "       /browser caps — every cap + env knob "
+                    "(owner-only)\n"
+                    "       /browser engines — selectable browsers, "
+                    "probed live (owner-only)\n"
+                    "       /browser open <url> — fetch + show the text\n"
                     "       /browser text <url> — page text only\n"
                     "       /browser links <url> — outgoing links\n"
                     "       /browser forms <url> — forms + fields\n"
@@ -3204,6 +3213,26 @@ class RuntimeReachMixin:
             from ...browser.takeover import public_base_warning
             lines.insert(0, public_base_warning())
         return "\n".join(lines)
+
+    def _control_browser_status(self, section: str, *,
+                                message: Any = None) -> str:
+        """Owner-only: ``/browser status|caps|engines``.
+
+        One honest report (browser/standalone.py): rendered engine
+        ready or why not, every engine probed live, concurrency +
+        caps effective values, live sessions, proxy wiring,
+        takeover config presence (parked — state only).
+        """
+        if message is None or not self._is_operator(message):
+            return (f"browser {section} is owner-only — run it "
+                    "from the owner's chat.")
+        from ...browser.standalone import browser_status, format_status
+        pool = None
+        try:
+            pool = self._proxy_pool()
+        except Exception:  # noqa: BLE001 - status never breaks
+            pool = None
+        return format_status(browser_status(pool=pool), section=section)
 
     def _control_browser_sessions(self, *, chat_key: str = "",
                                   message: Any = None) -> str:

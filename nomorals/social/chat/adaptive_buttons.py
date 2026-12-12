@@ -53,6 +53,9 @@ OUTPUT_KINDS = frozenset({
     # kinds the census found unmapped, each with a strip of its own
     # — a proposal's Show/Approve/Deny, a commitment's due list.
     "proposal", "commitment",
+    # Browser standalone round: /browser replies earn the browser
+    # family strip (status/caps/engines/sessions/proxies/devon).
+    "browser",
 })
 
 # Button = (label, callback_data). Rows are lists of buttons.
@@ -680,6 +683,22 @@ def _music_ask_buttons() -> Keyboard | None:
     return _with_home(grid_layout([row])) if row else None
 
 
+def _browser_buttons() -> Keyboard | None:
+    """Buttons for a browser output: the browser family's own verbs.
+
+    Every payload is a real ``/browser`` subcommand (owner-gated in
+    the handler, like the output that carried them)."""
+    rows = [
+        _row((button_label("status", "Status"), "browser status"),
+             (button_label("browser", "Engines"), "browser engines"),
+             (button_label("browser", "Caps"), "browser caps")),
+        _row((button_label("browser", "Sessions"), "browser sessions"),
+             (button_label("proxy", "Proxies"), "browser proxies"),
+             (button_label("browser", "Devon"), "browser devon")),
+    ]
+    return _with_home(grid_layout([r for r in rows if r]))
+
+
 def _memory_buttons() -> Keyboard | None:
     """Buttons for a memory output: the memory-system commands.
 
@@ -802,6 +821,8 @@ def adaptive_buttons_for(
         return _game_family_buttons(payload)
     if kind == "memory":
         return _memory_buttons()
+    if kind == "browser":
+        return _browser_buttons()
     if kind == "music-ask":
         return _music_ask_buttons()
     if kind in ("command", "tool"):

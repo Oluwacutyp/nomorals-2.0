@@ -5,8 +5,10 @@
   The queue is injected (storage/queue.py WorkQueue shape) — this module
   never imports storage directly in the hot path, so tests use a fake.
 * Streaming progress to chat via an injected ``on_progress`` callback.
-* Parallel tabs for independent READS (bounded by injected concurrency
-  guard); MUTATING steps are serialized through an injected lock /
+* Parallel tabs for independent READS (real thread parallelism,
+  bounded only by the shared DomainConcurrency limiter — unlimited
+  by default, env-configurable); MUTATING steps are serialized
+  through an injected lock /
   congestion guard (planning/congestion.py shape) — never parallel.
 * Live view + owner takeover mid-task: the owner fixes one stuck step
   (see handoff.py's HandoffSession), then hands back and the agent
@@ -72,21 +74,42 @@ class LongTask:
 
 def parallel_reads(urls: list[str], *,
                    fetch: Callable[[str], dict[str, Any]],
-                   guard: Callable[[str], Any] | None = None) -> list[dict[str, Any]]:
-    """Independent READS in parallel (bounded by the caller's guard).
+                   guard: Callable[[str], Any] | None = None,
+                   workers: int | None = None) -> list[dict[str, Any]]:
+    """Independent READS in parallel — really parallel.
 
-    This helper is sequential in-process; the caller supplies a guard
-    (DomainConcurrency slot / thread pool) for real parallelism. Reads
-    only — mutating steps must never come through here.
+    One worker thread per URL by default (``workers`` caps the pool
+    when the caller asks; there is no built-in ceiling), each read
+    holding a slot from the shared :class:`DomainConcurrency`
+    limiter (unlimited unless the owner set
+    ``NM_BROWSER_CONCURRENCY_*``) or the caller's ``guard``.
+    Results keep input order; a failing read becomes an honest
+    ``{"ok": False, "error": ...}`` row, never a lost batch.
+    Reads only — mutating steps must never come through here.
     """
-    results: list[dict[str, Any]] = []
-    for url in urls:
-        if guard is not None:
+    urls = list(urls or [])
+    if not urls:
+        return []
+    if guard is None:
+        from .concurrency import shared_limiter
+        guard = shared_limiter().slot
+
+    def _one(url: str) -> dict[str, Any]:
+        try:
             with guard(url):
-                results.append(fetch(url))
-        else:
-            results.append(fetch(url))
-    return results
+                return fetch(url)
+        except Exception as exc:  # noqa: BLE001 - one read is a row
+            return {"ok": False, "url": url,
+                    "error": f"{type(exc).__name__}: {exc}"}
+
+    pool_size = len(urls) if not workers or int(workers) <= 0 \
+        else min(int(workers), len(urls))
+    if pool_size == 1:
+        return [_one(urls[0])]
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=pool_size,
+                            thread_name_prefix="browser-read") as pool:
+        return list(pool.map(_one, urls))
 
 
 class LongTaskRunner:

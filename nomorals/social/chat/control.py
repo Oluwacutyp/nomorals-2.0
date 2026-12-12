@@ -507,7 +507,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "checkmail": (0, 2),     # /checkmail [read <n> | code | forget] — read your temp inbox
     "vnumber": (0, 2),       # /vnumber [new [country] | status | forget] — temp/SMS number
     "checksms": (0, 1),      # /checksms [code | forget] — read SMS on your temp number
-    "browser": (1, None),    # /browser open|text|links|forms|headings <url> | start [url] | sessions | give <session> [goal] | close <session> | takeover [url|<session>] | run <url> [goal] | watch [session] | unwatch | devon [profiles|profile|start …] (owner-only)
+    "browser": (1, None),    # /browser status|caps|engines | open|text|links|forms|headings <url> | start [url] | sessions | give <session> [goal] | close <session> | takeover [url|<session>] | run <url> [goal] | recipe list|show|replay|delete | approve|deny <id> | watch [session] | unwatch | devon [profiles|profile|start …] (owner-only)
     "takeover": (0, None),   # /takeover [url|<session>] — top-level alias of /browser takeover (owner-only; 2026-12-02: /takeover itself did not exist, so the owner typing it got silence)
     "paper": (0, None),      # /paper start|status|stop|list — simulated trading, never real money
     "people": (0, None),     # /people list|show|add|note — the people spine
@@ -1260,6 +1260,7 @@ _HELP_TEXT = "\n".join(
         "  /vnumber new [country] | status | forget get a temp number for SMS codes",
         "  /checksms [code | forget]               read SMS on your temp number",
         "  — reachability wave (capabilities that had no command) —",
+        "  /browser status|caps|engines   honest backend report: engines probed live, caps + env knobs (owner-only)",
         "  /browser open|text|links|forms|headings <url>   the browser tool, in chat",
         "  /browser start [url]   open the browser for YOU to drive — your own session, no agent task (owner-only)",
         "  /browser start [url] proxy <ref> browser <name> [profile <id>]   with a pool proxy / engine (owner-only)",
@@ -1280,6 +1281,8 @@ _HELP_TEXT = "\n".join(
         "  /browser run <url> [goal]  drive a live tab with the agent loop — auto-escalates walls (owner-only, background job)",
         "  /browser run status [job]  job progress — steps, wall outcome, final URL",
         "  /browser watch [session] | unwatch   attach / detach a live view of a running browser session (owner-only)",
+        "  /browser recipe list|show|replay|delete   recorded browsing recipes (owner-only)",
+        "  /browser approve|deny <id>   let a paused run proceed / stop it (owner-only)",
         "  /paper start <symbol> [market] [capital] | status [session|symbol] | stop | list",
         "   paper trading — simulated, never real money",
         "  /people list [n] | show <name> | add <name> | note <name> <text>",
@@ -6364,7 +6367,7 @@ LIST_ONELINERS: dict[str, str] = {
     "checkmail": "read your temp inbox: /checkmail [read <n> | code | forget]",
     "vnumber": "temp number: /vnumber new [country] gets a virtual number for SMS codes, per-user",
     "checksms": "read SMS on your temp number: /checksms [code | forget]",
-    "browser": "the browser tool in chat: /browser open|text|links|forms|headings <url> | start [url] — open the browser for you to drive, your own session (owner-only) | start [url] proxy <ref> browser <name> — with a pool proxy / engine (owner-only) | proxies — the active proxy pool (owner-only) | proxy <session> <proxy|direct> — switch proxy mid-session (owner-only) | browser <session> <name> — switch engine mid-session (owner-only) | sessions — your sessions + live tabs, who holds control (owner-only) | give <session> [goal] — hand a session to Devon (owner-only) | close <session> (owner-only) | takeover [url] | takeover <session> — take over a live session yourself, park the run and drive the tab (owner-only) | run <url> [goal] (owner-only, background job) | run status [job] | watch [session] — attach a live view to a running browser session (owner-only) | unwatch — detach the live view",
+    "browser": "the browser tool in chat: /browser status|caps|engines — honest backend report, engines probed live (owner-only) | devon — Devon's own browser, her profiles (owner-only) | recipe list|show|replay|delete (owner-only) | approve|deny <id> (owner-only) | open|text|links|forms|headings <url> | start [url] — open the browser for you to drive, your own session (owner-only) | start [url] proxy <ref> browser <name> — with a pool proxy / engine (owner-only) | proxies — the active proxy pool (owner-only) | proxy <session> <proxy|direct> — switch proxy mid-session (owner-only) | browser <session> <name> — switch engine mid-session (owner-only) | sessions — your sessions + live tabs, who holds control (owner-only) | give <session> [goal] — hand a session to Devon (owner-only) | close <session> (owner-only) | takeover [url] | takeover <session> — take over a live session yourself, park the run and drive the tab (owner-only) | run <url> [goal] (owner-only, background job) | run status [job] | watch [session] — attach a live view to a running browser session (owner-only) | unwatch — detach the live view",
     "takeover": "take over Devon's live browser yourself — same as /browser takeover: bare lists active sessions, /takeover <url> opens a live tab, /takeover <session> drives a live session until you tap Done (owner-only)",
     "provision": "self-provisioning: /provision [service] — Devon fetches a missing API key herself (login or account creation; key validated + vaulted, request retried); /provision login <service> <username> hands her an existing login",
     "models": "install every missing model: /models installs all of them (character voice/face, DJ madmom, voice STT/TTS, image, small-ML) that fit this box; /models status shows installed vs missing; /models learners shows the journal-trained learners' status (owner only)",

@@ -93,9 +93,10 @@ ACTIONABLE_ROLES = frozenset({
 #: Roles that carry live-region text the decider should see.
 LIVE_ROLES = frozenset({"alert", "status", "log"})
 
-#: Default observation budget. A huge page is pruned to the first
-#: nodes in document order; the prune is STATED in the rendered
-#: tree's header line, never silent.
+#: Default observation budget (protective: decider context). A huge
+#: page is pruned to the first nodes in document order; the prune is
+#: STATED in the rendered tree's header line, never silent.
+#: NM_BROWSER_NAVIGATOR_MAX_NODES / _MAX_CHARS override; 0 = unlimited.
 DEFAULT_MAX_NODES = 200
 DEFAULT_MAX_CHARS = 8000
 
@@ -237,8 +238,8 @@ def _node_line(node: TextNode, depth: int) -> str:
 
 
 def render_text_tree(nodes: list[TextNode], *,
-                     max_nodes: int = DEFAULT_MAX_NODES,
-                     max_chars: int = DEFAULT_MAX_CHARS
+                     max_nodes: int | None = None,
+                     max_chars: int | None = None
                      ) -> tuple[str, int, bool]:
     """Render the tree as compact text for a decider.
 
@@ -249,11 +250,17 @@ def render_text_tree(nodes: list[TextNode], *,
     guessing. Nodes past the budget are dropped in document order;
     the header is always present, even for an empty tree.
     """
+    if max_nodes is None or max_chars is None:
+        from .limits import limit as _limit
+        if max_nodes is None:
+            max_nodes = int(_limit("navigator_nodes"))
+        if max_chars is None:
+            max_chars = int(_limit("navigator_chars"))
     flat: list[TextNode] = []
     for root in nodes:
         flat.extend(root.flat())
     total = len(flat)
-    kept = flat[:max(0, int(max_nodes))]
+    kept = flat if int(max_nodes) == 0 else flat[:max(0, int(max_nodes))]
     pruned = total - len(kept)
     lines = [
         f"[tree: {total} node(s), showing {len(kept)}"
@@ -274,15 +281,15 @@ def render_text_tree(nodes: list[TextNode], *,
     for root in nodes:
         _emit(root, 0)
     text = "\n".join(lines)
-    truncated = len(text) > max_chars
+    truncated = int(max_chars) > 0 and len(text) > max_chars
     if truncated:
         text = text[:max(0, int(max_chars))]
     return text, pruned, truncated
 
 
 def observe_text(snapshot_text: str, *,
-                 max_nodes: int = DEFAULT_MAX_NODES,
-                 max_chars: int = DEFAULT_MAX_CHARS) -> dict[str, Any]:
+                 max_nodes: int | None = None,
+                 max_chars: int | None = None) -> dict[str, Any]:
     """The text observation: snapshot text -> structured tree.
 
     Returns {nodes, text, pruned, truncated, node_count,

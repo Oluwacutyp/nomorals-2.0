@@ -290,11 +290,20 @@ def probe_engine(name: str, *, timeout_s: float = 1.5) -> tuple[bool, str]:
         return False, (f"unknown browser {name!r} — known: "
                        f"{', '.join(ENGINE_NAMES)}")
     if info.kind == "builtin":
-        if importlib.util.find_spec("playwright") is None:
+        # Package importable is NOT Chromium present: check the
+        # build on disk too (provision.playwright_usable), or the
+        # first launch fails after this probe said ✅.
+        from .provision import (chromium_present,
+                                playwright_package_present)
+        if not playwright_package_present():
             return False, ("Chromium is not drivable here — the "
                            "'playwright' package is missing "
                            "(pip install playwright && playwright "
                            "install chromium)")
+        if not chromium_present():
+            return False, ("playwright package present but no "
+                           "Chromium build downloaded — run: "
+                           "playwright install chromium")
         return True, "Playwright + Chromium present"
     if info.kind == "sdk":
         return False, (f"{info.display} has no local REST API — "
@@ -306,6 +315,25 @@ def probe_engine(name: str, *, timeout_s: float = 1.5) -> tuple[bool, str]:
         port = parsed.port or 80
     except Exception:  # noqa: BLE001 - probe never raises
         return False, f"{info.display} has an unparsable API base"
+    # AdsPower/Multilogin use public-looking hostnames that are
+    # supposed to resolve to the LOCAL agent (local.adspower.net,
+    # launcher.mlx.yt). A TCP connect to a public IP proves only
+    # that some remote host answered — not that the app runs here.
+    # Available means: resolves to loopback AND the port answers.
+    import ipaddress
+    import socket as _socket
+    try:
+        resolved = {row[4][0] for row in
+                    _socket.getaddrinfo(host, port, proto=_socket.IPPROTO_TCP)}
+    except OSError:
+        resolved = set()
+    loopback = bool(resolved) and all(
+        ipaddress.ip_address(ip).is_loopback for ip in resolved)
+    if resolved and not loopback:
+        return False, (f"{info.display} is not running on this box "
+                       f"({host} resolves to {sorted(resolved)[0]}, "
+                       f"not loopback — the local agent is absent) — "
+                       f"start the app first. {info.notes}")
     if _tcp_reachable(host, port, timeout_s=timeout_s):
         return True, f"{info.display} local API is listening at {info.api_base}"
     return False, (f"{info.display} is not running on this box "
