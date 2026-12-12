@@ -46,7 +46,15 @@ from ...llm.providers.mock import MockProvider
 
 
 def _lifecycle(context: Any) -> ModelLifecycle:
-    return ModelLifecycle(getattr(context, "db", None))
+    settings = getattr(context, "settings", None)
+    models_dir = None
+    if settings is not None:
+        try:
+            models_dir = settings.model_cache_dir
+        except Exception:  # noqa: BLE001
+            models_dir = None
+    return ModelLifecycle(getattr(context, "db", None),
+                          models_dir=models_dir)
 
 
 def _benchmarks(context: Any) -> BenchmarkDB:
@@ -89,6 +97,9 @@ def _cmd_model_broker(args: argparse.Namespace, context: Any) -> int:
     """Dispatch ``nm models <action>``."""
     action = getattr(args, "model_action", "") or ""
     target = getattr(args, "model_target", "") or ""
+    if action in ("provision", "status", "plan", "verify", "repair",
+                  "purge", "update", "force"):
+        return _cmd_models_provisioning(args, context, action, target)
     broker, lifecycle, benchmarks = _broker_for(context)
 
     if action == "list":
@@ -136,7 +147,7 @@ def _cmd_model_broker(args: argparse.Namespace, context: Any) -> int:
             print("usage: nm models remove <id>")
             return 2
         try:
-            removed = lifecycle.remove(target)
+            removed = lifecycle.remove(target, purge_bytes=bool(getattr(args, 'purge_bytes', False)))
         except (LifecycleError, ValueError) as exc:
             print(f"error: {exc}")
             return 1
@@ -185,7 +196,7 @@ def _cmd_model_broker(args: argparse.Namespace, context: Any) -> int:
                 print(f"error: {exc}")
                 return 1
         try:
-            lifecycle.promote(target)
+            _promote_walking(lifecycle, target, args)
         except LifecycleError as exc:
             print(f"error: {exc}")
             return 1
@@ -303,7 +314,7 @@ def _cmd_models_setup(args: argparse.Namespace, context: Any, broker: ModelBroke
 
     # 4. promote
     try:
-        lifecycle.promote(model.id)
+        _promote_walking(lifecycle, model.id, args)
     except LifecycleError as exc:
         print(f"  [4/5] promote failed: {exc}")
         return 1
@@ -333,7 +344,7 @@ def _download_specific_gguf(lifecycle: ModelLifecycle, model: ManagedModel,
                             repo: str, gguf_file: str) -> ManagedModel:
     """Download one named GGUF from the repo instead of the first match."""
     from pathlib import Path
-    from ..llm.download import HuggingFaceDownloader
+    from ...llm.download import HuggingFaceDownloader
 
     lifecycle.models_dir.mkdir(parents=True, exist_ok=True)
     downloader = HuggingFaceDownloader(
@@ -388,3 +399,61 @@ def _walk_to_verified(lifecycle: ModelLifecycle, model: ManagedModel) -> Managed
     if model.status == "downloaded":
         model = lifecycle.verify(model.id)
     return model
+
+
+def _promote_walking(lifecycle: ModelLifecycle, model_id: str, args: Any) -> None:
+    """Promote requires load/warm, or the explicit --allow-verified."""
+    if getattr(args, "allow_verified", False):
+        lifecycle.promote(model_id, allow_verified=True)
+        return
+    model = lifecycle.get(model_id)
+    if model.status == "verified":
+        model = lifecycle.load(model_id)
+    if model.status == "loaded":
+        model = lifecycle.warm(model_id)
+    lifecycle.promote(model_id)
+
+
+def _cmd_models_provisioning(args: argparse.Namespace, context: Any,
+                             action: str, target: str) -> int:
+    """nm models provision|status|plan|verify|repair|purge|update|force."""
+    from ...tools import models_provision as mp
+
+    names_raw = (getattr(args, "names", "") or target or "").strip()
+    names = [n for n in names_raw.replace(",", " ").split() if n] or None
+    force = bool(getattr(args, "force", False)) or action == "force"
+    if action == "status":
+        text = mp.full_status_text(names)
+        _emit(args, {"rows": mp.status_rows(names)}, text)
+        return 0
+    if action == "plan":
+        plan = mp.plan_models(names, force_profile=force)
+        _emit(args, plan, mp.plan_text(plan))
+        return 0 if plan["ok"] else 1
+    if action == "verify":
+        result = mp.verify_models(names, depth=getattr(args, "depth", "") or None)
+        _emit(args, result, "\n".join(
+            [f"{n}: {r['status']} — {r['detail']}"
+             for n, r in result["backends"].items()] + [result["verdict"]]))
+        return 0 if result["ok"] else 1
+    if action == "purge":
+        if not names:
+            print("usage: nm models purge <name> [--names a,b] (explicit names only)")
+            return 2
+        result = mp.purge_models(names)
+        _emit(args, result, "\n".join(
+            f"{n}: {r['status']} — {r['detail']}"
+            for n, r in result["backends"].items()))
+        return 0 if result["ok"] else 1
+    if action == "update":
+        report = mp.update_report(names)
+        _emit(args, report, "\n".join(
+            [f"NM_HOME {report['nm_home']}; {report['disk_free_gb']} GB free"]
+            + [f"{r['id']}: {r['drift']}" for r in report["rows"] if r["drift"]]))
+        return 0 if report["ok"] else 1
+    # provision / repair / force
+    result = mp.provision_models(names, force=force,
+                                 repair=action == "repair", context=context)
+    _emit(args, {k: v for k, v in result.items() if k != "plan"},
+          mp.models_report_text(result))
+    return 0 if result["ok"] else 1

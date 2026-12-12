@@ -3499,6 +3499,7 @@ class ToolRegistry:
             "helpdesk",  # help + tools_list: the core tools the ranked listing promises
             "plugin_control",  # plugin system brain tool (plugins.bridge)
             "skill_package",  # executable skill packages (skills.service)
+            "models_provision",  # Devon provisions herself
             # the agent bridge registers last: agent modules own the real
             # implementations, and thin tools/ wrappers of the same name
             # must never shadow them (last registration wins).

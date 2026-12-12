@@ -121,8 +121,9 @@ def soundfont_dirs() -> list[Path]:
     if env:
         p = Path(env).expanduser()
         dirs.append(p if p.is_dir() else p.parent)
+    from ..core.paths import nm_path
+    dirs.append(nm_path("soundfonts"))
     home = Path.home()
-    dirs.append(home / ".nomorals" / "soundfonts")
     dirs.append(home / ".local" / "share" / "soundfonts")
     for sys_dir in ("/usr/share/sounds/sf2", "/usr/share/soundfonts",
                     "/usr/local/share/sounds/sf2"):
@@ -192,7 +193,7 @@ def install_soundfont(*, dest_dir: str = "",
     from urllib.request import urlretrieve
 
     target_dir = Path(dest_dir).expanduser() if dest_dir else (
-        Path.home() / ".nomorals" / "soundfonts")
+        __import__("nomorals.core.paths", fromlist=["nm_path"]).nm_path("soundfonts"))
     target_dir.mkdir(parents=True, exist_ok=True)
     target = target_dir / SOUNDFONT["file"]
     if target.is_file():

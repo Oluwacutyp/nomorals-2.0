@@ -259,7 +259,7 @@ class ModelLifecycle:
         db: Database | str | Path | None = None,
         *,
         provisioner: ModelProvisioner | None = None,
-        models_dir: str | Path = "models",
+        models_dir: str | Path | None = None,
         hf_token: str = "",
     ) -> None:
         if isinstance(db, Database):
@@ -268,7 +268,10 @@ class ModelLifecycle:
             self.db = Database(":memory:" if db is None else str(db))
         self.db.executescript(_LIFECYCLE_DDL)
         self.provisioner: ModelProvisioner = provisioner or LocalGGUFProvisioner()
-        self.models_dir = Path(models_dir)
+        if models_dir is None:
+            from ..core.paths import nm_path
+            models_dir = nm_path("models")
+        self.models_dir = Path(models_dir).expanduser()
         self.hf_token = hf_token or os.environ.get("HF_TOKEN", "") or os.environ.get("NM_HF_TOKEN", "")
         self._handles: dict[str, Any] = {}
         self._lock = threading.RLock()
@@ -434,8 +437,19 @@ class ModelLifecycle:
         except Exception as exc:
             self._transition(model_id, "failed", f"download failed: {exc}")
             raise LifecycleError(f"download of {model.source!r} failed: {exc}") from exc
-        files = getattr(result, "files", []) or []
-        gguf = next((f for f in files if str(f).endswith(".gguf")), None)
+        # download_repo returns list[DownloadResult] (not an object
+        # with .files — that shape always failed).
+        files = list(result or [])
+        bad = [r for r in files if not getattr(r, "verified", True)]
+        if bad:
+            self._transition(model_id, "failed",
+                             "checksum/GGUF verification failed: "
+                             + ", ".join(Path(r.path).name for r in bad))
+            raise LifecycleError(
+                f"checksum mismatch downloading {model.source!r}: "
+                + ", ".join(Path(r.path).name for r in bad))
+        gguf = next((r.path for r in files
+                     if str(r.path).endswith(".gguf")), None)
         if gguf is None:
             self._transition(model_id, "failed", "no .gguf in repo")
             raise LifecycleError(f"no GGUF file found in {model.source!r}")
@@ -532,7 +546,7 @@ class ModelLifecycle:
             stack = []
         return [s for s in stack if isinstance(s, str)]
 
-    def promote(self, model_id: str) -> ManagedModel:
+    def promote(self, model_id: str, *, allow_verified: bool = False) -> ManagedModel:
         """Pin ``model_id`` as the primary mind.
 
         The model must have earned it: only ``verified``/``loaded``/``warm``
@@ -540,10 +554,12 @@ class ModelLifecycle:
         persisted stack so ``rollback()`` survives restarts.
         """
         model = self.get(model_id)
-        if model.status not in _PROMOTABLE:
+        promotable = _PROMOTABLE if allow_verified else frozenset({"loaded", "warm"})
+        if model.status not in promotable:
             raise LifecycleError(
                 f"cannot promote {model_id!r} from {model.status!r}: "
-                f"walk it to 'verified' first (promotable: {sorted(_PROMOTABLE)})")
+                "load+warm it first (or pass allow_verified=True / "
+                f"--allow-verified); promotable now: {sorted(promotable)}")
         with self._lock:
             previous = self.primary
             if previous and previous != model_id:
@@ -569,7 +585,7 @@ class ModelLifecycle:
         _log.info("lifecycle: rolled back to primary %s", restored_id)
         return self.get(restored_id)
 
-    def remove(self, model_id: str) -> bool:
+    def remove(self, model_id: str, *, purge_bytes: bool = False) -> bool:
         """Forget a model.  Refuses while it is primary or serving."""
         model = self.get(model_id)
         if self.primary == model_id:
@@ -578,7 +594,18 @@ class ModelLifecycle:
                 "rollback() or promote() another model first")
         if model.status in ("loaded", "warm"):
             self.unload(model_id)
+        path = model.path
         with self._lock:
             self.db.execute("DELETE FROM lifecycle_events WHERE model_id = ?", (model_id,))
             cur = self.db.execute("DELETE FROM model_lifecycle WHERE id = ?", (model_id,))
+        if purge_bytes and path:
+            # Only bytes under models_dir are purged (never operator files elsewhere).
+            target = Path(path)
+            try:
+                if self.models_dir.resolve() in target.resolve().parents:
+                    target.unlink(missing_ok=True)
+                    for part in target.parent.glob("*.part"):
+                        part.unlink(missing_ok=True)
+            except OSError:
+                pass
         return cur.rowcount > 0

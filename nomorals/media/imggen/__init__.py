@@ -90,7 +90,8 @@ def checkpoint_dir() -> str:
     """Directory where Devon-native checkpoints live."""
     import os
 
-    return os.environ.get(
-        "DEVON_IMGGEN_DIR",
-        os.path.expanduser("~/.nomorals/imggen"),
-    )
+    env = os.environ.get("DEVON_IMGGEN_DIR")
+    if env:
+        return env
+    from ...core.paths import nm_path
+    return str(nm_path("imggen"))

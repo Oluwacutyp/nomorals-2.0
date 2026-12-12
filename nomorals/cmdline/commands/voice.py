@@ -850,7 +850,7 @@ def _cmd_voice_fetch(args: argparse.Namespace, context: Any) -> int:
         voice_id = (args.voice or "en_US-lessac-medium").strip()
         print(f"fetching piper voice {voice_id} (MIT) from HuggingFace…")
         try:
-            path = fetch_piper_voice(voice_id, dest=args.dest or "")
+            path = fetch_piper_voice(voice_id, dest_dir=args.dest or "")
         except Exception as exc:
             print(f"fetch failed: {exc}", file=sys.stderr)
             return 1

@@ -262,6 +262,12 @@ class HuggingFaceDownloader:
         if expected_sha256 and digest != expected_sha256:
             verified = False
             _log.error("checksum mismatch for %s (expected %s, got %s)", path, expected_sha256[:16], digest[:16])
+            if self.verify_checksums:
+                target.unlink(missing_ok=True)
+                raise DownloadError(
+                    f"checksum mismatch for {path}: expected "
+                    f"{expected_sha256[:16]}…, got {digest[:16]}…",
+                    retryable=False)
         if validate and target.suffix.lower() == ".gguf":
             ok, why = validate_gguf(target)
             if not ok:

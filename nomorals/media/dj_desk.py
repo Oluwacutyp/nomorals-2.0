@@ -1952,8 +1952,12 @@ def suggest_cues(samples: array, sr: int, bpm: float,
 
 #: Default home for the provisioned madmom venv (Devon installs her
 #: own runtimes; the venv is NOT part of the repo).
-_MADMOM_VENV_HOME = (Path(os.path.expanduser("~")) / ".nomorals" / "dj"
-                     / "madmom-venv")
+def _madmom_venv_home() -> Path:
+    from ..core.paths import nm_path
+    return nm_path("dj", "madmom-venv")
+
+
+_MADMOM_VENV_HOME = _madmom_venv_home()
 
 _MADMOM_DRIVER = '''
 import json, sys, warnings
@@ -1990,13 +1994,28 @@ def _numpy_compat_shim() -> None:
         pass
 
 
+def _venv_python(dest: Path) -> Path:
+    """venv python path, Windows-correct (Scripts/python.exe)."""
+    import sys as _sys
+    if _sys.platform.startswith("win"):
+        return dest / "Scripts" / "python.exe"
+    return dest / "bin" / "python"
+
+
+def _venv_pip(dest: Path) -> Path:
+    import sys as _sys
+    if _sys.platform.startswith("win"):
+        return dest / "Scripts" / "pip.exe"
+    return dest / "bin" / "pip"
+
+
 def _madmom_venv_python(venv_python: str | None = None) -> str:
     if venv_python:
         return venv_python
     env = (os.environ.get("NM_MADMOM_VENV") or "").strip()
     if env:
         return env
-    return str(_MADMOM_VENV_HOME / "bin" / "python")
+    return str(_venv_python(_madmom_venv_home()))
 
 
 def madmom_available(venv_python: str | None = None) -> tuple[bool, str]:
@@ -2061,11 +2080,11 @@ def provision_madmom(dest: str | Path | None = None) -> dict[str, Any]:
     track. Explicit only — never runs on import. Returns a report
     dict; slow (minutes) by nature. Never raises.
     """
-    dest = Path(dest) if dest else _MADMOM_VENV_HOME
+    dest = Path(dest) if dest else _madmom_venv_home()
     steps: list[str] = []
     try:
-        py = dest / "bin" / "python"
-        pip = dest / "bin" / "pip"
+        py = _venv_python(dest)
+        pip = _venv_pip(dest)
         if not py.is_file():
             proc = subprocess.run(
                 [sys.executable, "-m", "venv", str(dest)],
@@ -2091,14 +2110,16 @@ def provision_madmom(dest: str | Path | None = None) -> dict[str, Any]:
                                  f"{(proc.stderr or proc.stdout or '')[-300:]}"}
         # Python 3.12 patches, venv-local (madmom 0.16.1 predates 3.10+):
         # collections.abc + the removed numpy aliases in pure-Python files.
-        site = next((dest / "lib").glob("python*/site-packages"))
+        site = (dest / "Lib" / "site-packages") if sys.platform.startswith("win") else next((dest / "lib").glob("python*/site-packages"))
         mm = site / "madmom"
-        proc = subprocess.run(
-            ["sed", "-i",
-             "s/^from collections import MutableSequence$/"
-             "from collections.abc import MutableSequence/",
-             str(mm / "processors.py")],
-            capture_output=True, text=True, timeout=60)
+        _proc_py = mm / "processors.py"
+        if _proc_py.is_file():
+            _txt = _proc_py.read_text(encoding="utf-8", errors="ignore")
+            _proc_py.write_text(_txt.replace(
+                "from collections import MutableSequence",
+                "from collections.abc import MutableSequence"),
+                encoding="utf-8")
+        proc = type("P", (), {"returncode": 0})()
         steps.append(f"patch collections.abc: rc={proc.returncode}")
         import re as _re
         patched = 0

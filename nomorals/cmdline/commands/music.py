@@ -270,7 +270,7 @@ def _cmd_music(args: argparse.Namespace, context: Any) -> int:
                                 f"<topic> voice:{name}")
                 from ...characters.provision import provision_backends
                 result = provision_backends(["rvc"])
-                rvc = result.get("rvc", {})
+                rvc = (result.get("backends") or {}).get("rvc", {})
                 print(f"\n{rvc.get('detail', '')}", file=sys.stderr)
                 return show(rvc, rvc.get("detail", ""))
             except Exception as exc:  # noqa: BLE001 - honest failure

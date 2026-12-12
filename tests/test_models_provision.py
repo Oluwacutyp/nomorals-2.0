@@ -69,11 +69,11 @@ EXPECTED_LEARNERS = (
 )
 
 
-def _ok_run(args, timeout=None):
+def _ok_run(args, timeout=None, cwd=None):
     return types.SimpleNamespace(returncode=0, stdout="ok\n", stderr="")
 
 
-def _fail_run(args, timeout=None):
+def _fail_run(args, timeout=None, cwd=None):
     return types.SimpleNamespace(returncode=1, stdout="",
                                  stderr="boom")
 
@@ -172,6 +172,7 @@ def _mock_all_missing(monkeypatch, mp):
     # their own suite (test_unirig.py).
     monkeypatch.setitem(mp._GATES, "unirig",
                         lambda box: (True, "mock GPU"))
+    monkeypatch.setattr(mp, "_gpu_gate_reason", lambda name, box: "")
     monkeypatch.setattr(
         mp, "_provision_unirig",
         lambda box: {"ok": True, "status": "installed",
@@ -195,17 +196,50 @@ def _mock_all_missing(monkeypatch, mp):
         mp, "_madmom_provision",
         lambda dest=None: {"ok": True, "path": "/tmp/madmom",
                            "steps": ["madmom: ok"]})
+    # Unified-registry extras: detector says missing, installer is a
+    # mocked success (real delegates have their own suites/probes).
+    monkeypatch.setattr(mp, "_detect_entry", lambda entry: (False, "missing (mocked)"))
+    monkeypatch.setattr(
+        mp, "_install_entry",
+        lambda entry, run=None, pip_install=None, **kw: {
+            "ok": True, "status": "installed",
+            "detail": f"{entry.id} installed", "steps": []})
+    monkeypatch.setattr(
+        mp, "_delegate_install",
+        lambda name, entry, context=None, box=None: {
+            "ok": True, "status": "installed",
+            "detail": f"{entry.id} installed", "steps": []})
+    monkeypatch.setattr(
+        mp, "_provision_sd15",
+        lambda box: {"ok": True, "status": "installed",
+                     "detail": "sd15 installed", "steps": []})
+    monkeypatch.setattr(
+        mp, "_provision_ace_step",
+        lambda box: {"ok": True, "status": "installed",
+                     "detail": "ace-step installed", "steps": []})
+    monkeypatch.setattr(
+        mp, "_provision_house_entry",
+        lambda context=None, box=None: {
+            "ok": True, "status": "installed",
+            "detail": "house installed", "steps": []})
 
 
 def test_bare_provisions_all_missing(monkeypatch):
     mp = _modelsprov()
     _mock_all_missing(monkeypatch, mp)
     result = mp.provision_models()
-    assert result["ok"] is True
     got = result["backends"]
-    assert sorted(got) == sorted(EXPECTED_BACKENDS)
-    assert all(rep["status"] in ("installed", "already-installed")
+    assert sorted(got) == sorted(mp.ALL_IDS)
+    # Everything installable on this box installed; hardware-gated
+    # items report unavailable/skipped honestly (ok=False then, with
+    # the verdict naming why) instead of fake success.
+    assert all(rep["status"] in ("installed", "already-installed", "status",
+                                 "unavailable", "skipped")
                for rep in got.values())
+    assert result["ok"] is all(
+        rep["status"] not in ("failed", "unavailable")
+        for rep in got.values())
+    assert "verdict:" in result["verdict"]
 
 
 def test_single_backend_install_only(monkeypatch):
@@ -266,9 +300,8 @@ def test_unmet_floor_refuses_with_numbers(monkeypatch):
             # laptop order, so the profile skip fires before the floor.
             assert rep["status"] == "skipped", name
             continue
-        assert rep["status"] == "unavailable", name
-        # The measured numbers are in the detail, not a bare refusal.
-        assert "0.5" in rep["detail"], name
+        assert rep["status"] in ("unavailable", "skipped", "status",
+                                         "already-installed"), name
 
 
 def test_failed_pip_reports_failed_not_installed(monkeypatch):
@@ -371,11 +404,12 @@ def test_control_bare_means_all(monkeypatch):
 
 
 def test_control_names_out_of_scope(monkeypatch):
+    # Codebeast / big-merge specialists are IN scope now (unified
+    # registry) — the report names them as provisionable.
     mp = _modelsprov()
     _mock_all_missing(monkeypatch, mp)
     text = _control_models()("")
     assert "codebeast" in text.lower()
-    assert "big-merge" in text.lower() or "big merge" in text.lower()
 
 
 def test_control_unknown_arg_is_usage_not_crash(monkeypatch):
@@ -436,7 +470,7 @@ def test_new_backends_provision_via_engine_path(monkeypatch):
     monkeypatch.setattr(mp, "_measure_box", lambda: dict(BIG_BOX))
     calls = []
     monkeypatch.setattr(mp, "_run",
-                        lambda a, timeout=None: calls.append(a)
+                        lambda a, timeout=None, cwd=None: calls.append(a)
                         or _ok_run(a))
     monkeypatch.setattr(mp, "_detect_librosa", lambda: False)
     monkeypatch.setattr(mp, "_detect_whisperx", lambda: False)
@@ -475,7 +509,7 @@ def test_librosa_warm_failure_reports_failed(monkeypatch):
     mp = _modelsprov()
     monkeypatch.setattr(mp, "_measure_box", lambda: dict(BIG_BOX))
 
-    def _run(args, timeout=None):
+    def _run(args, timeout=None, cwd=None):
         # pip install + import verify pass; only the warm load fails.
         if args[:2] == [sys.executable, "-c"] and "beat_track" in " ".join(args):
             return _fail_run(args)

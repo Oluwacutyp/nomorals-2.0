@@ -2,6 +2,8 @@
 
 Every model, package, and external dependency Devon needs, mined from the actual codebase (not guessed). Classified by where it runs.
 
+> **Installing them:** the unified provisioning registry — `/models` in chat, `nm models provision|plan|status|verify|repair|purge` on the CLI — covers these. See [docs/PROVISIONING.md](docs/PROVISIONING.md).
+
 **Legend:**
 - 📱 **PHONE** — Termux/Android. Must be lightweight; metered connection matters.
 - 💻 **PC** — Desktop/laptop. Can handle GB-scale models.

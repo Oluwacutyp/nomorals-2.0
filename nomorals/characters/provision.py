@@ -119,7 +119,8 @@ def _measure_box() -> dict[str, Any]:
     except Exception:  # noqa: BLE001 - fall through to the stdlib probes
         total_gb, free_gb = _measure_ram_stdlib()
     try:
-        free_disk_gb = shutil.disk_usage(Path.home()).free / 1e9
+        from ..core.paths import disk_free_gb as _disk_free_gb
+        free_disk_gb = _disk_free_gb()  # NM_HOME volume, not Path.home()
     except Exception:  # noqa: BLE001 - a missing home is its own wall
         free_disk_gb = 0.0
     try:

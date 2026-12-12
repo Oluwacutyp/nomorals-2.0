@@ -366,8 +366,58 @@ register_provision_service(ProvisionService(
 #: fetch but whose key the owner may equally already hold — both
 #: paths land in the same vault slot and bridge to the same env keys.
 #: ``leakcheck`` rides along (lookup-deep's LeakCheck Pro route).
+register_provision_service(ProvisionService(
+    id="anthropic", display="Anthropic", aliases=("claude",),
+    env_keys=("ANTHROPIC_API_KEY", "NM_ANTHROPIC_API_KEY"),
+    login_url="https://console.anthropic.com/login",
+    token_url="https://console.anthropic.com/settings/keys",
+    signup_url="https://console.anthropic.com/login",
+    validator="anthropic_models", flow="api_key_page_v1",
+    signup_flow="form_signup_v1", known_account_env="NM_ANTHROPIC_ACCOUNT"))
+register_provision_service(ProvisionService(
+    id="deepseek", display="DeepSeek",
+    env_keys=("DEEPSEEK_API_KEY", "NM_DEEPSEEK_API_KEY"),
+    login_url="https://platform.deepseek.com/sign_in",
+    token_url="https://platform.deepseek.com/api_keys",
+    signup_url="https://platform.deepseek.com/sign_up",
+    validator="deepseek_models", flow="api_key_page_v1",
+    signup_flow="form_signup_v1", known_account_env="NM_DEEPSEEK_ACCOUNT"))
+register_provision_service(ProvisionService(
+    id="gemini", display="Gemini", aliases=("google-gemini",),
+    env_keys=("GEMINI_API_KEY", "NM_GEMINI_API_KEY"),
+    login_url="https://aistudio.google.com/",
+    token_url="https://aistudio.google.com/apikey",
+    signup_url="https://aistudio.google.com/",
+    validator="gemini_models", flow="api_key_page_v1",
+    signup_flow="form_signup_v1", known_account_env="NM_GEMINI_ACCOUNT"))
+register_provision_service(ProvisionService(
+    id="openai", display="OpenAI", aliases=("openai-compat",),
+    env_keys=("OPENAI_API_KEY", "NM_OPENAI_API_KEY"),
+    login_url="https://platform.openai.com/login",
+    token_url="https://platform.openai.com/api-keys",
+    signup_url="https://platform.openai.com/signup",
+    validator="openai_models", flow="api_key_page_v1",
+    signup_flow="form_signup_v1", known_account_env="NM_OPENAI_ACCOUNT"))
+register_provision_service(ProvisionService(
+    id="hf_serverless", display="HF Serverless", aliases=("hf-serverless",),
+    env_keys=("HF_TOKEN", "NM_HF_TOKEN"),
+    login_url="https://huggingface.co/login",
+    token_url="https://huggingface.co/settings/tokens",
+    signup_url="https://huggingface.co/join",
+    validator="hf_whoami", flow="hf_token_v1",
+    signup_flow="form_signup_v1", known_account_env="NM_HF_ACCOUNT"))
+register_provision_service(ProvisionService(
+    id="ollama", display="Ollama (local, keyless)",
+    env_keys=("NM_OLLAMA_MODEL",), token_url="https://ollama.com/download"))
+register_provision_service(ProvisionService(
+    id="llama_cpp", display="llama.cpp (local, keyless)", aliases=("llama-cpp",),
+    env_keys=("NM_LLAMA_CPP_URL",),
+    token_url="https://github.com/ggml-org/llama.cpp/releases"))
+
 LOOKUP_KEY_SERVICE_IDS = ("numverify", "dehashed", "intelx", "truecaller",
-                          "leakcheck", "groq", "openrouter", "venice")
+                          "leakcheck", "groq", "openrouter", "venice",
+                          "anthropic", "deepseek", "gemini", "openai",
+                          "huggingface", "hf_serverless")
 
 
 def lookup_key_services() -> list[ProvisionService]:
@@ -521,7 +571,41 @@ _VALIDATORS: dict[str, Callable[[str, HttpGet], ValidationResult]] = {
         "https://openrouter.ai/api/v1/key", "OpenRouter"),
     "venice_models": _bearer_validator(
         "https://api.venice.ai/api/v1/models", "Venice"),
+    "deepseek_models": _bearer_validator(
+        "https://api.deepseek.com/v1/models", "DeepSeek"),
+    "openai_models": _bearer_validator(
+        "https://api.openai.com/v1/models", "OpenAI"),
+    "anthropic_models": lambda token, http_get: _validate_anthropic(token, http_get),
+    "gemini_models": lambda token, http_get: _validate_gemini(token, http_get),
 }
+
+
+def _validate_anthropic(token: str, http_get: HttpGet) -> ValidationResult:
+    try:
+        status, _ = http_get("https://api.anthropic.com/v1/models",
+                             {"x-api-key": token,
+                              "anthropic-version": "2023-06-01"})
+    except Exception as exc:  # noqa: BLE001
+        return ValidationResult("inconclusive", f"validation request failed: {exc}")
+    if status == 200:
+        return ValidationResult("ok", "Anthropic accepted the key")
+    if status in (401, 403):
+        return ValidationResult("rejected", f"Anthropic answered HTTP {status}")
+    return ValidationResult("inconclusive", f"Anthropic answered HTTP {status}")
+
+
+def _validate_gemini(token: str, http_get: HttpGet) -> ValidationResult:
+    try:
+        status, _ = http_get(
+            "https://generativelanguage.googleapis.com/v1beta/models",
+            {"x-goog-api-key": token})
+    except Exception as exc:  # noqa: BLE001
+        return ValidationResult("inconclusive", f"validation request failed: {exc}")
+    if status == 200:
+        return ValidationResult("ok", "Gemini accepted the key")
+    if status in (400, 401, 403):
+        return ValidationResult("rejected", f"Gemini answered HTTP {status}")
+    return ValidationResult("inconclusive", f"Gemini answered HTTP {status}")
 
 
 def validate_service_token(service: ProvisionService, token: str,

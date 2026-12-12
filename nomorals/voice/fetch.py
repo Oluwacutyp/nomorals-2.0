@@ -238,11 +238,9 @@ MODEL_REGISTRY = {
         "alt_repos": [],
     },
     "qwen3-tts": {
-        # No verified official HF repo id at the time of writing — the
-        # field stays empty on purpose rather than guessing. Use --repo
-        # with the official Qwen release once published, or the
-        # community C engine (github.com/bon5co/qwen3-tts).
-        "hf_repo": "",
+        # Alias of qwen3tts (same official repo; the empty-repo dup
+        # was a dead registry entry).
+        "hf_repo": "Qwen/Qwen3-TTS-12Hz-0.6B-Base",
         "license": "check the official Qwen release license",
         "approx_size": "0.6B / 1.7B",
         "notes": (
@@ -292,9 +290,8 @@ MODEL_REGISTRY = {
 
 def default_cache_dir(name: str) -> str:
     """Local home for a backend's weights."""
-    return os.path.join(
-        os.path.expanduser("~"), ".cache", "nomorals",
-        "voice_models", name)
+    from ..core.paths import nm_path
+    return str(nm_path("voice_models", name))
 
 
 #: Piper voices on HuggingFace (rhasspy/piper-voices). Layout verified

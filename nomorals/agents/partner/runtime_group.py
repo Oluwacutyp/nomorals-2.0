@@ -7322,12 +7322,9 @@ class RuntimeGroupMixin:
             return "group settings are for admins."
         surface = self._group_surface()
         text = str(tail or "").strip()
-<<<<<<< HEAD
-=======
         if text.lower().startswith("growth"):
             return self._gsettings_growth(key, text[6:].strip(),
                                           surface)
->>>>>>> origin/feat/social-community
         if text and text.split(None, 1)[0].lower() == "economy_limits":
             rest = text.split(None, 1)[1] if len(
                 text.split(None, 1)) > 1 else ""

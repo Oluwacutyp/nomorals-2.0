@@ -191,7 +191,8 @@ def _default_narration_dir() -> Path:
     override = (os.environ.get("NM_NARRATION_LEARN_DIR") or "").strip()
     if override:
         return Path(os.path.expanduser(override))
-    return Path(os.path.expanduser("~")) / ".nomorals" / "narration_learn"
+    from ..core.paths import nm_path
+    return nm_path("narration_learn")
 
 
 def _safe_id(value: str) -> str:

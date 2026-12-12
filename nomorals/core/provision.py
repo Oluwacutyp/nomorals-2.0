@@ -204,6 +204,7 @@ def ensure_resource(
     :class:`ProvisionError` with every attempt recorded.
     """
     dest = Path(spec.dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
     if dest.exists():
         bad = _validated(spec, dest)
         if bad is None:

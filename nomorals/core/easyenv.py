@@ -560,12 +560,16 @@ def parse_env_file(path: str | Path) -> dict[str, str]:
 def env_file_candidates(home: str | None = None) -> list[Path]:
     """The ``.env`` files a boot consults, in order. First existing wins.
 
-    The working directory's ``.env``, then ``$NM_HOME/.env`` — the
-    same order ``core.config.load_settings`` uses.
+    ``$NM_HOME/.env`` first — the same order (and the same cwd
+    opt-in) ``core.config.load_settings`` uses: the working
+    directory's ``.env`` is consulted only with NM_LOAD_CWD_ENV=1,
+    so running inside an untrusted clone never loads its .env.
     """
     env_home = os.environ.get("NM_HOME") or home or "~/.nomorals"
-    return [Path.cwd() / ".env",
-            Path(os.path.expanduser(env_home)) / ".env"]
+    candidates = [Path(os.path.expanduser(env_home)) / ".env"]
+    if os.environ.get("NM_LOAD_CWD_ENV", "") in {"1", "true", "yes"}:
+        candidates.append(Path.cwd() / ".env")
+    return candidates
 
 
 def init_dotenv(path: str | Path | None = None, *,
@@ -593,7 +597,7 @@ def init_dotenv(path: str | Path | None = None, *,
         break
     if loaded:
         _log.info("dotenv configs initialized from %s (%d keys)",
-                  candidates[0] if path is None else path, len(loaded))
+                  candidate, len(loaded))
     else:
         _log.info("Could not initialize dotenv: no .env file found")
     return loaded

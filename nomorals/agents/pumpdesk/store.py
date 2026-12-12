@@ -45,8 +45,8 @@ def pumpdesk_dir() -> str:
     override = os.environ.get("NOMORALS_PUMPDESK_DIR", "").strip()
     if override:
         return override
-    return os.path.join(os.path.expanduser("~"), ".config", "nomorals",
-                        "pumpdesk")
+    from ...core.paths import nm_path
+    return str(nm_path("pumpdesk"))
 
 
 def _append_jsonl(path: str, row: dict[str, Any]) -> None:

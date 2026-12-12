@@ -278,8 +278,9 @@ def _checkpoint_dir() -> str:
     env = os.environ.get(CHECKPOINT_ENV, "").strip()
     if env:
         return env
-    home = Path.home() / ".nomorals" / "models" / "acestep-1.5"
-    repo = Path.home() / "ACE-Step-1.5" / "checkpoints"
+    from ..core.paths import nm_path
+    home = nm_path("models", "acestep-1.5")
+    repo = nm_path("ACE-Step-1.5", "checkpoints")
     for cand in (home, repo):
         if cand.is_dir() and any(cand.iterdir()):
             return str(cand)

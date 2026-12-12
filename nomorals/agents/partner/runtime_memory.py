@@ -802,13 +802,14 @@ class RuntimeMemoryMixin:
     def _control_models(self, tail: str, *, chat_key: str = "") -> str:
         """One command that installs every missing model. Owner-only.
 
-        /models — install everything missing that fits this box
-        /models status — installed vs missing per model
-        /models learners — the journal-trained learners' status
-        /models <name> — install just that one backend
+        /models [install] — install everything missing (unified registry)
+        /models status|plan|verify|update — inspect without installing
+        /models force|repair|purge <name> — override/repair/remove bytes
+        /models learners — journal-trained learners' status
+        /models <name> — install just that one
         """
         from ...audio.models import control_models
-        return control_models(tail or "")
+        return control_models(tail or "", context=getattr(self, "context", None))
 
     def _control_mcp(self, tail: str, *, chat_key: str = "") -> str:
         """The MCP client in chat. Owner-only.
