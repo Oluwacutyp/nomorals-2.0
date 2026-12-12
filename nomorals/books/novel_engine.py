@@ -466,6 +466,126 @@ class NovelEngine:
                 "official_status": _official_status(story),
                 "ingested": self.reader.ingest_state(slug)["ingested"]}
 
+    def seed_follow(self, url: str, *, latest_chapter: int = 0,
+                    title: str = "", continuation_head: int = 0,
+                    note: str = "", status: str = "",
+                    user: str = "") -> dict[str, Any]:
+        """Archive seed — REGISTRATION ONLY, not a shortcut to
+        writing.  Records a novel from a link WITHOUT ingesting it:
+        the whole-story ingest ``add`` does is far too heavy for a
+        2,759-chapter story to run just to register it.  The seed
+        carries the source URL, the chapter URL pattern, the
+        official latest the reader already knows, and the head of
+        any unofficial continuation branch written outside the
+        engine.  Nothing may be written from a seed: continuations
+        are gated on the FULL digest (see :meth:`digest_batch`) —
+        every chapter ingested and folded into the story bible —
+        because a continuation written from recent chapters + a
+        sketch would not be complete and would not make sense.
+        Full ingest stays available: ``add`` on the same URL
+        follows the seeded record and ingests to the official end
+        (``reader.follow`` re-follow preserves the seed fields and
+        the ingestion watermark).
+        """
+        story = self.reader.seed_follow(
+            url, latest_chapter=latest_chapter, title=title,
+            continuation_head=continuation_head, note=note,
+            status=status)
+        state = self._load_state(story.slug)
+        state["seed"] = {
+            "url": story.url,
+            "source": story.source,
+            "chapter_url_pattern": story.chapter_url_pattern,
+            "official_latest": story.total_chapters,
+            "continuation_head": story.continuation_head,
+            "seed_note": story.seed_note,
+            "seeded_at": story.followed_at,
+        }
+        if user:
+            state["prefs"].setdefault(user, {})["seeded"] = _now()
+        self._save_state(story.slug, state)
+        return {"status": "seeded", "slug": story.slug,
+                "title": story.title, "author": story.author,
+                "source": story.source, "url": story.url,
+                "chapter_url_pattern": story.chapter_url_pattern,
+                "official_latest": story.total_chapters,
+                "official_status": _official_status(story),
+                "ingested": story.ingested_chapters,
+                "continuation_head": story.continuation_head or None,
+                "seed_note": story.seed_note,
+                "resume": (f"full ingest when ready: /novel add "
+                           f"{story.url}")}
+
+    # ── full digest, in background batches ───────────────────────────
+    def digest_coverage(self, slug: str) -> dict[str, Any]:
+        """Honest digest coverage, computed from disk — no network,
+        no pretending.  ``digested`` is the bible's watermark: how
+        many chapters the story bible actually covers."""
+        slug, story = self._resolve(slug)
+        official = self._official_latest(slug, story)
+        ingest = self.reader.ingest_state(slug)
+        bible = self.bibles.load(slug)
+        digested = int(bible.chapters_digested) if bible else 0
+        complete = bool(official) and digested >= official
+        return {"slug": slug, "title": story.title,
+                "total": official, "ingested": ingest["ingested"],
+                "digested": digested,
+                "percent": round(100.0 * digested / official, 1)
+                if official else 0.0,
+                "complete": complete,
+                "continuation_ready": complete}
+
+    def digest_batch(self, slug: str, chapters: int = 24) -> dict[str, Any]:
+        """One background batch of the FULL digest: ingest the next
+        un-ingested chapters (resumable — cached chapters are never
+        re-fetched) and fold them into the story bible, then persist
+        the coverage.  Repeat until ``complete``.  Continuations
+        stay gated until the digest is complete: ``_ensure_canon``
+        refuses a partial library, and ``digest_coverage`` says
+        exactly how far the read has got.  There is no fast mode —
+        a sketch is not a bible.
+        """
+        slug, story = self._resolve(slug)
+        total = self._official_latest(slug, story)
+        if total < 1:
+            raise NovelEngineError(
+                f"{story.title!r} has no known chapters to digest")
+        want = int(chapters or 24)
+        if want < 0:
+            want = 0
+        report = self.reader.ingest(slug, max_chapters=want or None)
+        # ingest refreshes the known end from the source itself —
+        # recompute the total from the refreshed record
+        _s, story = self._resolve(slug)
+        total = self._official_latest(slug, story)
+        ingested = int(report.get("ingested") or 0)
+        bible = self.bibles.load(slug)
+        digested = int(bible.chapters_digested) if bible else 0
+        if ingested > digested:
+            for start in range(digested + 1, ingested + 1, 24):
+                batch = self._chapter_tuples(
+                    slug, start, min(ingested, start + 23))
+                if bible is None:
+                    bible = self.bibles.build(slug, story.title, batch)
+                else:
+                    bible = self.bibles.update(slug, batch)
+            bible.chapters_digested = ingested
+            bible.grounding_through = ingested
+            self.bibles.save(bible)
+            digested = ingested
+        state = self._load_state(slug)
+        state["digest"] = {"ingested": ingested, "digested": digested,
+                           "total": total, "complete": digested >= total,
+                           "updated_at": _now()}
+        self._save_state(slug, state)
+        return {"slug": slug, "title": story.title, "total": total,
+                "ingested": ingested, "digested": digested,
+                "percent": round(100.0 * digested / total, 1),
+                "complete": digested >= total,
+                "continuation_ready": digested >= total,
+                "fetched": report.get("fetched") or [],
+                "failed": report.get("failed") or []}
+
     def import_text(self, title: str, text: str, author: str = "",
                     user: str = "") -> dict[str, Any]:
         """Create a continuable library from pasted text.
@@ -660,6 +780,11 @@ class NovelEngine:
                     state: dict[str, Any]) -> int | None:
         written = self._continuation_numbers(slug)
         if not written:
+            # an external continuation branch past the official end
+            # diverges at the first chapter past it
+            _s, story = self._resolve(slug)
+            if story.continuation_head and story.continuation_head > official:
+                return official + 1
             return None
         canon_base = int(state.get("canon_base") or 0)
         colliding = [n for n in written if n <= official]
@@ -678,17 +803,36 @@ class NovelEngine:
         bible = self.bibles.load(slug)
         ingest = self.reader.ingest_state(slug)
         official_status = _official_status(story)
+        ext_head = int(story.continuation_head or 0)
+        head = max([*(written or []), ext_head]) if (written or ext_head) \
+            else None
+        coverage = self.digest_coverage(slug)
         return {
             "slug": slug, "title": story.title, "author": story.author,
             "source": story.source,
+            "seeded": bool(story.seeded),
+            "seed": state.get("seed") or ({
+                "url": story.url, "source": story.source,
+                "chapter_url_pattern": story.chapter_url_pattern,
+                "official_latest": official,
+                "continuation_head": ext_head,
+                "seed_note": story.seed_note,
+                "seeded_at": story.followed_at,
+            } if story.seeded else None),
             "official_latest": official,
             "official_status": official_status,
             "sequel": official_status == "completed",
             "ingested": ingest["ingested"],
             "bible_canon_chapters": bible.chapters_digested if bible else 0,
             "canon_base": int(state.get("canon_base") or official),
-            "continuation_head": max(written) if written else None,
+            "continuation_head": head,
             "continuation_count": len(written),
+            "continuation_head_external": ext_head or None,
+            # full-digest coverage: the bible's watermark, honestly
+            # reported — continuations are gated on this, never on
+            # a sketch (see digest_batch).
+            "digest_coverage": coverage,
+            "continuation_ready": coverage["complete"],
             "divergence_chapter": self._divergence(slug, official, state),
             "direction": state.get("direction") or "faithful",
             "mode": self.default_mode(slug),

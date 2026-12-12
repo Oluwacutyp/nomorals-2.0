@@ -93,6 +93,22 @@ class FollowedStory:
     # observed at the last ingest.
     ingested_chapters: int = 0
     ingest_total: int = 0
+    # ── lightweight archive seed (no chapters fetched) ───────────────
+    # A seeded story is recorded in the archive from a link + the
+    # official latest chapter the reader already knows, WITHOUT
+    # ingesting the whole story.  Full ingest stays available via
+    # NovelEngine.add / reader.ingest and resumes/completes from
+    # the seed (ingested_chapters is the watermark, untouched here).
+    seeded: bool = False
+    #: chapter URL with ``{n}`` for the number, when the source's
+    #: pattern is deterministic (freewebnovel); "" when it isn't.
+    chapter_url_pattern: str = ""
+    #: head of an unofficial continuation branch written outside the
+    #: engine (0 = none); never counted as official or ingested.
+    continuation_head: int = 0
+    #: free-form seed note, e.g. why the story was seeded and where
+    #: its continuation lives.
+    seed_note: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -320,6 +336,24 @@ class StoryReader:
         return search_all(query, limit=limit, sources=sources,
                           source_registry=reg)
 
+    def _by_url(self, url: str) -> FollowedStory | None:
+        """Existing followed story whose novel URL matches, if any —
+        so a seeded story (slug from its title) and a later full
+        follow (slug from title+source) land on ONE record instead
+        of two records for the same novel."""
+        want = (url or "").strip().rstrip("/")
+        if not want:
+            return None
+        for meta_path in sorted(self.reader_dir().glob("*/story.json")):
+            try:
+                story = FollowedStory.from_dict(
+                    json.loads(meta_path.read_text(encoding="utf-8")))
+            except Exception:  # noqa: BLE001 - corrupt entry never matches
+                continue
+            if (story.url or "").strip().rstrip("/") == want:
+                return story
+        return None
+
     def follow(self, url_or_query: str, *,
                source: str = "", chat_key: str = "") -> FollowedStory:
         """Follow a story by URL — or by title (searches verified sources).
@@ -344,7 +378,9 @@ class StoryReader:
             target = hits[0].url
         adapter = self._adapter(target)
         meta: StoryMeta = adapter.novel(target)
-        slug = slugify(f"{meta.title}-{adapter.name}", fallback="story")
+        existing = self._by_url(meta.url)
+        slug = existing.slug if existing is not None else slugify(
+            f"{meta.title}-{adapter.name}", fallback="story")
         # exact-slug existence check (NOT _load: name resolution must
         # never let a new follow land on a different story's record)
         meta_path = self.reader_dir() / slug / "story.json"
@@ -388,6 +424,75 @@ class StoryReader:
             record_failure("reader.follow.publish", exc)  # breaks a follow
         return story
 
+    def seed_follow(self, url: str, *, latest_chapter: int = 0,
+                    title: str = "", continuation_head: int = 0,
+                    note: str = "", status: str = "") -> FollowedStory:
+        """Record a story in the archive from a link WITHOUT fetching
+        anything — no metadata fetch, no chapter fetch.
+
+        ``url`` may be the novel page or any chapter link on it; the
+        adapter derives the novel URL and the chapter URL pattern
+        from the string alone.  ``latest_chapter`` is the official
+        latest the reader already knows (0 = unknown).  Re-seeding
+        the same story is idempotent: it refreshes the official
+        latest / continuation head / note and never wipes reading or
+        ingestion state.  Full ingest later (``NovelEngine.add`` on
+        the same URL, or ``ingest``) resumes from the seed.
+        """
+        target = (url or "").strip()
+        if not target.startswith("http"):
+            raise ReaderError("seed_follow needs a novel or chapter URL")
+        adapter = self._adapter(target)
+        novel_url = adapter.novel_url(target)
+        pattern = adapter.chapter_url_pattern(novel_url)
+        slug_part = novel_url.rstrip("/").rsplit("/", 1)[-1] or "story"
+        # archive slugs often carry a trailing "-novel" that is not
+        # part of the title ("cultivation-online-novel")
+        if slug_part.lower().endswith("-novel"):
+            slug_part = slug_part[:-len("-novel")] or slug_part
+        name = (title or "").strip() or slug_part.replace("-", " ").title()
+        slug = slugify(name, fallback="story")
+        meta_path = self.reader_dir() / slug / "story.json"
+        latest = max(0, int(latest_chapter or 0))
+        head = max(0, int(continuation_head or 0))
+        if meta_path.exists():
+            story = FollowedStory.from_dict(
+                json.loads(meta_path.read_text(encoding="utf-8")))
+            if story.url and story.url != novel_url \
+                    and story.source != adapter.name:
+                raise ReaderError(
+                    f"seed slug {slug!r} already belongs to "
+                    f"{story.title!r} on {story.source} — seed the new "
+                    f"story under a different title")
+            story.title = name or story.title
+            story.url = novel_url
+            story.source = adapter.name
+            if latest:
+                story.total_chapters = max(story.total_chapters, latest)
+                story.ingest_total = max(story.ingest_total, latest)
+            if head:
+                story.continuation_head = max(story.continuation_head, head)
+            if pattern:
+                story.chapter_url_pattern = pattern
+            if note:
+                story.seed_note = note
+            if status:
+                story.status = status
+            story.seeded = True
+        else:
+            story = FollowedStory(
+                slug=slug, title=name, url=novel_url,
+                source=adapter.name,
+                status=status or ("Ongoing" if latest else ""),
+                total_chapters=latest, followed_at=_now(),
+                ingest_total=latest, seeded=True,
+                chapter_url_pattern=pattern, continuation_head=head,
+                seed_note=note)
+        self._save(story)
+        _log.info("seeded story %s (%s) official latest %s, "
+                  "continuation head %s", slug, adapter.name, latest, head)
+        return story
+
     def unfollow(self, slug: str, *, keep_cache: bool = True) -> dict[str, Any]:
         story = self._load(slug)
         slug = story.slug
@@ -427,6 +532,9 @@ class StoryReader:
                 "chapters_cached": story.chapters_cached,
                 "ingested": story.ingested_chapters,
                 "ingest_total": story.ingest_total,
+                "seeded": bool(story.seeded),
+                "chapter_url_pattern": story.chapter_url_pattern,
+                "continuation_head": story.continuation_head,
                 "library_complete": bool(story.ingest_total) and
                     story.ingested_chapters >= story.ingest_total,
                 "last_read_at": story.last_read_at,

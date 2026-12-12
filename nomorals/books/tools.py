@@ -857,6 +857,61 @@ def register(registry: Any) -> None:
         return _novel().add(query, pick=pick or None, user=user)
 
     @registry.register(
+        "novel_seed_follow",
+        description=(
+            "Seed a novel into the archive from a link WITHOUT "
+            "ingesting it — for long ongoing stories (thousands of "
+            "chapters) where a full ingest is too heavy just to "
+            "register the follow. Records the source URL, chapter "
+            "URL pattern, official latest chapter, and the head of "
+            "any unofficial continuation branch. Full ingest stays "
+            "available later via novel_add on the same URL."
+        ),
+        capability=Capability.FS_WRITE,
+        parameters={
+            "url": "str — novel page or chapter URL",
+            "latest_chapter": "int (optional) — official latest "
+                              "chapter already known",
+            "title": "str (optional) — title when the link alone "
+                     "does not carry it",
+            "continuation_head": "int (optional) — head chapter of "
+                                 "an unofficial continuation branch",
+            "note": "str (optional) — seed note, e.g. where the "
+                    "continuation lives",
+            "status": "str (optional) — official status as the "
+                      "source states it ('Ongoing', 'Completed', "
+                      "'unknown' when unstated); never guessed",
+            "user": "str (optional) — who is seeding it",
+        },
+    )
+    def novel_seed_follow(url: str, *, latest_chapter: int = 0,
+                          title: str = "", continuation_head: int = 0,
+                          note: str = "", status: str = "",
+                          user: str = "") -> dict[str, Any]:
+        return _novel().seed_follow(
+            url, latest_chapter=latest_chapter, title=title,
+            continuation_head=continuation_head, note=note,
+            status=status, user=user)
+
+    @registry.register(
+        "novel_digest",
+        description=(
+            "One background batch of a novel's FULL digest: ingest "
+            "the next chapters and fold them into the story bible, "
+            "reporting honest coverage (digested X of N). "
+            "Continuations are gated on a complete digest — there "
+            "is no fast mode. Repeat until complete."
+        ),
+        capability=Capability.FS_WRITE,
+        parameters={
+            "slug": "str — the novel slug",
+            "chapters": "int (optional, 24) — chapters per batch",
+        },
+    )
+    def novel_digest(slug: str, *, chapters: int = 24) -> dict[str, Any]:
+        return _novel().digest_batch(slug, chapters=chapters)
+
+    @registry.register(
         "novel_import_text",
         description=(
             "Import pasted novel text as a followed story (title + "
