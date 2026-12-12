@@ -1459,6 +1459,18 @@ class RenderedBrowserSession:
         self._rendered_dead_reason = str(reason or "rendered engine unavailable")
         self._rendered_dead_until = (
             time.monotonic() + _RENDERED_DEAD_COOLDOWN_S)
+        # The engine is process-wide: other launch surfaces
+        # (webshot, screenshot, session-forge) fail closed on the
+        # same cached reason instead of re-attempting the launch.
+        try:
+            from ..browser.provision import (
+                note_browser_launch_failure,
+            )
+
+            note_browser_launch_failure(
+                self._rendered_dead_reason, "rendered-browser")
+        except Exception:  # noqa: BLE001 - note never gates
+            pass
 
     def rendered_available(self) -> bool:
         """True when a launch may be attempted: alive, or the dead-engine

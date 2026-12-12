@@ -166,7 +166,13 @@ def _playwright_capture_driver(platform: str, url_hint: str = "",
                      "headers": dict(req.headers),
                      "body": req.post_data or ""})
 
-    with sync_playwright() as pw:
+    # Supervised launch: headed/interactive, so the page stays on
+    # this thread — refuse a loop thread honestly and fail closed
+    # inside the dead-engine cooldown (browser/provision.py). The
+    # The owner's hand drives inside it after launch.
+    from ..browser.provision import browser_launch_guard
+
+    with browser_launch_guard("capture"), sync_playwright() as pw:
         browser = pw.chromium.launch(headless=False)
         ctx = browser.new_context()
         ctx.on("request", on_request)

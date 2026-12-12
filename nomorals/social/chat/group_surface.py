@@ -967,10 +967,15 @@ class GroupSurface:
                     "the owner has not designated this room "
                     "(/gsettings system output on designates it)")
             if state["bot_admin"] is False:
+                # admin=False is verified NOT-admin — a plain
+                # member bot reads exactly that (rule (3): it is
+                # never proof she was demoted or left the room;
+                # presence decides answering, admin decides
+                # system output).
                 unmet.append(
-                    "Devon's bot admin standing here was "
-                    "verified LOST (demoted) — no bot claim "
-                    "forms until she is an admin again")
+                    "Devon's bot is verified not an admin here "
+                    "— no bot claim forms until she is an "
+                    "admin again")
             elif state["bot_admin"] is None \
                     and not state["bot_platform"]:
                 unmet.append(

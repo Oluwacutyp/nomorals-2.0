@@ -122,11 +122,30 @@ def verify_session(root: Path, domain: str, username: str, probe_url: str,
 
 def _browser_escalation(domain: str, username: str, password: str,
                         login_url: str) -> LoginResult:
-    try:
-        from playwright.sync_api import sync_playwright
-    except ImportError:
+    """Browser flow on the supervised launch worker: never the
+    caller's asyncio loop thread, one launch at a time, and a dead
+    engine fails closed with its cached reason instead of raising
+    into the tool loop on every call."""
+    from ..browser.provision import ensure_playwright, run_browser_work
+
+    if not ensure_playwright():
         return LoginResult(AuthResult.ERROR, username, password,
-                           "playwright not installed")
+                           "playwright not installed and Devon could "
+                           "not provision it herself")
+    try:
+        return run_browser_work(
+            lambda: _browser_escalation_flow(
+                domain, username, password, login_url),
+            label="session-forge")
+    except Exception as exc:  # noqa: BLE001 - honest ERROR result
+        return LoginResult(AuthResult.ERROR, username, password,
+                           f"browser flow failed: {exc}")
+
+
+def _browser_escalation_flow(domain: str, username: str,
+                             password: str,
+                             login_url: str) -> LoginResult:
+    from playwright.sync_api import sync_playwright
     started = time.monotonic()
     with sync_playwright() as pw:
         browser = pw.chromium.launch(headless=True)

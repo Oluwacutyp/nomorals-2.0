@@ -7074,8 +7074,8 @@ class PartnerRuntime(
         probe had stamped the bot side during the turn, and
         with the owner registry unseeded the probe stays silent
         on BOTH sides, both took 8s, and both sweepers answered
-        together (groupdup2 rig). Three grounds: (a) or (b)
-        prove the owner side; (c) proves the bot side.
+        together (groupdup2 rig). Grounds: (a) or (b)
+        prove the owner side; (c) or (d) prove the bot side.
 
         (a) the owner registry knows one of this runtime's own
         account ids is the owner's;
@@ -7130,6 +7130,22 @@ class PartnerRuntime(
                         return True
                     if sender_id and sender_id in own_ids:
                         return True
+                    # (d) the OWNER sent this command and this
+                    # runtime's own account is provably NOT the
+                    # sender: this copy is the OTHER surface (the
+                    # bot side of the pair), so it may take the
+                    # fast window while the sender's own copy
+                    # waits slow and observes. Without this, an
+                    # unseeded WhatsApp pair both fail slow and
+                    # both sweepers fire together on a broken
+                    # shared store — the both-unknown double.
+                    # A member's command proves nothing here
+                    # (is_owner false): both sides stay slow and
+                    # the shared claim arbitrates.
+                    if isinstance(meta, dict) and (
+                            meta.get("is_owner")
+                            or meta.get("from_owner")):
+                        return False
             # (c) this COPY operates a Bot API account — the
             # adapter that RECEIVED the command carries a
             # _bot_id — so it IS a bot surface, even when the

@@ -4497,24 +4497,35 @@ class BrowserService:
             tab = resolved
         if not tab.url:
             raise BrowserError("screenshot needs a tab with a loaded URL")
-        if importlib.util.find_spec("playwright") is None:
+        from .provision import ensure_playwright, run_browser_work
+
+        if not ensure_playwright():
             raise BrowserError(
-                "screenshots require the 'playwright' package: "
+                "screenshots require the 'playwright' package and "
+                "Devon could not provision it herself: "
                 "pip install playwright && playwright install chromium")
 
         dest_dir = self.data_dir / "screenshots" / tab.session_name
         dest_dir.mkdir(parents=True, exist_ok=True)
         path = dest_dir / f"shot-{int(time.time() * 1000)}.png"
-        try:
+        url = tab.url
+
+        def _shoot() -> None:
+            # Supervised launch worker: never the caller's asyncio
+            # loop thread, one launch at a time, fail-closed inside
+            # the dead-engine cooldown (browser/provision.py).
             from playwright.sync_api import sync_playwright
             with sync_playwright() as playwright:
                 browser = playwright.chromium.launch(headless=True)
                 try:
                     page = browser.new_page()
-                    page.goto(tab.url, timeout=30_000, wait_until="load")
+                    page.goto(url, timeout=30_000, wait_until="load")
                     page.screenshot(path=str(path), full_page=full_page)
                 finally:
                     browser.close()
+
+        try:
+            run_browser_work(_shoot, label="screenshot")
         except BrowserError:
             raise
         except Exception as exc:

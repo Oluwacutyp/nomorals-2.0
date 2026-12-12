@@ -23,6 +23,7 @@ Hard boundaries, from the owner's architecture and the BROWSER_AGENT doc:
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import time
 from dataclasses import dataclass, field
@@ -220,16 +221,29 @@ class CdpDriver:
                     "could not install them on this host/profile"
                 ) from exc
             from playwright.sync_api import sync_playwright  # type: ignore
-        self._playwright = sync_playwright().start()
-        launch_kwargs: dict[str, Any] = {"headless": headless}
-        if proxy is not None:
-            launch_kwargs["proxy"] = dict(proxy)
-        if args:
-            launch_kwargs["args"] = list(args)
-        self._browser = self._playwright.chromium.launch(**launch_kwargs)
-        self._context = self._browser.new_context(
-            ignore_https_errors=bool(ignore_https_errors))
-        self._page = self._context.new_page()
+        # Supervised launch (browser/provision.py): the page stays
+        # bound to this thread, so the guard refuses a loop thread
+        # honestly and fails closed inside the dead-engine cooldown
+        # instead of re-attempting a doomed launch per construction.
+        from .provision import browser_launch_guard
+
+        with browser_launch_guard("cdp-driver"):
+            self._playwright = sync_playwright().start()
+            try:
+                launch_kwargs: dict[str, Any] = {"headless": headless}
+                if proxy is not None:
+                    launch_kwargs["proxy"] = dict(proxy)
+                if args:
+                    launch_kwargs["args"] = list(args)
+                self._browser = self._playwright.chromium.launch(
+                    **launch_kwargs)
+                self._context = self._browser.new_context(
+                    ignore_https_errors=bool(ignore_https_errors))
+                self._page = self._context.new_page()
+            except BaseException:
+                with contextlib.suppress(Exception):
+                    self._playwright.stop()
+                raise
         self._headless = headless
 
     def _tree(self) -> dict[str, Any]:

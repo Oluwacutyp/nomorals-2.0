@@ -21,11 +21,16 @@ This module is the browser engine's half of that promise:
 
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import os
 import subprocess
 import sys
-from collections.abc import Callable
+import threading
+import time
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -34,11 +39,19 @@ from ..core.logging_setup import get_logger
 _log = get_logger(__name__)
 
 __all__ = [
+    "BrowserLaunchUnavailable",
+    "browser_launch_guard",
     "browsers_root",
+    "check_browser_launch_allowed",
     "chromium_present",
     "ensure_playwright",
+    "is_engine_dead_error",
+    "note_browser_launch_failure",
+    "note_browser_launch_success",
     "playwright_package_present",
     "playwright_usable",
+    "reset_browser_launch_cooldown",
+    "run_browser_work",
 ]
 
 #: One self-provision attempt per process — a missing engine is
@@ -240,3 +253,173 @@ def ensure_playwright(*, runner: Callable[..., Any] | None = None,
                 RuntimeError("install ran but the engine is still "
                              "not usable"))
     return ok
+
+
+# ── supervised launch: one thread, fail closed once ──────────────────
+#
+# The 2026-12-07 browser-launch death loop: sync Playwright called on
+# Telethon's asyncio loop thread refuses instantly, and every caller
+# re-attempted the doomed launch, so the error looped forever and
+# wedged the bot. The rendered ``browser`` tool and webnav got their
+# own supervision then; every OTHER launch site (webshot, the
+# screenshot helper, session-forge, CdpDriver, the security signer /
+# capture driver, webgames) kept launching on the caller's thread.
+# This is the one shared shape for all of them:
+#
+# * one-shot work runs on ONE dedicated worker thread
+#   (:func:`run_browser_work`) — never the loop thread, never two
+#   Chromium launches racing on a small box, and a launch timeout
+#   blocks the worker, never the chat/poll thread;
+# * live-object drivers whose page stays bound to the constructing
+#   thread use :func:`browser_launch_guard` — an honest refusal on a
+#   loop thread instead of Playwright's instant failure;
+# * an engine-dead launch failure (missing executable, driver start
+#   failure, launch refusal) fails CLOSED for a cooldown: later
+#   callers get the cached reason with NO new launch attempt, then
+#   exactly one probe. A page-level failure (DNS, selector, wall)
+#   never poisons the engine.
+
+#: Seconds a dead engine stays dead before one probe is allowed.
+LAUNCH_COOLDOWN_S = 300.0
+
+_ENGINE_DEAD_MARKERS = (
+    "executable doesn't exist",
+    "executable does not exist",
+    "failed to launch",
+    "could not launch",
+    "could not start the playwright driver",
+    "sync api inside the asyncio",
+    "browser launch timed out",
+    "launch timeout",
+)
+
+
+class BrowserLaunchUnavailable(RuntimeError):
+    """The browser engine cannot launch right now — cached reason,
+    raised without touching the engine again."""
+
+
+_LAUNCH_LOCK = threading.Lock()
+_LAUNCH_DEAD_UNTIL = 0.0
+_LAUNCH_DEAD_REASON = ""
+_LAUNCH_THREAD_LOCAL = threading.local()
+_LAUNCH_EXECUTOR: ThreadPoolExecutor | None = None
+
+
+def is_engine_dead_error(exc: BaseException | str) -> bool:
+    """True when *exc* says the engine itself cannot launch (as
+    opposed to a page-level failure on a live engine)."""
+    msg = str(exc).lower()
+    return any(marker in msg for marker in _ENGINE_DEAD_MARKERS)
+
+
+def check_browser_launch_allowed(label: str = "browser") -> None:
+    """Raise :class:`BrowserLaunchUnavailable` with the cached reason
+    while the dead-engine cooldown runs; a lapsed cooldown clears and
+    allows exactly the probe that follows."""
+    global _LAUNCH_DEAD_UNTIL, _LAUNCH_DEAD_REASON
+    with _LAUNCH_LOCK:
+        if not _LAUNCH_DEAD_REASON:
+            return
+        if time.monotonic() >= _LAUNCH_DEAD_UNTIL:
+            _LAUNCH_DEAD_UNTIL = 0.0
+            _LAUNCH_DEAD_REASON = ""
+            return
+        reason = _LAUNCH_DEAD_REASON
+    raise BrowserLaunchUnavailable(
+        f"{label}: browser engine unavailable (launch failed, "
+        f"retrying after cooldown): {reason}")
+
+
+def note_browser_launch_failure(
+        exc: BaseException | str, label: str = "browser") -> bool:
+    """Record an engine-dead launch failure; True when it poisoned
+    the cooldown. Page-level failures return False, unrecorded."""
+    global _LAUNCH_DEAD_UNTIL, _LAUNCH_DEAD_REASON
+    if not is_engine_dead_error(exc):
+        return False
+    with _LAUNCH_LOCK:
+        _LAUNCH_DEAD_REASON = str(exc)
+        _LAUNCH_DEAD_UNTIL = time.monotonic() + LAUNCH_COOLDOWN_S
+    _log.warning(
+        "%s: browser launch failed; failing closed for %.0fs: %s",
+        label, LAUNCH_COOLDOWN_S, exc)
+    return True
+
+
+def note_browser_launch_success() -> None:
+    """A launch worked — the engine is alive, clear any dead state."""
+    global _LAUNCH_DEAD_UNTIL, _LAUNCH_DEAD_REASON
+    with _LAUNCH_LOCK:
+        _LAUNCH_DEAD_UNTIL = 0.0
+        _LAUNCH_DEAD_REASON = ""
+
+
+def reset_browser_launch_cooldown() -> None:
+    """Forget the dead state (owner retry / tests)."""
+    note_browser_launch_success()
+
+
+def _on_running_loop_thread() -> bool:
+    try:
+        return asyncio.get_running_loop().is_running()
+    except RuntimeError:
+        return False
+
+
+@contextmanager
+def browser_launch_guard(label: str = "browser") -> Iterator[None]:
+    """Supervise a launch whose live objects stay on this thread.
+
+    Refuses honestly (without poisoning the engine — the thread is
+    the fault, not Chromium) on an asyncio loop thread, refuses with
+    the cached reason inside the cooldown, notes engine-dead
+    failures, and clears the dead state on success.
+    """
+    if _on_running_loop_thread() and not getattr(
+            _LAUNCH_THREAD_LOCAL, "is_launch_thread", False):
+        raise BrowserLaunchUnavailable(
+            f"{label}: cannot start the browser from a thread "
+            "running an asyncio event loop — Playwright's sync API "
+            "refuses that thread; drive the browser from its own "
+            "thread")
+    check_browser_launch_allowed(label)
+    try:
+        yield
+    except BaseException as exc:
+        note_browser_launch_failure(exc, label)
+        raise
+    note_browser_launch_success()
+
+
+def _launch_executor() -> ThreadPoolExecutor:
+    global _LAUNCH_EXECUTOR
+    with _LAUNCH_LOCK:
+        if _LAUNCH_EXECUTOR is None:
+            def _init() -> None:
+                _LAUNCH_THREAD_LOCAL.is_launch_thread = True
+
+            _LAUNCH_EXECUTOR = ThreadPoolExecutor(
+                max_workers=1, thread_name_prefix="devon-browser-launch",
+                initializer=_init)
+        return _LAUNCH_EXECUTOR
+
+
+def run_browser_work(fn: Callable[[], Any],
+                     label: str = "browser") -> Any:
+    """Run one-shot browser work on the dedicated launch worker.
+
+    Single worker = launches are serial (one Chromium at a time on a
+    small box) and never on a caller's asyncio loop thread. Inside
+    the dead-engine cooldown the cached reason is raised and *fn*
+    never runs. Nested calls from the worker run directly.
+    """
+    check_browser_launch_allowed(label)
+
+    def _guarded() -> Any:
+        with browser_launch_guard(label):
+            return fn()
+
+    if getattr(_LAUNCH_THREAD_LOCAL, "is_launch_thread", False):
+        return _guarded()
+    return _launch_executor().submit(_guarded).result()

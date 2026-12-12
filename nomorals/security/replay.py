@@ -183,12 +183,40 @@ class _Signer:
             raise ToolError(
                 "browser signing needs Playwright: it is not installed "
                 "on this machine") from exc
-        self._pw = sync_playwright().start()
-        self._browser = self._pw.chromium.launch(headless=self.headless)
-        ctx = self._browser.new_context()
-        self.page = ctx.new_page()
-        self.page.goto(self.url, wait_until="domcontentloaded", timeout=45_000)
+        # Supervised launch: page stays bound to this thread, so
+        # refuse a loop thread honestly and fail closed inside the
+        # dead-engine cooldown (browser/provision.py).
+        from ..browser.provision import browser_launch_guard
+
+        with browser_launch_guard("browser-signer"):
+            self._pw = sync_playwright().start()
+            try:
+                self._browser = self._pw.chromium.launch(
+                    headless=self.headless)
+                ctx = self._browser.new_context()
+                self.page = ctx.new_page()
+            except BaseException:
+                self._teardown()
+                raise
+        try:
+            self.page.goto(self.url, wait_until="domcontentloaded",
+                           timeout=45_000)
+        except BaseException:
+            self._teardown()
+            raise
         return self
+
+    def _teardown(self) -> None:
+        for obj, meth in ((self._browser, "close"),
+                          (self._pw, "stop")):
+            try:
+                if obj is not None:
+                    getattr(obj, meth)()
+            except Exception:  # noqa: BLE001 - teardown best effort
+                pass
+        self._browser = None
+        self._pw = None
+        self.page = None
 
     def sign(self, field_name: str, body: dict[str, Any]) -> str:
         """Call the page's own signer if it exposes one."""

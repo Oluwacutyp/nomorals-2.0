@@ -414,13 +414,23 @@ def playwright_renderer(url: str, opts: ShotOptions
     the ladder records it and moves on; a page that never
     idles is still shot (idle is best-effort discipline, the
     load event is the contract)."""
-    import importlib.util
+    # Self-provision (owner doctrine): a missing engine is Devon's
+    # job to fix, never an install command handed to the owner.
+    from ...browser.provision import ensure_playwright, run_browser_work
 
-    if importlib.util.find_spec("playwright") is None:
+    if not ensure_playwright():
         raise RuntimeError(
-            "playwright is not installed on this host "
-            "(pip install playwright && playwright install "
-            "chromium)")
+            "playwright/chromium is not available on this host and "
+            "Devon could not provision it herself")
+    return run_browser_work(lambda: _playwright_shot(url, opts),
+                            label="webshot")
+
+
+def _playwright_shot(url: str, opts: ShotOptions) -> CaptureResult:
+    """The shot itself, on the supervised launch worker (see
+    ``browser/provision.run_browser_work``): never the caller's
+    asyncio loop thread, one launch at a time, fail-closed inside
+    the dead-engine cooldown."""
     from playwright.sync_api import sync_playwright
 
     profile = DEVICE_PROFILES[opts.device]

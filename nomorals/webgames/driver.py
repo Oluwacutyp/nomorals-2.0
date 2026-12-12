@@ -73,24 +73,53 @@ class MintedSession:
                 "wall_cleared": self.wall_cleared}
 
 
+def _launch_probe() -> None:
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as pw:
+        pw.chromium.launch(headless=True).close()
+
+
 def ensure_browser() -> None:
-    """Provision Playwright + Chromium once per process. Raises if it can't."""
+    """Provision Playwright + Chromium once per process. Raises if it can't.
+
+    The probe launch runs on the supervised launch worker (never a
+    caller's asyncio loop thread, fail-closed inside the dead-engine
+    cooldown). Only a MISSING executable triggers the install —
+    any other launch failure is reported honestly instead of
+    burning a 600s install on every call (the launch-loop shape).
+    """
     if _PROVISIONED["done"]:
         return
+    from ..browser.provision import (
+        BrowserLaunchUnavailable,
+        ensure_playwright,
+        reset_browser_launch_cooldown,
+        run_browser_work,
+    )
+
+    if not ensure_playwright():
+        raise ToolError(
+            "playwright/chromium missing and Devon could not "
+            "provision it herself — `nm browser provision`")
     try:
-        from playwright.sync_api import sync_playwright
-    except ImportError:
-        raise ToolError("playwright missing — `nm browser provision`") from None
-    from ..core.shell import run  # noqa: PLC0415
-    try:
-        with sync_playwright() as pw:
-            pw.chromium.launch(headless=True).close()
-    except Exception:  # noqa: BLE001 - binary absent
+        run_browser_work(_launch_probe, label="webgames-probe")
+    except BrowserLaunchUnavailable:
+        raise
+    except Exception as exc:  # noqa: BLE001 - classify below
+        msg = str(exc).lower()
+        if "executable" not in msg or "exist" not in msg:
+            raise ToolError(
+                f"chromium launch failed: {exc}") from exc
         _log.info("chromium absent, provisioning once")
+        from ..core.shell import run  # noqa: PLC0415
+
         run(["python", "-m", "playwright", "install", "chromium"],
             timeout=600)
-        with sync_playwright() as pw:
-            pw.chromium.launch(headless=True).close()
+        # The install is the fix the cooldown was waiting for: one
+        # fresh probe, not a cached refusal.
+        reset_browser_launch_cooldown()
+        run_browser_work(_launch_probe, label="webgames-probe")
     _PROVISIONED["done"] = True
 
 
@@ -140,8 +169,11 @@ def mint(url: str, *, root: Path, slot: int, proxy: Optional[str] = None,
     ensure_browser()
     from playwright.sync_api import sync_playwright
 
+    from ..browser.provision import browser_launch_guard
+
     profile = _profile_dir(root, slot)
-    with sync_playwright() as pw:
+    with browser_launch_guard("webgames-mint"), \
+            sync_playwright() as pw:
         kwargs: dict[str, Any] = {"headless": headless,
                                   "viewport": {"width": 393, "height": 852},
                                   "locale": "en-NG",
@@ -177,10 +209,13 @@ def with_page(url: str, *, root: Path, slot: int, proxy: Optional[str] = None,
     from contextlib import contextmanager
     from playwright.sync_api import sync_playwright
 
+    from ..browser.provision import browser_launch_guard
+
     @contextmanager
     def _cm():
         profile = _profile_dir(root, slot)
-        with sync_playwright() as pw:
+        with browser_launch_guard("webgames-page"), \
+                sync_playwright() as pw:
             kwargs: dict[str, Any] = {"headless": headless,
                                       "viewport": {"width": 393, "height": 852},
                                       "locale": "en-NG",

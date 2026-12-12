@@ -7516,7 +7516,7 @@ class RuntimeGroupMixin:
                     getattr(message.chat, "platform", "") or ""))
             admin_word = (
                 "verified admin" if diag["bot_admin"] is True
-                else "admin standing LOST (demoted)"
+                else "verified not admin"
                 if diag["bot_admin"] is False
                 else "admin unverified")
             ledger_line = (

@@ -1804,6 +1804,17 @@ class NavSession:
                 "cannot start the browser from a thread running an asyncio "
                 "event loop — Playwright's sync API refuses that thread; "
                 "drive the browser from its own thread")
+        # Shared dead-engine cooldown: another surface's launch
+        # failure already proved the engine dead — fail closed with
+        # the cached reason, no slot taken, no launch attempted.
+        try:
+            from ...browser.provision import (
+                check_browser_launch_allowed,
+            )
+
+            check_browser_launch_allowed("webnav")
+        except Exception as exc:  # noqa: BLE001 - NavUnavailable shape
+            raise NavUnavailable(str(exc)) from exc
         self._acquire_slot()
         try:
             from playwright.sync_api import sync_playwright
@@ -1880,9 +1891,21 @@ class NavSession:
             raise
         except Exception as exc:  # noqa: BLE001
             self._teardown()
+            with suppress(Exception):
+                from ...browser.provision import (
+                    note_browser_launch_failure,
+                )
+
+                note_browser_launch_failure(exc, "webnav")
             raise NavUnavailable(
                 f"the browser engine failed to start: {exc}"
             ) from exc
+        with suppress(Exception):
+            from ...browser.provision import (
+                note_browser_launch_success,
+            )
+
+            note_browser_launch_success()
         self._started_at = time.monotonic()
         self.probe = _PlaywrightProbe(self._page)
         return self

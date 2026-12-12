@@ -379,21 +379,27 @@ def test_shared_group_claim_store_reads_one_truth(
 def test_non_game_group_command_shared_store_exactly_one_reply(
         split_whatsapp):
     """The item-1 acceptance: a non-game group command on both
-    runtimes, separate homes, one shared file — the first
-    handles, the second defers (rule 4, shared claim: a claim is
-    not proof of an answer, so the loser watches for the
-    winner's answer and fails over only if none comes —
-    cmdsilence, lane 62). Exactly ONE reply across both surfaces."""
+    runtimes, separate homes, one shared file. Standing is
+    unproven at arbitration time, so BOTH sides defer (rule (3):
+    unknown presence is unknown — the 2026-11-20 owner correction
+    and the rule-(3) fix supersede the old shared-claim race that
+    handled at once); the role stagger then fails over exactly
+    ONE reply across both surfaces."""
     (rt_a, ad_a, _ctx_a), (rt_b, ad_b, _ctx_b) = split_whatsapp
     assert rt_a._claims_are_shared() is True
     assert rt_b._claims_are_shared() is True
-    assert _arbitrate(rt_b, "/ping", "p1") == "handle"
+    assert _arbitrate(rt_b, "/ping", "p1") == "defer"
     assert _arbitrate(rt_a, "/ping", "p1") == "defer"
     rt_b._process_inner(_group_msg("/ping", "p1", own=True))
     rt_a._process_inner(_group_msg("/ping", "p1"))
-    assert len(_texts(ad_b["whatsapp"])) == 1, _texts(ad_b["whatsapp"])
-    assert "pong" in _texts(ad_b["whatsapp"])[0]
-    assert _texts(ad_a["whatsapp"]) == []
+    # The seeded probe stamps the bot side during its turn, so the
+    # bot account answers and the owner account stands down; the
+    # sweeps must not add a second reply either way.
+    rt_a._sweep_peer_deferrals(now=time.time() + 9.0)
+    rt_b._sweep_peer_deferrals(now=time.time() + 9.0)
+    replies = _texts(ad_a["whatsapp"]) + _texts(ad_b["whatsapp"])
+    pongs = [t for t in replies if "pong" in t]
+    assert len(pongs) == 1, replies
 
 
 def test_shared_store_group_standing_merges_across_homes(
@@ -439,9 +445,10 @@ def test_coincident_windows_shared_store_exactly_one_reply(
     a GROUP MEMBER (not the owner) types /game in a group
     neither runtime knows, registry unseeded — the role rule
     cannot separate the sides (the sender is neither runtime's
-    own account), so BOTH take the fast window and BOTH sweep
-    at +4s. The shared failover claim still leaves exactly
-    ONE list: the first claim wins, the second stands down."""
+    own account, and a member's command proves no surface), so
+    BOTH fail slow (8s) and BOTH sweep at +9s. The shared
+    failover claim still leaves exactly ONE list: the first
+    claim wins, the second stands down on the answer proof."""
     (rt_a, ad_a, _ctx_a), (rt_b, ad_b, _ctx_b) = \
         split_whatsapp_unseeded
     member_jid = "2348099999999@s.whatsapp.net"
@@ -462,15 +469,18 @@ def test_coincident_windows_shared_store_exactly_one_reply(
     # <= now, so a frozen now (Oct 14, ~32 days before the
     # deadlines) expires neither side and the shared failover
     # claim never runs.
-    rt_a._sweep_peer_deferrals(now=time.time() + 4.0)
-    rt_b._sweep_peer_deferrals(now=time.time() + 4.0)
+    rt_a._sweep_peer_deferrals(now=time.time() + 9.0)
+    rt_b._sweep_peer_deferrals(now=time.time() + 9.0)
     replies = (_texts(ad_a["whatsapp"])[baseline_a:]
                + _texts(ad_b["whatsapp"])[baseline_b:])
-    assert len(replies) == 1, replies
+    # One reply journey: an ack ("⏳ game…") plus ONE final. Two
+    # finals would be the double; the ack alone is not a reply.
+    finals = [t for t in replies
+              if "games aren't running in this group" in t]
+    assert len(finals) == 1, replies
     # Unseeded, so the probe stamped neither side and the room
-    # is not a game room: the one reply is the "no game is live
+    # is not a game room: the one final is the "no game is live
     # here" refusal — the exact text of the owner's incident.
-    assert "games aren't running in this group" in replies[0]
 
 
 def test_shared_store_restart_keeps_standing(shared_claims_file):
