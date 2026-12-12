@@ -41,13 +41,13 @@ owner's own distinction.
 
 ## Command surfaces — the whole registry
 
-734 registered commands (319 public), every one answering through
+735 registered commands (319 public), every one answering through
 the control-reply funnel above; help/catalogue/detail screens for
 each (`/help`, `/help <command>`, `/list`, `/menu`) ride the same
 funnel, so usage lines, examples, related-command lines, errors
 ("`/x` needs N argument(s) — `/help x`…") and refusals all carry
 copyable spans. Grouped by the registry's own `LIST_GROUPS`
-(the same table `/list` renders; counts sum to 734, unlisted: 0 — none, registered and runnable, not yet grouped; regenerated 2026-12-12 at 95452d6, re-derived by
+(the same table `/list` renders; counts sum to 735, unlisted: 0 — none, registered and runnable, not yet grouped; regenerated 2026-12-12 at 95452d6, re-derived by
 `tests/test_stale_numbers.py`):
 
 | Group | Count | Commands |
@@ -63,7 +63,7 @@ copyable spans. Grouped by the registry's own `LIST_GROUPS`
 | mock screens — authored chat screens | 1 | /mock |
 | font library — her stocked typefaces | 1 | /fonts |
 | chat & privacy — your chats · your accounts | 61 | /archive, /unarchive, /mutechat, /unmutechat, /readchat, /unreadchat, /star, /unstar, /forward, /unsend, /edit, /editmsg, /antiedit, /block, /unblock, /anticall, /disappear, /statusreact, /poststatus, /gstatus, /statusaud, /statusviewers, /sendonce, /sendnote, /chanstory, /channeltexts, /convtexts, /banchecker, /gcstatus, /statusinfo, /pollres, /tagall, /hidetag, /antitag, /viewonce, /vv, /joinlink, /newgroup, /newchannel, /leave, /myprofile, /privacy, /makepoll, /vcf, /addcontact, /sendloc, /sendcontact, /find, /findall, /searchall, /sendlater, /deletechat, /clearhistory, /radar, /contact, /botprofile, /invoice, /labels, /catalog, /broadcast, /wpay |
-| memory & thinking | 44 | /remember, /recall, /forget, /memories, /think, /benchmark, /redteam, /review, /representations, /tutor, /learn, /ekiti, /course, /health, /train, /form, /film, /graph, /route, /eta, /congestion, /immune, /impossible, /scene, /board, /photo, /extensions, /wiki, /filmcraft, /effect, /artist, /people, /commitments, /decisions, /iddocs, /focus, /assets, /legacy, /family, /show, /life, /prefs, /presence, /publicface |
+| memory & thinking | 45 | /remember, /recall, /forget, /memories, /think, /benchmark, /redteam, /review, /representations, /tutor, /learn, /ekiti, /course, /health, /train, /form, /film, /graph, /route, /eta, /congestion, /immune, /impossible, /scene, /board, /photo, /extensions, /wiki, /filmcraft, /effect, /artist, /people, /commitments, /decisions, /planning, /iddocs, /focus, /assets, /legacy, /family, /show, /life, /prefs, /presence, /publicface |
 | games — 45, DM + group, start them directly | 64 | /game, /inventory, /equip, /unequip, /repair, /level, /skill, /title, /stats, /daily, /mastery, /gift, /wordchain, /hangman, /numberguess, /two_truths, /wyrr, /spy, /auction, /trivia, /mafia, /king, /story, /rpg, /market, /duel, /quizduel, /case, /world, /escape, /political, /poker, /ttt, /bulls, /craps, /memory, /mines, /wordle, /2048, /snake, /connect4, /battleship, /blackjack, /roulette, /slots, /miniapp, /gtrip, /predict, /gomoku, /reversi, /checkers, /20q, /rps, /digits, /sudoku, /anagram, /cryptogram, /math, /npc, /dm, /charagent, /pvp, /raid, /laser |
 | voice & vision | 14 | /tts, /speak, /stt, /voice, /look, /image, /lens, /vision, /voices, /clonevoice, /sing, /translate, /tl, /sentence |
 | tools & automation | 130 | /schedule, /db, /artifact, /api, /proxy, /tor, /onion, /combo, /enum, /recon, /subbrute, /chain, /disclose, /seed, /bin, /toolhub, /workspace, /record, /macro, /file, /files, /publish, /notify, /proactive, /mission, /features, /decode, /cookies, /cookielab, /cipher, /monitor, /watcher, /investigate, /breach, /bet, /desk, /markets, /pattern, /apk, /re, /pump, /finance, /weather, /tz, /map, /email, /gmail, /mail, /inbox, /routine, /home, /store, /track, /untrack, /trip, /travelclient, /contract, /legal, /contracts, /regwatch, /uprofile, /vnote, /match, /cgroup, /challenge, /room, /scamcheck, /passport, /truecost, /value, /valuepick, /watch, /send, /leads, /panel, /connectors, /connect, /keys, /provision, /models, /mcp, /control, /a2a, /llmguard, /prompt, /pair, /owner, /sudo, /massreact, /pollvote, /chfollow, /obroadcast, /relay, /notion, /gcal, /trello, /exness, /stripe, /sec, /guardrails, /content, /drafts, /day, /calendar, /repurpose, /engage, /cases, /runs, /craft, /webgame, /worldmodel, /glossary, /read, /tempmail, /checkmail, /vnumber, /checksms, /browser, /takeover, /paper, /backup, /env, /mesh, /hubserver, /native, /offline, /devonos, /powerplan, /datasci, /integrations |

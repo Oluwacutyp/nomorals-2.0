@@ -166,6 +166,20 @@ def _cmd_focus(args: argparse.Namespace, context: Any) -> int:
         print(f"stopped ({s.label or 'untitled'}) — {total} focused.")
         return 0
 
+    if action == "interrupt":
+        # Census #20: FocusTimer.interrupt() had no verb anywhere —
+        # log an interruption without stopping the session.
+        try:
+            s = timer.interrupt(note=" ".join(rest).strip())
+        except (KeyError, ValueError) as exc:
+            return _usage_error(str(exc))
+        if as_json:
+            print(json.dumps({"session": s.to_dict()}, indent=2))
+            return 0
+        print(f"interruption logged ({s.label or 'untitled'}): "
+              f"{s.interruptions} this session — still running.")
+        return 0
+
     if action == "today":
         start, now = _today_bounds()
         summary = timer.summary(start=start, end=now)
@@ -348,5 +362,5 @@ def _cmd_focus(args: argparse.Namespace, context: Any) -> int:
         return 0
 
     return _usage_error(
-        "usage: nm focus start [label] [--mix <id>] · pause · resume · stop [note]\n"
+        "usage: nm focus start [label] [--mix <id>] · pause · resume · stop [note] · interrupt [note]\n"
         "       nm focus status · today · week · month · mix [list|show|play|assemble|refresh]")

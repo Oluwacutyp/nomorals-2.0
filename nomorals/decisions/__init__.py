@@ -13,6 +13,14 @@ from .journal import (
     DecisionJournal,
     OutcomeRevision,
 )
+from .service import (
+    DECISION_VERBS,
+    DecisionService,
+    buttons_for_decisions,
+    copyable,
+    handle_decisions_command,
+    render_frame,
+)
 from .rfc import (
     KINDS,
     PERIOD_DAYS,
@@ -31,6 +39,8 @@ __all__ = [
     "CONFIDENCE_BUCKETS",
     "Decision",
     "DecisionJournal",
+    "DECISION_VERBS",
+    "DecisionService",
     "KINDS",
     "Objection",
     "OutcomeRevision",
@@ -41,6 +51,10 @@ __all__ = [
     "RfcStore",
     "RfcUsageError",
     "STATUSES",
+    "buttons_for_decisions",
+    "copyable",
+    "handle_decisions_command",
     "handle_rfc",
+    "render_frame",
     "slugify",
 ]

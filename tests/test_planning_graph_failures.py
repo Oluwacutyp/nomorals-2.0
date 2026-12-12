@@ -200,7 +200,11 @@ def test_ledger_write_failure_degrades_to_memory(tmp_path, monkeypatch):
     assert [f.site for f in pf.recent_failures()] == ["planning.mem"]
 
 
-def test_ledger_concurrent_records_no_loss_beyond_cap():
+def test_ledger_concurrent_records_no_loss_beyond_cap(monkeypatch):
+    # Census #20: the ring default is unlimited; this test pins the
+    # 200 cap explicitly to keep asserting the bounded behaviour.
+    monkeypatch.setenv("NM_PLANNING_MAX_FAILURES", "200")
+    pf.refresh_cap()
     errors = []
 
     def worker(k):

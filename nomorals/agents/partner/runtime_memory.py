@@ -953,6 +953,31 @@ class RuntimeMemoryMixin:
         from ...planning.congestion import control_congestion
         return control_congestion(tail or "")
 
+    def _control_planning(self, tail: str, *, chat_key: str = "") -> str:
+        """Unified planning organ — owner-only.
+
+        Census #20: /planning status|alerts|graph|route|eta|
+        congestion|whatif|logistics|montecarlo|pert|calibration|
+        failures. Delegates to planning.service (the one
+        implementation chat / CLI / brain share); graph/route/eta/
+        congestion take the same verbs as /graph, /route, /eta,
+        /congestion. The reply is the designed frame with copyable
+        commands, wrapped with tappable buttons.
+        """
+        from ...planning.service import (
+            PlanningService,
+            buttons_for_planning,
+            handle_planning_command,
+        )
+        from ...social.chat.tgbot_buttons import actionable
+
+        svc = PlanningService(home=self.context.settings.home_path)
+        text = handle_planning_command(tail or "", svc)
+        try:
+            return actionable(text, buttons_for_planning())
+        except Exception:  # noqa: BLE001 — buttons never fail a command
+            return text
+
     def _control_routine(self, tail: str, *, chat_key: str = "") -> str:
         """Natural-language smart-home routines. Owner-only.
 

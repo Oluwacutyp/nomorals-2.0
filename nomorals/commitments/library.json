@@ -1,5 +1,1 @@
-{
-  "library": true,
-  "reason": "Commitment ledger \u2014 pure domain record-keeping (promises, deadlines, follow-through) with no command wiring. Genuine import-only library.",
-  "owner_decision_needed": "Wire into CLI/chat (commitment tracking commands) or keep as import-only library."
-}
+{"library":false,"wired":"chat /commitments (list/add/kept/broken/cancel/overdue/due/reliability/verify/household/extract/audit), CLI nm commitments, brain tool commitments, weekly-review tick; unified personal + household view (household rows appear once feat/health-life-people merges). Service: nomorals/commitments/service.py. Census #20, feat/planning-focus."}
