@@ -125,6 +125,24 @@ def _env(*names: str, default: str = "") -> str:
     return default
 
 
+def _env_int(name: str, default: int) -> int:
+    raw = _env(name)
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        return default
+
+
+def _backend_limit(limit: int, historic_cap: int) -> int:
+    """Per-backend result ceiling: NM_SEARCH_BACKEND_MAX_RESULTS
+    (0 = unlimited, the default — the API's own cap still applies
+    server-side); set it to restore a client-side ceiling."""
+    cap = _env_int("NM_SEARCH_BACKEND_MAX_RESULTS", 0)
+    return min(limit, cap) if cap > 0 else limit
+
+
 def _timeout(default: float = 10.0) -> float:
     raw = _env("NM_WEB_TIMEOUT", "WEB_TIMEOUT")
     try:
@@ -519,10 +537,14 @@ class WebSearchSource(SourceAdapter):
             provenance["engine"] = raw["engine"]
         if raw.get("source"):
             provenance["result_source"] = raw["source"]
+        # Truncation knobs: NM_SEARCH_TITLE_CHARS / _SNIPPET_CHARS,
+        # 0 = unlimited (defaults keep the historic 300/1200).
+        _tc = _env_int("NM_SEARCH_TITLE_CHARS", 300)
+        _sc = _env_int("NM_SEARCH_SNIPPET_CHARS", 1200)
         return SearchResult(
             query=query,
-            title=title[:300],
-            snippet=snippet[:1200],
+            title=title[:_tc] if _tc > 0 else title,
+            snippet=snippet[:_sc] if _sc > 0 else snippet,
             source=self.name,
             type=self.result_type,
             raw_score=native_score,
@@ -903,7 +925,7 @@ class TavilyWebSource(_KeyedWebSource):
         status, body = _http(
             "POST", "https://api.tavily.com/search",
             json_body={
-                "query": query, "max_results": min(limit, 10),
+                "query": query, "max_results": _backend_limit(limit, 10),
                 "search_depth": "basic", "include_answer": False,
                 "include_raw_content": False,
             },
@@ -940,7 +962,7 @@ class SerperWebSource(_KeyedWebSource):
     def _fetch(self, query: str, limit: int) -> list[dict[str, Any]]:
         status, body = _http(
             "POST", "https://google.serper.dev/search",
-            json_body={"q": query, "num": min(limit, 20)},
+            json_body={"q": query, "num": _backend_limit(limit, 20)},
             headers={"X-API-KEY": self._api_key()},
             timeout=_timeout(),
         )
@@ -973,7 +995,7 @@ class ExaWebSource(_KeyedWebSource):
             "POST", "https://api.exa.ai/search",
             json_body={
                 "query": query,
-                "numResults": min(limit, 10),
+                "numResults": _backend_limit(limit, 10),
                 "contents": {"highlights": True},
             },
             headers={"x-api-key": self._api_key()},
@@ -1021,7 +1043,7 @@ class BraveWebSource(_KeyedWebSource):
     def _fetch(self, query: str, limit: int) -> list[dict[str, Any]]:
         status, body = _http(
             "GET", "https://api.search.brave.com/res/v1/web/search",
-            params={"q": query, "count": min(limit, 20), "safesearch": "moderate"},
+            params={"q": query, "count": _backend_limit(limit, 20), "safesearch": "moderate"},
             headers={"X-Subscription-Token": self._api_key()},
             timeout=_timeout(),
         )

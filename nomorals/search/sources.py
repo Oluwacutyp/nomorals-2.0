@@ -728,8 +728,9 @@ def build_adapters(
     web backend probes cheaply and reports itself unavailable when its
     key/instance/package is missing, so building them never costs a
     network call."""
-    if context is None:
-        raise SearchError("federated_search needs a context (or prebuilt adapters)")
+    # context=None is legal: local adapters probe-report unavailable,
+    # web/OSINT backends are env-configured. (Dev-answer retrieval
+    # silently never ran because this used to raise.)
     wanted = set(web_backends) if web_backends is not None else None
     unknown = (wanted - {name for name, _ in WEB_SPECS}) if wanted else set()
     if unknown:

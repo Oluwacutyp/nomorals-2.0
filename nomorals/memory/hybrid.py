@@ -161,6 +161,8 @@ def hybrid_search(
     vector_weight: float = 1.0,
     bm25_weight: float = 1.0,
     mmr: Callable[[list[Hit]], list[Hit]] | None = None,
+    entities: dict[str, str] | None = None,
+    type_mode: str = "boost",
 ) -> list[Hit]:
     """Fuse vector and BM25 results with RRF (+ optional MMR).
 
@@ -192,6 +194,20 @@ def hybrid_search(
     hits = [Hit(id=uid, text=texts[uid], rrf_score=s,
                 vector_rank=vr, bm25_rank=br, source=source)
             for uid, s, vr, br in fused[:limit]]
+    if entities:
+        # Type-aware lane (was dead code): boost matching entity
+        # type to the front (default), hard-filter, or off.
+        if type_mode == "filter":
+            hits = type_aware_search(query, hits, entities)
+        elif type_mode == "boost":
+            etype = detect_entity_type(query)
+            if etype is not None:
+                hits = sorted(
+                    hits,
+                    key=lambda h: entities.get(h.id) != etype)
+        elif type_mode != "off":
+            raise ValueError(
+                f"unknown type_mode {type_mode!r}; boost|filter|off")
     if mmr is not None and hits:
         try:
             return list(mmr(hits))[:limit]

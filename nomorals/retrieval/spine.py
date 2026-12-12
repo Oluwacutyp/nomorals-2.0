@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import os
 import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Sequence
@@ -33,7 +34,45 @@ from typing import Any, Callable, Iterable, Sequence
 __all__ = [
     "Hit", "HashEmbedder", "RetrievalSpine",
     "rrf_fuse", "mmr_rerank", "cosine_sim", "tokenize",
+    "adapt_library", "adapt_corpus",
 ]
+
+def _env_float(name: str, default: float) -> float:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        return default
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        return default
+
+
+#: Config knobs (all user-configurable; 0 = unlimited where a cap):
+#: NM_RETRIEVAL_OVERFETCH candidate multiplier per lane (default 3, 0=all),
+#: NM_RETRIEVAL_MIN_SCORE semantic relevance floor (default 0.05),
+#: NM_RETRIEVAL_EMBED_CACHE embed-cache entries (default 0 = unlimited),
+#: NM_RETRIEVAL_MMR_LAMBDA, NM_RETRIEVAL_RRF_K, NM_RETRIEVAL_BM25_K1/_B,
+#: NM_RETRIEVAL_HASH_DIM.
+def _overfetch(top: int) -> int:
+    mult = _env_int("NM_RETRIEVAL_OVERFETCH", 3)
+    if mult <= 0:
+        return max(top, 1_000_000)
+    return max(top, top * mult)
+
+
+def _min_score_default() -> float:
+    return _env_float("NM_RETRIEVAL_MIN_SCORE", 0.05)
+
 
 _TOKEN = re.compile(r"[a-z0-9']+")
 _STOP = frozenset(
@@ -174,6 +213,12 @@ def mmr_rerank(items: list[Hit], *, top: int = 5,
             return 0.0
         return len(a & b) / len(a | b)
 
+    # Normalize relevance into [0, 1] so the diversity term (Jaccard,
+    # also [0, 1]) is comparable whatever scale the caller scored in
+    # (fused RRF ~0.03, keyword TF-IDF <<1, cosine ~1). Without this,
+    # diversity swamps relevance on fused results.
+    _max = max((h.score for h in items), default=0.0)
+    _rel = {h.key: (h.score / _max if _max > 0 else 0.0) for h in items}
     remaining = sorted(items, key=lambda h: (-h.score, h.key))
     selected: list[Hit] = [remaining.pop(0)]
     while remaining and len(selected) < top:
@@ -182,7 +227,7 @@ def mmr_rerank(items: list[Hit], *, top: int = 5,
         for cand in remaining:
             max_sim = max(_jaccard(token_sets[cand.key],
                                    token_sets[s.key]) for s in selected)
-            val = lambda_ * cand.score - (1.0 - lambda_) * max_sim
+            val = lambda_ * _rel[cand.key] - (1.0 - lambda_) * max_sim
             if val > best_val or (val == best_val and best is not None
                                   and (cand.score, cand.key)
                                   > (best.score, best.key)):
@@ -196,29 +241,35 @@ def mmr_rerank(items: list[Hit], *, top: int = 5,
 class HashEmbedder:
     """Deterministic dependency-free embedder (fallback, not a model).
 
-    Token-hashed bag-of-words projected to ``dim`` dims, L2-normalized.
-    Default dim is 512 — the same as memory's hashing embedder
-    (``nomorals.memory.embeddings.Embedder`` default) — so spine
-    vectors and memory hashing vectors live in the same space and
-    their rankings agree. Similarity is meaningful for near-duplicate
-    / topical overlap, and the interface matches the real backends so
-    the spine never branches on backend type. Real backends
-    (wisdom/embeddings) are preferred whenever importable — see
-    :meth:`RetrievalSpine._resolve_embedder`.
+    Signed token-hashed unigrams+bigrams projected to ``dim`` dims,
+    L2-normalized (default 512, ``NM_RETRIEVAL_HASH_DIM``). Same
+    feature recipe as memory's hashing embedder, but NOT the same
+    vector space — rankings agree on topical overlap, vectors are
+    not interchangeable. Similarity is lexical-overlap, not semantic:
+    paraphrase needs a real embedder injected by the composition
+    root (see :meth:`RetrievalSpine._resolve_embedder`).
     """
 
-    def __init__(self, dim: int = 512) -> None:
-        self.dim = dim
+    def __init__(self, dim: int | None = None) -> None:
+        self.dim = dim or _env_int("NM_RETRIEVAL_HASH_DIM", 512)
         self.name = "hash"
 
     def embed(self, texts: list[str]) -> list[list[float]]:
         out: list[list[float]] = []
         for text in texts:
             vec = [0.0] * self.dim
-            for tok in tokenize(text):
-                h = int(hashlib.sha256(tok.encode()).hexdigest(), 16)
-                vec[h % self.dim] += 1.0
-                vec[(h >> 16) % self.dim] += 0.5
+            toks = tokenize(text)
+            # Signed hashing (collisions cancel instead of only adding
+            # false similarity) over stemmed unigrams + bigrams, the
+            # same feature recipe as memory's hashing embedder.
+            feats = [(t, 1.0) for t in toks]
+            feats += [(f"{a} {b}", 0.5) for a, b in zip(toks, toks[1:])]
+            for feat, weight in feats:
+                h = int.from_bytes(
+                    hashlib.blake2b(feat.encode(), digest_size=8).digest(),
+                    "little")
+                sign = 1.0 if (h >> 63) == 0 else -1.0
+                vec[h % self.dim] += sign * weight
             norm = math.sqrt(sum(x * x for x in vec))
             out.append([x / norm for x in vec] if norm else vec)
         return out
@@ -230,25 +281,36 @@ class _DocCorpus:
     def __init__(self, docs: list[dict[str, Any]], name: str = "docs") -> None:
         self.name = name
         self.docs = docs
+        self._toks = [tokenize(d.get("text", "")) for d in docs]
         # IDF over the corpus, computed once.
         df: dict[str, int] = {}
-        for d in docs:
-            for tok in set(tokenize(d.get("text", ""))):
+        for toks in self._toks:
+            for tok in set(toks):
                 df[tok] = df.get(tok, 0) + 1
         n = max(1, len(docs))
-        self._idf = {t: math.log(1.0 + n / (1.0 + c)) for t, c in df.items()}
+        self._idf = {t: math.log(1.0 + (n - c + 0.5) / (c + 0.5))
+                     for t, c in df.items()}
+        self._avg_len = (sum(len(t) for t in self._toks) / n) or 1.0
 
     def keyword(self, query: str, *, top: int) -> list[Hit]:
-        q = tokenize(query)
+        """Real BM25 (tf saturation + length norm; k1/b configurable
+        via NM_RETRIEVAL_BM25_K1 / NM_RETRIEVAL_BM25_B)."""
+        q = set(tokenize(query))
+        k1 = _env_float("NM_RETRIEVAL_BM25_K1", 1.2)
+        b = _env_float("NM_RETRIEVAL_BM25_B", 0.75)
         scored: list[Hit] = []
-        for d in self.docs:
-            toks = tokenize(d.get("text", ""))
+        for d, toks in zip(self.docs, self._toks):
             counts: dict[str, int] = {}
             for t in toks:
-                counts[t] = counts.get(t, 0) + 1
-            score = sum(self._idf.get(t, 0.0)
-                        * (counts.get(t, 0) / max(1, len(toks)))
-                        for t in set(q))
+                if t in q:
+                    counts[t] = counts.get(t, 0) + 1
+            if not counts:
+                continue
+            dl = max(1, len(toks))
+            score = 0.0
+            for t, tf in counts.items():
+                denom = tf + k1 * (1.0 - b + b * dl / self._avg_len)
+                score += self._idf.get(t, 0.0) * tf * (k1 + 1.0) / denom
             if score > 0:
                 scored.append(Hit(
                     key=str(d.get("id", "")),
@@ -305,30 +367,49 @@ class RetrievalSpine:
                 out.append([])
                 missing.append(i)
         if missing:
+            batch = [texts[i] for i in missing]
             if isinstance(backend, HashEmbedder):
-                vecs = backend.embed([texts[i] for i in missing])
-            elif hasattr(backend, "embed_query") and len(missing) == 1:
-                vecs = [backend.embed_query(texts[missing[0]])]
+                vecs = backend.embed(batch)
+            elif hasattr(backend, "embed_many"):
+                # memory Embedder shape: embed(str) / embed_many(list)
+                vecs = backend.embed_many(batch)
             elif hasattr(backend, "embed_documents"):
-                vecs = backend.embed_documents([texts[i] for i in missing])
+                vecs = backend.embed_documents(batch)
+            elif hasattr(backend, "embed_query") and len(batch) == 1:
+                vecs = [backend.embed_query(batch[0])]
             elif hasattr(backend, "embed"):
-                vecs = backend.embed([texts[i] for i in missing])
+                try:
+                    vecs = backend.embed(batch)
+                except TypeError:
+                    vecs = [backend.embed(t) for t in batch]
+                # Brain.embed returns (vector, meta) tuples.
+                vecs = [v[0] if isinstance(v, tuple) else v for v in vecs]
+                if vecs and isinstance(vecs[0], (int, float)):
+                    vecs = [vecs]  # single-text embedder, one missing
             else:  # pragma: no cover - unknown backend shape
-                vecs = HashEmbedder().embed([texts[i] for i in missing])
+                vecs = HashEmbedder().embed(batch)
             for i, vec in zip(missing, vecs):
                 key = hashlib.sha256(
                     f"{getattr(backend, 'name', type(backend).__name__)}"
                     f"|{texts[i]}".encode()).hexdigest()
                 self._embed_cache[key] = vec
                 out[i] = vec
+            cap = _env_int("NM_RETRIEVAL_EMBED_CACHE", 0)  # 0 = unlimited
+            if cap > 0:
+                while len(self._embed_cache) > cap:
+                    self._embed_cache.pop(next(iter(self._embed_cache)))
         return out
 
     # ── per-source search ────────────────────────────────────────────
     def keyword_search(self, corpus: Any, query: str, *,
                        top: int = 10) -> list[Hit]:
         """Lexical search over any corpus shape."""
+        if isinstance(corpus, dict):  # adapt_* dict-of-callables shape
+            corpus = _DictCorpus(corpus)
         if isinstance(corpus, list):
             return _DocCorpus(corpus).keyword(query, top=top)
+        if isinstance(corpus, _DocCorpus):
+            return corpus.keyword(query, top=top)
         if hasattr(corpus, "keyword"):
             hits = corpus.keyword(query, top=top) or []
             return [h if isinstance(h, Hit) else self._coerce(h)
@@ -340,33 +421,56 @@ class RetrievalSpine:
             ans = corpus.ask(query, top=top, mode="keyword")
             return [self._coerce(h, source="keyword")
                     for h in getattr(ans, "passages", [])]
+        if hasattr(corpus, "semantic"):
+            # Degrade, never raise: score the semantic lane's hits
+            # lexically so hybrid still fuses two views.
+            q = set(tokenize(query))
+            hits = self.semantic_search(corpus, query, top=top,
+                                        min_score=0.0)
+            for h in hits:
+                overlap = len(q & set(tokenize(h.text)))
+                h.scores["keyword"] = float(overlap)
+                h.score = float(overlap)
+                h.source = "keyword"
+            return sorted([h for h in hits if h.score > 0],
+                          key=lambda h: (-h.score, h.key))[:top]
         raise TypeError(f"corpus {type(corpus).__name__!r} has no usable "
                         "keyword search (list | search() | ask() | keyword())")
 
     def semantic_search(self, corpus: Any, query: str, *,
                         top: int = 10,
-                        min_score: float = 0.0) -> list[Hit]:
+                        min_score: float | None = None) -> list[Hit]:
         """Dense cosine search. ``min_score`` is the similarity floor:
-        hits below it are dropped, never returned as 'top K of anything'."""
+        hits below it are dropped, never returned as 'top K of
+        anything'. Default floor: NM_RETRIEVAL_MIN_SCORE (0.05)."""
+        if min_score is None:
+            min_score = _min_score_default()
         if not 0.0 <= min_score <= 1.0:
             raise ValueError(f"min_score must be in [0, 1], got {min_score!r}")
+        if isinstance(corpus, dict):
+            corpus = _DictCorpus(corpus)
         if hasattr(corpus, "semantic") and not isinstance(corpus, list):
             hits = corpus.semantic(query, top=top,
                                    min_score=min_score) or []
             return [h if isinstance(h, Hit) else self._coerce(h)
                     for h in hits]
-        if isinstance(corpus, list):
-            adapter = _DocCorpus(corpus)
-            pairs = adapter.texts()
-            if not pairs:
+        if isinstance(corpus, (list, _DocCorpus)):
+            adapter = corpus if isinstance(corpus, _DocCorpus) \
+                else _DocCorpus(corpus)
+            if not adapter.docs:
                 return []
             qvec = self.embed_query(query)
-            vecs = self.embed_docs([t for _, t in pairs])
-            scored = [Hit(key=k, text=t,
-                          score=cosine_sim(qvec, v), source="semantic",
-                          scores={"semantic": cosine_sim(qvec, v)},
-                          provenance={})
-                      for (k, t), v in zip(pairs, vecs)]
+            vecs = self.embed_docs([d.get("text", "")
+                                    for d in adapter.docs])
+            scored = []
+            for d, v in zip(adapter.docs, vecs):
+                sim = cosine_sim(qvec, v)
+                scored.append(Hit(
+                    key=str(d.get("id", "")), text=d.get("text", ""),
+                    score=sim, source="semantic",
+                    scores={"semantic": sim},
+                    provenance={k: val for k, val in d.items()
+                                if k not in ("id", "text")}))
             scored = [h for h in scored if h.score >= min_score]
             scored.sort(key=lambda h: (-h.score, h.key))
             return scored[:top]
@@ -375,15 +479,36 @@ class RetrievalSpine:
                              min_score=min_score)
             return [self._coerce(h, source="semantic")
                     for h in getattr(ans, "passages", [])]
+        if hasattr(corpus, "search") or hasattr(corpus, "keyword"):
+            # Degrade, never raise (books.Library shape: FTS only).
+            # The keyword lane supplies candidates; the spine embeds
+            # and cosine-scores them, so hybrid fuses a real second
+            # view instead of dying on the corpus it was built for.
+            cands = self.keyword_search(corpus, query, top=_overfetch(top))
+            if not cands:
+                return []
+            qvec = self.embed_query(query)
+            vecs = self.embed_docs([h.text for h in cands])
+            scored = []
+            for h, v in zip(cands, vecs):
+                sim = cosine_sim(qvec, v)
+                if sim >= min_score:
+                    scored.append(Hit(
+                        key=h.key, text=h.text, score=sim,
+                        source="semantic", scores={"semantic": sim},
+                        provenance=dict(h.provenance)))
+            scored.sort(key=lambda h: (-h.score, h.key))
+            return scored[:top]
         raise TypeError(f"corpus {type(corpus).__name__!r} has no usable "
                         "semantic search")
 
     # ── fused search ─────────────────────────────────────────────────
     def search(self, query: str, corpora: Any, *,
                top: int = 5, mode: str = "hybrid",
-               min_score: float = 0.0, diversify: bool = False,
-               mmr_lambda: float = 0.6,
+               min_score: float | None = None, diversify: bool = False,
+               mmr_lambda: float | None = None,
                weights: tuple[float, float] = (1.0, 1.0),
+               rrf_k: int | None = None,
                ) -> list[Hit]:
         """Full spine: embed → keyword + semantic → RRF fuse → rerank.
 
@@ -400,23 +525,45 @@ class RetrievalSpine:
             corpora = [corpora]  # a single doc-list corpus, not a list of corpora
         if not isinstance(corpora, list):
             corpora = [corpora]
+        if mmr_lambda is None:
+            mmr_lambda = _env_float("NM_RETRIEVAL_MMR_LAMBDA", 0.6)
+        fetch = _overfetch(top)
         kw_hits: list[Hit] = []
         sem_hits: list[Hit] = []
-        for corpus in corpora:
+        multi = len(corpora) > 1
+        _used_names: set[str] = set()
+        for idx, corpus in enumerate(corpora):
+            if isinstance(corpus, list):
+                corpus = _DocCorpus(corpus)  # share IDF/tokenize
+            name = (getattr(corpus, "name", None)
+                    or type(corpus).__name__.lower())
+            if name in _used_names:
+                name = f"{name}{idx}"
+            _used_names.add(name)
+            lanes: list[Hit] = []
             if mode in ("keyword", "hybrid"):
-                kw_hits.extend(self.keyword_search(corpus, query,
-                                                   top=top * 3))
+                lanes += self.keyword_search(corpus, query, top=fetch)
+                kw_hits.extend(lanes)
             if mode in ("semantic", "hybrid"):
-                sem_hits.extend(self.semantic_search(corpus, query,
-                                                     top=top * 3,
-                                                     min_score=min_score))
+                sem = self.semantic_search(corpus, query, top=fetch,
+                                           min_score=min_score)
+                lanes += sem
+                sem_hits.extend(sem)
+            if multi:
+                # Namespace keys per corpus (docstring contract):
+                # same id in two corpora must not fuse into one hit.
+                for h in lanes:
+                    if not h.key.startswith(f"{name}:"):
+                        h.key = f"{name}:{h.key}"
+                    h.provenance.setdefault("corpus", name)
         if mode == "keyword":
             ranked = sorted(kw_hits, key=lambda h: (-h.score, h.key))
             fused = ranked
         elif mode == "semantic":
             fused = sorted(sem_hits, key=lambda h: (-h.score, h.key))
         else:
-            fused = self._fuse(kw_hits, sem_hits, weights=weights)
+            fused = self._fuse(kw_hits, sem_hits, weights=weights,
+                               rrf_k=rrf_k)
         if diversify:
             fused = mmr_rerank(fused, top=top, lambda_=mmr_lambda)
         else:
@@ -426,7 +573,8 @@ class RetrievalSpine:
         return fused
 
     def _fuse(self, kw: list[Hit], sem: list[Hit],
-              *, weights: tuple[float, float]) -> list[Hit]:
+              *, weights: tuple[float, float],
+              rrf_k: int | None = None) -> list[Hit]:
         by_key: dict[str, Hit] = {}
         for h in kw:
             by_key.setdefault(h.key, Hit(
@@ -446,7 +594,10 @@ class RetrievalSpine:
             kw, key=lambda h: (-h.score, h.key))]
         sem_rank = [h.key for h in sorted(
             sem, key=lambda h: (-h.score, h.key))]
-        fused_scores = rrf_fuse([kw_rank, sem_rank], weights=list(weights))
+        if rrf_k is None:
+            rrf_k = _env_int("NM_RETRIEVAL_RRF_K", 60)
+        fused_scores = rrf_fuse([kw_rank, sem_rank], k=rrf_k,
+                                weights=list(weights))
         out = []
         for key, score in fused_scores.items():
             hit = by_key[key]
@@ -467,8 +618,21 @@ class RetrievalSpine:
         else:
             d = {"text": str(raw)}
         text = (d.get("passage") or d.get("snippet") or d.get("text") or "")
-        key = str(d.get("book_slug") or d.get("work") or d.get("key")
-                  or d.get("book") or text[:40])
+        base = str(d.get("book_slug") or d.get("work") or d.get("key")
+                   or d.get("book") or d.get("id") or "")
+        # Passage-unique key: several passages from one book/work must
+        # not collapse into a single fused hit.
+        discriminator = next(
+            (str(d[f]) for f in ("passage_id", "chunk_id", "id",
+                                 "chapter", "section", "offset", "page")
+             if d.get(f) not in (None, "")), "")
+        if base and discriminator and discriminator != base:
+            key = f"{base}#{discriminator}"
+        elif base:
+            digest = hashlib.sha256(text.encode()).hexdigest()[:8]
+            key = f"{base}#{digest}" if text else base
+        else:
+            key = text[:40]
         score = float(d.get("score", 0.0) or 0.0)
         return Hit(key=key, text=text, score=score,
                    source=source or str(d.get("source", "")),
@@ -478,16 +642,47 @@ class RetrievalSpine:
                                             "text", "score")})
 
 
-def adapt_library(library: Any) -> dict[str, Callable[..., Any]]:
-    """Expose a books.Library as spine-compatible callables (no subclass)."""
-    return {
-        "search": lambda q, top=10: library.search(q, top=top),
-    }
+class _DictCorpus:
+    """Adapt a dict-of-callables (the historic adapt_* shape) into an
+    object the spine's hasattr dispatch can actually use."""
+
+    def __init__(self, mapping: dict[str, Callable[..., Any]],
+                 name: str = "dict") -> None:
+        self.name = name
+        for attr in ("search", "ask", "keyword", "semantic"):
+            if callable(mapping.get(attr)):
+                setattr(self, attr, mapping[attr])
 
 
-def adapt_corpus(corpus: Any) -> dict[str, Callable[..., Any]]:
-    """Expose a CanonCorpus as spine-compatible callables (no subclass)."""
-    return {
-        "ask": lambda q, top=5, mode="keyword", **kw: corpus.ask(
-            q, top=top, mode=mode, **kw),
-    }
+class _LibraryCorpus:
+    name = "books"
+
+    def __init__(self, library: Any) -> None:
+        self._library = library
+
+    def search(self, query: str, top: int = 10) -> Any:
+        return self._library.search(query, top=top)
+
+
+class _CanonCorpus:
+    name = "wisdom"
+
+    def __init__(self, corpus: Any) -> None:
+        self._corpus = corpus
+
+    def ask(self, query: str, top: int = 5, mode: str = "keyword",
+            **kw: Any) -> Any:
+        return self._corpus.ask(query, top=top, mode=mode, **kw)
+
+
+def adapt_library(library: Any) -> _LibraryCorpus:
+    """Expose a books.Library as a spine corpus (no subclass).
+
+    Hybrid/semantic modes degrade through the spine's embed-the-
+    candidates lane, since Library itself is FTS-only."""
+    return _LibraryCorpus(library)
+
+
+def adapt_corpus(corpus: Any) -> _CanonCorpus:
+    """Expose a CanonCorpus as a spine corpus (no subclass)."""
+    return _CanonCorpus(corpus)

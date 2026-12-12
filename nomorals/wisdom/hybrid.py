@@ -45,11 +45,14 @@ def weighted_rrf(rankings: list[list[Hashable]], *,
         raise ValueError(
             f"weights length {len(weights)} != rankings length "
             f"{len(rankings)}")
-    fused: dict[Hashable, float] = {}
-    for ranking, weight in zip(rankings, weights):
-        for rank, key in enumerate(ranking, start=1):
-            fused[key] = fused.get(key, 0.0) + weight / (k + rank)
-    return fused
+    # Delegate to the one retrieval spine (queue #8 unification):
+    # spine scores weight/(k+rank+1) with 0-based rank, this module
+    # historically weight/(k+rank) with 1-based rank — identical
+    # scores at the same k, so wisdom and the spine cannot drift.
+    from ..retrieval.spine import rrf_fuse as _spine_rrf
+
+    return _spine_rrf([list(r) for r in rankings], k=k,
+                      weights=weights)
 
 
 def fuse_hits(keyword_hits: list[Any], semantic_hits: list[Any], *,

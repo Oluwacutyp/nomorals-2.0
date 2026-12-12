@@ -239,7 +239,8 @@ def register(registry: Any) -> None:
         engines = ordered_search_engines(reg) if reg is not None \
             else list(_SEARCH_ENGINES)
         results, engines_used, engines_failed = _run_engines(
-            search_client, needle, registry=reg, engines=engines)
+            search_client, needle, registry=reg, engines=engines,
+            freshness=freshness)
         # No click-tracking URL leaves the search layer: every result
         # names the real destination, so downstream fetchers never chase
         # a tracker into its host's robots.txt.
@@ -252,6 +253,10 @@ def register(registry: Any) -> None:
             "engines": engines_used,
             "engines_tried": engines,
             "engines_failed": engines_failed,
+            "freshness": freshness,
+            "freshness_applied": [e for e in engines
+                                  if e in _FRESHNESS_PARAMS]
+            if freshness in ("d", "w", "m", "y") else [],
             "results": results[:max_results],
         }
 
@@ -858,8 +863,18 @@ _ENGINE_CHROME_HOSTS = (
 )
 
 
-def _engine_url(engine: str, encoded: str) -> str:
-    return {
+#: Engines with a real recency parameter, by freshness code d|w|m|y.
+_FRESHNESS_PARAMS = {
+    "duckduckgo": lambda f: f"&df={f}",
+    "duckduckgo-lite": lambda f: f"&df={f}",
+    "brave": lambda f: f"&tf=p{f}",
+    "bing": lambda f: "&qft=+filterui:age-lt" + {
+        "d": "1440", "w": "10080", "m": "43200", "y": "525600"}[f],
+}
+
+
+def _engine_url(engine: str, encoded: str, freshness: str = "") -> str:
+    url = {
         "duckduckgo": f"https://html.duckduckgo.com/html/?q={encoded}",
         "duckduckgo-lite": f"https://lite.duckduckgo.com/lite/?q={encoded}",
         "bing": f"https://www.bing.com/search?q={encoded}&count=10",
@@ -871,6 +886,9 @@ def _engine_url(engine: str, encoded: str) -> str:
         "brave": f"https://search.brave.com/search?q={encoded}",
         "qwant": f"https://www.qwant.com/?q={encoded}&t=web",
     }[engine]
+    if freshness in ("d", "w", "m", "y") and engine in _FRESHNESS_PARAMS:
+        url += _FRESHNESS_PARAMS[engine](freshness)
+    return url
 
 
 def _engine_parser(engine: str) -> Any:
@@ -905,7 +923,8 @@ def _grown_engine_url(reg: Any, engine: str, encoded: str) -> str:
 
 def _run_engines(client: Any, needle: str, *,
                  registry: Any = None,
-                 engines: Any = None) -> tuple[
+                 engines: Any = None,
+                 freshness: str = "") -> tuple[
         list[dict[str, str]], list[str], list[str]]:
     """Run ALL engines, merge results.  One engine failing or returning
     nothing never ends the search — the chain continues through all of
@@ -932,7 +951,7 @@ def _run_engines(client: Any, needle: str, *,
             # descriptor's template; seed engines from the table.
             url = _grown_engine_url(registry, engine, encoded) \
                 if engine.startswith(_GROWN_ENGINE_PREFIX) \
-                else _engine_url(engine, encoded)
+                else _engine_url(engine, encoded, freshness)
             response = client.get(url)
         except Exception as exc:  # noqa: BLE001 - try the next engine
             _log.debug("search engine %s failed: %s", engine,

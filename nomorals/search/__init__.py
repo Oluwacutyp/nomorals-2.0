@@ -27,6 +27,7 @@ from .adaptive import (
     normalize_query,
 )
 from .federated import federated_search, list_sources, parse_date
+from .status import render_search_status, search_status
 from .model import (
     SearchResponse,
     SearchResult,
@@ -107,6 +108,8 @@ __all__ = [
     "web_backends_configured",
     "SOURCE_SPECS",
     "federated_search",
+    "search_status",
+    "render_search_status",
     "list_sources",
     "parse_date",
     "build_adapters",

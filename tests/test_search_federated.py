@@ -83,10 +83,20 @@ class FederatedTests(unittest.TestCase):
         self.assertEqual(code.calls, [])
 
     def test_zero_hits_names_searched_sources(self):
+        # Default fan-out is local-web (OSINT/browser explicit-only);
+        # NM_SEARCH_FANOUT=all restores the historic 28-source set.
         resp = federated_search("q", adapters=_adapters())
         self.assertEqual(resp.hits, [])
-        self.assertEqual(resp.sources_searched, valid_source_names())
+        self.assertEqual(resp.sources_searched,
+                         [n for n in valid_source_names()
+                          if not n.startswith("osint_")])
         self.assertEqual(resp.sources_skipped, {})
+        os.environ["NM_SEARCH_FANOUT"] = "all"
+        try:
+            resp = federated_search("q", adapters=_adapters())
+            self.assertEqual(resp.sources_searched, valid_source_names())
+        finally:
+            del os.environ["NM_SEARCH_FANOUT"]
 
     def test_source_selection(self):
         mem = FakeAdapter(hits=[_hit("memory", "memory", "m1", 1.0)])
@@ -161,9 +171,13 @@ class FederatedTests(unittest.TestCase):
         with self.assertRaises(SearchError):
             federated_search("q", limit=0, adapters=_adapters())
 
-    def test_needs_context_or_adapters(self):
-        with self.assertRaises(SearchError):
-            federated_search("q", context=None)
+    def test_context_free_search_is_honest(self):
+        # context=None builds env-configured adapters; local sources
+        # probe-report unavailable instead of raising (dev-answer
+        # retrieval silently never ran under the old raise).
+        resp = federated_search("q", context=None,
+                                sources=["web_tavily", "memory"])
+        self.assertIn("web_tavily", resp.sources_skipped)
 
 
 class ParseDateTests(unittest.TestCase):

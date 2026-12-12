@@ -315,7 +315,27 @@ class RuntimeSearchMixin:
             return refusal
         query = (tail or "").strip()
         if not query:
-            return "usage: /search <what to research>"
+            return ("usage: /search <what to research>\n"
+                    "`/search all <query>` — federated: memory, books, "
+                    "wisdom, docs, code, web\n"
+                    "`/search local <query>` — federated, local sources "
+                    "only\n"
+                    "`/search status` — which backends are configured")
+        # Federated sub-verbs (queue #8): /search was web-research
+        # only while the federated layer was CLI/API-only. Exact
+        # single-word status/sources/backends + all/local prefixes;
+        # anything else keeps the historic research behaviour.
+        if mode == "quick":
+            low = query.lower()
+            if low in ("status", "sources", "backends"):
+                from ...search.status import (
+                    render_search_status, search_status)
+                return render_search_status(search_status(self.context))
+            for prefix, local_only in (("all ", False), ("local ", True)):
+                if low.startswith(prefix) and query[len(prefix):].strip():
+                    return self._control_search_federated(
+                        query[len(prefix):].strip(),
+                        local_only=local_only)
         if mode == "deep" and not power_mode_for(self.context).active:
             return "deep research is a power-mode capability: /power on <key> first"
         chat = self._ref_from_key(chat_key)
@@ -341,6 +361,44 @@ class RuntimeSearchMixin:
         return self._send_long_checked(
             chat.platform, chat, text,
             title="search", frame_title="search")  # report already delivered in chunks
+
+    def _control_search_federated(self, query: str, *,
+                                  local_only: bool = False) -> str:
+        """Federated search surface: everything Devon knows, fused,
+        with skipped sources named — never silent."""
+        from ...search.federated import federated_search
+        from ...search.sources import valid_source_names
+
+        sources = None
+        if local_only:
+            sources = [n for n in valid_source_names()
+                       if not n.startswith(("web_", "osint_"))]
+        try:
+            resp = federated_search(query, context=self.context,
+                                    sources=sources, limit=10)
+        except Exception as exc:  # noqa: BLE001
+            return f"federated search failed: {exc}"
+        lines = [f"🔎 {'local' if local_only else 'federated'} "
+                 f"search: {query[:90]}"]
+        if resp.hits:
+            for hit in resp.hits:
+                lines.append(
+                    f"  [{hit.source}/{hit.type} {hit.score:.2f}] "
+                    f"{hit.title[:90]}")
+                if hit.snippet:
+                    lines.append(f"      {hit.snippet[:180]}")
+        else:
+            lines.append("  no matches")
+        searched = ", ".join(resp.sources_searched) or "(none)"
+        lines.append(f"searched: {searched}")
+        if resp.sources_skipped:
+            skipped = "; ".join(
+                f"{k} ({v})" for k, v in
+                list(resp.sources_skipped.items())[:6])
+            lines.append(f"skipped: {skipped}")
+        lines.append("`/search status` · `/search local <query>` · "
+                     "`/search <query>` for web research")
+        return "\n".join(lines)
 
     @staticmethod
     def _format_search_report(report: dict, query: str, mode: str, elapsed: float) -> str:
