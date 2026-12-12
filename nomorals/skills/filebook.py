@@ -41,6 +41,8 @@ from typing import Any
 
 __all__ = [
     "PROMOTE_AFTER_SUCCESSES",
+    "promote_after_successes",
+    "route_limit",
     "SkillDoc",
     "FileSkillLibrary",
     "parse_skill_text",
@@ -56,6 +58,28 @@ log = logging.getLogger(__name__)
 #: this many distinct missions that went on to succeed.  Below that it
 #: stays a draft: routable, but labelled unproven wherever it surfaces.
 PROMOTE_AFTER_SUCCESSES = 2
+
+
+def promote_after_successes() -> int:
+    """Draft auto-promote threshold: ``NM_SKILL_PROMOTE_AFTER``
+    (default :data:`PROMOTE_AFTER_SUCCESSES`; ``0`` = promote on the
+    first successful settle — no waiting period)."""
+    from .manifest import env_cap
+    cap = env_cap("NM_SKILL_PROMOTE_AFTER", PROMOTE_AFTER_SUCCESSES)
+    return 0 if cap is None else cap
+
+
+def route_limit(limit: int | None = None) -> int | None:
+    """Route result cap: explicit ``limit`` wins; otherwise
+    ``NM_SKILL_ROUTE_LIMIT`` (default 3; ``0`` = unlimited → None)."""
+    if limit is not None:
+        return None if int(limit) <= 0 else int(limit)
+    from .manifest import env_cap
+    return env_cap("NM_SKILL_ROUTE_LIMIT", 3)
+
+
+#: Subdirectories of a library root that are machinery, not bundles.
+_RESERVED_DIRS = frozenset({"drafts", "disabled", "compiled"})
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 _STOPWORDS = frozenset({
@@ -112,7 +136,7 @@ class SkillDoc:
     def is_draft(self) -> bool:
         return self.origin == "draft"
 
-    def bundle_files(self, *, limit: int = 200) -> tuple[str, ...]:
+    def bundle_files(self, *, limit: int | None = None) -> tuple[str, ...]:
         """Companion files in this skill's bundle directory, as
         paths relative to the bundle root, sorted.  Every file
         counts — ``scripts/``, ``examples/``, ``resources/``,
@@ -125,9 +149,15 @@ class SkillDoc:
             return ()
         out = []
         for path in sorted(root.rglob("*")):
-            if path.is_file() and path.name != "SKILL.md":
+            # Only the bundle's own SKILL.md is the doc itself; nested
+            # SKILL.md files are companion content and must list.
+            if path.is_file() and path != root / "SKILL.md":
                 out.append(path.relative_to(root).as_posix())
-        return tuple(out[:limit])
+        # NM_SKILL_BUNDLE_FILES caps the listing (default 200, 0 = all)
+        if limit is None:
+            from .manifest import env_cap
+            limit = env_cap("NM_SKILL_BUNDLE_FILES", 200)
+        return tuple(out if limit is None or limit <= 0 else out[:limit])
 
     def header(self) -> str:
         label = " (draft skill — unproven)" if self.is_draft else ""
@@ -247,21 +277,30 @@ class FileSkillLibrary:
         self.seed_dir = Path(seed_dir) if seed_dir else seed_library_dir()
         self.user_dir = Path(user_dir) if user_dir else user_skills_dir()
         self._cache: list[SkillDoc] | None = None
+        self._cache_sig: tuple | None = None
 
     # -- scanning -----------------------------------------------------
 
     def _scan_root(self, root: Path, origin: str) -> list[SkillDoc]:
         """One root's docs: flat ``*.md`` files plus directory
-        bundles (``<dir>/SKILL.md``), one level only — a nested
-        skill pack (``<pack>/skills/<name>/SKILL.md``) stays
-        unrouted, one skill, as its flat twin already says.
+        bundles, one level only — a nested skill pack
+        (``<pack>/skills/<name>/SKILL.md``) stays unrouted, one skill,
+        as its flat twin already says.
 
-        At most one doc per id: a flat file wins the doc when
-        both carry the same id (the flat text is the routed,
-        Devon-adapted copy), and the bundle directory then
-        attaches to it as its companion store."""
+        At most one doc per id: a flat file wins the doc when both
+        carry the same id (the flat text is the routed, Devon-adapted
+        copy), and the bundle directory then attaches to it as its
+        companion store — including bundles with **no** ``SKILL.md``
+        at all (vendored trees like ``anatomy/`` whose flat twin
+        ``anatomy.md`` is the doc; ~740 companion files were
+        unreachable before this attach existed).  A bundle with
+        neither ``SKILL.md`` nor a flat twin gets a synthesized doc
+        from its README/INDEX (or a generated listing) so it is
+        routable instead of invisible."""
         flat: dict[str, SkillDoc] = {}
         bundles: dict[str, SkillDoc] = {}
+        if not root.is_dir():
+            return []
         for path in sorted(root.glob("*.md")):
             if path.name.upper() == "INDEX.MD":
                 continue
@@ -269,25 +308,153 @@ class FileSkillLibrary:
             if doc is not None:
                 flat[doc.id] = doc
         for sub in sorted(p for p in root.iterdir() if p.is_dir()):
+            if sub.name in _RESERVED_DIRS or sub.name.startswith("."):
+                continue
             skill_path = sub / "SKILL.md"
-            if not skill_path.is_file():
-                continue
-            doc = self._read(skill_path, origin)
-            if doc is None:
-                continue
-            bundles[doc.id] = SkillDoc(
-                **{**doc.__dict__, "bundle_dir": str(sub)})
+            if skill_path.is_file():
+                doc = self._read(skill_path, origin)
+                if doc is not None:
+                    bundles[doc.id] = SkillDoc(
+                        **{**doc.__dict__, "bundle_dir": str(sub)})
+                    continue
+            # No (usable) SKILL.md: attach to the flat twin named
+            # after the directory, else synthesize a doc for it.
+            if sub.name in flat and not flat[sub.name].bundle_dir:
+                flat[sub.name] = SkillDoc(
+                    **{**flat[sub.name].__dict__,
+                       "bundle_dir": str(sub)})
+            elif sub.name not in flat and sub.name not in bundles:
+                synth = self._synthesize_bundle_doc(sub, origin)
+                if synth is not None:
+                    bundles[synth.id] = synth
         for doc_id, bundle in bundles.items():
             if doc_id in flat:
-                flat[doc_id] = SkillDoc(
-                    **{**flat[doc_id].__dict__,
-                       "bundle_dir": bundle.bundle_dir})
+                if not flat[doc_id].bundle_dir:
+                    flat[doc_id] = SkillDoc(
+                        **{**flat[doc_id].__dict__,
+                           "bundle_dir": bundle.bundle_dir})
             else:
                 flat[doc_id] = bundle
         return list(flat.values())
 
+    @staticmethod
+    def _synthesize_bundle_doc(sub: Path, origin: str) -> SkillDoc | None:
+        """A routable doc for a bundle dir with no SKILL.md/flat twin.
+
+        Title/summary/body come from README.md or INDEX.md when the
+        bundle ships one; otherwise a generated listing of its
+        top-level entries.  Topics/triggers derive from the directory
+        name and its immediate subdirectories so routing can find it.
+        The seed tree is only ever read, never written."""
+        try:
+            entries = sorted(sub.iterdir())
+        except OSError:
+            return None
+        if not entries:
+            return None
+        # A lone README in an otherwise empty directory is not a
+        # skill bundle, and a pure nested pack (only skills/<name>/
+        # SKILL.md inside) stays unrouted as one skill — synthesize
+        # only for dirs carrying companion content: a README/INDEX,
+        # or companion subdirectories (commands/, scripts/, ...).
+        file_total = sum(1 for p in sub.rglob("*") if p.is_file())
+        if file_total < 3:
+            return None
+        companion_dirs = {"commands", "scripts", "references",
+                          "examples", "resources", "guides", "kit",
+                          "template", "disclosed-reports"}
+        has_readme = any((sub / name).is_file() for name in
+                         ("README.md", "INDEX.md", "readme.md"))
+        if not has_readme and not any(
+                e.is_dir() and e.name in companion_dirs
+                for e in entries):
+            return None
+        readme = next((sub / name for name in
+                       ("README.md", "INDEX.md", "readme.md")
+                       if (sub / name).is_file()), None)
+        title = sub.name.replace("-", " ").replace("_", " ").title()
+        summary = ""
+        body = ""
+        if readme is not None:
+            try:
+                text = readme.read_text(encoding="utf-8",
+                                        errors="replace")
+            except OSError:
+                text = ""
+            body = text.strip()
+            for line in text.splitlines():
+                stripped = line.strip()
+                if stripped.startswith("# ") and len(stripped) > 2:
+                    title = stripped[2:].strip()
+                    break
+            for para in re.split(r"\n\s*\n", text):
+                cleaned = " ".join(
+                    ln.strip().lstrip("#").strip()
+                    for ln in para.splitlines() if ln.strip())
+                if cleaned and not cleaned.startswith(("[", "!", "<")):
+                    summary = cleaned[:300]
+                    break
+        file_count = sum(1 for p in sub.rglob("*") if p.is_file())
+        if not summary:
+            summary = (f"Vendored skill bundle '{sub.name}' — "
+                       f"{file_count} companion files (scripts, "
+                       f"references, examples) under {sub.name}/.")
+        if not body:
+            listing = "\n".join(
+                f"- {e.name}{'/' if e.is_dir() else ''}" for e in entries)
+            body = (f"# {title}\n\n{summary}\n\n"
+                    f"Bundle contents:\n{listing}\n")
+        sub_names = [e.name for e in entries if e.is_dir()]
+        topics = tuple(dict.fromkeys(
+            [sub.name, *sub_names]))
+        triggers = tuple(dict.fromkeys(
+            [sub.name.replace("-", " "), sub.name, *sub_names]))
+        return SkillDoc(
+            id=sub.name, title=title, summary=summary, topics=topics,
+            triggers=triggers, body=body,
+            path=str(readme) if readme else str(sub),
+            origin=origin, bundle_dir=str(sub))
+
+    def _signature(self) -> tuple:
+        """Cheap mtime signature of everything the scan reads: root
+        dirs, flat ``*.md`` files, bundle dirs and their SKILL.md /
+        README.  Lets route/list notice on-disk edits without a
+        manual invalidate() (the cache previously never expired)."""
+        sig: list[tuple[str, int, int]] = []
+        roots = [self.seed_dir, self.user_dir, self.user_dir / "drafts"]
+        for root in roots:
+            try:
+                st = root.stat()
+                sig.append((str(root), st.st_mtime_ns, 0))
+            except OSError:
+                sig.append((str(root), -1, 0))
+                continue
+            try:
+                children = sorted(root.iterdir())
+            except OSError:
+                continue
+            for child in children:
+                try:
+                    st = child.stat()
+                except OSError:
+                    continue
+                if child.is_file() and child.suffix == ".md":
+                    sig.append((str(child), st.st_mtime_ns, st.st_size))
+                elif child.is_dir():
+                    sig.append((str(child), st.st_mtime_ns, 0))
+                    for name in ("SKILL.md", "README.md", "INDEX.md"):
+                        probe = child / name
+                        try:
+                            pst = probe.stat()
+                            sig.append((str(probe), pst.st_mtime_ns,
+                                        pst.st_size))
+                        except OSError:
+                            pass
+        return tuple(sig)
+
     def _scan(self) -> list[SkillDoc]:
-        if self._cache is not None:
+        signature = self._signature()
+        if self._cache is not None and signature == self._cache_sig:
             return self._cache
         docs: list[SkillDoc] = []
         for root, origin in ((self.seed_dir, "seed"), (self.user_dir, "user")):
@@ -297,6 +464,7 @@ class FileSkillLibrary:
         if drafts.is_dir():
             docs.extend(self._scan_root(drafts, "draft"))
         self._cache = docs
+        self._cache_sig = signature
         return docs
 
     @staticmethod
@@ -309,6 +477,7 @@ class FileSkillLibrary:
 
     def invalidate(self) -> None:
         self._cache = None
+        self._cache_sig = None
 
     def docs(self, *, include_drafts: bool = True) -> list[SkillDoc]:
         all_docs = self._scan()
@@ -360,7 +529,7 @@ class FileSkillLibrary:
             score *= 0.8
         return score
 
-    def route(self, query: str, *, limit: int = 3,
+    def route(self, query: str, *, limit: int | None = None,
               include_drafts: bool = True) -> list[tuple[SkillDoc, float]]:
         """Rank skills for a task text.  Deterministic: score desc,
         then id asc.  Zero-score docs are noise and never returned."""
@@ -373,7 +542,8 @@ class FileSkillLibrary:
             if value > 0:
                 scored.append((doc, value))
         scored.sort(key=lambda pair: (-pair[1], pair[0].id))
-        return scored[:max(0, limit)]
+        cap = route_limit(limit)
+        return scored if cap is None else scored[:cap]
 
     def search(self, text: str) -> list[SkillDoc]:
         needle = str(text or "").lower()
@@ -454,7 +624,7 @@ class FileSkillLibrary:
                 if origin != "draft":
                     continue
                 if len(self._successful_missions(skill_id)) \
-                        >= PROMOTE_AFTER_SUCCESSES:
+                        >= promote_after_successes():
                     result = self.promote(skill_id)
                     if result.get("ok"):
                         promoted.append(skill_id)
@@ -475,7 +645,7 @@ class FileSkillLibrary:
         return {"skill_id": skill_id,
                 "successful_missions": len(
                     self._successful_missions(skill_id)),
-                "needed": PROMOTE_AFTER_SUCCESSES}
+                "needed": promote_after_successes()}
 
     # -- writes ---------------------------------------------------------
 
@@ -567,6 +737,134 @@ class FileSkillLibrary:
         self.write_user_index()
         return {"ok": True, "skill_id": target_id, "path": str(path),
                 "version": version}
+
+    # -- delete / disable (user library only; seed is read-only) ------
+
+    def _user_doc(self, skill_id: str) -> SkillDoc | None:
+        """The user/draft doc for an id (never the seed copy)."""
+        draft = self.get_draft(skill_id)
+        if draft is not None:
+            return draft
+        for doc in self._scan():
+            if doc.id == skill_id and doc.origin == "user":
+                return doc
+        return None
+
+    def delete_doc(self, skill_id: str) -> dict[str, Any]:
+        """Delete a user-library (or draft) doc: flat file or whole
+        bundle directory.  Seed docs are read-only and refused
+        honestly — shadow one with a user copy, or disable the user
+        copy; the repo tree is never written.  Deleting a user copy
+        that shadows a seed doc un-shadows the seed (reported)."""
+        doc = self._user_doc(skill_id)
+        if doc is None:
+            seed = self.get(skill_id)
+            if seed is not None and seed.origin == "seed":
+                return {"ok": False, "skill_id": skill_id,
+                        "reason": "seed skill is read-only (shipped in "
+                                  "the repo); write a user copy to "
+                                  "shadow it instead"}
+            return {"ok": False, "skill_id": skill_id,
+                    "reason": f"no user skill doc {skill_id!r}"}
+        removed: list[str] = []
+        if doc.bundle_dir:
+            shutil.rmtree(doc.bundle_dir, ignore_errors=True)
+            removed.append(doc.bundle_dir)
+        if doc.path and Path(doc.path).is_file() and \
+                not doc.bundle_dir:
+            with contextlib.suppress(OSError):
+                Path(doc.path).unlink()
+                removed.append(doc.path)
+        # A flat twin may also exist beside a deleted bundle.
+        flat = (self.user_dir / "drafts" / f"{skill_id}.md"
+                if doc.origin == "draft"
+                else self.user_dir / f"{skill_id}.md")
+        if flat.is_file():
+            with contextlib.suppress(OSError):
+                flat.unlink()
+                removed.append(str(flat))
+        self.invalidate()
+        seed_back = self.get(skill_id)
+        return {"ok": True, "skill_id": skill_id, "origin": doc.origin,
+                "removed": removed,
+                "seed_unshadowed": bool(seed_back
+                                        and seed_back.origin == "seed")}
+
+    def disable_doc(self, skill_id: str) -> dict[str, Any]:
+        """Disable a user doc by moving it under ``disabled/`` (not
+        scanned, not routed); :meth:`enable_doc` moves it back.
+        Seed docs cannot be disabled — they are read-only; a user
+        copy shadowing one can be."""
+        doc = self._user_doc(skill_id)
+        if doc is None:
+            seed = self.get(skill_id)
+            if seed is not None and seed.origin == "seed":
+                return {"ok": False, "skill_id": skill_id,
+                        "reason": "seed skill is read-only and cannot "
+                                  "be disabled; shadow it with a user "
+                                  "copy first"}
+            return {"ok": False, "skill_id": skill_id,
+                    "reason": f"no user skill doc {skill_id!r}"}
+        disabled_dir = self.user_dir / "disabled"
+        disabled_dir.mkdir(parents=True, exist_ok=True)
+        moved: list[str] = []
+        try:
+            if doc.bundle_dir and Path(doc.bundle_dir).is_dir():
+                dest = disabled_dir / Path(doc.bundle_dir).name
+                if dest.exists():
+                    shutil.rmtree(dest)
+                shutil.move(doc.bundle_dir, str(dest))
+                moved.append(str(dest))
+            elif doc.path and Path(doc.path).is_file():
+                dest = disabled_dir / Path(doc.path).name
+                shutil.move(doc.path, str(dest))
+                moved.append(str(dest))
+        except OSError as exc:
+            return {"ok": False, "skill_id": skill_id,
+                    "reason": f"disable failed: {exc}"}
+        self.invalidate()
+        return {"ok": True, "skill_id": skill_id, "origin": doc.origin,
+                "disabled": True, "moved_to": moved}
+
+    def enable_doc(self, skill_id: str) -> dict[str, Any]:
+        """Move a disabled user doc back into the live user library."""
+        disabled_dir = self.user_dir / "disabled"
+        bundle = disabled_dir / skill_id
+        flat = disabled_dir / f"{skill_id}.md"
+        try:
+            if bundle.is_dir():
+                dest = self.user_dir / skill_id
+                if dest.exists():
+                    return {"ok": False, "skill_id": skill_id,
+                            "reason": f"{dest} already exists"}
+                shutil.move(str(bundle), str(dest))
+                moved = str(dest)
+            elif flat.is_file():
+                dest = self.user_dir / f"{skill_id}.md"
+                if dest.exists():
+                    return {"ok": False, "skill_id": skill_id,
+                            "reason": f"{dest} already exists"}
+                shutil.move(str(flat), str(dest))
+                moved = str(dest)
+            else:
+                return {"ok": False, "skill_id": skill_id,
+                        "reason": f"no disabled skill doc {skill_id!r}"}
+        except OSError as exc:
+            return {"ok": False, "skill_id": skill_id,
+                    "reason": f"enable failed: {exc}"}
+        self.invalidate()
+        return {"ok": True, "skill_id": skill_id, "disabled": False,
+                "moved_to": moved}
+
+    def disabled_docs(self) -> list[str]:
+        """Ids currently parked under ``disabled/``."""
+        disabled_dir = self.user_dir / "disabled"
+        if not disabled_dir.is_dir():
+            return []
+        out = []
+        for entry in sorted(disabled_dir.iterdir()):
+            out.append(entry.stem if entry.suffix == ".md" else entry.name)
+        return out
 
     def write_user_index(self) -> Path:
         self.user_dir.mkdir(parents=True, exist_ok=True)

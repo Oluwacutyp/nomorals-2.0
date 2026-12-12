@@ -2331,10 +2331,15 @@ class RuntimeExpressionMixin:
         a lesson in plain words. The list also publishes a
         living card (family "skills") whose buttons open skills in
         place — the same Living Chat surface as everything else."""
-        library = self._skillbook()
         text = " ".join(str(tail or "").split()).strip()
         parts = text.split()
         verb = parts[0].lower() if parts else "list"
+        if verb in ("pkg", "package", "packages"):
+            # Executable skill packages — their own namespace, so
+            # every filebook verb below keeps its exact meaning.
+            return self._control_skill_packages(
+                text[len(parts[0]):].strip(), message)
+        library = self._skillbook()
         if verb == "show" and len(parts) >= 2:
             doc = library.load(parts[1])
             if doc is None:
@@ -2486,6 +2491,311 @@ class RuntimeExpressionMixin:
                 host.publish(card, chat)
         except Exception as exc:  # noqa: BLE001 - card is garnish
             record_failure("skills.card", exc)
+
+    # ── plugins + skill packages (docs/PLUGINS_SKILLS.md) ──────────
+    def _plugin_bridge(self):  # type: ignore[no-untyped-def]
+        """The live PluginBridge, or None (absent organ). Published
+        bridge first, constructed on demand otherwise — the same
+        resolution the ``plugin`` brain tool uses."""
+        try:
+            from ...tools.plugin_control import bridge_from_context
+
+            bridge, _error = bridge_from_context(self.context)
+            return bridge
+        except Exception as exc:  # noqa: BLE001 - never break dispatch
+            record_failure("plugins.bridge_resolve", exc)
+            return None
+
+    @staticmethod
+    def _plugin_command_kinds(bridge) -> dict:  # type: ignore[no-untyped-def]
+        """kind -> public? for everything the bridge contributes.
+        ``commands()`` may return strings, dicts, or a kind-keyed
+        dict; all three shapes normalize here."""
+        kinds: dict[str, bool] = {}
+        try:
+            raw = bridge.commands()
+        except Exception:  # noqa: BLE001 - a broken bridge claims nothing
+            return kinds
+        if isinstance(raw, dict):
+            raw = [{"kind": k, **(v if isinstance(v, dict) else {})}
+                   for k, v in raw.items()]
+        for entry in raw or []:
+            if isinstance(entry, dict):
+                kind = str(entry.get("kind") or entry.get("name")
+                           or "").strip().lstrip("/").lower()
+                public = bool(entry.get("public"))
+            else:
+                kind = str(entry).strip().lstrip("/").lower()
+                public = False
+            if kind:
+                kinds[kind] = public
+        return kinds
+
+    def _plugin_dispatch(self, kind, arg, tail, message=None,
+                         is_owner=True):  # type: ignore[no-untyped-def]
+        """Dispatch a plugin-contributed command kind, or None when
+        no plugin claims it (the caller then keeps its ordinary
+        unknown/chat behaviour). Owner-only unless the bridge marks
+        the command public."""
+        bridge = self._plugin_bridge()
+        if bridge is None:
+            return None
+        kinds = self._plugin_command_kinds(bridge)
+        if kind not in kinds:
+            return None
+        if not is_owner and not kinds[kind]:
+            return "that one's just for the owner."
+        try:
+            result = bridge.dispatch_command(kind, arg, tail, message)
+        except Exception as exc:  # noqa: BLE001 - plugin faults stay named
+            record_failure(f"plugins.dispatch:{kind}", exc)
+            return (f"/{kind} (plugin command) failed: "
+                    f"{type(exc).__name__}: {exc} — `/plugin status` "
+                    "shows the bridge state.")
+        if result is None:
+            return f"/{kind} ran (plugin command) with no reply."
+        if isinstance(result, dict):
+            text = str(result.get("text") or result.get("message")
+                       or result.get("result") or "")
+            if text:
+                return text
+            if result.get("ok") is False:
+                return (f"/{kind} (plugin command) failed: "
+                        f"{result.get('error', 'unknown error')}")
+            return f"/{kind} ran (plugin command)."
+        return str(result)
+
+    def _plugin_card(self, *, family, title, body, rows, actions,
+                     message) -> None:  # type: ignore[no-untyped-def]
+        """Publish/revise a designed living card (plugin/skills
+        family) whose buttons act on the exact rows displayed, plus
+        the house 🏠 Home button. Garnish: failures never eat the
+        text reply."""
+        try:
+            from ...social.chat.action_schema import Action
+            from ...social.chat.living_cards import Card
+            from . import runtime as _runtime_mod
+
+            if not self._group_gate(message, family):
+                return
+            chat = message.chat
+            chat_key = str(getattr(chat, "key", "") or "")
+            owner_key = _runtime_mod._pick_owner_key(message)
+            acts = tuple(
+                Action(label=label, intent="callback", data=data)
+                for label, data in actions[:11])
+            acts = acts + (Action(label="🏠 Home", intent="callback",
+                                  data="menu"),)
+            card = Card(
+                card_id=f"{family}:" + chat_key, family=family,
+                chat_key=chat_key, owner_key=owner_key,
+                platform=str(getattr(chat, "platform", "") or ""),
+                chat_id=str(getattr(chat, "chat_id", "") or ""),
+                title=title, body=body, rows=tuple(rows),
+                actions=acts, status="open")
+            host = self._living_card_host()
+            existing = host.store.get(card.card_id)
+            if existing is not None and not existing.terminal:
+                host.revise(card, chat, title=card.title,
+                            body=card.body, rows=card.rows,
+                            actions=acts, status="open")
+            else:
+                host.publish(card, chat)
+        except Exception as exc:  # noqa: BLE001 - card is garnish
+            record_failure(f"{family}.card", exc)
+
+    def _control_plugin(self, tail: str, message=None) -> str:  # type: ignore[no-untyped-def]
+        """``/plugin`` (+ ``/plugins`` alias): list/status/info/
+        enable/disable/install/remove/run/sync/commands/tools/
+        marketplace/review over the plugin bridge, through the same
+        ``plugin_action`` the brain tool runs — one behaviour, two
+        surfaces. Bare /plugin lists with a living card whose
+        buttons enable/disable/info the exact plugins shown."""
+        from types import SimpleNamespace
+
+        from ...tools.plugin_control import plugin_action
+
+        text = " ".join(str(tail or "").split()).strip()
+        parts = text.split()
+        verb = parts[0].lower() if parts else "list"
+        rest = text[len(parts[0]):].strip() if parts else ""
+        name = parts[1] if len(parts) > 1 else ""
+        registry = SimpleNamespace(
+            context=self.context,
+            tools=getattr(self.context, "tools", None))
+        if verb in ("list", "ls"):
+            data = plugin_action(registry, "list")
+        elif verb == "status":
+            data = plugin_action(registry, "status")
+        elif verb in ("info", "show", "get"):
+            data = plugin_action(registry, "info", name=name)
+        elif verb in ("enable", "activate", "on"):
+            data = plugin_action(registry, "enable", name=name)
+        elif verb in ("disable", "deactivate", "off"):
+            data = plugin_action(registry, "disable", name=name)
+        elif verb == "install":
+            data = plugin_action(registry, "install", source=rest)
+        elif verb in ("remove", "uninstall", "rm", "delete"):
+            data = plugin_action(registry, "remove", name=name)
+        elif verb == "run":
+            run_tail = rest[len(name):].strip() if name else ""
+            data = plugin_action(registry, "run", name=name,
+                                 tail=run_tail, message=message)
+        elif verb in ("sync", "refresh", "reload"):
+            data = plugin_action(registry, "sync")
+        elif verb == "commands":
+            data = plugin_action(registry, "commands")
+        elif verb == "tools":
+            data = plugin_action(registry, "tools")
+        elif verb in ("marketplace", "market", "search"):
+            data = plugin_action(registry, "marketplace", query=rest)
+        elif verb in ("review", "reviews"):
+            data = plugin_action(registry, "review", name=name)
+        else:
+            return ("usage: `/plugin` · `/plugin status` · "
+                    "`/plugin info <name>` · `/plugin enable <name>` · "
+                    "`/plugin disable <name>` · "
+                    "`/plugin install <path|url|name>` · "
+                    "`/plugin remove <name>` · "
+                    "`/plugin run <kind> [args…]` · `/plugin sync` · "
+                    "`/plugin commands` · `/plugin tools` · "
+                    "`/plugin marketplace [query]` · "
+                    "`/plugin review <name>`")
+        reply = str(data.get("text") or data.get("error") or "")
+        if verb in ("list", "ls") and message is not None \
+                and data.get("ok"):
+            rows = []
+            actions = []
+            for row in (data.get("plugins") or data.get("items")
+                        or [])[:8]:
+                if not isinstance(row, dict):
+                    row = {"name": str(row)}
+                pname = str(row.get("name") or row.get("id") or "?")
+                state = str(row.get("state") or row.get("status")
+                            or ("enabled" if row.get("enabled")
+                                else ""))
+                rows.append((pname, state or "installed"))
+                if state in ("enabled", "active", "live", "loaded"):
+                    actions.append((f"⏸ {pname}",
+                                    f"plugin disable {pname}"))
+                else:
+                    actions.append((f"▶ {pname}",
+                                    f"plugin enable {pname}"))
+                actions.append((f"ℹ {pname}", f"plugin info {pname}"))
+            actions.append(("🔄 Sync", "plugin sync"))
+            actions.append(("🧩 Commands", "plugin commands"))
+            self._plugin_card(
+                family="plugin", title="Plugins",
+                body="Installed plugins and their state. Tap to "
+                     "enable/disable or inspect the exact plugin; "
+                     "/plugin marketplace browses more.",
+                rows=rows or [("plugins", "none installed yet")],
+                actions=actions, message=message)
+            reply += ("\nthe plugins card is live above — tap a "
+                      "plugin to act on it.")
+        return reply
+
+    def _control_skill_packages(self, tail: str,
+                                message=None) -> str:  # type: ignore[no-untyped-def]
+        """``/skills pkg …``: executable skill packages over the
+        SkillService, through the same ``skill_package_action`` the
+        brain tool runs. The flat-file skillbook verbs (show/search/
+        drafts/promote/distill) keep their meaning untouched — the
+        pkg prefix is the package namespace."""
+        from types import SimpleNamespace
+
+        from ...tools.skill_package import skill_package_action
+
+        text = " ".join(str(tail or "").split()).strip()
+        parts = text.split()
+        verb = parts[0].lower() if parts else "list"
+        rest = text[len(parts[0]):].strip() if parts else ""
+        name = parts[1] if len(parts) > 1 else ""
+        registry = SimpleNamespace(
+            context=self.context,
+            tools=getattr(self.context, "tools", None))
+        simple = {
+            "list": "list", "ls": "list", "status": "status",
+            "show": "get", "info": "get", "get": "get",
+            "enable": "enable", "disable": "disable",
+            "bench": "bench", "tickets": "tickets",
+            "compile": "compile", "retire": "retire_compiled",
+            "versions": "versions", "verify": "verify",
+            "validate": "validate", "uninstall": "uninstall",
+            "remove": "uninstall",
+        }
+        if verb in simple:
+            data = skill_package_action(registry, simple[verb],
+                                        name=name)
+        elif verb == "search":
+            data = skill_package_action(registry, "search",
+                                        query=rest)
+        elif verb == "recommend":
+            data = skill_package_action(registry, "recommend",
+                                        query=rest)
+        elif verb in ("run", "dry", "dry_run", "dry-run"):
+            run_args = rest[len(name):].strip() if name else ""
+            data = skill_package_action(
+                registry,
+                "dry_run" if verb.startswith("dry") else "run",
+                name=name, text=run_args,
+                args={"text": run_args} if run_args else None)
+        elif verb == "pin":
+            version = parts[2] if len(parts) > 2 else ""
+            data = skill_package_action(registry, "pin", name=name,
+                                        version=version)
+        elif verb == "install":
+            data = skill_package_action(registry, "install",
+                                        source=rest)
+        elif verb == "scaffold":
+            data = skill_package_action(registry, "scaffold",
+                                        name=name, text=rest)
+        elif verb == "resolve":
+            resolution = rest[len(name):].strip() if name else ""
+            data = skill_package_action(
+                registry, "resolve_ticket", ticket_id=name,
+                text=resolution)
+        else:
+            return ("usage: `/skills pkg list` · "
+                    "`/skills pkg show <name>` · "
+                    "`/skills pkg search <task>` · "
+                    "`/skills pkg run <name> [inputs…]` · "
+                    "`/skills pkg dry <name>` · "
+                    "`/skills pkg enable <name>` · "
+                    "`/skills pkg disable <name>` · "
+                    "`/skills pkg pin <name> [version]` · "
+                    "`/skills pkg bench <name>` · "
+                    "`/skills pkg tickets` · "
+                    "`/skills pkg compile <name>` · "
+                    "`/skills pkg retire <name>`")
+        reply = str(data.get("text") or data.get("error") or "")
+        if verb in ("list", "ls") and message is not None \
+                and data.get("ok"):
+            rows = []
+            actions = []
+            for row in (data.get("packages") or data.get("items")
+                        or [])[:6]:
+                if not isinstance(row, dict):
+                    row = {"name": str(row)}
+                pname = str(row.get("name") or row.get("id") or "?")
+                state = str(row.get("state") or row.get("status")
+                            or "")
+                rows.append((pname, state or "installed"))
+                actions.append((f"▶ {pname}",
+                                f"skills pkg run {pname}"))
+                actions.append((f"ℹ {pname}",
+                                f"skills pkg show {pname}"))
+            actions.append(("🎫 Tickets", "skills pkg tickets"))
+            self._plugin_card(
+                family="skills", title="Skill packages",
+                body="Executable skill packages. Tap to run or "
+                     "inspect the exact package; /skills pkg search "
+                     "<task> finds one by task.",
+                rows=rows or [("packages", "none installed yet")],
+                actions=actions, message=message)
+            reply += ("\nthe skill packages card is live above — "
+                      "tap a package to act on it.")
+        return reply
 
     def _control_delegate(self, tail: str, message=None) -> str:  # type: ignore[no-untyped-def]
         """Accountable delegation cockpit (doc 6): /delegate lists

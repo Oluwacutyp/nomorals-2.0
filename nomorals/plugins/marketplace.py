@@ -34,6 +34,7 @@ from typing import Any
 
 from ..core.logging_setup import get_logger
 from .errors import ManifestError, PluginTestFailed
+from .manifest import env_limit
 from .shipping import install_plugin as _ship_install
 from .shipping import list_plugins as _ship_list
 from .shipping import uninstall as _ship_uninstall
@@ -42,11 +43,16 @@ _log = get_logger("nomorals.plugins.marketplace")
 
 __all__ = [
     "PluginTestFailed", "Marketplace", "run_plugin_tests",
-    "TEST_TIMEOUT_S",
+    "TEST_TIMEOUT_S", "test_timeout_s",
 ]
 
-#: Default per-plugin test timeout (seconds).
+#: Default per-plugin test timeout (seconds). NM_PLUGIN_TEST_TIMEOUT_S
+#: overrides; 0 = unlimited.
 TEST_TIMEOUT_S = 120.0
+
+
+def test_timeout_s() -> float:
+    return env_limit("NM_PLUGIN_TEST_TIMEOUT_S", TEST_TIMEOUT_S)
 
 #: Env vars stripped from the test sandbox (no creds, no proxy, no net).
 _STRIPPED_ENV = (
@@ -68,7 +74,7 @@ def _find_test_files(root: Path) -> list[Path]:
 
 
 def run_plugin_tests(plugin_dir: str | Path, *,
-                     timeout_s: float = TEST_TIMEOUT_S) -> dict[str, Any]:
+                     timeout_s: float | None = None) -> dict[str, Any]:
     """Run a plugin's own tests in a sandboxed subprocess.
 
     Returns ``{"passed": bool, "detail": str, "tests_found": int}``.
@@ -76,6 +82,8 @@ def run_plugin_tests(plugin_dir: str | Path, *,
     but the result says so honestly — the marketplace records it.
     Raises :exc:`PluginTestFailed` on failure / timeout.
     """
+    if timeout_s is None:
+        timeout_s = test_timeout_s()
     root = Path(plugin_dir)
     tests = _find_test_files(root)
     if not tests:
@@ -95,7 +103,7 @@ def run_plugin_tests(plugin_dir: str | Path, *,
     try:
         proc = subprocess.run(cmd, cwd=str(root), env=env,
                               capture_output=True, text=True, encoding="utf-8", errors="replace",
-                              timeout=timeout_s)
+                              timeout=timeout_s or None)
     except subprocess.TimeoutExpired:
         raise PluginTestFailed(
             f"plugin tests timed out after {timeout_s}s — install rejected")
@@ -161,7 +169,7 @@ class Marketplace:
 
     def install(self, path: str | Path, *, overwrite: bool = False,
                 run_tests: bool = True,
-                timeout_s: float = TEST_TIMEOUT_S) -> dict[str, Any]:
+                timeout_s: float | None = None) -> dict[str, Any]:
         """Install a plugin: own-tests first, shipping install second.
 
         ``run_tests=False`` is the escape hatch for plugins that
@@ -181,6 +189,16 @@ class Marketplace:
         receipt["tests_found"] = test_result.get("tests_found", 0)
         receipt["tests_passed"] = test_result.get("passed")
         return receipt
+
+    def search(self, query: str) -> list[dict[str, Any]]:
+        """Case-insensitive search over marketplace listings."""
+        q = str(query or "").strip().lower()
+        if not q:
+            return []
+        return [row for row in self.listings()
+                if q in " ".join(str(row.get(k, "")) for k in
+                                 ("name", "version", "description",
+                                  "author")).lower()]
 
     def uninstall(self, name: str, **kwargs: Any) -> bool:
         return _ship_uninstall(name, plugins_dir=self.plugins_dir, **kwargs)

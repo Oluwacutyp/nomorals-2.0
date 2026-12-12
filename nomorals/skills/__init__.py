@@ -25,6 +25,7 @@ from .repair import (REPAIR_TICKETS_DDL, RepairTicket, RepairTicketStore,
                      build_ticket, format_ticket, suggest_fix)
 from .runner import (DRY_RUN_SKIPPED, SkillResult, SkillRunner, StepResult,
                      format_result)
+from .service import SkillService, allow_env_for
 
 __all__ = [
     "SkillManifest",
@@ -58,4 +59,6 @@ __all__ = [
     "suggest_fix",
     "format_ticket",
     "REPAIR_TICKETS_DDL",
+    "SkillService",
+    "allow_env_for",
 ]

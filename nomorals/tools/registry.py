@@ -3493,6 +3493,8 @@ class ToolRegistry:
             "scheduling",  # Devon schedules/inspects her own jobs + reminders
             "impossible",  # Impossible-class reader: brain-wieldable digest/Library/physics
             "helpdesk",  # help + tools_list: the core tools the ranked listing promises
+            "plugin_control",  # plugin system brain tool (plugins.bridge)
+            "skill_package",  # executable skill packages (skills.service)
             # the agent bridge registers last: agent modules own the real
             # implementations, and thin tools/ wrappers of the same name
             # must never shadow them (last registration wins).

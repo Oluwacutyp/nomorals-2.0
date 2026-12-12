@@ -112,6 +112,17 @@ def sparkline(runs: list[dict[str, Any]], width: int = 40) -> str:
     return "".join("█" if r.get("success") else "·" for r in cells)
 
 
+def _window(limit: int | None, default: int = 500) -> int:
+    """Bench read window: explicit ``limit`` wins; otherwise
+    ``NM_SKILL_BENCH_WINDOW`` (default 500, ``0`` = unlimited, returned
+    as SQLite's no-limit ``-1``)."""
+    if limit is not None:
+        return -1 if int(limit) <= 0 else int(limit)
+    from .manifest import env_cap
+    cap = env_cap("NM_SKILL_BENCH_WINDOW", default)
+    return -1 if cap is None else cap
+
+
 class SkillBench:
     """Record skill runs and score them."""
 
@@ -181,7 +192,7 @@ class SkillBench:
 
     # ── read ────────────────────────────────────────────────────────────
     def score(self, skill_name: str, *, version: str = "",
-              limit: int = 500) -> dict[str, Any]:
+              limit: int | None = None) -> dict[str, Any]:
         """Success-rate/latency summary over the recorded runs.
 
         ``version=""`` aggregates every version; pass one to scope it.
@@ -196,7 +207,7 @@ class SkillBench:
             sql += " AND version=?"
             params.append(version)
         sql += " ORDER BY created_at DESC LIMIT ?"
-        params.append(max(1, int(limit)))
+        params.append(_window(limit))
         rows = self.db.query(sql, tuple(params))
 
         per_version: dict[str, dict[str, Any]] = {}
@@ -241,7 +252,7 @@ class SkillBench:
         return summary
 
     def step_summary(self, skill_name: str, version: str = "",
-                     limit: int = 500) -> list[dict[str, Any]]:
+                     limit: int | None = None) -> list[dict[str, Any]]:
         """Per-step latency/success summary — which tool in the chain is
         slow or flaky.  Empty list when no step data was recorded."""
         params: list[Any] = [skill_name]
@@ -251,7 +262,7 @@ class SkillBench:
             sql += " AND version=?"
             params.append(version)
         sql += " ORDER BY created_at DESC LIMIT ?"
-        params.append(max(1, int(limit)))
+        params.append(_window(limit))
         rows = self.db.query(sql, tuple(params))
         buckets: dict[tuple[int, str], dict[str, Any]] = {}
         for row in rows:
@@ -276,7 +287,7 @@ class SkillBench:
         return out
 
     def compare_versions(self, skill_name: str, v_a: str, v_b: str,
-                         limit: int = 500) -> dict[str, Any]:
+                         limit: int | None = None) -> dict[str, Any]:
         """Side-by-side scores for two versions, with deltas.
 
         ``success_rate_delta`` is b − a; ``p95_latency_delta_ms`` is
@@ -301,7 +312,7 @@ class SkillBench:
     def regression(self, skill_name: str, candidate: str, baseline: str,
                    *, max_success_drop: float = 0.05,
                    max_p95_increase_ms: float | None = None,
-                   limit: int = 500) -> dict[str, Any]:
+                   limit: int | None = None) -> dict[str, Any]:
         """Did ``candidate`` regress vs ``baseline``?
 
         Returns the comparison plus a boolean ``regressed`` verdict and
@@ -331,7 +342,7 @@ class SkillBench:
                     min_runs: int = 20,
                     min_success_rate: float = 0.95,
                     max_p95_latency_ms: float | None = None,
-                    limit: int = 500) -> dict[str, Any]:
+                    limit: int | None = None) -> dict[str, Any]:
         """Automated promotion gate for a candidate skill version.
 
         The Argo Rollouts AnalysisTemplate shape applied to skill pins:
@@ -367,9 +378,9 @@ class SkillBench:
         }
 
     def recent(self, skill_name: str = "",
-               limit: int = 20) -> list[dict[str, Any]]:
+               limit: int | None = None) -> list[dict[str, Any]]:
         """Newest runs first; pass a name to scope to one skill."""
-        limit = max(1, int(limit))
+        limit = _window(limit, default=20)
         if skill_name:
             rows = self.db.query(
                 "SELECT * FROM skill_bench_runs WHERE skill_name=? "
@@ -387,10 +398,11 @@ class SkillBench:
             "created_at": float(r["created_at"]),
         } for r in rows]
 
-    def overview(self, limit_per_skill: int = 200) -> list[dict[str, Any]]:
+    def overview(self, limit_per_skill: int | None = None) -> list[dict[str, Any]]:
         """One score summary per skill that has any recorded runs."""
         rows = self.db.query(
             "SELECT DISTINCT skill_name FROM skill_bench_runs "
             "ORDER BY skill_name")
-        return [self.score(r["skill_name"], limit=limit_per_skill)
+        return [self.score(r["skill_name"],
+                           limit=_window(limit_per_skill, default=200))
                 for r in rows]

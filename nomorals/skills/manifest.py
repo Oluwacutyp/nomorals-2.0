@@ -73,7 +73,28 @@ from ..core.logging_setup import get_logger
 
 _log = get_logger(__name__)
 
+
+def env_cap(name: str, default: int) -> int | None:
+    """Configurable cap from the environment; ``0`` means unlimited.
+
+    Owner rule: no hard caps — every limit in the skills system is
+    env-configurable and ``0`` lifts it entirely.  Unset/invalid values
+    fall back to ``default`` (the historical bound).  Returns ``None``
+    for unlimited so callers write ``if cap is not None and x > cap``.
+    """
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default if default > 0 else None
+    try:
+        value = int(raw)
+    except ValueError:
+        _log.warning("%s=%r is not an int; using default %d",
+                     name, raw, default)
+        return default if default > 0 else None
+    return None if value <= 0 else value
+
 __all__ = [
+    "env_cap",
     "SkillManifest",
     "ManifestError",
     "WiringError",
@@ -336,6 +357,8 @@ def validate_schema(schema: dict[str, Any], data: Any,
     errors: list[str] = []
     if not isinstance(schema, dict):
         return [f"{label}: schema must be a dict, got {type(schema).__name__}"]
+    if not schema:
+        return []  # empty schema = unconstrained (scaffold default)
     if not isinstance(data, dict):
         return [f"{label}: expected an object, got {type(data).__name__}"]
     for key, spec in schema.items():
@@ -579,8 +602,11 @@ class SkillManifest:
         if not isinstance(self.owner, str):
             errors.append(f"owner must be a string, got "
                           f"{type(self.owner).__name__}")
-        elif self.owner and len(self.owner) > 128:
-            errors.append("owner must be at most 128 chars")
+        elif self.owner and (own_cap := env_cap(
+                "NM_SKILL_MAX_OWNER", 128)) is not None \
+                and len(self.owner) > own_cap:
+            errors.append(f"owner must be at most {own_cap} chars "
+                          "(NM_SKILL_MAX_OWNER, 0=unlimited)")
         if not isinstance(self.description, str):
             errors.append(f"description must be a string, got "
                           f"{type(self.description).__name__}")
@@ -671,10 +697,14 @@ class SkillManifest:
         elif self.retries:
             rp = self.retries
             ma = rp.get("max_attempts", 3)
-            if not isinstance(ma, int) or isinstance(ma, bool) \
-                    or not 1 <= ma <= 10:
+            # NM_SKILL_MAX_RETRIES caps attempts (default 10; 0 = unlimited)
+            retry_cap = env_cap("NM_SKILL_MAX_RETRIES", 10)
+            if not isinstance(ma, int) or isinstance(ma, bool) or ma < 1 \
+                    or (retry_cap is not None and ma > retry_cap):
+                bound = f"1..{retry_cap}" if retry_cap else ">= 1"
                 errors.append("retries.max_attempts must be an int in "
-                              f"1..10, got {ma!r}")
+                              f"{bound} (NM_SKILL_MAX_RETRIES, 0=unlimited), "
+                              f"got {ma!r}")
             for key in ("initial_backoff_s", "max_backoff_s"):
                 val = rp.get(key, 0.0)
                 if not isinstance(val, (int, float)) \
@@ -734,18 +764,24 @@ class SkillManifest:
         if not isinstance(self.tags, list) or not all(
                 isinstance(t, str) and t for t in self.tags):
             errors.append("tags must be a list of non-empty strings")
-        elif len(self.tags) > 16:
-            errors.append("tags must have at most 16 entries")
+        elif (tag_cap := env_cap("NM_SKILL_MAX_TAGS", 16)) is not None \
+                and len(self.tags) > tag_cap:
+            errors.append(f"tags must have at most {tag_cap} entries "
+                          "(NM_SKILL_MAX_TAGS, 0=unlimited)")
         if not isinstance(self.license, str):
             errors.append(f"license must be a string, got "
                           f"{type(self.license).__name__}")
-        elif len(self.license) > 64:
-            errors.append("license must be at most 64 chars")
+        elif (lic_cap := env_cap("NM_SKILL_MAX_LICENSE", 64)) is not None \
+                and len(self.license) > lic_cap:
+            errors.append(f"license must be at most {lic_cap} chars "
+                          "(NM_SKILL_MAX_LICENSE, 0=unlimited)")
         if not isinstance(self.short_description, str):
             errors.append(f"short_description must be a string, got "
                           f"{type(self.short_description).__name__}")
-        elif len(self.short_description) > 200:
-            errors.append("short_description must be at most 200 chars")
+        elif (desc_cap := env_cap("NM_SKILL_MAX_DESCRIPTION", 200)) \
+                is not None and len(self.short_description) > desc_cap:
+            errors.append(f"short_description must be at most {desc_cap} "
+                          "chars (NM_SKILL_MAX_DESCRIPTION, 0=unlimited)")
         else:
             reason = _rejection_reason(self.short_description)
             if reason is not None:
@@ -939,12 +975,16 @@ class SkillManifest:
                 f"manifest must be a dict, got {type(data).__name__}")
         # sup-skill-poison: sanitize at the install boundary.  Poisoned
         # descriptions fail the install honestly instead of being stored.
-        cleaned, reason = sanitize_description(data.get("description", "") or "")
+        # NM_SKILL_MAX_DESCRIPTION bounds stored descriptions (0 = unlimited)
+        _desc_cap = env_cap("NM_SKILL_MAX_DESCRIPTION", 200)
+        cleaned, reason = sanitize_description(
+            data.get("description", "") or "",
+            max_len=_desc_cap or 0)
         if reason is not None:
             raise ManifestError(f"description {reason}")
         short_raw = data.get("short_description", "") or ""
         short_cleaned, short_reason = sanitize_description(
-            short_raw, max_len=200) if short_raw else ("", None)
+            short_raw, max_len=_desc_cap or 0) if short_raw else ("", None)
         if short_reason is not None:
             raise ManifestError(f"short_description {short_reason}")
         try:

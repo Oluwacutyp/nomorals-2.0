@@ -245,20 +245,21 @@ class SkillRunner:
                 name, version or "", started, run_id, ok=False,
                 failed_step=-2,
                 error=f"unknown skill {name!r}",
-                unknown_skill=True)
+                unknown_skill=True, record_bench=False)
         if not installed.enabled:
             return self._finish(
                 installed.name, installed.version, started, run_id,
                 ok=False, failed_step=-2,
                 error=f"skill {installed.name!r} is disabled",
-                disabled=True)
+                disabled=True, record_bench=False)
 
         manifest = installed.manifest
         if not manifest.tools:
             return self._finish(
                 installed.name, installed.version, started, run_id,
                 ok=False, failed_step=-2,
-                error=f"skill {installed.name!r} has an empty tool chain")
+                error=f"skill {installed.name!r} has an empty tool chain",
+                record_bench=False)
 
         # Declared defaults were parsed but never applied — fill them
         # before validation so optional-with-default keys validate.
@@ -272,7 +273,7 @@ class SkillRunner:
                 installed.name, installed.version, started, run_id,
                 ok=False, failed_step=-1,
                 error="; ".join(input_problems),
-                step_input=skill_input)
+                step_input=skill_input, record_bench=False)
 
         if dry_run:
             return self._dry_run(installed, skill_input, started, run_id)
@@ -600,7 +601,12 @@ class SkillRunner:
                 tool: str = "", step_index: int = -2,
                 missing_keys: list[str] | None = None,
                 disabled: bool = False,
-                unknown_skill: bool = False) -> SkillResult:
+                unknown_skill: bool = False,
+                record_bench: bool = True) -> SkillResult:
+        # Bench pollution guard: unknown/disabled/empty-chain/input-
+        # validation failures never executed a step, so they must not
+        # count as bench runs (they would tank the success rate the
+        # compile/canary gates read).  They still file repair tickets.
         latency_ms = (time.perf_counter() - started) * 1000.0
         ticket: RepairTicket | None = None
         if not ok:
@@ -625,9 +631,9 @@ class SkillRunner:
             failed_step=failed_step, error=error, ticket=ticket,
             run_id=run_id)
         installed = self.registry.get(name, version or None)
-        if installed is not None:
+        if installed is not None and record_bench:
             self._record_bench(installed, result)
-        elif not unknown_skill:
+        elif record_bench and not unknown_skill:
             # The skill resolved earlier but vanished mid-run (should not
             # happen); still record the bench entry under the given name.
             if self.bench is not None:

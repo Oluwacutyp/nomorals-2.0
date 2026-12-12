@@ -55,6 +55,12 @@ class SkillDraft:
     workflow: str = ""          # the reusable approach, as text
     trace_hash: str = ""        # provenance: hash of the originating trace
     task_kind: str = ""
+    # Real wiring derived from the trace's tool_args (see
+    # _wiring_from_trace): one entry per tool step, $input/$last refs
+    # instead of the old placeholder {"step": "distilled", ...} dict
+    # that was passed to the first tool as literal parameters.
+    wiring: list[dict[str, Any]] = field(default_factory=list)
+    input_schema: dict[str, Any] = field(default_factory=dict)
 
     def to_manifest(self) -> dict[str, Any]:
         # Cache the version on the instance: the same draft must map to
@@ -64,15 +70,98 @@ class SkillDraft:
         if not version:
             version = f"0.1.{int(time.time()) % 100000}"
             self._manifest_version = version
+        wiring = self.wiring or _default_wiring(self.tools)
         return {
             "name": self.name,
             "version": version,
-            "tools": self.tools,
+            "tools": list(self.tools),
             "description": self.description,
-            "wiring": [{"step": "distilled",
-                        "detail": self.workflow[:MAX_DRAFT_CHARS]}],
+            "input_schema": dict(self.input_schema),
+            "output_schema": {},
+            "wiring": [dict(w) for w in wiring],
+            "step_ids": [f"step_{i}" for i in range(len(self.tools))],
+            "tags": ["distilled"],
             "owner": "distillation",
         }
+
+
+def _default_wiring(tools: list[str]) -> list[dict[str, Any]]:
+    """Wiring when no trace args survived: step 0 receives the run
+    input unchanged (empty wiring entry), later steps receive the
+    previous step's output as ``input`` — a runnable chain, never a
+    placeholder dict."""
+    return [{} if i == 0 else {"input": "$last"}
+            for i in range(len(tools))]
+
+
+def _json_safe(value: Any) -> bool:
+    return value is None or isinstance(
+        value, (str, int, float, bool, list, dict))
+
+
+def _type_name(value: Any) -> str:
+    if isinstance(value, bool):
+        return "bool"
+    if isinstance(value, int):
+        return "int"
+    if isinstance(value, float):
+        return "float"
+    if isinstance(value, list):
+        return "list"
+    if isinstance(value, dict):
+        return "dict"
+    return "str"
+
+
+def _wiring_from_trace(tools: list[str], steps: list[Any]
+                       ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Derive real manifest wiring + input schema from the trace.
+
+    For each declared tool (in order) take its first trace occurrence's
+    ``tool_args`` keys as the step's parameters:
+
+    * step 0 parameters become ``$input.<key>`` refs and declare the
+      input schema (typed from the observed values, optional so a
+      replay with fewer keys still validates);
+    * later steps: a key already in the input schema reuses
+      ``$input.<key>``; a single-parameter step takes ``$last`` (the
+      previous output feeds it — the common chain shape); otherwise
+      the observed literal is kept when JSON-safe, else the key joins
+      the input schema as a ``$input`` ref.
+
+    Returns ``(wiring, input_schema)`` with ``len(wiring) ==
+    len(tools)`` always."""
+    first_args: dict[str, dict[str, Any]] = {}
+    for step in steps or []:
+        tool = getattr(step, "tool_name", "") or ""
+        args = getattr(step, "tool_args", None)
+        if tool and tool not in first_args and isinstance(args, dict):
+            first_args[tool] = dict(args)
+    wiring: list[dict[str, Any]] = []
+    input_schema: dict[str, Any] = {}
+    for i, tool in enumerate(tools):
+        args = first_args.get(tool) or {}
+        if not args:
+            wiring.append({} if i == 0 else {"input": "$last"})
+            continue
+        entry: dict[str, Any] = {}
+        for key, value in args.items():
+            if not isinstance(key, str) or not key:
+                continue
+            if i == 0 or key in input_schema:
+                if key not in input_schema:
+                    input_schema[key] = f"{_type_name(value)}?"
+                entry[key] = f"$input.{key}"
+            elif len(args) == 1:
+                entry[key] = "$last"
+            elif _json_safe(value) and not (
+                    isinstance(value, str) and value.startswith("$")):
+                entry[key] = value
+            else:
+                input_schema[key] = f"{_type_name(value)}?"
+                entry[key] = f"$input.{key}"
+        wiring.append(entry)
+    return wiring, input_schema
 
 
 _DISTILL_PROMPT = """You watched an AI agent complete a task successfully.
@@ -160,7 +249,10 @@ def distill(task: str, steps: list[Any], tools_called: list[str],
     if draft is None:
         return None
     draft.trace_hash = _trace_hash(steps)
-    draft.tools = [t for t in tools_called if t in draft.tools] or tools_called[:8]
+    draft.tools = [t for t in tools_called if t in draft.tools] \
+        or list(tools_called)
+    draft.wiring, draft.input_schema = _wiring_from_trace(
+        draft.tools, steps)
     return draft
 
 
@@ -208,7 +300,7 @@ def _parse_draft(text: str) -> Optional[SkillDraft]:
 
 def maybe_distill(result: Any, memory: Any, context: Any = None,
                   llm_fn: Any = None, db: Any = None,
-                  prove: bool = False) -> Optional[SkillDraft]:
+                  prove: bool | None = None) -> Optional[SkillDraft]:
     """Post-task hook: distill and install a skill draft when warranted.
 
     Called from the agentic loop after a run.  Installs the draft with
@@ -223,9 +315,16 @@ def maybe_distill(result: Any, memory: Any, context: Any = None,
     ``prove`` enables the H.O.T-Jarvis test-proof path (see
     ``skill_proving``): the draft gets an auto-generated proof test and
     only activates on a passing test; a failing test flags and disables
-    the skill instead.  Default False preserves the manual
-    canary-validation + explicit-pin flow.
+    the skill instead.  ``prove=None`` (the default) reads
+    ``NM_DISTILL_PROVE`` (``on``/``off``); unset preserves the manual
+    canary-validation + explicit-pin flow, because auto-proving
+    auto-activates passing drafts and flags/disables failing ones —
+    a lifecycle change the call site should opt into explicitly
+    (``prove=True``) or via the env switch.
     """
+    if prove is None:
+        prove = os.environ.get("NM_DISTILL_PROVE", "").strip().lower() \
+            in ("on", "1", "true", "yes")
     if not should_distill(result, context):
         return None
     steps = []

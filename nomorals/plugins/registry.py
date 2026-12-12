@@ -31,6 +31,7 @@ traps the plugin in its current state. Deactivation keeps data;
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import time
 import urllib.request
@@ -50,15 +51,18 @@ from .errors import (
     NotInstalled,
     PluginError,
 )
+from .errors import PermissionDenied
 from .manifest import (
     MANIFEST_FILENAME,
     PluginManifest,
+    env_limit,
     load_manifest_file,
     satisfies_version,
 )
 from .manifest import version_key as _version_key
 
-__all__ = ["PluginRegistry", "PLUGIN_PACKAGES_DDL", "InstalledPlugin"]
+__all__ = ["PluginRegistry", "PLUGIN_PACKAGES_DDL", "InstalledPlugin",
+           "consent_mode", "max_download_bytes", "max_plugin_bytes"]
 
 PLUGIN_PACKAGES_DDL = """
 CREATE TABLE IF NOT EXISTS plugin_packages (
@@ -78,9 +82,52 @@ CREATE INDEX IF NOT EXISTS idx_plugin_packages_name
 _log = get_logger(__name__)
 
 # Plugins are small by nature — refuse anything bigger rather than
-# filling the disk with a corrupt/huge download or zip bomb.
+# filling the disk with a corrupt/huge download or zip bomb. Defaults
+# only: NM_PLUGIN_MAX_BYTES / NM_PLUGIN_MAX_DOWNLOAD_BYTES override,
+# 0 = unlimited.
 MAX_DOWNLOAD_BYTES = 100 * 1024 * 1024
 MAX_PLUGIN_BYTES = 100 * 1024 * 1024
+
+PLUGIN_CONSENT_DDL = """
+CREATE TABLE IF NOT EXISTS plugin_consent (
+    name        TEXT NOT NULL,
+    version     TEXT NOT NULL,
+    permissions TEXT NOT NULL,
+    mode        TEXT NOT NULL,
+    approved    INTEGER NOT NULL DEFAULT 0,
+    approved_at REAL,
+    updated_at  REAL NOT NULL,
+    PRIMARY KEY (name, version)
+);
+"""
+
+CONSENT_MODES = ("manifest", "prompt", "deny_new")
+
+
+def max_plugin_bytes() -> int:
+    """Unpacked plugin size cap (NM_PLUGIN_MAX_BYTES, 0 = unlimited)."""
+    return int(env_limit("NM_PLUGIN_MAX_BYTES", MAX_PLUGIN_BYTES))
+
+
+def max_download_bytes() -> int:
+    """Plugin download cap (NM_PLUGIN_MAX_DOWNLOAD_BYTES, 0 = unlimited)."""
+    return int(env_limit("NM_PLUGIN_MAX_DOWNLOAD_BYTES",
+                         MAX_DOWNLOAD_BYTES))
+
+
+def consent_mode() -> str:
+    """NM_PLUGIN_CONSENT: manifest (default) | prompt | deny_new.
+
+    ``manifest`` — the owner installing a plugin *is* the consent; the
+    manifest permissions are recorded as granted. ``prompt`` — install
+    records a pending consent request; enable/activation refuses until
+    ``approve`` records approval for (at least) those permissions.
+    ``deny_new`` — same refusal, but no pending request is recorded
+    for never-approved plugins (deny-by-default posture).
+    """
+    mode = str(os.environ.get("NM_PLUGIN_CONSENT", "manifest")
+               or "manifest").strip().lower()
+    return mode if mode in CONSENT_MODES else "manifest"
 
 
 def _emit(topic: str, data: dict[str, Any]) -> None:
@@ -133,6 +180,8 @@ class InstalledPlugin:
             "entry_points": dict(self.manifest.entry_points),
             "lifecycle": dict(self.manifest.lifecycle),
             "contributes": self.manifest.contribution_summary(),
+            "contribution_detail": self.manifest.contribution_detail(),
+            "warnings": list(self.manifest.warnings),
             "permissions": list(self.manifest.permissions),
             "limits": dict(self.manifest.limits),
             "path": self.path,
@@ -150,10 +199,125 @@ class PluginRegistry:
         self.home = Path(plugin_home)
         self.home.mkdir(parents=True, exist_ok=True)
         db.executescript(PLUGIN_PACKAGES_DDL)
+        db.executescript(PLUGIN_CONSENT_DDL)
         #: Outcome of the marketplace test gate on the last install /
         #: upgrade attempt (``run_plugin_tests`` result dict), or None
         #: when no gate has run yet on this registry instance.
         self.last_test_result: dict[str, Any] | None = None
+
+    # ── consent ─────────────────────────────────────────────────────
+    def _record_consent(self, plugin: InstalledPlugin, *,
+                        approved: bool) -> None:
+        now = time.time()
+        self.db.execute(
+            "INSERT INTO plugin_consent "
+            "(name, version, permissions, mode, approved, approved_at, "
+            "updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(name, version) DO UPDATE SET "
+            "permissions=excluded.permissions, mode=excluded.mode, "
+            "approved=excluded.approved, "
+            "approved_at=excluded.approved_at, "
+            "updated_at=excluded.updated_at",
+            (plugin.name, plugin.version,
+             json.dumps(sorted(plugin.manifest.permissions)),
+             consent_mode(), int(approved),
+             now if approved else None, now))
+
+    def consent_status(self, plugin: InstalledPlugin) -> dict[str, Any]:
+        """Consent/grant state for one installed plugin.
+
+        ``granted`` is what capabilities actually receive: the recorded
+        approved permission set (an approval covers a later version
+        whose permissions are a subset of the approved set), else —
+        in ``manifest`` mode — the manifest set itself (owner install
+        = consent), else empty until approved.
+        """
+        mode = consent_mode()
+        wanted = set(plugin.manifest.permissions)
+        rows = self.db.execute(
+            "SELECT * FROM plugin_consent WHERE name=?",
+            (plugin.name,)).fetchall()
+        approved_perms: set[str] = set()
+        pending = False
+        for row in rows:
+            try:
+                perms = set(json.loads(row["permissions"]))
+            except (ValueError, TypeError):
+                perms = set()
+            if row["approved"]:
+                approved_perms |= perms
+            elif row["version"] == plugin.version:
+                pending = True
+        if mode == "manifest":
+            return {"mode": mode, "approved": True, "pending": False,
+                    "permissions": sorted(wanted),
+                    "granted": sorted(wanted),
+                    "source": "manifest (owner install = consent)"}
+        approved = wanted <= approved_perms
+        return {"mode": mode, "approved": approved,
+                "pending": bool(pending and not approved),
+                "permissions": sorted(wanted),
+                "granted": sorted(wanted) if approved else [],
+                "source": "recorded approval" if approved
+                else "awaiting approval (nm plugin approve "
+                     f"{plugin.name})"}
+
+    def approve(self, name: str, version: str = "") -> dict[str, Any]:
+        """Record owner approval of a plugin's manifest permissions."""
+        plugin = self.get(name, version)
+        self._record_consent(plugin, approved=True)
+        _emit("plugin.consent_approved", {
+            "name": plugin.name, "version": plugin.version,
+            "permissions": sorted(plugin.manifest.permissions)})
+        return self.consent_status(plugin)
+
+    def _consent_gate_install(self, plugin: InstalledPlugin) -> None:
+        """Record consent state after install/upgrade.
+
+        manifest mode: approved grant recorded. prompt: pending
+        request recorded and the plugin lands disabled until approved.
+        deny_new: lands disabled, nothing recorded.
+        """
+        mode = consent_mode()
+        if mode == "manifest":
+            self._record_consent(plugin, approved=True)
+            return
+        status = self.consent_status(plugin)
+        if status["approved"]:
+            self._record_consent(plugin, approved=True)
+            return
+        if mode == "prompt":
+            self._record_consent(plugin, approved=False)
+        if plugin.enabled:
+            self.db.execute(
+                "UPDATE plugin_packages SET enabled=0, updated_at=? "
+                "WHERE name=? AND version=?",
+                (time.time(), plugin.name, plugin.version))
+            plugin.enabled = False
+        _emit("plugin.consent_pending", {
+            "name": plugin.name, "version": plugin.version,
+            "mode": mode,
+            "permissions": sorted(plugin.manifest.permissions)})
+        _log.warning(
+            "plugin %s installed disabled: NM_PLUGIN_CONSENT=%s needs "
+            "`nm plugin approve %s` first", plugin.name, mode, plugin.name)
+
+    def config_get(self, name: str, key: str = "") -> Any:
+        """Plugin config (defaults + stored overrides); one key or all."""
+        from .loader import PluginConfig
+        from .wiring import PluginKV
+        plugin = self.get(name)
+        cfg = PluginConfig(plugin.manifest, PluginKV(self.db, plugin.name))
+        return cfg.get(key) if key else cfg.all()
+
+    def config_set(self, name: str, key: str, value: Any) -> dict[str, Any]:
+        """Validate + persist one config override; returns full config."""
+        from .loader import PluginConfig
+        from .wiring import PluginKV
+        plugin = self.get(name)
+        cfg = PluginConfig(plugin.manifest, PluginKV(self.db, plugin.name))
+        cfg.set(key, value)
+        return cfg.all()
 
     def _gate_own_tests(self, staged: Path) -> None:
         """Run the plugin's own tests; refuse the install on failure.
@@ -217,6 +381,9 @@ class PluginRegistry:
             # Fail-fast install: a broken on_install leaves no trace.
             self._rollback_install(plugin)
             raise
+        self._consent_gate_install(plugin)
+        for warning in plugin.manifest.warnings:
+            _log.warning("plugin %s: %s", plugin.name, warning)
         _emit("plugin.installed", {
             "name": plugin.name,
             "version": plugin.version,
@@ -269,6 +436,9 @@ class PluginRegistry:
         except Exception:
             self._rollback_install(plugin)
             raise
+        self._consent_gate_install(plugin)
+        for warning in plugin.manifest.warnings:
+            _log.warning("plugin %s: %s", plugin.name, warning)
         _log.info("upgraded plugin %s %s -> %s",
                   manifest.name, current.version, manifest.version)
         _emit("plugin.upgraded", {
@@ -300,6 +470,16 @@ class PluginRegistry:
     def _record_install(self, staged: Path, manifest: PluginManifest,
                         *, enabled: bool) -> InstalledPlugin:
         dest = self.home / f"{manifest.name}-{manifest.version}"
+        if staged.is_dir():
+            cap = max_plugin_bytes()
+            if cap:
+                total = sum(f.stat().st_size for f in staged.rglob("*")
+                            if f.is_file())
+                if total > cap:
+                    raise ManifestError(
+                        f"plugin directory is {total} bytes, over the "
+                        f"{cap}-byte cap (NM_PLUGIN_MAX_BYTES; "
+                        f"0 = unlimited)")
         if dest.exists():
             shutil.rmtree(dest)
         if staged.is_dir():
@@ -386,9 +566,12 @@ class PluginRegistry:
             return None
         loaded = load_plugin(plugin.manifest, plugin.path)
         try:
+            consent = self.consent_status(plugin)
             caps = wire_capabilities(
                 _DbShim(self.db), plugin,
-                workspace_base=self.home.parent)
+                workspace_base=self.home.parent,
+                granted=(consent["granted"] if consent["approved"]
+                         else plugin.manifest.permissions))
             return loaded.lifecycle(hook, caps)
         except Exception as exc:
             _log.warning("plugin %s lifecycle %s failed: %s",
@@ -437,10 +620,11 @@ class PluginRegistry:
         with zipfile.ZipFile(zip_path) as zf:
             for info in zf.infolist():
                 total += info.file_size
-                if total > MAX_PLUGIN_BYTES:
+                cap = max_plugin_bytes()
+                if cap and total > cap:
                     raise ManifestError(
                         f"plugin zip {zip_path} unpacks to more than "
-                        f"{MAX_PLUGIN_BYTES} bytes — refusing")
+                        f"{cap} bytes (NM_PLUGIN_MAX_BYTES) — refusing")
                 p = Path(info.filename)
                 if p.is_absolute() or ".." in p.parts:
                     raise ManifestError(
@@ -463,10 +647,11 @@ class PluginRegistry:
                 total = 0
                 for chunk in iter(lambda: resp.read(65536), b""):
                     total += len(chunk)
-                    if total > MAX_DOWNLOAD_BYTES:
+                    cap = max_download_bytes()
+                    if cap and total > cap:
                         raise PluginError(
-                            f"download exceeds {MAX_DOWNLOAD_BYTES} bytes: "
-                            f"{url}")
+                            f"download exceeds {cap} bytes "
+                            f"(NM_PLUGIN_MAX_DOWNLOAD_BYTES): {url}")
                     fh.write(chunk)
         except PluginError:
             dest.unlink(missing_ok=True)
@@ -559,6 +744,12 @@ class PluginRegistry:
             "lifecycle": {},
             "hooks": [h.name for h in manifest.hooks],
             "contributes": manifest.contribution_summary(),
+            "contribution_detail": manifest.contribution_detail(),
+            "commands": {},
+            "tools": {},
+            "warnings": list(manifest.warnings),
+            "permissions": list(manifest.permissions),
+            "consent": self.consent_status(plugin),
             "dependencies": [],
             "engine": {
                 "requires": manifest.requires_devon or "any",
@@ -601,6 +792,36 @@ class PluginRegistry:
                     loaded.resolve(hook.entry)
                 except LoadError as exc:
                     report.setdefault("hook_errors", {})[hook.name] = str(exc)
+            for cmd in manifest.commands:
+                if not cmd.entry:
+                    report["commands"][cmd.name] = {
+                        "ok": False, "callable": False,
+                        "error": "no entry declared (uncallable)"}
+                    continue
+                try:
+                    loaded.resolve(cmd.entry)
+                    report["commands"][cmd.name] = {
+                        "ok": True, "callable": True, "target": cmd.entry}
+                except LoadError as exc:
+                    report["commands"][cmd.name] = {
+                        "ok": False, "callable": True,
+                        "target": cmd.entry, "error": str(exc)}
+            for tool in manifest.tools:
+                if not tool.entry:
+                    report["tools"][tool.name] = {
+                        "ok": False, "callable": False,
+                        "error": "no entry declared (uncallable)"}
+                    continue
+                try:
+                    loaded.resolve(tool.entry)
+                    report["tools"][tool.name] = {
+                        "ok": True, "callable": True, "target": tool.entry,
+                        "capability": tool.capability,
+                        "kind": tool.kind, "confirm": tool.confirm}
+                except LoadError as exc:
+                    report["tools"][tool.name] = {
+                        "ok": False, "callable": True,
+                        "target": tool.entry, "error": str(exc)}
         except LoadError as exc:
             report["load_error"] = str(exc)
         finally:
@@ -611,6 +832,13 @@ class PluginRegistry:
     # ── enable / disable / remove ───────────────────────────────────
     def enable(self, name: str, version: str = "") -> InstalledPlugin:
         plugin = self.get(name, version)
+        consent = self.consent_status(plugin)
+        if not consent["approved"]:
+            raise PermissionDenied(
+                f"plugin {name!r} needs consent approval first "
+                f"(NM_PLUGIN_CONSENT={consent['mode']}; permissions "
+                f"{consent['permissions']}) — run "
+                f"`nm plugin approve {name}`")
         self.db.execute(
             "UPDATE plugin_packages SET enabled=1, updated_at=? "
             "WHERE name=? AND version=?",

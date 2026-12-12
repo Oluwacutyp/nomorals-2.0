@@ -47,7 +47,7 @@ from typing import Any
 
 from ..core.logging_setup import get_logger
 from .errors import AlreadyInstalled, ManifestError, NotInstalled
-from .manifest import KNOWN_PERMISSIONS
+from .manifest import KNOWN_PERMISSIONS, env_limit
 
 _log = get_logger(__name__)
 
@@ -59,6 +59,8 @@ __all__ = [
     "declared_permissions",
     "install_plugin",
     "list_plugins",
+    "list_skill_packs",
+    "max_plugin_bytes",
     "uninstall",
     "validate_shipping_manifest",
 ]
@@ -94,8 +96,13 @@ MANIFEST_CANDIDATES = ("plugin.json", "manifest.json")
 _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,63}$")
 _VERSION_RE = re.compile(
     r"^\d+\.\d+\.\d+(([ab]\d+)|([-+][0-9A-Za-z.-]+))?$")
-# Max unpacked size for a shipped plugin — refuse zip bombs, don't fill disk.
+# Max unpacked size for a shipped plugin — refuse zip bombs, don't fill
+# disk. Default only: NM_PLUGIN_MAX_BYTES overrides, 0 = unlimited.
 MAX_PLUGIN_BYTES = 100 * 1024 * 1024
+
+
+def max_plugin_bytes() -> int:
+    return int(env_limit("NM_PLUGIN_MAX_BYTES", MAX_PLUGIN_BYTES))
 
 
 def declared_permissions(manifest: dict[str, Any]) -> list[str]:
@@ -196,7 +203,9 @@ def _check_artifact_paths(root: Path, artifacts: dict[str, Any]) -> None:
                 raise ManifestError(
                     f"artifacts[{kind!r}] path escapes the plugin dir: "
                     f"{entry['path']!r}")
-            if not target.is_file():
+            # Entries may name a file or a directory of payloads
+            # (e.g. a skill_packs directory of .md skills).
+            if not target.exists():
                 raise ManifestError(
                     f"artifacts[{kind!r}] file missing: {entry['path']!r}")
 
@@ -231,9 +240,11 @@ def _extract_zip(path: Path, dest: Path) -> Path:
     with zipfile.ZipFile(path) as zf:
         for info in zf.infolist():
             total += info.file_size
-            if total > MAX_PLUGIN_BYTES:
+            cap = max_plugin_bytes()
+            if cap and total > cap:
                 raise ManifestError(
-                    f"plugin zip exceeds {MAX_PLUGIN_BYTES} bytes")
+                    f"plugin zip exceeds {cap} bytes "
+                    f"(NM_PLUGIN_MAX_BYTES; 0 = unlimited)")
             member = Path(info.filename)
             if member.is_absolute() or ".." in member.parts:
                 raise ManifestError(
@@ -299,6 +310,14 @@ def install_plugin(path: str | Path, *,
         manifest = _load_manifest_from_dir(root)
         shipping = ShippingManifest(manifest)
         _check_artifact_paths(root, shipping.artifacts)
+        cap = max_plugin_bytes()
+        if cap:
+            total = sum(f.stat().st_size for f in root.rglob("*")
+                        if f.is_file())
+            if total > cap:
+                raise ManifestError(
+                    f"plugin is {total} bytes, over the {cap}-byte cap "
+                    f"(NM_PLUGIN_MAX_BYTES; 0 = unlimited)")
         dest = dest_base / f"{shipping.name}-{shipping.version}"
         if dest.exists():
             if not overwrite:
@@ -378,3 +397,47 @@ def uninstall(name: str, *,
     if purge:
         shutil.rmtree(target)
     return True
+
+
+def list_skill_packs(plugins_dir: str | Path | None = None
+                     ) -> list[dict[str, Any]]:
+    """Shipping-installed ``skill_packs`` artifacts, resolved to disk.
+
+    The consumer seam for data plugins: every receipt whose manifest
+    declares ``artifacts.skill_packs`` entries is listed with the
+    absolute paths of its ``.md`` skill files (entries may point at a
+    single ``.md`` file or a directory of them). Missing files are
+    reported in ``missing`` rather than silently skipped. The bridge
+    surfaces this in status; the skills/filebook layer consumes the
+    paths. Honest bound: this lists and resolves — it does not load
+    or register the skills itself.
+    """
+    out: list[dict[str, Any]] = []
+    for receipt in list_plugins(plugins_dir):
+        artifacts = receipt.get("artifacts") or {}
+        entries = artifacts.get("skill_packs") or []
+        if not entries:
+            continue
+        root = Path(str(receipt.get("path", "")))
+        skill_files: list[str] = []
+        missing: list[str] = []
+        for entry in entries:
+            rel = str((entry or {}).get("path", ""))
+            target = root / rel
+            if target.is_dir():
+                skill_files.extend(
+                    str(f) for f in sorted(target.rglob("*.md")))
+            elif target.is_file():
+                if target.suffix.lower() == ".md":
+                    skill_files.append(str(target))
+            else:
+                missing.append(rel)
+        out.append({
+            "plugin": receipt.get("name", ""),
+            "version": receipt.get("version", ""),
+            "path": str(root),
+            "entries": [str((e or {}).get("path", "")) for e in entries],
+            "skill_files": skill_files,
+            "missing": missing,
+        })
+    return out
