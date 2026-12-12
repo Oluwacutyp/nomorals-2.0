@@ -1052,6 +1052,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "ticket": (0, None),      # /ticket [list] | open <owner/repo> | <title> [| <body>] [| type: X] [| labels: a, b] | status <ref> | comment <ref> | <text> | close <ref> | sync [ref] — Discord tickets filed as GitHub issues, both ways (owner-only)
     "triage": (0, None),      # /triage [board] | track <owner/repo> | untrack <owner/repo> | sync <owner/repo> | triage <owner/repo> | queue [owner/repo] | item <owner/repo>#<n> | duplicates <owner/repo> | decisions [owner/repo] | answer <id> <option> | apply <id> — issue triage over tracked GitHub repos (owner-only)
     "wiki": (0, None),        # /wiki [board] | list [category] | read <slug> | search <query> | new <type> <title> | template <type> <title> | edit <slug> | <body> | retitle <slug> <title> | links <slug> | backlinks <slug> | orphans | broken | history <slug> | revert <slug> <rev> | import <path> | from-memory <query> [| <title>] | board <slug> | remove <slug> — durable knowledge pages (owner-only)
+    "datasci": (0, None),    # /datasci [board] | list | load <path> [name] | describe <name> | head <name> [n] | tail <name> [n] | sample <name> [n] | counts <name> <column> [n] | query <name> <expr> [as <new>] | sql <name> <SELECT...> [as <new>] | validate <name> | compare <a> <b> | export <name> <path> | plot <name> <kind> <x> [y] [--theme T] | drop <name> | rename <old> <new> | status — the data-science workspace (owner-only)
     "drafts": (0, None),      # /drafts [list] | show <n> | post <n> | discard <n> — post-draft review board (owner-only)
     "ideas": (0, None),       # /ideas [list] | add <title> [| <detail>] | show <n> | develop <n> [as goal|draft|mission|park] [in <class>] [when <trigger>] — raw ideas + the development cell (owner-only)
     "day": (0, None),         # /day [show] | tell <text> | yesterday | make | skip | unskip | export — the day record + derivation (owner-only)
@@ -3993,6 +3994,10 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
              "usage": "/wiki [board] | list [category] | read <slug> | search <query> | new <type> <title> | template <type> <title> | edit <slug> | <body> | retitle <slug> <title> | links <slug> | backlinks <slug> | orphans | broken | history <slug> | revert <slug> <rev> | import <path> | from-memory <query> [| <title>] | board <slug> | remove <slug>",
              "example": "/wiki search gold trading",
              "related": "/remember /board /recall"},
+    "datasci": {"what": "Devon's data-science workspace: load a CSV/JSON/JSONL/TSV/Excel file as a named dataset and analyse it with pandas — describe (summary + data-quality alerts), query (pandas filter), read-only SQL over the dataset, aggregate, merge, clean, validate, compare, export, and matplotlib charts (line/bar/scatter/hist/kde/box/violin/heatmap/area/pie) returned as artifacts she can send. Datasets persist across invocations with provenance (source path, sha256). Without pandas it answers honestly — pip install pandas — never a fabricated analysis. Owner-only.",
+              "usage": "/datasci [board] | list | load <path> [name] | describe <name> | head <name> [n] | tail <name> [n] | sample <name> [n] | counts <name> <column> [n] | query <name> <expr> [as <new>] | sql <name> <SELECT...> [as <new>] | validate <name> | compare <a> <b> | export <name> <path> | plot <name> <kind> <x> [y] [--theme T] | drop <name> | rename <old> <new> | status",
+              "example": "/datasci describe sales",
+              "related": "/db /artifact"},
     "drafts": {"what": "the post-draft review board: every draft Devon has queued for you — the weekly content batch, scheduled drafts, anything awaiting a decision — with its virality score, hook type and pillar on a styled card. Reviewing is per-draft: you see the exact draft, then post or discard THAT one (a tap or /drafts post <n> posts the draft you named, never a blind oldest-first pick). Nothing here posts on its own: a draft goes out only on your tap, your /drafts post, or your explicit 'post this' (build-map #43, unchanged). Draft numbers (#n) are the handles from the board — internal ids never print.",
               "usage": "/drafts [list] | show <n> | post <n> | discard <n>",
               "example": "/drafts show 2",
@@ -5887,6 +5892,7 @@ _LIST_GROUP_ALIASES = {
     "memories": "memory & thinking",
     "think": "memory & thinking",
     "wiki": "memory & thinking",
+    "datasci": "tools & automation",
     "voice": "voice & vision",
     "vision": "voice & vision",
     "tools": "tools & automation",
@@ -6248,6 +6254,7 @@ LIST_ONELINERS: dict[str, str] = {
     "ticket": "ticket relay: Discord tickets filed as GitHub issues, both ways — replies here go to the issue, issue comments come back here",
     "triage": "issue triage over tracked GitHub repos — mirror, duplicate groups, type + P0–P4, work rank, decisions you answer",
     "wiki": "Devon's wiki — durable knowledge pages: create, read, search, link, revise, put on the board",
+    "datasci": "data-science workspace: load, describe, query, plot datasets — pandas analysis with charts she can send",
     "drafts": "post drafts awaiting your review: the batch board, per-draft cards, post/discard the one you name",
     "ideas": "raw ideas, grown: capture verbatim, develop into a goal, a draft, a mission, or park with a trigger",
     "day": "your day record: tell it what you did, see the day whole, and make draft posts from it",

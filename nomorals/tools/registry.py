@@ -3392,7 +3392,7 @@ class ToolRegistry:
             "proxy", "proxy_rotation", "proxylab", "pytest_runner", "robot",
             "sandbox_code", "scriptgen",
             "trace_view",
-            "sceneintel", "scene_spawn", "scene_project", "directed", "seer", "shell", "show", "vtuber", "side_chats", "smarthome", "ssh_socks", "traindata", "translate", "vision", "visuals", "voice_live", "voicestudio", "web", "weather",
+            "sceneintel", "scene_spawn", "scene_project", "directed", "seer", "shell", "show", "vtuber", "side_chats", "smarthome", "ssh_socks", "traindata", "trainruns", "translate", "vision", "visuals", "voice_live", "voicestudio", "web", "weather",
             "security",
             "wisdom", "social", "whatsapp",
             "services",  # 28 service connectors bridged to the spine
@@ -3416,6 +3416,7 @@ class ToolRegistry:
             "requirements",  # requirements extraction, analysis, graph (dynavio REA core)
             "speedtest",  # throughput measurement — down/up + loaded latency, journaled baseline (Fast.com core)
             "datatools",  # text-transformation family — parse, validate, transform with located errors (CodeBeautify core)
+            "datasci",  # data-science workspace — pandas load/describe/query/plot, Devon's analysis hands
             "fetch_media",  # paste-link media fetch — video/audio/image/gif over the per-service resolvers (Cobalt core)
             "watchtower",  # outward outage watch — baseline deviation over probes + feeds (Downdetector core)
             "watch_offers",  # streaming availability — title → offers, reconciled (JustWatch core)
@@ -3460,6 +3461,7 @@ class ToolRegistry:
             "mocap",  # cross-engine mocap state — one shared store every engine reads/writes (ownership, staleness flags, subscriber polls), engine router, BVH read/write for game engines, Kinect bridge (artcraftx cross-engine pattern, pattern only)
             "workspace",
             "trading",
+            "ta",  # TA brain tools: backtest/indicators/risk/lessons/meta/evidence/status
             "characters",
             "games",
             "economy",  # game + group economy/shop/quests/gems (dead-things revival C-1)

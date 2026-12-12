@@ -742,7 +742,21 @@ _TRADE_USAGE = ("usage:\n"
                 "  /trade positions\n"
                 "  /trade stats   (win rate, profit factor, expectancy…)\n"
                 "  /trade heat    (portfolio heat vs 6%)\n"
-                "  /trade kelly   (Kelly sizing from your journal)")
+                "  /trade kelly   (Kelly sizing from your journal)\n"
+                "  ── TA brain (paper/research, never executes) ──\n"
+                "  /trade analyze BTC/USDT [1h]  — regime + committee brief\n"
+                "  /trade backtest BTC/USDT [default]  — backtest + evidence\n"
+                "  /trade signal BTC/USDT  — directional bias + invalidation\n"
+                "  /trade indicators BTC/USDT [1h] [--meta]  — indicator read\n"
+                "  /trade risk <equity> <entry> <atr> [profile]  — size+stops\n"
+                "  /trade risk kelly <win_rate> <payoff>  — Kelly fraction\n"
+                "  /trade lessons [SYMBOL] [timeframe]  — pre-trade lesson check\n"
+                "  /trade lessons list  — every lesson, yours first\n"
+                "  /trade meta [SYMBOL]  — meta-gate approval of the vote\n"
+                "  /trade meta status  — gate training state\n"
+                "  /trade evidence [setup]  — decay-weighted results\n"
+                "  /trade evidence list|monitor  — records / stale setups\n"
+                "  /trade status  — feeds, live gates, paper vs live")
 
 
 def _trade_desk(context: Any) -> Any:
@@ -760,6 +774,113 @@ def _trade_desk(context: Any) -> Any:
     return TradingDesk(connector, mode="paper")
 
 
+def _trade_ta(verb: str, args: list[str], context: Any) -> str:
+    """TA brain verbs for /trade — thin delegation to nomorals.tools.ta
+    (and FinancialExpert for analyze/signal, the same engine the
+    `trading` brain tool uses). Every reply is paper/research; nothing
+    here executes or touches live gates. Errors come back as plain
+    text with the copyable command to retry, never a traceback."""
+    from ..agents.financial_expert import FinancialExpert
+    from ..tools import ta as ta_tools
+
+    def _need(n: int, what: str) -> str | None:
+        if len(args) < n:
+            return f"{what}\n" + _TRADE_USAGE
+        return None
+
+    try:
+        if verb == "analyze":
+            if (err := _need(1, "analyze needs a symbol")) is not None:
+                return err
+            rep = FinancialExpert(context).analyze(
+                args[0], market="crypto",
+                timeframe=args[1] if len(args) > 1 else "1h")
+            return rep.summary_text()
+        if verb == "backtest":
+            if (err := _need(1, "backtest needs a symbol")) is not None:
+                return err
+            out = ta_tools.ta_backtest(
+                context, args[0],
+                profile=args[1] if len(args) > 1 else "default")
+            return out["rendered"]
+        if verb == "signal":
+            if (err := _need(1, "signal needs a symbol")) is not None:
+                return err
+            return FinancialExpert(context).signal(args[0]).summary_text()
+        if verb == "indicators":
+            if (err := _need(1, "indicators needs a symbol")) is not None:
+                return err
+            timeframe = "1h"
+            meta_gate = False
+            for a in args[1:]:
+                if a == "--meta":
+                    meta_gate = True
+                elif not a.startswith("--"):
+                    timeframe = a
+            out = ta_tools.ta_indicators(
+                context, args[0], timeframe=timeframe,
+                meta_gate=meta_gate)
+            return out["rendered"]
+        if verb == "risk":
+            if args and args[0].lower() == "kelly":
+                if len(args) < 3:
+                    return ("risk kelly needs win_rate and payoff — e.g. "
+                            "`/trade risk kelly 0.55 1.8`")
+                out = ta_tools.ta_risk(
+                    context, "kelly", win_rate=float(args[1]),
+                    payoff=float(args[2]))
+                return out["rendered"]
+            if len(args) < 3:
+                return ("risk needs equity, entry and ATR — e.g. "
+                        "`/trade risk 10000 2650 18`")
+            out = ta_tools.ta_risk(
+                context, "size", equity=float(args[0]),
+                entry=float(args[1]), atr=float(args[2]),
+                profile=args[3] if len(args) > 3 else "default")
+            return out["rendered"]
+        if verb == "lessons":
+            if args and args[0].lower() == "list":
+                return ta_tools.ta_lessons(
+                    context, "list")["rendered"]
+            if not args:
+                return ("lessons needs a symbol — e.g. "
+                        "`/trade lessons XAUUSD 1h`")
+            out = ta_tools.ta_lessons(
+                context, "check", symbol=args[0],
+                timeframe=args[1] if len(args) > 1 else "")
+            return out["rendered"]
+        if verb == "meta":
+            if args and args[0].lower() == "status":
+                return ta_tools.ta_meta(context, "status")["rendered"]
+            if not args:
+                return ("meta needs a symbol — e.g. "
+                        "`/trade meta BTC/USDT` "
+                        "(or `/trade meta status`)")
+            out = ta_tools.ta_meta(context, "approve", symbol=args[0])
+            return out["rendered"]
+        if verb == "evidence":
+            if args and args[0].lower() == "list":
+                return ta_tools.ta_evidence(context, "list")["rendered"]
+            if args and args[0].lower() == "monitor":
+                return ta_tools.ta_evidence(
+                    context, "monitor")["rendered"]
+            if not args:
+                return ("evidence needs a setup — e.g. "
+                        "`/trade evidence backtest:committee:default` "
+                        "(or `/trade evidence list`)")
+            out = ta_tools.ta_evidence(context, "weighted",
+                                       setup=args[0])
+            return out["rendered"]
+        if verb == "status":
+            return ta_tools.ta_status(context)["rendered"]
+    except Exception as exc:  # noqa: BLE001 - chat surface never tracebacks
+        return (f"/trade {verb} failed: {exc}\n"
+                f"Try `/trade status` to check the feeds, or "
+                f"`/trade {verb} --help` in the CLI: "
+                f"`nm trade {verb} --help`")
+    return _TRADE_USAGE
+
+
 def control_trade(tail: str, context: Any) -> str:
     """/trade … — the trading desk's chat surface (paper by default)."""
     from .trading_desk import DeskError, size_position
@@ -768,6 +889,12 @@ def control_trade(tail: str, context: Any) -> str:
     if not parts:
         return _TRADE_USAGE
     verb = parts[0].lower()
+    # ── TA brain verbs: delegate to nomorals.tools.ta (paper/research,
+    # never executes). These run before the desk is built — they need no
+    # Exness vault, only market data.
+    if verb in ("analyze", "backtest", "signal", "indicators", "risk",
+                "lessons", "meta", "evidence", "status"):
+        return _trade_ta(verb, parts[1:], context)
     try:
         desk = _trade_desk(context)
     except Exception as exc:

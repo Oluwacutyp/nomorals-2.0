@@ -53,6 +53,21 @@ DEFAULT_STALE_AFTER_DAYS = 90.0
 RESULTS = ("win", "loss", "breakeven", "unknown")
 
 
+def _max_chars() -> int:
+    """Field-length cap for stored evidence: ``NM_TA_EVIDENCE_MAX_CHARS``;
+    0 (default) means unlimited — no truncation. A positive value caps
+    every stored text field at that many characters."""
+    try:
+        return max(0, int(os.environ.get("NM_TA_EVIDENCE_MAX_CHARS",
+                                         "0") or 0))
+    except ValueError:
+        return 0
+
+
+def _cap(text: str, limit: int) -> str:
+    return text if limit <= 0 else text[:limit]
+
+
 @dataclass
 class EvidenceRecord:
     """One piece of TA evidence: a setup observed on a timeframe with
@@ -192,12 +207,13 @@ class EvidenceStore:
             if result not in RESULTS:
                 result = "unknown"
             rec = EvidenceRecord(
-                setup=setup[:300], timeframe=timeframe[:40],
+                setup=_cap(setup, _max_chars()),
+                timeframe=_cap(timeframe, _max_chars()),
                 result=result, timestamp=(
                     float(timestamp) if timestamp is not None
                     else time.time()),
-                symbol=(symbol or "").strip()[:40],
-                notes=(notes or "").strip()[:500],
+                symbol=_cap((symbol or "").strip(), _max_chars()),
+                notes=_cap((notes or "").strip(), _max_chars()),
                 record_id="ev_" + uuid.uuid4().hex[:10])
             self._records[rec.record_id] = rec
             self._save()

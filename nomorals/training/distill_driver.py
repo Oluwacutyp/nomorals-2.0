@@ -97,10 +97,30 @@ FIRST_RUN_LOOKBACK_S = 30 * 24 * 3600
 #: after this long (it was never kept).
 PENDING_TTL_S = 30 * 24 * 3600
 #: Pending turns kept in the state (bounded — the state is a small JSON
-#: file, not an archive).
+#: file, not an archive). Default only — the effective value is
+#: ``NM_TRAIN_MAX_PENDING`` (0 = keep all), see
+#: :mod:`nomorals.training.caps`.
 MAX_PENDING = 500
-#: Run history kept in the state (newest last).
+#: Run history kept in the state (newest last). Default only — the
+#: effective value is ``NM_TRAIN_MAX_RUNS`` (0 = keep all).
 MAX_RUNS = 50
+
+
+def _max_pending() -> int:
+    from .caps import max_pending
+
+    return max_pending()
+
+
+def _max_runs() -> int:
+    from .caps import max_runs
+
+    return max_runs()
+
+
+def _keep_newest(rows: list, cap: int) -> list:
+    """Last ``cap`` rows; ``cap == 0`` (unlimited) keeps everything."""
+    return rows if not cap else rows[-cap:]
 #: The miner's noise floor (``training/collect.py``): shorter turns are
 #: commands, acks, or fragments, not training data.
 MIN_USER_CHARS = 8
@@ -245,7 +265,8 @@ class DistillState:
             })
         runs = raw.get("runs")
         if isinstance(runs, list):
-            self._runs = [r for r in runs if isinstance(r, dict)][-MAX_RUNS:]
+            self._runs = _keep_newest(
+                [r for r in runs if isinstance(r, dict)], _max_runs())
 
     def _quarantine(self, exc: Exception) -> None:
         assert self.path is not None
@@ -284,8 +305,9 @@ class DistillState:
         """Append a tick verdict to the bounded run history."""
         with self._lock:
             self._runs.append(dict(verdict))
-            if len(self._runs) > MAX_RUNS:
-                del self._runs[:len(self._runs) - MAX_RUNS]
+            cap = _max_runs()
+            if cap and len(self._runs) > cap:
+                del self._runs[:len(self._runs) - cap]
 
     def runs(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -464,8 +486,9 @@ def harvest_kept_turns(
             pairs.append(pair)
             stats["kept"] += 1
     kept_pending.extend(still_pending)
-    if len(kept_pending) > MAX_PENDING:
-        kept_pending = kept_pending[-MAX_PENDING:]
+    cap = _max_pending()
+    if cap and len(kept_pending) > cap:
+        kept_pending = kept_pending[-cap:]
     return {"pairs": pairs, "pending": kept_pending, "seen_at": seen_at,
             "stats": stats}
 

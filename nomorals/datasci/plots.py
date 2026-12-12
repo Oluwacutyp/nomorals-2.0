@@ -145,12 +145,15 @@ def _cat_label(value: Any) -> str:
 
 def _top_categories(frame: Any, x: str, y: str, top_n: int):
     """Return (labels, values) capped at ``top_n`` categories, ordered by
-    value descending so the chart stays readable."""
+    value descending so the chart stays readable. ``top_n <= 0`` means
+    unlimited — every category renders (NM_DATASCI_TOP_N=0 default)."""
     import pandas as pd
     s = frame[[x, y]].copy()
     s[x] = s[x].map(_cat_label)
     grouped = s.groupby(x, as_index=False)[y].sum(numeric_only=True)
-    grouped = grouped.sort_values(y, ascending=False).head(max(top_n, 1))
+    grouped = grouped.sort_values(y, ascending=False)
+    if top_n > 0:
+        grouped = grouped.head(top_n)
     return grouped[x].tolist(), grouped[y].tolist()
 
 
@@ -241,7 +244,9 @@ def _render_group(ax, frame, kind, x, y, top_n):
         data = [yv.to_numpy()]
         labels = [y]
     else:
-        cats = frame[x].map(_cat_label).unique().tolist()[:max(top_n, 1)]
+        cats = frame[x].map(_cat_label).unique().tolist()
+        if top_n > 0:
+            cats = cats[:top_n]
         data, labels = [], []
         for cat in cats:
             grp = yv[frame[x].map(_cat_label) == cat].to_numpy()
@@ -299,7 +304,9 @@ def _render_area(ax, frame, x, y):
 
 
 def _render_pie(ax, frame, x, top_n):
-    vc = frame[x].map(_cat_label).value_counts().head(max(top_n, 1))
+    vc = frame[x].map(_cat_label).value_counts()
+    if top_n > 0:
+        vc = vc.head(top_n)
     if vc.empty:
         raise PlotError(f"pie: column {x!r} has no values")
     ax.pie(vc.to_numpy(), labels=vc.index.tolist(), autopct="%1.1f%%",
@@ -310,14 +317,15 @@ def _render_pie(ax, frame, x, top_n):
 def render_plot(frame: Any, kind: str, *, x: str = "", y: str = "",
                 title: str = "", theme: str = "light",
                 figsize: tuple[float, float] = (10, 6), dpi: int = 100,
-                bins: int = 30, grid: bool = True, top_n: int = 20,
+                bins: int = 30, grid: bool = True, top_n: int = 0,
                 trend: bool = False) -> bytes:
     """Render ``frame`` as a PNG chart. Returns PNG bytes.
 
     ``theme`` is one of :data:`THEMES` (style presets, never hardcoded
     looks). ``bins`` controls hist resolution, ``top_n`` caps categorical
-    charts so they stay readable, ``trend`` adds a best-fit line to
-    line/scatter plots.
+    charts so they stay readable — ``0`` means unlimited (the default;
+    raise it with ``NM_DATASCI_TOP_N`` when a chart must show fewer
+    categories), ``trend`` adds a best-fit line to line/scatter plots.
 
     Raises :exc:`PlotError` for unknown kinds, missing columns, or
     render failures. Fail fast — never an empty/broken image.

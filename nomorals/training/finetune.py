@@ -700,6 +700,14 @@ print("   (groq/hf stay automatic fallbacks when the local server is down)")
     script = script.replace("<PICK_CHECKPOINT>", EMBEDDED_PICKER)
     # the liger probe ships inline for the same reason
     script = script.replace("<LIGER_SETUP>", _COLAB_LIGER_SETUP)
+    # Census #18: the session bound is env-configurable
+    # (NM_TRAIN_MAX_STEPS, 0 = unlimited → None = whole epoch).
+    from .caps import max_steps as _cap_max_steps
+
+    _steps = _cap_max_steps()
+    script = script.replace(
+        "MAX_STEPS = 6000",
+        f"MAX_STEPS = {_steps if _steps else 'None'}")
     target = out_base.with_name(out_base.name + ".colab_finetune.py")
     target.write_text(script, encoding="utf-8")
     return str(target)
@@ -1272,6 +1280,27 @@ else:
 ]
 
 
+def _notebook_data_cell() -> str:
+    """``_NOTEBOOK_DATA_CELL`` with the env-resolved row-char cap applied.
+
+    Census #18: ``MAX_ROW_CHARS`` (``NM_TRAIN_MAX_ROW_CHARS``,
+    0 = unlimited → ``None`` = no character trim).  The ``None`` case
+    needs the budget line to skip the arithmetic, or the generated
+    notebook crashes on ``None - len(persona)``; the token-length
+    filter downstream still drops over-long rows.
+    """
+    from .caps import max_row_chars as _cap_row_chars
+
+    chars = _cap_row_chars()
+    cell = _NOTEBOOK_DATA_CELL.replace(
+        "MAX_ROW_CHARS = 1600",
+        f"MAX_ROW_CHARS = {chars if chars else 'None'}")
+    cell = cell.replace(
+        "budget = MAX_ROW_CHARS - len(persona)",
+        "budget = (MAX_ROW_CHARS - len(persona)) if MAX_ROW_CHARS else 10**9")
+    return cell
+
+
 def write_colab_notebook(
     out_base: str | Path,
     *,
@@ -1298,6 +1327,9 @@ def write_colab_notebook(
     skipped gracefully when unreachable (gated without a token, broken
     config, …) instead of failing the run.
     """
+    from .caps import max_steps as _cap_max_steps
+
+    _steps = _cap_max_steps()
     out_base = Path(out_base).expanduser()
     persona = (persona or "").strip() or load_persona("")
     sources = list(sources or DEFAULT_COLAB_SOURCES)
@@ -1338,8 +1370,9 @@ def write_colab_notebook(
         "BATCH       = 2        # per-device (effective 2 x 8 = 16)\n"
         "GRAD_ACCUM  = 8\n"
         "EPOCHS      = 1        # one clean pass over 500K; retrain next round\n"
-        "MAX_STEPS   = 6000     # per-session bound (~3-4 h, ~96K rows) — resume\n"
+        f"MAX_STEPS   = {_steps if _steps else 'None':<5}# per-session bound (~3-4 h, ~96K rows) — resume\n"
         "#                   # next session; set None to run the whole epoch in one go\n"
+        "#                   # (env NM_TRAIN_MAX_STEPS, 0 = unlimited)\n"
         "SAVE_STEPS  = 500      # checkpoint cadence (auto-resume picks it up)\n"
         "MAKE_FULL_GGUF = False  # True on wifi for the merged single-file model\n"
         "# Kaggle: /kaggle/working survives per saved version (Save Version);\n"
@@ -1529,7 +1562,7 @@ def write_colab_notebook(
             "at seq 512, junk is filtered, duplicates drop (except "
             "intentional `repeat` oversampling), and the sources "
             "interleave up to `TARGET_ROWS` → `RUN_DIR/persona-mix.jsonl`."),
-        _code(_NOTEBOOK_DATA_CELL),
+        _code(_notebook_data_cell()),
         _md("## 4 · Load the base (4-bit) + LoRA config",
             "",
             "The abliterated 7B at 4-bit fits ~5 GB — a free T4 (15 GB) "

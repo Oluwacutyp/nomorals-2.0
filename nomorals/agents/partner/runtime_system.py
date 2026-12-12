@@ -3722,6 +3722,638 @@ class RuntimeSystemMixin:
                 "[category] | canonical-new <slug> [category] | "
                 "reparent <slug> <parent>")
 
+    # ── datasci: /datasci ────────────────────────────────────────────
+    def _datasci_workspace(self) -> Any:
+        """The datasci workspace — the injected workspace wins (the
+        test seam, same shape as the wiki store's); otherwise the
+        durable workspace under the process home, the same dir the
+        datasci brain tool and ``nm datasci`` read."""
+        injected = getattr(self, "_datasci_workspace", None)
+        if injected is not None:
+            return injected() if callable(injected) else injected
+        from ...datasci import DataWorkspace
+        from ...tools.datasci import workspace_root
+
+        context = getattr(self, "context", None)
+        if context is None:
+            from types import SimpleNamespace
+
+            from ...core.config import get_settings
+
+            context = SimpleNamespace(settings=get_settings(), db=None)
+        return DataWorkspace(workspace_root(context))
+
+    def _datasci_buttons(self, name: str = "") -> Any:
+        """Buttons for a /datasci reply: the verbs that act on the
+        dataset on screen (each payload is a complete command, never
+        a half-filled one), then List, Status and Home. A payload
+        over Telegram's 47-byte callback budget drops that button
+        only — the command stays in the text, copyable."""
+        from ...social.chat.tgbot_buttons import (
+            HOME_BUTTON,
+            check_callback_data,
+            grid_layout,
+        )
+
+        flat: list[tuple[str, str]] = []
+        if name:
+            flat.extend([
+                (f"📊 Describe {name}", f"datasci describe {name}"),
+                (f"📋 Head {name}", f"datasci head {name}"),
+                (f"✅ Validate {name}", f"datasci validate {name}"),
+                (f"📈 Plot {name}", f"datasci plot {name}"),
+            ])
+        flat.extend([
+            ("📚 List", "datasci list"),
+            ("🩺 Status", "datasci status"),
+        ])
+        kept: list[tuple[str, str]] = []
+        for label, cmd in flat:
+            try:
+                check_callback_data(cmd)
+            except ValueError:
+                continue
+            kept.append((label, cmd))
+        rows = grid_layout([[b] for b in kept]) or []
+        rows.append([HOME_BUTTON])
+        return rows
+
+    def _datasci_reply(self, text: str, name: str = "",
+                       media: dict | None = None) -> Any:
+        """A /datasci reply: designed text + the verbs that act on
+        it + Home. Platforms without buttons ignore the keyboard —
+        every command also stays in the text, one per line in its
+        own code span so it copies on its own."""
+        from ...social.chat.tgbot_buttons import actionable
+
+        return actionable(text, self._datasci_buttons(name), media=media)
+
+    @staticmethod
+    def _datasci_cmds(*lines: str) -> str:
+        """Commands block: each command on its own line in its own
+        code span, so each copies on its own."""
+        return "\n".join(f"`{line}`" for line in lines)
+
+    @staticmethod
+    def _datasci_rows_preview(rows: list[dict[str, Any]],
+                              total: int, limit: int = 20) -> str:
+        """Chat preview of result rows: at most ``limit`` rows (0 =
+        every row), always with the total named — a preview, never
+        a silent cap: the full result is one `as <name>` away."""
+        shown = rows if limit <= 0 else rows[:limit]
+        if not shown:
+            return "(no rows)"
+        cols = list(shown[0].keys())
+        lines = [" | ".join(cols)]
+        for row in shown:
+            lines.append(" | ".join(str(row.get(c, "")) for c in cols))
+        if total > len(shown):
+            lines.append(f"… {total - len(shown)} more of {total} rows — "
+                         "save the full result with `as <name>`.")
+        return "\n".join(lines)
+
+    def _control_datasci(self, tail: str, chat_key: str = "") -> Any:
+        """ /datasci — Devon's data-science workspace: load a file as
+        a named dataset and analyse it with pandas.
+
+        /datasci                          — the board: loaded datasets
+        /datasci list                     — same board
+        /datasci load <path> [name]       — load a CSV/JSON/JSONL/TSV/Excel file
+        /datasci describe <name>          — summary + data-quality alerts
+        /datasci head <name> [n]          — first rows
+        /datasci tail <name> [n]          — last rows
+        /datasci sample <name> [n]        — random rows
+        /datasci counts <name> <col> [n]  — value counts (n=0: every value)
+        /datasci query <name> <expr> [as <new>] — pandas filter
+        /datasci sql <name> <SELECT...> [as <new>] — read-only SQL
+        /datasci aggregate <name> <by> <agg> [as <new>]
+        /datasci merge <left> <right> <on> <new> [how]
+        /datasci clean <name> [as <new>] [--drop-duplicates] [--drop-na any|all]
+        /datasci validate <name>          — data-quality report
+        /datasci compare <a> <b>          — shape / column / dtype diff
+        /datasci export <name> <path>     — write the dataset out
+        /datasci plot <name> <kind> <x> [y] [--theme T] [--trend]
+        /datasci drop <name>              — drop a dataset
+        /datasci rename <old> <new>       — rename a dataset
+        /datasci status                   — backends, honestly
+
+        Owner-only. Without pandas every verb that needs it answers
+        honestly (pip install pandas), never a fabricated analysis.
+        """
+        from pathlib import Path
+
+        from ...datasci import DataSciError, PLOT_KINDS, THEMES
+        from ...datasci.workspace import (
+            _frame_records,
+            chat_rows_limit,
+            query_rows_limit,
+        )
+
+        ws = self._datasci_workspace()
+        tail = (tail or "").strip()
+        verb, _, rest = tail.partition(" ")
+        verb = verb.strip().lower()
+        rest = rest.strip()
+        context = getattr(self, "context", None)
+        settings = getattr(context, "settings", None) if context else None
+        chat_limit = chat_rows_limit(settings)
+
+        def _fail(message: str, name: str = "") -> Any:
+            return self._datasci_reply(
+                f"📊 Data Science — ⚠️ {message}", name)
+
+        if not tail or verb in ("list", "board"):
+            try:
+                sets = ws.list_datasets()
+            except DataSciError as exc:
+                return _fail(str(exc))
+            if not sets:
+                return self._datasci_reply(
+                    "📊 Data Science — no datasets loaded yet.\n\n"
+                    "Load one from a file on this machine:\n"
+                    + self._datasci_cmds(
+                        "/datasci load /path/to/data.csv --name sales",
+                        "/datasci status"))
+            lines = ["📊 Data Science — datasets:\n"]
+            for s in sets:
+                lines.append(
+                    f"• {s['name']} — {s['rows']} rows × "
+                    f"{len(s['columns'])} cols · {s['source']}")
+            lines.append("\n" + self._datasci_cmds(
+                *[f"/datasci describe {s['name']}" for s in sets],
+                "/datasci status"))
+            return self._datasci_reply("\n".join(lines))
+
+        if verb == "status":
+            from types import SimpleNamespace
+
+            from ...tools.datasci import status as _tool_status
+
+            root = getattr(ws, "_root", None)
+            base = Path(root).parent if root else Path.cwd() / "workspace"
+            shim = SimpleNamespace(
+                settings=SimpleNamespace(workspace_dir=base),
+                db=getattr(context, "db", None) if context else None)
+            info = _tool_status(shim)
+            if not info.get("ok"):
+                return _fail(str(info.get("error")))
+            lines = ["📊 Data Science — status:\n"]
+            for name, backend in info["backends"].items():
+                if backend["present"]:
+                    lines.append(f"• {name}: ok ({backend['version']})")
+                else:
+                    lines.append(f"• {name}: MISSING — {backend['fix']}")
+            lines.append(f"\nworkspace: {info['workspace_root']} "
+                         f"({info['dataset_count']} dataset(s))")
+            lines.append(
+                f"limits: query_rows={info['limits']['query_rows']} "
+                f"(0 = unlimited), top_n={info['limits']['top_n']} "
+                f"(0 = unlimited)")
+            return self._datasci_reply("\n".join(lines))
+
+        if verb == "load":
+            parts = rest.split()
+            if not parts:
+                return _fail("usage: /datasci load <path> [name] "
+                             "[--overwrite]")
+            path, name = parts[0], (parts[1] if len(parts) > 1 else "")
+            name = name or Path(path).stem
+            try:
+                ds = ws.load(name, path,
+                             overwrite="--overwrite" in parts)
+            except DataSciError as exc:
+                return _fail(f"load failed: {exc}")
+            return self._datasci_reply(
+                f"📊 Data Science — loaded {ds.name}: {ds.rows} rows × "
+                f"{len(ds.columns)} cols\n"
+                f"columns: {', '.join(ds.columns)}\n"
+                f"source: {ds.source} · sha256: {ds.sha256[:12]}\n\n"
+                + self._datasci_cmds(
+                    f"/datasci describe {ds.name}",
+                    f"/datasci head {ds.name}",
+                    f"/datasci plot {ds.name}"),
+                ds.name)
+
+        if verb == "describe":
+            if not rest:
+                return _fail("usage: /datasci describe <name>")
+            name = rest.split()[0]
+            try:
+                info = ws.describe(name)
+            except DataSciError as exc:
+                return _fail(str(exc), name)
+            lines = [f"📊 {name}: {info['rows']} rows, "
+                     f"{len(info['columns'])} cols\n",
+                     "dtypes:"]
+            for c, t in info["dtypes"].items():
+                lines.append(f"  {c}: {t} "
+                             f"(nulls={info['nulls'].get(c, 0)})")
+            lines.append("\nsummary:")
+            for col, stats in info["summary"].items():
+                lines.append("  " + col + ": " + ", ".join(
+                    f"{k}={v}" for k, v in stats.items()
+                    if v is not None))
+            if info.get("alerts"):
+                lines.append(f"\nalerts ({len(info['alerts'])}):")
+                for alert in info["alerts"]:
+                    col = (f" [{alert['column']}]"
+                           if alert.get("column") else "")
+                    lines.append(f"  {alert['code']}{col}: "
+                                 f"{alert['message']}")
+            lines.append("\n" + self._datasci_cmds(
+                f"/datasci head {name}",
+                f"/datasci validate {name}",
+                f"/datasci plot {name}",
+                f"/datasci query {name} <expr>"))
+            return self._datasci_reply("\n".join(lines), name)
+
+        if verb in ("head", "tail", "sample"):
+            parts = rest.split()
+            if not parts:
+                return _fail(f"usage: /datasci {verb} <name> [n]")
+            name = parts[0]
+            try:
+                n = int(parts[1]) if len(parts) > 1 else 5
+            except ValueError:
+                return _fail(f"bad row count {parts[1]!r}")
+            try:
+                if verb == "head":
+                    rows = ws.head(name, n)
+                elif verb == "tail":
+                    rows = ws.tail(name, n)
+                else:
+                    rows = ws.sample(name, n)
+            except DataSciError as exc:
+                return _fail(str(exc), name)
+            total = ws.get(name).rows
+            text = (f"📊 {name} — {verb} ({len(rows)} of {total} rows):\n"
+                    + self._datasci_rows_preview(rows, total, chat_limit)
+                    + "\n\n" + self._datasci_cmds(
+                        f"/datasci describe {name}",
+                        f"/datasci validate {name}",
+                        f"/datasci plot {name}"))
+            return self._datasci_reply(text, name)
+
+        if verb == "counts":
+            parts = rest.split()
+            if len(parts) < 2:
+                return _fail("usage: /datasci counts <name> <column> [n]")
+            name, column = parts[0], parts[1]
+            try:
+                n = int(parts[2]) if len(parts) > 2 else None
+            except ValueError:
+                return _fail(f"bad count {parts[2]!r}")
+            try:
+                values = ws.value_counts(name, column, n=n)
+            except DataSciError as exc:
+                return _fail(str(exc), name)
+            lines = [f"📊 {name} — value counts for {column}:"]
+            for v in values:
+                lines.append(f"  {v['value']}: {v['count']}")
+            lines.append("\n" + self._datasci_cmds(
+                f"/datasci describe {name}",
+                f"/datasci plot {name}"))
+            return self._datasci_reply("\n".join(lines), name)
+
+        if verb in ("query", "sql"):
+            import re as _re
+
+            name, _, expr = rest.partition(" ")
+            name = name.strip()
+            expr = expr.strip()
+            as_name = None
+            m = _re.match(r"^(.*?)\s+as\s+(\S+)\s*$", expr, _re.DOTALL)
+            if m:
+                expr, as_name = m.group(1).strip(), m.group(2)
+            if not name or not expr:
+                return _fail(
+                    f"usage: /datasci {verb} <name> "
+                    f"{'<expr>' if verb == 'query' else '<SELECT...>'} "
+                    "[as <new>]")
+            try:
+                if verb == "query":
+                    out = ws.query(name, expr, as_name=as_name)
+                else:
+                    out = ws.sql(name, expr, as_name=as_name)
+            except DataSciError as exc:
+                return _fail(str(exc), name)
+            if as_name:
+                return self._datasci_reply(
+                    f"📊 {name} — saved {out.rows} rows as dataset "
+                    f"{as_name!r}\n\n" + self._datasci_cmds(
+                        f"/datasci describe {as_name}",
+                        f"/datasci head {as_name}"),
+                    as_name)
+            total = int(out.shape[0])
+            limit = query_rows_limit(settings)
+            view = out if limit <= 0 else out.head(limit)
+            rows = _frame_records(view)
+            text = (f"📊 {name} — {verb} ({len(rows)} of {total} rows"
+                    + (" — bounded by NM_DATASCI_QUERY_ROWS="
+                       f"{limit}; 0 = unlimited" if limit > 0 and total > limit
+                       else "") + "):\n"
+                    + self._datasci_rows_preview(rows, total, chat_limit)
+                    + "\n\n" + self._datasci_cmds(
+                        f"/datasci {verb} {name} {expr} as {name}_result",
+                        f"/datasci describe {name}"))
+            return self._datasci_reply(text, name)
+
+        if verb == "aggregate":
+            parts = rest.split()
+            if len(parts) < 3:
+                return _fail("usage: /datasci aggregate <name> <by> "
+                             "<col:func,...> [as <new>]")
+            name, by, agg = parts[0], parts[1], parts[2]
+            as_name = None
+            if len(parts) > 3:
+                if parts[3] == "as" and len(parts) > 4:
+                    as_name = parts[4]
+                else:
+                    return _fail("usage: /datasci aggregate <name> <by> "
+                                 "<col:func,...> [as <new>]")
+            by_cols = [c.strip() for c in by.split(",") if c.strip()]
+            agg_map: dict[str, str] = {}
+            for part in agg.split(","):
+                if ":" not in part:
+                    return _fail(f"bad agg part {part!r} — use col:func")
+                col, _, func = part.partition(":")
+                agg_map[col.strip()] = func.strip()
+            try:
+                out = ws.aggregate(name, by_cols, agg_map, as_name=as_name)
+            except DataSciError as exc:
+                return _fail(str(exc), name)
+            if as_name:
+                return self._datasci_reply(
+                    f"📊 {name} — saved {out.rows} rows as dataset "
+                    f"{as_name!r}\n\n" + self._datasci_cmds(
+                        f"/datasci describe {as_name}"),
+                    as_name)
+            rows = _frame_records(out)
+            total = int(out.shape[0])
+            text = (f"📊 {name} — aggregate by {by} ({total} rows):\n"
+                    + self._datasci_rows_preview(rows, total, chat_limit)
+                    + "\n\n" + self._datasci_cmds(
+                        f"/datasci describe {name}"))
+            return self._datasci_reply(text, name)
+
+        if verb == "merge":
+            parts = rest.split()
+            if len(parts) < 4:
+                return _fail("usage: /datasci merge <left> <right> <on> "
+                             "<new> [how]")
+            left, right, on, as_name = parts[0], parts[1], parts[2], parts[3]
+            how = parts[4] if len(parts) > 4 else "inner"
+            on_cols = [c.strip() for c in on.split(",") if c.strip()]
+            try:
+                ds = ws.merge(left, right, on=on_cols, how=how,
+                              as_name=as_name)
+            except DataSciError as exc:
+                return _fail(str(exc), as_name)
+            return self._datasci_reply(
+                f"📊 merged {left} + {right} on {on} ({how}) — "
+                f"{ds.rows} rows as {as_name!r}\n\n"
+                + self._datasci_cmds(
+                    f"/datasci describe {as_name}",
+                    f"/datasci head {as_name}"),
+                as_name)
+
+        if verb == "clean":
+            parts = rest.split()
+            if not parts:
+                return _fail("usage: /datasci clean <name> [as <new>] "
+                             "[--drop-duplicates] [--drop-na any|all]")
+            name = parts[0]
+            as_name = None
+            drop_dupes = "--drop-duplicates" in parts
+            drop_na = "none"
+            if "--drop-na" in parts:
+                idx = parts.index("--drop-na")
+                if idx + 1 < len(parts):
+                    drop_na = parts[idx + 1]
+            if "as" in parts:
+                idx = parts.index("as")
+                if idx + 1 < len(parts):
+                    as_name = parts[idx + 1]
+            try:
+                out = ws.clean(name, drop_duplicates=drop_dupes,
+                               drop_na=drop_na, as_name=as_name)
+            except DataSciError as exc:
+                return _fail(str(exc), name)
+            if as_name:
+                return self._datasci_reply(
+                    f"📊 {name} — cleaned, {out.rows} rows as dataset "
+                    f"{as_name!r}\n\n" + self._datasci_cmds(
+                        f"/datasci describe {as_name}",
+                        f"/datasci validate {as_name}"),
+                    as_name)
+            rows = _frame_records(out)
+            total = int(out.shape[0])
+            text = (f"📊 {name} — cleaned ({total} rows):\n"
+                    + self._datasci_rows_preview(rows, total, chat_limit)
+                    + "\n\n" + self._datasci_cmds(
+                        f"/datasci clean {name} as {name}_clean",
+                        f"/datasci validate {name}"))
+            return self._datasci_reply(text, name)
+
+        if verb == "validate":
+            if not rest:
+                return _fail("usage: /datasci validate <name>")
+            name = rest.split()[0]
+            try:
+                report = ws.validate(name)
+            except DataSciError as exc:
+                return _fail(str(exc), name)
+            lines = [f"📊 {name} — data quality: {report['rows']} rows, "
+                     f"{report['duplicate_rows']} duplicate rows, "
+                     f"{report['missing_pct']}% missing cells"]
+            if report["alerts"]:
+                for alert in report["alerts"]:
+                    col = (f" [{alert['column']}]"
+                           if alert.get("column") else "")
+                    lines.append(f"  {alert['code']}{col}: "
+                                 f"{alert['message']}")
+            else:
+                lines.append("  no alerts")
+            lines.append("\n" + self._datasci_cmds(
+                f"/datasci describe {name}",
+                f"/datasci clean {name} as {name}_clean"))
+            return self._datasci_reply("\n".join(lines), name)
+
+        if verb == "compare":
+            parts = rest.split()
+            if len(parts) < 2:
+                return _fail("usage: /datasci compare <a> <b>")
+            try:
+                diff = ws.compare(parts[0], parts[1])
+            except DataSciError as exc:
+                return _fail(str(exc))
+            lines = [f"📊 compare {diff['a']} vs {diff['b']}:",
+                     f"  rows: {diff['rows']['a']} vs {diff['rows']['b']}",
+                     f"  common columns: {diff['common_columns']}"]
+            if diff["only_in_a"]:
+                lines.append("  only in "
+                             f"{diff['a']}: {', '.join(diff['only_in_a'])}")
+            if diff["only_in_b"]:
+                lines.append("  only in "
+                             f"{diff['b']}: {', '.join(diff['only_in_b'])}")
+            if diff["dtype_changes"]:
+                lines.append("  dtype changes: "
+                             + ", ".join(f"{c}: {v[0]}→{v[1]}" for c, v
+                                         in diff["dtype_changes"].items()))
+            return self._datasci_reply("\n".join(lines))
+
+        if verb == "export":
+            parts = rest.split()
+            if len(parts) < 2:
+                return _fail("usage: /datasci export <name> <path>")
+            try:
+                out = ws.export(parts[0], parts[1])
+            except DataSciError as exc:
+                return _fail(str(exc), parts[0])
+            return self._datasci_reply(
+                f"📊 exported {parts[0]} → {out}\n\n"
+                + self._datasci_cmds(f"/datasci describe {parts[0]}"),
+                parts[0])
+
+        if verb == "plot":
+            parts = rest.split()
+            if len(parts) < 2:
+                return _fail(
+                    "usage: /datasci plot <name> <kind> <x> [y] "
+                    "[--theme T] [--trend] — kinds: "
+                    + ", ".join(PLOT_KINDS))
+            name, kind = parts[0], parts[1]
+            if kind not in PLOT_KINDS:
+                return _fail(f"unknown plot kind {kind!r}; kinds: "
+                             f"{PLOT_KINDS}", name)
+            # Flags first (a flag's value is never a positional —
+            # `--theme dark` must not become y="dark").
+            positional: list[str] = []
+            theme = "light"
+            trend = False
+            bins = 30
+            top_n: int | None = None
+            tokens = parts[2:]
+            idx = 0
+            while idx < len(tokens):
+                tok = tokens[idx]
+                if tok == "--theme" and idx + 1 < len(tokens):
+                    theme = tokens[idx + 1]
+                    idx += 2
+                elif tok == "--bins" and idx + 1 < len(tokens):
+                    try:
+                        bins = int(tokens[idx + 1])
+                    except ValueError:
+                        return _fail(f"bad --bins {tokens[idx + 1]!r}",
+                                     name)
+                    idx += 2
+                elif tok == "--top-n" and idx + 1 < len(tokens):
+                    try:
+                        top_n = int(tokens[idx + 1])
+                    except ValueError:
+                        return _fail(f"bad --top-n {tokens[idx + 1]!r}",
+                                     name)
+                    idx += 2
+                elif tok == "--trend":
+                    trend = True
+                    idx += 1
+                elif tok.startswith("--"):
+                    return _fail(f"unknown plot flag {tok!r} — "
+                                 "flags: --theme T, --bins N, --top-n N, "
+                                 "--trend", name)
+                else:
+                    positional.append(tok)
+                    idx += 1
+            x = positional[0] if len(positional) > 0 else ""
+            y = positional[1] if len(positional) > 1 else ""
+            if theme not in THEMES:
+                return _fail(f"unknown theme {theme!r}; themes: "
+                             f"{tuple(THEMES)}", name)
+            try:
+                png = ws.plot(name, kind, x=x, y=y,
+                              title=f"{name}: {kind}", theme=theme,
+                              bins=bins, top_n=top_n, trend=trend)
+            except DataSciError as exc:
+                return _fail(f"plot failed: {exc}", name)
+            root = getattr(ws, "_root", None)
+            charts_dir = (Path(root) / "charts" if root
+                          else Path.cwd() / "workspace" / "datasci"
+                          / "charts")
+            charts_dir.mkdir(parents=True, exist_ok=True)
+            import time as _time
+
+            chart_path = (charts_dir
+                          / f"{name}-{kind}-"
+                          f"{_time.strftime('%Y%m%d-%H%M%S')}.png")
+            chart_path.write_bytes(png)
+            artifact_id = ""
+            store = None
+            try:
+                store = self._artifact_store()
+            except Exception:  # noqa: BLE001 - no store, file copy stands
+                store = None
+            if store is not None:
+                try:
+                    ds = ws.get(name)
+                    art = store.put(
+                        png, type="chart", mime="image/png",
+                        creator="datasci",
+                        metadata={"dataset": name, "kind": kind,
+                                  "x": x, "y": y},
+                        provenance={"dataset": ds.name,
+                                    "source": ds.source,
+                                    "sha256": ds.sha256, "kind": kind,
+                                    "x": x, "y": y})
+                    artifact_id = art.id
+                except Exception:  # noqa: BLE001 - file copy stands
+                    artifact_id = ""
+            text = (f"📊 {name} — {kind} chart"
+                    + (f" ({x} vs {y})" if x and y else
+                       f" ({x})" if x else "")
+                    + f" · {len(png)} bytes\nfile: {chart_path}")
+            if artifact_id:
+                text += f"\nartifact: {artifact_id}"
+            text += "\n\n" + self._datasci_cmds(
+                f"/datasci describe {name}",
+                f"/datasci plot {name} bar {x} {y}" if x and y else
+                f"/datasci plot {name}")
+            return self._datasci_reply(
+                text, name,
+                media={"path": str(chart_path), "kind": "image"})
+
+        if verb == "drop":
+            if not rest:
+                return _fail("usage: /datasci drop <name>")
+            name = rest.split()[0]
+            try:
+                ws.drop(name)
+            except DataSciError as exc:
+                return _fail(str(exc), name)
+            return self._datasci_reply(f"📊 dropped dataset {name!r}.")
+
+        if verb == "rename":
+            parts = rest.split()
+            if len(parts) < 2:
+                return _fail("usage: /datasci rename <old> <new>")
+            try:
+                ws.rename(parts[0], parts[1])
+            except DataSciError as exc:
+                return _fail(str(exc), parts[1])
+            return self._datasci_reply(
+                f"📊 renamed {parts[0]!r} → {parts[1]!r}.\n\n"
+                + self._datasci_cmds(
+                    f"/datasci describe {parts[1]}"),
+                parts[1])
+
+        return _fail(
+            "usage: /datasci [board] | list | load <path> [name] | "
+            "describe <name> | head <name> [n] | tail <name> [n] | "
+            "sample <name> [n] | counts <name> <column> [n] | query "
+            "<name> <expr> [as <new>] | sql <name> <SELECT...> [as "
+            "<new>] | validate <name> | compare <a> <b> | export "
+            "<name> <path> | plot <name> <kind> <x> [y] | drop <name> "
+            "| rename <old> <new> | status")
+
     # ── ideas: /ideas (WS3 P5) ────────────────────────────────────────
     def _idea_tracker(self) -> Any:
         """IdeaTracker over the context db, or None when no db is

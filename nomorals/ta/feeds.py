@@ -89,6 +89,41 @@ _COINBASE_GRANULARITY = {
 _COINBASE_MAX_CANDLES = 300
 _COINBASE_QUOTES = {"USDT": "USD", "USDC": "USD", "USD": "USD"}
 
+#: Per-request page sizes are EXCHANGE limits (Binance 1000, Coinbase 300,
+#: Bybit 1000, Kraken 720 per call) — the code paginates past them, so they
+#: never cap how much history a caller can ask for. The only total cap is
+#: :envvar:`NM_TA_MAX_BARS`: 0 (default) means unlimited; set it to bound
+#: a single fetch. :envvar:`NM_TA_COINBASE_PAGE_CANDLES` tunes the
+#: Coinbase page chunk (default 300, clamped to the exchange max 300).
+
+
+def _max_bars(limit: int) -> int:
+    """Total bars a fetch may return: the request, bounded by
+    ``NM_TA_MAX_BARS`` when it is set (> 0); 0 means unlimited."""
+    import os
+
+    try:
+        cap = int(os.environ.get("NM_TA_MAX_BARS", "0") or 0)
+    except ValueError:
+        cap = 0
+    limit = int(limit)
+    if cap > 0:
+        limit = min(limit, cap)
+    return max(1, limit)
+
+
+def _coinbase_page() -> int:
+    """Coinbase candles per request: env-tunable, clamped to the
+    exchange maximum of 300 (a larger page is rejected upstream)."""
+    import os
+
+    try:
+        page = int(os.environ.get("NM_TA_COINBASE_PAGE_CANDLES", "300")
+                   or 300)
+    except ValueError:
+        page = 300
+    return max(1, min(page, 300))
+
 
 def _get_connector(source: str, *, connector=None, vault=None,
                    http=None):
@@ -138,25 +173,44 @@ def fetch_binance(symbol: str, interval: str = "1h", limit: int = 200, *,
 
     Uses the public ``/api/v3/klines`` endpoint (no signed key needed for
     market data) but still fails fast when the connector is not connected,
-    per the connector policy.
+    per the connector policy. The exchange returns at most 1000 klines
+    per call; larger requests paginate backwards with ``endTime`` until
+    ``limit`` bars are collected (bounded only by ``NM_TA_MAX_BARS``).
     """
     conn = _get_connector("binance", connector=connector, vault=vault,
                           http=http)
     sym = (symbol or "").strip().upper().replace("-", "")
     if not sym:
         raise ValueError("symbol is required (e.g. 'BTCUSDT')")
-    limit = max(1, min(int(limit), 1000))
-    rows = conn._public("GET", "/api/v3/klines", {
-        "symbol": sym, "interval": _binance_interval(interval),
-        "limit": limit,
-    })
-    if not rows:
+    limit = _max_bars(limit)
+    iv = _binance_interval(interval)
+    collected: list = []
+    end_ms: int | None = None
+    while len(collected) < limit:
+        params: dict[str, Any] = {
+            "symbol": sym, "interval": iv,
+            "limit": min(limit - len(collected), 1000),
+        }
+        if end_ms is not None:
+            params["endTime"] = end_ms
+        rows = conn._public("GET", "/api/v3/klines", params)
+        if not rows:
+            break
+        collected = list(rows) + collected
+        try:
+            end_ms = int(rows[0][0]) - 1
+        except (IndexError, TypeError, ValueError):
+            break
+        if len(rows) < params["limit"]:
+            break
+    if not collected:
         raise RuntimeError(f"binance returned no klines for {sym}")
+    collected = collected[-limit:]
     df = _pd.DataFrame([
         {"open": float(r[1]), "high": float(r[2]), "low": float(r[3]),
          "close": float(r[4]), "volume": float(r[5])}
-        for r in rows
-    ], index=_pd.to_datetime([r[0] for r in rows], unit="ms", utc=True))
+        for r in collected
+    ], index=_pd.to_datetime([r[0] for r in collected], unit="ms", utc=True))
     return ensure_ohlcv(df)
 
 
@@ -177,8 +231,10 @@ def fetch_coinbase(symbol: str, interval: str = "1h", limit: int = 200, *,
                    vault=None, http=None, connector=None) -> _pd.DataFrame:
     """Coinbase Advanced Trade candles as an OHLCV frame.
 
-    The candles endpoint is paged at 300 candles per call; this walks
-    backwards in chunks until ``limit`` bars are collected. Requires the
+    The candles endpoint is paged at 300 candles per call (tunable via
+    ``NM_TA_COINBASE_PAGE_CANDLES``, max 300); this walks backwards in
+    chunks until ``limit`` bars are collected — the total is bounded
+    only by ``NM_TA_MAX_BARS`` (0 = unlimited). Requires the
     coinbase connector to be connected (the API call is authenticated).
     """
     conn = _get_connector("coinbase", connector=connector, vault=vault,
@@ -191,13 +247,14 @@ def fetch_coinbase(symbol: str, interval: str = "1h", limit: int = 200, *,
             f"{', '.join(_COINBASE_GRANULARITY)}"
         )
     gran = _COINBASE_GRANULARITY[iv]
-    limit = max(1, min(int(limit), 1000))
+    limit = _max_bars(limit)
+    page = _coinbase_page()
     end = int(time.time())
     collected: list[dict[str, Any]] = []
     while len(collected) < limit:
         chunk_end = end - len(collected) * gran
         chunk_start = chunk_end - min(
-            limit - len(collected), _COINBASE_MAX_CANDLES) * gran
+            limit - len(collected), page) * gran
         data = conn._api(
             "GET",
             f"/api/v3/brokerage/market/products/{product_id}/candles",
@@ -493,6 +550,9 @@ def fetch_bybit(symbol: str, interval: str = "1h",
     """Bybit public klines (v5) — no key needed (stdlib urllib only).
 
     ``symbol`` like ``"BTCUSDT"``; ``category`` is spot by default.
+    The exchange returns at most 1000 klines per call; larger requests
+    paginate backwards with ``end`` until ``limit`` bars are collected
+    (bounded only by ``NM_TA_MAX_BARS``, 0 = unlimited).
     """
     iv = (interval or "").strip()
     if iv not in _BYBIT_INTERVALS:
@@ -502,21 +562,40 @@ def fetch_bybit(symbol: str, interval: str = "1h",
     sym = (symbol or "").strip().upper().replace("-", "").replace("/", "")
     if not sym:
         raise ValueError("symbol is required (e.g. 'BTCUSDT')")
-    data = _http_get_json(
-        "https://api.bybit.com/v5/market/kline",
-        {"category": "spot", "symbol": sym,
-         "interval": _BYBIT_INTERVALS[iv],
-         "limit": max(1, min(int(limit), 1000))})
-    if str(data.get("retCode")) != "0":
-        raise RuntimeError(
-            f"bybit error for {sym}: {data.get('retMsg')}")
-    rows = (data.get("result") or {}).get("list") or []
-    if not rows:
+    limit = _max_bars(limit)
+    collected: list = []
+    end_ms: int | None = None
+    while len(collected) < limit:
+        params: dict[str, Any] = {
+            "category": "spot", "symbol": sym,
+            "interval": _BYBIT_INTERVALS[iv],
+            "limit": min(limit - len(collected), 1000),
+        }
+        if end_ms is not None:
+            params["end"] = end_ms
+        data = _http_get_json("https://api.bybit.com/v5/market/kline",
+                              params)
+        if str(data.get("retCode")) != "0":
+            raise RuntimeError(
+                f"bybit error for {sym}: {data.get('retMsg')}")
+        rows = (data.get("result") or {}).get("list") or []
+        if not rows:
+            break
+        rows = sorted(rows, key=lambda r: int(r[0]))
+        collected = rows + collected
+        try:
+            end_ms = int(rows[0][0]) - 1
+        except (IndexError, TypeError, ValueError):
+            break
+        if len(rows) < params["limit"]:
+            break
+    if not collected:
         raise RuntimeError(f"bybit returned no klines for {sym}")
-    rows = sorted(rows, key=lambda r: int(r[0]))
+    collected = collected[-limit:]
     df = _pd.DataFrame([
         {"open": float(r[1]), "high": float(r[2]), "low": float(r[3]),
          "close": float(r[4]), "volume": float(r[5])}
-        for r in rows
-    ], index=_pd.to_datetime([int(r[0]) for r in rows], unit="ms", utc=True))
+        for r in collected
+    ], index=_pd.to_datetime([int(r[0]) for r in collected], unit="ms",
+                             utc=True))
     return ensure_ohlcv(df)

@@ -122,6 +122,99 @@ def _cmd_trade(args: argparse.Namespace, context: Any) -> int:
                          "strategies": names},
                   "\n".join(f"  {n}" for n in names) or "no strategies")
             return 0
+        if action == "indicators":
+            from ...tools import ta as ta_tools
+
+            out = ta_tools.ta_indicators(
+                context, args.symbol, market=args.market,
+                timeframe=args.timeframe, bars=args.bars,
+                names=args.names, meta_gate=getattr(args, "meta", False))
+            _emit(args, out, out.get("rendered") or str(out))
+            return 0
+        if action == "risk":
+            from ...tools import ta as ta_tools
+
+            raction = args.risk_action
+            kw: dict[str, Any] = {}
+            for name in ("equity", "entry", "atr", "profile", "side",
+                         "symbol", "positions", "win_rate", "payoff",
+                         "current_dd", "max_dd", "current_exposure",
+                         "correlation"):
+                val = getattr(args, name, None)
+                if val is not None and val != "":
+                    kw[name] = val
+            out = ta_tools.ta_risk(context, raction, **kw)
+            _emit(args, out, out.get("rendered") or str(out))
+            return 0
+        if action == "lessons":
+            from ...tools import ta as ta_tools
+
+            laction = args.lessons_action
+            if laction == "check":
+                out = ta_tools.ta_lessons(
+                    context, "check", symbol=args.symbol,
+                    timeframe=getattr(args, "timeframe", "") or "")
+            elif laction == "list":
+                out = ta_tools.ta_lessons(context, "list")
+            else:
+                out = ta_tools.ta_lessons(
+                    context, "record", symbol=args.symbol,
+                    timeframe=getattr(args, "timeframe", "*") or "*",
+                    verdict=args.verdict, evidence=args.evidence,
+                    why=getattr(args, "why", "") or "",
+                    conditions=getattr(args, "conditions", "") or "")
+            _emit(args, out, out.get("rendered") or str(out))
+            return 0
+        if action == "meta":
+            from ...tools import ta as ta_tools
+
+            maction = args.meta_action
+            if maction == "status":
+                out = ta_tools.ta_meta(context, "status")
+            elif maction == "fit":
+                out = ta_tools.ta_meta(
+                    context, "fit", symbol=args.symbol,
+                    market=args.market, timeframe=args.timeframe,
+                    bars=args.bars, threshold=args.threshold)
+            else:
+                out = ta_tools.ta_meta(
+                    context, "approve", symbol=args.symbol,
+                    market=args.market, timeframe=args.timeframe,
+                    bars=args.bars)
+            _emit(args, out, out.get("rendered") or str(out))
+            return 0
+        if action == "evidence":
+            from ...tools import ta as ta_tools
+
+            eaction = args.evidence_action
+            if eaction == "record":
+                out = ta_tools.ta_evidence(
+                    context, "record", setup=args.setup,
+                    timeframe=args.timeframe, result=args.result,
+                    symbol=getattr(args, "symbol", "") or "",
+                    notes=getattr(args, "notes", "") or "")
+            elif eaction == "list":
+                out = ta_tools.ta_evidence(
+                    context, "list", setup=getattr(args, "setup", "") or "",
+                    timeframe=getattr(args, "timeframe", "") or "",
+                    limit=getattr(args, "limit", 0) or 0)
+            elif eaction == "weighted":
+                out = ta_tools.ta_evidence(
+                    context, "weighted", setup=args.setup)
+            elif eaction == "monitor":
+                out = ta_tools.ta_evidence(context, "monitor")
+            else:
+                out = ta_tools.ta_evidence(
+                    context, "retire", record_id=args.record_id)
+            _emit(args, out, out.get("rendered") or str(out))
+            return 0
+        if action == "status":
+            from ...tools import ta as ta_tools
+
+            out = ta_tools.ta_status(
+                context, probe=not getattr(args, "no_probe", False))
+            _emit(args, out, out.get("rendered") or str(out))
+            return 0
         if action == "paper":
             paction = args.paper_action
             if paction == "start":

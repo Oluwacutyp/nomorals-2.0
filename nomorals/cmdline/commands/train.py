@@ -132,6 +132,66 @@ def _cmd_train(args, context):
                   f"telegram export: {summary}; file {result.path} (not registered)")
         return 0
 
+    if getattr(args, "plan", False):
+        # Dry-run plan: the same verdict `train_start` (brain) requires
+        # before a real run. Never starts anything; exit 1 when blocked.
+        from ...training.run_plan import plan_run
+
+        plan = plan_run(
+            context,
+            dataset_id=getattr(args, "dataset", "") or "",
+            backend=getattr(args, "backend", "") or "",
+            base_model=getattr(args, "base_model", "") or "",
+        )
+        lines = ["training plan: ready" if plan["ready"]
+                 else "training plan: NOT ready"]
+        for blocker in plan.get("blockers", []):
+            lines.append(f"  blocker: {blocker}")
+        for warning in plan.get("warnings", []):
+            lines.append(f"  warning: {warning}")
+        _emit(args, plan, "\n".join(lines))
+        return 0 if plan["ready"] else 1
+
+    if getattr(args, "conditions", False):
+        # Conditioning readiness: parity suite + spec + store check.
+        from ...training.run_plan import conditions_status
+
+        result = conditions_status(
+            model=getattr(args, "model", "") or "",
+            data_root=getattr(args, "data_root", "") or "",
+        )
+        parity = result.get("parity", {}) or {}
+        lines = ["conditioning: ok" if result.get("ok")
+                 else "conditioning: FAILED"]
+        lines.append(f"  parity: {parity.get('passed', 0)} passed, "
+                     f"{parity.get('failed', 0)} failed")
+        for name, entry in (result.get("models", {}) or {}).items():
+            lines.append(f"  {name}: "
+                         + ("known" if entry.get("known") else
+                            f"unknown — {entry.get('error', '')}"))
+        _emit(args, result, "\n".join(lines))
+        return 0 if result.get("ok") else 1
+
+    if getattr(args, "prepare_conditions", False):
+        # One precompute path: the top-level script
+        # training/prepare_conditions.py delegates to the same entry
+        # point, so the CLI and the script can never drift apart.
+        from ...training.conditioning.cli import prepare_conditions_main
+
+        argv = ["--precompute-conditions"]
+        if getattr(args, "data_root", ""):
+            argv += ["--data-root", getattr(args, "data_root")]
+        if getattr(args, "model_name", ""):
+            argv += ["--model-name", getattr(args, "model_name")]
+        if getattr(args, "demo_encoders", False):
+            argv.append("--demo-encoders")
+        try:
+            return prepare_conditions_main(argv)
+        except Exception as exc:  # noqa: BLE001 — honest CLI error, never a traceback
+            _emit(args, {"ok": False, "error": f"{type(exc).__name__}: {exc}"},
+                  f"prepare-conditions failed — {type(exc).__name__}: {exc}")
+            return 1
+
     if getattr(args, "continual", False):
         from ...training.continual_driver import run_continual_update_once
 
@@ -193,7 +253,8 @@ def _cmd_train(args, context):
 
     if not getattr(args, "run", False):
         _emit(args, {"started": False},
-              "nothing to do — pass --backends to see engines or --run to train")
+              "nothing to do — pass --backends to see engines, --plan for a "
+              "dry-run, or --run to train")
         return 0
 
     # --dataset seeds the run with a specific registered corpus (e.g. an

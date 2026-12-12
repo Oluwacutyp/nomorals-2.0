@@ -15142,6 +15142,9 @@ class PartnerRuntime(
         if kind == "wiki":
             return self._control_wiki(command.tail or arg,
                                       chat_key=chat_key)
+        if kind == "datasci":
+            return self._control_datasci(command.tail or arg,
+                                         chat_key=chat_key)
         if kind == "drafts":
             return self._control_drafts(command.tail or arg,
                                         chat_key=chat_key,

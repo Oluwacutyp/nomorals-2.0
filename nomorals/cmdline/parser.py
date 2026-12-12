@@ -6216,7 +6216,13 @@ def _parser() -> argparse.ArgumentParser:
                      "nm trade live unlock --confirm \"I understand\"\n"
                      "nm trade live order BTC/USDT --side buy --size 0.01\n"
                      "nm trade kill\n"
-                     "nm trade doctor"),
+                     "nm trade doctor\n"
+                     "nm trade indicators BTC/USDT [--timeframe 1h] [--meta]\n"
+                     "nm trade risk size --equity 10000 --entry 2650 --atr 18\n"
+                     "nm trade lessons check XAUUSD [1h]\n"
+                     "nm trade meta status|fit|approve BTC/USDT\n"
+                     "nm trade evidence list|weighted|monitor\n"
+                     "nm trade status"),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     trade_sub = trade.add_subparsers(dest="trade_action", required=True)
@@ -6296,6 +6302,104 @@ def _parser() -> argparse.ArgumentParser:
     t_strat.add_argument("--market", default="crypto", help="crypto|forex|stocks")
     t_strat.add_argument("--limit", type=int, default=40)
     t_strat.add_argument("--json", action="store_true", help="Output as JSON")
+    t_ind = trade_sub.add_parser("indicators", help="every TA indicator on live bars, latest values (RSI/MACD/Bollinger/ATR/ADX/…) — paper/research only")
+    t_ind.add_argument("symbol", help="e.g. BTC/USDT, XAUUSD")
+    t_ind.add_argument("--market", default="crypto", help="crypto|forex|stocks")
+    t_ind.add_argument("--timeframe", default="1h", help="bar timeframe")
+    t_ind.add_argument("--bars", type=int, default=600, help="bars to load")
+    t_ind.add_argument("--names", default="", help="comma-separated indicator filter")
+    t_ind.add_argument("--meta", action="store_true", help="approve the latest vote with the persisted meta gate")
+    t_ind.add_argument("--json", action="store_true", help="Output as JSON")
+    t_risk = trade_sub.add_parser("risk", help="risk math, no market data, no money moved: size | stops | heat | kelly | allow")
+    t_risk_sub = t_risk.add_subparsers(dest="risk_action", required=True)
+    t_r = t_risk_sub.add_parser("size", help="shares + stop ladder from equity/entry/ATR/profile")
+    t_r.add_argument("--equity", type=float, default=10000.0)
+    t_r.add_argument("--entry", type=float, required=True)
+    t_r.add_argument("--atr", type=float, required=True)
+    t_r.add_argument("--profile", default="default", help="default|aggressive|conservative")
+    t_r.add_argument("--side", type=float, default=1.0, help="1 long, -1 short")
+    t_r.add_argument("--symbol", default="", help="label only")
+    t_r.add_argument("--json", action="store_true", help="Output as JSON")
+    t_r = t_risk_sub.add_parser("stops", help="stop/target ladder from entry/ATR")
+    t_r.add_argument("--entry", type=float, required=True)
+    t_r.add_argument("--atr", type=float, required=True)
+    t_r.add_argument("--side", type=float, default=1.0, help="1 long, -1 short")
+    t_r.add_argument("--profile", default="default")
+    t_r.add_argument("--json", action="store_true", help="Output as JSON")
+    t_r = t_risk_sub.add_parser("heat", help="portfolio heat from a JSON position list")
+    t_r.add_argument("--equity", type=float, default=10000.0)
+    t_r.add_argument("--positions", default="[]", help="JSON list: [{symbol, side, entry, shares, stop}]")
+    t_r.add_argument("--json", action="store_true", help="Output as JSON")
+    t_r = t_risk_sub.add_parser("kelly", help="Kelly fraction + drawdown shrink")
+    t_r.add_argument("--win-rate", type=float, required=True, dest="win_rate")
+    t_r.add_argument("--payoff", type=float, default=1.0)
+    t_r.add_argument("--current-dd", type=float, default=0.0, dest="current_dd")
+    t_r.add_argument("--max-dd", type=float, default=None, dest="max_dd")
+    t_r.add_argument("--json", action="store_true", help="Output as JSON")
+    t_r = t_risk_sub.add_parser("allow", help="pre-trade gate verdict (governors, exposure cap)")
+    t_r.add_argument("--equity", type=float, default=10000.0)
+    t_r.add_argument("--exposure", type=float, default=0.0, dest="current_exposure")
+    t_r.add_argument("--correlation", type=float, default=0.0)
+    t_r.add_argument("--profile", default="default")
+    t_r.add_argument("--json", action="store_true", help="Output as JSON")
+    t_lessons = trade_sub.add_parser("lessons", help="hard lessons from real backtests: check | list | record")
+    t_lessons_sub = t_lessons.add_subparsers(dest="lessons_action", required=True)
+    t_l = t_lessons_sub.add_parser("check", help="pre-trade lesson verdict for a symbol/timeframe (DO NOT TRADE blocks with evidence)")
+    t_l.add_argument("symbol", help="e.g. XAUUSD")
+    t_l.add_argument("timeframe", nargs="?", default="", help="e.g. 1h")
+    t_l.add_argument("--json", action="store_true", help="Output as JSON")
+    t_l = t_lessons_sub.add_parser("list", help="every lesson, user-recorded first")
+    t_l.add_argument("--json", action="store_true", help="Output as JSON")
+    t_l = t_lessons_sub.add_parser("record", help="store a lesson from a real outcome")
+    t_l.add_argument("symbol", help="e.g. XAUUSD")
+    t_l.add_argument("--timeframe", default="*", help="e.g. 1h (default: all)")
+    t_l.add_argument("--verdict", required=True, help='e.g. "DO NOT TRADE"')
+    t_l.add_argument("--evidence", required=True, help="the backtest numbers")
+    t_l.add_argument("--why", default="", help="why it happened")
+    t_l.add_argument("--conditions", default="", help="conditions to revisit")
+    t_l.add_argument("--json", action="store_true", help="Output as JSON")
+    t_meta = trade_sub.add_parser("meta", help="the persisted meta-labeling gate: fit | approve | status")
+    t_meta_sub = t_meta.add_subparsers(dest="meta_action", required=True)
+    t_m = t_meta_sub.add_parser("fit", help="train the gate on live bars and save it (needs sklearn)")
+    t_m.add_argument("symbol", help="e.g. BTC/USDT")
+    t_m.add_argument("--market", default="crypto")
+    t_m.add_argument("--timeframe", default="1h")
+    t_m.add_argument("--bars", type=int, default=600)
+    t_m.add_argument("--threshold", type=float, default=0.55)
+    t_m.add_argument("--json", action="store_true", help="Output as JSON")
+    t_m = t_meta_sub.add_parser("approve", help="approve/reject the latest fused vote with the saved gate")
+    t_m.add_argument("symbol", help="e.g. BTC/USDT")
+    t_m.add_argument("--market", default="crypto")
+    t_m.add_argument("--timeframe", default="1h")
+    t_m.add_argument("--bars", type=int, default=600)
+    t_m.add_argument("--json", action="store_true", help="Output as JSON")
+    t_m = t_meta_sub.add_parser("status", help="sklearn presence + saved-gate summary")
+    t_m.add_argument("--json", action="store_true", help="Output as JSON")
+    t_ev = trade_sub.add_parser("evidence", help="the TA evidence store: record | list | weighted | monitor | retire")
+    t_ev_sub = t_ev.add_subparsers(dest="evidence_action", required=True)
+    t_e = t_ev_sub.add_parser("record", help="record one outcome")
+    t_e.add_argument("setup", help="e.g. backtest:committee:default")
+    t_e.add_argument("timeframe", help="e.g. 1h")
+    t_e.add_argument("--result", default="unknown", help="win|loss|breakeven|unknown")
+    t_e.add_argument("--symbol", default="")
+    t_e.add_argument("--notes", default="")
+    t_e.add_argument("--json", action="store_true", help="Output as JSON")
+    t_e = t_ev_sub.add_parser("list", help="records, newest first")
+    t_e.add_argument("--setup", default="")
+    t_e.add_argument("--timeframe", default="")
+    t_e.add_argument("--limit", type=int, default=0, help="max records (0 = all)")
+    t_e.add_argument("--json", action="store_true", help="Output as JSON")
+    t_e = t_ev_sub.add_parser("weighted", help="decay-weighted win/loss for a setup")
+    t_e.add_argument("setup", help="e.g. backtest:committee:default")
+    t_e.add_argument("--json", action="store_true", help="Output as JSON")
+    t_e = t_ev_sub.add_parser("monitor", help="stale setups, flagged explicitly")
+    t_e.add_argument("--json", action="store_true", help="Output as JSON")
+    t_e = t_ev_sub.add_parser("retire", help="remove one record by id")
+    t_e.add_argument("record_id")
+    t_e.add_argument("--json", action="store_true", help="Output as JSON")
+    t_status = trade_sub.add_parser("status", help="honest TA backend status: feeds, live gates, paper vs live, stores, caps")
+    t_status.add_argument("--no-probe", action="store_true", help="skip the live feed checks")
+    t_status.add_argument("--json", action="store_true", help="Output as JSON")
     t_paper = trade_sub.add_parser("paper", help="paper-trading sessions (simulated)")
     t_paper_sub = t_paper.add_subparsers(dest="paper_action", required=True)
     t_pstart = t_paper_sub.add_parser("start", help="open a paper session")
@@ -6874,6 +6978,26 @@ def _parser() -> argparse.ArgumentParser:
     train.add_argument("--dataset", default="",
                        help="with --run: train on a specific registered dataset id "
                             "(e.g. one from --export-telegram)")
+    train.add_argument("--plan", action="store_true",
+                       help="dry-run plan for one run (dataset, backend, GPU, "
+                            "conditioning, caps) — never starts anything")
+    train.add_argument("--conditions", action="store_true",
+                       help="video-model conditioning readiness: parity suite, "
+                            "model spec, precompute-store check")
+    train.add_argument("--prepare-conditions", action="store_true",
+                       help="precompute (conditions, latents) for a video model "
+                            "— same path as training/prepare_conditions.py")
+    train.add_argument("--model", default="",
+                       help="with --conditions: conditioning model "
+                            "(ltx_video | cogvideox | hunyuan_video)")
+    train.add_argument("--model-name", default="",
+                       help="with --prepare-conditions: conditioning model name")
+    train.add_argument("--data-root", default="",
+                       help="with --conditions/--prepare-conditions: captioned-"
+                            "video dataset root")
+    train.add_argument("--demo-encoders", action="store_true",
+                       help="with --prepare-conditions: deterministic stand-in "
+                            "encoders (no GPU, no weights)")
     train.add_argument("--json", action="store_true", help="Output as JSON")
     render = sub.add_parser("render", aliases=CLI_ALIASES["render"],
                             help="mission render queue: enqueue, advance, status")
@@ -7346,25 +7470,52 @@ def _parser() -> argparse.ArgumentParser:
                      "nm datasci list [--json]\n"
                      "nm datasci describe <name> [--json]\n"
                      "nm datasci head <name> [--rows N] [--json]\n"
+                     "nm datasci tail <name> [--rows N] [--json]\n"
+                     "nm datasci sample <name> [--rows N] [--json]\n"
+                     "nm datasci counts <name> <column> [--rows N] [--json]\n"
                      "nm datasci query <name> \"<pandas expr>\" [--as NEW] [--json]\n"
-                     "nm datasci plot <name> --kind line|bar|scatter|hist "
-                     "--x COL [--y COL] [--title T]\n"
-                     "nm datasci drop <name>"),
+                     "nm datasci sql <name> \"<SELECT ...>\" [--as NEW] [--json]\n"
+                     "nm datasci validate <name> [--json]\n"
+                     "nm datasci export <name> <path> [--format F]\n"
+                     "nm datasci rename <old> <new>\n"
+                     "nm datasci plot <name> --kind KIND --x COL [--y COL]\n"
+                     "                      [--title T] [--theme T] [--bins N]\n"
+                     "                      [--top-n N] [--trend] [--out PATH]\n"
+                     "nm datasci drop <name>\n"
+                     "nm datasci status [--json]"),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     datasci.add_argument("task", nargs="*", default=[], help="verb and arguments")
     datasci.add_argument("--name", default="", help="load: dataset name")
     datasci.add_argument("--overwrite", action="store_true",
                          help="load: replace existing dataset")
-    datasci.add_argument("--rows", type=int, default=5, help="head: row count")
+    datasci.add_argument("--rows", type=int, default=0,
+                         help="head/tail/sample: row count (default 5); "
+                         "counts: top-N values (0 = every value)")
     datasci.add_argument("--as_name", default="",
-                         help="query: save result as new dataset")
+                         help="query/sql: save result as new dataset")
     datasci.add_argument("--kind", default="line",
-                         choices=["line", "bar", "scatter", "hist"],
+                         choices=["line", "bar", "barh", "scatter", "hist",
+                                  "kde", "box", "violin", "heatmap", "area",
+                                  "pie"],
                          help="plot: chart kind")
     datasci.add_argument("--x", default="", help="plot: x column")
     datasci.add_argument("--y", default="", help="plot: y column")
     datasci.add_argument("--title", default="", help="plot: chart title")
+    datasci.add_argument("--theme", default="light",
+                         choices=["light", "dark", "ninja", "minimal"],
+                         help="plot: style theme")
+    datasci.add_argument("--bins", type=int, default=30,
+                         help="plot: hist bins")
+    datasci.add_argument("--top-n", type=int, default=None,
+                         help="plot: max categories (0 = every category; "
+                         "default follows NM_DATASCI_TOP_N)")
+    datasci.add_argument("--trend", action="store_true",
+                         help="plot: add a best-fit trend line (line/scatter)")
+    datasci.add_argument("--out", default="",
+                         help="plot: also write the PNG to this path")
+    datasci.add_argument("--format", default="",
+                         help="export: csv|json|jsonl|xlsx (default: from path suffix)")
     datasci.add_argument("--json", action="store_true", help="Output as JSON")
 
     plugin = sub.add_parser("plugin", aliases=CLI_ALIASES["plugin"],

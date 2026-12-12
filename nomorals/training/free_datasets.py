@@ -108,7 +108,17 @@ def recommend(task: str, *, limit: int = 5) -> list[dict[str, Any]]:
 _HF_BASE_DEFAULT = "https://huggingface.co"
 _SERVER_BASE_DEFAULT = "https://datasets-server.huggingface.co"
 _PAGE = 100          # rows per page from the rows API
+#: Default fetch hard cap (census #18: was a hard-coded bound — now the
+#: default for ``NM_TRAIN_MAX_ROWS`` in :mod:`nomorals.training.caps`,
+#: 0 = unlimited).
 _MAX_ROWS_HARD = 50_000
+
+
+def _max_rows_hard() -> int:
+    """Effective fetch cap: env ``NM_TRAIN_MAX_ROWS``, 0 = unlimited."""
+    from .caps import max_rows_hard
+
+    return max_rows_hard()
 
 
 def _hf_base() -> str:
@@ -846,7 +856,10 @@ def fetch_dataset(
     wanted_config = str(entry.get("config") or "").strip()
     normalize = _NORMALIZERS.get(str(entry.get("normalize") or "generic"),
                                  _norm_generic)
-    max_rows = max(1, min(int(max_rows or 500), _MAX_ROWS_HARD))
+    cap = _max_rows_hard()
+    max_rows = max(1, int(max_rows or 500))
+    if cap:
+        max_rows = min(max_rows, cap)
 
     # 1. existence / gate check
     try:

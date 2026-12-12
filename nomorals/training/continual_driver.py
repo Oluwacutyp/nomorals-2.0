@@ -85,10 +85,30 @@ CONTINUAL_TOOL = "__continual_update_tick__"
 #: first run that can fire can also freeze a real harness. 8..14 pairs
 #: would split to 1..2 held-out pairs and defer forever.
 MIN_BUFFER = 15
-#: Replay buffer cap, matching ``ReplayBuffer.capacity``.
+#: Replay buffer cap, matching ``ReplayBuffer.capacity``. Default only —
+#: the effective value is ``NM_TRAIN_BUFFER_CAPACITY`` (0 = unbounded),
+#: see :mod:`nomorals.training.caps`.
 BUFFER_CAPACITY = 2000
-#: Run history kept in the store (newest last).
+#: Run history kept in the store (newest last). Default only — the
+#: effective value is ``NM_TRAIN_MAX_RUNS`` (0 = keep all).
 MAX_RUNS = 50
+
+
+def _buffer_capacity() -> int:
+    from .caps import buffer_capacity
+
+    return buffer_capacity()
+
+
+def _max_runs() -> int:
+    from .caps import max_runs
+
+    return max_runs()
+
+
+def _keep_newest(rows: list, cap: int) -> list:
+    """Last ``cap`` rows; ``cap == 0`` (unlimited) keeps everything."""
+    return rows if not cap else rows[-cap:]
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
@@ -226,7 +246,8 @@ class ContinualStore:
                 }
         runs = raw.get("runs")
         if isinstance(runs, list):
-            self._runs = [r for r in runs if isinstance(r, dict)][-MAX_RUNS:]
+            self._runs = _keep_newest(
+                [r for r in runs if isinstance(r, dict)], _max_runs())
 
     def _quarantine(self, exc: Exception) -> None:
         assert self.path is not None
@@ -296,8 +317,9 @@ class ContinualStore:
                                       or 0.0),
                 })
                 added += 1
-            if len(self._buffer) > BUFFER_CAPACITY:
-                del self._buffer[:len(self._buffer) - BUFFER_CAPACITY]
+            cap = _buffer_capacity()
+            if cap and len(self._buffer) > cap:
+                del self._buffer[:len(self._buffer) - cap]
         return added
 
     def harness_pairs(self) -> list[PreferencePair]:
@@ -342,8 +364,9 @@ class ContinualStore:
         """Append a tick verdict to the bounded run history."""
         with self._lock:
             self._runs.append(dict(verdict))
-            if len(self._runs) > MAX_RUNS:
-                del self._runs[:len(self._runs) - MAX_RUNS]
+            cap = _max_runs()
+            if cap and len(self._runs) > cap:
+                del self._runs[:len(self._runs) - cap]
 
     def runs(self) -> list[dict[str, Any]]:
         with self._lock:

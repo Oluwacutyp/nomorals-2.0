@@ -1140,6 +1140,24 @@ class TradingSettings:
     min_sharpe: float = 1.0
     max_drawdown_pct: float = 20.0
     min_profit_factor: float = 1.3
+
+
+@dataclass
+class DataSciSettings:
+    """Data-science workspace limits. Every limit is 0 = unlimited
+    by default; a limit only exists when the owner sets one.
+
+    ``query_rows`` (NM_DATASCI_QUERY_ROWS): max rows a bare
+    query/sql/aggregate returns to a surface — ``as_name`` saves
+    the full result either way. ``top_n`` (NM_DATASCI_TOP_N):
+    max categories in a chart / value-count listing. ``chat_rows``
+    (NM_DATASCI_CHAT_ROWS): max rows previewed in a chat reply
+    (a render preview, not a data cap — the full result is always
+    one ``as <name>`` away).
+    """
+    query_rows: int = 0
+    top_n: int = 0
+    chat_rows: int = 20
     unlock_ttl_hours: float = 24.0
     followed_symbols: list = field(default_factory=list)
     # Trading system Pass 6 (agents/trade_pipeline): the standing
@@ -1456,6 +1474,7 @@ class Settings:
     osint: "OsintSettings" = field(default_factory=lambda: OsintSettings())
     improvement: "ImprovementSettings" = field(default_factory=lambda: ImprovementSettings())
     trading: "TradingSettings" = field(default_factory=lambda: TradingSettings())
+    datasci: "DataSciSettings" = field(default_factory=lambda: DataSciSettings())
     mind: "MindSettings" = field(default_factory=lambda: MindSettings())
     hub: "HubSettings" = field(default_factory=lambda: HubSettings())
     takeover: "TakeoverSettings" = field(
@@ -1695,6 +1714,14 @@ _ENV_MAP: dict[str, str] = {
     "NM_TRADING_ENABLED": "trading.enabled",
     "NM_TRADING_ALLOW_LIVE": "trading.live_enabled",
     "NM_TRADING_MODE": "trading.mode",
+    # Data-science workspace limits (0 = unlimited, the default):
+    # NM_DATASCI_QUERY_ROWS bounds bare query/sql/aggregate rows
+    # returned to a surface; NM_DATASCI_TOP_N bounds chart /
+    # value-count categories.
+    "NM_DATASCI_QUERY_ROWS": "datasci.query_rows",
+    "NM_DATASCI_TOP_N": "datasci.top_n",
+    # Chat preview rows (a render preview, not a data cap).
+    "NM_DATASCI_CHAT_ROWS": "datasci.chat_rows",
     "HF_TOKEN": "llm.hf_token",
     "NM_HF_TOKEN": "llm.hf_token",
     "NM_HF_BASE_URL": "llm.hf_base_url",
