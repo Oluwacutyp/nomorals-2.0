@@ -28,7 +28,7 @@ from __future__ import annotations
 import base64
 import os
 import time
-from typing import Any, Sequence
+from typing import Any, Iterator, Sequence
 
 from ...core.errors import ModelError, ProviderError, classify
 from ...core.http import HttpClient
@@ -38,10 +38,14 @@ from ..base import (
     LLMResponse,
     Message,
     SamplingParams,
+    StreamChunk,
+    ToolCall,
     Usage,
     short_error,
     validate_messages,
 )
+from ..failures import FailureClass, classify_failure
+from ..streaming import parse_anthropic_sse, post_stream_lines
 
 __all__ = ["ANTHROPIC_API_URL", "ANTHROPIC_VERSION", "AnthropicProvider"]
 
@@ -71,6 +75,8 @@ class AnthropicProvider(LLMProvider):
         timeout: float = 120.0,
         max_retries: int = 3,
         extra_headers: dict[str, str] | None = None,
+        base_url: str = "",
+        fallback_models: Sequence[str] | None = None,
     ) -> None:
         super().__init__(timeout=timeout, max_retries=max_retries)
         key = (
@@ -85,6 +91,10 @@ class AnthropicProvider(LLMProvider):
             )
         self.api_key = key
         self.model = model
+        self.base_url = (base_url or os.environ.get(
+            "NM_ANTHROPIC_BASE_URL", "")).rstrip("/")
+        self._explicit_fallbacks = (
+            list(fallback_models) if fallback_models is not None else None)
         headers = {
             "x-api-key": key,
             "anthropic-version": ANTHROPIC_VERSION,
@@ -99,7 +109,23 @@ class AnthropicProvider(LLMProvider):
 
     @property
     def capabilities(self) -> set[str]:
-        return {"chat", "complete", "vision"}
+        return {"chat", "complete", "vision", "stream", "tools"}
+
+    @property
+    def _url(self) -> str:
+        return f"{self.base_url}/v1/messages" if self.base_url else ANTHROPIC_API_URL
+
+    def _fallback_models(self) -> list[str]:
+        if self._explicit_fallbacks is not None:
+            return list(self._explicit_fallbacks)
+        return [m for m in KNOWN_MODELS if m != self.model]
+
+    def _model_chain(self) -> list[str]:
+        chain = [self.model]
+        for m in self._fallback_models():
+            if m and m not in chain:
+                chain.append(m)
+        return chain
 
     def health(self) -> bool:
         # The Messages API has no cheap unauthenticated probe; a minimal
@@ -155,8 +181,15 @@ class AnthropicProvider(LLMProvider):
                 continue
             role = "assistant" if m.role == "assistant" else "user"
             blocks: list[dict[str, Any]] = []
-            if m.content:
+            if m.role == "tool" and m.tool_call_id:
+                blocks.append({"type": "tool_result",
+                               "tool_use_id": m.tool_call_id,
+                               "content": m.content})
+            elif m.content:
                 blocks.append({"type": "text", "text": m.content})
+            for tc in m.tool_calls or []:
+                blocks.append({"type": "tool_use", "id": tc.id or tc.name,
+                               "name": tc.name, "input": tc.arguments})
             for image in m.images or []:
                 blocks.append(self._image_block(image))
             if not blocks:
@@ -190,76 +223,159 @@ class AnthropicProvider(LLMProvider):
         # never a wire field in the payload.
         req_timeout = kw.pop("timeout", None)
         system, turns = self._to_anthropic_messages(messages)
+
+        def _payload(model_id: str) -> dict[str, Any]:
+            payload: dict[str, Any] = {
+                "model": model_id,
+                "max_tokens": max(1, int(getattr(sampling, "max_tokens", 0)
+                                         or 4096)),
+                "messages": turns,
+                **kw,
+            }
+            if system:
+                payload["system"] = system
+            # Anthropic rejects temperature+top_p together on newer
+            # models; temperature wins when both are set.
+            if sampling.temperature is not None:
+                payload["temperature"] = sampling.temperature
+            elif getattr(sampling, "top_p", None) is not None:
+                payload["top_p"] = sampling.top_p
+            if sampling.stop:
+                payload["stop_sequences"] = list(sampling.stop)
+            if sampling.tools:
+                payload["tools"] = [
+                    {"name": (t.get("function") or t).get("name", ""),
+                     "description": (t.get("function") or t).get(
+                         "description", ""),
+                     "input_schema": (t.get("function") or t).get(
+                         "parameters") or {"type": "object"}}
+                    for t in sampling.tools]
+                choice = sampling.tool_choice
+                if choice == "required":
+                    payload["tool_choice"] = {"type": "any"}
+                elif isinstance(choice, dict):
+                    name = (choice.get("function") or {}).get("name", "")
+                    if name:
+                        payload["tool_choice"] = {"type": "tool", "name": name}
+            return payload
+
+        attempts: list[tuple[str, str]] = []
+        last_error = ""
+        for model_id in self._model_chain():
+            try:
+                raw = retry_call(
+                    lambda mid=model_id: self.http.post_json(
+                        self._url, _payload(mid),
+                        **({"timeout": req_timeout}
+                           if req_timeout is not None else {})),
+                    policy=self._policy,
+                    retryable=lambda exc: classify_failure(
+                        str(exc), exc).failure_class in (
+                        FailureClass.NETWORK, FailureClass.TIMEOUT,
+                        FailureClass.SERVER),
+                )
+            except Exception as exc:  # noqa: BLE001
+                attempts.append((model_id, short_error(exc)))
+                info = classify_failure(str(exc), exc)
+                last_error = f"{classify(exc).code}: {short_error(exc)}"
+                if info.failure_class in (
+                        FailureClass.RATE_LIMITED, FailureClass.CONFIG):
+                    continue  # model-scoped: walk the roster
+                break
+            data = raw.json()
+            if not isinstance(data, dict):
+                return self._record(
+                    LLMResponse(text="", model=model_id,
+                                error="anthropic returned non-JSON",
+                                raw={"body": str(data)[:500]}), started)
+            if data.get("type") == "error" or "error" in data:
+                err = data.get("error") or {}
+                attempts.append((model_id, str(err.get("message", "?"))))
+                last_error = (f"anthropic: {err.get('type', 'error')}: "
+                              f"{err.get('message', '?')}")
+                if err.get("type") in ("not_found_error", "rate_limit_error",
+                                       "overloaded_error"):
+                    continue
+                break
+            texts, tool_calls = [], []
+            for block in data.get("content") or []:
+                if not isinstance(block, dict):
+                    continue
+                if block.get("type") == "text":
+                    texts.append(block.get("text", ""))
+                elif block.get("type") == "tool_use":
+                    tool_calls.append(ToolCall.from_wire({
+                        "id": block.get("id", ""),
+                        "function": {"name": block.get("name", ""),
+                                     "arguments": block.get("input") or {}}}))
+            usage = data.get("usage") or {}
+            finish = data.get("stop_reason", "stop")
+            return self._record(
+                LLMResponse(
+                    text="".join(texts),
+                    model=data.get("model", model_id),
+                    usage=Usage(
+                        prompt_tokens=int(usage.get("input_tokens") or 0),
+                        completion_tokens=int(usage.get("output_tokens") or 0),
+                        total_tokens=int(usage.get("input_tokens") or 0)
+                        + int(usage.get("output_tokens") or 0),
+                        cached_tokens=int(
+                            usage.get("cache_read_input_tokens") or 0),
+                    ),
+                    finish_reason="tool_calls" if finish == "tool_use" else finish,
+                    raw=data,
+                    tool_calls=tool_calls,
+                ),
+                started,
+            )
+        return self._record(
+            LLMResponse(
+                text="", model=self.model,
+                error=last_error or "anthropic: all models failed",
+                raw={"model_failover_attempts": [
+                    {"model": m, "error": e} for m, e in attempts]},
+            ),
+            started,
+        )
+
+    def chat_stream(
+        self, messages: Sequence[Message],
+        params: SamplingParams | None = None, **kw: Any,
+    ) -> Iterator[StreamChunk]:
+        started = time.perf_counter()
+        messages = validate_messages(messages, who="anthropic.chat_stream")
+        sampling = (params or SamplingParams()).clamped()
+        req_timeout = kw.pop("timeout", None)
+        system, turns = self._to_anthropic_messages(messages)
         payload: dict[str, Any] = {
             "model": self.model,
-            "max_tokens": max(1, int(getattr(sampling, "max_tokens", 0)
-                                     or 4096)),
-            "messages": turns,
-            **kw,
+            "max_tokens": max(1, int(sampling.max_tokens or 4096)),
+            "messages": turns, "stream": True, **kw,
         }
         if system:
             payload["system"] = system
         if sampling.temperature is not None:
             payload["temperature"] = sampling.temperature
-        if getattr(sampling, "top_p", None) is not None:
-            payload["top_p"] = sampling.top_p
+        if sampling.tools:
+            payload["tools"] = [
+                {"name": (t.get("function") or t).get("name", ""),
+                 "description": (t.get("function") or t).get("description", ""),
+                 "input_schema": (t.get("function") or t).get("parameters")
+                 or {"type": "object"}}
+                for t in sampling.tools]
+        headers = {"x-api-key": self.api_key,
+                   "anthropic-version": ANTHROPIC_VERSION}
         try:
-            raw = retry_call(
-                lambda: self.http.post_json(
-                    ANTHROPIC_API_URL, payload,
-                    **({"timeout": req_timeout}
-                       if req_timeout is not None else {})),
-                policy=self._policy,
-            )
+            lines = post_stream_lines(
+                self._url, payload, headers=headers,
+                timeout=req_timeout if req_timeout is not None else self.timeout)
+            for chunk in parse_anthropic_sse(lines, model=self.model):
+                if chunk.response is not None:
+                    self._record(chunk.response, started)
+                yield chunk
         except Exception as exc:  # noqa: BLE001
-            error = classify(exc)
-            return self._record(
-                LLMResponse(text="", model=self.model,
-                            error=f"{error.code}: {short_error(exc)}",
-                            raw={"exception": type(exc).__name__}),
-                started,
-            )
-        data = raw.json()
-        if not isinstance(data, dict):
-            return self._record(
-                LLMResponse(text="", model=self.model,
-                            error="anthropic returned non-JSON",
-                            raw={"body": str(data)[:500]}),
-                started,
-            )
-        if data.get("type") == "error" or "error" in data:
-            err = data.get("error") or {}
-            return self._record(
-                LLMResponse(
-                    text="",
-                    model=self.model,
-                    error=f"anthropic: {err.get('type', 'error')}: "
-                          f"{err.get('message', '?')}",
-                    raw=data,
-                ),
-                started,
-            )
-        texts = [
-            b.get("text", "")
-            for b in (data.get("content") or [])
-            if isinstance(b, dict) and b.get("type") == "text"
-        ]
-        usage = data.get("usage") or {}
-        return self._record(
-            LLMResponse(
-                text="".join(texts),
-                model=data.get("model", self.model),
-                usage=Usage(
-                    prompt_tokens=int(usage.get("input_tokens") or 0),
-                    completion_tokens=int(usage.get("output_tokens") or 0),
-                    total_tokens=int(usage.get("input_tokens") or 0)
-                    + int(usage.get("output_tokens") or 0),
-                ),
-                finish_reason=data.get("stop_reason", "stop"),
-                raw=data,
-            ),
-            started,
-        )
+            yield StreamChunk(error=short_error(exc), provider=self.name,
+                              model=self.model)
 
     def describe_image(
         self,
@@ -269,9 +385,9 @@ class AnthropicProvider(LLMProvider):
         **kw: Any,
     ) -> LLMResponse:
         """Vision: describe raw image bytes (PNG/JPEG/GIF/WebP)."""
-        data_uri = "data:image/jpeg;base64," + base64.b64encode(image).decode(
-            "ascii"
-        )
+        # Raw base64: _image_block sniffs PNG/GIF/WebP magic bytes
+        # instead of mislabeling everything image/jpeg.
+        data_uri = base64.b64encode(image).decode("ascii")
         return self.chat(
             [Message.user(prompt or "Describe this image in detail.",
                           images=[data_uri])],

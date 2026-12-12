@@ -76,6 +76,7 @@ import json
 import math
 import os
 import random
+import os
 import re
 import time
 from collections.abc import Callable
@@ -116,6 +117,25 @@ DEFAULT_TEST_FRAC = 0.2
 #: A single example's output is truncated past this in the rendered
 #: prompt — a runaway journal line must not blow up the prompt.
 MAX_EXAMPLE_CHARS = 2000
+
+
+def _cap(env: str, default: int) -> int:
+    """Env-configurable cap; 0/negative = unlimited."""
+    raw = os.environ.get(env, "")
+    if raw.strip() == "":
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        return default
+
+
+def max_example_chars() -> int:
+    return _cap("NM_PROMPT_MAX_EXAMPLE_CHARS", MAX_EXAMPLE_CHARS)
+
+
+def max_prompt_chars() -> int:
+    return _cap("NM_PROMPT_MAX_CHARS", MAX_PROMPT_CHARS)
 #: A compiled prompt is trimmed past this: counter-examples go first,
 #: then the lowest-grade demo, until it fits.
 MAX_PROMPT_CHARS = 20_000
@@ -414,9 +434,11 @@ class CompileOutcome:
 
 # ── rendering ───────────────────────────────────────────────────────────
 
-def _clip(text: str, limit: int = MAX_EXAMPLE_CHARS) -> str:
+def _clip(text: str, limit: int | None = None) -> str:
+    if limit is None:
+        limit = max_example_chars()
     body = text or ""
-    if len(body) <= limit:
+    if limit <= 0 or len(body) <= limit:
         return body
     return body[:limit] + " […]"
 
@@ -514,19 +536,20 @@ def _fit_prompt(text: str, signature: PromptSignature,
     """Trim a rendered prompt past MAX_PROMPT_CHARS: counter-examples
     go first, then the lowest-grade demo, until it fits. The
     instruction itself is never cut."""
-    if len(text) <= MAX_PROMPT_CHARS:
+    cap = max_prompt_chars()
+    if cap <= 0 or len(text) <= cap:
         return text
     counters = list(counter_examples)
     live_demos = list(demos)
-    while len(text) > MAX_PROMPT_CHARS and (counters or live_demos):
+    while len(text) > cap and (counters or live_demos):
         if counters:
             counters = counters[:-1]
         elif live_demos:
             live_demos = live_demos[:-1]
         text = _assemble(signature, live_demos, counters,
                          instruction_note, inputs)
-    if len(text) > MAX_PROMPT_CHARS:
-        text = signature.instruction.strip()[:MAX_PROMPT_CHARS]
+    if len(text) > cap:
+        text = signature.instruction.strip()[:cap]
     return text
 
 

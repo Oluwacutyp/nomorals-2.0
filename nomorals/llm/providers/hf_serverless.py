@@ -58,7 +58,7 @@ ROUTER_FALLBACK_MODELS = [
     "openai/gpt-oss-20b",
 ]
 
-SERVERLESS_URL = "https://api-inference.huggingface.co"
+SERVERLESS_URL = "https://router.huggingface.co/hf-inference"
 ROUTER_URL = "https://router.huggingface.co/v1"
 
 
@@ -108,7 +108,9 @@ class HFServerlessProvider(LLMProvider):
         # A dedicated vision repo (e.g. Qwen/Qwen2.5-VL-7B-Instruct): on the
         # legacy serverless API each model owns its /models/<repo>/ URL, so a
         # vision model means a different URL, not just a different payload.
-        self.vision_model = vision_model
+        self.vision_model = vision_model or os.environ.get(
+            "NM_HF_VISION_MODEL", "Qwen/Qwen2.5-VL-7B-Instruct")
+        self._catalog_cache: tuple[float, list] | None = None
         self.base_url = (endpoint_url or base_url).rstrip("/")
         self.endpoint_url = endpoint_url.rstrip("/")
         self.template = template
@@ -134,10 +136,26 @@ class HFServerlessProvider(LLMProvider):
     def capabilities(self) -> set[str]:
         # vision: serverless VLMs (Qwen-VL, Phi-vision) ride the same chat shape;
         # describe_image routes pixels to the configured vision model.
-        return {"chat", "complete", "embed", "vision"}
+        return {"chat", "complete", "embed", "vision", "stream", "tools"}
 
     def fetch_catalog(self) -> list[dict[str, Any]]:
-        """Fetch the live catalog of available models from the HF router API."""
+        """Fetch the live catalog (cached; TTL env NM_HF_CATALOG_TTL_S,
+        default 3600, 0 = always fresh). Healing must not pay a catalog
+        network call on every failure."""
+        ttl = 3600.0
+        try:
+            ttl = float(os.environ.get("NM_HF_CATALOG_TTL_S", "3600"))
+        except ValueError:
+            ttl = 3600.0
+        if self._catalog_cache and ttl > 0:
+            stamp, cached = self._catalog_cache
+            if time.monotonic() - stamp < ttl:
+                return list(cached)
+        result = self._fetch_catalog_uncached()
+        self._catalog_cache = (time.monotonic(), list(result))
+        return result
+
+    def _fetch_catalog_uncached(self) -> list[dict[str, Any]]:
         try:
             # Query the live models endpoint — this is the source of truth
             # for which models are actually hosted on hf-inference.
@@ -184,6 +202,13 @@ class HFServerlessProvider(LLMProvider):
             base = self.base_url
             return f"{base}/v1/chat/completions" if not base.endswith("/v1") else f"{base}/chat/completions"
         repo = model or self.model
+        if "router.huggingface.co" in self.base_url:
+            # Router: OpenAI surface at {base}/v1/chat/completions when
+            # base is .../hf-inference, or {base}/chat/completions when
+            # base already ends /v1. Model rides in the payload.
+            if self.base_url.endswith("/v1"):
+                return f"{self.base_url}/chat/completions"
+            return f"{self.base_url}/v1/chat/completions"
         if self.use_chat_endpoint:
             return f"{self.base_url}/models/{repo}/v1/chat/completions"
         return f"{self.base_url}/models/{repo}"
@@ -192,6 +217,10 @@ class HFServerlessProvider(LLMProvider):
         if self._is_dedicated_endpoint:
             base = self.base_url
             return f"{base}/embed" if not base.endswith("/v1") else f"{base}/embeddings"
+        if "router.huggingface.co" in self.base_url:
+            base = self.base_url
+            return (f"{base}/embeddings" if base.endswith("/v1")
+                    else f"{base}/v1/embeddings")
         return f"{self.base_url}/models/{self.embed_model}"
 
     def build_chat_payload(
@@ -278,7 +307,13 @@ class HFServerlessProvider(LLMProvider):
             original_model = self.model
             candidates = self._candidate_models(exclude=original_model)
             last_error = exc
-            for new_model in candidates[:3]:  # cap at 3 swaps per call
+            heal_cap = 3
+            try:
+                heal_cap = int(os.environ.get("NM_HF_HEAL_SWAPS", "3"))
+            except ValueError:
+                heal_cap = 3
+            for new_model in (candidates if heal_cap <= 0
+                              else candidates[:heal_cap]):
                 self.model = new_model
                 # The payload was built with the original model baked
                 # in — re-point it, or the "healed" call still names
@@ -422,7 +457,7 @@ class HFServerlessProvider(LLMProvider):
 
     def embed(self, texts: Sequence[str], **kw: Any) -> list[list[float]]:
         payload: dict[str, Any] = {"inputs": list(texts)}
-        if self._is_dedicated_endpoint:
+        if self._is_dedicated_endpoint or "router.huggingface.co" in self.base_url:
             payload = {"model": self.embed_model, "input": list(texts)}
         try:
             raw = retry_call(
@@ -472,6 +507,40 @@ class HFServerlessProvider(LLMProvider):
             ) from exc
         return self._record(self._parse_chat(raw.json()), started)
 
+    def chat_stream(self, messages, params=None, **kw):
+        """SSE streaming on the router/dedicated OpenAI surface;
+        legacy serverless shape falls back to one assembled chunk."""
+        from ..base import StreamChunk
+        from ..streaming import parse_openai_sse, post_stream_lines
+
+        if not (self._is_dedicated_endpoint
+                or "router.huggingface.co" in self.base_url):
+            yield from super().chat_stream(messages, params, **kw)
+            return
+        started = time.perf_counter()
+        messages = validate_messages(messages, who="hf_serverless.chat_stream")
+        sampling = (params or SamplingParams()).clamped()
+        payload = self.build_chat_payload(messages, sampling)
+        payload.pop("options", None)
+        payload["stream"] = True
+        payload["stream_options"] = {"include_usage": True}
+        headers = {}
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
+        try:
+            lines = post_stream_lines(
+                self.chat_url(), payload, headers=headers,
+                timeout=kw.get("timeout") or self.timeout)
+            for chunk in parse_openai_sse(lines, provider=self.name,
+                                          model=self.model):
+                if chunk.response is not None:
+                    self._record(chunk.response, started)
+                yield chunk
+        except Exception as exc:  # noqa: BLE001
+            from ..base import short_error as _se
+            yield StreamChunk(error=_se(exc), provider=self.name,
+                              model=self.model)
+
     # ── parsing ──────────────────────────────────────────────────────────────
     def _parse_chat(self, data: Any) -> LLMResponse:
         if not isinstance(data, dict):
@@ -490,11 +559,12 @@ class HFServerlessProvider(LLMProvider):
             usage = data.get("usage")
             if not isinstance(usage, dict):
                 usage = {}
+            from ..base import ToolCall as _TC
             return LLMResponse(
-                # Reasoning inlined into the content channel (HF
-                # chat models commonly emit think-tag spans) is split
-                # out at extraction: final-answer channel only.
                 text=split_reasoning(str(message.get("content") or ""))[0],
+                tool_calls=[_TC.from_wire(tc) for tc in
+                            message.get("tool_calls") or []
+                            if isinstance(tc, dict)],
                 model=data.get("model", self.model),
                 usage=Usage(
                     prompt_tokens=_safe_int(usage.get("prompt_tokens")),
@@ -589,7 +659,11 @@ class HFServerlessProvider(LLMProvider):
         for a dict — every successful chat came back as the response
         object's repr for its text, with zeroed usage.
         """
-        response = self.http.post_json(url, payload, **kwargs)
+        from ...core.retry import default_retryable
+
+        response = retry_call(
+            lambda: self.http.post_json(url, payload, **kwargs),
+            policy=self._policy, retryable=default_retryable)
         return response.json()
 
     @staticmethod
@@ -604,7 +678,7 @@ class HFServerlessProvider(LLMProvider):
             The selected model ID, or empty string if none found
         """
         scored = HFServerlessProvider._score_catalog_models(catalog, exclude=exclude)
-        return scored[0] if scored else None
+        return scored[0] if scored else ""
 
 
 
@@ -625,7 +699,7 @@ def hf_doctor(provider: HFServerlessProvider) -> list[str]:
         report.append(f"1. token: present ({len(token)} chars)")
     
     # Check URL
-    url = getattr(provider, "url", "") or SERVERLESS_URL
+    url = getattr(provider, "base_url", "") or SERVERLESS_URL
     report.append(f"2. URL: {url}")
     
     # Check model
@@ -643,11 +717,8 @@ def hf_doctor(provider: HFServerlessProvider) -> list[str]:
     try:
         http = getattr(provider, "http", None)
         if http:
-            response = http.post_json(f"{url}/models/{model or 'test'}", {})
-            if response:
-                report.append("5. API: responding")
-            else:
-                report.append("5. API: no response")
+            ok = provider.health()
+            report.append(f"5. API: {'responding' if ok else 'not responding'}")
         else:
             report.append("5. API: no HTTP client")
     except Exception as e:

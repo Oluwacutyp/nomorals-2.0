@@ -272,11 +272,13 @@ class FailureClassificationConformance(unittest.TestCase):
         provider = _build_with_http(
             spec, _raising(ProviderError("429 rate limit exceeded")),
             max_retries=1)
-        with self.assertRaises(ProviderError) as ctx:
-            provider.chat([Message.user("hello")])
-        self.assertIsInstance(ctx.exception, NoMoralsError)
-        self.assertTrue(ctx.exception.code)
-        info = classify_failure(str(ctx.exception), ctx.exception)
+        # Unified error-response contract (llm-standalone): chat never
+        # raises for provider failures; the typed error rides the
+        # response and still classifies.
+        resp = provider.chat([Message.user("hello")])
+        self.assertFalse(resp.ok)
+        self.assertTrue(resp.error)
+        info = classify_failure(resp.error)
         self.assertEqual(info.failure_class, FailureClass.RATE_LIMITED)
 
     def test_mock_failure_is_an_error_response(self):

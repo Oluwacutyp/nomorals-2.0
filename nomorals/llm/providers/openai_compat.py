@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import base64
 import time
-from typing import Any, Callable, Collection, Sequence
+from typing import Any, Callable, Collection, Iterator, Sequence
 
 from ...core.errors import (
     ModelError,
@@ -27,11 +27,14 @@ from ..base import (
     LLMResponse,
     Message,
     SamplingParams,
+    StreamChunk,
+    ToolCall,
     Usage,
     short_error,
     split_reasoning,
     validate_messages,
 )
+from ..streaming import parse_openai_sse, post_stream_lines
 from ..failures import FailureClass, classify_failure
 
 
@@ -166,6 +169,12 @@ class OpenAICompatProvider(LLMProvider):
     """Talks to any ``/v1/chat/completions`` endpoint."""
 
     name = "openai_compat"
+    #: Capabilities a default-constructed instance honestly advertises.
+    #: Subclasses narrow this to what their roster can actually serve
+    #: (a text roster must not claim vision; chat models must not
+    #: claim embed). ``stream``/``tools`` ride the shared wire code.
+    declared_capabilities: frozenset[str] = frozenset(
+        {"chat", "complete", "stream", "tools"})
 
     def __init__(
         self,
@@ -180,6 +189,7 @@ class OpenAICompatProvider(LLMProvider):
         extra_headers: dict[str, str] | None = None,
         extra_body: dict[str, Any] | None = None,
         vision_model: str = "",
+        embed_model: str = "",
         vision_base_url: str = "",
         vision_api_key: str = "",
         api_keys: Sequence[str] | None = None,
@@ -212,6 +222,10 @@ class OpenAICompatProvider(LLMProvider):
         # A dedicated vision model/endpoint: text chat and image understanding
         # are often served by different models (a 7B chat model cannot see).
         self.vision_model = vision_model
+        # Dedicated embeddings model: chat rosters cannot embed. When
+        # pinned, embed() walks only this id; subclasses with a known
+        # embeddings endpoint set it as their default.
+        self.embed_model = embed_model
         self.vision_base_url = (vision_base_url or "").rstrip("/")
         self.vision_api_key = vision_api_key
         headers = dict(extra_headers or {})
@@ -287,7 +301,13 @@ class OpenAICompatProvider(LLMProvider):
 
     @property
     def capabilities(self) -> set[str]:
-        return {"chat", "complete", "embed", "vision"}
+        caps = set(self.declared_capabilities)
+        # Pinned per-capability models make the claim true at runtime.
+        if self.embed_model:
+            caps.add("embed")
+        if self.vision_model:
+            caps.add("vision")
+        return caps
 
     def health(self) -> bool:
         return self.health_detail()[0]
@@ -508,10 +528,9 @@ class OpenAICompatProvider(LLMProvider):
             choice = choices[0]
             message = choice.get("message") or {}
             content = message.get("content")
-            if content is None and message.get("tool_calls"):
-                import json
-
-                content = json.dumps(message["tool_calls"])
+            tool_calls = [ToolCall.from_wire(tc)
+                          for tc in message.get("tool_calls") or []
+                          if isinstance(tc, dict)]
             # Channel separation: the message's dedicated reasoning
             # fields (reasoning_content / reasoning) are never read
             # into the text, and reasoning inlined into the content
@@ -526,6 +545,7 @@ class OpenAICompatProvider(LLMProvider):
                 usage=usage,
                 finish_reason=choice.get("finish_reason", "stop"),
                 raw=data,
+                tool_calls=tool_calls,
             )
             if model_id != original_model:
                 if isinstance(response.raw, dict):
@@ -556,6 +576,62 @@ class OpenAICompatProvider(LLMProvider):
             started,
         )
 
+    def chat_stream(self, messages, params=None, **kw):
+        """Streaming chat over SSE with the same model-walk discipline.
+
+        Failover walks the roster only while nothing has been emitted;
+        once text flows, a mid-stream failure is reported on the chunk
+        (partial text stands) instead of silently restarting elsewhere.
+        """
+        started = time.perf_counter()
+        messages = validate_messages(messages, who="openai_compat.chat_stream")
+        sampling = (params or SamplingParams()).clamped()
+        req_timeout = kw.pop("timeout", None)
+        headers = {}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        attempts = []
+        for model_id in self._model_chain():
+            payload = {
+                "model": model_id,
+                "messages": [m.to_openai() for m in messages],
+                **sampling.to_openai(),
+                **self.extra_body,
+                **kw,
+                "stream": True,
+                "stream_options": {"include_usage": True},
+            }
+            emitted = False
+            try:
+                lines = post_stream_lines(
+                    f"{self.base_url}/chat/completions", payload,
+                    headers=headers,
+                    timeout=req_timeout if req_timeout is not None else self.timeout)
+                for chunk in parse_openai_sse(lines, provider=self.name,
+                                              model=model_id):
+                    if chunk.error and not emitted:
+                        raise ProviderError(chunk.error)
+                    if chunk.text or chunk.tool_calls:
+                        emitted = True
+                    if chunk.response is not None:
+                        self._record(chunk.response, started)
+                    yield chunk
+                return
+            except Exception as exc:  # noqa: BLE001 - walk policy below
+                if emitted:
+                    yield StreamChunk(error=short_error(exc), provider=self.name,
+                                      model=model_id)
+                    return
+                attempts.append((model_id, short_error(exc)))
+                if not _model_scoped_failure(exc):
+                    break
+        chain_desc = "; ".join(f"{m} ({e})" for m, e in attempts)
+        yield StreamChunk(
+            error=f"all models failed on {self.name} — {chain_desc}",
+            provider=self.name, model=self.model)
+
+
+
     def embed(self, texts: Sequence[str], *, model: str = "", **kw: Any) -> list[list[float]]:
         inputs = list(texts)
         # An explicit ``model`` is the caller's word for this call: a
@@ -567,7 +643,17 @@ class OpenAICompatProvider(LLMProvider):
         # only: unlike chat it never heals ``self.model``, because an
         # embeddings 404 proves the id cannot embed, not that it
         # cannot chat.
-        chain = [model] if model else self._model_chain()
+        if model:
+            chain = [model]
+        elif self.embed_model:
+            chain = [self.embed_model]
+        elif "embed" in self.declared_capabilities:
+            chain = self._model_chain()
+        else:
+            raise ModelError(
+                f"provider {self.name!r} has no embeddings model pinned "
+                f"(set embed_model / NM_{self.name.upper()}_EMBED_MODEL); "
+                "refusing to walk chat models to /embeddings")
 
         def _post(model_id: str) -> Any:
             payload = {"model": model_id, "input": inputs}
@@ -647,8 +733,13 @@ class OpenAICompatProvider(LLMProvider):
             chain = [self.vision_model]
         elif self.vision_base_url:
             chain = [self.model]
-        else:
+        elif "vision" in self.declared_capabilities:
             chain = self._model_chain()
+        else:
+            raise ModelError(
+                f"provider {self.name!r} roster cannot see images "
+                "(pin vision_model to enable vision); refusing to walk "
+                "text models with image payloads")
 
         def _post(model_id: str) -> Any:
             payload = {"model": model_id, "messages": payload_messages,
@@ -674,3 +765,4 @@ class OpenAICompatProvider(LLMProvider):
             LLMResponse(text=split_reasoning(str(text))[0],
                         model=data.get("model", served_model), raw=data), started
         )
+

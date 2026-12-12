@@ -183,6 +183,13 @@ class LLMSettings:
     provider: str = ""
     fallback_chain: list[str] = field(default_factory=list)
     active_model: str = ""
+    #: Daily LLM spend cap USD (NM_DAILY_BUDGET_USD in .env or env).
+    #: 0 = not configured: spendable providers are budget-gated,
+    #: zero-cost (free/local) providers always serve.
+    daily_budget_usd: float = 0.0
+    #: "required" (default) or "unlimited" (NM_LLM_BUDGET_MODE):
+    #: explicit opt-in to uncapped spend.
+    budget_mode: str = "required"""
     hf_token: str = ""
     hf_base_url: str = "https://router.huggingface.co/hf-inference"
     hf_endpoint_url: str = ""
@@ -1668,6 +1675,8 @@ _ENV_MAP: dict[str, str] = {
     "NM_VENICE_MODELS": "llm.venice_models",
     "NM_VENICE_BASE_URL": "llm.venice_base_url",
     "NM_LLM_ACTIVE_MODEL": "llm.active_model",
+    "NM_DAILY_BUDGET_USD": "llm.daily_budget_usd",
+    "NM_LLM_BUDGET_MODE": "llm.budget_mode",
     "NM_LLM_TIMEOUT": "llm.timeout",
     "NM_LLM_CACHE_DIR": "llm.cache_dir",
     "NM_LLM_SYSTEM_PROMPT": "llm.system_prompt",
@@ -2575,6 +2584,7 @@ def _validate(settings: Settings) -> None:
         "mock", "offline", "test",
         "ollama", "ollama_native",
         "groq", "openrouter", "venice",
+        "anthropic", "claude", "gemini", "deepseek",
         "openai", "openai_compat", "vllm", "lmstudio", "ollama_compat",
         "hf", "hf_serverless", "huggingface", "hf_endpoint",
         "llama_cpp", "llamacpp", "gguf",
