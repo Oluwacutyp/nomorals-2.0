@@ -1052,7 +1052,28 @@ class PartnerBrain:
             from .tool_loop import ToolCallingLoop
             llm = self.responder._brain_for_reply()
             registry = getattr(self.context, "tools", None)
-            loop = ToolCallingLoop(llm, registry)
+            # Partner tool-loop knobs (settings.partner.tool_loop_*):
+            # caps default unlimited (0), timeouts sane + configurable.
+            cfg = getattr(self.settings, "partner", None)
+            def _knob(name, default):
+                value = getattr(cfg, name, default)
+                return default if value is None else value
+            loop = ToolCallingLoop(
+                llm, registry,
+                max_iterations=_knob("tool_loop_max_iterations", 0),
+                max_tool_calls_per_turn=_knob(
+                    "tool_loop_max_calls_per_turn", 0),
+                tool_timeout_s=_knob("tool_loop_tool_timeout_s", 90.0),
+                total_timeout_s=_knob("tool_loop_total_timeout_s", 300.0),
+                model_timeout_s=_knob("tool_loop_model_timeout_s", 120.0),
+                park_after_s=_knob("tool_loop_park_after_s", 5.0),
+                listing_limit=_knob("tool_loop_listing_limit", 40),
+                observation_chars=_knob(
+                    "tool_loop_observation_chars", 4000),
+                stall_repeats=_knob("tool_loop_stall_repeats", 3),
+                parallel_per_turn=bool(_knob(
+                    "tool_loop_parallel_per_turn", False)),
+            )
             self._tool_loop_inst = loop
         return loop
 
@@ -1098,7 +1119,14 @@ class PartnerBrain:
         # registry denies anything else at call time. Code-enforced, not
         # prompt-only. Outsiders get model-call + public game playing:
         # no writes, no execution, no private memory.
-        capabilities: Any = None
+        # Owner: pass the context's own grant EXPLICITLY. Passing
+        # None used to resolve (registry default grant "none") to an
+        # empty CapabilitySet — Devon denied herself every
+        # capability-bearing tool. The registry's "context" default
+        # now also covers None, but the owner path states its grant.
+        capabilities: Any = getattr(self.context, "capabilities", None)
+        if capabilities is None and is_owner:
+            capabilities = CapabilitySet.all()
         if not is_owner:
             try:
                 capabilities = CapabilitySet.of(
@@ -1108,7 +1136,9 @@ class PartnerBrain:
                 )
             except Exception as e:
                 record_failure("brain.PartnerBrain.generate_with_tools", e)
-                capabilities = None
+                # Fail closed for restricted actors: an empty grant,
+                # never None (which now means the context grant).
+                capabilities = CapabilitySet.none()
         notes = [str(n) for n in (media_notes or ()) if str(n).strip()]
         goal = message.text or ""
         if not goal.strip() and notes:
@@ -1335,6 +1365,55 @@ class PartnerBrain:
         return PresenceOutcome(parts=parts, degraded=degraded,
                                degraded_note=degraded_note)
 
+    def _record_abstention_decision(
+        self, *, answered: bool, confidence: float, threshold: float,
+        model: str, evidence_count: int, reason: str = "",
+    ) -> None:
+        """Feed one gate decision back as a trajectory row.
+
+        The gate previously decided and vanished: no record Devon (or
+        the calibration loop) could learn from. Each decision now
+        lands in ``cog_trajectories`` under its own slice
+        (task_kind="abstention_gate", capability="chat",
+        model_id=<model>) with success=answered and the measured
+        confidence/threshold/evidence in the error/detail field —
+        its own slice, so gate decisions never masquerade as chat
+        outcomes in the ("chat", model) calibration replay. A metric
+        rides along. Fail-open: recording must never break a reply.
+        """
+        try:
+            metrics = getattr(self.context, "metrics", None)
+            if metrics is not None:
+                metrics.incr(
+                    "brain.abstention_answered" if answered
+                    else "brain.abstention", 1)
+        except Exception:  # noqa: BLE001 - telemetry is fail-open
+            pass
+        try:
+            db = getattr(self.context, "db", None)
+            if db is None:
+                return
+            from ...cognition.trajectories import TrajectoryStore
+
+            detail = json.dumps({
+                "decision": "answered" if answered else "abstained",
+                "confidence": round(float(confidence), 4),
+                "threshold": round(float(threshold), 4),
+                "slice": ["chat", model or "unknown"],
+                "evidence_count": int(evidence_count),
+                "reason": reason,
+            }, ensure_ascii=False)
+            TrajectoryStore(db).record(
+                task_kind="abstention_gate",
+                capability="chat",
+                model_id=model or "unknown",
+                tool="brain.abstention_gate",
+                success=bool(answered),
+                error=detail,
+            )
+        except Exception as exc:  # noqa: BLE001 - never break a reply
+            record_failure("brain._record_abstention_decision", exc)
+
     def _apply_abstention_gate(
         self,
         parts: list[str],
@@ -1387,17 +1466,16 @@ class PartnerBrain:
             reply, decision = gate.wrap(
                 "\n".join(parts), confidence,
                 evidence_count=evidence_count, question=text)
+            self._record_abstention_decision(
+                answered=bool(decision.answered),
+                confidence=confidence, threshold=threshold,
+                model=model, evidence_count=evidence_count,
+                reason=str(getattr(decision, "reason", "") or ""))
             if decision.answered:
                 return parts, False
             _log.info(
                 "abstaining in %s: %s (confidence %.2f, threshold %.2f)",
                 message.chat.key, decision.reason, confidence, threshold)
-            try:
-                metrics = getattr(self.context, "metrics", None)
-                if metrics is not None:
-                    metrics.incr("brain.abstention", 1)
-            except Exception:
-                pass
             return [decision.abstention_text or ABSTAIN_TEXT], True
         except Exception as exc:  # noqa: BLE001 - the gate never breaks a reply
             record_failure("brain._apply_abstention_gate", exc)

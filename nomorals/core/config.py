@@ -435,7 +435,16 @@ class ToolSettings:
     # CR-7/M-14 registry modes (see ToolRegistry docstring for the
     # option lists; safe defaults): default grant, capability
     # strictness, confirm enforcement, health, leases.
-    registry_default_grant: str = "none"
+    # Default grant when a call passes capabilities=None:
+    #   "context" (default) — the registry context's own capabilities
+    #     (Devon herself: the owner context carries the full grant, a
+    #     narrowed child context carries its narrowed grant; a bare
+    #     registry with no context / no capabilities stays deny-closed
+    #     at CapabilitySet.none()).
+    #   "none" — deny-closed always. "all" — legacy full grant.
+    #   "explicit" — the constructor's default_capabilities.
+    # Env: NM_TOOLS_REGISTRY_DEFAULT_GRANT.
+    registry_default_grant: str = "context"
     registry_capability_mode: str = "strict"
     registry_confirm_mode: str = "enforce"
     registry_health_mode: str = "refuse"
@@ -912,7 +921,64 @@ class AutonomySettings:
     tick_train: bool = True
     reasoning_mode: str = "off"
     reflect_on_completion: bool = True
-    
+    # ── cognition tick caps (agents/cognition.py) ─────────────────
+    # Every cap here is user-configurable with 0 = unlimited (the
+    # default). Env: NM_AUTONOMY_<FIELD> (generic section mapping).
+    #: Active goals advanced per cognition tick (was a hardcoded 25
+    #: in tick()'s signature). 0 = unlimited (default).
+    max_goals_per_tick: int = 0
+    #: Project steps driven per cognition tick. This field was
+    #: missing while cognition.py read it via getattr(..., 3) — the
+    #: knob existed in code but could never be set. 0 = unlimited
+    #: (default).
+    max_project_steps_per_tick: int = 0
+    # ── presence / idle cadence (autonomy/presence.py, idle.py) ──
+    # Cooldowns are cadence, not work caps: defaults keep the
+    # shipped behaviour; 0 disables the cooldown / idle wait.
+    #: Seconds before the same presence nudge may fire again
+    #: (was NUDGE_COOLDOWN = 24h). 0 = no cooldown.
+    presence_nudge_cooldown_s: float = 24 * 3600.0
+    #: Seconds before a serendipity surface may repeat
+    #: (was SERENDIPITY_COOLDOWN = 6h). 0 = no cooldown.
+    presence_serendipity_cooldown_s: float = 6 * 3600.0
+    #: Quiet seconds before the system counts as idle and the idle
+    #: organs wake (was DEFAULT_IDLE_SECONDS = 900). 0 = idle at once.
+    idle_threshold_s: float = 900.0
+    #: Seconds one idle maintenance cycle may run before yielding
+    #: (autonomy/coordinator.py IDLE_CYCLE_BUDGET). 0 = unlimited.
+    idle_cycle_budget_s: float = 600.0
+    # ── autonomy-cluster knobs (autonomy/knobs.py resolver names) ─
+    # Field names match the resolver's knob names so settings drive
+    # them directly; defaults keep shipped behaviour unless noted.
+    #: Coordinator idle-cycle budget (alias of idle_cycle_budget_s
+    #: under the coordinator's knob name). 0 = unlimited.
+    coordinator_cycle_budget_s: float = 600.0
+    #: Minimum budget slice per organ in an idle cycle, seconds.
+    coordinator_min_organ_slice_s: float = 20.0
+    #: Max share of an idle cycle one organ may take (0..1).
+    coordinator_max_organ_share: float = 0.4
+    #: Learned idle-threshold clamp floor/ceiling, seconds
+    #: (ceiling 0 = no upper clamp).
+    idle_threshold_min_s: float = 300.0
+    idle_threshold_max_s: float = 3600.0
+    #: Presence delivery: max pending surfaces delivered per pass
+    #: (0 = unlimited) and per-surface delivery cooldown seconds
+    #: (0 = none, the default).
+    presence_delivery_limit: int = 20
+    presence_delivery_cooldown_s: float = 0.0
+    #: Interruptibility floor for presence surfaces (0 = never hold).
+    presence_interruptibility_floor: float = 0.35
+    #: Minimum minutes between proactive DMs to one chat (0 = none).
+    autonomy_min_interval_minutes: float = 45.0
+    #: Daily autonomy budget ceilings; 0 = unlimited (default).
+    budget_daily_token_ceiling: float = 0.0
+    budget_daily_cost_ceiling: float = 0.0
+    budget_daily_seconds_ceiling: float = 0.0
+    #: Presence rhythm quiet window + intensity (low|normal|high).
+    rhythm_quiet_start: int = 22
+    rhythm_quiet_end: int = 7
+    rhythm_intensity: str = "normal"
+
     def __post_init__(self):
         """Validate the autonomy dial before anything consumes it."""
         from nomorals.core.errors import ConfigError
@@ -1069,6 +1135,40 @@ class PartnerSettings:
     #: the normal acquire -> score -> version pipeline (idempotent; never
     #: re-adds owner-retired terms). Env: NM_PARTNER_LEXICON_SEED=0 to skip.
     lexicon_seed: bool = True
+    # ── brain tool-calling loop (agents/partner/tool_loop.py) ─────
+    # Caps are user-configurable with 0 = unlimited (the default for
+    # iterations/calls); timeouts keep sane defaults and 0 waits
+    # forever. Env: NM_PARTNER_<FIELD> (generic section mapping).
+    #: Loop iterations per turn (was hardcoded 8). 0 = unlimited
+    #: (default; the total timeout below still bounds a turn).
+    tool_loop_max_iterations: int = 0
+    #: Tool calls executed per model turn (was hardcoded 5).
+    #: 0 = unlimited (default).
+    tool_loop_max_calls_per_turn: int = 0
+    #: Per-tool timeout for process-isolated tools / parallel-turn
+    #: deadline, seconds (was hardcoded 90). 0 = unlimited.
+    tool_loop_tool_timeout_s: float = 90.0
+    #: Whole-turn wall budget, seconds (was hardcoded 300).
+    #: 0 = unlimited.
+    tool_loop_total_timeout_s: float = 300.0
+    #: Per-iteration model-call timeout cap, seconds (was a
+    #: hardcoded min(120, remaining)). 0 = no cap beyond the total.
+    tool_loop_model_timeout_s: float = 120.0
+    #: Grace before a slow tool call parks as a background job,
+    #: seconds (was hardcoded 5). 0 = park immediately.
+    tool_loop_park_after_s: float = 5.0
+    #: Tools shown in the ranked prompt listing (was hardcoded
+    #: top-40). 0 = unlimited (every ranked tool listed).
+    tool_loop_listing_limit: int = 40
+    #: Chars of one tool observation shown to the model (was
+    #: hardcoded 4000; the remainder stays retrievable).
+    #: 0 = no truncation.
+    tool_loop_observation_chars: int = 4000
+    #: Identical back-to-back calls before the loop calls it a
+    #: stall (was hardcoded 3). 0 = never stall-stop.
+    tool_loop_stall_repeats: int = 3
+    #: Run one turn's tool calls concurrently instead of in order.
+    tool_loop_parallel_per_turn: bool = False
 
 
 @dataclass
@@ -1274,8 +1374,13 @@ class DelegationSettings:
     timeout reported to the origin chat) — a stuck worker can never
     hang a delegation forever. 0 or negative disables the timeout.
     Env: NM_DELEGATION_WORKER_TIMEOUT_S.
+
+    ``max_workers`` bounds concurrent delegation workers (was a
+    hardcoded pool of 2). 0 = unlimited (default: one thread per
+    submitted run, no queueing cap). Env: NM_DELEGATION_MAX_WORKERS.
     """
     worker_timeout_s: float = 1800.0
+    max_workers: int = 0
 
 
 @dataclass
@@ -1397,6 +1502,120 @@ class WebSettings:
 
 
 @dataclass
+class AgentsSettings:
+    """Agent-cluster caps and per-role model routing.
+
+    Every cap is user-configurable with 0 = unlimited, and unlimited
+    is the default (owner rule: no hard caps; balance with stronger
+    work, not player limits). Timeouts keep sane defaults; 0 waits
+    forever. Env: NM_AGENTS_<FIELD> (generic section mapping), plus
+    NM_SUBAGENT_MODELS / NM_SUBAGENT_TIERS for the routing maps.
+    """
+
+    # ── roster subagents (agents/subagents.py) ────────────────────
+    #: Planner plan size bound (was MAX_PLAN_FILES = 12).
+    #: 0 = unlimited (default). A PlanInput.max_files > 0 still
+    #: bounds that one plan when set below this.
+    subagent_max_plan_files: int = 0
+    #: Files the tester role inspects per run (was Tester.MAX_FILES
+    #: = 6). 0 = unlimited (default).
+    subagent_tester_max_files: int = 0
+    #: Chars of file/diff text fed to a subagent model call (was a
+    #: hardcoded [:12000] truncation). 0 = no truncation (default).
+    subagent_model_input_chars: int = 0
+    #: Per-role model override map, "role=model,role=model"
+    #: (roster roles: planner/implementer/reviewer/tester/
+    #: refactorer/dep_hunter/api_designer; RoleSpec names work too).
+    #: Empty = broker/task-kind routing decides. Env NM_SUBAGENT_MODELS.
+    subagent_models: str = ""
+    #: Per-role model-tier map, "role=tier,role=tier" (e.g.
+    #: "reviewer=small,tester=small"). Unset roles use their
+    #: RoleSpec tier default (reviewer/tester small). Env
+    #: NM_SUBAGENT_TIERS.
+    subagent_tiers: str = ""
+    #: Project root roster subagents work in when a tool/delegation
+    #: call does not name one. Empty = the settings workspace dir.
+    subagent_project_root: str = ""
+    #: Per-agent timeout in run_parallel / subagent_team, seconds
+    #: (was hardcoded 60). 0 = unlimited.
+    subagent_parallel_timeout_s: float = 60.0
+    # ── swarms / fan-out / workflow ───────────────────────────────
+    #: Investigation-swarm worker cap (was min(workers, 5)).
+    #: 0 = unlimited (default); the run's requested worker count
+    #: still decides how many legs actually spawn.
+    swarm_max_workers: int = 0
+    #: Build-swarm worker cap (was MAX_WORKERS = 5). 0 = unlimited.
+    build_swarm_max_workers: int = 0
+    #: Fan-out parallel role-agent cap (was DEFAULT_MAX_WORKERS =
+    #: 5). 0 = unlimited (default: every angle runs at once).
+    fanout_max_workers: int = 0
+    #: Research-swarm worker cap (was min(6, ...)). 0 = unlimited;
+    #: the profile-derived default count still applies when the
+    #: caller does not request a count.
+    research_swarm_max_workers: int = 0
+    #: Workflow-script parallel() worker cap (was min(len, 8)).
+    #: 0 = unlimited (default: one worker per item).
+    workflow_parallel_max_workers: int = 0
+    # ── orchestrator ──────────────────────────────────────────────
+    #: Plan steps per orchestration (was max_steps = 12).
+    #: 0 = unlimited (default).
+    orchestrator_max_steps: int = 0
+    # ── role model routing (agents/role_specs.py) ─────────────────
+    #: Per-RoleSpec model override map, "role=model,..." — same
+    #: shape as subagent_models, keyed by RoleSpec name
+    #: (researcher/coder/critic/architect/tester/verifier/writer).
+    role_models: str = ""
+    #: Per-RoleSpec tier map, "role=tier,..." (critic/tester
+    #: default to the small tier when unset).
+    role_tiers: str = ""
+
+
+@dataclass
+class AgencySettings:
+    """Agency shift allowances (agency/systems.py, expansion.py).
+
+    Turn allowances are work caps: 0 = unlimited, and unlimited is
+    the default (was 2x-systems per cycle, shared across core +
+    expansion). The shift budget is a timeout: sane default kept,
+    0 = unlimited. Env: NM_AGENCY_<FIELD>.
+    """
+
+    #: Core-system turns per shift cycle (agency/systems.py knob
+    #: name). 0 = unlimited (default; was 2x-systems).
+    agency_core_shift_turns: int = 0
+    #: Expansion-system turns per shift cycle. 0 = unlimited.
+    agency_expansion_shift_turns: int = 0
+    #: Source-health thresholds: consecutive failures before a
+    #: source stands down / is disabled, and sources verified per
+    #: pass (0 = unlimited verify).
+    sourcehealth_stand_down_after: int = 3
+    sourcehealth_disable_after: int = 10
+    sourcehealth_verify_limit: int = 10
+    #: Shared turn allowance across core + expansion in one shift
+    #: (the __agency_shift__ tool). 0 = unlimited (default).
+    shift_turn_allowance: int = 0
+    #: Wall budget for one shift cycle, seconds (was budget_s=600).
+    #: 0 = unlimited.
+    shift_budget_s: float = 600.0
+
+
+@dataclass
+class CognitionSettings:
+    """Cognition inspection limits (agents/inspection.py).
+
+    Display/inspection bounds, not work caps: defaults keep the
+    shipped behaviour; 0 = unlimited. Env: NM_COGNITION_<FIELD>.
+    """
+
+    #: Decision-journal entries one inspection returns (was 25).
+    inspection_decision_limit: int = 25
+    #: Candidate-journal entries scanned per inspection (was 500).
+    inspection_candidate_limit: int = 500
+    #: Trajectory rows replayed per calibration pass (0 = all).
+    calibration_replay_limit: int = 0
+
+
+@dataclass
 class Settings:
     """Root configuration object."""
 
@@ -1467,6 +1686,10 @@ class Settings:
     translate: "TranslateSettings" = field(
         default_factory=lambda: TranslateSettings())
     web: "WebSettings" = field(default_factory=lambda: WebSettings())
+    agents: AgentsSettings = field(default_factory=AgentsSettings)
+    agency: AgencySettings = field(default_factory=AgencySettings)
+    cognition: CognitionSettings = field(
+        default_factory=CognitionSettings)
 
     # -- path helpers --------------------------------------------------------
     @property
@@ -1762,6 +1985,15 @@ _ENV_MAP: dict[str, str] = {
     "NM_TAKEOVER_POLL_S": "takeover.poll_s",
     "NM_TAKEOVER_NO_PUBLIC_BASE": "takeover.no_public_base",
     "NM_DELEGATION_WORKER_TIMEOUT_S": "delegation.worker_timeout_s",
+    "NM_DELEGATION_MAX_WORKERS": "delegation.max_workers",
+    # Agents/cognition round: grant mode, per-role model routing.
+    # (The remaining agents/agency/cognition/partner tool-loop knobs
+    # resolve through the generic NM_<SECTION>_<FIELD> search.)
+    "NM_TOOLS_REGISTRY_DEFAULT_GRANT": "tools.registry_default_grant",
+    "NM_SUBAGENT_MODELS": "agents.subagent_models",
+    "NM_SUBAGENT_TIERS": "agents.subagent_tiers",
+    "NM_ROLE_MODELS": "agents.role_models",
+    "NM_ROLE_TIERS": "agents.role_tiers",
     "NM_CHAT_MEDIA_IN_GROUPS": "chat.media_in_groups",
     "NM_CHAT_MEDIA_MAX_MB": "chat.media_max_mb",
     "NM_CHAT_TELEGRAM_ENABLED": "chat.telegram_enabled",

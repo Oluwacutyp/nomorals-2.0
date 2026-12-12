@@ -71,15 +71,36 @@ TICK_ORDER = ("research", "wisdom", "memory", "presence",
               "weakness", "patterns")
 
 
-def _budget_left(started: float) -> float:
-    return max(0.0, IDLE_CYCLE_BUDGET - (time.time() - started))
+def cycle_budget(settings: Any = None) -> float:
+    """Knob: coordinator_cycle_budget_s (0 = unlimited)."""
+    from .knobs import knob_float
+    return max(0.0, knob_float(settings, "coordinator_cycle_budget_s",
+                               float(IDLE_CYCLE_BUDGET)))
+
+
+def min_organ_slice(settings: Any = None) -> float:
+    """Knob: coordinator_min_organ_slice_s."""
+    from .knobs import knob_float
+    return max(0.0, knob_float(settings,
+                               "coordinator_min_organ_slice_s",
+                               MIN_ORGAN_SLICE))
+
+
+def _budget_left(started: float, settings: Any = None) -> float:
+    budget = cycle_budget(settings)
+    if budget <= 0:
+        return float("inf")  # unlimited
+    return max(0.0, budget - (time.time() - started))
 
 
 class IdleCoordinator:
     """Listens for idle/active events, runs organ maintenance."""
 
-    def __init__(self, workspace_dir: str | Path):
+    def __init__(self, workspace_dir: str | Path,
+                 settings: Any = None, context: Any = None):
         self.workspace_dir = Path(workspace_dir)
+        self.settings = settings
+        self.context = context
         self._idle = False
         self._cycle_lock = threading.Lock()
         self._subscribed = False
@@ -172,25 +193,35 @@ class IdleCoordinator:
         return depth
 
     def _budget_plan(self, db: Any,
-                     total: float = IDLE_CYCLE_BUDGET) -> dict[str, float]:
+                     total: float | None = None) -> dict[str, float]:
         """Split the cycle budget across organs by pending depth.
 
         Proportional to depth, with a minimum slice so no organ
         starves and a cap so one greedy organ can't eat the cycle.
         """
+        if total is None:
+            total = cycle_budget(self.settings)
+        min_slice = min_organ_slice(self.settings)
+        from .knobs import knob_float
+        max_share = knob_float(self.settings,
+                               "coordinator_max_organ_share", 0.4)
+        max_share = 1.0 if max_share <= 0 else min(1.0, max_share)
+        if total <= 0:
+            # Unlimited cycle: every organ gets an unbounded slice.
+            return {o: float("inf") for o in TICK_PRIORITY}
         depth = self._pending_depth(db)
         total_depth = sum(depth.values()) or 1.0
         shares = {o: total * (depth.get(o, 1.0) / total_depth)
                   for o in TICK_PRIORITY}
         # Cap a greedy organ, then enforce minimums.
-        shares = {o: min(s, total * 0.4) for o, s in shares.items()}
-        plan = {o: max(MIN_ORGAN_SLICE, s) for o, s in shares.items()}
+        shares = {o: min(s, total * max_share) for o, s in shares.items()}
+        plan = {o: max(min_slice, s) for o, s in shares.items()}
         # If minimums overflow the budget, take the excess back from
         # organs above the minimum, proportionally — minimums hold.
         over = sum(plan.values()) - total
         if over > 0:
-            adjustable = {o: plan[o] - MIN_ORGAN_SLICE for o in plan
-                          if plan[o] > MIN_ORGAN_SLICE}
+            adjustable = {o: plan[o] - min_slice for o in plan
+                          if plan[o] > min_slice}
             adj_total = sum(adjustable.values())
             if adj_total > 0:
                 for o in adjustable:
@@ -316,7 +347,7 @@ class IdleCoordinator:
                                            "failures": h["failures"]})
                     continue
                 step = self._run_tick(tickers[organ], db, started,
-                                      plan.get(organ, MIN_ORGAN_SLICE))
+                                      plan.get(organ, min_organ_slice(self.settings)))
                 stats["steps"][organ] = step
                 if step.get("ok"):
                     self._record_ok(organ, float(step.get("seconds", 0)),
@@ -456,7 +487,7 @@ class IdleCoordinator:
     def _tick_research(self, db: Any, started: float,
                        budget: float = MIN_ORGAN_SLICE) -> dict[str, Any]:
         out: dict[str, Any] = {"ok": False}
-        if not self._idle or _budget_left(started) <= 0:
+        if not self._idle or _budget_left(started, self.settings) <= 0:
             out["skipped"] = "stand-down"
             return out
         t0 = time.time()
@@ -485,7 +516,7 @@ class IdleCoordinator:
     def _tick_wisdom(self, db: Any, started: float,
                      budget: float = MIN_ORGAN_SLICE) -> dict[str, Any]:
         out: dict[str, Any] = {"ok": False}
-        if not self._idle or _budget_left(started) <= 0:
+        if not self._idle or _budget_left(started, self.settings) <= 0:
             out["skipped"] = "stand-down"
             return out
         t0 = time.time()
@@ -506,7 +537,7 @@ class IdleCoordinator:
     def _tick_memory(self, db: Any, started: float,
                      budget: float = MIN_ORGAN_SLICE) -> dict[str, Any]:
         out: dict[str, Any] = {"ok": False}
-        if not self._idle or _budget_left(started) <= 0:
+        if not self._idle or _budget_left(started, self.settings) <= 0:
             out["skipped"] = "stand-down"
             return out
         t0 = time.time()
@@ -536,13 +567,16 @@ class IdleCoordinator:
     def _tick_presence(self, db: Any, started: float,
                        budget: float = MIN_ORGAN_SLICE) -> dict[str, Any]:
         out: dict[str, Any] = {"ok": False}
-        if not self._idle or _budget_left(started) <= 0:
+        if not self._idle or _budget_left(started, self.settings) <= 0:
             out["skipped"] = "stand-down"
             return out
         t0 = time.time()
         try:
-            from .presence import heartbeat
-            did = heartbeat(db)
+            from .presence import deliver_pending_surfaces, heartbeat
+            did = heartbeat(db, context=self.context)
+            delivery = deliver_pending_surfaces(
+                db, context=self.context, settings=self.settings)
+            did = {**did, "delivery": delivery}
             out.update({"ok": True,
                         "seconds": round(time.time() - t0, 1),
                         "noticed": len(did.get("noticed", [])),
@@ -557,7 +591,7 @@ class IdleCoordinator:
     def _tick_weakness(self, db: Any, started: float,
                        budget: float = MIN_ORGAN_SLICE) -> dict[str, Any]:
         out: dict[str, Any] = {"ok": False}
-        if not self._idle or _budget_left(started) <= 0:
+        if not self._idle or _budget_left(started, self.settings) <= 0:
             out["skipped"] = "stand-down"
             return out
         t0 = time.time()
@@ -577,7 +611,7 @@ class IdleCoordinator:
     def _tick_patterns(self, db: Any, started: float,
                        budget: float = MIN_ORGAN_SLICE) -> dict[str, Any]:
         out: dict[str, Any] = {"ok": False}
-        if not self._idle or _budget_left(started) <= 0:
+        if not self._idle or _budget_left(started, self.settings) <= 0:
             out["skipped"] = "stand-down"
             return out
         t0 = time.time()

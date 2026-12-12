@@ -31,7 +31,7 @@ import sqlite3
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 from .failures import record_failure
 
 _log = logging.getLogger("nomorals.planning.congestion")
@@ -1090,3 +1090,117 @@ def control_congestion(tail: str, *, monitor: ContentionMonitor | None = None,
     except Exception as exc:  # noqa: BLE001
         record_failure("congestion.control_congestion", exc)
         return "🚦 congestion check failed safely — proceed with caution."
+
+
+# ── fanout wiring (agents+cognition round) ──────────────────────────
+# pre_fanout_check had no production caller. fanout_plan is the
+# planning-layer answer a fanout site consumes (waves + targets +
+# holds), and guarded_fanout is a real executor: it consults
+# pre_fanout_check, then runs the callables in advised waves under
+# hold() leases. Orchestrator call-site note: agents/orchestrator.py
+# (another chunk's file) can adopt guarded_fanout / fanout_plan at
+# its fanout seam with no signature change here.
+#
+# Knobs: congestion_fanout_max_wait_s (settings/env, default 60;
+# 0 = never wait, backoff becomes proceed-with-warning),
+# congestion_fanout_enabled (default on).
+
+
+def _fanout_knob(settings: Any, name: str, default: Any) -> Any:
+    import os
+    env = os.environ.get(f"NM_{name.upper()}")
+    if env not in (None, ""):
+        return env
+    for holder in (getattr(settings, "cognition", None), settings):
+        if holder is not None and getattr(holder, name, None) is not None:
+            return getattr(holder, name)
+    return default
+
+
+def fanout_plan(monitor: ContentionMonitor | None,
+                resources: list[str], *,
+                agents_waiting: int = 0,
+                settings: Any = None) -> dict[str, Any]:
+    """Turn pre_fanout_check advice into an executable plan:
+    per-resource target (alternate on switch), wave size/gap, and
+    whether to hold. Never raises; no monitor → proceed everywhere."""
+    enabled = str(_fanout_knob(
+        settings, "congestion_fanout_enabled", "on")).lower() \
+        not in ("0", "off", "false", "no")
+    advice = pre_fanout_check(monitor, list(resources or []),
+                              agents_waiting) if enabled else {}
+    plan: dict[str, Any] = {}
+    for name in resources or []:
+        item = advice.get(name) or {"action": "proceed",
+                                    "detail": "no contention data"}
+        action = str(item.get("action") or "proceed")
+        plan[name] = {
+            "action": action,
+            "target": str(item.get("alternate") or name)
+            if action == "switch" else name,
+            "wave_size": int(item.get("wave_size") or 0) or None,
+            "wave_gap_s": float(item.get("wave_gap_s") or 0),
+            "hold": action == "backoff",
+            "probability": item.get("probability", 0.0),
+            "detail": item.get("detail", ""),
+        }
+    return {"enabled": enabled, "resources": plan,
+            "any_hold": any(p["hold"] for p in plan.values())}
+
+
+def guarded_fanout(monitor: ContentionMonitor | None,
+                   resource: str,
+                   jobs: list[Callable[[], Any]], *,
+                   agent_prefix: str = "fanout",
+                   settings: Any = None,
+                   sleep_fn: Callable[[float], None] | None = None,
+                   ) -> list[dict[str, Any]]:
+    """Run ``jobs`` against ``resource`` under congestion advice.
+
+    Consults :func:`fanout_plan` (→ pre_fanout_check): switch
+    retargets the hold lease to the alternate; stagger runs waves
+    of the advised size with the advised gap; backoff waits up to
+    ``congestion_fanout_max_wait_s`` (default 60, 0 = don't wait)
+    then proceeds anyway — congestion advice delays work, it never
+    silently drops it. Each job runs under a hold() lease and its
+    outcome is reported, never raised through.
+    """
+    import time as _time
+    from concurrent.futures import ThreadPoolExecutor
+
+    sleep = sleep_fn or _time.sleep
+    plan = fanout_plan(monitor, [resource],
+                       agents_waiting=len(jobs), settings=settings)
+    entry = plan["resources"].get(resource) or {}
+    target = str(entry.get("target") or resource)
+    if entry.get("hold"):
+        try:
+            max_wait = float(_fanout_knob(
+                settings, "congestion_fanout_max_wait_s", 60.0))
+        except (TypeError, ValueError):
+            max_wait = 60.0
+        if max_wait > 0:
+            sleep(min(max_wait, 60.0))
+    wave_size = entry.get("wave_size") or len(jobs) or 1
+    wave_gap = float(entry.get("wave_gap_s") or 0)
+    results: list[dict[str, Any]] = []
+    for start in range(0, len(jobs), max(1, int(wave_size))):
+        wave = jobs[start:start + max(1, int(wave_size))]
+        if start and wave_gap > 0:
+            sleep(wave_gap)
+
+        def _run(index_job: tuple[int, Callable[[], Any]]) -> dict[str, Any]:
+            index, job = index_job
+            with hold(monitor, target, f"{agent_prefix}-{index}"):
+                try:
+                    return {"index": index, "ok": True,
+                            "value": job(), "target": target}
+                except Exception as exc:  # noqa: BLE001
+                    return {"index": index, "ok": False,
+                            "error": str(exc)[:200], "target": target}
+
+        with ThreadPoolExecutor(max_workers=max(1, len(wave))) as pool:
+            results.extend(pool.map(
+                _run, list(enumerate(wave, start=start))))
+    results.sort(key=lambda r: r["index"])
+    return results

@@ -36,6 +36,7 @@ from .approvals import _direct_approve, _direct_deny, _key_set
 from .runtime_live import RuntimeLiveMixin
 from .runtime_meta import RuntimeMetaMixin
 from .runtime_mission import RuntimeMissionMixin
+from .runtime_cognition import RuntimeCognitionMixin
 from .runtime_build import RuntimeBuildMixin
 from .runtime_schedule import RuntimeScheduleMixin
 from .runtime_voice import RuntimeVoiceMixin
@@ -428,6 +429,7 @@ class PartnerRuntime(
     RuntimeLiveMixin,
     RuntimeMetaMixin,
     RuntimeMissionMixin,
+    RuntimeCognitionMixin,
     RuntimeBuildMixin,
     RuntimeScheduleMixin,
     RuntimeVoiceMixin,
@@ -929,9 +931,13 @@ class PartnerRuntime(
         tune = self.context.extras.get("tune")
         scale = float(getattr(tune, "mission_autonomy", 1.0) or 1.0)
         out: list[int] = []
+        # Defaults must match core/config.py (10 / 5): the tune only
+        # scales when the configured value IS the default, so a stale
+        # default here silently treated the real default as a
+        # deliberate owner choice and never scaled it.
         for value, default in (
-            (partner_cfg.max_proactive_dm_per_day, 6),
-            (partner_cfg.max_group_posts_per_day, 2),
+            (partner_cfg.max_proactive_dm_per_day, 10),
+            (partner_cfg.max_group_posts_per_day, 5),
         ):
             if value == 0 or value != default or scale >= 1.0:
                 out.append(int(value))
@@ -4995,6 +5001,16 @@ class PartnerRuntime(
                 except Exception as exc:  # noqa: BLE001 - optional
                     _log.warning(
                         "calibration loop job not registered: %s", exc)
+                # Agents+cognition round: golden-missions weekly,
+                # mission-health self-heal, braineval weekly, and
+                # the organ-bus drain (defensive import — its
+                # registrar lands with the autonomy chunk).
+                # Idempotent; best-effort, never breaks boot.
+                try:
+                    self._register_cognition_jobs(self._scheduler)
+                except Exception as exc:  # noqa: BLE001 - optional
+                    _log.warning(
+                        "cognition jobs not registered: %s", exc)
                 # Unified scheduler (audit gap R1-11): one durable
                 # "unified scheduler tick" job (every 5m) driving
                 # run_due() on the boot-built autonomy stack — before
@@ -12352,6 +12368,34 @@ class PartnerRuntime(
             _handled = self._proposals_command(_prop.group(1))
             if _handled is not None:
                 return _handled
+
+        # /cognition, /agency, /autonomy, /braineval (+ the
+        # failure-loop proposals under /proposals cognition): not
+        # control-catalog kinds, so they ride the same pre-parse
+        # interception shape as /proposals above. Owner-only: these
+        # inspect/act on Devon's own cognition and autonomy dial.
+        _cog = re.match(
+            r"^/(cognition|agency|autonomy|braineval)\b\s*(.*)$",
+            text.strip(), re.IGNORECASE | re.DOTALL)
+        if _cog is not None:
+            if message is not None and not self._is_operator(message):
+                return "that one's just for the owner."
+            _verb, _tail = _cog.group(1).lower(), _cog.group(2).strip()
+            if _verb == "cognition":
+                return self._control_cognition(_tail, chat_key=chat_key)
+            if _verb == "agency":
+                return self._control_agency(_tail, chat_key=chat_key)
+            if _verb == "autonomy":
+                return self._control_autonomy(_tail, chat_key=chat_key)
+            return self._control_braineval(_tail, chat_key=chat_key)
+        _prop_cog = re.match(r"^/proposals\s+cognition\b\s*(.*)$",
+                             text.strip(), re.IGNORECASE | re.DOTALL)
+        if _prop_cog is not None:
+            if message is not None and not self._is_operator(message):
+                return "that one's just for the owner."
+            return self._control_cognition(
+                "proposals " + _prop_cog.group(1).strip(),
+                chat_key=chat_key)
 
         # Command stacking: one message, one command per line (see
         # split_command_stack). Checked before the single-command parse

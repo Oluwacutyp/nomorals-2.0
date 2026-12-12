@@ -212,7 +212,8 @@ def last_activity_ts(db: Any) -> float:
 
 
 def learned_idle_threshold(
-        db: Any, default: float = DEFAULT_IDLE_SECONDS) -> float:
+        db: Any, default: float = DEFAULT_IDLE_SECONDS,
+        settings: Any = None) -> float:
     """Adaptive idle threshold from observed inter-activity gaps.
 
     The EMA of gaps between activities, doubled, clamped to a sane
@@ -227,8 +228,15 @@ def learned_idle_threshold(
     if ema <= 0:
         return default
     learned = ema * 2.0
-    return max(LEARNED_THRESHOLD_MIN,
-               min(LEARNED_THRESHOLD_MAX, learned))
+    # Clamp knobs: idle_threshold_min_s / idle_threshold_max_s
+    # (max 0 = no upper clamp).
+    from .knobs import knob_float
+    floor = max(0.0, knob_float(settings, "idle_threshold_min_s",
+                                LEARNED_THRESHOLD_MIN))
+    ceiling = knob_float(settings, "idle_threshold_max_s",
+                         LEARNED_THRESHOLD_MAX)
+    learned = max(floor, learned)
+    return learned if ceiling <= 0 else min(ceiling, learned)
 
 
 def idle_state(db: Any) -> dict[str, Any]:
@@ -434,8 +442,14 @@ class IdleMonitor:
                  idle_seconds: float = DEFAULT_IDLE_SECONDS,
                  on_idle: Callable[[float], None] | None = None,
                  on_active: Callable[[], None] | None = None,
-                 adaptive: bool = False):
+                 adaptive: bool = False,
+                 settings: Any = None):
         self.workspace_dir = Path(workspace_dir)
+        self.settings = settings
+        if settings is not None:
+            from .knobs import knob_float
+            idle_seconds = knob_float(
+                settings, "idle_threshold_s", float(idle_seconds))
         self.idle_seconds = idle_seconds
         #: When True, the threshold is learned from inter-activity gaps.
         self.adaptive = adaptive
@@ -455,7 +469,8 @@ class IdleMonitor:
 
     def _threshold(self, db: Any) -> float:
         if self.adaptive:
-            return learned_idle_threshold(db, self.idle_seconds)
+            return learned_idle_threshold(db, self.idle_seconds,
+                                          settings=self.settings)
         return self.idle_seconds
 
     def _emit_stage(self, stage: str, idle_for: float) -> None:

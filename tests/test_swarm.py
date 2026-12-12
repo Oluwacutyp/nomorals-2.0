@@ -467,10 +467,12 @@ class OrchestratorSwarmTests(unittest.TestCase):
             "research": lambda task: {"findings": ["a"]},
         }
         result = orch.run("g", plan=plan, handlers=handlers, reflect=False)
-        self.assertTrue(result.ok)
-        # unknown role with no registry → old "no handler" fallthrough
-        self.assertEqual(result.report.results["mystery"]["status"],
-                         "no handler")
+        # Agents+cognition round: unknown role with no wired registry
+        # resolves to the safe execution RoleSpec (default registry)
+        # instead of the old "no handler" success; with no model in
+        # this fixture the step fails honestly, so the run is not ok.
+        self.assertFalse(result.ok)
+        self.assertNotIn("mystery", result.report.results)
 
     def test_roles_wired_unknown_gets_safe_spec(self):
         orch, _ = self._orch(roles=RoleRegistry())
@@ -479,9 +481,11 @@ class OrchestratorSwarmTests(unittest.TestCase):
                      role="frobnicate"),
         ])
         result = orch.run("g", plan=plan, handlers={}, reflect=False)
-        # safe execution spec: honest stub, never full tool access
-        out = result.report.results["mystery"]
-        self.assertIn("status", out)
+        # Safe execution spec, never full tool access; with no model
+        # in this fixture it fails honestly (error-carrying stub)
+        # instead of settling as success.
+        self.assertFalse(result.ok)
+        self.assertNotIn("mystery", result.report.results)
 
     def test_per_role_telemetry(self):
         orch, ctx = self._orch(roles=RoleRegistry())

@@ -42,10 +42,9 @@ REAL satellites and passes them in; see ``nm why``):
 * ``why_store`` — a :class:`WhyStore` with ``record(...)``.
   Every firing (mission or tick) is explained there for ``nm why``.
 * ``preemption`` — a :class:`PreemptionLog` with
-  ``log_preempted(...)``. Used when a firing is displaced by
-  higher-priority work (currently: budget deferrals are reported as
-  deferred, not as preemptions — preemption is reserved for one
-  firing displacing another).
+  ``log_preempted(...)``. Every gate deferral (rhythm/budget) is
+  logged there: the gate displaced the firing, and the log is the
+  durable answer to "why didn't that run".
 
 ``run_due()`` never raises for one bad firing: a failing tick or
 mission step is recorded (failed tick / failed mission) and the rest
@@ -281,6 +280,34 @@ class UnifiedScheduler:
     def unregister_tick(self, name: str) -> bool:
         return self._ticks.pop(str(name), None) is not None
 
+    def handler_names(self) -> list[str]:
+        return sorted(self._handlers)
+
+    def tick_names(self) -> list[str]:
+        return sorted(self._ticks)
+
+    def missing_handlers(self, *, due_only: bool = True,
+                         now: Any = None) -> dict[str, list[str]]:
+        """Mission id -> plan handler names with no registered
+        handler. A handler-less mission must never be marked done
+        with its steps 'skipped' — callers (``nm why run``) refuse
+        up front, and ``run_due`` leaves it pending."""
+        now_ts = _to_ts(now) if now is not None else self._clock()
+        out: dict[str, list[str]] = {}
+        for mission in self._missions:
+            if mission["status"] not in ("pending", "running"):
+                continue
+            if due_only and float(mission.get("due_at") or 0) > now_ts:
+                continue
+            missing = [str(step.get("handler") or step.get("name") or "")
+                       for step in mission.get("plan") or []
+                       if str(step.get("handler")
+                              or step.get("name") or "")
+                       not in self._handlers]
+            if missing:
+                out[mission["id"]] = missing
+        return out
+
     # ── missions ─────────────────────────────────────────────────
 
     def schedule_mission(self, mission: Any) -> str:
@@ -357,6 +384,30 @@ class UnifiedScheduler:
 
     def _run_mission(self, mission: dict[str, Any],
                      now: float) -> dict[str, Any]:
+        missing = [str(step.get("handler") or step.get("name") or "")
+                   for step in mission.get("plan") or []
+                   if str(step.get("handler") or step.get("name") or "")
+                   not in self._handlers]
+        if missing:
+            # Never mark a handler-less mission done/skipped: it
+            # stays pending for a runtime that registers the handler.
+            mission["status"] = "pending"
+            mission["error"] = (
+                "no handler registered for "
+                + ", ".join(repr(m) for m in missing)
+                + " — left pending, not done")
+            self._persist()
+            self._explain(
+                what_fired=f"mission:{mission['id']}",
+                evidence={"goal": mission["goal"],
+                          "missing_handlers": missing},
+                did=f"refused mission {mission['name']!r}: handlers "
+                    "not registered on this stack",
+                happened="left pending (not marked done)")
+            return {"kind": "mission", "id": mission["id"],
+                    "status": "deferred",
+                    "reason": mission["error"],
+                    "missing_handlers": missing}
         mission["status"] = "running"
         mission["attempts"] = int(mission.get("attempts") or 0) + 1
         self._persist()  # running is durable before any step executes
@@ -417,8 +468,15 @@ class UnifiedScheduler:
                           "interval_s": tick["interval"]},
                 did=f"ran organ tick {name!r}",
                 happened=f"ok: {str(outcome)[:200]}" if outcome is not None else "ok")
-            return {"kind": "tick", "name": name, "status": "ok",
-                    "outcome": str(outcome)[:300] if outcome is not None else ""}
+            result = {"kind": "tick", "name": name, "status": "ok",
+                      "outcome": str(outcome)[:300]
+                      if outcome is not None else ""}
+            if isinstance(outcome, dict):
+                for key in ("tokens", "calls", "model_tokens",
+                            "model_calls"):
+                    if outcome.get(key) is not None:
+                        result[key] = outcome[key]
+            return result
         except Exception as exc:  # noqa: BLE001 - a failing tick never kills run_due
             tick["next_due"] = now + tick["interval"]
             self._explain(
@@ -428,6 +486,50 @@ class UnifiedScheduler:
                 happened=f"failed: {type(exc).__name__}: {exc}")
             return {"kind": "tick", "name": name, "status": "failed",
                     "error": f"{type(exc).__name__}: {exc}"[:300]}
+
+    def _log_deferral(self, *, victim: str, priority: str,
+                      reason: str) -> None:
+        """A gate deferral IS a preemption (rhythm/budget displaced
+        the firing) — log it in the PreemptionLog, not just the
+        result list."""
+        if self.preemption is None:
+            return
+        try:
+            gate = ("rhythm-gate" if reason.startswith("rhythm")
+                    else "budget-gate" if "budget" in reason
+                    or "ceiling" in reason else "gate")
+            self.preemption.log_preempted(
+                victim, gate, reason=reason,
+                victim_priority=priority,
+                incoming_priority="scheduled")
+        except Exception:  # noqa: BLE001 - logging never breaks run_due
+            _log.debug("preemption log failed", exc_info=True)
+
+    def _track_spend(self, organ: str, *, started: float,
+                     outcome: Any = None) -> None:
+        """Feed the budget governor real spend for a firing: wall
+        seconds always, tokens/calls when the outcome reports them."""
+        if self.budget is None:
+            return
+        tokens = calls = 0.0
+        if isinstance(outcome, dict):
+            tokens = float(outcome.get("tokens")
+                           or outcome.get("model_tokens") or 0)
+            calls = float(outcome.get("calls")
+                          or outcome.get("model_calls") or 0)
+        try:
+            self.budget.track_spend(
+                organ or "scheduler", tokens=tokens, calls=calls,
+                seconds=max(0.0, time.monotonic() - started))
+        except TypeError:
+            try:
+                self.budget.track_spend(
+                    organ or "scheduler", tokens=tokens,
+                    seconds=max(0.0, time.monotonic() - started))
+            except Exception:  # noqa: BLE001
+                _log.debug("budget track_spend failed", exc_info=True)
+        except Exception:  # noqa: BLE001
+            _log.debug("budget track_spend failed", exc_info=True)
 
     def run_due(self, now: Any = None) -> list[dict[str, Any]]:
         """Run every due mission and tick. Returns one result per firing
@@ -446,10 +548,20 @@ class UnifiedScheduler:
                 organ=mission.get("organ") or mission.get("name", ""),
                 kind="mission", now=now_ts)
             if not allowed:
+                self._log_deferral(
+                    victim=f"mission:{mission['id']}",
+                    priority=mission.get("priority", "scheduled"),
+                    reason=reason)
                 results.append({"kind": "mission", "id": mission["id"],
                                 "status": "deferred", "reason": reason})
                 continue
-            results.append(self._run_mission(mission, now_ts))
+            started = time.monotonic()
+            result = self._run_mission(mission, now_ts)
+            if result.get("status") in ("done", "failed"):
+                self._track_spend(
+                    mission.get("organ") or mission.get("name", ""),
+                    started=started, outcome=result)
+            results.append(result)
 
         due_ticks = [(n, t) for n, t in self._ticks.items()
                      if float(t.get("next_due") or 0) <= now_ts]
@@ -460,10 +572,18 @@ class UnifiedScheduler:
                 organ=tick.get("organ") or name,
                 kind="tick", now=now_ts)
             if not allowed:
+                self._log_deferral(victim=f"organ-tick:{name}",
+                                   priority=tick.get("priority",
+                                                     "ambient"),
+                                   reason=reason)
                 results.append({"kind": "tick", "name": name,
                                 "status": "deferred", "reason": reason})
                 continue
-            results.append(self._run_tick(name, tick, now_ts))
+            started = time.monotonic()
+            result = self._run_tick(name, tick, now_ts)
+            self._track_spend(tick.get("organ") or name,
+                              started=started, outcome=result)
+            results.append(result)
         return results
 
 

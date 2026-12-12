@@ -165,7 +165,11 @@ def produce_commitment_missions(stack: Any, ledger: Any, *,
         except Exception:
             continue
         mission = commitment_mission(commitment, text, now=ts)
-        produced.append(scheduler.schedule_mission(mission))
+        # Through the STACK (not the bare scheduler) so usage/prep
+        # tracking records the produced mission.
+        schedule = getattr(stack, "schedule_mission", None)
+        produced.append(schedule(mission) if callable(schedule)
+                        else scheduler.schedule_mission(mission))
         existing.append(scheduler.get_mission(produced[-1]) or mission)
     return produced
 
@@ -279,7 +283,7 @@ def register_boot_autonomy(stack: Any, *, db: Any, ledger: Any,
         make_wal_checkpoint_tick(db, marker_path=marker_path,
                                  clock=tick_clock),
         WAL_TICK_INTERVAL_S,
-        priority="routine", organ="storage",
+        priority="scheduled", organ="storage",
         start_now=now - WAL_TICK_INTERVAL_S)
     stack.scheduler.register_handler(
         NOTIFY_HANDLER_NAME, notify_owner_handler(notify_fn))
@@ -289,7 +293,7 @@ def register_boot_autonomy(stack: Any, *, db: Any, ledger: Any,
 
     stack.scheduler.register_organ_tick(
         PRODUCER_TICK_NAME, _produce, PRODUCER_TICK_INTERVAL_S,
-        priority="routine", organ="commitments",
+        priority="ambient", organ="commitments",
         start_now=now - PRODUCER_TICK_INTERVAL_S)
     return {"ok": True, "wal_tick": WAL_TICK_NAME,
             "producer_tick": PRODUCER_TICK_NAME,

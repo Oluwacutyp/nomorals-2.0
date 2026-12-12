@@ -481,7 +481,9 @@ def ensure_failure_loop_job(scheduler: Any, *,
         return None
 
 
-def run_failure_loop_once(db: Any, *, limit: int = 10) -> dict[str, Any]:
+def run_failure_loop_once(db: Any, *, limit: int = 10,
+                          settings: Any = None,
+                          context: Any = None) -> dict[str, Any]:
     """One production pass of the loop over the workspace DB.
 
     Clusters the recorded failures (TrajectoryStore over ``db`` — the
@@ -489,8 +491,22 @@ def run_failure_loop_once(db: Any, *, limit: int = 10) -> dict[str, Any]:
     per open cluster, runs the sandbox check on each, and files every
     proposal as a FailureKB note on its cluster (deduplicated by the
     KB — a repeat pass over an unchanged cluster files nothing new).
-    Nothing is applied: approval stays the owner's explicit act.
+
+    Apply mode (``failure_loop_apply_mode`` knob, default
+    ``approval``): proposals surface in ``/cognition proposals`` and
+    wait for the owner's approve. ``autonomous`` approves
+    sandbox-passed proposals itself (the sandbox gate is never
+    skipped) and hands each fix to the upgrade queue when a context
+    is given. ``off`` files nothing.
     """
+    from .surfaces import failure_loop_apply_mode
+
+    mode = failure_loop_apply_mode(
+        settings if settings is not None
+        else getattr(context, "settings", None))
+    if mode == "off":
+        return {"ok": True, "mode": mode, "clusters": 0, "proposals": [],
+                "sandbox_passed": 0}
     store = TrajectoryStore(db)
     kb = FailureKB(store=store)
     loop = FailureLoop(store=store, kb=kb)
@@ -504,6 +520,21 @@ def run_failure_loop_once(db: Any, *, limit: int = 10) -> dict[str, Any]:
             f"(sandbox {'passed' if proposal['sandbox_passed'] else 'FAILED'}): "
             f"{proposal['suggested_fix']}")
         kb.note(proposal["cluster_key"], note)
+        applied = False
+        status = proposal["status"]
+        if mode == "autonomous" and proposal["sandbox_passed"]:
+            # Autonomous still goes through apply_proposal's sandbox
+            # re-check — a failed static scan blocks it here too.
+            verdict = apply_proposal(proposal, approve=True)
+            applied = bool(verdict.get("applied"))
+            status = verdict.get("status", status)
+            if applied:
+                kb.note(proposal["cluster_key"],
+                        f"failure-loop approved [{proposal['fix_kind']}] "
+                        f"mode=autonomous: {proposal['suggested_fix']}")
+                if context is not None:
+                    from .surfaces import _hand_off_fix
+                    _hand_off_fix(context, verdict)
         proposals.append({
             "cluster_key": proposal["cluster_key"],
             "task_kind": proposal["task_kind"],
@@ -511,9 +542,9 @@ def run_failure_loop_once(db: Any, *, limit: int = 10) -> dict[str, Any]:
             "count": proposal["count"],
             "fix_kind": proposal["fix_kind"],
             "sandbox_passed": proposal["sandbox_passed"],
-            "status": proposal["status"],
-            "applied": False,
+            "status": status,
+            "applied": applied,
         })
-    return {"ok": True, "clusters": len(clusters),
+    return {"ok": True, "mode": mode, "clusters": len(clusters),
             "proposals": proposals,
             "sandbox_passed": sum(1 for p in proposals if p["sandbox_passed"])}

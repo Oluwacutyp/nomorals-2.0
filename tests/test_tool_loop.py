@@ -81,7 +81,8 @@ class TestLoop:
         from nomorals.core.result import Ok
         r = ToolRegistry()
         r.register("echo_test", lambda text="": f"echo:{text}",
-                   description="echoes text", parameters={"text": "str"})
+                   description="echoes text", parameters={"text": "str"},
+                   capability="none", annotations={"read_only": True})
         llm = FakeLLM([
             'Let me echo that.\n```tool\n{"tool": "echo_test", "args": {"text": "hi"}}\n```',
             "Done — the tool said echo:hi.",
@@ -116,7 +117,8 @@ class TestLoop:
         ] * 20)
         from nomorals.tools.registry import ToolRegistry
         r = ToolRegistry()
-        r.register("echo_test", lambda: "x", description="x", parameters={})
+        r.register("echo_test", lambda: "x", description="x", parameters={},
+                   capability="none", annotations={"read_only": True})
         loop = ToolCallingLoop(llm, r, max_iterations=3)
         result = loop.run("go", actor="owner")
         assert result.iterations == 3
@@ -128,7 +130,8 @@ class TestLoop:
         r = ToolRegistry()
         def _boom():
             raise RuntimeError("kaput")
-        r.register("boom", _boom, description="always fails", parameters={})
+        r.register("boom", _boom, description="always fails", parameters={},
+                   capability="none", annotations={"read_only": True})
         llm = FakeLLM([
             '```tool\n{"tool": "boom", "args": {}}\n```',
             "The tool failed with 'kaput', so I can't complete that.",
@@ -173,7 +176,8 @@ class TestBackgroundJobs:
         r.register("slow_echo",
                    lambda text="": (__import__("time").sleep(sleep_s),
                                     f"slow:{text}")[1],
-                   description="slow echo", parameters={"text": "str"})
+                   description="slow echo", parameters={"text": "str"},
+                   capability="none", annotations={"read_only": True})
         return r
 
     def test_fast_tool_returns_inline_no_park(self):
@@ -181,7 +185,7 @@ class TestBackgroundJobs:
         from nomorals.agents.partner.tool_loop import ToolCall
         r = ToolRegistry()
         r.register("quick", lambda: "fast-result", description="q",
-                   parameters={})
+                   parameters={}, capability="none", annotations={"read_only": True})
         loop = ToolCallingLoop(FakeLLM(["done"]), r, park_after_s=5.0)
         obs = loop._execute(ToolCall(name="quick", args={}), actor="owner")
         assert "fast-result" in obs
@@ -209,7 +213,8 @@ class TestBackgroundJobs:
         def _boom():
             raise RuntimeError("kaput")
 
-        r.register("boom", _boom, description="b", parameters={})
+        r.register("boom", _boom, description="b", parameters={},
+                   capability="none", annotations={"read_only": True})
         loop = ToolCallingLoop(FakeLLM(["done"]), r, park_after_s=0.1)
         obs = loop._execute(ToolCall(name="boom", args={}), actor="owner")
         # _invoke formats the crash honestly as text — no fake success,

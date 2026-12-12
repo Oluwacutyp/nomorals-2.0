@@ -22,7 +22,7 @@ from .registry import _format_params
 
 __all__ = ["register", "AGENT_TOOL_MODULES", "agent_for",
            "CODING_TOOLS", "CODING_CAPABILITIES", "CodingRoleAgent",
-           "RoleScopedRegistry"]
+           "RoleScopedRegistry", "failed_agent_modules"]
 
 _log = logging.getLogger(__name__)
 
@@ -91,13 +91,27 @@ AGENT_TOOL_MODULES = (
 )
 
 
+#: Agent modules that failed to register, {module, error} — surfaced
+#: like ToolRegistry.failed_modules() (a broken agent module must
+#: never vanish invisibly; it used to be a debug-only log line).
+_FAILED_AGENT_MODULES: list[dict[str, str]] = []
+
+
+def failed_agent_modules() -> list[dict[str, str]]:
+    """Agent tool modules that failed to register (module + error)."""
+    return list(_FAILED_AGENT_MODULES)
+
+
 def register(registry: Any) -> None:
     """Attach the agent-module tools to a registry.
 
     Each agent module owns its tool's real API; we import and call its
     ``register`` hook. A module that fails to import or register (optional
-    dependency, unsupported context) is skipped with a debug note — the
-    registry stays usable.
+    dependency, unsupported context) is skipped — the registry stays
+    usable — but the failure is logged at WARNING and recorded in
+    :func:`failed_agent_modules` and on the registry's own
+    ``_failed_modules`` (the register_builtins surface), never
+    debug-only.
     """
     for name in AGENT_TOOL_MODULES:
         try:
@@ -113,7 +127,14 @@ def register(registry: Any) -> None:
                 continue
             hook(registry)
         except Exception as exc:  # noqa: BLE001 — one bad module ≠ bad registry
-            _log.debug("agent tool module %r failed to register: %s", name, exc)
+            _log.warning("agent tool module %r failed to register: %s: %s",
+                         name, type(exc).__name__, exc)
+            entry = {"module": f"agents.{name}",
+                     "error": f"{type(exc).__name__}: {exc}"}
+            _FAILED_AGENT_MODULES.append(entry)
+            failed = getattr(registry, "_failed_modules", None)
+            if isinstance(failed, list):
+                failed.append(entry)
 
 
 # ── Phase C: coding role handler with locked allowlist ─────────────────────
@@ -347,9 +368,23 @@ class CodingRoleAgent:
 def agent_for(registry: Any, role: str) -> Any | None:
     """Resolve an orchestrator plan role to a bound agent.
 
-    Returns None for unknown roles — the orchestrator then falls through
-    to "no handler", exactly as before Phase C.
+    ``coding``/``coder`` keep the CodingRoleAgent on its locked tool
+    surface. Every other known RoleSpec role (researcher, critic,
+    architect, tester, verifier, writer — plus the legacy aliases
+    research/vision/data_collection/social) resolves to a generic
+    RoleAgent bound to that spec's allowlist. Returns None only for
+    a genuinely unknown role — the orchestrator then resolves the
+    safe read-only ``execution`` spec itself, and a step nobody can
+    handle fails honestly instead of settling as success.
     """
-    if role == "coding":
-        return CodingRoleAgent(getattr(registry, "context", None), registry)
-    return None
+    key = (role or "").strip().lower()
+    context = getattr(registry, "context", None)
+    if key in ("coding", "coder"):
+        return CodingRoleAgent(context, registry)
+    from ..agents.role_specs import (
+        BUILTIN_ROLES, ROLE_ALIASES, RoleAgent)
+
+    spec = BUILTIN_ROLES.get(ROLE_ALIASES.get(key, key))
+    if spec is None:
+        return None
+    return RoleAgent(context, spec, registry=registry)

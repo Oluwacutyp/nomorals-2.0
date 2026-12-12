@@ -73,6 +73,11 @@ class BrokerConstraints:
     tags_any: tuple[str, ...] = ()
     #: Cap on USD per 1M input tokens (OpenRouter max_price shape).
     max_price_per_1m: float = -1.0  # < 0 → no cap
+    #: Per-call model preference (small-model-per-role routing): when
+    #: a card with this id can serve, it wins selection for THIS call
+    #: only — unlike promote(), nothing is pinned process-wide. An
+    #: unknown/unservable id is ignored, never an error.
+    preferred_model: str = ""
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any] | None) -> "BrokerConstraints":
@@ -94,6 +99,7 @@ class BrokerConstraints:
             min_quality=max(0.0, min(1.0, float(raw.get("min_quality", 0.0) or 0.0))),
             tags_any=tuple(str(t).lower() for t in tags),
             max_price_per_1m=float(raw.get("max_price_per_1m", -1.0)),
+            preferred_model=str(raw.get("preferred_model", "") or ""),
         )
 
 
@@ -107,6 +113,26 @@ _TASK_KIND_CAPABILITY = {
     "embed": Capability.EMBED,
     "speech": Capability.SPEECH,
     "chat": Capability.CHAT,
+    # Brain tool-calling loop: agentic chat that must emit structured
+    # tool calls — code-tuned cards follow schemas best.
+    "tool_loop": Capability.CODE,
+    # Planning/decomposition (orchestrator, planner/architect roles):
+    # structured reasoning over chat.
+    "plan": Capability.JUDGE,
+    # Roster subagent roles → the capability each specialises in.
+    "planner": Capability.JUDGE,
+    "architect": Capability.JUDGE,
+    "implementer": Capability.CODE,
+    "coder": Capability.CODE,
+    "refactorer": Capability.CODE,
+    "api_designer": Capability.CODE,
+    "reviewer": Capability.JUDGE,
+    "critic": Capability.JUDGE,
+    "tester": Capability.CODE,
+    "verifier": Capability.JUDGE,
+    "researcher": Capability.CHAT,
+    "dep_hunter": Capability.CHAT,
+    "writer": Capability.CHAT,
 }
 
 
@@ -223,6 +249,13 @@ class ModelBroker:
             pinned = next((c for c in candidates if c.id == self._primary_model_id), None)
             if pinned is not None:
                 return pinned
+        # 2b. per-call preferred model (per-role routing): wins this
+        # call when it can serve; ignored when it cannot.
+        if cons.preferred_model:
+            preferred = next(
+                (c for c in candidates if c.id == cons.preferred_model), None)
+            if preferred is not None:
+                return preferred
         # 3. owner preference: the operator's own models are the default
         # brain; everything else is a fallback.  Still dynamic — evidence
         # keeps ranking *among* the owner's models, cooldown/failover still
@@ -292,6 +325,9 @@ class ModelBroker:
              for c in cands),
             key=lambda t: (-t[1], t[0].id),
         )
+        if cons.preferred_model:
+            ranked.sort(key=lambda t: (t[0].id != cons.preferred_model,
+                                       -t[1], t[0].id))
         if self._primary_model_id:
             ranked.sort(key=lambda t: (t[0].id != self._primary_model_id, -t[1], t[0].id))
         return ranked

@@ -34,7 +34,7 @@ from .debate import (
     Issue,
     WorkArtifact,
 )
-from .role_specs import RoleRegistry, RoleAgent
+from .role_specs import RoleRegistry, RoleAgent, default_registry
 from .runtime import ExecutionReport, HybridExecutor
 from .supervisor import Supervisor
 from ..core.tasks import Task, TaskGraph, TaskKind, TaskState
@@ -272,7 +272,7 @@ class MasterOrchestrator:
         executor: HybridExecutor | None = None,
         supervisor: Supervisor | None = None,
         blackboard: Blackboard | None = None,
-        max_steps: int = 12,
+        max_steps: int | None = None,
         planner_prompt: str = "",
         roles: RoleRegistry | None = None,
         checkpoint_every: int = 1,
@@ -289,7 +289,14 @@ class MasterOrchestrator:
             self.blackboard = context.blackboard
         else:
             self.blackboard = Blackboard()
-        self.max_steps = max_steps
+        # Plan-step cap: explicit > settings.agents
+        # .orchestrator_max_steps > unlimited (0, the default; was a
+        # hardcoded 12 that silently truncated plans).
+        if max_steps is None:
+            _agents_cfg = getattr(
+                getattr(context, "settings", None), "agents", None)
+            max_steps = getattr(_agents_cfg, "orchestrator_max_steps", 0)
+        self.max_steps = max(0, int(max_steps or 0))
         self.planner_prompt = planner_prompt
         # Prompt 02: when a RoleRegistry is wired, plan roles resolve to
         # locked RoleSpecs (unknown roles get the safe execution spec).
@@ -321,9 +328,12 @@ class MasterOrchestrator:
         on names they never defined, or duplicate names. Accepting that verbatim
         turns into a graph that cannot schedule.
         """
+        _step_bound = (f"at most {self.max_steps} concrete steps"
+                       if self.max_steps > 0 else
+                       "as many concrete steps as the goal needs")
         prompt = self.planner_prompt or (
-            "Decompose the goal into at most "
-            f"{self.max_steps} concrete steps. Reply with JSON only, shaped as "
+            f"Decompose the goal into {_step_bound}. "
+            "Reply with JSON only, shaped as "
             '{"rationale": "...", "steps": [{"name": "short_id", "goal": "...", '
             '"role": "research|coding|vision|data_collection|training|social|'
             'execution|memory|critic|reflection", '
@@ -536,7 +546,9 @@ class MasterOrchestrator:
         if not isinstance(raw_steps, list):
             return None
         steps: list[PlanStep] = []
-        for index, entry in enumerate(raw_steps[: self.max_steps]):
+        for index, entry in enumerate(
+                raw_steps[: self.max_steps] if self.max_steps > 0
+                else raw_steps):
             if not isinstance(entry, dict):
                 continue
             name = str(entry.get("name") or f"step{index + 1}").strip().replace(" ", "_")[:48]
@@ -632,7 +644,8 @@ class MasterOrchestrator:
             for step in ready:
                 order.append(step.name)
                 remaining.remove(step)
-        plan.steps = repaired[: self.max_steps]
+        plan.steps = (repaired[: self.max_steps]
+                      if self.max_steps > 0 else repaired)
         return plan
 
     # ── bench mode (Lane 4: planner-only) ─────────────────────────────────
@@ -995,6 +1008,13 @@ class MasterOrchestrator:
             elapsed = time.perf_counter() - started
             denials = _result_denials(result)
             reported = result.get("error") if isinstance(result, dict) else ""
+            if (not reported and isinstance(result, dict)
+                    and result.get("status") == "no handler"):
+                # A step nobody handled did not succeed — it must
+                # fail the step (retry/reevaluate/final ok flag),
+                # never settle as a silent success.
+                reported = (f"no handler for role {task.role!r} "
+                            f"(step {task.name!r})")
             if reported:
                 # A handler that reports failure in its result failed the
                 # step — returning it as a success would hide the failure
@@ -1566,14 +1586,19 @@ class MasterOrchestrator:
     def _default_handler(self, task: Task) -> Any:
         """Delegate to the agent registered for this task's role.
 
-        Prompt 02: when a RoleRegistry is wired, every role resolves to a
-        locked RoleSpec (unknown roles get the safe ``execution`` spec —
-        never full tool access).  The ``coding`` role keeps the real
-        CodingRoleAgent; other roles get a generic RoleAgent bound to
-        their allowlist.  With no registry wired, this is exactly the
-        old behavior.
+        Every role resolves: ``coding`` keeps the real
+        CodingRoleAgent (via ``tools.agent_for``); every other role
+        gets a generic RoleAgent bound to its locked RoleSpec
+        allowlist — from the wired RoleRegistry when one is passed,
+        else the process default registry (production callers pass
+        no registry, and previously every non-coding step fell
+        through to ``{"status": "no handler"}`` and settled as a
+        SUCCESS). Unknown roles resolve to the safe read-only
+        ``execution`` spec, never full tool access. Only a run with
+        no context at all has no handler — and that result carries
+        an ``error`` so dispatch fails the step honestly.
         """
-        if self.roles is not None and self.context is not None:
+        if self.context is not None:
             tools = getattr(self.context, "tools", None)
             if task.role in ("coding", "coder"):
                 agent_factory = getattr(tools, "agent_for", None)
@@ -1581,17 +1606,23 @@ class MasterOrchestrator:
                     agent = agent_factory("coding")
                     if agent is not None:
                         return agent.run(task.payload).output
-            spec = self.roles.resolve(task.role)
+            elif self.roles is None:
+                # No wired registry: the tools seam resolves RoleSpec
+                # roles too (tools.agents.agent_for); fall through to
+                # the default registry when it has no answer.
+                agent_factory = getattr(tools, "agent_for", None)
+                if callable(agent_factory):
+                    agent = agent_factory(task.role)
+                    if agent is not None:
+                        return agent.run(task.payload).output
+            registry = self.roles or default_registry()
+            spec = registry.resolve(task.role)
             agent = RoleAgent(self.context, spec, registry=tools)
             return agent.run(task.payload).output
-        if self.context is not None:
-            tools = getattr(self.context, "tools", None)
-            agent_factory = getattr(tools, "agent_for", None)
-            if callable(agent_factory):
-                agent = agent_factory(task.role)
-                if agent is not None:
-                    return agent.run(task.payload).output
-        return {"task": task.name, "goal": task.payload.get("goal", ""), "status": "no handler"}
+        return {"task": task.name, "goal": task.payload.get("goal", ""),
+                "status": "no handler",
+                "error": f"no handler for role {task.role!r}: "
+                         "orchestrator has no context"}
 
     def _record_role(self, role: str, seconds: float, *,
                      ok: bool, denials: int) -> None:

@@ -45,7 +45,8 @@ from .failures import record_failure
 
 _log = logging.getLogger(__name__)
 
-#: Max characters of a tool result shown to the model in one observation.
+#: Default max characters of a tool result shown to the model in one
+#: observation (partner.tool_loop_observation_chars; 0 = no truncation).
 _OBSERVATION_LIMIT = 4000
 #: Bounded remainder store: full results behind truncated observations.
 #: Keyed ``rem-<hex>``; oldest entries evicted past the cap so a long run
@@ -60,12 +61,15 @@ _REMAINDER_LOCK = threading.Lock()
 OUTCOME_UNKNOWN_MARKER = "outcome_unknown"
 
 
-def store_remainder(full_text: str) -> str:
-    """Retain a full result behind a truncated observation; returns its key."""
+def store_remainder(full_text: str, limit: int = _REMAINDER_LIMIT) -> str:
+    """Retain a full result behind a truncated observation; returns its key.
+
+    ``limit`` bounds the store (oldest evicted); 0 = unlimited.
+    """
     key = f"rem-{uuid.uuid4().hex[:16]}"
     with _REMAINDER_LOCK:
         _REMAINDER_STORE[key] = full_text
-        while len(_REMAINDER_STORE) > _REMAINDER_LIMIT:
+        while limit > 0 and len(_REMAINDER_STORE) > limit:
             _REMAINDER_STORE.pop(next(iter(_REMAINDER_STORE)))
     return key
 
@@ -140,8 +144,9 @@ class ToolLoopEvent:
                 "tool": self.tool_name, "detail": self.detail, "at": self.at}
 
 
-#: How many times the same (tool, args) may repeat back-to-back before the
-#: loop calls it a stall and degrades honestly instead of burning budget.
+#: Default: how many times the same (tool, args) may repeat back-to-back
+#: before the loop calls it a stall and degrades honestly instead of
+#: burning budget (partner.tool_loop_stall_repeats; 0 = never stall-stop).
 _STALL_REPEATS = 3
 
 
@@ -323,21 +328,39 @@ class ToolCallingLoop:
         llm: Any,
         registry: Any,
         *,
-        max_iterations: int = 8,
+        max_iterations: int = 0,
         tool_timeout_s: float = 90.0,
         total_timeout_s: float = 300.0,
-        max_tool_calls_per_turn: int = 5,
+        max_tool_calls_per_turn: int = 0,
         on_event: Callable[[ToolLoopEvent], None] | None = None,
         parallel_per_turn: bool = False,
         isolated_tools: Any | None = None,
         park_after_s: float = 5.0,
+        listing_limit: int = 40,
+        observation_chars: int = _OBSERVATION_LIMIT,
+        stall_repeats: int = _STALL_REPEATS,
+        model_timeout_s: float = 120.0,
+        remainder_limit: int = _REMAINDER_LIMIT,
     ) -> None:
+        # Caps are user-configurable with 0 = unlimited (the default
+        # for iterations/calls — partner.tool_loop_* settings, wired
+        # by the brain). Timeouts keep sane defaults; 0 waits forever.
         self.llm = llm
         self.registry = registry
-        self.max_iterations = max(1, int(max_iterations))
-        self.tool_timeout_s = max(1.0, float(tool_timeout_s))
-        self.total_timeout_s = max(10.0, float(total_timeout_s))
-        self.max_tool_calls_per_turn = max(1, int(max_tool_calls_per_turn))
+        self.max_iterations = max(0, int(max_iterations))
+        self.tool_timeout_s = max(0.0, float(tool_timeout_s))
+        self.total_timeout_s = max(0.0, float(total_timeout_s))
+        self.max_tool_calls_per_turn = max(0, int(max_tool_calls_per_turn))
+        #: Ranked prompt-listing size; 0 = unlimited.
+        self.listing_limit = max(0, int(listing_limit))
+        #: Observation truncation; 0 = no truncation.
+        self.observation_chars = max(0, int(observation_chars))
+        #: Stall detection repeats; 0 = never stall-stop.
+        self.stall_repeats = max(0, int(stall_repeats))
+        #: Per-iteration model-call timeout cap; 0 = no cap beyond total.
+        self.model_timeout_s = max(0.0, float(model_timeout_s))
+        #: Bounded remainder store size; 0 = unlimited.
+        self.remainder_limit = max(0, int(remainder_limit))
         #: Grace period before a slow tool call parks as a background job.
         #: Fast tools return inline (unchanged behavior); slower ones keep
         #: running with heartbeats while the loop moves on. This is a
@@ -454,7 +477,8 @@ class ToolCallingLoop:
     ) -> str:
         """Tool list for the prompt, filtered to what the actor may use.
 
-        Ranked by relevance to the query (top 40) instead of dumping all
+        Ranked by relevance to the query (top ``listing_limit``,
+        default 40; 0 = unlimited) instead of dumping all
         400+ tools — saves ~20k tokens per turn. The full-set view (no
         query, or ranking unavailable/empty) comes from the registry's
         grouped_listing (doc 18 P6; consumed since public-surface
@@ -481,7 +505,8 @@ class ToolCallingLoop:
         if query:
             try:
                 ranked = self.registry.ranked_listing(
-                    query, capabilities=capabilities, limit=40)
+                    query, capabilities=capabilities,
+                    limit=(self.listing_limit or 10 ** 9))
                 if ranked.strip():
                     return ranked
             except (AttributeError, TypeError) as e:
@@ -634,7 +659,8 @@ class ToolCallingLoop:
         try:
             if hasattr(outcome, "ok") and outcome.ok:
                 value = outcome.value if hasattr(outcome, "value") else outcome
-                text = self._render_value(value)
+                text = self._render_value(value, 0, self.observation_chars,
+                                          self.remainder_limit)
                 return f"[tool ok] '{call.name}' returned:\n{text}"
             err = getattr(outcome, "error", outcome)
             msg = getattr(err, "message", str(err)) if err is not None else "unknown error"
@@ -745,7 +771,8 @@ class ToolCallingLoop:
 
         result = run_isolated(
             self._invoke, call, actor=actor, capabilities=capabilities,
-            loop_ctx=loop_ctx, timeout_s=self.tool_timeout_s)
+            loop_ctx=loop_ctx,
+            timeout_s=(self.tool_timeout_s or float('inf')))
         if result.status == "ok":
             return str(result.value)
         if result.status == "error":
@@ -816,10 +843,12 @@ class ToolCallingLoop:
         # wait per job, which could consume N × grace overall. Past the
         # deadline a job parks (keeps running with heartbeats) instead of
         # timing out.
-        deadline = time.monotonic() + self.tool_timeout_s
+        deadline = (time.monotonic() + self.tool_timeout_s
+                    if self.tool_timeout_s > 0 else None)
         out = []
         for call, job in pending:
-            remaining = max(0.0, deadline - time.monotonic())
+            remaining = (None if deadline is None
+                         else max(0.0, deadline - time.monotonic()))
             finished = self._jobs.collect(job.id, timeout=remaining)
             obs = (self._job_observation(call, finished)
                    if finished is not None else None)
@@ -850,7 +879,9 @@ class ToolCallingLoop:
             record_failure("tool_loop.ToolCallingLoop._note_tool_weakness", e)
 
     @staticmethod
-    def _render_value(value: Any, _depth: int = 0) -> str:
+    def _render_value(value: Any, _depth: int = 0,
+                      _limit: int = _OBSERVATION_LIMIT,
+                      _remainder_limit: int = _REMAINDER_LIMIT) -> str:
         """Render a tool result for the model. Bounded, never raises.
 
         Truncation is NEVER silent and NEVER produces fragmentary JSON:
@@ -868,12 +899,12 @@ class ToolCallingLoop:
         if value is None:
             return "(no output)"
         if isinstance(value, str):
-            if len(value) <= _OBSERVATION_LIMIT:
+            if _limit <= 0 or len(value) <= _limit:
                 return value or "(empty)"
-            key = store_remainder(value)
+            key = store_remainder(value, _remainder_limit)
             return (
-                f"{value[:_OBSERVATION_LIMIT]}\n"
-                f"[…truncated: showing {_OBSERVATION_LIMIT:,} of "
+                f"{value[:_limit]}\n"
+                f"[…truncated: showing {_limit:,} of "
                 f"{len(value):,} chars — complete=false — "
                 f"retrieve remainder {key} for the full result]"
             )
@@ -886,13 +917,13 @@ class ToolCallingLoop:
             except Exception as e:
                 record_failure("tool_loop.ToolCallingLoop._render_value", e)
                 return ToolCallingLoop._render_value(
-                    str(value), _depth + 1)
-            if len(text) <= _OBSERVATION_LIMIT:
+                    str(value), _depth + 1, _limit, _remainder_limit)
+            if _limit <= 0 or len(text) <= _limit:
                 return text
-            key = store_remainder(text)
+            key = store_remainder(text, _remainder_limit)
             preview: dict[str, Any] = {}
             for k, v in value.items():
-                rendered = ToolCallingLoop._render_value(v, _depth + 1)
+                rendered = ToolCallingLoop._render_value(v, _depth + 1, _limit, _remainder_limit)
                 preview[str(k)] = (
                     rendered[:200] + "…" if len(rendered) > 200
                     else rendered)
@@ -910,12 +941,12 @@ class ToolCallingLoop:
             return json.dumps(envelope, indent=1, default=str,
                               ensure_ascii=False)
         if isinstance(value, (list, tuple)):
-            items = [ToolCallingLoop._render_value(v, _depth + 1)
+            items = [ToolCallingLoop._render_value(v, _depth + 1, _limit, _remainder_limit)
                      for v in list(value)[:20]]
             tail = f"\n… ({len(value) - 20} more)" if len(value) > 20 else ""
             return "\n".join(items) + tail
         try:
-            return ToolCallingLoop._render_value(str(value), _depth + 1)
+            return ToolCallingLoop._render_value(str(value), _depth + 1, _limit, _remainder_limit)
         except Exception as e:
             record_failure("tool_loop.ToolCallingLoop._render_value:877", e)
             return "(unprintable result)"
@@ -1004,9 +1035,11 @@ class ToolCallingLoop:
         #: and degrade honestly instead.
         recent_sigs: list[str] = []
 
-        for iteration in range(1, self.max_iterations + 1):
+        iteration = 0
+        while self.max_iterations <= 0 or iteration < self.max_iterations:
+            iteration += 1
             elapsed = time.time() - started
-            if elapsed >= self.total_timeout_s:
+            if self.total_timeout_s > 0 and elapsed >= self.total_timeout_s:
                 degraded, degrade_note = True, (
                     f"total budget ({self.total_timeout_s:.0f}s) exhausted "
                     f"after {iteration - 1} iterations")
@@ -1021,9 +1054,13 @@ class ToolCallingLoop:
             self._emit("turn_start", iteration=iteration)
             step_started = time.perf_counter()
             try:
+                _caps = [c for c in (self.model_timeout_s,
+                                     (self.total_timeout_s - elapsed
+                                      if self.total_timeout_s > 0 else 0.0))
+                         if c > 0]
                 resp = self.llm.chat(
                     messages, task_kind="tool_loop",
-                    timeout_s=min(120.0, self.total_timeout_s - elapsed))
+                    timeout_s=(min(_caps) if _caps else None))
             except Exception as exc:  # noqa: BLE001
                 return ToolLoopResult(
                     answer="", ok=False,
@@ -1046,7 +1083,8 @@ class ToolCallingLoop:
 
             text = getattr(resp, "text", "") or ""
             all_calls = parse_tool_calls(text)
-            calls = all_calls[:self.max_tool_calls_per_turn]
+            calls = (all_calls[:self.max_tool_calls_per_turn]
+                     if self.max_tool_calls_per_turn > 0 else all_calls)
             dropped = len(all_calls) - len(calls)
 
             step = ToolLoopTrace(
@@ -1076,13 +1114,15 @@ class ToolCallingLoop:
 
             # Stall detection: identical calls back-to-back = stuck model.
             sigs = [_call_signature(c) for c in calls]
-            recent_sigs = (recent_sigs + sigs)[-_STALL_REPEATS:]
-            if (len(recent_sigs) == _STALL_REPEATS
+            if self.stall_repeats > 0:
+                recent_sigs = (recent_sigs + sigs)[-self.stall_repeats:]
+            if (self.stall_repeats > 0
+                    and len(recent_sigs) == self.stall_repeats
                     and len(set(recent_sigs)) == 1):
                 stall = calls[-1]
                 self._emit("stalled", iteration=iteration,
                           tool_name=stall.name,
-                          detail=f"same call repeated {_STALL_REPEATS}x")
+                          detail=f"same call repeated {self.stall_repeats}x")
                 trace.append(step)
                 result = ToolLoopResult(
                     answer=("I got stuck repeating the same tool call "
@@ -1091,7 +1131,7 @@ class ToolCallingLoop:
                     tools_used=tools_used, iterations=iteration,
                     trace=trace, degraded=True,
                     degrade_note=(f"stall: '{stall.name}' repeated "
-                                  f"{_STALL_REPEATS}x consecutively"),
+                                  f"{self.stall_repeats}x consecutively"),
                     model=model_name, ok=False,
                     error="stall: repeated identical tool call",
                     request_id=request_id, run_id=run_id)
@@ -1125,7 +1165,7 @@ class ToolCallingLoop:
         # Budget exhausted without a final answer.
         result = ToolLoopResult(
             answer="(ran out of iterations before finishing)",
-            tools_used=tools_used, iterations=self.max_iterations,
+            tools_used=tools_used, iterations=iteration,
             trace=trace, degraded=True,
             degrade_note=degrade_note or (
                 f"iteration budget ({self.max_iterations}) exhausted; "
@@ -1133,7 +1173,7 @@ class ToolCallingLoop:
             model=model_name, ok=False,
             error="iteration budget exhausted",
             request_id=request_id, run_id=run_id)
-        self._emit("final", iteration=self.max_iterations,
+        self._emit("final", iteration=iteration,
                    detail="budget exhausted")
         return result
 

@@ -104,11 +104,16 @@ class ActiveSystems:
                  impossible: Any | None = None,
                  adapters: dict[str, Any] | None = None,
                  authority: Any | None = None,
-                 checker: Any | None = None) -> None:
+                 checker: Any | None = None,
+                 settings: Any = None) -> None:
         self.db = db
+        self.settings = settings
         self.store = store or InitiativeStore(db)
         self.knowledge = knowledge or KnowledgeStore(db)
-        self.scheduler = scheduler or RotationScheduler()
+        self.scheduler = scheduler or RotationScheduler(
+            settings=settings)
+        if scheduler is not None and settings is not None:
+            scheduler.apply_share_knobs(settings)
         for name in SYSTEM_NAMES:
             if name not in self.scheduler.names():
                 self.scheduler.register(SystemSlot(
@@ -1224,17 +1229,33 @@ class ActiveSystems:
             now=now)
 
     # ── rotation cycle ─────────────────────────────────────────────
-    #: One shift's shared turn allowance (the finish lane): the
-    #: core cycle and the expansion cycle together run at most
-    #: this many turns per shift — a WORK bound, not a timer. The
-    #: number is the core cycle's existing cap (11 systems x 2);
-    #: the expansion cycle gets whatever the core cycle leaves.
-    #: Unfinished work carries over (has_work() is recomputed from
-    #: the store each shift), so the backlog drains whenever
-    #: arrivals per shift are below the allowance.
+    #: Per-shift turn allowances — SEPARATE for core and expansion.
+    #: The old single shared allowance (22) was consumed entirely by
+    #: the 11 core systems' standing initiatives, so expansion (incl.
+    #: SourceHealth re-verification) always got 0 turns. Core keeps
+    #: its historical 11x2 default; expansion defaults to 0 =
+    #: unlimited (the cycle ends when every runnable system has had
+    #: a non-useful turn — see run_cycle). Both are knobs:
+    #: ``agency_core_shift_turns`` / ``agency_expansion_shift_turns``
+    #: (0 = unlimited for either).
     SHIFT_TURN_ALLOWANCE = len(SYSTEM_NAMES) * 2
+    CORE_SHIFT_TURN_ALLOWANCE = len(SYSTEM_NAMES) * 2
+    EXPANSION_SHIFT_TURN_ALLOWANCE = 0
 
-    def run_cycle(self, *, budget_s: float = 600.0,
+    @classmethod
+    def core_shift_allowance(cls, settings: Any = None) -> int:
+        from ..autonomy.knobs import knob_int
+        return max(0, knob_int(settings, "agency_core_shift_turns",
+                               cls.CORE_SHIFT_TURN_ALLOWANCE))
+
+    @classmethod
+    def expansion_shift_allowance(cls, settings: Any = None) -> int:
+        from ..autonomy.knobs import knob_int
+        return max(0, knob_int(
+            settings, "agency_expansion_shift_turns",
+            cls.EXPANSION_SHIFT_TURN_ALLOWANCE))
+
+    def run_cycle(self, *, budget_s: float | None = None,
                   now: float | None = None,
                   scan_first: bool = True,
                   max_turns: int | None = None) -> dict[str, Any]:
@@ -1245,14 +1266,21 @@ class ActiveSystems:
         manufactured work). Duplicate work keys are claimed first.
 
         ``max_turns`` bounds how many turns this cycle runs
-        (default: the existing 2x-systems cap). The
-        ``__agency_shift__`` tool passes one shared allowance
-        across the core and expansion cycles, so a shift's total
-        work is bounded and the shift finishes; systems that still
-        have work after the cycle are counted in
+        (default: the ``agency_core_shift_turns`` knob, 22;
+        ``0`` = unlimited). An unlimited cycle still finishes: a
+        system whose turn was not useful is exhausted for this
+        cycle, so the cycle ends when no runnable system is left
+        un-exhausted — genuinely useful work is never capped.
+        Systems that still have work are counted in
         ``systems_with_work`` and run next shift.
         """
         now = time.time() if now is None else now
+        if budget_s is None:
+            from ..autonomy.knobs import knob_float
+            budget_s = knob_float(self.settings, "shift_budget_s",
+                                  600.0)
+            if budget_s <= 0:
+                budget_s = float("inf")  # 0 = unlimited
         if scan_first:
             self.scan_proactive(now=now)
         self.scheduler.cycles_run += 1
@@ -1273,20 +1301,26 @@ class ActiveSystems:
         stood_down = 0
         turns = 0
         turn_cap = (max_turns if max_turns is not None
-                    else len(SYSTEM_NAMES) * 2)
-        # Observed progress (owner 2026-12-09): each turn advances
-        # the observed position (systems run) through the
-        # counted-iterator organ — no self-report — and the cycle
-        # unwinds promptly with an honest partial result when the
-        # scheduler abandons it.
-        for _ in counted(range(turn_cap), "systems"):
-            runnable = {n for n in SYSTEM_NAMES if self.has_work(n)}
-            stood_down = len(SYSTEM_NAMES) - len(runnable)
+                    else self.core_shift_allowance(self.settings))
+        exhausted: set[str] = set()
+        # The cycle unwinds promptly with an honest partial
+        # result when the scheduler abandons it.
+        stood_down = len({n for n in SYSTEM_NAMES
+                           if not self.has_work(n)})
+        attempts = 0
+        while turn_cap == 0 or attempts < turn_cap:
+            attempts += 1
+            runnable = {n for n in SYSTEM_NAMES
+                        if n not in exhausted and self.has_work(n)}
             nxt = self.scheduler.next_system(runnable=runnable,
                                              urgent=urgent, now=now)
             if nxt is None:
                 break
-            key = f"cycle:{self.scheduler.cycles_run}:{nxt}"
+            # Per-turn claim key: repeat turns in one cycle are real
+            # work, not duplicates (the old per-cycle key made every
+            # second turn a dedupe refusal that still burned the
+            # allowance).
+            key = f"cycle:{self.scheduler.cycles_run}:{nxt}:{turns}"
             if not self.scheduler.claim_work(key, owner=nxt, now=now):
                 continue  # duplicate: never run twice
             result = self.tick(nxt, budget_s=alloc.get(nxt, 0.0), now=now)
@@ -1296,10 +1330,13 @@ class ActiveSystems:
             ran.add(nxt)
             turns += 1
             useful += 1 if result.useful else 0
+            if turn_cap == 0 and not result.useful:
+                exhausted.add(nxt)
             if current_worker_abandoned():
                 break
         return {"systems_run": len(ran), "ran": sorted(ran),
-                "turns": turns,
+                "turns": turns, "max_turns": turn_cap,
+                "unlimited": turn_cap == 0,
                 "systems_with_work": len(
                     {n for n in SYSTEM_NAMES if self.has_work(n)}),
                 "useful_turns": useful, "stood_down": stood_down,
@@ -1369,9 +1406,8 @@ class ActiveSystems:
         (shift digest, owner surfaces) read these, they are not
         decoration.
 
-        ``max_turns`` bounds the rotation cycle (see run_cycle);
-        the ``__agency_shift__`` tool passes the shift's shared
-        turn allowance here.
+        ``max_turns`` bounds the CORE rotation cycle (see
+        run_cycle); expansion has its own separate allowance.
         """
         now = time.time()
         triggers = self.scan_proactive(now=now)

@@ -104,15 +104,16 @@ def weakness_list(context: Any) -> dict[str, Any]:
 
 
 def weakness_approve(context: Any, weakness_id: str) -> dict[str, Any]:
-    """Approve a weakness fix proposal (owner only)."""
-    from ..autonomy.weakness import approve_weakness
+    """Approve a weakness fix proposal (owner only).
+
+    Delegates to the weakness approve seam: approval records a
+    proposal from evidence when none exists and enqueues an
+    upgrade-queue ticket, so approval actually starts the sandbox
+    build/test it promises instead of flipping a status nobody
+    consumes."""
+    from ..autonomy.weakness import weakness_approve as _approve_seam
     db = _db(context)
-    if approve_weakness(db, weakness_id):
-        return {"ok": True,
-                "note": f"proposal {weakness_id} approved — "
-                        "ready for sandbox build/test"}
-    return {"ok": False,
-            "error": "not found or not in 'proposed' state"}
+    return _approve_seam(db, weakness_id, context=context)
 
 
 def weakness_dismiss(context: Any, weakness_id: str) -> dict[str, Any]:
@@ -312,12 +313,15 @@ def register(registry: Any) -> None:
     )
     def _presence_heartbeat_tool() -> dict[str, Any]:
         from ..autonomy.idle import workspace_db
-        from ..autonomy.presence import heartbeat
+        from ..autonomy.presence import (
+            deliver_pending_surfaces, heartbeat)
 
         ws = getattr(getattr(_context, "settings", None),
                      "workspace_dir", None) or "."
         db = workspace_db(ws)
-        return {"ok": True, "heartbeat": heartbeat(db)}
+        beat = heartbeat(db, context=_context)
+        delivery = deliver_pending_surfaces(db, context=_context)
+        return {"ok": True, "heartbeat": beat, "delivery": delivery}
 
     @registry.register(
         "__impossible_digest_tick__",
@@ -394,28 +398,45 @@ def register(registry: Any) -> None:
                      "workspace_dir", None) or "."
         db = workspace_db(ws)
         comp = compose_agency(_context, db=db)
+        settings = getattr(_context, "settings", None)
         systems = ActiveSystems(
             db=db, adapters=comp["adapters"], authority=comp["authority"],
             research_organ=comp["research_organ"],
             wisdom_organ=comp["wisdom_organ"],
-            impossible=comp["impossible"])
-        shift = systems.work_shift(
-            max_turns=ActiveSystems.SHIFT_TURN_ALLOWANCE)
-        # Expansion runs on the SAME schedule: SourceHealth actually
-        # re-verifies sources every shift (the scheduler entrypoint).
-        # One shared turn allowance per shift (the finish lane):
-        # the core cycle and the expansion cycle together run at
-        # most SHIFT_TURN_ALLOWANCE turns — a WORK bound, not a
-        # timer — so the shift finishes; the expansion cycle gets
-        # whatever the core cycle leaves, and systems that still
-        # have work run next shift (has_work() is recomputed from
-        # the store each shift).
-        core_turns = (shift.get("cycle") or {}).get("turns", 0)
+            impossible=comp["impossible"], settings=settings)
+        seed = getattr(systems, "seed_initiatives", None)
+        if callable(seed):
+            seed()
+        # SEPARATE allowances: the old shared 22 was consumed by the
+        # core standing initiatives and expansion always got 0.
+        import inspect as _inspect
+        if "max_turns" in _inspect.signature(
+                systems.work_shift).parameters:
+            shift = systems.work_shift(
+                max_turns=ActiveSystems.core_shift_allowance(settings))
+        else:
+            shift = systems.work_shift()
         expansion = _try(
             lambda: run_scheduled_expansion(
                 db, authority=comp["authority"],
-                max_turns=max(
-                    0, ActiveSystems.SHIFT_TURN_ALLOWANCE - core_turns)))
+                organs=comp.get("expansion_organs"),
+                settings=settings,
+                max_turns=ActiveSystems.expansion_shift_allowance(
+                    settings)))
+        try:
+            from ..autonomy.why import emit_why
+            emit_why(_context, "agency-shift",
+                     evidence={
+                         "core_turns": (shift.get("cycle")
+                                        or {}).get("turns"),
+                         "expansion_turns": (expansion or {}).get(
+                             "turns")},
+                     did="ran one agency shift (core + expansion)",
+                     happened=f"triggers={shift.get('triggers_fired')}"
+                              f" expansion_ran="
+                              f"{(expansion or {}).get('ran')}")
+        except Exception:  # noqa: BLE001 - why never breaks a shift
+            pass
         return {"ok": True, "shift": shift, "expansion": expansion,
                 "composition": comp["readiness"]}
 
@@ -1575,6 +1596,184 @@ def register(registry: Any) -> None:
                     "error": f"delegation manager tick failed: {exc}"}
 
     @registry.register(
+        "__organ_bus_drain__",
+        description="Drain dst=brain/scheduler organ-bus events "
+        "(gap.answered -> weakness proposal/memory, immune -> "
+        "notifier, weakness.sandbox_build -> upgrade queue) and "
+        "deliver pending presence surfaces. Scheduler-internal; "
+        "runs every ~5m. Routine and silent.",
+        capability=Capability.SYS_CONFIG,
+        result_protocol="dict_ok",
+    )
+    def _organ_bus_drain_tool() -> dict[str, Any]:
+        try:
+            return drain_organ_bus(_context)
+        except Exception as exc:  # noqa: BLE001 - never kill the job
+            return {"ok": False,
+                    "error": f"organ bus drain failed: {exc}"}
+
+    @registry.register(
+        "why",
+        description="Explain autonomous firings from the why store: "
+        "action=last | for (firing_id) | recent (limit).",
+        capability=Capability.MEM_READ,
+        result_protocol="dict_ok",
+        parameters={
+            "action": "str — last | for | recent",
+            "firing_id": "str — firing id for action=for",
+            "limit": "str — count for action=recent",
+        },
+    )
+    def _why_tool(action: str = "last", firing_id: str = "",
+                  limit: str = "10") -> dict[str, Any]:
+        from ..autonomy.why import why_store_for
+        store = why_store_for(_context)
+        action = (action or "last").strip().lower()
+        if action == "for":
+            return {"ok": True, "record": store.why_for(firing_id)}
+        if action == "recent":
+            try:
+                n = int(limit or 10)
+            except ValueError:
+                n = 10
+            return {"ok": True, "records": store.recent(limit=n)}
+        return {"ok": True, "record": store.why_last()}
+
+    @registry.register(
+        "agency",
+        description="Agency systems: action=status | initiatives | "
+        "views | readiness | run_shift (core + expansion, separate "
+        "allowances).",
+        capability=Capability.SYS_CONFIG,
+        result_protocol="dict_ok",
+        parameters={"action": "str — status|initiatives|views|"
+                              "readiness|run_shift"},
+    )
+    def _agency_tool(action: str = "status") -> dict[str, Any]:
+        from ..agency.initiatives import InitiativeStore
+        from ..agency.systems import ActiveSystems, SYSTEM_NAMES
+        from ..agency.expansion import EXPANSION_SYSTEMS
+        from ..agency.views import now_view, reconciled_agenda
+        from ..autonomy.idle import workspace_db
+
+        ws = getattr(getattr(_context, "settings", None),
+                     "workspace_dir", None) or "."
+        db = workspace_db(ws)
+        settings = getattr(_context, "settings", None)
+        action = (action or "status").strip().lower()
+        if action == "run_shift":
+            return _agency_shift_tool()
+        if action == "readiness":
+            from ..agency.wiring import compose_agency
+            comp = compose_agency(_context, db=db)
+            return {"ok": True, "readiness": comp["readiness"]}
+        store = InitiativeStore(db)
+        if action == "initiatives":
+            return {"ok": True, "initiatives": [
+                {"id": i.id, "outcome": i.outcome,
+                 "objective": i.objective, "status": i.status,
+                 "blocker": i.blocker,
+                 "next_action": i.next_action,
+                 "next_review_at": i.next_review_at}
+                for i in store.list_active()]}
+        if action == "views":
+            return {"ok": True, "now": now_view(store),
+                    "agenda": reconciled_agenda(store)}
+        return {"ok": True,
+                "core_systems": list(SYSTEM_NAMES),
+                "expansion_systems": list(EXPANSION_SYSTEMS),
+                "core_allowance": ActiveSystems
+                .core_shift_allowance(settings),
+                "expansion_allowance": ActiveSystems
+                .expansion_shift_allowance(settings),
+                "active_initiatives": len(store.list_active())}
+
+    @registry.register(
+        "unified",
+        description="Unified scheduler missions: action=list | "
+        "schedule (goal, handler, priority) | cancel (mission_id) | "
+        "status.",
+        capability=Capability.SYS_CONFIG,
+        result_protocol="dict_ok",
+        parameters={
+            "action": "str — list|schedule|cancel|status",
+            "goal": "str — mission goal for schedule",
+            "handler": "str — plan handler (default notify_owner)",
+            "priority": "str — ladder priority for schedule",
+            "mission_id": "str — mission id for cancel",
+        },
+    )
+    def _unified_tool(action: str = "list", goal: str = "",
+                      handler: str = "notify_owner",
+                      priority: str = "scheduled",
+                      mission_id: str = "") -> dict[str, Any]:
+        stack = _autonomy_stack(_context)
+        if stack is None:
+            return {"ok": False,
+                    "error": "no autonomy stack / nomorals home"}
+        action = (action or "list").strip().lower()
+        if action == "schedule":
+            if not goal.strip():
+                return {"ok": False, "error": "schedule needs a goal"}
+            mid = stack.schedule_mission({
+                "goal": goal, "name": goal[:80],
+                "plan": [{"name": handler or "notify_owner",
+                          "handler": handler or "notify_owner",
+                          "title": goal, "body": goal}],
+                "priority": priority or "scheduled",
+                "organ": "brain"})
+            return {"ok": True, "mission_id": mid}
+        if action == "cancel":
+            return {"ok": stack.scheduler.cancel_mission(mission_id),
+                    "mission_id": mission_id}
+        if action == "status":
+            return {"ok": True,
+                    "handlers": stack.scheduler.handler_names(),
+                    "ticks": stack.scheduler.tick_names(),
+                    "missing_handlers": stack.scheduler
+                    .missing_handlers(due_only=False),
+                    "pending": len(stack.scheduler
+                                   .pending_missions())}
+        return {"ok": True,
+                "missions": stack.scheduler.all_missions()}
+
+    @registry.register(
+        "presence_surfaces",
+        description="Presence surfaces: action=list | deliver | "
+        "feedback (surface_id, reaction).",
+        capability=Capability.SYS_CONFIG,
+        result_protocol="dict_ok",
+        parameters={
+            "action": "str — list|deliver|feedback",
+            "surface_id": "str — surface id for feedback",
+            "reaction": "str — engaged|dismissed|ignored or emoji",
+        },
+    )
+    def _presence_surfaces_tool(action: str = "list",
+                                surface_id: str = "",
+                                reaction: str = "") -> dict[str, Any]:
+        from ..autonomy.idle import workspace_db
+        from ..autonomy.presence import (
+            deliver_pending_surfaces, feedback_from_reaction,
+            pending_surfaces)
+
+        ws = getattr(getattr(_context, "settings", None),
+                     "workspace_dir", None) or "."
+        db = workspace_db(ws)
+        action = (action or "list").strip().lower()
+        if action == "deliver":
+            return {"ok": True, "delivery":
+                    deliver_pending_surfaces(db, context=_context)}
+        if action == "feedback":
+            try:
+                sid = int(surface_id)
+            except (TypeError, ValueError):
+                return {"ok": False,
+                        "error": "feedback needs a numeric surface_id"}
+            return feedback_from_reaction(db, sid, reaction)
+        return {"ok": True, "surfaces": pending_surfaces(db)}
+
+    @registry.register(
         "__orchestration__",
         description="Run one community orchestration tick (AA-18): "
         "heartbeat this device into the fleet session registry, let "
@@ -1608,3 +1807,284 @@ def register(registry: Any) -> None:
             return {"ok": False,
                     "error": f"orchestration tick failed: {exc}"}
         return {"ok": True, **summary}
+
+
+# ── organ-bus drainer + brain tools (agents+cognition round) ─────────
+# dst="brain"/"scheduler" events used to accumulate forever: nobody
+# drained them. The drainer below is the consumer; the ensure-job
+# registrar schedules it (runtime boot wiring calls
+# ensure_organ_bus_drain_job — see report).
+
+ORGAN_BUS_DRAIN_JOB = "organ bus drain"
+ORGAN_BUS_DRAIN_TOOL = "__organ_bus_drain__"
+ORGAN_BUS_DRAIN_SPEC = "every 5m"
+
+
+def _autonomy_stack(context: Any) -> Any:
+    """The boot-built autonomy stack, or a fresh one from home."""
+    stack = (getattr(context, "extras", None) or {}).get(
+        "autonomy_stack")
+    if stack is not None:
+        return stack
+    home = getattr(getattr(context, "settings", None), "home", None)
+    if not home:
+        return None
+    from ..autonomy.wiring import build_stack
+    return build_stack(home, context=context)
+
+
+def _weakness_id_for_gap(db: Any, payload: dict[str, Any]) -> str:
+    """Weakness origin of a gap.answered event, if any: payload
+    fields first, then the knowledge_gaps row's stored context."""
+    import json as _json
+    for key in ("weakness_id",):
+        if payload.get(key):
+            return str(payload[key])
+    ctx = payload.get("context")
+    if isinstance(ctx, str):
+        try:
+            ctx = _json.loads(ctx)
+        except ValueError:
+            ctx = {}
+    if isinstance(ctx, dict) and ctx.get("weakness_id"):
+        return str(ctx["weakness_id"])
+    if str(payload.get("origin") or "").startswith("weakness"):
+        return str(payload.get("weakness_id") or "")
+    question = str(payload.get("question") or "")
+    if question:
+        try:
+            row = db.query_one(
+                "SELECT context FROM knowledge_gaps WHERE question = ?"
+                " ORDER BY id DESC LIMIT 1", (question,))
+            if row:
+                stored = _json.loads(row.get("context") or "{}")
+                if isinstance(stored, dict) and stored.get(
+                        "weakness_id"):
+                    return str(stored["weakness_id"])
+        except Exception:  # noqa: BLE001 - lookup is best-effort
+            pass
+    return ""
+
+
+def _route_brain_event(context: Any, db: Any,
+                       event: dict[str, Any]) -> str:
+    """One dst=brain event -> memory/notifier/why-ledger. Returns
+    the route taken. Raises on failure (caller isolates/releases)."""
+    from ..autonomy.why import emit_why
+    kind = str(event.get("kind") or "")
+    payload = event.get("payload") or {}
+    if kind == "gap.answered":
+        synthesis = str(payload.get("synthesis") or "")
+        weakness_id = _weakness_id_for_gap(db, payload)
+        if weakness_id:
+            from ..autonomy.weakness import record_proposal
+            record_proposal(db, weakness_id, synthesis)
+            route = "weakness.record_proposal"
+        else:
+            memory = getattr(context, "memory", None)
+            remember = getattr(memory, "remember", None)
+            if callable(remember):
+                remember(
+                    f"Research answer — {payload.get('question', '')}"
+                    f"\n{synthesis[:1500]}",
+                    kind="fact", importance=0.7,
+                    source="organ-bus-drainer", tags="research,gap")
+                route = "memory"
+            else:
+                from ..agency.knowledge import KnowledgeStore
+                KnowledgeStore(db).deposit(
+                    "research",
+                    f"gap answered: {payload.get('question', '')} — "
+                    f"{synthesis[:500]}",
+                    source="organ-bus-drainer")
+                route = "knowledge"
+        emit_why(context, f"organ-bus:{kind}",
+                 evidence={"question": payload.get("question", ""),
+                           "weakness_id": weakness_id},
+                 did="drained gap.answered from the organ bus",
+                 happened=f"routed to {route}")
+        return route
+    if kind.startswith("immune") or kind in (
+            "threat_detected", "threat_contained"):
+        from ..agents.notifier import Notifier
+        Notifier(context).publish(
+            "immune", f"immune event: {kind}",
+            str(payload.get("reason") or payload.get("action")
+                or payload)[:500],
+            critical=True, alert_subject=f"immune:{kind}")
+        emit_why(context, f"organ-bus:{kind}",
+                 evidence={"src": event.get("src")},
+                 did="drained immune event from the organ bus",
+                 happened="published via notifier (critical)")
+        return "notifier"
+    # links.ready and everything else: durable why-ledger entry so
+    # the event is consumed into the record, never dropped silently.
+    try:
+        from ..agents.autonomy_ledger import record_ledger
+        record_ledger(db, "organ-bus", kind or "event",
+                      str(event.get("id") or ""),
+                      f"{event.get('src')} -> brain {kind}: "
+                      f"{str(payload)[:300]}")
+    except Exception:  # noqa: BLE001 - ledger is best-effort
+        pass
+    emit_why(context, f"organ-bus:{kind or 'event'}",
+             evidence={"src": event.get("src"),
+                       "payload_keys": sorted(payload)[:10]},
+             did="drained brain event from the organ bus",
+             happened="recorded in why-ledger")
+    return "why-ledger"
+
+
+def _route_scheduler_event(context: Any, db: Any,
+                           event: dict[str, Any]) -> str:
+    """One dst=scheduler event. weakness.sandbox_build enqueues an
+    upgrade proposal (the failure-loop/upgrade seam — delegated,
+    not duplicated; UpgradeQueue dedupes exact re-files, so a
+    retried drain is idempotent)."""
+    from ..autonomy.why import emit_why
+    kind = str(event.get("kind") or "")
+    payload = event.get("payload") or {}
+    if kind == "weakness.sandbox_build":
+        from types import SimpleNamespace
+
+        from ..agents.upgrade_queue import UpgradeQueue
+        queue_context = SimpleNamespace(
+            db=db, settings=getattr(context, "settings", None),
+            extras=getattr(context, "extras", None) or {})
+        subject = str(payload.get("subject") or "weakness")
+        proposal = str(payload.get("proposal") or "")
+        rationale = (proposal if len(proposal) >= 20 else
+                     f"Approved weakness fix for {subject}: "
+                     f"{proposal} (sandbox build requested)")
+        migrate = getattr(db, "migrate", None)
+        if callable(migrate):
+            try:
+                migrate()  # upgrade_proposals table on a fresh db
+            except Exception:  # noqa: BLE001 - propose will surface it
+                pass
+        pid = UpgradeQueue(queue_context).propose(
+            title=f"sandbox build: {subject}"[:120],
+            rationale=rationale,
+            patch_plan={"weakness_id": payload.get("weakness_id"),
+                        "kind": payload.get("kind"),
+                        "subject": subject, "sandbox": True},
+            files=[], tests=[],
+            source="weakness.sandbox_build")
+        emit_why(context, f"organ-bus:{kind}",
+                 evidence={"weakness_id": payload.get("weakness_id"),
+                           "upgrade_proposal_id": pid},
+                 did="drained weakness.sandbox_build",
+                 happened=f"enqueued upgrade proposal {pid}")
+        return "upgrade_queue"
+    try:
+        from ..agents.autonomy_ledger import record_ledger
+        record_ledger(db, "organ-bus", kind or "event",
+                      str(event.get("id") or ""),
+                      f"{event.get('src')} -> scheduler {kind}: "
+                      f"{str(payload)[:300]}")
+    except Exception:  # noqa: BLE001
+        pass
+    emit_why(context, f"organ-bus:{kind or 'event'}",
+             evidence={"src": event.get("src")},
+             did="drained scheduler event from the organ bus",
+             happened="recorded in why-ledger")
+    return "why-ledger"
+
+
+def drain_organ_bus(context: Any, *, db: Any = None,
+                    limit: int | None = None) -> dict[str, Any]:
+    """Drain dst=brain + dst=scheduler organ events and deliver
+    pending presence surfaces. Idempotent (consumed events never
+    re-deliver; upgrade filing dedupes), failure-isolated per
+    event (a failing handler releases the event for a bounded
+    retry, then dead-letters it), counts reported."""
+    from .. import organs as _organs
+    from ..autonomy.knobs import knob_int
+    from ..autonomy.presence import deliver_pending_surfaces
+
+    settings = getattr(context, "settings", None)
+    if db is None:
+        db = getattr(context, "db", None) or _db(context)
+    _organs.configure_organ_bus(settings=settings)
+    if limit is None:
+        limit = knob_int(settings, "organ_bus_drain_limit", 50)
+    max_attempts = max(1, knob_int(
+        settings, "organ_bus_max_attempts", 3))
+    report: dict[str, Any] = {
+        "ok": True, "brain": 0, "scheduler": 0, "routes": {},
+        "failed": 0, "released": 0, "dead_lettered": 0,
+        "presence": None}
+    for dst, router in (("brain", _route_brain_event),
+                        ("scheduler", _route_scheduler_event)):
+        try:
+            events = _organs.drain(db, dst, limit=int(limit))
+        except Exception as exc:  # noqa: BLE001 - one dst never kills
+            report["failed"] += 1
+            report.setdefault("errors", []).append(
+                f"drain {dst}: {exc}")
+            continue
+        for event in events:
+            try:
+                route = router(context, db, event)
+            except Exception as exc:  # noqa: BLE001 - isolate per event
+                report["failed"] += 1
+                attempts = int((event.get("payload") or {}).get(
+                    "_drain_attempts") or 0) + 1
+                if attempts < max_attempts and _organs.release(
+                        db, event):
+                    report["released"] += 1
+                else:
+                    report["dead_lettered"] += 1
+                report.setdefault("errors", []).append(
+                    f"{dst}/{event.get('kind')}: {exc}"[:200])
+                continue
+            report[dst] += 1
+            report["routes"][route] = report["routes"].get(route, 0) + 1
+    try:
+        report["presence"] = deliver_pending_surfaces(
+            db, context=context, settings=settings)
+    except Exception as exc:  # noqa: BLE001
+        report["presence"] = {"ok": False, "error": str(exc)}
+    report["pending"] = {
+        dst: _organs.pending_count(db, dst)
+        for dst in ("brain", "scheduler")}
+    return report
+
+
+def ensure_organ_bus_drain_job(context_or_scheduler: Any,
+                               scheduler: Any = None, *,
+                               spec: str = ORGAN_BUS_DRAIN_SPEC) -> Any:
+    """Register the organ-bus drainer job. Idempotent by job name
+    (mirrors ensure_unified_scheduler_job). Accepts a context (with
+    extras['scheduler']) or a bare scheduler. Runtime boot wiring
+    calls this; best-effort, never raises."""
+    if scheduler is None:
+        extras = getattr(context_or_scheduler, "extras", None)
+        if isinstance(extras, dict) and extras.get("scheduler"):
+            scheduler = extras["scheduler"]
+        elif hasattr(context_or_scheduler, "list_jobs"):
+            scheduler = context_or_scheduler
+    if scheduler is None:
+        return None
+    try:
+        for job in (scheduler.list_jobs() or []):
+            name = (job.get("name") if isinstance(job, dict)
+                    else getattr(job, "name", None))
+            if name == ORGAN_BUS_DRAIN_JOB:
+                job_spec = (job.get("spec") if isinstance(job, dict)
+                            else getattr(job, "spec", None))
+                if job_spec == spec:
+                    return job
+                try:
+                    scheduler.remove(
+                        job.get("id") if isinstance(job, dict)
+                        else getattr(job, "id", None))
+                except Exception:  # noqa: BLE001
+                    pass
+                break
+        return scheduler.add(ORGAN_BUS_DRAIN_JOB, spec, "tool",
+                             {"tool": ORGAN_BUS_DRAIN_TOOL,
+                              "args": {}},
+                             routine=True)
+    except Exception:  # noqa: BLE001 - scheduling is best-effort
+        return None

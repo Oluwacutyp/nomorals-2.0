@@ -53,7 +53,30 @@ class BudgetGovernor:
                  daily_cost_ceiling: float | None = None,
                  daily_seconds_ceiling: float | None = None,
                  per_organ_budgets: dict[str, dict[str, Any]] | None = None,
-                 clock: Callable[[], float] | None = None) -> None:
+                 clock: Callable[[], float] | None = None,
+                 context: Any = None,
+                 settings: Any = None,
+                 model_budget: Any = None) -> None:
+        # Real ceilings from settings when not passed explicitly
+        # (budget_daily_token_ceiling / _cost_ / _seconds_; 0 or
+        # absent = unlimited). With a context/db, check/track_spend
+        # ALSO delegate to cognition.ModelBudget — the durable
+        # daily model-call ledger — so this governor and the
+        # cognitive loop share one budget truth.
+        self.context = context
+        self._model_budget = model_budget
+        cfg = settings if settings is not None else context
+        if cfg is not None:
+            from .knobs import knob_float
+            if daily_token_ceiling is None:
+                daily_token_ceiling = knob_float(
+                    cfg, "budget_daily_token_ceiling", 0.0) or None
+            if daily_cost_ceiling is None:
+                daily_cost_ceiling = knob_float(
+                    cfg, "budget_daily_cost_ceiling", 0.0) or None
+            if daily_seconds_ceiling is None:
+                daily_seconds_ceiling = knob_float(
+                    cfg, "budget_daily_seconds_ceiling", 0.0) or None
         self.daily_token_ceiling = daily_token_ceiling
         self.daily_cost_ceiling = daily_cost_ceiling
         self.daily_seconds_ceiling = daily_seconds_ceiling
@@ -88,14 +111,30 @@ class BudgetGovernor:
             self._day = today
             self._spent = {}
 
+    def _delegate(self) -> Any:
+        """The cognition ModelBudget when a context/db is available."""
+        if self._model_budget is not None:
+            return self._model_budget
+        if self.context is not None and getattr(
+                self.context, "db", None) is not None:
+            try:
+                from ..agents.cognition import ModelBudget
+                self._model_budget = ModelBudget(self.context)
+            except Exception:  # noqa: BLE001 - delegate is best-effort
+                self._model_budget = None
+        return self._model_budget
+
     # ── spend ────────────────────────────────────────────────────
 
     def track_spend(self, organ: str, *,
                     tokens: float = 0.0, cost: float = 0.0,
                     seconds: float = 0.0, time: float | None = None,
+                    calls: float = 0.0,
                     **_ignored: Any) -> dict[str, Any]:
         """Record spend for ``organ``. ``time`` is an alias for
-        ``seconds``. Returns the organ's spend snapshot after recording."""
+        ``seconds``. Returns the organ's spend snapshot after
+        recording. Model calls/tokens also delegate into the durable
+        cognition ModelBudget ledger when one is available."""
         self._rollover()
         organ = str(organ or "unknown")
         entry = self._spent.setdefault(
@@ -103,6 +142,14 @@ class BudgetGovernor:
         entry["tokens"] += _as_float(tokens)
         entry["cost"] += _as_float(cost)
         entry["seconds"] += _as_float(seconds) + _as_float(time)
+        delegate = self._delegate()
+        if delegate is not None and (_as_float(calls) or _as_float(tokens)):
+            try:
+                delegate.record(int(_as_float(calls)),
+                                int(_as_float(tokens)))
+            except Exception:  # noqa: BLE001 - ledger is best-effort
+                _log.debug("model budget delegate record failed",
+                           exc_info=True)
         return {"organ": organ, "day": self._day, **dict(entry)}
 
     def spent(self, organ: str = "") -> dict[str, Any]:
@@ -170,9 +217,21 @@ class BudgetGovernor:
                 reasons.append(
                     f"organ {organ!r} {key} budget reached "
                     f"({organ_spent[key]:.1f}/{cap:.1f})")
+        delegate = self._delegate()
+        model_report = None
+        if delegate is not None:
+            try:
+                ok, why = delegate.allow(organ)
+                model_report = delegate.report()
+                if not ok:
+                    reasons.append(why or "model budget exhausted")
+            except Exception:  # noqa: BLE001 - delegate never crashes gate
+                _log.debug("model budget delegate check failed",
+                           exc_info=True)
         allowed = not reasons
         return {
             "allowed": allowed,
+            "model_budget": model_report,
             "status": "allowed" if allowed else "deferred",
             "reason": "; ".join(reasons) if reasons else "within budget",
             "organ": organ,

@@ -31,8 +31,20 @@ def _cmd_autonomy(args: argparse.Namespace, context: Any) -> int:
         return 0
     if action in ("on", "enable"):
         set_autonomy_enabled(context, True)
-        _emit(args, {"ok": True, "enabled": True, "persisted": True},
-              "autonomy: enabled (persisted for the next boot)")
+        # Register the cognitive-loop job in THIS process too, so
+        # turning autonomy on doesn't wait for a reboot to take
+        # effect (idempotent; honest no-op without a scheduler).
+        job = None
+        try:
+            from ...agents.cognition import ensure_cognitive_loop_job
+            job = ensure_cognitive_loop_job(context)
+        except Exception:  # noqa: BLE001 — dial still persisted
+            job = None
+        _emit(args, {"ok": True, "enabled": True, "persisted": True,
+                     "job_registered": job is not None},
+              "autonomy: enabled (persisted"
+              + (", cognitive-loop job registered)"
+                 if job is not None else " for the next boot)"))
         return 0
     if action in ("off", "disable"):
         set_autonomy_enabled(context, False)

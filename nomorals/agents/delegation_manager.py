@@ -286,6 +286,52 @@ def _row_run(row: Any) -> DelegationRun:
                         if "identity_label" in keys else ""))
 
 
+class _UnboundedExecutor:
+    """Thread-per-submit executor: the unlimited-workers option.
+
+    ``delegation.max_workers = 0`` (the default) means no queueing
+    cap — every submitted delegation run starts at once on its own
+    daemon thread. A positive max_workers keeps the bounded pool.
+    """
+
+    def __init__(self, thread_name_prefix: str = "delegate") -> None:
+        self._prefix = thread_name_prefix
+        self._threads: list[threading.Thread] = []
+        self._lock = threading.Lock()
+        self._shutdown = False
+
+    def submit(self, fn: Callable[..., Any], /, *args: Any,
+               **kwargs: Any) -> concurrent.futures.Future:
+        future: concurrent.futures.Future = concurrent.futures.Future()
+
+        def _run() -> None:
+            if not future.set_running_or_notify_cancel():
+                return
+            try:
+                future.set_result(fn(*args, **kwargs))
+            except BaseException as exc:  # noqa: BLE001 - future carries it
+                future.set_exception(exc)
+
+        with self._lock:
+            if self._shutdown:
+                raise RuntimeError("executor is shut down")
+            thread = threading.Thread(
+                target=_run, name=f"{self._prefix}-{len(self._threads)}",
+                daemon=True)
+            self._threads.append(thread)
+        thread.start()
+        return future
+
+    def shutdown(self, wait: bool = True,
+                 cancel_futures: bool = False) -> None:
+        with self._lock:
+            self._shutdown = True
+            threads = list(self._threads)
+        if wait:
+            for thread in threads:
+                thread.join()
+
+
 class DelegationManager:
     """Async managed delegation over a :class:`DelegationStore`."""
 
@@ -296,7 +342,7 @@ class DelegationManager:
                                      dict[str, Any]] | None = None,
                  notifier: Callable[..., dict[str, Any]] | None = None,
                  identity_store: Any = None,
-                 max_workers: int = 2,
+                 max_workers: int | None = None,
                  worker_timeout_s: float | None = None,
                  gateway: Any = None) -> None:
         if store is None:
@@ -328,9 +374,19 @@ class DelegationManager:
         self._identity_store = identity_store
         self._identity_store_failed = False
         self.context = context
-        self._executor = executor or concurrent.futures.ThreadPoolExecutor(
-            max_workers=max(1, int(max_workers)),
-            thread_name_prefix="delegate")
+        # Worker cap: explicit > settings.delegation.max_workers >
+        # unlimited (0, the default — was a hardcoded pool of 2).
+        if max_workers is None:
+            _delegation_cfg = getattr(
+                getattr(context, "settings", None), "delegation", None)
+            max_workers = getattr(_delegation_cfg, "max_workers", 0)
+        self.max_workers = max(0, int(max_workers or 0))
+        self._executor = executor or (
+            _UnboundedExecutor(thread_name_prefix="delegate")
+            if self.max_workers <= 0 else
+            concurrent.futures.ThreadPoolExecutor(
+                max_workers=self.max_workers,
+                thread_name_prefix="delegate"))
         self._owns_executor = executor is None
         self._run_agent = run_agent or self._run_roster_agent
         self._notifier = notifier
@@ -687,47 +743,29 @@ class DelegationManager:
             return outcome
         return {"ok": True, "result": outcome}
 
-    @staticmethod
-    def _run_roster_agent(role: str,
+    def _run_roster_agent(self, role: str,
                           input_dict: dict[str, Any]) -> dict[str, Any]:
         """The default worker: a real roster subagent from
-        ``agents.subagents``. Mirrors the ``subagent_run`` tool's
-        Input construction (``<ClassName>Input`` + field filter), so
-        the manager and the tool never disagree about what runs."""
+        ``agents.subagents``, built through ``make_subagent`` with
+        this manager's context — real router, real project root,
+        settings caps/routing. (It used to build ``cls()``: no
+        model, cwd as root, so every delegated role degraded.)
+        Mirrors the ``subagent_run`` tool exactly, so the manager
+        and the tool never disagree about what runs."""
         from . import subagents as _subagents
 
-        cls = _subagents.ROSTER.get(role)
-        if cls is None:
+        agent = _subagents.make_subagent(role, self.context)
+        if agent is None:
             return {"ok": False,
                     "error": f"unknown roster role {role!r}"}
         try:
-            agent = cls()
-            # Find the Input dataclass: <Role>Input naming
-            # convention first, then any dataclass ending in
-            # "Input" whose name starts with the role class's
-            # first four letters (Planner -> PlanInput) — the same
-            # lookup the subagent_run tool uses, so the manager and
-            # the tool never disagree about what runs.
-            input_cls = getattr(_subagents, f"{cls.__name__}Input", None)
-            if input_cls is None or not dataclasses.is_dataclass(
-                    input_cls):
-                prefix = cls.__name__.lower()[:4]
-                for _name, _value in vars(_subagents).items():
-                    if (_name.endswith("Input")
-                            and dataclasses.is_dataclass(_value)
-                            and _name.lower().startswith(prefix)):
-                        input_cls = _value
-                        break
-            if input_cls is None or not dataclasses.is_dataclass(
-                    input_cls):
+            inp = _subagents.build_input(role, input_dict)
+            if inp is None:
                 return {"ok": False,
                         "error": f"no Input dataclass for role {role!r}"}
-            fields = {f.name for f in dataclasses.fields(input_cls)}
-            kwargs = {k: v for k, v in (input_dict or {}).items()
-                      if k in fields}
-            result = agent.run(input_cls(**kwargs))
+            result = agent.run(inp)
             if dataclasses.is_dataclass(result):
-                return {"ok": True,
+                return {"ok": bool(getattr(result, "ok", True)),
                         "result": dataclasses.asdict(result)}
             return {"ok": True, "result": result}
         except Exception as exc:  # noqa: BLE001 - failures are records

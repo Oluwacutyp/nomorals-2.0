@@ -241,6 +241,15 @@ class ImprovementLoop:
         # skill_evolution.py's baseline capture.
         measured = {k: v.score for k, v in report.scores.items()
                     if v.score is not None}
+        # Braineval feed: the last journaled eval run's suite scores
+        # blend into the matching dimensions (capability→reasoning,
+        # tools→tool_use), so a brain that grades badly on the
+        # measuring stick drags its dimension down even when the
+        # quick benchmark is rosy. Weight knob braineval_feed_weight
+        # (default 0.5; 0 disables the feed).
+        measured = blend_braineval_dimensions(
+            measured, braineval_dimensions(self.context),
+            settings=getattr(self.context, "settings", None))
         if not measured:
             return self._record(cycle_id, dimension, None, None, None, "",
                                 "unmeasurable", "no measurable dimensions",
@@ -745,3 +754,133 @@ def register(registry: Any) -> None:
         if action == "deny":
             return {"ok": loop.deny(cycle_id)}
         return loop.status()
+
+
+# ── braineval feed (agents+cognition round) ─────────────────────────
+# Braineval scores were journaled + filed on the model registry but
+# never fed the improvement loop. Now: suite scores map onto
+# improvement dimensions and blend in run_cycle; a weekly job keeps
+# the feed fresh (payload = cognition tool action braineval_feed,
+# which runs one eval on the configured rung then reports the blend).
+#
+# Knobs: braineval_feed_weight (default 0.5, 0=off),
+# braineval_interval_hours (default 168, 0=off),
+# braineval_rung (default "chain" — the live router rung).
+
+BRAINEVAL_JOB = "braineval weekly"
+_BRAINEVAL_SUITE_DIMENSIONS = {"capability": "reasoning",
+                               "tools": "tool_use"}
+
+
+def braineval_dimensions(context: Any = None, *,
+                         engine: Any = None) -> dict[str, float]:
+    """Last braineval run → {improvement_dimension: score}. Empty
+    when no run is journaled (never invented)."""
+    try:
+        if engine is None:
+            from .braineval import BrainEvalEngine
+            engine = BrainEvalEngine(context)
+        run = engine.last()
+    except Exception:  # noqa: BLE001 — feed is best-effort
+        return {}
+    if not run or run.get("status") != "complete":
+        return {}
+    suites = ((run.get("aggregate") or {}).get("suites") or {})
+    out: dict[str, float] = {}
+    for suite, dimension in _BRAINEVAL_SUITE_DIMENSIONS.items():
+        score = (suites.get(suite) or {}).get("score")
+        if score is not None:
+            out[dimension] = float(score)
+    return out
+
+
+def blend_braineval_dimensions(measured: dict[str, float],
+                               braineval: dict[str, float], *,
+                               settings: Any = None) -> dict[str, float]:
+    """Blend braineval scores into measured dimensions. A dimension
+    only braineval measured enters at its braineval score."""
+    from ..cognition.surfaces import knob
+    try:
+        weight = float(knob(settings, "braineval_feed_weight", 0.5))
+    except (TypeError, ValueError):
+        weight = 0.5
+    if weight <= 0 or not braineval:
+        return dict(measured)
+    weight = min(1.0, weight)
+    out = dict(measured)
+    for dimension, score in braineval.items():
+        if dimension in out:
+            out[dimension] = round(
+                (1.0 - weight) * out[dimension] + weight * score, 4)
+        else:
+            out[dimension] = round(score, 4)
+    return out
+
+
+def braineval_feed_tick(*, context: Any = None,
+                        settings: Any = None,
+                        engine: Any = None) -> dict[str, Any]:
+    """Weekly tick: run one eval (configured rung), report the
+    dimension feed it produced."""
+    from ..cognition.surfaces import knob
+    settings = settings if settings is not None else getattr(
+        context, "settings", None)
+    rung = str(knob(settings, "braineval_rung", "chain") or "chain")
+    run: dict[str, Any] = {}
+    try:
+        if engine is None:
+            from .braineval import BrainEvalEngine
+            engine = BrainEvalEngine(context)
+        run = engine.run(rung) or {}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": str(exc)[:200],
+                "text": f"🧪 braineval tick failed: {exc}"}
+    dimensions = braineval_dimensions(context, engine=engine)
+    lines = [f"🧪 braineval ({rung}): "
+             f"{run.get('status', 'unknown')}"]
+    for dimension, score in sorted(dimensions.items()):
+        lines.append(f"• {dimension}: {score:.2f} (improvement feed)")
+    if run.get("error"):
+        lines.append(str(run["error"])[:160])
+    return {"ok": not run.get("error"), "rung": rung,
+            "run_id": run.get("run_id", ""), "dimensions": dimensions,
+            "text": "\n".join(lines)}
+
+
+def ensure_braineval_job(scheduler: Any, *,
+                         settings: Any = None) -> Any:
+    """Weekly braineval job registrar. Knob
+    ``braineval_interval_hours`` (default 168, 0=off)."""
+    from ..cognition.surfaces import knob
+    if scheduler is None:
+        return None
+    try:
+        hours = float(knob(settings, "braineval_interval_hours", 168.0))
+    except (TypeError, ValueError):
+        hours = 168.0
+    if hours <= 0:
+        return None
+    spec = f"every {hours:g}h"
+    try:
+        for job in (scheduler.list_jobs() or []):
+            name = job.get("name") if isinstance(job, dict) \
+                else getattr(job, "name", "")
+            if name == BRAINEVAL_JOB:
+                job_spec = job.get("spec") if isinstance(job, dict) \
+                    else getattr(job, "spec", "")
+                if str(job_spec) == spec:
+                    return job
+                job_id = job.get("id") if isinstance(job, dict) \
+                    else getattr(job, "id", "")
+                try:
+                    scheduler.remove(job_id)
+                except Exception:  # noqa: BLE001
+                    pass
+                break
+        return scheduler.add(
+            BRAINEVAL_JOB, spec, "tool",
+            {"tool": "cognition", "args": {"action": "braineval_feed"}},
+            routine=True)
+    except Exception:  # noqa: BLE001
+        _log.warning("braineval job not registered", exc_info=True)
+        return None

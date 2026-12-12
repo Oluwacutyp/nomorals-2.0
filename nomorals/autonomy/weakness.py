@@ -1008,3 +1008,86 @@ def weakness_digest(db: Any, limit: int = 10,
         lines.append(f"{len(items)} open case(s). Approve proposals with "
                      "the weakness id.")
     return "\n".join(lines)
+
+
+def weakness_approve(db: Any, weakness_id: str, *,
+                     context: Any = None) -> dict[str, Any]:
+    """Approve seam (agents+cognition round): owner approval that
+    actually hands the fix somewhere.
+
+    ``approve_weakness`` alone only flipped status + emitted organ
+    events nobody drained into a build. This seam: (1) approves via
+    :func:`approve_weakness` (a case still ``open``/``researching``
+    with no proposal gets a proposal recorded from its evidence
+    first, so approval is never a dead end), then (2) enqueues an
+    upgrade-queue ticket seeded with kind/subject/evidence/proposal
+    when a context is available — the evolution planner's input.
+    Exposed as cognition tool action ``weakness_approve`` (the
+    autonomy brain-tool registration lives in tools/autonomy.py).
+    """
+    ensure_schema(db)
+    wid = str(weakness_id or "").strip()
+    if not wid:
+        return {"ok": False, "error": "weakness_id required",
+                "text": "⛔ weakness_id required"}
+    row = db.execute(
+        "SELECT kind, subject, evidence, occurrences, status, proposal "
+        "FROM weaknesses WHERE id = ?", (wid,)).fetchone()
+    if not row:
+        # Unique-prefix resolve so chat taps can carry a short id.
+        rows = db.execute(
+            "SELECT id, kind, subject, evidence, occurrences, status, "
+            "proposal FROM weaknesses WHERE id LIKE ? "
+            "AND status NOT IN ('resolved', 'dismissed')",
+            (wid + "%",)).fetchall()
+        if len(rows) != 1:
+            return {"ok": False, "error": f"no weakness {wid!r}",
+                    "text": f"⛔ no open weakness matching {wid!r}"}
+        wid, row = rows[0][0], rows[0][1:]
+    kind, subject, evidence_raw, occurrences, status, proposal = row
+    try:
+        evidence = json.loads(evidence_raw or "{}")
+    except Exception:  # noqa: BLE001
+        evidence = {"raw": str(evidence_raw)[:300]}
+    if status == "approved":
+        return {"ok": True, "already_approved": True, "weakness_id": wid,
+                "text": f"✅ weakness {wid} already approved"}
+    if status in ("resolved", "dismissed"):
+        return {"ok": False, "weakness_id": wid,
+                "error": f"weakness is {status}",
+                "text": f"⛔ weakness {wid} is {status} — nothing to approve"}
+    if status != "proposed" or not proposal:
+        proposal = proposal or (
+            f"Investigate and fix {kind} weakness on {subject} "
+            f"(seen {occurrences}x). Evidence: "
+            f"{json.dumps(evidence, default=str)[:400]}")
+        record_proposal(db, wid, proposal)
+    if not approve_weakness(db, wid):
+        return {"ok": False, "weakness_id": wid,
+                "error": "approve_weakness refused",
+                "text": f"⛔ could not approve weakness {wid}"}
+    ticket = ""
+    handoff_error = ""
+    if context is not None and getattr(context, "db", None) is not None:
+        try:
+            from ..agents.upgrade_queue import UpgradeQueue
+            ticket = str(UpgradeQueue(context).propose(
+                title=f"weakness fix [{kind}] {subject}"[:120],
+                rationale=(
+                    f"Owner-approved weakness {wid}: {kind} on {subject}, "
+                    f"seen {occurrences}x. Proposal: {proposal} "
+                    f"Evidence: {json.dumps(evidence, default=str)[:500]}"),
+                patch_plan={"source": "weakness", "weakness_id": wid,
+                            "kind": kind, "subject": subject,
+                            "evidence": evidence, "proposal": proposal},
+                files=[],
+                tests=["sandbox build + targeted regression test"],
+                source="weakness"))
+        except Exception as exc:  # noqa: BLE001 — approval stands
+            handoff_error = str(exc)[:200]
+    return {"ok": True, "weakness_id": wid, "kind": kind,
+            "subject": subject, "upgrade_ticket": ticket,
+            "handoff_error": handoff_error,
+            "text": (f"✅ weakness approved: {kind} {subject}"
+                     + (f" — upgrade ticket {ticket}" if ticket else
+                        " — sandbox build queued"))}

@@ -33,6 +33,7 @@ __all__ = [
     "RoleSpec", "RoleRegistry", "RoleAgent", "RoleEnforcingRegistry",
     "BUILTIN_ROLES", "SAFE_EXECUTION_SPEC", "ROLE_ALIASES",
     "default_registry", "MUTATING_CAPABILITIES", "is_mutating_tool",
+    "parse_role_map", "role_routing",
     "check_spec_call", "record_tool_denial", "render_role_prompt",
 ]
 
@@ -197,6 +198,16 @@ class RoleSpec:
     # explicit system_prompt is given, the prompt is rendered from
     # the voice + this spec's contract terms at construction.
     voice: str = ""
+    # Small-model-per-role routing (all optional; empty = broker
+    # decides by task_kind). ``model`` is a per-call preferred model
+    # id (broker constraint, never a process-wide pin); ``tier`` is
+    # the model tier label passed to the router ("small" for the
+    # cheap/fast roles); ``task_kind`` is the broker specialisation
+    # key. Settings maps (agents.role_models / role_tiers,
+    # agents.subagent_models / subagent_tiers) override these.
+    model: str = ""
+    tier: str = ""
+    task_kind: str = ""
 
     def __post_init__(self) -> None:
         if not self.system_prompt and self.voice:
@@ -211,6 +222,9 @@ class RoleSpec:
             "output_contract": list(self.output_contract),
             "budget": self.budget.to_dict(),
             "path_guard": list(self.path_guard) if self.path_guard else None,
+            "model": self.model,
+            "tier": self.tier,
+            "task_kind": self.task_kind,
         }
 
 
@@ -273,6 +287,7 @@ BUILTIN_ROLES: dict[str, RoleSpec] = {
         budget=_budget(600, 200_000),
         output_contract=("findings", "sources", "confidence", "open_questions"),
         read_only=True,
+        task_kind="researcher",
     ),
     "coder": RoleSpec(
         name="coder",
@@ -295,6 +310,7 @@ BUILTIN_ROLES: dict[str, RoleSpec] = {
         ),
         budget=_budget(1200, 500_000),
         output_contract=("files_changed", "tests_run", "tests_passed", "notes"),
+        task_kind="code",
     ),
     "critic": RoleSpec(
         name="critic",
@@ -314,6 +330,8 @@ BUILTIN_ROLES: dict[str, RoleSpec] = {
         budget=_budget(600, 200_000),
         output_contract=("verdict", "issues", "score"),
         read_only=True,
+        task_kind="judge",
+        tier="small",
     ),
     "architect": RoleSpec(
         name="architect",
@@ -331,6 +349,7 @@ BUILTIN_ROLES: dict[str, RoleSpec] = {
         budget=_budget(600, 200_000),
         output_contract=("steps", "risks", "role_assignments"),
         read_only=True,
+        task_kind="plan",
     ),
     "tester": RoleSpec(
         name="tester",
@@ -348,6 +367,8 @@ BUILTIN_ROLES: dict[str, RoleSpec] = {
         ),
         budget=_budget(900, 300_000),
         output_contract=("tests_run", "tests_passed", "failures", "notes"),
+        task_kind="code",
+        tier="small",
         path_guard=("prefix", ("tests/", "test_", "testing/")),
     ),
     "verifier": RoleSpec(
@@ -375,6 +396,8 @@ BUILTIN_ROLES: dict[str, RoleSpec] = {
         ),
         budget=_budget(1200, 400_000),
         output_contract=("verdict", "checks", "evidence"),
+        task_kind="judge",
+        tier="small",
         path_guard=("prefix", ("tests/", "test_", "testing/")),
     ),
     "writer": RoleSpec(
@@ -391,6 +414,7 @@ BUILTIN_ROLES: dict[str, RoleSpec] = {
         ),
         budget=_budget(600, 200_000),
         output_contract=("files_changed", "notes"),
+        task_kind="chat",
         path_guard=("suffix", (".md",)),
     ),
 }
@@ -407,6 +431,8 @@ SAFE_EXECUTION_SPEC = RoleSpec(
     budget=_budget(300, 100_000),
     output_contract=("result",),
     read_only=True,
+    task_kind="chat",
+    tier="small",
 )
 
 #: Legacy plan-role strings mapped onto first-class specs.
@@ -494,6 +520,9 @@ class RoleRegistry:
                 output_contract=tuple(entry.get("output_contract", []) or ()),
                 read_only=bool(entry.get("read_only", False)),
                 path_guard=guard,
+                model=str(entry.get("model", "") or ""),
+                tier=str(entry.get("tier", "") or ""),
+                task_kind=str(entry.get("task_kind", "") or ""),
             ))
             count += 1
         return count
@@ -515,6 +544,65 @@ class RoleRegistry:
             except Exception as exc:  # noqa: BLE001 - one bad file ≠ broken roles
                 _log.warning("could not load role file %s: %s", path, exc)
         return registry
+
+
+def parse_role_map(raw: Any) -> dict[str, str]:
+    """Parse a "role=value,role=value" settings map. Never raises.
+
+    Accepts the string form (config/env) or an existing mapping.
+    Keys are lowercased role names; empty entries are dropped.
+    """
+    out: dict[str, str] = {}
+    if isinstance(raw, dict):
+        items = [(str(k), str(v)) for k, v in raw.items()]
+    else:
+        items = []
+        for part in str(raw or "").split(","):
+            if "=" in part:
+                key, _, value = part.partition("=")
+                items.append((key, value))
+    for key, value in items:
+        key, value = key.strip().lower(), value.strip()
+        if key and value:
+            out[key] = value
+    return out
+
+
+def role_routing(spec: RoleSpec, context: Any = None,
+                 *, roster_role: str = "") -> tuple[str, str, str]:
+    """(model, tier, task_kind) for one role run.
+
+    Resolution: settings maps win (agents.subagent_models/tiers for
+    a roster role, agents.role_models/tiers for a RoleSpec name),
+    then the spec's own fields. Unset everywhere → ("", "", spec
+    task_kind or "") and the broker routes exactly as before.
+    Never raises.
+    """
+    model = str(getattr(spec, "model", "") or "")
+    tier = str(getattr(spec, "tier", "") or "")
+    task_kind = str(getattr(spec, "task_kind", "") or "")
+    try:
+        settings = getattr(context, "settings", None) if context else None
+        agents_cfg = getattr(settings, "agents", None)
+        if agents_cfg is not None:
+            # Priority: subagent map (roster name, then spec name)
+            # beats role map (spec name, then roster name).
+            probes = [("subagent", roster_role), ("subagent", spec.name),
+                      ("role", spec.name), ("role", roster_role)]
+            for field in ("models", "tiers"):
+                maps = {prefix: parse_role_map(
+                            getattr(agents_cfg, f"{prefix}_{field}", ""))
+                        for prefix in ("subagent", "role")}
+                for prefix, name in probes:
+                    if name and name.lower() in maps[prefix]:
+                        if field == "models":
+                            model = maps[prefix][name.lower()]
+                        else:
+                            tier = maps[prefix][name.lower()]
+                        break
+    except Exception:  # noqa: BLE001 - routing hints never break a run
+        _log.debug("role_routing settings lookup failed", exc_info=True)
+    return model, tier, task_kind
 
 
 _registry: RoleRegistry | None = None
@@ -719,17 +807,23 @@ class RoleAgent:
         router = getattr(self.context, "router", None) if self.context else None
         goal = str(payload.get("goal") or payload.get("task") or "")
         if router is None:
+            # "error" makes dispatch fail the step honestly instead
+            # of settling a model-less stub as success.
             return {"status": "no_model", "goal": goal,
+                    "error": f"role {self.spec.name!r}: no model available",
                     "note": f"role {self.spec.name!r}: no model available; "
                             "supply a worker for scripted behavior"}
         from ..llm.base import Message, SamplingParams
 
         tool_list = self.tools.prompt_listing() if self.tools else "(no tools)"
+        model, tier, task_kind = role_routing(self.spec, self.context)
+        constraints = ({"preferred_model": model} if model else None)
         response = brain_for(self.context).chat(
             [Message.system(self.spec.system_prompt + "\n\nReply with JSON only."),
              Message.user(f"Goal: {goal}\n\nTools you may use:\n{tool_list}")],
             SamplingParams(temperature=0.3, max_tokens=2048, json_mode=True),
-        task_kind="chat")
+            task_kind=task_kind or "chat", tier=tier or None,
+            constraints=constraints)
         if not response.ok:
             return {"status": "model_error", "goal": goal,
                     "error": response.text[:500]}

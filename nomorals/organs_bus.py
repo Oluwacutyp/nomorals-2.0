@@ -164,18 +164,21 @@ class PersistedBus:
         return events
 
     def _pending(
-        self, dst: str | None, state: dict[str, Any]
+        self, dst: str | None, state: dict[str, Any],
+        kinds: list[str] | None = None,
     ) -> list[dict[str, Any]]:
         consumed = set(state.get("consumed") or [])
         return [
             e for e in self._read_log()
             if e["id"] not in consumed
             and (dst is None or e.get("dst") == dst)
+            and (not kinds or e.get("kind") in kinds)
         ]
 
     # ── drain ────────────────────────────────────────────────────────────────
     def drain(
-        self, dst: str | None = None, *, limit: int = 50
+        self, dst: str | None = None, *, limit: int = 50,
+        kinds: list[str] | None = None,
     ) -> list[dict[str, Any]]:
         """Take up to ``limit`` pending events for ``dst`` (or all).
 
@@ -190,7 +193,7 @@ class PersistedBus:
             return []
         with self._lock:
             state = self._load_state()
-            pending = self._pending(dst, state)[:limit]
+            pending = self._pending(dst, state, kinds)[:limit]
             if pending:
                 consumed = set(state.get("consumed") or [])
                 consumed.update(e["id"] for e in pending)
@@ -303,10 +306,36 @@ class PersistedBus:
             return [dict(d) for d in self._read_dead()]
 
     # ── inspection / lifecycle ───────────────────────────────────────────────
-    def pending_count(self, dst: str | None = None) -> int:
+    def pending_count(self, dst: str | None = None,
+                      kinds: list[str] | None = None) -> int:
         """Pending (unconsumed) events for ``dst`` (or all)."""
         with self._lock:
-            return len(self._pending(dst, self._load_state()))
+            return len(self._pending(dst, self._load_state(), kinds))
+
+    def release(self, event_id: Any) -> bool:
+        """Un-consume one event (handler failed; retry next drain).
+
+        Returns True when the event was consumed and is pending
+        again. Attempts are tracked in the sidecar so a poison event
+        can be dead-lettered by the caller after a bounded retries.
+        """
+        with self._lock:
+            state = self._load_state()
+            consumed = set(state.get("consumed") or [])
+            if event_id not in consumed:
+                return False
+            consumed.discard(event_id)
+            attempts = dict(state.get("attempts") or {})
+            attempts[event_id] = int(attempts.get(event_id, 0)) + 1
+            state["consumed"] = sorted(consumed, key=str)
+            state["attempts"] = attempts
+            self._save_state(state)
+            return True
+
+    def attempts_for(self, event_id: Any) -> int:
+        with self._lock:
+            return int((self._load_state().get("attempts") or {})
+                       .get(event_id, 0))
 
     def close(self) -> None:
         """Mark closed. Files stay on disk — the bus reopens by path."""

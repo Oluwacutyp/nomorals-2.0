@@ -212,3 +212,61 @@ def attach_logistics_step(steps: list[dict[str, Any]],
 def logistics_step_to_dict(step: LogisticsPlanStep) -> dict[str, Any]:
     """Serialise a logistics plan step (alias for ``step.to_dict()``)."""
     return step.to_dict()
+
+
+# ── plan-step wiring (agents+cognition round) ───────────────────────
+# plan_logistics_step had no production caller. enrich_plan_steps is
+# the seam a commerce/planning caller runs over its step list: any
+# step that reads as shipping/delivery (or carries a logistics
+# descriptor) gains a costed, ETA'd logistics step attached right
+# after it. Also surfaced as cognition tool action=logistics.
+
+_LOGISTICS_HINTS = ("ship", "deliver", "dispatch", "logistics",
+                    "courier", "send parcel", "move stock",
+                    "fulfil", "fulfill")
+
+
+def _descriptor_from_step(step: dict[str, Any]) -> LogisticsDescriptor:
+    raw = step.get("logistics") or step.get("descriptor") or {}
+    if isinstance(raw, LogisticsDescriptor):
+        return raw
+    raw = raw if isinstance(raw, dict) else {}
+    return LogisticsDescriptor(
+        carrier=str(raw.get("carrier") or "gig"),
+        origin=str(raw.get("origin") or step.get("origin") or ""),
+        destination=str(raw.get("destination")
+                        or step.get("destination") or ""),
+        weight_kg=float(raw.get("weight_kg")
+                        or step.get("weight_kg") or 1.0),
+        distance_km=(float(raw["distance_km"])
+                     if raw.get("distance_km") else None),
+        currency=str(raw.get("currency") or "NGN"),
+        notes=str(raw.get("notes") or ""))
+
+
+def enrich_plan_steps(
+    steps: list[dict[str, Any]], *,
+    quote_fn: Callable[[LogisticsDescriptor], Any] | None = None,
+    eta_fn: Callable[[LogisticsDescriptor], Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Return a new step list with a costed logistics step attached
+    after every shipping/delivery-flavoured step. Steps already of
+    kind ``logistics`` and non-logistics steps pass through
+    untouched; the input list is never mutated."""
+    out: list[dict[str, Any]] = []
+    for step in steps or []:
+        out.append(step)
+        if not isinstance(step, dict) or step.get("kind") == "logistics":
+            continue
+        text = " ".join(str(step.get(k) or "") for k in
+                        ("name", "goal", "action", "kind")).lower()
+        if not (step.get("logistics") or step.get("descriptor")
+                or any(hint in text for hint in _LOGISTICS_HINTS)):
+            continue
+        name = str(step.get("name") or step.get("goal")
+                   or "ship / deliver")
+        logistics = plan_logistics_step(
+            name, _descriptor_from_step(step),
+            quote_fn=quote_fn, eta_fn=eta_fn)
+        out.append(logistics.to_dict())
+    return out

@@ -388,6 +388,16 @@ def compose_agency(context: Any, *, db: Any = None) -> dict[str, Any]:
     delegation = _try(_delegation)
     map_agent = _try(_map_agent)
 
+    def _source_health():
+        from .sourcehealth import SourceHealth
+        return SourceHealth(db, settings=settings)
+
+    source_health = _try(_source_health)
+    #: Real expansion organs to inject into ExpansionSystems. Only
+    #: sourcehealth has a tick organ; the rest delegate honestly.
+    expansion_organs = ({"sourcehealth": source_health}
+                        if source_health is not None else {})
+
     gigs_adapter = adapters.get("gigs")
     readiness = {
         "gateway": ("ready" if gateway is not None else
@@ -422,10 +432,22 @@ def compose_agency(context: Any, *, db: Any = None) -> dict[str, Any]:
                     "executor on this path; no durable plan-graph "
                     "queue exists — injected graphs execute when "
                     "supplied"),
-        "expansion": ("delegated: expansion domain organs run on "
-                      "their own schedules; source-health "
-                      "re-verification runs in the shift via "
-                      "run_scheduled_expansion"),
+        "expansion": ("ready: sourcehealth re-verification runs "
+                      "real in every shift (its own separate, "
+                      "unlimited-by-default turn allowance — no "
+                      "longer starved by the core cycle); the other "
+                      "16 expansion domains have no tick organ to "
+                      "inject and run on their own domain schedules "
+                      "— their shift turns are standing-watch "
+                      "bookkeeping, stated as such"),
+        "expansion_sourcehealth": "ready: real SourceHealth organ "
+                                  "injected via compose_agency",
+        "expansion_domains": ("delegated: media/code/books/games/"
+                              "commerce/health/travel/property/legal/"
+                              "finance/learn/marketing/community/"
+                              "characters/documents/datasci run on "
+                              "their own schedules; no tick organ "
+                              "exists to inject"),
         "specialists": ("ready: 17-class specialist manifests over the "
                         "live roster" if specialists is not None else
                         "unavailable: specialist manifest construction "
@@ -448,6 +470,9 @@ def compose_agency(context: Any, *, db: Any = None) -> dict[str, Any]:
             "wisdom_organ": wisdom_organ, "impossible": impossible,
             "specialists": specialists, "skillbook": skillbook,
             "delegation": delegation, "map_agent": map_agent,
+            "source_health": source_health,
+            "expansion_organs": expansion_organs,
+            "settings": settings,
             "readiness": readiness}
 
 
@@ -458,7 +483,8 @@ def run_scheduled_expansion(db: Any, *, organs: dict[str, Any] | None = None,
                             registry_fetcher: Any = None,
                             budget_s: float = 600.0,
                             max_turns: int | None = None,
-                            now: float | None = None) -> dict[str, Any]:
+                            now: float | None = None,
+                            settings: Any = None) -> dict[str, Any]:
     """Run one scheduled expansion cycle (the SourceHealth entrypoint).
 
     This is the scheduler/daemon entrypoint for expansion: the
@@ -469,8 +495,9 @@ def run_scheduled_expansion(db: Any, *, organs: dict[str, Any] | None = None,
     ``SourceHealth``; callers may inject fakes for tests. Expansion
     organs run under standing authority (gated actions go through
     the trial-pattern gate). ``max_turns`` bounds the cycle (see
-    ``ExpansionSystems.run_cycle``); the ``__agency_shift__`` tool
-    passes whatever remains of the shift's shared turn allowance.
+    ``ExpansionSystems.run_cycle``); default is expansion's OWN
+    allowance (``agency_expansion_shift_turns``, 0 = unlimited) —
+    never the core cycle's leftovers.
     """
     from .sourcehealth import SourceHealth
 
@@ -480,10 +507,14 @@ def run_scheduled_expansion(db: Any, *, organs: dict[str, Any] | None = None,
         def registry_collect() -> list:
             specs, _ = _collect()
             return specs
+    injected = dict(organs or {})
+    source_health = injected.pop("sourcehealth", None) or SourceHealth(
+        db, settings=settings)
     systems = ExpansionSystems(
-        db=db, organs=organs, source_health=SourceHealth(db),
+        db=db, organs=injected, source_health=source_health,
         registry_collect=registry_collect, registry_fetcher=registry_fetcher,
-        authority=authority, explicit_go_aheads=explicit_go_aheads)
+        authority=authority, explicit_go_aheads=explicit_go_aheads,
+        settings=settings)
     systems.seed_initiatives(now=now)
     return systems.run_cycle(budget_s=budget_s, now=now,
                              max_turns=max_turns)
@@ -547,12 +578,14 @@ def boot_agency(db: Any, *, now: float | None = None,
             adapters = build_adapters(places=places, inbox=inbox)
     if authority is None:
         authority = AgencyAuthority()
-    systems = ActiveSystems(db=db, store=store,
-                            research_organ=research_organ,
-                            wisdom_organ=wisdom_organ,
-                            impossible=impossible,
-                            adapters=adapters,
-                            authority=authority)
+    systems = ActiveSystems(
+        db=db, store=store,
+        research_organ=research_organ,
+        wisdom_organ=wisdom_organ,
+        impossible=impossible,
+        adapters=adapters,
+        authority=authority,
+        settings=getattr(context, "settings", None))
     seeded = systems.seed_initiatives(now=now)
     # The worker SHOWS UP: register the durable shift job so shifts run
     # on schedule, not only when poked. Best-effort, never breaks boot.

@@ -285,7 +285,9 @@ def _classify(status: int, body: bytes, items: int) -> tuple[str, str]:
 def check_one(spec: SourceSpec,
               fetcher: Callable[..., FetchResult] | None = None,
               *, now: float | None = None,
-              prior: SourceRecord | None = None) -> SourceRecord:
+              prior: SourceRecord | None = None,
+              stand_down_after: int | None = None,
+              disable_after: int | None = None) -> SourceRecord:
     """Verify one source. Never raises. ``prior`` carries ETag/state."""
     now = time.time() if now is None else now
     fetch = fetcher or default_fetcher
@@ -349,9 +351,10 @@ def check_one(spec: SourceSpec,
     rec.fail_count = (prior.fail_count + 1) if prior else 1
     if status == "unverifiable":
         rec.status = "unverifiable"
-    elif rec.consecutive_failures >= DISABLE_AFTER:
+    elif disable_after and rec.consecutive_failures >= disable_after:
         rec.status = "disabled"
-    elif rec.consecutive_failures >= STAND_DOWN_AFTER:
+    elif stand_down_after and \
+            rec.consecutive_failures >= stand_down_after:
         rec.status = "stood-down"
     else:
         rec.status = status  # dead / bot-blocked / geo-blocked
@@ -372,9 +375,21 @@ class SourceHealth:
     DEFAULT_VERIFY_LIMIT = 10
 
     def __init__(self, db: Any,
-                 fetcher: Callable[..., FetchResult] | None = None) -> None:
+                 fetcher: Callable[..., FetchResult] | None = None,
+                 *, settings: Any = None) -> None:
         self.db = db
         self._fetcher = fetcher
+        # Threshold knobs (0 = never stand down / disable / no verify
+        # limit): sourcehealth_stand_down_after / _disable_after /
+        # _verify_limit, defaults are the historical constants.
+        from ..autonomy.knobs import knob_int
+        self.stand_down_after = knob_int(
+            settings, "sourcehealth_stand_down_after", STAND_DOWN_AFTER)
+        self.disable_after = knob_int(
+            settings, "sourcehealth_disable_after", DISABLE_AFTER)
+        self.verify_limit = knob_int(
+            settings, "sourcehealth_verify_limit",
+            self.DEFAULT_VERIFY_LIMIT)
         db.execute("""
             CREATE TABLE IF NOT EXISTS agency_source_health (
                 key TEXT PRIMARY KEY, category TEXT NOT NULL DEFAULT '',
@@ -438,7 +453,9 @@ class SourceHealth:
                fetcher: Callable[..., FetchResult] | None = None, *,
                now: float | None = None) -> SourceRecord:
         rec = check_one(spec, fetcher or self._fetcher, now=now,
-                        prior=self.record(spec.key))
+                        prior=self.record(spec.key),
+                        stand_down_after=self.stand_down_after,
+                        disable_after=self.disable_after)
         self._save(rec)
         return rec
 
@@ -485,9 +502,11 @@ class SourceHealth:
                 if prior else 1
             rec.fail_count = (prior.fail_count + 1) if prior else 1
             rec.last_error = (error or "fetch failed")[:300]
-            if rec.consecutive_failures >= DISABLE_AFTER:
+            if self.disable_after and \
+                    rec.consecutive_failures >= self.disable_after:
                 rec.status = "disabled"
-            elif rec.consecutive_failures >= STAND_DOWN_AFTER:
+            elif self.stand_down_after and \
+                    rec.consecutive_failures >= self.stand_down_after:
                 rec.status = "stood-down"
             else:
                 rec.status = "unverifiable"
@@ -505,7 +524,7 @@ class SourceHealth:
     def verify_all(self, specs: list[SourceSpec],
                    fetcher: Callable[..., FetchResult] | None = None, *,
                    now: float | None = None,
-                   limit: int | None = DEFAULT_VERIFY_LIMIT
+                   limit: int | None = None
                    ) -> dict[str, Any]:
         """Verify sources, at most ``limit`` per call, stalest-first.
 
@@ -514,8 +533,9 @@ class SourceHealth:
         (never-checked sorts first), so the registry is covered
         over successive turns and no source is starved. Sources
         past the bound are counted in ``deferred``, not dropped.
-        ``limit=None`` verifies everything (the old shape, kept
-        for callers that explicitly want a full sweep)."""
+        ``limit=None`` uses the ``sourcehealth_verify_limit`` knob
+        (default ``DEFAULT_VERIFY_LIMIT``; 0 = unlimited);
+        ``limit=0`` explicitly verifies everything."""
         now = time.time() if now is None else now
         summary: dict[str, Any] = {"checked": 0, "verified_live": 0,
                                    "dead": 0, "bot_blocked": 0,
@@ -528,7 +548,8 @@ class SourceHealth:
             return rec.last_checked if rec is not None else 0.0
 
         ordered = sorted(specs, key=_last_checked)
-        chosen = ordered if limit is None else ordered[:limit]
+        effective = self.verify_limit if limit is None else limit
+        chosen = ordered if not effective else ordered[:effective]
         summary["deferred"] = len(specs) - len(chosen)
         for spec in chosen:
             before = self.record(spec.key)

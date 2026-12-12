@@ -53,6 +53,8 @@ CLI_ALIASES: dict[str, list[str]] = {
     "arena": ["ar"],
     "arena-research": [],
     "autonomy": ["auto"],
+    "cognition": ["cog"],
+    "agency": [],
     "av": [],
     "airports": [],
     "compute": [],
@@ -807,12 +809,44 @@ def _parser() -> argparse.ArgumentParser:
     autonomy.add_argument("--window", default="24",
                           help="ledger action: summary window in hours (default 24)")
 
+    cognition = sub.add_parser(
+        "cognition", aliases=CLI_ALIASES["cognition"],
+        help="Inspect Devon's cognition: failures, calibration, "
+             "thresholds, trajectories, thinking, lessons, proposals")
+    cognition.add_argument(
+        "action", nargs="?", default="overview",
+        choices=["overview", "failures", "calibration", "thresholds",
+                 "trajectories", "thinking", "abstention", "lessons",
+                 "proposals", "distill"],
+        help="Surface to show (default overview)")
+    cognition.add_argument("--limit", default="",
+                           help="max rows to show")
+    cognition.add_argument("--task-kind", default="",
+                           help="task slice (trajectories/calibration)")
+    cognition.add_argument("--candidates", default="",
+                           help="comma list for rank/recommend")
+    cognition.add_argument("--approve", default="",
+                           help="proposals: approve proposal N / cluster key")
+    cognition.add_argument("--json", action="store_true",
+                           help="Output as JSON")
+
     why = sub.add_parser("why", help="explain an autonomous firing "
                                      "(autonomy why-store); 'run' runs "
                                      "due unified work once")
     why.add_argument("firing", nargs="*", default=[],
                      help="a firing id, or 'run'")
     why.add_argument("--json", action="store_true", help="Output as JSON")
+
+    agency = sub.add_parser(
+        "agency", help="agency systems: status/initiatives/views/"
+                       "readiness/run-shift (separate core/expansion "
+                       "allowances)")
+    agency.add_argument("action", nargs="?", default="status",
+                        choices=["status", "initiatives", "views",
+                                 "readiness", "run-shift"],
+                        help="Action to perform")
+    agency.add_argument("--json", action="store_true",
+                        help="Output as JSON")
 
     goal = sub.add_parser("goal", aliases=CLI_ALIASES["goal"], help="Create and manage goals")
     goal.add_argument("action", nargs="?", default="list",

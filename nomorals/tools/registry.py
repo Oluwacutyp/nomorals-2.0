@@ -2842,9 +2842,13 @@ class ToolRegistry:
     """Registers, gates, dispatches, and audits tool calls."""
 
     # Configurable modes (all options built in; safe default each):
-    # default_grant_mode: "none" (deny-closed, default) | "all" (legacy:
-    #   capabilities=None grants everything) | "explicit" (capabilities=None
-    #   uses default_capabilities, constructor/context-configured).
+    # default_grant_mode: "context" (default: capabilities=None uses
+    #   the registry context's own capabilities — Devon herself carries
+    #   the owner grant, a narrowed child context its narrowed grant;
+    #   a bare registry with no context/capabilities stays deny-closed)
+    #   | "none" (deny-closed always) | "all" (legacy: capabilities=None
+    #   grants everything) | "explicit" (capabilities=None uses
+    #   default_capabilities, constructor/context-configured).
     # capability_mode: "strict" (default: reject empty/"owner" capability;
     #   "none"+read_only allowed for genuinely public tools) | "public"
     #   (same as strict but also allows "none" without read_only) |
@@ -2873,7 +2877,7 @@ class ToolRegistry:
     #   failure, logged loudly, and the first registration stands) |
     #   "refuse" (raise) | "allow" (legacy last-wins silent overwrite).
     DUPLICATE_MODES = ("warn", "refuse", "allow")
-    DEFAULT_GRANT_MODES = ("none", "all", "explicit")
+    DEFAULT_GRANT_MODES = ("none", "all", "explicit", "context")
     CAPABILITY_MODES = ("strict", "public", "legacy")
     CONFIRM_MODES = ("enforce", "policy-only", "off")
     HEALTH_MODES = ("refuse", "warn", "off")
@@ -2906,7 +2910,7 @@ class ToolRegistry:
             if value not in choices:
                 raise ValueError(f"{settings_name} must be one of {choices}; got {value!r}")
             return value
-        self.default_grant_mode = _pick(default_grant_mode, "registry_default_grant", "none", self.DEFAULT_GRANT_MODES)
+        self.default_grant_mode = _pick(default_grant_mode, "registry_default_grant", "context", self.DEFAULT_GRANT_MODES)
         self._default_capabilities = default_capabilities if default_capabilities is not None else CapabilitySet.none()
         self.capability_mode = _pick(capability_mode, "registry_capability_mode", "strict", self.CAPABILITY_MODES)
         self.confirm_mode = _pick(confirm_mode, "registry_confirm_mode", "enforce", self.CONFIRM_MODES)
@@ -4180,15 +4184,31 @@ class ToolRegistry:
                 actor = str(_parent["actor"])
             if routine_grant is None:
                 routine_grant = _parent.get("routine_grant")
-        # CR-7: default grant is configurable; "none" (deny-closed) is
-        # the default. "all" is the legacy opt-in; "explicit" uses the
-        # constructor/context-configured default_capabilities.
+        # CR-7: default grant is configurable. "context" (default):
+        # capabilities=None means "the context's own grant" — the
+        # owner context Devon runs under carries CapabilitySet.all(),
+        # a narrowed child context carries exactly its narrowed grant,
+        # and a bare registry (no context, or a context with no
+        # capabilities) stays deny-closed at none(). This is the fix
+        # for Devon denying HERSELF every capability-bearing tool:
+        # the owner brain passed capabilities=None and the old "none"
+        # default turned that into an empty grant. "none" restores
+        # deny-closed always; "all" is the legacy opt-in; "explicit"
+        # uses the constructor-configured default_capabilities. An
+        # explicit capabilities argument always wins (restricted
+        # actors are unchanged), and nested inheritance above runs
+        # first (unchanged).
         if capabilities is not None:
             grant = capabilities
         elif self.default_grant_mode == "all":
             grant = CapabilitySet.all()
         elif self.default_grant_mode == "explicit":
             grant = self._default_capabilities
+        elif self.default_grant_mode == "context":
+            _ctx_caps = (getattr(self.context, "capabilities", None)
+                         if self.context is not None else None)
+            grant = (_ctx_caps if isinstance(_ctx_caps, CapabilitySet)
+                     else CapabilitySet.none())
         else:
             grant = CapabilitySet.none()
         policy = getattr(self.context, "policy", None) if self.context else None

@@ -171,7 +171,11 @@ class RoleAllowlistTests(unittest.TestCase):
         self.assertIn("net.browser", msg)
 
     def test_unknown_role_unchanged(self):
-        self.assertIsNone(self.registry.agent_for("vision"))
+        # Agents+cognition round: every RoleSpec role (incl. the
+        # vision->researcher alias) resolves to a bound agent; only a
+        # genuinely unknown role returns None.
+        self.assertIsNotNone(self.registry.agent_for("vision"))
+        self.assertIsNotNone(self.registry.agent_for("researcher"))
         self.assertIsNone(self.registry.agent_for("definitely-not-a-role"))
 
     def test_coding_task_executes_through_default_handler(self):
@@ -187,14 +191,16 @@ class RoleAllowlistTests(unittest.TestCase):
         self.assertTrue(result["ok"])
         self.assertIn("X = 1", (self.fx.root / "main.py").read_text())
 
-    def test_non_coding_task_still_no_handler(self):
+    def test_non_coding_task_resolves_role_agent(self):
+        # Agents+cognition round: non-coding roles resolve to their
+        # RoleSpec agent instead of settling as "no handler" success.
         from nomorals.agents.orchestrator import MasterOrchestrator
 
         orch = MasterOrchestrator(self.ctx)
         task = Task(name="browse", role="research",
                     payload={"goal": "look something up"})
         result = orch._default_handler(task)
-        self.assertEqual(result["status"], "no handler")
+        self.assertNotEqual(result.get("status"), "no handler")
 
 
 class EmbeddingRecallTests(unittest.TestCase):

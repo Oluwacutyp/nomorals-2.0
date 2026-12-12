@@ -355,7 +355,13 @@ class ScriptRuntime:
                 return {"ok": False,
                         "error": f"{type(exc).__name__}: {exc}"}
 
-        workers = min(len(items), 8)
+        # Parallel cap: agents.workflow_parallel_max_workers
+        # (0 = unlimited, the default; was a hard 8).
+        _cap = getattr(getattr(getattr(self._context, "settings", None),
+                               "agents", None),
+                       "workflow_parallel_max_workers", 0)
+        _cap = max(0, int(_cap or 0))
+        workers = min(len(items), _cap) if _cap > 0 else len(items)
         with concurrent.futures.ThreadPoolExecutor(
                 max_workers=workers) as pool:
             futures = {pool.submit(_one, i, item): i

@@ -15,6 +15,7 @@ from ..core.logging_setup import RedactionFilter, get_logger, setup_logging
 from . import style as _style
 from .commands.agent import _cmd_agent, _cmd_ask, _cmd_run
 from .commands.autonomy import _cmd_autonomy
+from .commands.cognition import _cmd_cognition
 from .commands.av import _cmd_av
 from .commands.airports import _cmd_airports
 from .commands.compute import _cmd_compute
@@ -177,6 +178,7 @@ from .commands.vtuber import _cmd_vtuber
 from .commands.sceneproject import _cmd_sceneproject
 from .commands.weather import _cmd_weather
 from .commands.why import _cmd_why
+from .commands.agency import _cmd_agency
 from .commands.wisdom import _cmd_wisdom
 from .commands.mesh import _cmd_mesh
 from .commands.sync import _cmd_sync
@@ -529,6 +531,7 @@ _COMMANDS: dict[str, _CommandSpec] = {
     "native": _CommandSpec(_cmd_native),
     "cards": _CommandSpec(_cmd_cards),
     "autonomy": _CommandSpec(_cmd_autonomy),
+    "cognition": _CommandSpec(_cmd_cognition),
     "goal": _CommandSpec(_cmd_goal),
     "goals": _CommandSpec(_cmd_goals),
     "idea": _CommandSpec(_cmd_idea),
@@ -602,6 +605,7 @@ _COMMANDS: dict[str, _CommandSpec] = {
     "build": _CommandSpec(_cmd_build),
     "weather": _CommandSpec(_cmd_weather),
     "why": _CommandSpec(_cmd_why),
+    "agency": _CommandSpec(_cmd_agency),
     "vision": _CommandSpec(_cmd_vision),
     "imggen": _CommandSpec(cmd_imggen),
     "shorts": _CommandSpec(cmd_shorts),

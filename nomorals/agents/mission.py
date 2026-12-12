@@ -483,6 +483,140 @@ class MissionControl:
         return d
 
 
+def _resolve_mission(store: Any, ref: str) -> Any | None:
+    """Id, unique id-prefix, or unique name/goal substring."""
+    ref = str(ref or "").strip()
+    if not ref:
+        rows = store.list(limit=1)
+        return rows[0] if rows else None
+    try:
+        return store.get(ref)
+    except Exception:  # noqa: BLE001 — fall through to fuzzy resolve
+        pass
+    rows = store.list(limit=200)
+    hits = [m for m in rows if str(m.id).startswith(ref)]
+    if len(hits) == 1:
+        return hits[0]
+    needle = ref.lower()
+    hits = [m for m in rows if needle in (m.name or "").lower()
+            or needle in (m.goal or "").lower()]
+    return hits[0] if len(hits) == 1 else None
+
+
+def mission_action(context: Any, action: str, *, goal: str = "",
+                   mission_id: str = "", limit: int = 50,
+                   runner_factory: Any = None) -> dict[str, Any]:
+    """Brain-tool parity for missions (agents+cognition round):
+    start|status|list|pause|resume|cancel over wired_runner /
+    MissionStore — the same store chat ``/mission`` reads, so the
+    brain and the owner see one truth. ``plan|next`` (portfolio)
+    stay in :func:`register`.
+
+    Knob ``mission_tool_start_mode`` (settings/env
+    ``NM_MISSION_TOOL_START_MODE``): ``background`` (default — start
+    returns immediately, mission runs on a daemon thread) |
+    ``sync`` (run to terminal in the call).
+    """
+    import os
+    import threading
+
+    from ..missions import MissionStatus, MissionStore, wired_runner
+
+    action = (action or "status").strip().lower()
+    store = MissionStore(context.db)
+
+    def _runner() -> Any:
+        if runner_factory is not None:
+            return runner_factory(context, store=store)
+        return wired_runner(context, store=store)
+
+    def _summary(m: Any) -> dict[str, Any]:
+        try:
+            progress = store.progress(m.id)
+        except Exception:  # noqa: BLE001
+            progress = {}
+        return {"id": m.id, "name": m.name, "goal": m.goal,
+                "status": m.status, "progress": progress}
+
+    if action == "start":
+        goal = str(goal or "").strip()
+        if not goal:
+            return {"ok": False, "error": "start needs a goal"}
+        settings = getattr(context, "settings", None)
+        mode = str(os.environ.get("NM_MISSION_TOOL_START_MODE")
+                   or getattr(getattr(settings, "cognition", None),
+                              "mission_tool_start_mode", None)
+                   or getattr(settings, "mission_tool_start_mode", None)
+                   or "background").strip().lower()
+        runner = _runner()
+        if mode == "sync":
+            result = runner.start(goal)
+            return {"ok": True, "action": "start", "mode": mode,
+                    "result": result.to_dict()
+                    if hasattr(result, "to_dict") else str(result)}
+        mission = store.create_new(goal)
+        thread = threading.Thread(
+            target=lambda: runner.run(mission),
+            name=f"mission-tool-{str(mission.id)[:8]}", daemon=True)
+        thread.start()
+        return {"ok": True, "action": "start", "mode": mode,
+                "mission": _summary(mission)}
+    if action == "list":
+        rows = store.list(limit=max(1, int(limit or 50)))
+        return {"ok": True, "action": "list",
+                "missions": [_summary(m) for m in rows]}
+    mission = _resolve_mission(store, mission_id or goal)
+    if mission is None:
+        return {"ok": False, "action": action,
+                "error": f"no mission matching {mission_id or goal!r}"}
+    if action == "status":
+        try:
+            store.reconcile(mission.id)
+            mission = store.get(mission.id)
+        except Exception:  # noqa: BLE001 — status still answers
+            pass
+        return {"ok": True, "action": "status",
+                "mission": _summary(mission),
+                "detail": store.detail(mission.id)}
+    if action == "pause":
+        if mission.terminal:
+            return {"ok": True, "action": "pause",
+                    "mission": _summary(mission),
+                    "note": "already terminal — nothing to pause"}
+        mission = store.set_status(mission.id, MissionStatus.PAUSED)
+        return {"ok": True, "action": "pause",
+                "mission": _summary(mission)}
+    if action == "cancel":
+        if mission.terminal:
+            return {"ok": True, "action": "cancel",
+                    "mission": _summary(mission),
+                    "note": "already terminal — nothing to cancel"}
+        mission = store.set_status(mission.id, MissionStatus.CANCELLED,
+                                   note="cancelled via mission tool")
+        try:
+            _runner().cancel("cancelled via mission tool")
+        except Exception:  # noqa: BLE001 — cooperative stop is bonus
+            pass
+        return {"ok": True, "action": "cancel",
+                "mission": _summary(mission)}
+    if action == "resume":
+        if mission.terminal:
+            return {"ok": False, "action": "resume",
+                    "error": f"mission is {mission.status} — terminal "
+                             "missions cannot resume in place"}
+        runner = _runner()
+        thread = threading.Thread(
+            target=lambda: runner.resume(mission.id),
+            name=f"mission-tool-resume-{str(mission.id)[:8]}",
+            daemon=True)
+        thread.start()
+        return {"ok": True, "action": "resume",
+                "mission": _summary(mission),
+                "note": "resumed in the background"}
+    return {"ok": False, "action": action,
+            "error": f"unknown mission action {action!r}"}
+
+
 def register(registry: Any) -> None:
     context = registry.context
 
@@ -491,21 +625,31 @@ def register(registry: Any) -> None:
         description=(
             "Mission control: the whole goal portfolio at a glance — "
             "what's ready, what's blocked on what, live projects, and the "
-            "next pick. action=plan | next."
+            "next pick (action=plan | next) — plus real mission "
+            "control over the mission store chat /mission reads: "
+            "action=start (goal=…) | status | list | pause | resume | "
+            "cancel (mission_id=… or goal=<name>)."
         ),
         capability="memory.read",
         parameters={
-            "action": "str — plan|next",
-            "limit": "int — max goals in the plan (default 50)",
+            "action": "str — plan|next|start|status|list|pause|resume|cancel",
+            "limit": "int — max goals/missions (default 50)",
+            "goal": "str — goal for start; name ref for status/pause/…",
+            "mission_id": "str — mission id/prefix for status/pause/…",
         },
     )
-    def mission(action: str = "plan", *, limit: str = "50") -> dict[str, Any]:
-        mc = MissionControl(context)
+    def mission(action: str = "plan", *, limit: str = "50",
+                goal: str = "", mission_id: str = "") -> dict[str, Any]:
         action = (action or "plan").strip().lower()
         try:
             n = int(limit or 50)
         except ValueError:
             n = 50
+        if action in ("start", "status", "list", "pause", "resume",
+                      "cancel"):
+            return mission_action(context, action, goal=goal,
+                                  mission_id=mission_id, limit=n)
+        mc = MissionControl(context)
         if action == "next":
             return mc.next()
         return mc.plan(limit=n)

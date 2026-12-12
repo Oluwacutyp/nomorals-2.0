@@ -34,10 +34,7 @@ from __future__ import annotations
 import time
 from typing import Any, Callable
 
-from ..core.progress import (
-    counted,
-    current_worker_abandoned,
-)
+from ..core.progress import current_worker_abandoned
 from .initiatives import Initiative, InitiativeStore
 from .knowledge import KnowledgeStore
 from .rotation import RotationScheduler, SystemSlot, WorkResult
@@ -73,11 +70,16 @@ class ExpansionSystems:
                  registry_collect: Callable[[], list] | None = None,
                  registry_fetcher: Any = None,
                  authority: Any | None = None,
-                 explicit_go_aheads: Any | None = None) -> None:
+                 explicit_go_aheads: Any | None = None,
+                 settings: Any = None) -> None:
         self.db = db
+        self.settings = settings
         self.store = store or InitiativeStore(db)
         self.knowledge = knowledge or KnowledgeStore(db)
-        self.scheduler = scheduler or RotationScheduler()
+        self.scheduler = scheduler or RotationScheduler(
+            settings=settings)
+        if scheduler is not None and settings is not None:
+            scheduler.apply_share_knobs(settings)
         for name in EXPANSION_SYSTEMS:
             if name not in self.scheduler.names():
                 self.scheduler.register(SystemSlot(
@@ -279,7 +281,7 @@ class ExpansionSystems:
     def _tick_sourcehealth(self, now: float) -> WorkResult:
         health = self._source_health
         if health is None:
-            health = SourceHealth(self.db)
+            health = SourceHealth(self.db, settings=self.settings)
             self._source_health = health
         if self._registry_collect is None:
             return WorkResult(useful=False)
@@ -303,7 +305,7 @@ class ExpansionSystems:
                           work_key=f"sourcehealth:{int(now)}")
 
     # ── rotation cycle ─────────────────────────────────────────────
-    def run_cycle(self, *, budget_s: float = 600.0,
+    def run_cycle(self, *, budget_s: float | None = None,
                   now: float | None = None,
                   max_turns: int | None = None) -> dict[str, Any]:
         """One rotation cycle over the expansion systems.
@@ -311,34 +313,45 @@ class ExpansionSystems:
         Same contract as the core ``ActiveSystems.run_cycle``: fair
         turns for every system with work, duplicate-work claims,
         stand-down for systems without work. ``max_turns`` bounds
-        how many turns this cycle runs (default: the existing
-        2x-systems cap); the ``__agency_shift__`` tool passes the
-        shift's shared allowance here, so a shift's total work is
-        bounded and the shift finishes. Systems that still have
-        work after the cycle are counted in ``systems_with_work``
-        and run next shift.
+        how many turns this cycle runs (default: the
+        ``agency_expansion_shift_turns`` knob, 0 = unlimited —
+        expansion is no longer starved by the core cycle). An
+        unlimited cycle finishes when every runnable system has
+        had a non-useful turn. Systems that still have work after
+        the cycle are counted in ``systems_with_work``.
         """
         now = time.time() if now is None else now
+        if budget_s is None:
+            from ..autonomy.knobs import knob_float
+            budget_s = knob_float(self.settings, "shift_budget_s",
+                                  600.0)
+            if budget_s <= 0:
+                budget_s = float("inf")
         self.scheduler.cycles_run += 1
         alloc = self.scheduler.allocate_cycle(total_budget=budget_s)
         ran: set[str] = set()
         useful = 0
         stood_down = 0
         turns = 0
-        turn_cap = (max_turns if max_turns is not None
-                    else len(EXPANSION_SYSTEMS) * 2)
-        # Observed progress (owner 2026-12-09): each turn advances
-        # the observed position (systems run) through the
-        # counted-iterator organ — no self-report — and the cycle
-        # unwinds promptly with an honest partial result when the
-        # scheduler abandons it.
-        for _ in counted(range(turn_cap), "systems"):
-            runnable = {n for n in EXPANSION_SYSTEMS if self.has_work(n)}
-            stood_down = len(EXPANSION_SYSTEMS) - len(runnable)
+        if max_turns is None:
+            from ..autonomy.knobs import knob_int
+            max_turns = max(0, knob_int(
+                self.settings, "agency_expansion_shift_turns", 0))
+        turn_cap = max_turns
+        exhausted: set[str] = set()
+        # The cycle unwinds promptly with an honest partial
+        # result when the scheduler abandons it.
+        stood_down = len({n for n in EXPANSION_SYSTEMS
+                           if not self.has_work(n)})
+        attempts = 0
+        while turn_cap == 0 or attempts < turn_cap:
+            attempts += 1
+            runnable = {n for n in EXPANSION_SYSTEMS
+                        if n not in exhausted and self.has_work(n)}
             nxt = self.scheduler.next_system(runnable=runnable, now=now)
             if nxt is None:
                 break
-            key = f"cycle:{self.scheduler.cycles_run}:{nxt}"
+            key = f"cycle:{self.scheduler.cycles_run}:{nxt}:{turns}"
             if not self.scheduler.claim_work(key, owner=nxt, now=now):
                 continue  # duplicate: never run twice
             result = self.tick(nxt, budget_s=alloc.get(nxt, 0.0), now=now)
@@ -348,10 +361,13 @@ class ExpansionSystems:
             ran.add(nxt)
             turns += 1
             useful += 1 if result.useful else 0
+            if turn_cap == 0 and not result.useful:
+                exhausted.add(nxt)
             if current_worker_abandoned():
                 break
         return {"systems_run": len(ran), "ran": sorted(ran),
-                "turns": turns,
+                "turns": turns, "max_turns": turn_cap,
+                "unlimited": turn_cap == 0,
                 "systems_with_work": len(
                     {n for n in EXPANSION_SYSTEMS if self.has_work(n)}),
                 "useful_turns": useful, "stood_down": stood_down,

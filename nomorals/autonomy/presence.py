@@ -70,6 +70,29 @@ _DAYPART_INTERRUPTIBILITY = {
     "night": 0.15,
 }
 
+def serendipity_cooldown(settings: Any = None) -> float:
+    """Knob: presence_serendipity_cooldown_s (0 = no cooldown)."""
+    from .knobs import knob_float
+    return max(0.0, knob_float(settings,
+                               "presence_serendipity_cooldown_s",
+                               float(SERENDIPITY_COOLDOWN)))
+
+
+def nudge_cooldown(settings: Any = None) -> float:
+    """Knob: presence_nudge_cooldown_s (0 = no cooldown)."""
+    from .knobs import knob_float
+    return max(0.0, knob_float(settings, "presence_nudge_cooldown_s",
+                               float(NUDGE_COOLDOWN)))
+
+
+def interruptibility_floor(settings: Any = None) -> float:
+    """Knob: presence_interruptibility_floor (0 = never hold)."""
+    from .knobs import knob_float
+    return max(0.0, min(1.0, knob_float(
+        settings, "presence_interruptibility_floor",
+        INTERRUPTIBILITY_FLOOR)))
+
+
 #: Daypart-aware voice for digests — how she sounds, not just what.
 _DAYPART_TONE = {
     "morning": ("☀️", "morning briefing", "Quick and useful — the day's ahead."),
@@ -180,7 +203,7 @@ def last_trigger(db: Any) -> dict[str, Any]:
     return {"trigger_sig": row[0] or "", "ts": float(row[1] or 0.0)}
 
 
-def _nudge_due(db: Any, key: str, cooldown: float = NUDGE_COOLDOWN,
+def _nudge_due(db: Any, key: str, cooldown: float | None = None,
                ts: float | None = None) -> bool:
     """True when this nudge key hasn't fired within the cooldown.
 
@@ -188,6 +211,8 @@ def _nudge_due(db: Any, key: str, cooldown: float = NUDGE_COOLDOWN,
     heartbeats can't double-emit.
     """
     ensure_schema(db)
+    if cooldown is None:
+        cooldown = nudge_cooldown()
     now = ts if ts is not None else time.time()
     row = db.execute(
         "SELECT last_nudged FROM presence_nudge WHERE key = ?",
@@ -289,7 +314,7 @@ def interruptibility(db: Any, tz_offset: float = 0.0,
         "daypart": t["daypart"],
         "hour": t["hour"],
         "quiet_hours": quiet,
-        "interruptible": score >= INTERRUPTIBILITY_FLOOR,
+        "interruptible": score >= interruptibility_floor(),
         "reasons": reasons,
         "ts": now,
     }
@@ -577,7 +602,9 @@ def _ledger(db: Any, kind: str, ref_id: str, summary: str,
 def surface(db: Any, kind: str, title: str, detail: str = "",
             *, force: bool = False,
             priority: str = "normal",
-            ts: float | None = None) -> dict[str, Any]:
+            ts: float | None = None,
+            settings: Any = None,
+            context: Any = None) -> dict[str, Any]:
     """Propose one serendipitous surface.
 
     Records it in ``presence_surface`` (audit) and publishes a
@@ -592,12 +619,14 @@ def surface(db: Any, kind: str, title: str, detail: str = "",
     now = ts if ts is not None else time.time()
     if priority not in _PRIORITY_RANK:
         priority = "normal"
+    cooldown = serendipity_cooldown(
+        settings if settings is not None else context)
     last = _last_surface_ts(db)
-    if not force and priority != "urgent" and \
-            now - last < SERENDIPITY_COOLDOWN:
+    if not force and priority != "urgent" and cooldown > 0 and \
+            now - last < cooldown:
         return {"ok": False, "held": True,
                 "reason": "cooldown",
-                "next_due_in": round(SERENDIPITY_COOLDOWN - (now - last), 1)}
+                "next_due_in": round(cooldown - (now - last), 1)}
     cur = db.execute(
         "INSERT INTO presence_surface (ts, kind, title, detail, status) "
         "VALUES (?, ?, ?, ?, 'pending')",
@@ -623,6 +652,18 @@ def surface(db: Any, kind: str, title: str, detail: str = "",
         ))
     except Exception:  # noqa: BLE001
         _log.debug("presence.serendipity publish failed", exc_info=True)
+    # One why-entry per surface so `nm why` can answer for it (the
+    # presence ledger above remains the detailed store).
+    try:
+        from .why import emit_why
+        emit_why(context if context is not None else settings,
+                 f"presence-surface:{surface_id}",
+                 evidence={"kind": kind, "priority": priority,
+                           "title": title},
+                 did=f"surfaced [{kind}] {title}",
+                 happened="pending delivery (drainer/notifier seam)")
+    except Exception:  # noqa: BLE001 - why never breaks surfacing
+        pass
     return {"ok": True, "surface_id": surface_id}
 
 
@@ -707,7 +748,7 @@ def heartbeat(db: Any, context: Any = None,
         # ── surface: one batched, interruptibility-gated surface ──
         # (Actual sends are owned by nomorals.agents.autonomy with its
         # safety vetoes. Presence only proposes.)
-        surfaced = _maybe_surface(db, ctx, int_score)
+        surfaced = _maybe_surface(db, ctx, int_score, context=context)
         if surfaced:
             did["surfaced"].append(surfaced)
         did["interruptibility"] = int_score
@@ -777,7 +818,8 @@ def _auto_candidates(db: Any, ctx: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _maybe_surface(db: Any, ctx: dict[str, Any],
-                   int_score: float) -> str | None:
+                   int_score: float,
+                   context: Any = None) -> str | None:
     """Pick one surface candidate, at most one per heartbeat.
 
     Queued candidates (bounded deferral) compete with fresh auto
@@ -815,7 +857,7 @@ def _maybe_surface(db: Any, ctx: dict[str, Any],
         queue_candidate(db, best["kind"], best["title"], best["detail"],
                         priority="background", ttl_hours=72)
         return None
-    if best["priority"] != "urgent" and int_score < INTERRUPTIBILITY_FLOOR:
+    if best["priority"] != "urgent" and int_score < interruptibility_floor(context):
         if not best["due"]:
             # Hold for a better moment.
             if best["candidate_id"] is None:
@@ -825,7 +867,7 @@ def _maybe_surface(db: Any, ctx: dict[str, Any],
                       best["title"], int_score)
             return None
     res = surface(db, best["kind"], best["title"], best["detail"],
-                  priority=best["priority"])
+                  priority=best["priority"], context=context)
     if res.get("ok"):
         if best.get("candidate_id"):
             db.execute(
@@ -862,6 +904,105 @@ def mark_surface(db: Any, surface_id: int, status: str) -> bool:
     except Exception as exc:  # noqa: BLE001
         record_failure("presence.mark_surface_commit", exc)
     return bool(cur.rowcount)
+
+
+def deliver_pending_surfaces(db: Any, *, notify_fn: Any = None,
+                             context: Any = None,
+                             settings: Any = None,
+                             limit: int = 20,
+                             force: bool = False) -> dict[str, Any]:
+    """Deliver pending surfaces through the notifier seam.
+
+    This is the missing delivery owner: rows used to sit ``pending``
+    forever. Respects interruptibility (held, not dropped, when the
+    owner is not interruptible and ``force`` is off) and the
+    ``presence_delivery_cooldown_s`` knob (default 0). Each surface
+    is marked delivered/suppressed via :func:`mark_surface` exactly
+    once; a failing notify leaves that surface pending and the rest
+    still deliver. ``notify_fn(kind, title, body)`` defaults to the
+    real Notifier when a context is given.
+    """
+    from .knobs import knob_float, knob_int
+    cfg = settings if settings is not None else context
+    if limit is None or int(limit) <= 0:
+        limit = knob_int(cfg, "presence_delivery_limit", 20)
+    pending = pending_surfaces(db, limit=int(limit))
+    result: dict[str, Any] = {"pending": len(pending), "delivered": 0,
+                              "held": 0, "suppressed": 0, "failed": 0,
+                              "surface_ids": []}
+    if not pending:
+        return result
+    if not force:
+        try:
+            score = float(interruptibility(db).get("score", 0.5))
+        except Exception:  # noqa: BLE001
+            score = 0.5
+        if score < interruptibility_floor(cfg):
+            result["held"] = len(pending)
+            result["reason"] = (
+                f"interruptibility {score:.2f} below floor "
+                f"{interruptibility_floor(cfg):.2f} — held")
+            return result
+        cooldown = max(0.0, knob_float(
+            cfg, "presence_delivery_cooldown_s", 0.0))
+        if cooldown > 0 and not _nudge_due(
+                db, "surface_delivery", cooldown=cooldown):
+            result["held"] = len(pending)
+            result["reason"] = "delivery cooldown"
+            return result
+    if notify_fn is None and context is not None:
+        def notify_fn(kind: str, title: str, body: str) -> Any:
+            from ..agents.notifier import Notifier
+            return Notifier(context).publish(
+                "presence", title, body,
+                alert_hints={"subject": f"presence:{kind}"})
+    if notify_fn is None:
+        result["held"] = len(pending)
+        result["reason"] = "no notifier seam (no notify_fn/context)"
+        return result
+    for surf in pending:
+        try:
+            outcome = notify_fn(surf["kind"], surf["title"],
+                                surf["detail"])
+        except Exception as exc:  # noqa: BLE001 - one bad surface
+            _log.warning("presence delivery failed #%s: %s",
+                         surf["id"], exc)
+            result["failed"] += 1
+            continue
+        if isinstance(outcome, dict) and outcome.get("suppressed"):
+            mark_surface(db, surf["id"], "suppressed")
+            result["suppressed"] += 1
+            continue
+        delivered = (outcome is True or outcome is None
+                     or (isinstance(outcome, dict)
+                         and (outcome.get("delivered")
+                              or outcome.get("deduped")
+                              or outcome.get("id"))))
+        if delivered:
+            mark_surface(db, surf["id"], "delivered")
+            result["delivered"] += 1
+            result["surface_ids"].append(surf["id"])
+        else:
+            result["failed"] += 1
+    return result
+
+
+def feedback_from_reaction(db: Any, surface_id: int,
+                           reaction: str) -> dict[str, Any]:
+    """Notifier-reaction hook: map a reaction to surface feedback.
+
+    Positive reactions (👍/❤️/engaged/…) record ``engaged``,
+    negative (👎/dismissed/…) record ``dismissed``, anything else
+    ``ignored`` — feeding the learned per-kind weights."""
+    text = str(reaction or "").strip().lower()
+    if text in ("engaged", "👍", "❤️", "❤", "🔥", "thanks", "yes"):
+        mapped = "engaged"
+    elif text in ("dismissed", "👎", "🚫", "no", "stop"):
+        mapped = "dismissed"
+    else:
+        mapped = "ignored"
+    result = record_surface_feedback(db, surface_id, mapped)
+    return {**result, "reaction": mapped}
 
 
 # ── batched digest ───────────────────────────────────────────────────

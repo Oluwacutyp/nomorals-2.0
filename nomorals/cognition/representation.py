@@ -881,24 +881,27 @@ def log_representation_action(
         predicted_confidence = meta.pop("predicted_confidence", None)
         if authority is None:
             authority = meta.pop("authority", None)
-        record_fn = getattr(ledger, "record_autonomous_action", None)
-        if record_fn is not None:
-            try:
-                rec = record_fn(
-                    action_class,
-                    stakes=stakes,
-                    counterparty=counterparty,
-                    outcome=outcome or "unknown",
-                    owner_feedback=owner_feedback,
-                    description=description,
-                    predicted_confidence=predicted_confidence,
-                    metadata=meta,
-                    authority=authority,
-                )
-                return rec.id
-            except ValueError:
-                # Unknown class/outcome/stakes: base log keeps the record.
-                pass
+        # Route through the action registry (record_all) so every
+        # autonomous action class is validated/normalised in one
+        # place — record_all had no production caller before.
+        from .action_registry import record_all
+
+        try:
+            rec = record_all(ledger, [{
+                "action_class": action_class,
+                "stakes": stakes,
+                "counterparty": counterparty,
+                "outcome": outcome or "unknown",
+                "owner_feedback": owner_feedback,
+                "description": description,
+                "predicted_confidence": predicted_confidence,
+                "metadata": meta,
+                "authority": authority,
+            }])[0]
+            return rec.id
+        except ValueError:
+            # Unknown class/outcome/stakes: base log keeps the record.
+            pass
         rec = ledger.log_action(
             action_type, description, outcome=outcome, metadata=metadata,
             authority=authority)

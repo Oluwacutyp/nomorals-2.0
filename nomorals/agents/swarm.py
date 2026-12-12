@@ -164,6 +164,16 @@ class SwarmAgent:
         #: Deterministic worker names for the current run.
         self._leg_names: list[str] = []
 
+    def _capped_workers(self, workers: int) -> int:
+        """Requested workers under the configured cap
+        (agents.swarm_max_workers; 0 = unlimited, the default —
+        was a hard min(workers, 5))."""
+        cap = getattr(getattr(getattr(self.context, "settings", None),
+                              "agents", None), "swarm_max_workers", 0)
+        cap = max(0, int(cap or 0))
+        workers = max(1, int(workers))
+        return min(workers, cap) if cap > 0 else workers
+
     def _emit_leg(self, index: int, total: int, leg: dict[str, Any]) -> None:
         """Fire the leg-progress hook. Never raises."""
         if self.on_leg is None:
@@ -718,7 +728,7 @@ class SwarmAgent:
         goal = (goal or "").strip()
         if not goal:
             raise ValueError("swarm needs a goal")
-        workers = max(1, min(int(workers), 5))
+        workers = self._capped_workers(workers)
         deadline = started + self.wall_seconds
 
         subtasks, planner = self.decompose(goal, workers)
@@ -840,8 +850,9 @@ class SwarmAgent:
         deadline = started + self.wall_seconds
         fresh: dict[int, dict[str, Any]] = {}
         if pending:
-            pool = ThreadPoolExecutor(max_workers=max(1, min(int(workers), 5)),
-                                      thread_name_prefix="swarm-resume")
+            pool = ThreadPoolExecutor(
+                max_workers=self._capped_workers(workers),
+                thread_name_prefix="swarm-resume")
             futures = {pool.submit(self._run_leg, sub, deadline,
                                    index=i, run_id=result.run_id): i
                        for i, sub in pending}

@@ -426,6 +426,10 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "computer": (0, None),  # /computer [status|open|close|view|watch|unwatch|takeover|handback|stop|resume] — Devon's own desktop: persistent sessions she drives herself; owner watch (live stream) + takeover; sticky owner stop. Owner-only.
     "doctor": (0, 0),  # /doctor — system health: registry + config + stores + adapters + providers (owner-only)
     "registry": (0, None),  # /registry [dashboard|audit|routine|explain <tool>|simulate <tool> [routine] [mode]|least <tool>] — tool registry + capability policy inspection: grant inspector, explain-why-denied, dry-run simulator, audit dashboard (owner-only)
+    "cognition": (0, None),  # /cognition [overview|failures|calibration|thresholds|trajectories|thinking|abstention|lessons|proposals [approve <n>]] — Devon inspecting her own learning: failure clusters, calibrated confidence, abstention, self-improvement proposals (owner-only)
+    "agency": (0, None),  # /agency [status|initiatives|views|readiness|shift] — autonomy-that-acts: initiative backlog, shift status, run a shift now (owner-only)
+    "autonomy": (0, None),  # /autonomy [status|tick|on|off] — cognitive loop dial + heartbeat status (owner-only)
+    "braineval": (0, None),  # /braineval [status|last|compare|run] — brain capability evaluation feeding the improvement loop (owner-only)
     "museum": (0, None),  # /museum | /museum hall | /museum <shelf> | /museum shelf <name> | /museum open <n> | /museum page <n> | /museum send <n> | /museum send <id> | /museum all [shelf] | /museum search <words> | /museum zip <id> | /museum unzip <id> | /museum attach <slug> <id> [note] | /museum cite <slug> — the Museum as a browsable board over every system (audit R3-73, owner-only)
     "analytics": (0, None),  # /analytics [status | tables | query "<select sql>" | export <table> [csv|parquet] | export query "<select sql>" [csv|parquet]] — analytical queries + exports over the live store (R3-59; owner-only)
     "airports": (0, 1),  # /airports [status | refresh] — the airport→country table: rows, last refresh, next run, refresh on demand (airport refresh 0bd2bd1f; owner-only)
