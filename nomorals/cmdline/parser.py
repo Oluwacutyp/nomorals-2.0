@@ -6510,10 +6510,15 @@ def _parser() -> argparse.ArgumentParser:
                               "novel-reconcile", "novel-universe",
                               "novel-analyze", "novel-original",
                               "novel-mode", "novel-style",
-                              "novel-feedback"],
+                              "novel-feedback", "novel-seed",
+                              "novel-digest"],
                      help="Action to perform")
     book.add_argument("topic", nargs="?", default="", help="Book topic / story title / premise")
     book.add_argument("--chapters", type=int, default=5, help="Number of chapters")
+    book.add_argument("--latest", type=int, default=0,
+                      help="novel-seed: official latest chapter already known")
+    book.add_argument("--head", type=int, default=0,
+                      help="novel-seed: head chapter of an unofficial continuation branch")
     book.add_argument("--words", type=int, default=2000, help="Words per chapter")
     book.add_argument("--no-research", action="store_true", help="Skip research phase")
     book.add_argument("--slug", default="", help="Book slug")

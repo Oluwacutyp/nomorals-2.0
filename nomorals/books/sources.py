@@ -32,12 +32,15 @@ Fetch strategy (per adapter, in order):
    headless Chromium — the browser-context fallback for JS-walled pages;
 3. anything else raises :class:`SourceError` with an actionable message.
 
-PandaNovel (pandanovel.com / pandasnovel.com / panda-novel.com) could NOT
-be verified live — every domain was unresolvable from the build network on
-2026-10-09.  Its adapter is a :class:`GenericAdapter` instance (candidate
-selectors + quality scoring) honestly flagged ``verified=False``; it will
-self-tune on the first successful fetch rather than pretend to know the
-markup.
+PandaNovel (pandanovel.com / pandasnovel.com / panda-novel.com /
+pandanovel.co) could NOT be verified live — every domain was
+unresolvable from the build network on 2026-10-09, and on 2026-12-12
+pandanovel.co resolved in DNS but its origin answered HTTP 522
+(Cloudflare) from this VM, while a browser crawl copy of the .co
+browse page loaded on 2026-11-25.  Its adapter is a
+:class:`GenericAdapter` instance (candidate selectors + quality
+scoring) honestly flagged ``verified=False``; it will self-tune on
+the first successful fetch rather than pretend to know the markup.
 
 Open sources (Pass #89, the owner's open-sources law): this layer used
 to be a CLOSED-SOURCE class — no fetch outcome was recorded, no site
@@ -183,6 +186,7 @@ BOOK_SOURCE_BY_DOMAIN: dict[str, str] = {
     "pandanovel.com": "pandanovel",
     "pandasnovel.com": "pandanovel",
     "panda-novel.com": "pandanovel",
+    "pandanovel.co": "pandanovel",
     "gutenberg.org": "gutenberg",
     "scribblehub.com": "scribblehub",
     "archiveofourown.org": "ao3",
@@ -1092,6 +1096,23 @@ class SourceAdapter(ABC):
         predictable (freewebnovel); "" when it isn't (needs the list)."""
         return ""
 
+    def novel_url(self, url: str) -> str:
+        """Novel page URL for a chapter or novel URL — pure string
+        surgery, no fetch.  Strips a trailing ``/chapter-<n>`` (or
+        any path after it) so a chapter link seeds the novel it
+        belongs to."""
+        base = re.sub(r"/chapter-\d+.*$", "", (url or "").strip())
+        return base.rstrip("/") or (url or "").strip()
+
+    def chapter_url_pattern(self, novel_url: str) -> str:
+        """Chapter URL with ``{n}`` in place of the number, when the
+        adapter can build chapter URLs deterministically; "" when it
+        can't (those sources need the chapter list)."""
+        first = self.chapter_url(novel_url, 1)
+        if not first:
+            return ""
+        return re.sub(r"1$", "{n}", first)
+
     # -- whole-story download -------------------------------------------------
     def download_story(self, url: str, *,
                        limit: int = 0,
@@ -1712,7 +1733,10 @@ class GenericAdapter(SourceAdapter):
 
 
 class PandaNovelAdapter(GenericAdapter):
-    """PandaNovel — UNVERIFIED (all known domains unresolvable 2026-10-09).
+    """PandaNovel — UNVERIFIED (all known domains unresolvable
+    2026-10-09; pandanovel.co added 2026-12-12 after the user sent
+    its browse page — DNS resolves, but the origin answered HTTP 522
+    from this VM on the same day, so it stays unverified).
 
     Behaves as the generic self-tuning adapter scoped to PandaNovel's
     domains; flips to verified only after a real successful fetch is
@@ -1722,7 +1746,7 @@ class PandaNovelAdapter(GenericAdapter):
     def __init__(self, fetcher: Fetcher | None = None) -> None:
         super().__init__(name="pandanovel",
                          domains=("pandanovel.com", "pandasnovel.com",
-                                   "panda-novel.com"),
+                                   "panda-novel.com", "pandanovel.co"),
                          fetcher=fetcher)
 
 

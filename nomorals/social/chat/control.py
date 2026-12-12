@@ -2814,6 +2814,8 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                       "/novel complete <slug> [direction] | /novel releases <slug> | "
                       "/novel reconcile <slug> [keep_both|adopt_official|merge] | "
                       "/novel universe <slug> | /novel universe link <slug1> <slug2> [as <name>] | "
+                      "                      "/novel seed <link> [latest <n>] [head <n>] [title <words>] | "
+                      "/novel digest <slug> [chapters] | ""
                       "/novel original <premise> [genre] | /novel mode <slug> [mode] | "
                       "/novel style <slug> | /novel feedback <slug> <chapter> <reaction> | "
                       "/novel house | /novel personas [role] | "

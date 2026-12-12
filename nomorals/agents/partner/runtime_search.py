@@ -1257,12 +1257,24 @@ class RuntimeSearchMixin:
             f"  slug              │ {slug}",
             f"  official          │ {st.get('official_status') or 'unknown'}"
             f" · latest ch {official if official is not None else '?'}",
-            f"  ingested          │ {st.get('ingested', '?')} chapters",
-            f"  bible canon       │ through ch "
-            f"{st.get('bible_canon_chapters', '?')}",
+            f"  ingested          │ {st.get('ingested', '?')} chapters"
+            + (" — archive seed, not ingested yet"
+               if st.get("seeded") else ""),
+            f"  digest coverage   │ "
+            + (f"{(st.get('digest_coverage') or {}).get('digested', '?')} "
+               f"of {(st.get('digest_coverage') or {}).get('total', '?')} "
+               f"chapters "
+               f"({(st.get('digest_coverage') or {}).get('percent', '?')}%)"
+               f" — continuation "
+               + ("ready" if st.get("continuation_ready")
+                  else "gated until the full digest is complete")),
             f"  continuation head │ "
             + (f"ch {head}" if head else "none written yet")
-            + f" ({st.get('continuation_count', 0)} chapter(s))",
+            + f" ({st.get('continuation_count', 0)} chapter(s))"
+            + (" — unofficial branch past the official end"
+               if st.get("continuation_head_external") else ""),
+            f"  bible canon       │ through ch "
+            f"{st.get('bible_canon_chapters', '?')}",
             f"  divergence        │ "
             + (f"from ch {divergence}" if divergence
                else "none — continuation follows the official line"),
@@ -1480,6 +1492,99 @@ class RuntimeSearchMixin:
             return f"novel engine failed: {type(exc).__name__}: {exc}"
 
         try:
+            if verb == "digest":
+                bits = rest.split()
+                if not bits:
+                    return ("usage: /novel digest <slug> [chapters] — "
+                            "one background batch of the FULL digest; "
+                            "continuations stay gated until coverage "
+                            "is complete")
+                slug = bits[0]
+                n = int(bits[1]) if len(bits) > 1 and bits[1].isdigit() \
+                    else 24
+                r = engine.digest_batch(slug, chapters=n) or {}
+                cov = r.get("digested", 0)
+                lines = [
+                    _novel_section("full digest — batch done"),
+                    f"📖 “{r.get('title', slug)}”",
+                    f"  digested          │ {cov} of "
+                    f"{r.get('total', '?')} chapters "
+                    f"({r.get('percent', '?')}%)",
+                    f"  ingested          │ {r.get('ingested', '?')}",
+                    f"  continuation ready│ "
+                    + ("yes — the bible covers the whole story"
+                       if r.get("complete")
+                       else "not yet — keep digesting, no writing "
+                            "from a partial read"),
+                    _novel_section("next"),
+                    _copy(f"/novel digest {slug}"),
+                    _copy(f"/novel status {slug}"),
+                ]
+                rows = _novel_rows(
+                    [_novel_btn("📊 Status",
+                                f"novel status "
+                                f"{_novel_ref(slug, 'novel status ')}")],
+                    [_novel_btn("🏠 Home", "menu")])
+                return actionable("\n".join(lines), rows)
+
+            if verb == "seed":
+                if not rest:
+                    return ("usage: /novel seed <novel or chapter link> "
+                            "[latest <n>] [head <n>] [title <words>] — "
+                            "records the novel in the archive WITHOUT "
+                            "ingesting it; full ingest later via "
+                            "/novel add <same link>")
+                bits = rest.split()
+                url = bits[0]
+                latest = head = 0
+                title = ""
+                i = 1
+                while i < len(bits):
+                    low = bits[i].lower()
+                    if low == "latest" and i + 1 < len(bits) \
+                            and bits[i + 1].isdigit():
+                        latest = int(bits[i + 1])
+                        i += 2
+                    elif low == "head" and i + 1 < len(bits) \
+                            and bits[i + 1].isdigit():
+                        head = int(bits[i + 1])
+                        i += 2
+                    elif low == "title":
+                        title = " ".join(bits[i + 1:])
+                        break
+                    else:
+                        i += 1
+                self._ensure_story_engine()
+                r = engine.seed_follow(
+                    url, latest_chapter=latest, title=title,
+                    continuation_head=head,
+                    note=("unofficial continuation branch written "
+                          "outside the engine" if head else ""),
+                    user=user) or {}
+                lines = [
+                    _novel_section("seeded — not ingested"),
+                    f"📖 “{r.get('title', url)}”"
+                    + (f" [{r['source']}]" if r.get("source") else ""),
+                    f"  slug              │ {r.get('slug', '?')}",
+                    f"  novel page        │ {r.get('url', url)}",
+                    f"  chapter pattern   │ "
+                    f"{r.get('chapter_url_pattern') or 'needs the list'}",
+                    f"  official latest   │ ch {r.get('official_latest', '?')}",
+                    f"  ingested          │ {r.get('ingested', 0)} chapters",
+                    f"  continuation head │ "
+                    + (f"ch {r['continuation_head']} (unofficial branch)"
+                       if r.get("continuation_head") else "none"),
+                    _novel_section("next"),
+                    _copy(f"/novel status {r.get('slug', '')}"),
+                    _copy(f"/novel add {r.get('url', url)}"),
+                ]
+                rows = _novel_rows(
+                    [_novel_btn("📊 Status",
+                                f"novel status "
+                                f"{_novel_ref(str(r.get('slug') or ''), '')}")],
+                    [_novel_btn("🏠 Home", "menu")])
+                return actionable("\n".join(lines), rows)
+
             if verb in ("add", "follow"):
                 if not rest:
                     return ("usage: /novel add <name or link> — e.g. "

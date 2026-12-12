@@ -75,6 +75,51 @@ shows all six with buttons). Whole arc: `/novel arc <slug>` +
   author (sentence music, dialogue tagging, vocabulary, punctuation,
   openings/cliffhangers, pacing curve), `/novel style <slug>`.
 
+## Seeding the archive (registration only)
+
+`/novel add` ingests the whole story — right for a 200-chapter
+novel, far too heavy just to register a 2,759-chapter ongoing one.
+`/novel seed <link> [latest <n>] [head <n>] [title <words>]` records
+the novel in the archive **without fetching anything**: source URL,
+chapter URL pattern (freewebnovel's is deterministic), official
+latest, and the head of any unofficial continuation branch written
+outside the engine. Re-seeding is idempotent and never wipes reading
+or ingestion state. **A seed is registration only, not a shortcut
+to writing.** There is no fast mode: a continuation written from
+recent chapters + a sketch would not be complete and would not make
+sense. The real work is the full digest — see below. `/novel status
+<slug>` reports a seed honestly: ingested 0, official latest as
+known, continuation head, divergence from the first chapter past
+the official end. Full ingest stays available whenever wanted:
+`/novel add <same link>` follows the seeded record and ingests to
+the official end. Brain tool: `novel_seed_follow`; CLI:
+`nm book novel-seed <link> --latest <n> --head <n>`. Seeded so far:
+Cultivation Online (freewebnovel, official latest 2759, unofficial
+continuation head 2763, divergent branch) and Blood Warlock:
+Succubus Partner in the Apocalypse (freewebnovel, latest 1356 —
+marked completed because the author died, but the story itself is
+unfinished, so it is seeded for continuation too).
+
+## The full digest (background batches, gated writing)
+
+Before Devon writes a continuation, she must read the whole story:
+every chapter ingested and folded into the story bible (characters,
+threads, arc, continuity). `/novel digest <slug> [chapters]` runs
+one background batch (default 24 chapters): ingest the next
+un-ingested chapters — resumable, cached chapters never re-fetched
+— and digest them into the bible, persisting coverage. Repeat until
+complete. `/novel status <slug>` reports digest coverage honestly
+(`digested X of 2759`, percent, `continuation_ready`); writing stays
+gated until coverage is complete (`_ensure_canon` refuses a partial
+library). Brain tool: `novel_digest`; CLI:
+`nm book novel-digest --slug <slug> [--chapters <n>]`.
+
+PandaNovel: `pandanovel.co` added to the adapter's domains after
+the user sent its browse page — DNS resolves, but the origin
+answered HTTP 522 from this VM (2026-12-12), so the adapter stays
+honestly `verified=False` and search refuses with an actionable
+message until a real fetch succeeds.
+
 ## House commands
 
 `/novel house` · `/novel personas [role]` · `/novel persona <name>` ·

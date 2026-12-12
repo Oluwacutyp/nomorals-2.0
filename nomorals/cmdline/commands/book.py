@@ -363,6 +363,49 @@ def _cmd_book(args: argparse.Namespace, context: Any) -> int:
                       f"direction {result.get('direction') or 'faithful'} · "
                       f"complete {bool(result.get('complete'))}")
                 return 0
+            if action == "novel-seed":
+                url = (getattr(args, "topic", "") or "").strip()
+                if not url:
+                    print('book novel-seed needs a URL — nm book '
+                          'novel-seed <novel-or-chapter-link> '
+                          '--latest 2759 --head 2763', file=sys.stderr)
+                    return 2
+                result = engine.seed_follow(
+                    url,
+                    latest_chapter=int(getattr(args, "latest", 0) or 0),
+                    title=(getattr(args, "slug", "") or "").strip(),
+                    continuation_head=int(getattr(args, "head", 0) or 0),
+                    note=("unofficial continuation branch written "
+                          "outside the engine"
+                          if int(getattr(args, "head", 0) or 0) else ""))
+                _emit(args, result,
+                      f"seeded {result.get('slug', '?')} — "
+                      f"“{result.get('title', '?')}” "
+                      f"[{result.get('source', '?')}] "
+                      f"official latest ch "
+                      f"{result.get('official_latest', '?')} · "
+                      f"ingested {result.get('ingested', 0)} · "
+                      f"continuation head "
+                      f"{result.get('continuation_head') or 'none'} · "
+                      f"pattern "
+                      f"{result.get('chapter_url_pattern') or 'needs the list'}")
+                return 0
+            if action == "novel-digest":
+                if not rslug:
+                    print("book novel-digest needs --slug",
+                          file=sys.stderr)
+                    return 2
+                result = engine.digest_batch(
+                    rslug, chapters=int(
+                        getattr(args, "chapters", 0) or 24))
+                _emit(args, result,
+                      f"digest batch for {rslug}: "
+                      f"{result.get('digested', '?')} of "
+                      f"{result.get('total', '?')} chapters "
+                      f"({result.get('percent', '?')}%) · "
+                      f"continuation ready: "
+                      f"{bool(result.get('complete'))}")
+                return 0
             if action == "novel-directions":
                 result = engine.directions(rslug)
                 lines = [
