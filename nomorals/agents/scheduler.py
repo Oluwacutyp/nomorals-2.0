@@ -103,7 +103,7 @@ import re
 import threading
 import time
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -1007,19 +1007,41 @@ class Scheduler:
                  min_wall_s: float | None = None,
                  min_interval_s: float | None = None,
                  retry_delay_floor_s: float | None = None,
-                 max_interval_s: float | None = None) -> None:
+                 max_interval_s: float | None = None,
+                 due_batch_size: int | None = None) -> None:
         # Every cap/floor below is configurable (kwarg, else
         # NM_SCHEDULER_* env, else the historical default).  0 means
         # unlimited / no floor where that is meaningful — no hard cap
-        # limits user work by default: detached jobs and stored
-        # results/history are bounded only when configured so.
+        # limits user work: a bound defers or pages work, never drops
+        # it, and an explicit 0 lifts it entirely.
         self.claim_stale_after_s = max(0.0, float(
             claim_stale_after_s if claim_stale_after_s is not None
             else _env_float("NM_SCHEDULER_CLAIM_STALE_S",
                             FIRING_CLAIM_STALE_AFTER_S)))
-        self.detached_cap = max(0, int(
+        # Detached threads are BOUNDED by default (load probe
+        # 2026-12-12: 40 due detached jobs spawned 40 live threads —
+        # the one payload path the OOM gate never covered).  The
+        # default is profile-adapted, not a capability cap: excess
+        # detached firings defer with retry and run when a slot
+        # frees.  An explicit kwarg/env — including 0 = unlimited —
+        # always wins.  Resolved after max_concurrent below.
+        self._detached_cap_configured = (
             detached_cap if detached_cap is not None
-            else _env_float("NM_SCHEDULER_DETACHED_CAP", 0)))
+            else (int(_env_float("NM_SCHEDULER_DETACHED_CAP", 0))
+                  if os.environ.get("NM_SCHEDULER_DETACHED_CAP")
+                  not in (None, "") else None))
+        self.detached_cap = max(
+            0, int(self._detached_cap_configured or 0))
+        #: Due rows materialized per batch in tick/catch-up.  Every
+        #: due job still runs in the same tick — pagination bounds
+        #: memory, not work.  0 = one unbounded query (explicit).
+        self._due_batch_configured = (
+            due_batch_size if due_batch_size is not None
+            else (int(_env_float("NM_SCHEDULER_DUE_BATCH", 0))
+                  if os.environ.get("NM_SCHEDULER_DUE_BATCH")
+                  not in (None, "") else None))
+        self.due_batch_size = max(
+            0, int(self._due_batch_configured or 0))
         self.result_limit = max(0, int(
             result_limit if result_limit is not None
             else _env_float("NM_SCHEDULER_RESULT_LIMIT", 2000)))
@@ -1049,6 +1071,14 @@ class Scheduler:
         if max_concurrent is None:
             max_concurrent = 1 if _profile_name(context) == "termux" else 2
         self.max_concurrent = max(1, int(max_concurrent))
+        _profile = _profile_name(context)
+        if self._detached_cap_configured is None:
+            _detached_default = {"termux": 2, "laptop": 4}.get(
+                _profile, 8)
+            self.detached_cap = max(
+                _detached_default, 2 * self.max_concurrent)
+        if self._due_batch_configured is None:
+            self.due_batch_size = 32 if _profile == "termux" else 128
         #: Default per-execution wall-clock cap (seconds).  Enforced for
         #: real in _execute — a job may override it with run_timeout_s.
         self.wall_seconds = max(self.min_wall_s, float(wall_seconds))
@@ -1143,9 +1173,20 @@ class Scheduler:
         #: job id -> runs in flight right now (overlap policies;
         #: a count, so concurrent firings of one job are visible).
         self._active: dict[str, int] = {}
-        #: detached runs in flight (counted/visible; cap configurable,
-        #: default unlimited).
+        #: detached runs in flight (counted/visible; bounded by the
+        #: profile-adapted detached_cap unless explicitly unlimited).
         self._detached_active = 0
+        #: One dispatch pool at a time: concurrent tick/catch-up/manual
+        #: callers queue for the pool instead of each spawning
+        #: max_concurrent more threads (probe: 6 callers -> 12 pool
+        #: threads at max_concurrent=2).  Re-entrant from a pool
+        #: worker via _dispatch_local depth, so a job that itself
+        #: dispatches cannot deadlock the pool it runs on.
+        self._dispatch_sem = threading.Semaphore(1)
+        self._dispatch_local = threading.local()
+        #: Peak futures submitted-but-unfinished in the last dispatch
+        #: (the window bound, observable for health/tests).
+        self._dispatch_submitted_peak = 0
         #: loop generation: stop()/start() bump it so a zombie loop
         #: from a previous start can never double-tick.
         self._generation = 0
@@ -1251,6 +1292,33 @@ class Scheduler:
                 self._active.pop(job_id, None)
             else:
                 self._active[job_id] -= 1
+
+    def _reserve_detached_slot(self) -> tuple[bool, int, int]:
+        """Atomically reserve one detached-thread slot.
+
+        Returns ``(reserved, active, cap)``.  Check-and-increment is
+        one step under ``_lock``: the old shape read the count in
+        ``_execute_claimed`` and incremented later in
+        ``_execute_detached``, so concurrent pool workers could all
+        pass a configured cap.  ``cap == 0`` is the explicit
+        unlimited opt-out and always reserves.
+        """
+        if not hasattr(self, "_lock"):
+            self._lock = threading.Lock()
+        cap = int(getattr(self, "detached_cap", 0) or 0)
+        with self._lock:
+            active = int(getattr(self, "_detached_active", 0) or 0)
+            if cap > 0 and active >= cap:
+                return False, active, cap
+            self._detached_active = active + 1
+            return True, active + 1, cap
+
+    def _release_detached_slot(self) -> None:
+        if not hasattr(self, "_lock"):
+            self._lock = threading.Lock()
+        with self._lock:
+            self._detached_active = max(
+                0, int(getattr(self, "_detached_active", 1) or 0) - 1)
 
     def _truncate_result(self, text: Any) -> str:
         """Stored-result truncation; ``result_limit=0`` = unlimited."""
@@ -2317,6 +2385,21 @@ class Scheduler:
             return False
         with self.db.transaction():
             self.db.execute("DELETE FROM schedule_jobs WHERE id = ?", (row["id"],))
+        # In-memory registries must not outlive the job row: a queued
+        # firing / deferral / alert-once pair / empty abandoned entry
+        # for a deleted job is pure growth.  Live abandoned workers
+        # keep their entry (the ghost gate still needs them).
+        job_id = str(row["id"])
+        if hasattr(self, "_queued_firings"):
+            self._queued_firings.discard(job_id)
+        if hasattr(self, "_deferrals"):
+            self._deferrals.pop(job_id, None)
+        if hasattr(self, "_dep_alerted"):
+            self._dep_alerted = {
+                pair for pair in self._dep_alerted if pair[0] != job_id}
+        if hasattr(self, "_abandoned") \
+                and not self._abandoned.get(job_id):
+            self._abandoned.pop(job_id, None)
         return True
 
     def set_interval(self, ref: str, seconds: float) -> dict[str, Any] | None:
@@ -3022,6 +3105,11 @@ class Scheduler:
                 key = (str(row.get("id") or ""), dep_id)
                 if key in alerted:
                     continue
+                if len(alerted) >= 4096:
+                    # Alert-once memory is bounded: past the bound the
+                    # set resets and a still-blocked job may re-alert
+                    # once — honest repetition over unbounded growth.
+                    alerted.clear()
                 alerted.add(key)
                 try:
                     self.notifier.publish(
@@ -3121,40 +3209,154 @@ class Scheduler:
         executions alike.  Outcomes in dispatch order; a crashing
         job is a tick error, never a crashed dispatch.  In-memory
         DBs run inline (per-connection SQLite).
+
+        Memory/thread bounds (load probe 2026-12-12): futures are
+        submitted through a window of ``2 * max_concurrent`` — the
+        old shape queued every row as a future at once (198 of 200
+        held in the pool queue) — and one pool runs at a time, so
+        concurrent tick/catch-up/manual callers queue for the pool
+        instead of each spawning ``max_concurrent`` more threads.
+        A dispatch re-entered from a pool worker (a job that itself
+        ticks) skips the semaphore: it is already inside the bound,
+        and the payload gate still caps its payload threads.
         """
         results: list[dict[str, Any]] = []
         if not rows:
             return results
+        if not hasattr(self, "_dispatch_sem"):
+            self._dispatch_sem = threading.Semaphore(1)
+            self._dispatch_local = threading.local()
+            self._dispatch_submitted_peak = 0
         if self.db is not None and getattr(self.db, "is_memory", False):
-            for row in rows:
-                try:
-                    results.append(self._execute(
-                        row, trigger_source=trigger_source))
-                except Exception:  # noqa: BLE001
-                    self._tick_errors = getattr(self, "_tick_errors", 0) + 1
-                    _log.exception("scheduler job crashed: %s",
-                                   row.get("id"))
-            return results
-        with self._lock:
-            self._running_jobs += len(rows)
-        try:
-            with ThreadPoolExecutor(
-                    max_workers=self.max_concurrent,
-                    thread_name_prefix="sched-job") as pool:
-                futures = [pool.submit(self._execute, row,
-                                       trigger_source=trigger_source)
-                           for row in rows]
-                for row, fut in zip(rows, futures):
+            depth = getattr(self._dispatch_local, "depth", 0)
+            self._dispatch_local.depth = depth + 1
+            try:
+                for row in rows:
                     try:
-                        results.append(fut.result())
+                        results.append(self._execute(
+                            row, trigger_source=trigger_source))
                     except Exception:  # noqa: BLE001
-                        self._tick_errors = getattr(self, "_tick_errors", 0) + 1
+                        self._tick_errors = getattr(
+                            self, "_tick_errors", 0) + 1
                         _log.exception("scheduler job crashed: %s",
                                        row.get("id"))
-        finally:
+            finally:
+                self._dispatch_local.depth = depth
+            return results
+        reentrant = getattr(self._dispatch_local, "depth", 0) > 0
+        if not reentrant:
+            self._dispatch_sem.acquire()
+        try:
             with self._lock:
-                self._running_jobs -= len(rows)
+                self._running_jobs += len(rows)
+            try:
+                ordered: list[dict[str, Any] | None] = [None] * len(rows)
+                window = max(1, 2 * int(self.max_concurrent))
+                self._dispatch_submitted_peak = 0
+
+                def _run(row: dict[str, Any]) -> dict[str, Any]:
+                    self._dispatch_local.depth = (
+                        getattr(self._dispatch_local, "depth", 0) + 1)
+                    try:
+                        return self._execute(
+                            row, trigger_source=trigger_source)
+                    finally:
+                        self._dispatch_local.depth -= 1
+
+                with ThreadPoolExecutor(
+                        max_workers=self.max_concurrent,
+                        thread_name_prefix="sched-job") as pool:
+                    pending: dict[Any, int] = {}
+                    next_idx = 0
+                    while next_idx < len(rows) or pending:
+                        while next_idx < len(rows) \
+                                and len(pending) < window:
+                            fut = pool.submit(_run, rows[next_idx])
+                            pending[fut] = next_idx
+                            next_idx += 1
+                            self._dispatch_submitted_peak = max(
+                                self._dispatch_submitted_peak,
+                                len(pending))
+                        done, _ = wait(pending,
+                                       return_when=FIRST_COMPLETED)
+                        for fut in done:
+                            idx = pending.pop(fut)
+                            try:
+                                ordered[idx] = fut.result()
+                            except Exception:  # noqa: BLE001
+                                self._tick_errors = getattr(
+                                    self, "_tick_errors", 0) + 1
+                                _log.exception(
+                                    "scheduler job crashed: %s",
+                                    rows[idx].get("id"))
+                results = [r for r in ordered if r is not None]
+            finally:
+                with self._lock:
+                    self._running_jobs -= len(rows)
+        finally:
+            if not reentrant:
+                self._dispatch_sem.release()
         return results
+
+    def _due_batches(self, now: float, *,
+                     failure_label: str = "scheduler.due_query",
+                     note_tick_failure: bool = True):
+        """Yield due-job rows in bounded keyset batches.
+
+        ``ORDER BY next_run, id`` with a ``(next_run, id)`` cursor:
+        rows a batch reschedules into the future, defers in place
+        (dependency/heavy/queue), or advances past ``now`` are never
+        revisited, and every row due at ``now`` is yielded exactly
+        once — pagination bounds memory, never work.  A query
+        failure mid-pagination stops the sweep (recorded); the
+        unvisited rows stay due for the next tick.
+        ``due_batch_size=0`` is the explicit one-query opt-out.
+        """
+        self._due_query_failed = False
+        batch = int(getattr(self, "due_batch_size", 128) or 0)
+        if batch <= 0:
+            try:
+                yield self.db.query(
+                    "SELECT * FROM schedule_jobs WHERE enabled = 1 "
+                    "AND next_run IS NOT NULL AND next_run <= ? "
+                    "ORDER BY next_run ASC, id ASC", (now,))
+            except Exception as exc:  # noqa: BLE001
+                self._due_query_failed = True
+                record_failure(failure_label, exc)
+                if note_tick_failure:
+                    self._note_tick_query_failure(exc)
+            return
+        cursor_run: float | None = None
+        cursor_id = ""
+        while True:
+            try:
+                if cursor_run is None:
+                    rows = self.db.query(
+                        "SELECT * FROM schedule_jobs WHERE enabled = 1 "
+                        "AND next_run IS NOT NULL AND next_run <= ? "
+                        "ORDER BY next_run ASC, id ASC LIMIT ?",
+                        (now, batch))
+                else:
+                    rows = self.db.query(
+                        "SELECT * FROM schedule_jobs WHERE enabled = 1 "
+                        "AND next_run IS NOT NULL AND next_run <= ? "
+                        "AND (next_run > ? OR (next_run = ? AND id > ?)) "
+                        "ORDER BY next_run ASC, id ASC LIMIT ?",
+                        (now, cursor_run, cursor_run, cursor_id, batch))
+            except Exception as exc:  # noqa: BLE001
+                self._due_query_failed = True
+                record_failure(failure_label, exc)
+                if note_tick_failure:
+                    self._note_tick_query_failure(exc)
+                return
+            if not rows:
+                return
+            yield rows
+            last = rows[-1]
+            cursor_run = float(last["next_run"])
+            cursor_id = str(last["id"])
+            if len(rows) < batch:
+                return
 
     def _advance_past_missed(self, row: dict[str, Any], now: float,
                              policy: str) -> None:
@@ -3314,51 +3516,49 @@ class Scheduler:
         (``fire_now`` / ``skip`` / ``next_only``); ``max_age_hours`` is the
         staleness bound beyond which even ``fire_now`` degrades to
         ``skip``.  Returns the outcomes of the jobs that actually fired.
+        Due rows page through in bounded batches (see
+        :meth:`_due_batches`); every missed job is still decided and
+        dispatched in this catch-up.
         """
         if self.db is None:
             return []
         now = time.time()
         cutoff = now - max(0.0, float(max_age_hours)) * 3600
-        try:
-            rows = self.db.query(
-                "SELECT * FROM schedule_jobs WHERE enabled = 1 "
-                "AND next_run IS NOT NULL AND next_run <= ? "
-                "ORDER BY next_run ASC",
-                (now,),
-            )
-        except Exception as exc:  # noqa: BLE001
-            record_failure("scheduler.catch_up_query", exc)
-            return []
-        # Decisions first (skip/blackout/ghost recorded), then every
-        # fire verdict dispatches through the same bounded pool and
-        # overlap gate as a tick — catch-up is not a serial bypass.
-        fire_rows: list[dict[str, Any]] = []
-        for row in rows:
-            row = dict(row)
-            if not self._dependency_ok(row):
-                continue
-            try:
-                if self._missed_decision(
-                        row, now, cutoff=cutoff,
-                        trigger_source="catchup"):
-                    with self._lock:
-                        overlapping = row["id"] in self._active
-                    policy = str(row.get("overlap_policy")
-                                 or "concurrent").strip().lower()
-                    if overlapping and policy == "skip":
-                        self._skip_overlap(row, now)
-                        continue
-                    if overlapping and policy == "queue":
-                        self._queued_firings.add(row["id"])
-                        continue
-                    fire_rows.append(row)
-            except Exception:  # noqa: BLE001
-                self._tick_errors = getattr(self, "_tick_errors", 0) + 1
-                _log.exception("scheduler catch-up crashed: %s",
-                               row.get("id"))
-        results = self._dispatch_pool(fire_rows, "catchup")
-        for row in fire_rows:
-            self._prune_runs(row["id"])
+        results: list[dict[str, Any]] = []
+        for rows in self._due_batches(
+                now, failure_label="scheduler.catch_up_query",
+                note_tick_failure=False):
+            # Decisions first (skip/blackout/ghost recorded), then
+            # every fire verdict dispatches through the same bounded
+            # pool and overlap gate as a tick — catch-up is not a
+            # serial bypass.
+            fire_rows: list[dict[str, Any]] = []
+            for row in rows:
+                row = dict(row)
+                if not self._dependency_ok(row):
+                    continue
+                try:
+                    if self._missed_decision(
+                            row, now, cutoff=cutoff,
+                            trigger_source="catchup"):
+                        with self._lock:
+                            overlapping = row["id"] in self._active
+                        policy = str(row.get("overlap_policy")
+                                     or "concurrent").strip().lower()
+                        if overlapping and policy == "skip":
+                            self._skip_overlap(row, now)
+                            continue
+                        if overlapping and policy == "queue":
+                            self._queued_firings.add(row["id"])
+                            continue
+                        fire_rows.append(row)
+                except Exception:  # noqa: BLE001
+                    self._tick_errors = getattr(self, "_tick_errors", 0) + 1
+                    _log.exception("scheduler catch-up crashed: %s",
+                                   row.get("id"))
+            results.extend(self._dispatch_pool(fire_rows, "catchup"))
+            for row in fire_rows:
+                self._prune_runs(row["id"])
         return results
 
     # ── execution ────────────────────────────────────────────────────────────
@@ -3386,20 +3586,10 @@ class Scheduler:
         now = self._last_tick_at
         self._persist_heartbeat(now)
         _tick_start_errors = self._tick_errors
-        try:
-            due = self.db.query(
-                "SELECT * FROM schedule_jobs WHERE enabled = 1 AND next_run IS NOT NULL "
-                "AND next_run <= ? ORDER BY next_run ASC",
-                (now,),
-            )
-        except Exception as exc:  # noqa: BLE001
-            # H-25: a query failure is NOT "no jobs due" — the rows
-            # were never read. Record + (after a streak) alert, and
-            # return: the jobs stay due and re-queue on the next tick.
-            self._note_tick_query_failure(exc)
-            return []
-        self._tick_query_failures = 0
-        self._tick_query_alerted = False
+        # H-25: a due-query failure is NOT "no jobs due" — the rows
+        # were never read.  _due_batches records + (after a streak)
+        # alerts; unvisited jobs stay due for the next tick.  The
+        # streak resets only after a sweep with no query failure.
         defer_heavy, pressure_reasons = self._pressure_gate()
         # Ghosts first: a worker abandoned by an earlier run is still a
         # live thread doing that job's work.  Prod each live one (its run
@@ -3410,100 +3600,107 @@ class Scheduler:
         # raises; a worker in network/LLM work is unaffected.
         self._prod_abandoned_workers()
         results: list[dict[str, Any]] = []
-        runnable: list[dict[str, Any]] = []
-        ran_job_ids: set[str] = set()
-        for row in due:
-            row = dict(row)
-            job_id = row["id"]
-            if not self._dependency_ok(row):
-                # dependency hasn't succeeded yet — leave for a later tick
-                continue
-            if self._is_blackout_day(row, now):
-                # exclusion calendar: skip without running, advance
-                self._skip_blackout(row, now)
-                continue
-            # Missed firing?  The job's own policy decides — but a
-            # firing queued behind an active run (overlap=queue)
-            # never decays into a missed firing while it waits, and
-            # a fire verdict falls through to the SAME overlap /
-            # pressure gates and pool as an on-time firing.
-            lateness = now - float(row.get("next_run") or now)
-            if lateness > self.missed_grace_s and \
-                    job_id not in getattr(self, "_queued_firings", set()):
-                try:
-                    if not self._missed_decision(row, now):
+        _batches_seen = 0
+        for due in self._due_batches(now):
+            _batches_seen += 1
+            runnable: list[dict[str, Any]] = []
+            for row in due:
+                row = dict(row)
+                job_id = row["id"]
+                if not self._dependency_ok(row):
+                    # dependency hasn't succeeded yet — leave for a later tick
+                    continue
+                if self._is_blackout_day(row, now):
+                    # exclusion calendar: skip without running, advance
+                    self._skip_blackout(row, now)
+                    continue
+                # Missed firing?  The job's own policy decides — but a
+                # firing queued behind an active run (overlap=queue)
+                # never decays into a missed firing while it waits, and
+                # a fire verdict falls through to the SAME overlap /
+                # pressure gates and pool as an on-time firing.
+                lateness = now - float(row.get("next_run") or now)
+                if lateness > self.missed_grace_s and \
+                        job_id not in getattr(self, "_queued_firings", set()):
+                    try:
+                        if not self._missed_decision(row, now):
+                            continue
+                    except Exception:  # noqa: BLE001
+                        self._tick_errors = getattr(self, "_tick_errors", 0) + 1
+                        _log.exception("scheduler missed-fire handling crashed: %s",
+                                       job_id)
                         continue
-                except Exception:  # noqa: BLE001
-                    self._tick_errors = getattr(self, "_tick_errors", 0) + 1
-                    _log.exception("scheduler missed-fire handling crashed: %s",
-                                   job_id)
+                # overlap: a previous run of THIS job is still executing —
+                # or was abandoned while still alive.  An abandoned worker
+                # is a live thread, not a finished run: _execute drops the
+                # job from _active the moment the guarded run returns, so
+                # without this check the next tick starts a second worker
+                # while the first still runs, and the abandoned count grows
+                # (2026-11-19: news poll 1 → 2 abandoned workers across two
+                # firings four minutes apart; 2026-12-04: cognitive loop
+                # 1 → 2 → 3 across three firings one minute apart).  A
+                # live ghost is a HARD gate: no second worker starts beside
+                # one under ANY overlap policy — the policy below governs
+                # genuinely-active overlaps only.  The deferred firing
+                # re-checks after _GHOST_RECHECK_S instead of sleeping out
+                # the whole cadence.
+                with self._lock:
+                    overlapping = job_id in self._active
+                ghost = False
+                if not overlapping:
+                    # abandoned_count() takes self._lock itself (a plain
+                    # Lock), so this runs outside the with-block above.
+                    ghost = self.abandoned_count(job_id) > 0
+                    overlapping = ghost
+                if overlapping:
+                    if ghost:
+                        self._defer_ghost(row, now)
+                        continue
+                    policy = str(row.get("overlap_policy") or "concurrent").strip().lower()
+                    if policy == "skip":
+                        self._skip_overlap(
+                            row, now,
+                            reason=("skipped: previous run still active "
+                                    "(overlap_policy=skip)"))
+                        continue
+                    if policy == "queue":
+                        # Leave it for the next tick rather than dropping
+                        # it — and mark it queued so the wait cannot
+                        # decay it into a missed firing.
+                        if not hasattr(self, "_queued_firings"):
+                            self._queued_firings = set()
+                        self._queued_firings.add(job_id)
+                        continue
+                    # concurrent: fall through and run alongside the active one
+                # resource pressure: heavy jobs defer (never drop) this tick
+                if defer_heavy and self._is_heavy(row):
+                    self._deferrals[job_id] = self._deferrals.get(job_id, 0) + 1
+                    n = self._deferrals[job_id]
+                    _log.warning(
+                        "scheduler: deferring heavy job %s (%s, deferral #%d) — "
+                        "resource pressure [%s]; stays pending, retried next tick",
+                        job_id, row.get("name"), n,
+                        "; ".join(pressure_reasons) if pressure_reasons else "no reasons")
+                    if n == 1 or n % 10 == 0:
+                        self._ledger("deferred", job_id,
+                                     f"{row.get('name')}: deferred under resource "
+                                     f"pressure (#{n})",
+                                     metadata={"reasons": pressure_reasons})
                     continue
-            # overlap: a previous run of THIS job is still executing —
-            # or was abandoned while still alive.  An abandoned worker
-            # is a live thread, not a finished run: _execute drops the
-            # job from _active the moment the guarded run returns, so
-            # without this check the next tick starts a second worker
-            # while the first still runs, and the abandoned count grows
-            # (2026-11-19: news poll 1 → 2 abandoned workers across two
-            # firings four minutes apart; 2026-12-04: cognitive loop
-            # 1 → 2 → 3 across three firings one minute apart).  A
-            # live ghost is a HARD gate: no second worker starts beside
-            # one under ANY overlap policy — the policy below governs
-            # genuinely-active overlaps only.  The deferred firing
-            # re-checks after _GHOST_RECHECK_S instead of sleeping out
-            # the whole cadence.
-            with self._lock:
-                overlapping = job_id in self._active
-            ghost = False
-            if not overlapping:
-                # abandoned_count() takes self._lock itself (a plain
-                # Lock), so this runs outside the with-block above.
-                ghost = self.abandoned_count(job_id) > 0
-                overlapping = ghost
-            if overlapping:
-                if ghost:
-                    self._defer_ghost(row, now)
-                    continue
-                policy = str(row.get("overlap_policy") or "concurrent").strip().lower()
-                if policy == "skip":
-                    self._skip_overlap(
-                        row, now,
-                        reason=("skipped: previous run still active "
-                                "(overlap_policy=skip)"))
-                    continue
-                if policy == "queue":
-                    # Leave it for the next tick rather than dropping
-                    # it — and mark it queued so the wait cannot
-                    # decay it into a missed firing.
-                    if not hasattr(self, "_queued_firings"):
-                        self._queued_firings = set()
-                    self._queued_firings.add(job_id)
-                    continue
-                # concurrent: fall through and run alongside the active one
-            # resource pressure: heavy jobs defer (never drop) this tick
-            if defer_heavy and self._is_heavy(row):
-                self._deferrals[job_id] = self._deferrals.get(job_id, 0) + 1
-                n = self._deferrals[job_id]
-                _log.warning(
-                    "scheduler: deferring heavy job %s (%s, deferral #%d) — "
-                    "resource pressure [%s]; stays pending, retried next tick",
-                    job_id, row.get("name"), n,
-                    "; ".join(pressure_reasons) if pressure_reasons else "no reasons")
-                if n == 1 or n % 10 == 0:
-                    self._ledger("deferred", job_id,
-                                 f"{row.get('name')}: deferred under resource "
-                                 f"pressure (#{n})",
-                                 metadata={"reasons": pressure_reasons})
-                continue
-            if hasattr(self, "_queued_firings"):
-                self._queued_firings.discard(job_id)
-            runnable.append(row)
-        if runnable:
-            outcomes = self._dispatch_pool(runnable, "tick")
-            results.extend(outcomes)
-            ran_job_ids.update(row["id"] for row in runnable)
-        for job_id in ran_job_ids:
-            self._prune_runs(job_id)
+                if hasattr(self, "_queued_firings"):
+                    self._queued_firings.discard(job_id)
+                runnable.append(row)
+            if runnable:
+                outcomes = self._dispatch_pool(runnable, "tick")
+                results.extend(outcomes)
+                for row in runnable:
+                    self._prune_runs(row["id"])
+        if getattr(self, "_due_query_failed", False) \
+                and _batches_seen == 0:
+            return []
+        if not getattr(self, "_due_query_failed", False):
+            self._tick_query_failures = 0
+            self._tick_query_alerted = False
         self._maybe_redeliver()
         # H-25: the tick also drives the mission watchdog.
         self._tick_mission_watchdog()
@@ -4461,13 +4658,21 @@ class Scheduler:
         return summary, info
 
     def abandoned_count(self, job_id: str) -> int:
-        """Live abandoned workers outstanding for this job (pruned)."""
+        """Live abandoned workers outstanding for this job (pruned).
+
+        Dead entries AND their registry key are removed — the old
+        shape kept an empty list per job that ever timed out, so
+        the registry grew for the life of the process.
+        """
         self._ensure_payload_gate()
         with self._lock:
             entries = [e for e in self._abandoned.get(str(job_id), [])
                        if e.get("thread") is not None
                        and e["thread"].is_alive()]
-            self._abandoned[str(job_id)] = entries
+            if entries:
+                self._abandoned[str(job_id)] = entries
+            else:
+                self._abandoned.pop(str(job_id), None)
             return len(entries)
 
     def total_abandoned_count(self) -> int:
@@ -4544,7 +4749,10 @@ class Scheduler:
             entries = [e for e in self._abandoned.get(str(job_id), [])
                        if e.get("thread") is not None
                        and e["thread"].is_alive()]
-            self._abandoned[str(job_id)] = entries
+            if entries:
+                self._abandoned[str(job_id)] = entries
+            else:
+                self._abandoned.pop(str(job_id), None)
             return [dict(e) for e in entries]
 
     def _effective_max_retries(self, row: dict[str, Any],
@@ -4600,7 +4808,8 @@ class Scheduler:
                           trigger_source: str, *,
                           attempt: tuple[str | None, str] | None = None,
                           advanced: bool = False,
-                          consume: bool = True) -> dict[str, Any]:
+                          consume: bool = True,
+                          reserved: bool = False) -> dict[str, Any]:
         """Dispatch a detached job off the tick loop; return at once.
 
         A job that declares ``detached`` has work going through no
@@ -4613,7 +4822,10 @@ class Scheduler:
         records the real outcome, applies retries/alerts, and only
         then opens dependency gates.  Detached runs are counted
         (health) and bounded only by the configurable
-        ``detached_cap`` (default unlimited).
+        ``detached_cap`` (profile-adapted default; explicit 0 =
+        unlimited).  ``reserved`` means the caller already holds a
+        slot from :meth:`_reserve_detached_slot`; otherwise this
+        dispatch reserves one itself so no path spawns unbounded.
         """
         job_id = row["id"]
         job_name = row["name"]
@@ -4662,18 +4874,25 @@ class Scheduler:
             target=_detached_target, daemon=True,
             name=f"sched-detached-{str(job_name)[:24]}-"
                  f"{str(job_id)[:8]}")
-        with self._lock:
-            self._detached_active = getattr(self, "_detached_active", 0) + 1
+        _slot_held = reserved
+        if not reserved:
+            # Direct dispatch (no claimed-path reservation): take the
+            # slot here so the bound holds on every path.  A refused
+            # slot takes the thread-starvation path below (recorded
+            # attempt + retry), never an unbounded spawn.
+            _slot_held, _active, _cap = self._reserve_detached_slot()
         try:
+            if not _slot_held:
+                raise RuntimeError(
+                    f"detached cap reached ({_active}/{_cap})")
             thread.start()
         except RuntimeError as exc:
             # Thread starvation at dispatch: clean up _active and the
             # detached count (the old code leaked the job in _active
             # forever, wedging its overlap gate), record the failed
             # attempt, and schedule per retry policy.
-            with self._lock:
-                self._detached_active = max(
-                    0, getattr(self, "_detached_active", 1) - 1)
+            if _slot_held:
+                self._release_detached_slot()
             self._active_dec(job_id)
             summary = (f"job failed: cannot start detached thread "
                        f"(thread starvation — {exc})")
@@ -4919,9 +5138,7 @@ class Scheduler:
             _log.debug("detached completion failed for %s", row.get("id"),
                        exc_info=True)
         finally:
-            with self._lock:
-                self._detached_active = max(
-                    0, getattr(self, "_detached_active", 1) - 1)
+            self._release_detached_slot()
             self._active_dec(row.get("id", ""))
 
     def _execute(self, row: dict[str, Any], *,
@@ -5007,10 +5224,9 @@ class Scheduler:
         _detached = False
         try:
             if row.get("detached"):
-                cap = int(getattr(self, "detached_cap", 0) or 0)
-                with self._lock:
-                    active_detached = getattr(self, "_detached_active", 0)
-                if cap > 0 and active_detached >= cap:
+                _reserved, active_detached, cap = \
+                    self._reserve_detached_slot()
+                if not _reserved:
                     # Configured cap reached: defer, never drop.
                     delay = max(1.0, float(row.get("retry_delay") or 60))
                     summary = (f"deferred: detached cap reached "
@@ -5041,7 +5257,7 @@ class Scheduler:
                 _detached = True
                 return self._execute_detached(
                     exec_row, started, trigger_source, attempt=None,
-                    advanced=advanced, consume=consume)
+                    advanced=advanced, consume=consume, reserved=True)
             # Persisted attempt: evidence exists before the payload runs.
             attempt = self._begin_attempt(
                 job_id, started, scheduled_for,
@@ -5545,7 +5761,20 @@ class Scheduler:
             target=self._loop, args=(generation, catch_up,
                                      catch_up_max_age_hours),
             name="scheduler", daemon=True)
-        self._thread.start()
+        try:
+            self._thread.start()
+        except RuntimeError as exc:
+            # Thread starvation at boot: reset to a clean not-running
+            # state so health tells the truth and a later start()
+            # can retry, instead of raising into boot with _thread
+            # pointing at a thread that never ran.
+            self._thread = None
+            self._stopping = True
+            self._stop.set()
+            record_failure("scheduler.start_thread", exc)
+            _log.error("scheduler start failed (thread starvation): %s",
+                       exc)
+            return False
         _log.info("scheduler started (tick %.0fs)", self.tick_seconds)
         return True
 

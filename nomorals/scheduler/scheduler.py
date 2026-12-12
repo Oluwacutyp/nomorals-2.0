@@ -705,6 +705,7 @@ class Scheduler:
         missed_grace_s: float | None = None,
         claim_stale_after_s: float | None = None,
         result_limit: int | None = None,
+        due_batch_size: int | None = None,
     ) -> None:
         self.db = db
         # Injected advisor (L6 wiring happens at the entry point, never here).
@@ -738,6 +739,18 @@ class Scheduler:
             result_limit if result_limit is not None
             else _env_float("NM_SCHEDULER_RESULT_LIMIT", 2000)))
         self._overlap_recorded: set[tuple[str, float]] = set()
+        #: Due rows materialized per batch in tick/catch-up.  Every
+        #: due task still fires in the same tick — pagination bounds
+        #: memory, not work (probe 2026-12-12: one tick loaded 3,000
+        #: FUTURE one-time tasks, 2.9MB and 0.24s of the 1s loop).
+        #: 0 = one unbounded query per kind (explicit opt-out).
+        if due_batch_size is not None:
+            self.due_batch_size = max(0, int(due_batch_size))
+        elif os.environ.get("NM_SCHEDULER_DUE_BATCH") not in (None, ""):
+            self.due_batch_size = max(0, int(_env_float(
+                "NM_SCHEDULER_DUE_BATCH", 128)))
+        else:
+            self.due_batch_size = 128
         self._instance_id = new_id("sched")
         self._generation = 0
         self._stopping = False
@@ -2124,6 +2137,13 @@ class Scheduler:
                 "DELETE FROM task_runs WHERE task_id = ?", (task_id,))
             self.db.execute(
                 "DELETE FROM scheduled_tasks WHERE task_id = ?", (task_id,))
+        # In-memory registries must not outlive the task row.
+        if hasattr(self, "_deferrals"):
+            self._deferrals.pop(task_id, None)
+        if hasattr(self, "_overlap_recorded"):
+            self._overlap_recorded = {
+                key for key in self._overlap_recorded
+                if key[0] != task_id}
         _log.info("Deleted task: %s", task_id)
         return True
 
@@ -2371,7 +2391,20 @@ class Scheduler:
         self._worker_thread = threading.Thread(
             target=self._worker_loop, args=(generation, catch_up),
             daemon=True, name="user-scheduler")
-        self._worker_thread.start()
+        try:
+            self._worker_thread.start()
+        except RuntimeError as exc:
+            # Thread starvation at boot: reset to a clean not-running
+            # state so health tells the truth and a later start()
+            # can retry, instead of raising into boot with _running
+            # latched True on a thread that never ran.
+            self._worker_thread = None
+            self._running = False
+            self._stopping = True
+            record_failure("scheduler.start_thread", exc)
+            _log.error("Scheduler worker start failed "
+                       "(thread starvation): %s", exc)
+            return
         _log.info("Scheduler worker started")
 
     def stop(self, timeout: float = 5.0) -> None:
@@ -2386,79 +2419,165 @@ class Scheduler:
                 self._worker_thread = None
         _log.info("Scheduler worker stopped")
 
+    def _due_batches(self, kind: str, now: float, *,
+                     failure_label: str, tick: bool = False):
+        """Yield due rows for ``kind`` in bounded keyset batches.
+
+        Kinds: ``cron`` (next_run), ``reminder`` (due_at),
+        ``one_time`` (metadata run_at, filtered in SQL via
+        json_extract so future tasks are never materialized — the
+        old tick loaded every pending one-time task every second).
+        Every row due at ``now`` is yielded exactly once; rows a
+        batch reschedules/defers are never revisited.  A query
+        failure stops that kind's sweep (recorded, H-25 streak on
+        ticks); unvisited rows stay due for the next tick.
+        ``due_batch_size=0`` is the explicit one-query opt-out.
+        """
+        batch = int(getattr(self, "due_batch_size", 128) or 0)
+        specs = {
+            "cron": (
+                "SELECT c.*, t.action, t.parameters, t.metadata, "
+                "t.task_type, t.fail_count, t.status, t.created_at "
+                "FROM cron_jobs c JOIN scheduled_tasks t "
+                "ON c.task_id = t.task_id "
+                "WHERE c.next_run <= ? AND t.status = 'pending'",
+                "c.next_run", "c.task_id"),
+            "reminder": (
+                "SELECT r.*, t.action, t.parameters, t.metadata, "
+                "t.task_type, t.fail_count, t.status "
+                "FROM reminders r JOIN scheduled_tasks t "
+                "ON r.task_id = t.task_id "
+                "WHERE r.due_at <= ? "
+                "AND t.status IN ('pending', 'snoozed')",
+                "r.due_at", "r.task_id"),
+            "one_time": (
+                "SELECT * FROM scheduled_tasks "
+                "WHERE task_type = 'one_time' AND status = 'pending' "
+                "AND COALESCE(json_extract(metadata, '$.run_at'), 0) "
+                "<= ?",
+                "COALESCE(json_extract(metadata, '$.run_at'), 0)",
+                "task_id"),
+        }
+        base, when_col, id_col = specs[kind]
+        if batch <= 0:
+            try:
+                yield self.db.query(
+                    f"{base} ORDER BY {when_col} ASC, {id_col} ASC",
+                    (now,))
+            except Exception as exc:  # noqa: BLE001
+                self._due_query_error(failure_label, exc, tick=tick)
+            return
+        cursor_when: float | None = None
+        cursor_id = ""
+        while True:
+            try:
+                if cursor_when is None:
+                    rows = self.db.query(
+                        f"{base} ORDER BY {when_col} ASC, {id_col} ASC "
+                        "LIMIT ?", (now, batch))
+                else:
+                    rows = self.db.query(
+                        f"{base} AND ({when_col} > ? OR "
+                        f"({when_col} = ? AND {id_col} > ?)) "
+                        f"ORDER BY {when_col} ASC, {id_col} ASC LIMIT ?",
+                        (now, cursor_when, cursor_when, cursor_id,
+                         batch))
+            except Exception as exc:  # noqa: BLE001
+                if kind == "one_time" and cursor_when is None:
+                    # json_extract unavailable / corrupt metadata:
+                    # degrade honestly to a task_id-paginated scan
+                    # filtering run_at in Python — memory stays
+                    # bounded even when the SQL filter cannot run.
+                    record_failure(failure_label, exc)
+                    yield from self._one_time_scan_batches(now, batch)
+                    return
+                self._due_query_error(failure_label, exc, tick=tick)
+                return
+            if not rows:
+                return
+            yield rows
+            last = dict(rows[-1])
+            if kind == "cron":
+                cursor_when = float(last["next_run"])
+            elif kind == "reminder":
+                cursor_when = float(last["due_at"])
+            else:
+                cursor_when = float(
+                    self._row_metadata(last).get("run_at") or 0)
+            cursor_id = str(last["task_id"])
+            if len(rows) < batch:
+                return
+
+    def _one_time_scan_batches(self, now: float, batch: int):
+        """Fallback one-time sweep: paginate by task_id, filter in
+        Python.  Used only when the json_extract filter cannot run."""
+        cursor_id = ""
+        while True:
+            try:
+                rows = self.db.query(
+                    "SELECT * FROM scheduled_tasks "
+                    "WHERE task_type = 'one_time' "
+                    "AND status = 'pending' AND task_id > ? "
+                    "ORDER BY task_id ASC LIMIT ?",
+                    (cursor_id, batch))
+            except Exception as exc:  # noqa: BLE001
+                record_failure("scheduler.one_time_scan", exc)
+                return
+            if not rows:
+                return
+            due = [r for r in rows
+                   if float(self._row_metadata(r).get("run_at") or 0)
+                   <= now]
+            if due:
+                yield due
+            cursor_id = str(dict(rows[-1])["task_id"])
+            if len(rows) < batch:
+                return
+
+    def _due_query_error(self, label: str, exc: Exception, *,
+                         tick: bool) -> None:
+        # H-25: a query failure is not "no jobs due" — the rows were
+        # never read, so they stay due and re-queue on the next tick.
+        record_failure(label, exc)
+        if tick:
+            self._tick_errors = getattr(self, "_tick_errors", 0) + 1
+            self._tick_query_failures = getattr(
+                self, "_tick_query_failures", 0) + 1
+            _log.error("scheduler tick: %s query failed (%s, streak %d)",
+                       label, type(exc).__name__,
+                       self._tick_query_failures)
+
     def catch_up_on_startup(self) -> list[str]:
         """Fire tasks whose time passed while the scheduler was down.
 
         Each task goes through its own missed-fire policy (``fire_now``
         coalesces one run; ``skip`` drops it) and staleness bound (older
         than ``stale_after_s`` is marked ``missed``).  Returns the ids of
-        tasks that actually fired.
+        tasks that actually fired.  Due rows page in bounded batches;
+        every missed task is still decided in this catch-up.
         """
         now = time.time()
         fired: list[str] = []
-        # cron jobs
-        try:
-            cron_rows = self.db.query("""
-                SELECT c.*, t.action, t.parameters, t.metadata, t.task_type, t.fail_count,
-                       t.status, t.created_at FROM cron_jobs c
-                JOIN scheduled_tasks t ON c.task_id = t.task_id
-                WHERE c.next_run <= ? AND t.status = 'pending'
-            """, (now,))
-        except Exception as exc:  # noqa: BLE001
-            record_failure("scheduler.catchup_cron_rows", exc)
-            cron_rows = []
-        for row in cron_rows:
-            row = dict(row)
-            try:
-                if asyncio.run(self._fire_cron(row, now)):
-                    fired.append(row["task_id"])
-            except CorruptTaskError as exc:
-                self._quarantine(row["task_id"], str(exc), "startup")
-            except Exception as exc:  # noqa: BLE001
-                self._tick_errors = getattr(self, "_tick_errors", 0) + 1
-                record_failure("scheduler.catchup_cron", exc)
-        # reminders
-        try:
-            reminder_rows = self.db.query("""
-                SELECT r.*, t.action, t.parameters, t.metadata, t.task_type, t.fail_count,
-                       t.status FROM reminders r
-                JOIN scheduled_tasks t ON r.task_id = t.task_id
-                WHERE r.due_at <= ? AND t.status IN ('pending', 'snoozed')
-            """, (now,))
-        except Exception as exc:  # noqa: BLE001
-            record_failure("scheduler.catchup_reminder_rows", exc)
-            reminder_rows = []
-        for row in reminder_rows:
-            row = dict(row)
-            try:
-                if asyncio.run(self._fire_reminder(row, now)):
-                    fired.append(row["task_id"])
-            except CorruptTaskError as exc:
-                self._quarantine(row["task_id"], str(exc), "startup")
-            except Exception as exc:  # noqa: BLE001
-                self._tick_errors = getattr(self, "_tick_errors", 0) + 1
-                record_failure("scheduler.catchup_reminder", exc)
-        # one-time tasks
-        try:
-            task_rows = self.db.query("""
-                SELECT * FROM scheduled_tasks
-                WHERE task_type = 'one_time' AND status = 'pending'
-            """)
-        except Exception as exc:  # noqa: BLE001
-            record_failure("scheduler.catchup_task_rows", exc)
-            task_rows = []
-        for row in task_rows:
-            meta = self._row_metadata(row)
-            if float(meta.get("run_at") or 0) <= now:
-                row = dict(row)
-                try:
-                    if asyncio.run(self._fire_task(row, now)):
-                        fired.append(row["task_id"])
-                except CorruptTaskError as exc:
-                    self._quarantine(row["task_id"], str(exc), "startup")
-                except Exception as exc:  # noqa: BLE001
-                    self._tick_errors = getattr(self, "_tick_errors", 0) + 1
-                    record_failure("scheduler.catchup_task", exc)
+        for kind, fire, label in (
+                ("cron", self._fire_cron, "catchup_cron"),
+                ("reminder", self._fire_reminder, "catchup_reminder"),
+                ("one_time", self._fire_task, "catchup_task")):
+            for rows in self._due_batches(
+                    kind, now,
+                    failure_label=f"scheduler.{label}_rows"):
+                for row in rows:
+                    row = dict(row)
+                    self._deferrals.pop(row["task_id"], None)
+                    try:
+                        if asyncio.run(fire(row, now)):
+                            fired.append(row["task_id"])
+                    except CorruptTaskError as exc:
+                        self._quarantine(row["task_id"], str(exc),
+                                         "startup")
+                    except Exception as exc:  # noqa: BLE001
+                        self._tick_errors = getattr(
+                            self, "_tick_errors", 0) + 1
+                        record_failure(f"scheduler.{label}", exc)
         return fired
 
     def _run_count(self, task_id: str) -> int:
@@ -2681,101 +2800,48 @@ class Scheduler:
         tasks are deferred this tick (they stay pending and are retried on
         the next tick); light tasks still run.  Every firing goes through
         its missed-fire / overlap / timeout / retry / dead-letter policy;
-        every execution lands one row in ``task_runs``.
+        every execution lands one row in ``task_runs``.  Due rows page
+        in bounded batches (see :meth:`_due_batches`) — memory is
+        bounded, work is not.
         """
         now = time.time()
         self._last_tick_at = now
         defer_heavy, pressure_reasons = self._pressure_gate()
         deferred = 0
-
-        # Process due cron jobs
-        try:
-            cron_rows = self.db.query("""
-                SELECT c.*, t.action, t.parameters, t.metadata, t.task_type, t.fail_count,
-                       t.status, t.created_at FROM cron_jobs c
-                JOIN scheduled_tasks t ON c.task_id = t.task_id
-                WHERE c.next_run <= ? AND t.status = 'pending'
-            """, (now,))
-        except Exception as exc:  # noqa: BLE001
-            # H-25: a query failure is not "no jobs due" — the rows
-            # were never read, so the jobs stay due and re-queue on
-            # the next tick. Count the streak; the tick must not
-            # silently skip them.
-            record_failure("scheduler.tick_cron_rows", exc)
-            self._tick_errors = getattr(self, "_tick_errors", 0) + 1
-            self._tick_query_failures = getattr(self, "_tick_query_failures", 0) + 1
-            _log.error("scheduler tick: cron query failed (%s, streak %d)",
-                       type(exc).__name__, self._tick_query_failures)
-            cron_rows = []
-        for row in cron_rows:
-            if self._maybe_defer(row, defer_heavy, pressure_reasons):
-                deferred += 1
-                continue
-            try:
-                asyncio.run(self._fire_cron(dict(row), now))
-            except CorruptTaskError as exc:
-                self._quarantine(row["task_id"], str(exc))
-            except Exception as exc:  # noqa: BLE001 - one bad job
-                self._tick_errors = getattr(self, "_tick_errors", 0) + 1
-                record_failure("scheduler.tick_cron", exc)
-                _log.exception("cron %s tick failed", row.get("task_id"))
-
-        # Process due reminders (pending AND snoozed — a snoozed
-        # reminder whose new due time arrived must fire).
-        try:
-            reminder_rows = self.db.query("""
-                SELECT r.*, t.action, t.parameters, t.metadata, t.task_type, t.fail_count,
-                       t.status FROM reminders r
-                JOIN scheduled_tasks t ON r.task_id = t.task_id
-                WHERE r.due_at <= ? AND t.status IN ('pending', 'snoozed')
-            """, (now,))
-        except Exception as exc:  # noqa: BLE001
-            record_failure("scheduler.tick_reminder_rows", exc)
-            self._tick_errors = getattr(self, "_tick_errors", 0) + 1
-            self._tick_query_failures = getattr(self, "_tick_query_failures", 0) + 1
-            reminder_rows = []
-        for row in reminder_rows:
-            if self._maybe_defer(row, defer_heavy, pressure_reasons):
-                deferred += 1
-                continue
-            try:
-                asyncio.run(self._fire_reminder(dict(row), now))
-            except CorruptTaskError as exc:
-                self._quarantine(row["task_id"], str(exc))
-            except Exception as exc:  # noqa: BLE001
-                self._tick_errors = getattr(self, "_tick_errors", 0) + 1
-                record_failure("scheduler.tick_reminder", exc)
-                _log.exception("reminder %s tick failed",
-                               row.get("task_id"))
-
-        # Process one-time tasks
-        try:
-            task_rows = self.db.query("""
-                SELECT * FROM scheduled_tasks
-                WHERE task_type = 'one_time' AND status = 'pending'
-            """)
-        except Exception as exc:  # noqa: BLE001
-            record_failure("scheduler.tick_task_rows", exc)
-            self._tick_errors = getattr(self, "_tick_errors", 0) + 1
-            self._tick_query_failures = getattr(self, "_tick_query_failures", 0) + 1
-            task_rows = []
-        for row in task_rows:
-            metadata = self._row_metadata(row)
-            run_at = metadata.get("run_at", 0)
-            if run_at <= now:
-                if self._maybe_defer(row, defer_heavy, pressure_reasons):
-                    deferred += 1
-                    continue
-                try:
-                    asyncio.run(self._fire_task(dict(row), now))
-                except CorruptTaskError as exc:
-                    self._quarantine(row["task_id"], str(exc))
-                except Exception as exc:  # noqa: BLE001
-                    self._tick_errors = getattr(self, "_tick_errors", 0) + 1
-                    record_failure("scheduler.tick_task", exc)
-                    _log.exception("one-time %s tick failed",
-                                   row.get("task_id"))
-
+        # Overlap-record memory: a skip recorded over a day ago for a
+        # firing that never completed is stale bookkeeping, not a
+        # live gate — prune it so the set cannot grow for the life
+        # of the process (a still-overlapping task re-records once).
+        if getattr(self, "_overlap_recorded", None):
+            self._overlap_recorded = {
+                key for key in self._overlap_recorded
+                if key[1] >= now - 86400.0}
+        for kind, fire, label in (
+                ("cron", self._fire_cron, "tick_cron"),
+                ("reminder", self._fire_reminder, "tick_reminder"),
+                ("one_time", self._fire_task, "tick_task")):
+            for rows in self._due_batches(
+                    kind, now, failure_label=f"scheduler.{label}_rows",
+                    tick=True):
+                for row in rows:
+                    if self._maybe_defer(row, defer_heavy,
+                                         pressure_reasons):
+                        deferred += 1
+                        continue
+                    # Firing clears the deferral streak: the count
+                    # is consecutive deferrals, not a lifetime tally
+                    # that grows a dict entry per task forever.
+                    self._deferrals.pop(row["task_id"], None)
+                    try:
+                        asyncio.run(fire(dict(row), now))
+                    except CorruptTaskError as exc:
+                        self._quarantine(row["task_id"], str(exc))
+                    except Exception as exc:  # noqa: BLE001 - one bad job
+                        self._tick_errors = getattr(
+                            self, "_tick_errors", 0) + 1
+                        record_failure(f"scheduler.{label}", exc)
+                        _log.exception("%s tick failed: %s", kind,
+                                       row.get("task_id"))
         if deferred:
             _log.info(
                 "Scheduler tick deferred %d heavy task(s) under resource pressure "
@@ -3801,7 +3867,12 @@ class Scheduler:
         A raising listener never breaks the scheduler.
         """
         with self._listeners_lock:
-            self._listeners.setdefault(event, []).append(callback)
+            cbs = self._listeners.setdefault(event, [])
+            # Re-registering the same callback (wiring re-runs on
+            # restart/reload) must not stack duplicates: unbounded
+            # growth plus the listener firing N times per event.
+            if callback not in cbs:
+                cbs.append(callback)
 
     def remove_listener(self, event: str, callback: Callable) -> bool:
         """Unsubscribe.  Returns True when the callback was registered."""

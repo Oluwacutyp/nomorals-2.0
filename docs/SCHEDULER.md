@@ -97,7 +97,7 @@ Set at `add`, editable later via `update`. Defaults in **bold**.
 | `run_timeout_s` | secs, **0 = engine wall default** | silence window per run |
 | `heavy` / `weight` | bool / float | defer (never drop) under resource pressure |
 | `routine` | bool, **off** | quiet on success; failures still surface |
-| `detached` | bool | long runs off the pool (`NM_SCHEDULER_DETACHED_CAP`, default 0 = unlimited) |
+| `detached` | bool | long runs off the pool (`NM_SCHEDULER_DETACHED_CAP`; profile default termux 2 / laptop 4 / workstation 8, excess defers with retry, explicit 0 = unlimited) |
 
 ## Surfaces
 
@@ -153,6 +153,20 @@ reminder system. Scheduler-internal ticks: `__email_triage_tick__`,
 `__redteam_tick__` (plus the existing `__snapshot_prune_tick__` etc.
 in `tools/autonomy.py`).
 
+## Thread / memory bounds (OOM supervision, not capability caps)
+
+Payload threads ≤ `max_concurrent`, live abandoned ≤
+`max_concurrent`, detached threads ≤ the profile detached cap
+(atomic reservation; excess defers with retry, never drops), one
+dispatch pool at a time with a `2 × max_concurrent` futures window
+(concurrent tick/catch-up/manual callers queue for the pool), and
+due rows page through tick/catch-up in `NM_SCHEDULER_DUE_BATCH`
+keyset batches in both engines (the user engine filters one-time
+`run_at` in SQL — future tasks are never materialized). In-memory
+registries (abandoned, deferrals, overlap records, listeners,
+alert-once pairs) prune on completion/delete. Every bound defers
+or pages work; explicit 0 lifts it where documented.
+
 ## Config knobs
 
 Settings (`scheduler:` section, boot): `enabled`, `tick_seconds`
@@ -190,7 +204,8 @@ meaningful):
 | `NM_SCHEDULER_MAX_INTERVAL_S` | 0 | `set_interval` ceiling |
 | `NM_SCHEDULER_MIN_TICK_S` / `MIN_WALL_S` | 5 / 10 | ctor floors |
 | `NM_SCHEDULER_RETRY_DELAY_FLOOR_S` | 10 | retry delay floor |
-| `NM_SCHEDULER_DETACHED_CAP` | 0 | concurrent detached runs |
+| `NM_SCHEDULER_DETACHED_CAP` | profile (2/4/8) | concurrent detached runs; explicit 0 = unlimited |
+| `NM_SCHEDULER_DUE_BATCH` | 128 (termux 32) | due rows materialized per tick/catch-up batch; all due still run, explicit 0 = one query |
 | `NM_SCHEDULER_RESULT_LIMIT` | 2000 | stored result chars |
 | `NM_SCHEDULER_RUN_HISTORY_LIMIT` | 200 | run rows kept per job |
 | `NM_SCHEDULER_REDELIVER_S` | 120 | notification redelivery sweep |

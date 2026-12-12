@@ -116,7 +116,7 @@ class PayloadBoundTests(unittest.TestCase):
         state = {"n": 0, "max": 0}
         lock = threading.Lock()
 
-        def slow_report(payload, job_name=""):
+        def slow_report(payload, job_name="", **kw):
             with lock:
                 state["n"] += 1
                 state["max"] = max(state["max"], state["n"])
@@ -155,7 +155,7 @@ class AbandonedCapTests(unittest.TestCase):
         must defer WITHOUT starting a thread — the pile-up stops."""
         sched = Scheduler(_ctx(), max_concurrent=2)
 
-        def slow_report(payload, job_name=""):
+        def slow_report(payload, job_name="", **kw):
             time.sleep(5)
             return SimpleNamespace(ok=True, value="ok", error=None), None, None
 
@@ -171,7 +171,7 @@ class AbandonedCapTests(unittest.TestCase):
 
         ran = []
 
-        def marker_report(payload, job_name=""):
+        def marker_report(payload, job_name="", **kw):
             ran.append(True)
             return SimpleNamespace(ok=True, value="ok", error=None), None, None
 
@@ -190,7 +190,7 @@ class AbandonedCapTests(unittest.TestCase):
         again — the cap is a live count, not a latch."""
         sched = Scheduler(_ctx(), max_concurrent=2)
 
-        def slow_report(payload, job_name=""):
+        def slow_report(payload, job_name="", **kw):
             time.sleep(0.4)
             return SimpleNamespace(ok=True, value="ok", error=None), None, None
 
@@ -207,7 +207,7 @@ class AbandonedCapTests(unittest.TestCase):
         self.assertEqual(sched.total_abandoned_count(), 0)
         ran = []
 
-        def marker_report(payload, job_name=""):
+        def marker_report(payload, job_name="", **kw):
             ran.append(True)
             return SimpleNamespace(ok=True, value="ok", error=None), None, None
 
