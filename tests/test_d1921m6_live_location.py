@@ -105,12 +105,33 @@ class TestConsentGate(BrokerRig):
         self.grant()
         for kw in ({"recipients": (), "ttl_s": 60.0},
                    {"recipients": ("telegram:9",), "ttl_s": 0.0},
-                   {"recipients": ("telegram:9",), "ttl_s": 90_000.0},
                    {"recipients": ("telegram:9",), "ttl_s": 60.0,
                     "precision": "house"}):
             recips = kw.pop("recipients")
             with self.assertRaises(LiveLocationError, msg=str(kw)):
                 self.broker.start_session("owner", recips, **kw)
+
+    def test_long_ttl_accepted_under_default_unlimited_cap(self):
+        # The 86,400 s ceiling used to be hard-coded; the
+        # i18n/location/travel standalone round made it
+        # configurable with unlimited (0) as the default, so a
+        # 90,000 s share is legitimate unless the operator sets
+        # NM_LOCATION_MAX_SHARE_S.
+        self.grant()
+        session = self.broker.start_session(
+            "owner", ("telegram:9",), ttl_s=90_000.0)
+        self.assertEqual(session.state, "active")
+
+    def test_long_ttl_refuses_under_configured_cap(self):
+        with mock.patch.dict(os.environ,
+                             {"NM_LOCATION_MAX_SHARE_S": "86400"}):
+            broker = LiveLocationBroker(
+                self.root, consent=self.consent, clock=self.clock,
+                sender=self.sender)
+            self.grant()
+            with self.assertRaises(LiveLocationError):
+                broker.start_session("owner", ("telegram:9",),
+                                     ttl_s=90_000.0)
 
 
 class TestForwarding(BrokerRig):

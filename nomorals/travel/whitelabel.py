@@ -805,9 +805,14 @@ def _control_travelclient(self, tail: str, *, chat_key: str = "") -> str:
 
 
 def register(registry: Any) -> None:
-    """Register the travel-client tool (owner surface)."""
-    from ..core.policy import Capability
+    """Register the travel-client tool (owner surface).
 
+    Loaded by the tool registry by dotted name (``nomorals.travel.
+    whitelabel``) — the organ lives outside ``tools/``, the same
+    shape as books/archives/files/matching.  Every verb the
+    description promises is handled; ``ask`` answers grounded in
+    the one client's corpus, never across clients.
+    """
     @registry.register(
         "travelclient",
         description=("White-label travel clients: create <name> | "
@@ -815,7 +820,7 @@ def register(registry: Any) -> None:
                      "ask <id> <q> | spend <id> | stats <id> | onboard <id> | "
                      "templates | template <kind> [name] | "
                      "escalate <text> | list | viki [airline]."),
-        capabilities=[Capability("travel.whitelabel")],
+        capability="travel.whitelabel",
     )
     def _travelclient_tool(ctx: Any, action: str = "list",
                            **kw: Any) -> str:
@@ -826,7 +831,10 @@ def register(registry: Any) -> None:
                 return "create failed: the client could not be saved"
             return f"created {c.id}"
         if action == "list":
-            return "\n".join(f"{c.id}: {c.name}" for c in store.list())
+            clients = store.list()
+            if not clients:
+                return "no travel clients yet"
+            return "\n".join(f"{c.id}: {c.name}" for c in clients)
         if action == "viki":
             return str(viki_template(str(kw.get("airline", "ValueJet"))))
         if action == "templates":
@@ -838,4 +846,31 @@ def register(registry: Any) -> None:
             return client_analytics(str(kw.get("client_id", "")))
         if action == "onboard":
             return client_onboarding(str(kw.get("client_id", "")))
-        return "unknown action"
+        if action == "spend":
+            return client_spend_report(str(kw.get("client_id", "")))
+        if action == "docs":
+            docs = list_knowledge(str(kw.get("client_id", "")))
+            if not docs:
+                return "no knowledge docs for that client"
+            return "\n".join(str(d.get("title")) for d in docs)
+        if action == "knowledge":
+            ok = add_knowledge(str(kw.get("client_id", "")),
+                               str(kw.get("title", "")),
+                               str(kw.get("text", "")))
+            return ("knowledge added"
+                    if ok else "couldn't add knowledge to that client")
+        if action == "ask":
+            out = answer(str(kw.get("client_id", "")),
+                         str(kw.get("question", "")))
+            hits = out.get("hits") or []
+            if not hits:
+                return ("no grounded answer — add knowledge first "
+                        "(travelclient knowledge <id> <title> | <text>)")
+            return "\n".join(str(h) for h in hits)
+        if action == "escalate":
+            yes, reason = route_to_human(str(kw.get("text", "")))
+            return (f"escalates ({reason})" if yes
+                    else "no escalation — bot handles it")
+        return ("unknown action — create | knowledge | docs | ask | "
+                "spend | stats | onboard | templates | template | "
+                "escalate | list | viki")

@@ -1506,6 +1506,30 @@ def register(registry: Any) -> None:
                     "error": f"price history tick failed: {exc}"}
 
     @registry.register(
+        "__price_watch_tick__",
+        description="Run one flight-price-watch tick (travel #71): "
+        "check every armed flight-price watcher against Duffel and "
+        "publish one Notifier note per fare drop (or rise, per the "
+        "watch) — one alert per drop level, never twice. "
+        "Scheduler-internal; runs daily at 07:00. Routine and "
+        "silent when nothing changed; a quiet tick (no watches) "
+        "makes no network call at all; a fetch failure is "
+        "reported, never a dead job.",
+        capability=Capability.NET_OUT,
+        result_protocol="dict_ok",
+    )
+    def _price_watch_tick_tool() -> dict[str, Any]:
+        from ..agents.notifier import Notifier
+        from ..travel.watchers import run_price_watch_tick_once
+
+        try:
+            return run_price_watch_tick_once(
+                context=_context, notifier=Notifier(_context))
+        except Exception as exc:  # noqa: BLE001 - one bad tick never kills the job
+            return {"ok": False,
+                    "error": f"price watch tick failed: {exc}"}
+
+    @registry.register(
         "__snapshot_prune_tick__",
         description="Run one snapshot prune tick (Archive.ph "
         "extend): delete page snapshots older than the owner's "

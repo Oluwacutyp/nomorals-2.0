@@ -3442,6 +3442,9 @@ class ToolRegistry:
             "database", "deals", "decoder", "deliver_report",  # decoder_agent: agents.decoder (superset) registers it
             "commerce", "filesend",
             "filesystem", "fleet", "finance", "flight_track", "giftcard", "git", "hashcrack", "imagedb",
+            "i18n",  # catalog translations, plurals, formatting rung
+            "location",  # consent-gated location primitives
+            "travel",  # price watchers, itineraries, visa, airports, clients
             "lint",
             "edit_loop",
             "errorsys",  # system health / error budgets / incident history
@@ -3712,6 +3715,30 @@ class ToolRegistry:
         # regulatory / aid / research / citations / status / caps
         # over the /legal controls) plus the two routine tick tools
         # the daily legal jobs fire.
+        # Travel's white-label clients + group trips (nomorals/travel/)
+        # are the same shape as books/archives/files/matching — an
+        # out-of-package organ loaded by dotted name so the registry
+        # (L4) never statically imports it (L5).  Both register()
+        # functions existed but were never loaded: the travelclient
+        # tool was dead (and would have crashed on load — it passed
+        # a Capability() instance and a `capabilities=` kwarg the
+        # registry never accepted), and the gtrip tool was a stub
+        # that called control_gtrip with no chat, which refuses
+        # everything outside a group.  Both are fixed and loaded
+        # here: travelclient covers every verb its description
+        # promises; gtrip takes group=<platform:chat_id>.
+        for _travel_mod in ("nomorals.travel.whitelabel",
+                            "nomorals.travel.groups"):
+            try:
+                _mod = _importlib.import_module(_travel_mod)
+                _mod.register(self)
+            except Exception as exc:  # noqa: BLE001
+                _log.warning("tool module %r failed to register: %s: %s",
+                             _travel_mod, type(exc).__name__, exc)
+                self._failed_modules.append({
+                    "module": _travel_mod,
+                    "error": f"{type(exc).__name__}: {exc}",
+                })
         try:
             _legal = _importlib.import_module("nomorals.legal.tools")
             _legal.register(self)

@@ -25,13 +25,17 @@ machine-translated catalog contributions.
 
 First consumer (the plan's deliberate pick): the community group
 surfaces — ``community/groups.py`` membership messages render from
-these catalogs.  CLI surfaces follow in a later pass.
+these catalogs.  Surfaces landed in the i18n standalone round:
+``/i18n`` chat control, ``nm i18n``, the ``i18n`` brain tool, and
+the formatting rung below.
 
-Honest limit, recorded: Python's stdlib carries no ICU, so number
-and date *formatting* is plain interpolation (``{count}`` renders
-the integer as given, no locale grouping) until a formatting rung
-earns its place; message selection, plurals and fallback — the
-parts that change meaning — are fully rule-driven here.
+Formatting rung (``i18n/format.py``): stdlib-only, no ICU —
+per-locale number grouping (incl. Indian grouping for ``hi``),
+Arabic-Indic digits, month-name tables for all 16 locales,
+short-date orders, 12/24-hour clocks, currency symbols and
+percent spacing.  No ICU still means no locale-aware collation
+or unit/relative-time formatting — those stay out of scope, and
+``pcm`` borrows English month names (documented in the module).
 """
 
 from __future__ import annotations
@@ -44,6 +48,19 @@ from .bidi import (
     isolate,
     ltr,
     strip_isolates,
+)
+from .control import USAGE as I18N_USAGE
+from .control import control_i18n
+from .format import (
+    FORMAT_LOCALES,
+    format_currency,
+    format_date,
+    format_datetime,
+    format_info,
+    format_number,
+    format_percent,
+    format_time,
+    supported_format_locales,
 )
 from .catalog import (
     Catalog,
@@ -141,4 +158,15 @@ __all__ = [
     "isolate",
     "ltr",
     "strip_isolates",
+    "FORMAT_LOCALES",
+    "format_currency",
+    "format_date",
+    "format_datetime",
+    "format_info",
+    "format_number",
+    "format_percent",
+    "format_time",
+    "supported_format_locales",
+    "control_i18n",
+    "I18N_USAGE",
 ]

@@ -33,6 +33,9 @@ from .commands.paper_reader import _cmd_readpaper
 from .commands.soundtrack import _cmd_soundtrack
 from .commands.soundscape import _cmd_soundscape
 from .commands.flight import _cmd_flight
+from .commands.i18n import _cmd_i18n
+from .commands.location import _cmd_location
+from .commands.travel import _cmd_travel
 from .commands.breach import _cmd_breach
 from .commands.scam import _cmd_scam
 from .commands.burn import _cmd_burn
@@ -752,6 +755,9 @@ _COMMANDS: dict[str, _CommandSpec] = {
     "soundtrack": _CommandSpec(_cmd_soundtrack),
     "soundscape": _CommandSpec(_cmd_soundscape),
     "flight": _CommandSpec(_cmd_flight),
+    "i18n": _CommandSpec(_cmd_i18n),
+    "location": _CommandSpec(_cmd_location),
+    "travel": _CommandSpec(_cmd_travel),
     "breach": _CommandSpec(_cmd_breach),
     "scam": _CommandSpec(_cmd_scam, needs_context=False),
     "burn": _CommandSpec(_cmd_burn),

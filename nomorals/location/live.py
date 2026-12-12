@@ -65,6 +65,7 @@ from .privacy import ConsentStore, default_location_root
 __all__ = [
     "SCOPE_LIVE_SHARE", "PRECISIONS", "STALE_AFTER_S", "MAX_SHARE_S",
     "LiveLocationError", "ShareSession", "LiveLocationBroker", "coarsen",
+    "configured_max_share_s", "configured_stale_after_s",
 ]
 
 #: The ConsentStore scope every live share rides.  A grant for any
@@ -80,8 +81,51 @@ _PRECISION_PLACES = {"exact": None, "neighborhood": 2, "city": 1}
 #: A supplied fix older than this at evaluation time is stale.
 STALE_AFTER_S = 900.0
 
-#: One share is time-boxed; a day is the longest single box.
+#: One share used to be time-boxed at a day.  The cap is now
+#: configurable (see :func:`configured_max_share_s`):
+#: ``NM_LOCATION_MAX_SHARE_S`` sets the ceiling in seconds, ``0``
+#: means no ceiling — unlimited, the standing default.  The
+#: constant stays as the documented previous ceiling for callers
+#: that pass an explicit ``max_share_s`` of their own.
 MAX_SHARE_S = 86_400.0
+
+
+def configured_max_share_s() -> float:
+    """The live-share ceiling in seconds from the environment.
+
+    ``NM_LOCATION_MAX_SHARE_S``: seconds, ``0`` = unlimited
+    (the default — no hard cap; consent + an explicit TTL per
+    share remain the gates).  Unparseable values fall back to
+    unlimited rather than refusing a share for a typo.
+    """
+    import os
+
+    raw = os.environ.get("NM_LOCATION_MAX_SHARE_S", "").strip()
+    if not raw:
+        return 0.0
+    try:
+        value = float(raw)
+    except ValueError:
+        return 0.0
+    return max(0.0, value)
+
+
+def configured_stale_after_s() -> float:
+    """How old a supplied fix may be before it counts as stale.
+
+    ``NM_LOCATION_STALE_AFTER_S``: seconds, default 900; ``0`` =
+    never stale.  Unparseable values fall back to the default.
+    """
+    import os
+
+    raw = os.environ.get("NM_LOCATION_STALE_AFTER_S", "").strip()
+    if not raw:
+        return STALE_AFTER_S
+    try:
+        value = float(raw)
+    except ValueError:
+        return STALE_AFTER_S
+    return max(0.0, value)
 
 #: Session states.  Everything but "active" is terminal.
 STATE_ACTIVE = "active"
@@ -161,7 +205,9 @@ class LiveLocationBroker:
     def __init__(self, root: Path | str | None = None, *,
                  consent: ConsentStore | None = None,
                  clock: ClockFn | None = None,
-                 sender: SenderFn | None = None) -> None:
+                 sender: SenderFn | None = None,
+                 max_share_s: float | None = None,
+                 stale_after_s: float | None = None) -> None:
         self.root = (Path(root) if root is not None
                      else default_location_root())
         self.root.mkdir(parents=True, exist_ok=True)
@@ -169,6 +215,14 @@ class LiveLocationBroker:
             else ConsentStore(self.root)
         self._clock = clock if clock is not None else time.time
         self._sender = sender
+        #: Ceiling on one share's TTL in seconds; 0 = unlimited.
+        #: ``None`` reads ``NM_LOCATION_MAX_SHARE_S`` (default 0).
+        self.max_share_s = (configured_max_share_s()
+                            if max_share_s is None else max(0.0, max_share_s))
+        #: A supplied fix older than this is stale; 0 = never stale.
+        self.stale_after_s = (configured_stale_after_s()
+                              if stale_after_s is None
+                              else max(0.0, stale_after_s))
 
     # -- persistence ---------------------------------------------------
 
@@ -241,10 +295,11 @@ class LiveLocationBroker:
         ttl = float(ttl_s)
         if ttl <= 0:
             raise LiveLocationError("a live share needs a positive TTL")
-        if ttl > MAX_SHARE_S:
+        if self.max_share_s > 0 and ttl > self.max_share_s:
             raise LiveLocationError(
-                f"a single live share is capped at {MAX_SHARE_S:.0f}s "
-                f"(24h); asked for {ttl:.0f}s")
+                f"a single live share is capped at {self.max_share_s:.0f}s "
+                f"by NM_LOCATION_MAX_SHARE_S; asked for {ttl:.0f}s "
+                f"(set it to 0 for no cap)")
         self._consent.check(str(subject), SCOPE_LIVE_SHARE)
         now = self._clock()
         session = ShareSession(
@@ -357,7 +412,7 @@ class LiveLocationBroker:
             return self._record(now, session.subject, session,
                                 "withheld", "consent-denied", payload,
                                 age_s, source, ())
-        if age_s > STALE_AFTER_S:
+        if self.stale_after_s > 0 and age_s > self.stale_after_s:
             return self._record(now, session.subject, session,
                                 "withheld", "stale-update", payload,
                                 age_s, source, ())

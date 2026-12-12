@@ -1729,8 +1729,14 @@ def control_gtrip(tail: str, context: Any = None, chat: Any = None,
 
 
 def register(registry: Any) -> None:
-    """Tool hook: ``gtrip`` — group travel stack (group chats only)."""
-    from ..core.policy import Capability
+    """Tool hook: ``gtrip`` — group travel stack (group chats only).
+
+    The brain drives a group trip by naming the group:
+    ``gtrip(action="list", group="telegram:<chat_id>")`` — the
+    group key is the same ``platform:chat_id`` the chat surface
+    scopes state under, so tool and chat read one store.
+    """
+    from types import SimpleNamespace
 
     @registry.register(
         "gtrip",
@@ -1739,10 +1745,27 @@ def register(registry: Any) -> None:
                      " minimized settle-up, recorded payments, per-person"
                      " budgets with progress bars, per-traveler flight legs,"
                      " proposals vs agreed items, merged itinerary."
-                     " Group chats only; group-scoped state."),
-        capability=Capability("community.miniapp"),
+                     " Group chats only; group-scoped state. Pass"
+                     " group=<platform:chat_id> (e.g. telegram:123) —"
+                     " without a group the tool says so instead of"
+                     " touching the wrong room."),
+        capability="community.miniapp",
     )
     def _gtrip_tool(ctx: Any, action: str = "help",
                     **kwargs: Any) -> str:
-        _ = ctx, kwargs
-        return control_gtrip(action if action != "help" else "")
+        group = str(kwargs.get("group", "") or "").strip()
+        if not group:
+            return ("group trips live in a group — pass "
+                    "group=<platform:chat_id>, e.g. "
+                    "gtrip(action=\"list\", group=\"telegram:123\"), or "
+                    "use /gtrip in the group chat itself.")
+        platform, _, chat_id = group.partition(":")
+        chat = SimpleNamespace(platform=platform or "chat",
+                               id=chat_id or group, kind="group")
+        # action is the /gtrip sub-verb; tail is the words after it,
+        # exactly as typed after /gtrip in chat.
+        tail = str(kwargs.get("tail", "") or "").strip()
+        full = f"{action} {tail}".strip() if action != "help" else tail
+        sender = str(kwargs.get("sender", "") or "owner")
+        return control_gtrip(full, context=ctx, chat=chat,
+                             sender_id=sender, sender=sender)

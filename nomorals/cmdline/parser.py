@@ -79,6 +79,9 @@ CLI_ALIASES: dict[str, list[str]] = {
     "soundtrack": [],
     "soundscape": [],
     "flight": [],
+    "i18n": [],
+    "location": [],
+    "travel": [],
     "breach": [],
     "scam": [],
     "burn": [],
@@ -6285,6 +6288,91 @@ def _parser() -> argparse.ArgumentParser:
     flight_p.add_argument("flight_rest", nargs="*", default=[],
                           help="action arguments (destination, expect-epoch, box)")
     flight_p.add_argument("--json", action="store_true",
+                          help="Output as JSON")
+
+    i18n_p = sub.add_parser(
+        "i18n", aliases=CLI_ALIASES["i18n"],
+        help="catalog translations, plurals, locale formatting",
+        description=("nm i18n [status]\\n"
+                     "nm i18n locales\\n"
+                     "nm i18n translate <locale> <key> [name=value …] [count=N]\\n"
+                     "nm i18n plural <locale> <key> <count>\\n"
+                     "nm i18n check\\n"
+                     "nm i18n format number <locale> <value> [decimals=N]\\n"
+                     "nm i18n format date <locale> <YYYY-MM-DD> [short|medium|long]\\n"
+                     "nm i18n format currency <locale> <amount> [CODE]\\n"
+                     "nm i18n format percent <locale> <0.125>\\n"
+                     "nm i18n bridge <pack>\\n"
+                     "nm i18n mt <locale>\\n"
+                     "The i18n organ from the console — the same control "
+                     "as /i18n and the i18n brain tool, over the same "
+                     "pinned catalogs. A key no catalog carries renders "
+                     "as its English source string and says so."),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    i18n_p.add_argument("i18n_action", nargs="?", default="status",
+                        help="status | locales | translate | plural | check | format | bridge | mt")
+    i18n_p.add_argument("i18n_rest", nargs="*", default=[],
+                        help="action arguments")
+    i18n_p.add_argument("--json", action="store_true",
+                        help="Output as JSON")
+
+    location_p = sub.add_parser(
+        "location", aliases=CLI_ALIASES["location"],
+        help="consent-gated location: fences, reminders, pins, live shares",
+        description=("nm location [status]\\n"
+                     "nm location consent [grant|revoke <scope>]\\n"
+                     "nm location fence add circle <lat,lon> <radius_m> <label>\\n"
+                     "nm location fence add polygon <lat,lon>;<lat,lon>;… <label>\\n"
+                     "nm location fence list | nm location fence remove <id|label>\\n"
+                     "nm location remind <fence> <enter|exit> <message>\\n"
+                     "nm location reminders | nm location unremind <id> | nm location rearm <id>\\n"
+                     "nm location pin <lat,lon>\\n"
+                     "nm location share start <chat> <minutes> [precision]\\n"
+                     "nm location share stop [id] | nm location share status | nm location share decisions [N]\\n"
+                     "Consent-gated location primitives, never tracking: "
+                     "every pin is a location the owner supplied. The "
+                     "same control as /location and the location brain "
+                     "tool, over the same stores /map fence and /map "
+                     "share use."),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    location_p.add_argument("location_action", nargs="?", default="status",
+                            help="status | consent | fence | remind | reminders | unremind | rearm | pin | share")
+    location_p.add_argument("location_rest", nargs="*", default=[],
+                            help="action arguments")
+    location_p.add_argument("--json", action="store_true",
+                            help="Output as JSON")
+
+    travel_p = sub.add_parser(
+        "travel", aliases=CLI_ALIASES["travel"],
+        help="travel organ: price watchers, trips, visa, airports, clients, group trips",
+        description=("nm travel [status]\\n"
+                     "nm travel watch add <ORIGIN> <DEST> <YYYY-MM-DD> [target <kobo>] [threshold <pct>] [notify <drop|rise|any>]\\n"
+                     "nm travel watches | nm travel unwatch <id> | nm travel check [id]\\n"
+                     "nm travel history <id> [days] | nm travel forecast <id> | nm travel grid <ORIGIN> <DEST> <date> [days]\\n"
+                     "nm travel trip list | nm travel trip <id> | nm travel trip add <text>\\n"
+                     "nm travel trip status|timeline|conflicts|packing|ics|docs|delete <id>\\n"
+                     "nm travel visa <ORIGIN> <DEST> <PASSPORT> | nm travel visa <trip_id> <passport>\\n"
+                     "nm travel airports | nm travel airports <IATA> | nm travel airports refresh\\n"
+                     "nm travel client list | nm travel client create <name> | nm travel client ask <id> <q>\\n"
+                     "nm travel client knowledge <id> <title> | <text> | nm travel client spend <id>\\n"
+                     "nm travel client onboard <id> | nm travel client templates | nm travel client template <kind> [name]\\n"
+                     "nm travel client escalate <text>\\n"
+                     "nm travel gtrip <…> --group <platform:chat_id>\\n"
+                     "The whole travel organ from the console — the same "
+                     "control as the travel brain tool. Prices are "
+                     "advisory; visa answers come from the curated table "
+                     "only."),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    travel_p.add_argument("travel_action", nargs="?", default="status",
+                          help="status | watch | watches | unwatch | check | history | forecast | grid | trip | visa | airports | client | gtrip")
+    travel_p.add_argument("travel_rest", nargs="*", default=[],
+                          help="action arguments")
+    travel_p.add_argument("--group", default="",
+                          help="group key for gtrip verbs, e.g. telegram:123")
+    travel_p.add_argument("--json", action="store_true",
                           help="Output as JSON")
 
     breach_p = sub.add_parser(

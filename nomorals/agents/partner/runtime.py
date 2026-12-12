@@ -4480,6 +4480,21 @@ class PartnerRuntime(
                 except Exception as exc:  # noqa: BLE001 - optional
                     _log.warning("flight track job not registered: %s",
                                  exc)
+                # Travel: the price-watch tick (daily 07:00 — armed
+                # flight-price watchers checked against Duffel; one
+                # alert per drop level, silent otherwise).  The
+                # seam existed (``travel.watchers.ensure_schedule``)
+                # but was never called in production — the daily
+                # job simply never ran.  Idempotent by name.
+                try:
+                    from ...travel.watchers import ensure_schedule \
+                        as ensure_price_watch_schedule
+
+                    ensure_price_watch_schedule(
+                        self._scheduler, context=self.context)
+                except Exception as exc:  # noqa: BLE001 - optional
+                    _log.warning("price watch job not registered: %s",
+                                 exc)
                 # Commerce: the price-history tick (daily 07:00 —
                 # armed retail price watches checked against the
                 # live shopping engine; one alert per drop level /
@@ -15842,6 +15857,21 @@ class PartnerRuntime(
             from ...travel.whitelabel import _control_travelclient
             return _control_travelclient(self, command.tail or arg,
                                          chat_key=chat_key)
+        if kind == "i18n":
+            if message is not None and not self._is_operator(message):
+                return "that one's just for the owner."
+            return self._control_i18n(command.tail or arg,
+                                      chat_key=chat_key)
+        if kind == "location":
+            if message is not None and not self._is_operator(message):
+                return "that one's just for the owner."
+            return self._control_location(command.tail or arg,
+                                          chat_key=chat_key)
+        if kind == "travel":
+            if message is not None and not self._is_operator(message):
+                return "that one's just for the owner."
+            return self._control_travel(command.tail or arg,
+                                        chat_key=chat_key)
         if kind == "tts":
             return self._control_tts(command.tail or arg, chat_key=chat_key)
         if kind == "sing":

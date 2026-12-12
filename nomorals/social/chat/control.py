@@ -802,6 +802,9 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "untrack": (1, None),     # /untrack <watch_id>
     "trip": (0, None),        # /trip | /trip <id> | /trip add <text> | /trip calendar <id> | /trip docs <id>
     "travelclient": (0, None),  # /travelclient create <name> | knowledge <id> <title> | <text> | ask <id> <q> | spend <id> | list | viki [airline]
+    "i18n": (0, None),         # /i18n | /i18n locales | /i18n translate <locale> <key> [k=v …] | /i18n plural <locale> <key> <count> | /i18n check | /i18n format … | /i18n bridge <pack> | /i18n mt <locale>
+    "location": (0, None),     # /location | /location consent [grant|revoke <scope>] | /location fence … | /location remind … | /location pin <lat,lon> | /location share …
+    "travel": (0, None),       # /travel | /travel watch add <orig> <dest> <date> [threshold N] | /travel watches | /travel unwatch <id> | /travel check [id] | /travel trip … | /travel visa … | /travel airports … | /travel client … | /travel gtrip …
     "recall": (0, None),     # /recall [query] — what she has stored
     "forget": (1, None),     # /forget <id or description>
     "memories": (0, None),   # /memories [name|dashboard|health|explain <id>|tombstones|restore <id>|weights|tune k=v|maintain|...]
@@ -4026,6 +4029,18 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
               "usage": "/travelclient create <name> | /travelclient knowledge <id> <title> | <text> | /travelclient ask <id> <q> | /travelclient spend <id> | /travelclient list | /travelclient viki [airline]",
               "example": "/travelclient viki ValueJet",
               "related": "/track"},
+    "i18n": {"what": "catalog translations, plurals and locale formatting — the i18n organ's own surface (the `i18n` brain tool and `nm i18n` are the same control). /i18n shows status + coverage across the 16 catalog locales; translate renders one catalog key in a locale and names the locale that actually served it (a key no catalog carries renders as its English source string and says so — a translation is never invented); plural picks the CLDR form for a count; check runs the checker gate; format renders numbers/dates/currency/percent in a locale's shape; bridge maps a family region pack to i18n locales + the translation-ladder code for each. Machine translation itself stays on the `translate` tool / llm ladder. Owner-only.",
+              "usage": "/i18n | /i18n locales | /i18n translate <locale> <key> [name=value …] [count=N] | /i18n plural <locale> <key> <count> | /i18n check | /i18n format number <locale> <value> [decimals=N] | /i18n format date <locale> <YYYY-MM-DD> [short|medium|long] | /i18n format currency <locale> <amount> [CODE] | /i18n format percent <locale> <0.125> | /i18n bridge <pack> | /i18n mt <locale>",
+              "example": "/i18n translate yo \"Welcome to **{group}**!\" group=Lagos   ·   /i18n format number de 1234567.89",
+              "related": "/translate /map"},
+    "location": {"what": "consent-gated location primitives — the location organ's own surface (the `location` brain tool and `nm location` are the same control). Fences, reminders, supplied-pin evaluation and live shares over the same stores `/map fence` and `/map share` use; nothing here polls GPS and every evaluation takes a location the owner supplied. Consent is opt-in per scope (geofence / reminders / live-share) and re-checked at evaluation time; adding a fence grants the geofence scope, a reminder grants reminders. Live shares ride the same NM_MAPS_LIVE_SHARE gate as `/map share`; the share ceiling is NM_LOCATION_MAX_SHARE_S (0 = unlimited). Owner-only.",
+              "usage": "/location | /location consent [grant|revoke <scope>] | /location fence add circle <lat,lon> <radius_m> <label> | /location fence add polygon <lat,lon>;<lat,lon>;… <label> | /location fence list | /location fence remove <id|label> | /location remind <fence> <enter|exit> <message> | /location reminders | /location unremind <id> | /location rearm <id> | /location pin <lat,lon> | /location share start <chat> <minutes> [precision] | /location share stop [id] | /location share status | /location share decisions [N]",
+              "example": "/location fence add circle 6.5244,3.3792 500 home   ·   /location pin 6.5244,3.3792",
+              "related": "/map /trip"},
+    "travel": {"what": "the whole travel organ on one verb — the unified travel control (the `travel` brain tool and `nm travel` are the same control). Price watchers (Duffel fares, honest no-provider reporting), auto-itineraries from booking confirmations, visa advisory, the airport dataset, white-label clients, and group trips. The older verbs stay: /track + /untrack for watchers, /trip for itineraries, /gtrip for group trips, /travelclient for white-label. Owner-only.",
+              "usage": "/travel | /travel watch add <orig> <dest> <date> [threshold N] | /travel watches | /travel unwatch <id> | /travel check [id] | /travel history <id> | /travel forecast <id> | /travel grid <orig> <dest> <date…> | /travel trip list | /travel trip <id> | /travel trip add <text> | /travel trip status <id> | /travel trip timeline <id> | /travel trip conflicts <id> | /travel trip packing <id> | /travel trip ics <id> | /travel trip docs <id> | /travel trip delete <id> | /travel visa <origin> <dest> <passport> | /travel visa <trip_id> <passport> | /travel airports [status|refresh|<IATA>] | /travel client list | /travel client create <name> | /travel client ask <id> <q> | /travel client knowledge <id> <title> | <text> | /travel client spend <id> | /travel client onboard <id> | /travel client stats <id> | /travel client docs <id> | /travel client templates | /travel client template <kind> <name> | /travel client escalate <text> | /travel gtrip …",
+              "example": "/travel watch add LOS LHR 2027-01-15 threshold 5   ·   /travel visa NG GH NG",
+              "related": "/track /trip /gtrip /travelclient"},
     "health": {"what": "patient-side health timeline — your own log of symptoms, visits, meds, measurements. Tracking only; not medical advice. Plus biometric coaching: /health ask, /health readiness, /health week (HealthKit/Health Connect data).",
                "usage": "/health log <text> | /health timeline | /health summary [days] | /health route <symptoms> | /health costs | /health prep [symptoms] | /health visited <notes>",
                "example": "/health route headache and fever since morning",
@@ -6022,7 +6037,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
     ("voice & vision",
      ["tts", "speak", "stt", "voice", "look", "image", "lens",
       "vision", "voices", "clonevoice", "sing", "translate", "tl",
-      "sentence"]),
+      "i18n", "sentence"]),
     ("tools & automation",
      ["schedule", "db", "storage", "artifact", "api", "proxy", "tor", "onion", "combo", "enum", "recon", "subbrute", "chain", "disclose", "seed", "bin", "toolhub", "workspace", "record", "macro", "file", "files",
       "publish", "notify", "proactive", "mission", "features", "decode", "cookies", "cookielab", "cipher",
@@ -6032,7 +6047,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "trello", "exness", "stripe", "sec", "security", "guardrails", "content", "drafts", "day", "calendar", "repurpose",
       "engage", "cases", "runs", "craft", "webgame", "worldmodel", "glossary", "read", "tempmail",
       "checkmail", "vnumber", "checksms", "browser", "takeover", "paper", "backup", "env", "mesh",
-      "hubserver", "native", "offline", "devonos", "powerplan", "datasci", "integrations", "trigger", "sync"]),
+      "hubserver", "native", "offline", "devonos", "powerplan", "datasci", "integrations", "trigger", "sync", "location", "travel"]),
     ("platform control — updates & restarts",
      ["update", "pull", "deploy", "restart"]),
     ("groups & communities",

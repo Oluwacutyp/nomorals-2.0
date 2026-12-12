@@ -1426,6 +1426,36 @@ class RuntimeMemoryMixin:
                     "/trip calendar <id> | /trip docs <id>")
         return builder.summary(trip.id)
 
+    def _control_i18n(self, tail: str, *, chat_key: str = "") -> str:
+        """The /i18n reply — the shared i18n control (same words as
+        ``nm i18n`` and the ``i18n`` brain tool).  Owner-only."""
+        from ...i18n.control import control_i18n
+
+        return control_i18n(tail, context=getattr(self, "context", None),
+                            chat_key=chat_key)
+
+    def _control_location(self, tail: str, *, chat_key: str = "") -> str:
+        """The /location reply — the shared location control (same
+        words as ``nm location`` and the ``location`` brain tool).
+        Consent-gated primitives over the same stores ``/map fence``
+        and ``/map share`` use.  Owner-only."""
+        from ...location.control import control_location
+
+        return control_location(
+            tail, context=getattr(self, "context", None),
+            chat_key=chat_key)
+
+    def _control_travel(self, tail: str, *, chat_key: str = "") -> str:
+        """The /travel reply — the shared travel control (same words
+        as ``nm travel`` and the ``travel`` brain tool).  Price
+        watchers, itineraries, visa, airports, white-label clients
+        and group trips on one verb.  Owner-only."""
+        from ...travel.control import control_travel
+
+        return control_travel(
+            tail, context=getattr(self, "context", None),
+            chat_key=chat_key)
+
     def _resolve_gcal(self) -> Any:
         """Connected GCalendarConnector or None.
 

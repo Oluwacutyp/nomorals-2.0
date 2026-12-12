@@ -1,6 +1,19 @@
 """Travel: price watchers (build-map #71) + auto itineraries (#72)
 + white-label clients (#73) + group travel stack (#74)
-+ display rules (#75)."""
++ display rules (#75).
+
+One unified control over the whole organ — ``travel/control.py``
+(``control_travel``) — shared by ``nm travel`` and the ``travel``
+brain tool; chat keeps ``/flight``, ``/trip``, ``/gtrip`` and
+``/travelclient`` over the same stores.  The price-watcher's daily
+job (``watchers.ensure_schedule``) is registered at runtime boot.
+Caps are configurable with unlimited defaults:
+``NM_TRAVEL_REFRESH_MAX_ROWS`` / ``NM_TRAVEL_REFRESH_MAX_DROPPED_FRACTION``
+(airport refresh), ``NM_TRAVEL_LIVE_MAX_AGE_S``,
+``NM_TRAVEL_TRACK_MAX_AGE_S`` / ``NM_TRAVEL_TRACK_MAX_POINTS``
+(flight tracking)."""
+from .control import USAGE as TRAVEL_USAGE
+from .control import control_travel
 from .display import (
     format_with_budget, points_vs_cash, multi_origin_search,
     format_multi_origin, LoyaltyProgram,
@@ -48,6 +61,7 @@ from .airports import (
 )
 
 __all__ = [
+    "control_travel", "TRAVEL_USAGE",
     "PriceWatcher", "PriceWatch", "PriceAlert", "PricePoint",
     "PRICE_WATCH_ACTION", "ensure_schedule", "check_all",
     "parse_watch_request", "format_alert",

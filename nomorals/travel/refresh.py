@@ -131,11 +131,43 @@ def next_refresh_run(now: float | None = None) -> str:
 #: good table.
 _MIN_ROWS = 5000
 _MIN_COUNTRIES = 100
+#: Validation ceilings — configurable, unlimited by default:
+#: ``NM_TRAVEL_REFRESH_MAX_ROWS`` (0 = no row ceiling),
+#: ``NM_TRAVEL_REFRESH_MAX_DROPPED_FRACTION`` (1 = accept any
+#: dropped fraction).  The old hard values (50,000 rows, 5%) stay
+#: as the documented previous ceilings.
 _MAX_ROWS = 50000
 _MAX_DROPPED_FRACTION = 0.05
 #: The coordinates table carries the same 9,053 codes; its floor is
 #: the same row count (no country floor — coordinates have none).
 _MIN_COORDS = 5000
+
+
+def configured_max_rows() -> int:
+    """The refresh row ceiling from the environment (0 = unlimited)."""
+    import os
+
+    raw = os.environ.get("NM_TRAVEL_REFRESH_MAX_ROWS", "").strip()
+    if not raw:
+        return 0
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return 0
+
+
+def configured_max_dropped_fraction() -> float:
+    """The refresh dropped-fraction ceiling (1 = accept anything)."""
+    import os
+
+    raw = os.environ.get(
+        "NM_TRAVEL_REFRESH_MAX_DROPPED_FRACTION", "").strip()
+    if not raw:
+        return 1.0
+    try:
+        return min(1.0, max(0.0, float(raw)))
+    except ValueError:
+        return 1.0
 
 
 def build_mapping(text: str) -> tuple[dict[str, str], dict[str, int]]:
@@ -262,9 +294,10 @@ def validate_coords(coords: dict[str, tuple[float, float, str, str, str]],
         return "dump has no rows"
     if codes < _MIN_COORDS:
         return f"too few IATA codes: {codes} < {_MIN_COORDS}"
-    if dropped / total > _MAX_DROPPED_FRACTION:
+    max_dropped = configured_max_dropped_fraction()
+    if dropped / total > max_dropped:
         return (f"dropped {dropped} of {total} rows "
-                f"({dropped / total:.1%} > {_MAX_DROPPED_FRACTION:.0%})")
+                f"({dropped / total:.1%} > {max_dropped:.0%})")
     for code, (lat, lon, _name, _city, _country) in coords.items():
         if len(code) != 3 or not code.isalpha():
             return f"bad IATA code in coordinates: {code!r}"
@@ -284,13 +317,15 @@ def validate_mapping(mapping: dict[str, str],
         return "dump has no rows"
     if codes < _MIN_ROWS:
         return f"too few IATA codes: {codes} < {_MIN_ROWS}"
-    if codes > _MAX_ROWS:
-        return f"too many IATA codes: {codes} > {_MAX_ROWS}"
+    max_rows = configured_max_rows()
+    if max_rows > 0 and codes > max_rows:
+        return f"too many IATA codes: {codes} > {max_rows}"
     if countries < _MIN_COUNTRIES:
         return f"too few countries: {countries} < {_MIN_COUNTRIES}"
-    if dropped / total > _MAX_DROPPED_FRACTION:
+    max_dropped = configured_max_dropped_fraction()
+    if dropped / total > max_dropped:
         return (f"dropped {dropped} of {total} rows "
-                f"({dropped / total:.1%} > {_MAX_DROPPED_FRACTION:.0%})")
+                f"({dropped / total:.1%} > {max_dropped:.0%})")
     for code, country in mapping.items():
         if len(code) != 3 or not code.isalpha():
             return f"bad IATA code in mapping: {code!r}"

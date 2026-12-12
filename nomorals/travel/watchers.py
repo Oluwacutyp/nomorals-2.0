@@ -37,8 +37,11 @@ __all__ = [
     "PriceAlert",
     "PricePoint",
     "PRICE_WATCH_ACTION",
+    "PRICE_WATCH_JOB",
+    "PRICE_WATCH_TOOL",
     "ensure_schedule",
     "check_all",
+    "run_price_watch_tick_once",
     "parse_watch_request",
     "format_alert",
     "format_watches",
@@ -503,10 +506,18 @@ class PriceWatcher:
 
     def unwatch(self, watch_id: str) -> bool:
         if self._port is not None:
-            return self._port.tables["watches"].update(
-                watch_id, {"active": 0})
+            # The port's update() reports success even when no row
+            # matched — check existence first so a second unwatch
+            # (or a typo) honestly reports "no such watch". An
+            # already-inactive watch is gone too, not removable.
+            existing = self.get(watch_id)
+            if existing is None or not existing.active:
+                return False
+            return bool(self._port.tables["watches"].update(
+                watch_id, {"active": 0}))
         cur = self._db.execute(
-            "UPDATE watches SET active = 0 WHERE id = ?", (watch_id,))
+            "UPDATE watches SET active = 0 WHERE id = ? AND active = 1",
+            (watch_id,))
         self._db.commit()
         return cur.rowcount > 0
 
@@ -933,12 +944,91 @@ def run_price_watch_once(context: Any = None, *,
     return {"ok": True, "alerts": texts, "count": len(texts)}
 
 
-def ensure_schedule(scheduler: Any) -> bool:
-    """Register the daily price-watch cron on the canonical agent
-    scheduler (boot-wired); async path kept for that stack.
+def run_price_watch_tick_once(*, context: Any = None,
+                              notifier: Any = None,
+                              watcher: PriceWatcher | None = None
+                              ) -> dict[str, Any]:
+    """One daily price-watch run: check every active watcher, publish
+    one owner note per alert.  Never raises; a run with no fare
+    provider answering reports ``alerts: 0`` with the reason named
+    instead of inventing prices.  ``watcher`` is injectable so the
+    tick is testable without touching the production store."""
+    watcher = watcher if watcher is not None else PriceWatcher()
+    watched = watcher.list_watches()
+    alerts = watcher.check_all()
+    published = 0
+    for alert in alerts:
+        if notifier is None:
+            continue
+        try:
+            notifier.publish(
+                "price_watch",
+                title=f"✈️ fare drop: {alert.route}",
+                body=format_alert(alert))
+            published += 1
+        except Exception:  # noqa: BLE001 - one bad publish never kills the tick
+            _log.debug("price watch publish failed", exc_info=True)
+    return {"ok": True, "watched": len(watched),
+            "alerts": len(alerts), "published": published}
 
-    Returns True when a job was (or is already) registered.
+
+#: The agents-scheduler job name + the tick tool it dispatches to
+#: (the flight-track shape: ``scheduler.add(name, spec, "tool",
+#: {"tool": TOOL})`` — the tick tool lives in tools/autonomy.py
+#: beside ``__flight_track_tick__``).
+PRICE_WATCH_TOOL = PRICE_WATCH_TICK_TOOL
+
+
+def ensure_schedule(scheduler: Any, *, context: Any = None,
+                    spec: str = WATCH_CRON) -> bool:
+    """Register the daily price-watch job. Idempotent by name.
+
+    The seam used to be doubly dead: it was never called in
+    production, AND it was written against the DB scheduler's
+    ``schedule_cron`` — the runtime's scheduler (``agents``) has
+    no such method, so the call would have failed silently even
+    if wired.  This version follows the flight-track shape the
+    runtime actually runs: ``scheduler.add`` with a ``tool``
+    payload naming the ``__price_watch_tick__`` tool (registered
+    in ``tools/autonomy.py`` beside ``__flight_track_tick__``),
+    a stale spec replaced, a matching job returned untouched.
+    A scheduler that only speaks the DB shape
+    (``schedule_cron`` + ``register_action``) gets the cron row
+    AND its action handler — the old code registered the row
+    with no handler, so the job fired into the void.  Returns
+    True when a job was (or is already) registered.
     """
+    if scheduler is None:
+        return False
+    import contextlib
+
+    add = getattr(scheduler, "add", None)
+    if callable(add):
+        try:
+            for job in scheduler.list_jobs() or []:
+                if isinstance(job, dict):
+                    name, job_spec, job_id = (job.get("name"),
+                                              job.get("spec"),
+                                              job.get("id"))
+                else:
+                    name = getattr(job, "name", None)
+                    job_spec = getattr(job, "spec", None)
+                    job_id = getattr(job, "id", None)
+                if name != PRICE_WATCH_JOB:
+                    continue
+                if job_spec == spec:
+                    return True
+                with contextlib.suppress(Exception):
+                    scheduler.remove(job_id)
+                break
+            scheduler.add(PRICE_WATCH_JOB, spec, "tool",
+                          {"tool": PRICE_WATCH_TOOL, "args": {}},
+                          routine=True)
+            return True
+        except Exception:  # noqa: BLE001 - best-effort registration
+            _log.debug("ensure_schedule failed", exc_info=True)
+            return False
+    # DB-scheduler shape: cron row + action handler, both halves.
     try:
         from ..scheduler.ensure import ensure_job, is_canonical_scheduler
 
@@ -949,6 +1039,26 @@ def ensure_schedule(scheduler: Any) -> bool:
                        routine=True)
             return True
         import asyncio
+
+        register = getattr(scheduler, "register_action", None)
+        if callable(register):
+            def _handler(**parameters: Any) -> dict[str, Any]:
+                from ..agents.notifier import Notifier
+
+                note = None
+                if context is not None:
+                    try:
+                        note = Notifier(context)
+                    except Exception:  # noqa: BLE001 - publish is best-effort
+                        note = None
+                return run_price_watch_tick_once(context=context,
+                                                 notifier=note)
+
+            try:
+                register(PRICE_WATCH_ACTION, _handler)
+            except Exception:  # noqa: BLE001 - a scheduler without actions
+                _log.debug("price watch action not registered",
+                           exc_info=True)
 
         async def _ensure() -> bool:
             jobs = []

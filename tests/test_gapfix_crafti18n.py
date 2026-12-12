@@ -910,6 +910,10 @@ def test_tool_count_unchanged():
     # grows in place.  (Lane 115's count pins at 786; the parent
     # re-bases this pin if lane 115 ships first — rebased here: 789
     # after D5 (walabel) added whatsapp_account_label.)
+    # Re-based by the i18n/location/travel standalone round: 884 on
+    # base 4f0beb8 + 6 new tools (i18n, location, travel,
+    # travelclient, gtrip, __price_watch_tick__) = 890.
     registry = _registry()
     assert len(registry._tools) == TOOL_CENSUS  # pinned census — tests/registry_census.py
+    assert len(registry._tools) == 890
     assert "craftlibs" in registry._tools

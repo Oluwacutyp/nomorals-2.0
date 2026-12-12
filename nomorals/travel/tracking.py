@@ -88,6 +88,9 @@ __all__ = [
     "aircraft_in_area",
     "bearing_deg",
     "callsigns_for_flight",
+    "configured_live_max_age_s",
+    "configured_track_max_age_s",
+    "configured_track_max_points",
     "coords_for_iata",
     "ensure_flight_track_job",
     "eta_minutes",
@@ -112,7 +115,48 @@ OPENSKY_URL = "https://opensky-network.org/api/states/all"
 SNAPSHOT_TTL_S = 60.0
 
 #: A position this old is still presented as live; older is stale.
+#: Configurable: ``NM_TRAVEL_LIVE_MAX_AGE_S`` (0 = never stale),
+#: default 120.
 LIVE_MAX_AGE_S = 120.0
+
+
+def configured_live_max_age_s() -> float:
+    """The live/stale age ceiling from the environment (0 = never stale)."""
+    import os
+
+    raw = os.environ.get("NM_TRAVEL_LIVE_MAX_AGE_S", "").strip()
+    if not raw:
+        return LIVE_MAX_AGE_S
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        return LIVE_MAX_AGE_S
+
+
+def configured_track_max_age_s() -> float:
+    """Track-journal age ceiling (0 = keep everything)."""
+    import os
+
+    raw = os.environ.get("NM_TRAVEL_TRACK_MAX_AGE_S", "").strip()
+    if not raw:
+        return float(24 * 3600)
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        return float(24 * 3600)
+
+
+def configured_track_max_points() -> int:
+    """Track-journal points ceiling per flight (0 = unlimited)."""
+    import os
+
+    raw = os.environ.get("NM_TRAVEL_TRACK_MAX_POINTS", "").strip()
+    if not raw:
+        return 500
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return 500
 
 #: HTTP ceiling for one feed call.
 OPENSKY_TIMEOUT_S = 20.0
@@ -232,7 +276,8 @@ class AircraftState:
         age = self.age_s(now)
         if age is None:
             return "unknown"
-        return "live" if age <= LIVE_MAX_AGE_S else "stale"
+        max_age = configured_live_max_age_s()
+        return "live" if max_age == 0 or age <= max_age else "stale"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -715,12 +760,20 @@ class TrackStore:
     """
 
     _NAME = "flight_tracks.json"
+    #: Previous hard ceilings (24 h / 500 points) — now configurable
+    #: via NM_TRAVEL_TRACK_MAX_AGE_S / NM_TRAVEL_TRACK_MAX_POINTS
+    #: (0 = unlimited); the constants stay as documented defaults.
     _MAX_AGE_S = 24 * 3600
     _MAX_POINTS = 500
 
-    def __init__(self, home: Any) -> None:
+    def __init__(self, home: Any, *, max_age_s: float | None = None,
+                 max_points: int | None = None) -> None:
         self._path = Path(home) / "data" / self._NAME
         self._data = _read_json(self._path)
+        self._max_age_s = (configured_track_max_age_s()
+                           if max_age_s is None else max(0.0, max_age_s))
+        self._max_points = (configured_track_max_points()
+                            if max_points is None else max(0, max_points))
 
     def _save(self) -> None:
         with contextlib.suppress(Exception):
@@ -750,12 +803,13 @@ class TrackStore:
 
     def prune(self, *, now: float | None = None) -> None:
         now_f = float(now if now is not None else time.time())
-        cutoff = now_f - self._MAX_AGE_S
+        cutoff = now_f - self._max_age_s if self._max_age_s > 0 else 0.0
         flights = self._data.get("flights") or {}
         for entry in flights.values():
             pts = [p for p in (entry.get("points") or [])
                    if float(p.get("ts") or 0.0) >= cutoff]
-            entry["points"] = pts[-self._MAX_POINTS:]
+            entry["points"] = (pts if self._max_points == 0
+                               else pts[-self._max_points:])
 
 
 # ── the track map ────────────────────────────────────────────────────

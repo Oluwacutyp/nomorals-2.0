@@ -713,6 +713,11 @@ class FlightRegistrationTests(unittest.TestCase):
                       COMMAND_DETAILS["flight"]["usage"])
         self.assertNotIn("flight", PUBLIC_COMMANDS)
         self.assertEqual(321, len(PUBLIC_COMMANDS))
+        # Re-based by the i18n/location/travel standalone round:
+        # 319 on base 4f0beb8 (the pin had drifted to 303); this
+        # round adds no public command (i18n/location are
+        # owner-only), so the count is unchanged by it.
+        self.assertEqual(319, len(PUBLIC_COMMANDS))
         self.assertFalse(caller_may_run("flight", False))
         self.assertTrue(caller_may_run("flight", True))
         self.assertIn("/flight", list_catalog())

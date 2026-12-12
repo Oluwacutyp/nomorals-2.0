@@ -20,11 +20,21 @@ UNIVERSAL — N PACKS, NIGERIA DEFAULT, NEVER A BOUNDARY: the default
 place is Lagos, Nigeria (``primitives.DEFAULT_PLACE``). Any lat/lon
 on Earth works through the same code; no coordinate is rejected for
 not being in Nigeria.
+
+Surfaces (``control.py``): ``/location`` in chat, ``nm location``
+on the console, the ``location`` brain tool — consent, fences,
+reminders, supplied-pin evaluation and live shares over the same
+stores ``/map fence`` and ``/map share`` use.  The live-share
+ceiling is ``NM_LOCATION_MAX_SHARE_S`` (``0`` = unlimited, the
+default); staleness is ``NM_LOCATION_STALE_AFTER_S`` (``0`` =
+never stale).
 """
 
 from __future__ import annotations
 
 from . import fences, geofence, live, primitives, privacy, reminders, triggers
+from .control import USAGE as LOCATION_USAGE
+from .control import control_location, location_root
 from .fences import (
     SCOPE_GEOFENCE,
     SCOPE_REMINDERS,
@@ -54,6 +64,7 @@ from .triggers import FenceState, evaluate_update
 __all__ = [
     "geofence", "live", "fences", "privacy", "primitives", "reminders",
     "triggers",
+    "control_location", "location_root", "LOCATION_USAGE",
     "SCOPE_GEOFENCE", "SCOPE_REMINDERS",
     "FenceStore", "evaluate_fence_update",
     "new_fence_id", "new_reminder_id",
