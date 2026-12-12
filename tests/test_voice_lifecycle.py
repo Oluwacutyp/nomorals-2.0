@@ -202,7 +202,7 @@ class TestPiperLifecycleWiring(unittest.TestCase):
         status = backend.lifecycle_status()
         self.assertEqual(status["loaded"], 1)
         self.assertEqual(status["entries"][0]["key"], "default")
-        self.assertEqual(status["policy"]["max_loaded"], 4)
+        self.assertEqual(status["policy"]["max_loaded"], 0)  # unlimited default, NM_VOICE_PIPER_MAX_LOADED
         # a second voice loads through the same seam
         _write_voice(self.tmp, "en_GB-alan-medium")
         voice = VoiceProfile(name="alan",
@@ -226,11 +226,11 @@ class TestPiperLifecycleWiring(unittest.TestCase):
             _write_voice(self.tmp, stem)
             backend.synthesize(
                 "hi", VoiceProfile(name=stem, preset_id=stem))
-        # policy is 4 loaded: default + 3 of the 4 named voices
+        # unlimited by default (census #11): nothing evicted
         status = backend.lifecycle_status()
-        self.assertEqual(status["loaded"], 4)
+        self.assertEqual(status["loaded"], 5)
         states = {e["key"]: e["state"] for e in status["entries"]}
-        self.assertEqual(states["default"], "evicted")
+        self.assertEqual(states["default"], "loaded")
 
     def test_engine_reports_lifecycle(self):
         from nomorals.voice.tts import UniversalTTS

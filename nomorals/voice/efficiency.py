@@ -33,8 +33,17 @@ class SegmentCache:
     Value: (samples_array, sample_rate). Persisted to disk.
     """
 
-    def __init__(self, max_entries: int = 500, ttl_s: float = 0.0):
-        self.max_entries = max_entries
+    def __init__(self, max_entries: int | None = None,
+                 ttl_s: float = 0.0):
+        # 0 = unlimited (default); NM_VOICE_SEGMENT_CACHE_MAX_ENTRIES
+        # bounds the in-memory LRU when set > 0.
+        if max_entries is None:
+            try:
+                max_entries = max(0, int(os.environ.get(
+                    "NM_VOICE_SEGMENT_CACHE_MAX_ENTRIES", "") or 0))
+            except ValueError:
+                max_entries = 0
+        self.max_entries = max(0, int(max_entries))
         #: disk entries older than ttl_s are treated as misses (0 = forever)
         self.ttl_s = ttl_s
         self._mem: OrderedDict[str, tuple[array, int]] = OrderedDict()
@@ -86,7 +95,7 @@ class SegmentCache:
                     samples = array("h", struct.unpack(f"<{n}h", data))
                     sr = f.getframerate()
                 self._mem[key] = (samples, sr)
-                if len(self._mem) > self.max_entries:
+                if self.max_entries and len(self._mem) > self.max_entries:
                     self._mem.popitem(last=False)
                 self.hits += 1
                 return samples, sr
@@ -98,7 +107,7 @@ class SegmentCache:
     def put(self, key: str, samples: array, sample_rate: int) -> None:
         self._mem[key] = (samples, sample_rate)
         self._mem.move_to_end(key)
-        if len(self._mem) > self.max_entries:
+        if self.max_entries and len(self._mem) > self.max_entries:
             self._mem.popitem(last=False)
         # Persist to disk (best-effort)
         try:
@@ -164,7 +173,7 @@ class SegmentCache:
             self._mem[key] = (samples, sr)
             self._mem.move_to_end(key)
             n += 1
-        while len(self._mem) > self.max_entries:
+        while self.max_entries and len(self._mem) > self.max_entries:
             self._mem.popitem(last=False)
         return n
 

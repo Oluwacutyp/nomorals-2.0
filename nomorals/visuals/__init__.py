@@ -18,12 +18,14 @@ from .bridge import (
     DEFAULT_BRIDGE_PORT,
     SceneBridgeServer,
     bridge_fingerprint,
+    bridge_status,
     load_or_create_token,
     start_bridge,
     stop_bridge,
     token_path,
 )
 from .codegraph import callgraph_scene
+from .limits import visuals_limits
 from .flight import flight_duration, flight_frames
 from .idle import (
     DEFAULT_IDLE_SECONDS,
@@ -47,6 +49,13 @@ from .render import (
     render_text,
     write_live_page,
 )
+from .standalone import (
+    format_status_text,
+    render_probe,
+    run_visuals_command,
+    visuals_action,
+    visuals_status,
+)
 from .spec import (
     SceneSpecError,
     auto_layout,
@@ -56,17 +65,13 @@ from .spec import (
 from .tags import ParsedTags, Tag, parse_tags, strip_tags, tags_to_annotations
 
 __all__ = [
-    "Annotation",
-    "AnnotationBoard",
     "DEFAULT_BRIDGE_PORT",
     "DEFAULT_IDLE_SECONDS",
-    "IdleTrigger",
-    "ParsedTags",
-    "SceneBridgeServer",
-    "SceneSpecError",
-    "Tag",
+    "Annotation",
+    "AnnotationBoard",
     "auto_layout",
     "bridge_fingerprint",
+    "bridge_status",
     "callgraph_scene",
     "default_output_dir",
     "diagram_from_parts",
@@ -74,25 +79,36 @@ __all__ = [
     "ensure_visual_idle_job",
     "flight_duration",
     "flight_frames",
+    "format_status_text",
     "get_board",
     "get_idle_trigger",
+    "IdleTrigger",
     "load_or_create_token",
     "page_for_board",
     "parse_tags",
+    "ParsedTags",
     "pick_target",
     "render_dossier_png",
     "render_interactive_page",
     "render_live_html",
     "render_png",
+    "render_probe",
     "render_scene",
     "render_text",
     "run_visual_idle_tick_once",
+    "run_visuals_command",
+    "SceneBridgeServer",
+    "SceneSpecError",
     "start_bridge",
     "stop_bridge",
     "strip_tags",
+    "Tag",
     "tags_to_annotations",
     "token_path",
     "validate_scene_spec",
+    "visuals_action",
+    "visuals_limits",
+    "visuals_status",
     "write_interactive_page",
     "write_live_page",
 ]

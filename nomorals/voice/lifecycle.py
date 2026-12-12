@@ -48,6 +48,7 @@ class LifecyclePolicy:
 
     #: Maximum simultaneously loaded models; beyond it the
     #: least-recently-used *other* entry is evicted on acquire.
+    #: 0 = unlimited.
     max_loaded: int = 4
     #: Optional total budget across loaded models' declared sizes
     #: (bytes). 0 = no byte budget. Entries that declare no size
@@ -183,7 +184,8 @@ class ModelLifecycleManager:
         while True:
             loaded = [e for e in self._entries.values()
                       if e.state == "loaded"]
-            over_count = len(loaded) > self.policy.max_loaded
+            over_count = (self.policy.max_loaded > 0
+                          and len(loaded) > self.policy.max_loaded)
             total = sum(e.size_bytes for e in loaded)
             over_bytes = (self.policy.max_total_bytes > 0
                           and total > self.policy.max_total_bytes)

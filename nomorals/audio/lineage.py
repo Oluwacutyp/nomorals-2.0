@@ -65,6 +65,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from .caps import cap_int
 from .failures import record_failure
 from .fingerprint import (
     FINGERPRINT_WINDOW_SECONDS,
@@ -140,7 +141,7 @@ EDGE_MIN_BUCKET_VOTES = 4
 #: full work, and a lineage scan must see the whole work to state
 #: an accounted share over it. (Reference fingerprints stay as
 #: enrolled — see the module docstring.)
-SCAN_MAX_HASHES = 1_000_000
+SCAN_MAX_HASHES = 1_000_000  # legacy; effective: caps.lineage_max_hashes (unlimited default)
 #: Share of the analyzed work a class-1 winner's evidence window
 #: must cover before the query counts as BEING that recording
 #: (and is excluded as its own lineage source).
@@ -839,7 +840,7 @@ def scan_lineage_db(path: str | os.PathLike[str], *,
     """
     db = db or default_fingerprint_db()
     try:
-        hashes = fingerprint(path, max_hashes=SCAN_MAX_HASHES)
+        hashes = fingerprint(path, max_hashes=cap_int("lineage_max_hashes"))
     except AudioReadError as exc:
         reason = str(exc)
         receipt = LineageReceipt(

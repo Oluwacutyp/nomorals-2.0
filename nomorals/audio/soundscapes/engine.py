@@ -63,8 +63,10 @@ GREY_CONTOUR_DB: tuple[float, ...] = (
     25.0, 10.0, 2.0, -4.0, -6.0, 0.0, -3.0, -5.0, 2.0, 12.0,
 )
 
-#: Longest single render. A chat file longer than this is a transfer
-#: problem, not a soundscape — the owner loops the file instead.
+#: Legacy longest single render, kept for back-compat imports.
+#: The effective cap is NM_AUDIO_SOUNDSCAPE_MAX_DURATION_S via
+#: :mod:`nomorals.audio.caps` — 0/unlimited by default; a long
+#: render is the owner's call, never silently refused/shortened.
 MAX_DURATION_S = 300.0
 
 #: Animate drift: each slider wanders by this many dB peak.

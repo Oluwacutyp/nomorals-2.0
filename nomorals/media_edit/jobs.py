@@ -278,16 +278,27 @@ class JobManager:
                 raise MediaEditError(f"unknown media job {job_id!r}")
             return job.as_dict()
 
-    def list_jobs(self, limit: int = 20) -> list[dict[str, Any]]:
+    def list_jobs(self, limit: int | None = None) -> list[dict[str, Any]]:
+        """Newest first. ``limit=None``/0 = all jobs (no hard cap);
+        pass a positive limit to page."""
         with self._lock:
             jobs = sorted(self._jobs.values(),
                           key=lambda j: j.created_at, reverse=True)
-            return [j.as_dict() for j in jobs[:limit]]
+            if limit:
+                jobs = jobs[:limit]
+            return [j.as_dict() for j in jobs]
 
-    def wait(self, job_id: str, timeout: float = 900.0) -> dict[str, Any]:
-        """Block until the job finishes (for CLI/tests)."""
-        deadline = time.time() + timeout
-        while time.time() < deadline:
+    def wait(self, job_id: str,
+             timeout: float | None = None) -> dict[str, Any]:
+        """Block until the job finishes (for CLI/tests).
+
+        ``timeout=None`` reads NM_MEDIA_EDIT_JOB_WAIT_TIMEOUT_S;
+        0/unset = wait as long as the job takes (no hard cap)."""
+        from .limits import job_wait_timeout_s
+        if timeout is None:
+            timeout = job_wait_timeout_s()
+        deadline = time.time() + timeout if timeout else None
+        while deadline is None or time.time() < deadline:
             info = self.status(job_id)
             if info["status"] in ("done", "failed", "cancelled"):
                 return info

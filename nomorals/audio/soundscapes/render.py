@@ -50,6 +50,7 @@ from .engine import (
     wav_bytes_sha256,
     write_stereo_wav,
 )
+from ..caps import cap
 from .generators import PRESETS, resolve_generator
 from .stems import STEMS
 from .store import SoundscapeStore
@@ -194,8 +195,9 @@ def render_soundscape(home: str | os.PathLike[str], name: str, *,
     """Render a soundscape into a stereo WAV under ``home``.
 
     ``name`` is a generator id, an alias, a preset, or a saved mix.
-    ``duration_s`` over :data:`MAX_DURATION_S` raises ValueError —
-    a render that long is refused, never silently shortened.
+    ``duration_s`` is unlimited by default; when
+    ``NM_AUDIO_SOUNDSCAPE_MAX_DURATION_S`` sets a finite cap, a
+    render over it raises ValueError — refused, never shortened.
     An unknown name returns ``{"ok": False, "error": ...}`` naming
     the name and the real generators. The hearing profile is read
     from the store at ``home`` and applied automatically.
@@ -250,10 +252,13 @@ def render_soundscape(home: str | os.PathLike[str], name: str, *,
     if duration <= 0:
         return {"ok": False,
                 "error": f"duration must be positive, got {duration}"}
-    if duration > MAX_DURATION_S:
+    _max_duration = cap("soundscape_max_duration_s")
+    if _max_duration and duration > _max_duration:
         raise ValueError(
-            f"a render is capped at {int(MAX_DURATION_S)}s — asked for "
-            f"{duration:.0f}s; loop the file or use a shorter timer")
+            f"a render is capped at {_max_duration:g}s by "
+            f"NM_AUDIO_SOUNDSCAPE_MAX_DURATION_S — asked for "
+            f"{duration:.0f}s; loop the file, use a shorter timer, "
+            f"or set the cap to 0 for unlimited")
     for key, value in (sliders or {}).items():
         key = str(key).strip()
         try:
@@ -264,13 +269,17 @@ def render_soundscape(home: str | os.PathLike[str], name: str, *,
                     break
         except (TypeError, ValueError):
             pass
-        base_sliders[key] = max(-30.0, min(12.0, float(value)))
+        base_sliders[key] = max(cap("soundscape_slider_min_db"),
+                                min(cap("soundscape_slider_max_db"),
+                                    float(value)))
     applied_adjust: dict[str, float] = {}
     for key, value in (adjust or {}).items():
         key = str(key)
         if key in base_sliders:
             base_sliders[key] = max(
-                -30.0, min(12.0, base_sliders[key] + float(value)))
+                cap("soundscape_slider_min_db"),
+                min(cap("soundscape_slider_max_db"),
+                    base_sliders[key] + float(value)))
             applied_adjust[key] = float(value)
     params = dict(gen.params)
     if gen.kind == "noise":

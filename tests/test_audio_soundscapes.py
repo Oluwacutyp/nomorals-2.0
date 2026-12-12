@@ -286,9 +286,14 @@ class RenderTests(unittest.TestCase):
         self.assertGreater(tail_rms, head_rms * 0.5)
 
     def test_duration_cap_refused_honestly(self):
-        with self.assertRaises(ValueError):
-            render_soundscape(self.home, "white",
-                              duration_s=MAX_DURATION_S + 1.0)
+        # Unlimited by default (census #11); an env cap is enforced.
+        import os
+        from unittest import mock
+        with mock.patch.dict(os.environ, {
+                "NM_AUDIO_SOUNDSCAPE_MAX_DURATION_S": "10"}):
+            with self.assertRaises(ValueError):
+                render_soundscape(self.home, "white",
+                                  duration_s=11.0)
 
     def test_unknown_generator_refused(self):
         ans = render_soundscape(self.home, "hurricane", duration_s=1.0)
@@ -412,7 +417,8 @@ class RegistrationTests(unittest.TestCase):
         self.assertEqual(grouped.count("soundscape"), 1)
         self.assertIn("/soundscape", COMMAND_DETAILS["soundscape"]["usage"])
         self.assertIn("soundscape", PUBLIC_COMMANDS)
-        self.assertEqual(321, len(PUBLIC_COMMANDS))
+        from tests.registry_census import PUBLIC_COMMAND_CENSUS
+        self.assertEqual(PUBLIC_COMMAND_CENSUS, len(PUBLIC_COMMANDS))
         self.assertTrue(caller_may_run("soundscape", False))
         self.assertIn("/soundscape", list_catalog())
         cmd = parse_control("/soundscape rain")

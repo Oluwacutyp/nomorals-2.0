@@ -19,6 +19,7 @@ Works over any UniversalTTS backend. Pure stdlib audio math.
 from __future__ import annotations
 
 import math
+import os
 import re
 import tempfile
 import wave
@@ -38,35 +39,59 @@ __all__ = [
 
 _SENT_RE = re.compile(r"(?<=[.!?…])\s+(?=[A-Z0-9\"“\(\[])")
 
-# Target chunk size: long enough for prosody context, short enough that
-# autoregressive backends don't wander (LACI paper: degradation past ~500
-# words for AR models; we stay far under).
-_TARGET_CHARS = 600
-_MAX_CHARS = 1200
+# Chunk sizing is configurable, never a hard cap: 0 = unlimited (the
+# default — the whole text is one chunk, nothing is split or dropped).
+# Set NM_VOICE_LONGFORM_TARGET_CHARS / NM_VOICE_LONGFORM_MAX_CHARS to
+# chunk for autoregressive backends that wander on long inputs
+# (LACI: degradation past ~500 words; 600/1200 is a sane opt-in pair).
+def _env_chars(name: str) -> int:
+    try:
+        return max(0, int(os.environ.get(name, "") or 0))
+    except ValueError:
+        return 0
 
 
-def split_sentences(text: str) -> list[str]:
-    """Split text into sentences, then pack into ~600-char chunks."""
+def _target_chars() -> int:
+    return _env_chars("NM_VOICE_LONGFORM_TARGET_CHARS")
+
+
+def _max_chars() -> int:
+    return _env_chars("NM_VOICE_LONGFORM_MAX_CHARS")
+
+
+def split_sentences(text: str, *, max_chars: int | None = None,
+                    target_chars: int | None = None) -> list[str]:
+    """Split text into sentences, then pack into chunks.
+
+    ``max_chars``/``target_chars`` default to the
+    ``NM_VOICE_LONGFORM_*_CHARS`` env; 0 (the default) = unlimited:
+    one chunk, no sentence is ever split or dropped.
+    """
     text = re.sub(r"\s+", " ", (text or "").strip())
     if not text:
         return []
+    max_c = _max_chars() if max_chars is None else max(0, max_chars)
+    target_c = (_target_chars() if target_chars is None
+                else max(0, target_chars))
+    if not max_c and not target_c:
+        return [text]
     sentences = [s.strip() for s in _SENT_RE.split(text) if s.strip()]
     chunks: list[str] = []
     cur: list[str] = []
     cur_len = 0
     for s in sentences:
-        if cur and cur_len + len(s) > _MAX_CHARS:
+        if cur and max_c and cur_len + len(s) > max_c:
             chunks.append(" ".join(cur))
             cur, cur_len = [], 0
         # A single monster sentence gets hard-split at commas/clauses
-        while len(s) > _MAX_CHARS:
-            cut = s.rfind(",", 0, _MAX_CHARS)
-            cut = cut if cut > _MAX_CHARS // 2 else _MAX_CHARS
+        while max_c and len(s) > max_c:
+            cut = s.rfind(",", 0, max_c)
+            cut = cut if cut > max_c // 2 else max_c
             chunks.append(s[:cut].strip())
             s = s[cut:].strip()
         cur.append(s)
         cur_len += len(s)
-        if cur_len >= _TARGET_CHARS:
+        if target_c and cur_len >= target_c:
             chunks.append(" ".join(cur))
             cur, cur_len = [], 0
     if cur:

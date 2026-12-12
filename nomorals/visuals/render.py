@@ -28,6 +28,7 @@ from typing import Any
 
 from ..core.failure_store import home_dir as _devon_home_dir
 from ..core.ids import new_id
+from .limits import env_int
 from .profile import pick_target
 from .spec import SceneSpecError, validate_scene_spec
 
@@ -53,7 +54,10 @@ def _slug(title: str) -> str:
     cleaned = "".join(
         ch.lower() if ch.isalnum() else "-" for ch in (title or ""))
     cleaned = "-".join(part for part in cleaned.split("-") if part)
-    return cleaned[:40] or "scene"
+    cap = env_int("NM_VISUALS_SLUG_MAX_CHARS", 0)  # 0 = unlimited
+    if cap > 0:
+        cleaned = cleaned[:cap].strip("-")
+    return cleaned or "scene"
 
 
 def _file_name(title: str, ext: str) -> str:

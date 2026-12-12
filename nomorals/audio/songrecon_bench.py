@@ -67,6 +67,7 @@ from .fingerprint import (
     fingerprint,
     read_mono,
 )
+from .caps import subprocess_timeout
 
 BENCH_SCHEMA = "songrecon.bench/v1"
 SAMPLE_RATE = 11025
@@ -380,7 +381,7 @@ def codec_roundtrip(samples: Sequence[float], codec: str, bitrate_k: int,
                "-b:a", f"{bitrate_k}k", "-ac", "1", enc]
     else:
         raise BenchUnavailable(f"unknown codec: {codec}")
-    proc = subprocess.run(cmd, capture_output=True, timeout=120)
+    proc = subprocess.run(cmd, capture_output=True, timeout=subprocess_timeout(120))
     if proc.returncode != 0 or not os.path.isfile(enc):
         raise BenchUnavailable(
             f"ffmpeg {codec} encode failed: "
@@ -398,7 +399,7 @@ def tempo_stretch(samples: Sequence[float], factor: float,
     proc = subprocess.run(
         [ff, "-y", "-i", src, "-filter:a", f"atempo={factor}",
          "-ac", "1", "-ar", str(SAMPLE_RATE), out],
-        capture_output=True, timeout=120)
+        capture_output=True, timeout=subprocess_timeout(120))
     if proc.returncode != 0 or not os.path.isfile(out):
         raise BenchUnavailable(
             "ffmpeg atempo failed: "

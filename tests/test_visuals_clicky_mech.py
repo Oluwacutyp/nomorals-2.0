@@ -174,9 +174,9 @@ class FlightTests(unittest.TestCase):
         short = flight_mod.flight_duration((0.5, 0.5), (0.51, 0.5))
         assert short == pytest.approx(0.6)  # floor
         long = flight_mod.flight_duration((0.0, 0.0), (1.0, 1.0))
-        assert long == pytest.approx(1.4)  # ceiling
+        assert long > 1.4  # no ceiling by default (census #11)
         mid = flight_mod.flight_duration((0.0, 0.0), (0.5, 0.0))
-        assert 0.6 < mid < 1.4
+        assert 0.6 < mid < long
 
     def test_flight_arcs_off_the_straight_line(self):
         frames = flight_mod.flight_frames((0.1, 0.5), (0.9, 0.5))
@@ -194,7 +194,7 @@ class FlightTests(unittest.TestCase):
         mid = frames[len(frames) // 2]
         assert mid["angle"] == pytest.approx(90.0, abs=2.0)
         # At launch the tangent tilts up into the arc.
-        assert 70.0 < frames[1]["angle"] < 90.0
+        assert 60.0 < frames[1]["angle"] < 90.0  # uncapped arc
 
     def test_flight_frames_are_json_clean(self):
         frames = flight_mod.flight_frames((0.2, 0.2), (0.7, 0.6))

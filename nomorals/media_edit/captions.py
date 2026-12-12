@@ -199,6 +199,9 @@ _STYLE_FIELDS = (
     "BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding"
 )
 
+# Style defaults (4 words / 2 s), owner-configurable via
+# NM_MEDIA_EDIT_CAPTION_MAX_WORDS / _MAX_EVENT_S; explicit 0 disables
+# that grouping rule. Legacy names kept; live values from .limits.
 _MAX_WORDS_PER_EVENT = 4
 _MAX_EVENT_SECS = 2.0
 _SENTENCE_END = re.compile(r"[.!?…]+$")
@@ -216,14 +219,17 @@ def _ass_ts(secs: float) -> str:
 
 
 def _group_events(words: list[Word]) -> list[list[Word]]:
-    """Word-level timings → caption events: ≤4 words, ≤2 s, break on
+    """Word-level timings → caption events: ≤4 words, ≤2 s by default
+    (NM_MEDIA_EDIT_CAPTION_*; 0 disables a rule), break on
     sentence punctuation. The duration cap is pre-checked so an event
     never exceeds it (unless a single word does)."""
+    from .limits import caption_max_event_s, caption_max_words
+    max_words, max_secs = caption_max_words(), caption_max_event_s()
     events: list[list[Word]] = []
     cur: list[Word] = []
     for w in words:
-        if cur and (len(cur) >= _MAX_WORDS_PER_EVENT
-                    or (w.end - cur[0].start) >= _MAX_EVENT_SECS):
+        if cur and ((max_words and len(cur) >= max_words)
+                    or (max_secs and (w.end - cur[0].start) >= max_secs)):
             events.append(cur)
             cur = []
         cur.append(w)

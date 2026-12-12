@@ -36,6 +36,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Sequence
 from .failures import record_failure
+from .caps import subprocess_timeout
 
 _log = logging.getLogger("nomorals.audio.pipeline")
 
@@ -775,7 +776,7 @@ def _stage_master(audio: str, **kw: Any) -> dict[str, Any]:
         cmd = ["ffmpeg", "-y", "-v", "error", "-i", audio,
                "-filter:a", f"loudnorm=I={target}:TP=-1.5:LRA=11",
                "-ar", "24000", "-ac", "1", out]
-        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=subprocess_timeout(600))
         if r.returncode != 0 or not Path(out).exists():
             return {"ok": True, "audio": audio, "lufs": None,
                     "note": "mastering failed — using unmastered audio"}

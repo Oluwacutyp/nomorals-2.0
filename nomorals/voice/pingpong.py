@@ -14,6 +14,7 @@ actually was a voice note.
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -229,8 +230,16 @@ def synthesize_voice_reply(context: Any, text: str,
     text = (text or "").strip()
     if not text:
         raise ValueError("nothing to synthesize")
-    # keep voice notes short — cap at ~30s of speech
-    text = text[:600]
+    # No silent truncation by default: the whole reply is spoken.
+    # NM_VOICE_NOTE_MAX_CHARS > 0 opts into a bound (cut at a word
+    # boundary, never mid-word).
+    try:
+        _cap = max(0, int(os.environ.get(
+            "NM_VOICE_NOTE_MAX_CHARS", "") or 0))
+    except ValueError:
+        _cap = 0
+    if _cap and len(text) > _cap:
+        text = text[:_cap].rsplit(" ", 1)[0].strip() or text[:_cap]
     _progress("synthesizing")
     # Private voice first: on workstation-class profiles, use Devon's own
     # cloned voice (XTTS v2) when a voice profile is registered.  Phone /

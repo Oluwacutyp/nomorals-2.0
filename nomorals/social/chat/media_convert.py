@@ -31,8 +31,8 @@ assumed:
 
 Every conversion runs under a timeout (media_edit kills the
 process tree at the limit; chat conversions cap at
-``CONVERT_TIMEOUT_S``), refuses inputs above
-``MAX_INPUT_BYTES``, cleans its temp files, and deletes a
+NM_MEDIA_CONVERT_TIMEOUT_S, 0=unlimited), refuses inputs above
+NM_MEDIA_CONVERT_MAX_INPUT_BYTES when set, cleans its temp files, and deletes a
 partial output on failure.  Every verb fails loudly
 (ConversionError with the ffmpeg tail) and never fabricates
 an output file; a missing ffmpeg binary surfaces the shared
@@ -76,12 +76,32 @@ class ConversionError(RuntimeError):
 
 Runner = Callable[..., "subprocess.CompletedProcess[str]"]
 
-#: Chat conversions are short clips and stickers, not studio
-#: work: a two-minute ceiling per conversion, and inputs are
-#: refused above 200 MB (the studio cap in media_edit stays
-#: 500 MB for the editing organ's own verbs).
+#: Chat conversion limits are user-configurable, unlimited by
+#: default (0/unset): NM_MEDIA_CONVERT_TIMEOUT_S and
+#: NM_MEDIA_CONVERT_MAX_INPUT_BYTES. The legacy constants stay
+#: importable as the old defaults for reference; the env-reading
+#: helpers below are what the verbs enforce.
 CONVERT_TIMEOUT_S = 120.0
 MAX_INPUT_BYTES = 200 * 1024 * 1024
+
+
+def _env_limit(name: str) -> float:
+    import os
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
+        return 0.0
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        raise ConversionError(f"{name}={raw!r} is not a number")
+
+
+def convert_timeout_s() -> float:
+    return _env_limit("NM_MEDIA_CONVERT_TIMEOUT_S")
+
+
+def max_input_bytes() -> int:
+    return int(_env_limit("NM_MEDIA_CONVERT_MAX_INPUT_BYTES"))
 
 #: Animated-WebP rung bounds: a sticker is seconds long.  An
 #: "animation" past these bounds is a video wearing a sticker's
@@ -312,7 +332,7 @@ def _finish_sound_sticker(sticker: Path, audio: Any, src: Path, *,
 
 
 def _default_runner(args: list[str]) -> Any:
-    return run_ffmpeg(args, timeout=CONVERT_TIMEOUT_S)
+    return run_ffmpeg(args, timeout=convert_timeout_s() or None)
 
 
 def _require_input(src: Path | str) -> Path:
@@ -326,11 +346,12 @@ def _require_input(src: Path | str) -> Path:
     size = p.stat().st_size
     if size == 0:
         raise ConversionError(f"input file is empty: {p.name}")
-    if size > MAX_INPUT_BYTES:
+    cap = max_input_bytes()
+    if cap and size > cap:
         raise ConversionError(
-            f"{p.name} is {size // (1024 * 1024)} MB — chat "
-            f"conversions cap inputs at "
-            f"{MAX_INPUT_BYTES // (1024 * 1024)} MB")
+            f"{p.name} is {size // (1024 * 1024)} MB — over the "
+            f"{cap // (1024 * 1024)} MB chat-conversion cap "
+            "(NM_MEDIA_CONVERT_MAX_INPUT_BYTES, 0=unlimited)")
     return p
 
 

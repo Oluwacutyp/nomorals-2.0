@@ -22,7 +22,8 @@ Two caches, one eviction story each:
   carrying the output's own SHA-256, verified before any entry is
   served — a flipped byte refuses the entry by name instead of
   serving corrupt audio. Eviction is LRU by last use, under two
-  caps (200 entries / 2 GiB by default, env-overridable); the entry
+  caps (unlimited by default; NM_VOICE_CACHE_MAX_ENTRIES /
+  NM_VOICE_CACHE_MAX_BYTES bound them, 0 = unlimited); the entry
   being stored is never evicted to make room for itself.
 - :class:`ModelLoadCache` — loaded models in memory. The conversion
   path used to build a fresh executor (and a fresh
@@ -68,8 +69,10 @@ __all__ = [
     "shared_model_cache",
 ]
 
-DEFAULT_MAX_ENTRIES = 200
-DEFAULT_MAX_BYTES = 2 * 1024 * 1024 * 1024
+#: 0 = unlimited (the default). Set NM_VOICE_CACHE_MAX_ENTRIES /
+#: NM_VOICE_CACHE_MAX_BYTES to bound the cache; eviction is LRU.
+DEFAULT_MAX_ENTRIES = 0
+DEFAULT_MAX_BYTES = 0
 _STATS_FILENAME = "stats.json"
 
 
@@ -135,7 +138,7 @@ class ConversionCache:
     used first, under ``max_entries`` entries and ``max_bytes`` total
     bytes. Caps come from the constructor, else the env
     (``NM_VOICE_CACHE_MAX_ENTRIES`` / ``NM_VOICE_CACHE_MAX_BYTES``),
-    else the defaults (200 entries / 2 GiB).
+    else unlimited (0).
     """
 
     def __init__(self, cache_dir: str = "", *,

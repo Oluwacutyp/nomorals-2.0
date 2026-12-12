@@ -12,7 +12,11 @@ Overlays (what the plugin applies each tick):
 
 * ``say`` — the active line, held for its duration; the plugin
   writes it into the face channel, where the rig's text→viseme
-  path speaks it.
+  path speaks it. When a TTS backend is ready (or a synthesizer
+  is injected) the line is ALSO synthesized to audio
+  (``NM_VTUBER_SAY_TTS=auto|off``, default auto) and the wav path
+  rides the overlay/state for the show's audio track; with no
+  ready backend it stays overlay-only and says so by name.
 * ``expression`` — the active expression's blendshape weights,
   held for its duration; the plugin merges them over the posed
   frame (the act wins on the keys it names, the take's other
@@ -30,7 +34,8 @@ name — the audience never silently does nothing.
 
 from __future__ import annotations
 
-from typing import Any
+import os
+from typing import Any, Callable
 
 from ..rig.rig import RigDefinition
 from .act import Act
@@ -57,7 +62,14 @@ class ActPlayer:
     """One act, performed on one show."""
 
     def __init__(self, act: Act, character: Character,
-                 rig: RigDefinition) -> None:
+                 rig: RigDefinition, *,
+                 say_synthesizer: Callable[[str], Any] | None = None,
+                 say_tts: str | None = None) -> None:
+        # say_tts: auto (synthesize when a backend is ready) | off
+        # (overlay only). Env NM_VTUBER_SAY_TTS, explicit arg wins.
+        self._say_synthesizer = say_synthesizer
+        self._say_tts = (say_tts or os.environ.get(
+            "NM_VTUBER_SAY_TTS", "auto")).strip().lower()
         if act.character != character.name:
             raise VtuberError(
                 f"act {act.name!r} is for character "
@@ -144,6 +156,40 @@ class ActPlayer:
             if overlay is not None and now_s >= overlay["until"]:
                 setattr(self, slot, None)
 
+    def _speak(self, text: str) -> dict[str, Any]:
+        """Synthesize a say line when TTS is on and a backend is
+        ready. Never raises: failure/no-backend is named in the
+        overlay (``audio_error``) and the text overlay still holds."""
+        if self._say_tts in ("off", "overlay", "none", "0"):
+            return {"audio": None, "audio_error": "say TTS off "
+                    "(NM_VTUBER_SAY_TTS)"}
+        try:
+            if self._say_synthesizer is not None:
+                out = self._say_synthesizer(text)
+            else:
+                from ...voice.standalone import backend_matrix
+                ready = [r["name"] for r in
+                         backend_matrix()["tts"]
+                         if r["state"] == "ready"]
+                if not ready:
+                    return {"audio": None, "audio_error":
+                            "no TTS backend ready — overlay only "
+                            "(see voice_status)"}
+                from ...voice.tts import UniversalTTS
+                out = UniversalTTS(backend=ready[0]).speak(text)
+            if isinstance(out, dict):
+                path = out.get("path") or out.get("audio")
+                if path:
+                    return {"audio": str(path),
+                            "audio_backend": out.get("backend")}
+                return {"audio": None, "audio_error":
+                        str(out.get("error") or "TTS returned no audio")}
+            return {"audio": str(out)} if out else {
+                "audio": None, "audio_error": "TTS returned no audio"}
+        except Exception as exc:  # noqa: BLE001 - named, act goes on
+            return {"audio": None,
+                    "audio_error": f"say TTS failed: {exc}"}
+
     # -- beats ---------------------------------------------------------
 
     def _fire(self, show: Any, beat: Any,
@@ -157,9 +203,14 @@ class ActPlayer:
         fired: dict[str, Any] = {"at": beat.at}
         failed: list[str] = []
         if beat.say is not None:
+            speech = self._speak(beat.say)
             self._say = {"text": beat.say,
-                         "until": now_s + _say_duration(beat.say)}
+                         "until": now_s + _say_duration(beat.say),
+                         **speech}
             fired["say"] = beat.say
+            fired["say_audio"] = speech.get("audio")
+            if speech.get("audio_error"):
+                fired["say_audio_error"] = speech["audio_error"]
         if beat.expression is not None:
             weights = self.character.expression(beat.expression)
             self._expression = {
@@ -226,8 +277,10 @@ class ActPlayer:
                               kind="bad_cue")
         now_s = self.now_s
         if kind == "say":
+            speech = self._speak(value)
             self._say = {"text": value,
-                         "until": now_s + _say_duration(value)}
+                         "until": now_s + _say_duration(value),
+                         **speech}
         elif kind == "expression":
             weights = self.character.expression(value)
             hold = duration_s if duration_s else 2.0
@@ -296,6 +349,10 @@ class ActPlayer:
                              else None),
             "current_shot": self._shot,
             "saying": self._say["text"] if self._say else None,
+            "say_audio": (self._say.get("audio")
+                          if self._say else None),
+            "say_audio_error": (self._say.get("audio_error")
+                                if self._say else None),
             "expression": (self._expression["name"]
                            if self._expression else None),
             "gesture": (self._gesture["name"]
